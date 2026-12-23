@@ -190,8 +190,8 @@ class ParkReview(unittest.TestCase):
         A page at rest goes along (test_runner_park_state ParkedTimePage)"""
         fn = RUN[RUN.index('def runner_park_ready(S, L, grace=False):'):]
         fn = fn[:fn.index('\ndef ')]
-        self.assertIn("if page is not None and (grace or page.park_busy()):", fn)
-        self.assertLess(fn.index("page.park_busy()"), fn.index('if grace:'))   # before the grace path returns
+        self.assertIn("page is not None and page.park_busy()", fn)
+        self.assertLess(fn.index("if page is not None and grace:"), fn.index('if grace:'))   # before the grace path returns
 
     def test_the_page_lives_in_the_generation_loop_and_the_runner_end(self):
         gens = RUN[RUN.index('def _generations(S):'):]

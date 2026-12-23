@@ -3241,10 +3241,12 @@ def device_cache_merge(src_fd, dst_fd, state):
     the count. geo_caches opens the guest-writable side with every component O_NOFOLLOW, so no guest-planted link, at any level, is
     followed in either direction. `state` {'budget', 'deadline'} is shared across the whole geo_caches call so the three keys
     together, not each, are bounded in bytes read and wall time: a guest cannot keep the inline runner loop busy; state['room']
-    is what the destination may still grow by (DEVICE_CACHE_QUOTA on the save into STATE)."""
+    is what the destination may still grow by (DEVICE_CACHE_QUOTA on the save into STATE). state['left'] is set when something
+    waits for the next save: a file written just now or changed under the copy, or all there was no time or budget for."""
     n = 0
     for dirpath, dirnames, filenames, sfd in os.fwalk(dir_fd=src_fd):
         if state['budget'] <= 0 or time.monotonic() > state['deadline']:
+            state['left'] = True
             return n   # checked per directory too, so a wide tree of empty directories cannot stall the walk
         rel = '' if dirpath == '.' else dirpath[2:] if dirpath.startswith('./') else dirpath
         if rel == '':
@@ -3255,6 +3257,7 @@ def device_cache_merge(src_fd, dst_fd, state):
         try:
             for name in filenames:
                 if state['budget'] <= 0 or time.monotonic() > state['deadline']:
+                    state['left'] = True
                     return n   # a merge call does strictly bounded work; whatever is left syncs on the next save
                 if name.endswith(('-wal', '-shm', '-journal')) or '.new-' in name or '.bak-' in name:
                     continue
@@ -3274,6 +3277,7 @@ def device_cache_merge(src_fd, dst_fd, state):
                         continue
                     new = max(st.st_mtime, wal.st_mtime if wal else st.st_mtime)
                     if time.time() - new < 2:
+                        state['left'] = True
                         continue
                     if ddir is None:   # descend into (and create) the matching dst directory the first time a file needs it
                         cur = dst_fd
@@ -3337,6 +3341,7 @@ def device_cache_merge(src_fd, dst_fd, state):
                             finally:
                                 os.close(wfd)
                         if _sig(_stat_at(sfd, name)) != _sig(st) or _sig(_stat_at(sfd, name + '-wal')) != _sig(wal):
+                            state['left'] = True
                             raise OSError('source changed or vanished during copy')   # torn snapshot (ctime cannot be forged): next time
                         for suffix in ('-wal', '-shm', '-journal'):   # DST's old sidecars must not attach to the freshly installed file
                             with contextlib.suppress(OSError):
@@ -3434,8 +3439,9 @@ def _guest_cache_refused(out, key, rel, opener):
         return None
 
 
-def geo_caches(users, cache_dir, seed=True, keys=None):
-    """DEVICE_CACHES (or `keys`): device -> home at launch (seed), home -> device during and after it. {name: files copied | 'none' | 'error ...'}"""
+def geo_caches(users, cache_dir, seed=True, keys=None, left=None):
+    """DEVICE_CACHES (or `keys`): device -> home at launch (seed), home -> device during and after it. {name: files copied | 'none' | 'error ...'}
+    LEFT: a list that gets an entry when the next save has something to do already (device_cache_merge)."""
     out = {}
     # One byte budget and wall deadline for the whole call, shared by all three keys, so a guest cannot keep the inline runner loop busy.
     state = {'budget': DEVICE_CACHE_MAX_BYTES, 'deadline': time.monotonic() + DEVICE_CACHE_MAX_SECONDS,
@@ -3472,6 +3478,8 @@ def geo_caches(users, cache_dir, seed=True, keys=None):
             for fd in fds:
                 with contextlib.suppress(OSError):
                     os.close(fd)
+    if left is not None and state.get('left'):
+        left.append(True)
     return out
 
 
@@ -6794,9 +6802,14 @@ class _GraceResume(Exception):
     """go-device-worker r4: a runner resumed in the unrequested-exit grace wait skips the generation it already ended"""
 
 
+def _park_wait(what):
+    """a reason that goes away by itself: `frostline status` shows it, the log does not"""
+    return 'busy: ' + what
+
+
 def runner_park_ready(S, L, grace=False):
     """None when this idle generation (GRACE: this ended generation's unrequested-exit wait) can park, else why not
-    (logged once per reason)"""
+    (noted once per reason, runner_park_stays)"""
     args, ls = S.get('args'), S.get('launch_secrets') or {}
     if not os.environ.get('FROSTLINE_HOME') or os.environ.get('FROSTLINE_DEV_OVERLAY_EXPECTED'):
         return 'off'
@@ -6814,19 +6827,19 @@ def runner_park_ready(S, L, grace=False):
     if stays:
         return '; '.join(stays)
     page = TIME_PAGE.get('page')   # its only writer and its switch and take service live in this process
-    if page is not None and (grace or page.park_busy()):   # GRACE: a minute at most, and often a relaunch in it
-        return 'busy'
+    if page is not None and grace:   # a minute at most, and often a relaunch in it
+        return _park_wait('the app has just ended')
     if grace:
         return _park_threads_idle(S)
-    if time.monotonic() - L.get('asked_at', float('-inf')) < PARK_QUIET_S:
-        return 'busy'
     if L.get('relaunch') is not None or not L.get('policy_checked') or len(L.get('snapshots') or ()) < 4:
-        return 'busy'
+        return _park_wait('the app is starting')
     if L['generation'] > 1 and not L.get('gen_hang') and not (Path(S['prefix']) / 'frames/client-pid.txt').exists():
-        return 'busy'
+        return _park_wait('the app is starting')
+    if time.monotonic() - L.get('asked_at', float('-inf')) < PARK_QUIET_S or page is not None and page.park_busy():
+        return _park_wait('the app was started, relaunched or frozen less than %d minutes ago, or is frozen' % (PARK_QUIET_S / 60))
     proc = L.get('proc')
     if getattr(proc, 'pidfd', None) is None or proc.returncode is not None:
-        return 'busy'
+        return _park_wait('the app is ending')
     return _park_threads_idle(S)
 
 
@@ -6836,8 +6849,8 @@ def _park_threads_idle(S):
     others = [t.name for t in threading.enumerate() if t is not threading.main_thread() and t.name != 'server-watch'
               and not (t.name.startswith('ThreadPoolExecutor-') and not pending)
               and not (t.name == CUSTODY_CHECK_THREAD and t.ident in sleeping)]
-    if others:   # transient (a walking custody check, the view check, store keepers): waited for, not logged
-        return 'busy'
+    if others:   # transient (a walking custody check, the view check, store keepers)
+        return _park_wait('a check of the runtime is running')
     return None
 
 
@@ -6852,7 +6865,7 @@ def runner_park(S, L, grace=None):
     if hasattr(blc, 'park_sleepers'):   # go-device-worker r3: sleeping checks go along; none can start walking from here
         sleepers = blc.park_sleepers({CUSTODY_CHECK_THREAD})
         if sleepers is None:
-            return 'busy'
+            return _park_wait('a check of the runtime is running')
     try:
         return _runner_park(S, L, fr, sleepers, grace)
     finally:
@@ -6868,6 +6881,17 @@ def runner_park_note(S, **note):
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'w') as f:
             json.dump(rp, f)
         os.rename(tmp, Path(S['control']) / 'runner-park.json')
+
+
+def runner_park_stays(S, why):
+    """the runner stays for WHY: noted when it is another reason than before, and said in the log unless it goes away by itself"""
+    if why is None or why == RUNNER_PARK['why']:
+        return
+    RUNNER_PARK['why'] = why
+    runner_park_note(S, parked=False, stays=why)
+    if not why.startswith(_park_wait('')):
+        sys.stderr.write('frostline-resident: runner stays in Python: %s\n' % why)
+        sys.stderr.flush()
 
 
 def held_lock_fds():
@@ -6915,8 +6939,9 @@ def _runner_park(S, L, fr, sleepers, grace=None):
     with contextlib.suppress(OSError):   # this process's verdicts are written; the store goes over as data, reopened on use
         _VERDICTS is not None and _VERDICTS.flush()
     device, kept, proc, page = L['device'], L['kept_server'], L['proc'], TIME_PAGE.get('page')
+    left, saving = [], time.time()
     if grace is None and S.get('geo_dir') is not None:   # as the loop does every 15 s; `down` ends a parked runner without a save
-        record['geo_cache_end'] = geo_caches(S['users'], S['geo_dir'], seed=False)
+        record['geo_cache_end'] = geo_caches(S['users'], S['geo_dir'], seed=False, left=left)
     state = {'sleepers': sleepers, 'time_page': page, 'archive_ids': dict(_ARCHIVE_IDS), 'S': {k: S.get(k) for k in _PARK_S_KEYS}, 'L': {k: L.get(k) for k in _PARK_L_KEYS},
              'loaded': {n: (p, d) for n, (p, d, _) in _LOADED.items()}, 'verdicts': _VERDICTS,
              'gen': {'pid': proc.pid, 'ticks': proc.ticks, 'gen': proc.gen},
@@ -6957,6 +6982,7 @@ def _runner_park(S, L, fr, sleepers, grace=None):
            'time_page': page is not None,   # its requests wake the runner
            'caches': None if grace is not None or S.get('geo_dir') is None else {
                'home': str(S['users']), 'folders': [str(rel) for rel in DEVICE_CACHES.values()],
+               'saved_unix': 0 if left else saving,   # what the folders got since then is not saved; 0: nor is all from before
                'look_s': PARKED_CACHE_LOOK_S[0], 'look_monotonic': time.monotonic() + min(
                    PARKED_CACHE_LOOK_S[0] * 2 ** int((record.get('runner_park') or {}).get('cache_saves', 0)), PARKED_CACHE_LOOK_S[1])},
            'wake_monotonic': min((e['wake_monotonic'] for e in sleepers), default=0),
@@ -7786,11 +7812,9 @@ def _generations(S):
                         _why = runner_park(S, locals())
                         _ctl_watch = (_watch_mod.PathWatch([(control, _watch_mod.IN_CREATE | _watch_mod.IN_MOVED_TO)])
                                       if args.relaunch_requests and _watch_mod is not None else None)
-                    if _why not in (None, 'busy') and _why != RUNNER_PARK['why']:
-                        RUNNER_PARK['why'] = _why
-                        runner_park_note(S, parked=False, stays=_why)
-                        sys.stderr.write('frostline-resident: runner stays in Python: %s\n' % _why)
-                        sys.stderr.flush()
+                        if str(_why).startswith(_park_wait('')):   # it changed in this moment: the next pass looks again
+                            RUNNER_PARK['tried'] = None
+                    runner_park_stays(S, _why)
                 now_m = time.monotonic()
                 if now_m - record.get('_shader_count_saved_at', 0) >= 5.0:
                     record['_shader_count_saved_at'] = now_m
@@ -7860,11 +7884,7 @@ def _generations(S):
                 _why = runner_park_ready(S, locals(), grace=True)
                 if _why is None:
                     _why = runner_park(S, locals(), grace=grace)
-                if _why not in (None, 'busy') and _why != RUNNER_PARK['why']:
-                    RUNNER_PARK['why'] = _why
-                    runner_park_note(S, parked=False, stays=_why)
-                    sys.stderr.write('frostline-resident: runner stays in Python: %s\n' % _why)
-                    sys.stderr.flush()
+                runner_park_stays(S, _why)
             while relaunch is None and time.monotonic() < grace and not teardown.exists() and not server_dead.is_set():
                 time.sleep(0.25)
                 relaunch = relaunch_take(control)

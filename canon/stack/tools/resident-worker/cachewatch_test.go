@@ -5,12 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func cacheHome(t *testing.T) (home, folder string) {
 	t.Helper()
 	home = filepath.Join(t.TempDir(), "runner")
-	folder = filepath.Join(home, "Library/Caches/geod")
+	folder = filepath.Join(home, "Library", "Caches", "geod")
 	if err := os.MkdirAll(filepath.Join(folder, "MapTiles"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func TestCachesAreSavedOnceTheyStandStill(t *testing.T) {
 	home, folder := cacheHome(t)
 	c := newCacheWatch(map[string]any{"home": home, "folders": []any{"Library/Caches/geod", "Library/Caches/none"},
 		"look_monotonic": 10.0, "look_s": 5.0})
-	tiles := filepath.Join(folder, "MapTiles/tiles")
+	tiles := filepath.Join(folder, "MapTiles", "tiles")
 	steps := []struct {
 		now  float64
 		text string // written before the look
@@ -49,25 +50,55 @@ func TestCachesAreSavedOnceTheyStandStill(t *testing.T) {
 	}
 }
 
+// What run.py's save at the park did not take is already in the folders when the helper first looks at them, so no look ever differs
+// from it: a file younger than 2 s then was lost without a word. Such a file is saved at the first look it stands still at.
+func TestWhatTheLastSaveLeftIsSavedAtTheFirstLook(t *testing.T) {
+	for name, tc := range map[string]struct {
+		saved func(now float64) float64 // run.py's saved_unix
+		grows bool                      // the file still changes at the first look
+		want  []bool                    // woken at the first, the second and the third look
+	}{
+		"all saved":                             {saved: func(now float64) float64 { return now + 1 }, want: []bool{false, false, false}},
+		"something left behind":                 {saved: func(float64) float64 { return 0 }, want: []bool{true}},
+		"a file came while run.py was going":    {saved: func(now float64) float64 { return now - 1 }, want: []bool{true}},
+		"a file came and is still being filled": {saved: func(now float64) float64 { return now - 1 }, grows: true, want: []bool{false, true}},
+	} {
+		home, folder := cacheHome(t)
+		put(t, filepath.Join(folder, "late"), "a tile of this second")
+		now := float64(time.Now().UnixNano()) / 1e9
+		c := newCacheWatch(map[string]any{"home": home, "folders": []any{"Library/Caches/geod"}, "look_monotonic": 10.0, "look_s": 15.0,
+			"saved_unix": tc.saved(now)})
+		if tc.grows {
+			put(t, filepath.Join(folder, "late"), "a tile of this second and more")
+		}
+		for i, want := range tc.want {
+			if got := c.changed(10 + 15*float64(i)); got != want {
+				t.Errorf("%s: look %d: woken %v, want %v", name, i+1, got, want)
+			}
+		}
+	}
+}
+
 // The guest owns the folders: a link in the way is not followed, and a folder it filled is looked at up to the cap.
 func TestCacheSignatureFollowsNoLinkAndIsBounded(t *testing.T) {
 	home, folder := cacheHome(t)
 	outside := t.TempDir()
 	put(t, filepath.Join(outside, "secret"), "x")
-	if err := os.Symlink(outside, filepath.Join(home, "Library/Caches/linked")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(home, "Library", "Caches", "linked")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(folder, "in")); err != nil {
 		t.Fatal(err)
 	}
 	c := &cacheWatch{home: home, folders: []string{"Library/Caches/linked", "Library/Caches/geod"}}
-	if got := c.signature(); strings.Contains(got, "secret") || strings.Contains(got, "linked") {
+	if got, _ := c.signature(); strings.Contains(got, "secret") || strings.Contains(got, "linked") {
 		t.Fatalf("read through a link: %q", got)
 	}
 	for i := range cacheEntries + 50 {
 		put(t, filepath.Join(folder, "f"+string(rune('a'+i%26))+string(rune('a'+i/26))), "")
 	}
-	if n := strings.Count(c.signature(), ";"); n == 0 || n > cacheEntries {
+	got, _ := c.signature()
+	if n := strings.Count(got, ";"); n == 0 || n > cacheEntries {
 		t.Fatalf("%d entries looked at, cap %d", n, cacheEntries)
 	}
 }

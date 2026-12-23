@@ -3,6 +3,7 @@ _park_unpickle, IntegrityRevoke, the sleeping base-layer check). Loads run.py as
 from _names import STATE_RUN_DIR
 from _scratch import scratch_dir
 import argparse
+import contextlib
 import importlib.util
 import io
 import json
@@ -17,6 +18,7 @@ import time
 from types import ModuleType, SimpleNamespace
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parents[2]
@@ -77,6 +79,157 @@ def _load_guest_policy() -> ModuleType:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+# a stand-in run, handed over and resumed: run.py itself, or (T_LOOP) its loop in this process
+RESUMED_RUN = r"""
+import argparse, hashlib, io, json, os, pickle, signal, socket, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, os.environ['T_TOOLS'])
+import frostline_resident as FR
+T = Path(os.environ['T_DIR'])
+run = T / 'run'
+prefix = T / 'prefix'
+ctl = T / 'control'
+for d in (run, prefix / 'frames', prefix / 'private/var/log', ctl):
+    d.mkdir(parents=True, exist_ok=True)
+(run / 'stdout.log').write_bytes(b'')
+(run / 'stderr.log').write_bytes(b'')
+(run / 'server.log').write_bytes(b'')
+(T / 'app').mkdir(exist_ok=True)
+hmod_path = T / 'fake_h.py'
+hmod_path.write_text('''
+import os, signal
+from pathlib import Path
+class Server:
+    def stop(self):
+        Path(self.exec_dir, 'kept_stopped').write_text(str(self.proc.pid))
+        if self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except OSError:
+                try:
+                    os.kill(self.proc.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+    def __enter__(self):   # the frozen harness's own start, which the runner replaces (guest_server_patch checks its shape)
+        self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
+        return self
+SOCKET = 'var/run/darlingserver.sock'
+class Refused(Exception):
+    pass
+def kill_session(pid):
+    pass
+''')
+spec = __import__('importlib.util').util.spec_from_file_location('frostline_provider_runner', os.environ['T_RUNPY'])
+m = __import__('importlib.util').util.module_from_spec(spec)
+sys.modules['frostline_provider_runner'] = m
+spec.loader.exec_module(m)
+hmod = m.load('fake_harness', hmod_path)
+kept = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+dev = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+gen = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+mine, peer = socket.socketpair()
+os.set_inheritable(mine.fileno(), True)
+(T / 'pids.json').write_text(json.dumps({'kept': kept.pid, 'dev': dev.pid, 'gen': gen.pid}))
+ticks = int(Path('/proc/%d/stat' % gen.pid).read_text().rsplit(')', 1)[1].split()[19])
+args = argparse.Namespace(
+    relaunch_requests=True, relaunch_keep_server=True, device_host=True, seconds=3600 if os.environ.get('T_LOOP') else 60,
+    textinputui_input=None, full_record=False, software_display=False,
+    uis_initialization=False, runtime_base_layer_cache=None,
+    core_record='', core_sha256='', runtime_composition='', runtime_receipt='',
+)
+record = {'status': 'running', 'launch': {'pid': gen.pid, 'kept_server_pid': kept.pid, 'generations': [{'generation': 1}]}, 'steps': []}
+now_m = time.monotonic()
+S = {
+    'SRC': Path(os.environ['T_REPO']) / 'runtime',
+    'args': args, 'app': T / 'app', 'app_copy': T / 'app', 'control': ctl, 'h': hmod,
+    'prefix': str(prefix), 'receipt': {'executable': 'App'}, 'record': record, 'run': run,
+    'LIMITS': [], 'launch_secrets': None, 'xct': False, 'integrity': {'revoked': None, 'app_session': gen.pid},
+    'seeded': {}, 'servers': [], 'snapshots': [1, 2, 3, 4], 'base_layer': None, 'dns_process': None,
+    'resource_view': None, 'additions': None, 'base_layer_cache': None,
+    'base_layer_module': None, 'bootstrap': None, 'build': {'artifacts': {}}, 'cache_view': None,
+    'dyld_cache': None, 'dyld_cache_pending': None, 'env': {}, 'generation': 1, 'geo_dir': None,
+    'guest_policy': None, 'guest_roots': [], 'nonce': '', 'plistlib': None, 'relaunch': None,
+    'start': now_m, 'users': None, 'users_seed': None, 'verdict_module': None,
+    'view_binding': None, 'workspace': None, 'INFRA': None, 'argv': [],
+}
+L = {
+    'generation': 1, 'start': now_m, 'snapshots': [1, 2, 3, 4], 'servers': [], 'prev_request': None,
+    'gen_start': now_m, 'policy_offset': 0, 'policy_checked': True, 'killed_app': None, 'gen_hang': False,
+    'dev_app': None, 'dev_exe': 'App', 'dev_registered': set(), 'live_receipts': {}, 'gen_reg_key': None,
+    'dyld_cache_pending': None, 'server_dir': run, 'asked_at': now_m - 400, 'gen_apps': {},
+}
+state = {
+    'sleepers': [], 'S': S, 'L': L,
+    'loaded': {n: (p, d) for n, (p, d, _) in m._LOADED.items()}, 'verdicts': None,
+    'gen': {'pid': gen.pid, 'ticks': ticks, 'gen': 1},
+    'device': {'pid': dev.pid, 'fd': mine.fileno(), 'pidfd': m.park_pidfd(dev)},
+    'kept': {'pid': kept.pid, 'argv': ['sleep', '60'], 'exec_dir': str(run), 'prefix': str(prefix),
+             'pidfd': m.park_pidfd(kept)},
+    'self_sha256': m.sha(os.environ['T_RUNPY']),
+}
+if os.environ.get('T_GRACE'):
+    state.update(at='grace', grace=now_m + 2)
+buf = io.BytesIO()
+pickle.dump({n: (p, d) for n, (p, d, _) in m._LOADED.items()}, buf, protocol=4)
+m._ParkPickler(buf).dump(state)
+data = buf.getvalue()
+sfile = ctl / 'runner-park-1.pickle'
+fd_s = os.open(sfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd_s, 'wb') as f:
+    f.write(data)
+rec = {'kind': 'runner-resume', 'v': 1, 'event': os.environ['T_EVENT'],
+       'state_file': str(sfile), 'state_sha256': hashlib.sha256(data).hexdigest(), 'state_bytes': len(data),
+       'run_dir': str(run)}
+rfd, rsha = FR.seal(rec)
+if os.environ.get('T_PENDING_SIGINT'):
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    os.kill(os.getpid(), signal.SIGINT)
+if not os.environ.get('T_LOOP'):
+    os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume-fd', str(rfd), '--resume-sha256', rsha])
+
+
+class Clock:   # run.py's clock, which each pass of its loop finds moved on
+    ahead = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self):
+        return time.monotonic() + self.ahead
+
+
+clock, ages, moves = Clock(), [], [10, 20, 10, 10, 10, 0]   # s between two passes; longer than PAUSED_S is a pause of the device
+
+
+def ready(S, L, grace=False):
+    ages.append(round(clock.monotonic() - L['asked_at']))
+    if len(ages) > len(moves):
+        (T / 'ages.json').write_text(json.dumps(ages))
+        raise KeyboardInterrupt
+    clock.ahead += moves[len(ages) - 1]
+    (ctl / ('pass%d' % len(ages))).touch()   # the loop's watch of this folder wakes it
+    return 'busy: test'
+
+
+asked = []
+
+
+def take(control):
+    asked.append(1)
+    return {'request': 'r', 'taken_wall': time.time(), 'body': {'app_only': True, 'app': '/a'}} if len(asked) == 6 else None
+
+
+m.time, m.runner_park_ready, m.relaunch_take = clock, ready, take
+m.app_only_start, m.app_only_poll = lambda *a, **k: ('requested', None), lambda *a, **k: {'cycle': None}
+sys.argv = [os.environ['T_RUNPY'], '--resume-fd', str(rfd), '--resume-sha256', rsha]
+m.runner_resume_main(*m.runner_resume_state())
+"""
 
 
 class ParkState(unittest.TestCase):
@@ -150,7 +303,6 @@ class ParkState(unittest.TestCase):
             threads_idle.assert_called_once_with(app)
 
     def setUp(self):
-        from unittest import mock
         env = mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(TOOLS.parents[1])})   # the kit root: stack/tools under it
         env.start()
         self.addCleanup(env.stop)
@@ -299,7 +451,6 @@ class ParkState(unittest.TestCase):
     def test_a_verdict_store_in_use_goes_over_as_data_and_reopens(self) -> None:
         """PARK-PICKLE: every launch passes --verdict-cache, and since #1669 its content table held a lock and, after one lookup, a
         sqlite3 connection, so every park was refused. The store crosses as data; a verdict from before the park is a hit after it."""
-        from unittest import mock
         m = self.m
         V = m.load('runtime_verdicts', REPO / 'runtime/ui-runtime-inputs/verdicts.py')
         root = Path(scratch_dir(prefix='fl-park-verdicts-'))
@@ -349,6 +500,92 @@ class ParkState(unittest.TestCase):
             self.assertEqual(m._runner_park(S, L, Worker(), [], grace=5.0), 'stayed')
         self.assertEqual(counted, [1, 2])
 
+    def park_with_caches(self, late: str | None = None) -> tuple[dict, dict, Path]:
+        """one park of a run that has map caches in its home, LATE written in the second of the park:
+        (what the helper gets, the state that was handed over, the device's store)"""
+        m = self.m
+        top = Path(scratch_dir(prefix='fl-park-caches-'))
+        home, store = top / 'home', top / 'store'
+        tiles = home / m.DEVICE_CACHES['geod']
+        for d in (tiles, store):
+            d.mkdir(parents=True)
+        (tiles / 'old').write_text('an old tile')
+        os.utime(tiles / 'old', (time.time() - 60,) * 2)
+        if late:
+            (tiles / late).write_text('a tile of this second')
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        got: list[tuple[dict, dict]] = []
+
+        class Worker:
+            def inherited_fds(self) -> list[int]:
+                return []
+
+            def park(self, personality: str, rec: dict, *args: object, **kwargs: object) -> str:
+                got.append((rec, m._park_unpickle(Path(rec['state_file']).read_bytes())))
+                return 'stayed'
+
+        S = {'record': {}, 'run': top, 'control': top, 'prefix': top, 'args': argparse.Namespace(seconds=60), 'save': lambda: None,
+             'users': home, 'geo_dir': store}
+        self.assertEqual(m._runner_park(S, dict(_park_L(r), asked_at=123.5), Worker(), []), 'stayed')
+        return *got[0], store
+
+    def test_a_park_saves_the_caches_and_gives_their_folders_to_the_helper(self) -> None:
+        t0 = time.time()
+        rec, state, store = self.park_with_caches()
+        self.assertEqual((store / 'geod/old').read_text(), 'an old tile', '`down` ends a parked runner without a save')
+        self.assertEqual(rec['caches']['folders'], [str(p) for p in self.m.DEVICE_CACHES.values()])
+        self.assertTrue(rec['caches']['home'].endswith('/home'))
+        self.assertTrue(t0 <= rec['caches']['saved_unix'] <= time.time(), rec['caches'])
+        self.assertEqual(state['L']['asked_at'], 123.5, 'when somebody last asked for the app goes along')
+
+    def test_a_park_whose_save_left_a_file_says_so_to_the_helper(self) -> None:
+        # the reader of #135: the save skips a file younger than 2 s for the next save, and a parked runner has none by itself
+        rec, _, store = self.park_with_caches(late='late')
+        self.assertEqual(sorted(p.name for p in (store / 'geod').iterdir()), ['old'])
+        self.assertEqual(rec['caches']['saved_unix'], 0)
+
+    def test_a_save_says_when_it_left_something(self) -> None:
+        m = self.m
+        top = Path(scratch_dir(prefix='fl-park-left-'))
+        tiles, store = top / 'home' / m.DEVICE_CACHES['geod'], top / 'store'
+        for d in (tiles, store):
+            d.mkdir(parents=True)
+        (tiles / 'a').write_text('x')
+        os.utime(tiles / 'a', (time.time() - 60,) * 2)
+
+        def left(**limits: float) -> bool:
+            out: list[bool] = []
+            with mock.patch.multiple(m, DEVICE_CACHE_MAX_DEPTH=8, **limits):
+                m.geo_caches(top / 'home', store, seed=False, left=out)
+            return bool(out)
+        self.assertTrue(left(DEVICE_CACHE_MAX_SECONDS=-1.0), 'cut off by its time')
+        self.assertTrue(left(DEVICE_CACHE_MAX_BYTES=0), 'cut off by its bytes')
+        self.assertFalse(left(DEVICE_CACHE_QUOTA=0), 'a store that is full takes it at no later save either')
+        self.assertFalse(left(), 'all of it saved')
+        self.assertFalse(left(), 'nothing new')
+        (tiles / 'a').write_text('xy')
+        self.assertTrue(left(), 'a file of this second')
+
+    def test_the_loop_counts_a_relaunch_and_a_pause_as_asked(self) -> None:
+        # run.py's own loop, resumed 400 s after somebody last asked; each number is that age as a pass of the loop judges it
+        t = Path(scratch_dir(prefix='fl-park-loop-'))
+        (t / 'helper.py').write_text(RESUMED_RUN)
+        env = dict(os.environ, T_DIR=str(t), T_TOOLS=str(TOOLS), T_REPO=str(REPO), T_RUNPY=str(REPO / 'runtime/app-runner/run.py'),
+                   FROSTLINE_HOME=str(TOOLS.parents[1]), T_EVENT='generation', T_LOOP='1')
+        try:
+            with open(t / 'out', 'w') as out:
+                subprocess.run([sys.executable, '-B', str(t / 'helper.py')], env=env, stdout=out, stderr=out, timeout=PARK_HANG_GUARD, check=False)
+            self.assertTrue((t / 'ages.json').exists(), (t / 'out').read_text()[-2000:])
+            ages = json.loads((t / 'ages.json').read_text())
+        finally:
+            for pid in json.loads((t / 'pids.json').read_text()).values():
+                with contextlib.suppress(OSError):
+                    os.killpg(pid, 9)
+        # 10 s later the same; 20 s between two passes is a pause of the whole device; the fourth pass after it takes a relaunch
+        self.assertEqual([a // 10 for a in ages], [40, 41, 0, 1, 2, 0, 0], ages)
+
     def test_a_park_refusal_is_named_in_the_record_and_in_status(self) -> None:
         """PARK-PICKLE: the refusal was one stderr line. It is in result.json and in the host-owned control folder, whose copy
         `frostline status` shows; a link planted at its name is not followed."""
@@ -362,6 +599,12 @@ class ParkState(unittest.TestCase):
         from frostline_commands.host import Host
         host = Host({'control_dir': lambda run: (os.open(control, os.O_RDONLY | os.O_DIRECTORY), control)})
         self.assertEqual(ST.runner_park(host, {'app_run': '/r/x'}), S['record']['runner_park'])
+        said = io.StringIO()
+        with mock.patch.dict(self.m.RUNNER_PARK, why=None), contextlib.redirect_stderr(said):
+            for why in (None, 'busy: the app is starting', 'busy: the app is starting', 'launch secrets'):
+                self.m.runner_park_stays(S, why)
+                self.assertEqual(ST.runner_park(host, {'app_run': '/r/x'})['stays'], why)   # the five quiet minutes too
+        self.assertEqual(said.getvalue(), 'frostline-resident: runner stays in Python: launch secrets\n', 'what goes away by itself is not logged')
         (control / 'runner-park.json').unlink()
         (control / 'runner-park.json').symlink_to(control / 'elsewhere.json')
         (control / 'elsewhere.json').write_text('{"parked": true}')
@@ -396,7 +639,6 @@ class ParkState(unittest.TestCase):
     def test_cache_hit_record_survives_the_handover_and_its_post_check(self):
         # #1212 review 1: a cache hit returns base_layer_cache._LazyEntries (a dict subclass whose entries load on first use);
         # the handover must keep its mapping and lazy entries, and the production after() must accept the record it brings back
-        from unittest import mock
         m, blc = self.m, self.blc
         root = Path(scratch_dir(prefix='fl-park-lazy-'))
         layer, cache = root / 'layer', root / 'cache'
@@ -467,7 +709,6 @@ class ParkState(unittest.TestCase):
 
     def test_a_stay_latches_the_run_in_python(self):
         # #1212 review 2: a 'stay' (the worker failed) must not park the same, still eligible generation again
-        from unittest import mock
         m = self.m
         S = {'record': {}, 'args': mock.Mock(), 'run': Path('/x'), 'prefix': '/p', 'launch_secrets': None, 'LIMITS': [],
              'h': self.frozen_harness()}   # the harness, its Server patched again on resume
@@ -482,7 +723,6 @@ class ParkState(unittest.TestCase):
     def test_the_runner_lock_crosses_a_park_and_is_private_again_on_resume(self) -> None:
         # 12-07: retention reads a free runner.lock as a runner gone; the Go worker the runner execs in place, and the runner it
         # execs back, must hold it too, and no child of theirs may
-        from unittest import mock
         m = self.m
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
@@ -539,7 +779,6 @@ class ParkState(unittest.TestCase):
         live = open(root / '.sr-live-0123abcd', 'a')   # noqa: SIM115 - held for the run, as run.py's attach_stable holds it
         fcntl.flock(live, fcntl.LOCK_SH)
         self.addCleanup(live.close)
-        from unittest import mock
         self.enterContext(mock.patch.dict(m.__dict__, _STABLE_LIVE_LOCKS=[live]))
         r, w = os.pipe()
         fds = {'boot': boot, 'shared': shared, 'ofd': ofd, 'plain': plain}
@@ -605,7 +844,6 @@ class ParkState(unittest.TestCase):
     def test_a_resumed_runner_adopts_its_locks_without_taking_them_again(self) -> None:
         # PARK-LOCKS: the runner execed back makes the inherited locks private and never takes them again (a second open of the
         # folder's .lock would block on its own lock); the lock goes with the process, and the next launch's sweep takes the folder
-        from unittest import mock
         m = self.m
         gp = _load_guest_policy()
         root = Path(tempfile.mkdtemp())
@@ -628,7 +866,6 @@ class ParkState(unittest.TestCase):
     def test_the_runner_lock_is_held_before_it_has_its_name(self) -> None:
         # REV-2277: retention reads a free runner.lock as a runner gone, so the name must never point at an unlocked file
         import fcntl
-        from unittest import mock
         m = self.m
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
@@ -760,116 +997,7 @@ class ParkState(unittest.TestCase):
     def test_pending_sigint_and_grace_interrupt_raise_after_adoption_and_stop_kept_child(self):
         # #1219 review B1: pending SIGINT must stay blocked until kept_server, device host and generation are adopted,
         # and grace resume must honour S['_interrupt'] and unblock SIGINT after adoption (before _GraceResume).
-        helper = r"""
-import argparse, hashlib, io, json, os, pickle, signal, socket, subprocess, sys, time
-from pathlib import Path
-sys.path.insert(0, os.environ['T_TOOLS'])
-import frostline_resident as FR
-T = Path(os.environ['T_DIR'])
-run = T / 'run'
-prefix = T / 'prefix'
-ctl = T / 'control'
-for d in (run, prefix / 'frames', prefix / 'private/var/log', ctl):
-    d.mkdir(parents=True, exist_ok=True)
-(run / 'stdout.log').write_bytes(b'')
-(run / 'stderr.log').write_bytes(b'')
-(run / 'server.log').write_bytes(b'')
-(T / 'app').mkdir(exist_ok=True)
-hmod_path = T / 'fake_h.py'
-hmod_path.write_text('''
-import os, signal
-from pathlib import Path
-class Server:
-    def stop(self):
-        Path(self.exec_dir, 'kept_stopped').write_text(str(self.proc.pid))
-        if self.proc.poll() is None:
-            try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
-            except OSError:
-                try:
-                    os.kill(self.proc.pid, signal.SIGTERM)
-                except OSError:
-                    pass
-            try:
-                self.proc.wait(timeout=5)
-            except Exception:
-                pass
-    def __enter__(self):   # the frozen harness's own start, which the runner replaces (guest_server_patch checks its shape)
-        self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
-        return self
-SOCKET = 'var/run/darlingserver.sock'
-class Refused(Exception):
-    pass
-def kill_session(pid):
-    pass
-''')
-spec = __import__('importlib.util').util.spec_from_file_location('frostline_provider_runner', os.environ['T_RUNPY'])
-m = __import__('importlib.util').util.module_from_spec(spec)
-sys.modules['frostline_provider_runner'] = m
-spec.loader.exec_module(m)
-hmod = m.load('fake_harness', hmod_path)
-kept = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-dev = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-gen = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-mine, peer = socket.socketpair()
-os.set_inheritable(mine.fileno(), True)
-(T / 'pids.json').write_text(json.dumps({'kept': kept.pid, 'dev': dev.pid, 'gen': gen.pid}))
-ticks = int(Path('/proc/%d/stat' % gen.pid).read_text().rsplit(')', 1)[1].split()[19])
-args = argparse.Namespace(
-    relaunch_requests=True, relaunch_keep_server=True, device_host=True, seconds=60,
-    textinputui_input=None, full_record=False, software_display=False,
-    uis_initialization=False, runtime_base_layer_cache=None,
-    core_record='', core_sha256='', runtime_composition='', runtime_receipt='',
-)
-record = {'status': 'running', 'launch': {'pid': gen.pid, 'kept_server_pid': kept.pid, 'generations': [{'generation': 1}]}, 'steps': []}
-now_m = time.monotonic()
-S = {
-    'SRC': Path(os.environ['T_REPO']) / 'runtime',
-    'args': args, 'app': T / 'app', 'app_copy': T / 'app', 'control': ctl, 'h': hmod,
-    'prefix': str(prefix), 'receipt': {'executable': 'App'}, 'record': record, 'run': run,
-    'LIMITS': [], 'launch_secrets': None, 'xct': False, 'integrity': {'revoked': None, 'app_session': gen.pid},
-    'seeded': {}, 'servers': [], 'snapshots': [1, 2, 3, 4], 'base_layer': None, 'dns_process': None,
-    'resource_view': None, 'additions': None, 'base_layer_cache': None,
-    'base_layer_module': None, 'bootstrap': None, 'build': {'artifacts': {}}, 'cache_view': None,
-    'dyld_cache': None, 'dyld_cache_pending': None, 'env': {}, 'generation': 1, 'geo_dir': None,
-    'guest_policy': None, 'guest_roots': [], 'nonce': '', 'plistlib': None, 'relaunch': None,
-    'start': now_m, 'users': None, 'users_seed': None, 'verdict_module': None,
-    'view_binding': None, 'workspace': None, 'INFRA': None, 'argv': [],
-}
-L = {
-    'generation': 1, 'start': now_m, 'snapshots': [1, 2, 3, 4], 'servers': [], 'prev_request': None,
-    'gen_start': now_m, 'policy_offset': 0, 'policy_checked': True, 'killed_app': None, 'gen_hang': False,
-    'dev_app': None, 'dev_exe': 'App', 'dev_registered': set(), 'live_receipts': {}, 'gen_reg_key': None,
-    'dyld_cache_pending': None, 'server_dir': run,
-}
-state = {
-    'sleepers': [], 'S': S, 'L': L,
-    'loaded': {n: (p, d) for n, (p, d, _) in m._LOADED.items()}, 'verdicts': None,
-    'gen': {'pid': gen.pid, 'ticks': ticks, 'gen': 1},
-    'device': {'pid': dev.pid, 'fd': mine.fileno(), 'pidfd': m.park_pidfd(dev)},
-    'kept': {'pid': kept.pid, 'argv': ['sleep', '60'], 'exec_dir': str(run), 'prefix': str(prefix),
-             'pidfd': m.park_pidfd(kept)},
-    'self_sha256': m.sha(os.environ['T_RUNPY']),
-}
-if os.environ.get('T_GRACE'):
-    state.update(at='grace', grace=now_m + 2)
-buf = io.BytesIO()
-pickle.dump({n: (p, d) for n, (p, d, _) in m._LOADED.items()}, buf, protocol=4)
-m._ParkPickler(buf).dump(state)
-data = buf.getvalue()
-sfile = ctl / 'runner-park-1.pickle'
-fd_s = os.open(sfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(fd_s, 'wb') as f:
-    f.write(data)
-rec = {'kind': 'runner-resume', 'v': 1, 'event': os.environ['T_EVENT'],
-       'state_file': str(sfile), 'state_sha256': hashlib.sha256(data).hexdigest(), 'state_bytes': len(data),
-       'run_dir': str(run)}
-rfd, rsha = FR.seal(rec)
-if os.environ.get('T_PENDING_SIGINT'):
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
-    os.kill(os.getpid(), signal.SIGINT)
-os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume-fd', str(rfd), '--resume-sha256', rsha])
-"""
+        helper = RESUMED_RUN
         cases = (
             ('normal-pending-sigint', {'T_EVENT': 'generation', 'T_PENDING_SIGINT': '1'}),
             ('grace-pending-sigint', {'T_EVENT': 'teardown', 'T_GRACE': '1', 'T_PENDING_SIGINT': '1'}),
@@ -973,7 +1101,6 @@ print(m._runner_park(S, L, m._resident_module(), []))
 class ParkedTimePage(unittest.TestCase):
     """the live time page of a parked runner: the helper holds its files, the runner that comes back is its writer again"""
     def setUp(self) -> None:
-        from unittest import mock
         self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(TOOLS.parents[1])}))
 
     def parked(self) -> tuple[subprocess.Popen, Path, dict]:
@@ -1009,7 +1136,6 @@ class ParkedTimePage(unittest.TestCase):
         self.assertTrue(json.loads((t / 'control/frostline-time-scale-a.json').read_text())['ok'])
 
     def test_the_resumed_run_has_its_page_its_archives_and_its_count_again(self) -> None:
-        from unittest import mock
         m, page = runner(), object()
         t = Path(scratch_dir(prefix='fl-park-resume-'))
         S = {'record': {'runner_park': {'parks': 3, 'cache_saves': 1}}, 'args': mock.Mock(), 'run': t, 'prefix': '/p', 'launch_secrets': None,
@@ -1062,7 +1188,6 @@ class ParkedTimePage(unittest.TestCase):
         self.assertEqual([k for k in keeps | remakes if not hasattr(page, k)], [], 'a name no page has')
 
     def test_a_page_somebody_uses_keeps_its_runner(self) -> None:
-        from unittest import mock
         m = runner()
         t = Path(scratch_dir(prefix='fl-park-busy-'))
         t.chmod(0o700)
@@ -1082,11 +1207,13 @@ class ParkedTimePage(unittest.TestCase):
              'proc': SimpleNamespace(pidfd=3, returncode=None), 'asked_at': time.monotonic() - quiet}
         with mock.patch.dict(m.TIME_PAGE, page=page), mock.patch.object(m, '_park_threads_idle', return_value=None):
             self.assertIsNone(m.runner_park_ready(S, L))
-            self.assertEqual(m.runner_park_ready(S, L, grace=True), 'busy', 'a minute at most, and often a relaunch in it')
-            self.assertEqual(m.runner_park_ready(S, dict(L, asked_at=time.monotonic())), 'busy', 'just started or relaunched')
+            self.assertEqual(m.runner_park_ready(S, L, grace=True), 'busy: the app has just ended', 'a minute at most, and often a relaunch in it')
+            self.assertEqual(m.runner_park_ready(S, dict(L, asked_at=time.monotonic())),
+                             'busy: the app was started, relaunched or frozen less than 5 minutes ago, or is frozen', 'just started or relaunched')
             page.take = object()
-            self.assertEqual(m.runner_park_ready(S, L), 'busy')
+            self.assertIn('or is frozen', m.runner_park_ready(S, L))
             page.take = None
+            self.assertEqual(m.runner_park_ready(S, dict(L, snapshots=[1])), 'busy: the app is starting')
         self.assertEqual([m.asked_since_pause(10.0, last, 400.0) for last in (395.0, 399.9, 20.0)], [10.0, 10.0, 400.0], 'a pause ends as a request')
 
 
