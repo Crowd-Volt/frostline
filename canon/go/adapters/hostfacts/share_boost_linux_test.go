@@ -3,6 +3,7 @@ package hostfacts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,11 +23,36 @@ import (
 
 // boostBook is a session store holding one device's record, changed by the test while the boost reads it.
 type boostBook struct {
-	others map[string][]byte // the account's other devices' records
-	stall  chan struct{}     // non-nil: every read of a ready record after the first waits for it to close (a slow store)
-	doc    []byte
-	ready  int
-	mu     sync.Mutex
+	others  map[string][]byte // the account's other devices' records
+	changed map[string]uint64 // each record's last change, counted by changes
+	reads   map[string]int    // how often each record was read on its own
+	stall   chan struct{}     // non-nil: every read of a ready record after the first waits for it to close (a slow store)
+	refuse  error             // non-nil: the other devices' records cannot be read
+	doc     []byte
+	changes uint64
+	ready   int
+	lists   int // how often all records were read
+	mu      sync.Mutex
+}
+
+// change notes a change to key's record; the caller holds mu.
+func (b *boostBook) change(key string) {
+	if b.changed == nil {
+		b.changed = map[string]uint64{}
+	}
+	b.changes++
+	b.changed[key] = b.changes
+}
+
+func (b *boostBook) SessionsChangedSince(mark uint64) (keys []string, now uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key, at := range b.changed {
+		if at > mark {
+			keys = append(keys, key)
+		}
+	}
+	return keys, b.changes
 }
 
 // MergeSession files the named fields of doc into the device's record while it is doc's session, as the store does.
@@ -47,6 +73,7 @@ func (b *boostBook) MergeSession(_ context.Context, key string, doc []byte, fiel
 		return false, 0, fmt.Errorf("merge: %w", err)
 	}
 	b.doc = merged
+	b.change(key)
 	return true, 1, nil
 }
 
@@ -67,6 +94,10 @@ func (b *boostBook) boost(t *testing.T) *boostField {
 func (b *boostBook) Sessions(context.Context) (map[string]json.RawMessage, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.lists++
+	if b.refuse != nil {
+		return nil, b.refuse
+	}
 	out := map[string]json.RawMessage{}
 	for k, v := range b.others {
 		out[k] = v
@@ -81,6 +112,7 @@ func (b *boostBook) Sessions(context.Context) (map[string]json.RawMessage, error
 func (b *boostBook) other(device string, doc []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.change(device)
 	if b.others == nil {
 		b.others = map[string][]byte{}
 	}
@@ -94,7 +126,14 @@ func (b *boostBook) other(device string, doc []byte) {
 func (b *boostBook) SessionDoc(ctx context.Context, key string) ([]byte, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if key != "d1" || b.doc == nil {
+	if b.reads == nil {
+		b.reads = map[string]int{}
+	}
+	b.reads[key]++
+	if key != "d1" {
+		return b.others[key], b.others[key] != nil, b.refuse
+	}
+	if b.doc == nil {
 		return nil, false, nil
 	}
 	if b.stall != nil && strings.Contains(string(b.doc), `"state":"ready"`) {
@@ -114,6 +153,7 @@ func (b *boostBook) SessionDoc(ctx context.Context, key string) ([]byte, bool, e
 func (b *boostBook) set(state, mode, dedicated string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.change("d1")
 	b.doc = []byte(fmt.Sprintf(`{"id":"s1","state":%q,"unit":%q,"cpus":null,"cpu_budget":{"mode":%q,"dedicated":%q}}`,
 		state, strings.TrimSuffix(burstUnit, ".service"), mode, dedicated))
 }
@@ -550,6 +590,76 @@ func TestShareBoostFollowsADedicatedDeviceStartedMidBoot(t *testing.T) {
 	}
 }
 
+// readOf is how often the boost has read the device's own record, all records at once, and the record of other.
+func (b *boostBook) readOf(other string) (own, all, one int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.reads["d1"], b.lists, b.reads[other]
+}
+
+func (b *boostBook) refusing(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refuse = err
+}
+
+// An account keeps a record of every device name it ever used: a boost reads them all once, and from then on only what changed.
+func TestShareBoostReadsTheOldRecordsOnce(t *testing.T) {
+	f := newBoostFixture(t)
+	for i := range 1000 {
+		f.book.other(fmt.Sprint("old", i), []byte(`{"id":"s0","state":"ended","cpus":[1],"cpu_budget":{"mode":"count"}}`))
+	}
+	f.book.set("launching", "share", "")
+	f.boost.Begin("d1")
+	looks := func(n int) {
+		t.Helper()
+		from, _, _ := f.book.readOf("")
+		until(t, "more looks", func() bool { own, _, _ := f.book.readOf(""); return own >= from+n })
+	}
+	until(t, "the device on every host CPU", func() bool { return f.affinity(t) == f.host })
+	looks(10)
+	if _, all, one := f.book.readOf("old7"); all != 1 || one != 0 {
+		t.Fatalf("after many looks every record was read %d times and an old one %d times on its own", all, one)
+	}
+	f.book.other("old7", []byte(fmt.Sprintf(`{"id":"s7","state":"launching","cpus":[%d],"cpu_budget":{"mode":"count"}}`, f.second)))
+	want := f.host
+	want.Clear(f.second)
+	until(t, "the device off the CPU an old device name was started on", func() bool { return f.affinity(t) == want })
+	looks(10)
+	if _, all, one := f.book.readOf("old7"); all != 1 || one != 1 {
+		t.Fatalf("after one change every record was read %d times and the changed one %d times", all, one)
+	}
+	f.book.set("ready", "share", "")
+	f.outcome(t)
+}
+
+// A change the store could not tell the boost about is asked for again, both for all records and for one that changed.
+func TestShareBoostAsksAgainForARecordItCouldNotRead(t *testing.T) {
+	f := newBoostFixture(t)
+	held := func(state string) []byte {
+		return []byte(fmt.Sprintf(`{"id":"s2","state":%q,"cpus":[%d],"cpu_budget":{"mode":"count"}}`, state, f.second))
+	}
+	broken := errors.New("database is locked")
+	f.book.refusing(broken)
+	f.book.other("d2", held("ready"))
+	f.book.set("launching", "share", "") // the launch's own snapshot names no CPU
+	f.boost.Begin("d1")
+	until(t, "the device on the CPUs of its launch's snapshot", func() bool { return f.affinity(t) == f.host })
+	f.book.refusing(nil)
+	want := f.host
+	want.Clear(f.second)
+	until(t, "the device off the --cpus N device's CPU once the records can be read", func() bool { return f.affinity(t) == want })
+	f.book.refusing(broken)
+	f.book.other("d2", held("ended"))
+	until(t, "a look that could not read the changed record", func() bool { _, _, one := f.book.readOf("d2"); return one > 0 })
+	f.book.refusing(nil)
+	f.book.other("d3", []byte(`{"id":"s3","state":"ended"}`))
+	until(t, "a look that read both changed records", func() bool { _, _, one := f.book.readOf("d3"); return one > 0 })
+	until(t, "the device on every host CPU once the other ended", func() bool { return f.affinity(t) == f.host })
+	f.book.set("ready", "share", "")
+	f.outcome(t)
+}
+
 func TestShareBoostLeavesDarlingserverAlone(t *testing.T) {
 	f := newBoostFixture(t)
 	sleep, err := exec.LookPath("sleep")
@@ -736,7 +846,6 @@ func TestShareBoostMovesOnlyTheAccountsOwnThreads(t *testing.T) {
 }
 
 // A CPU list text from a record is kept only when it cannot name more CPUs than a CPU set holds: parseCPUList expands ranges
-// 
 func TestBoundedCPUText(t *testing.T) {
 	limit := len(unix.CPUSet{}) * 64
 	for text, want := range map[string]string{

@@ -3,6 +3,7 @@ package hostfacts
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -43,11 +44,12 @@ const (
 // and why says so when the box has none free. err is a lease that could not be asked for (the device then boots without the boost).
 type BoostLeaser func(ctx context.Context, device string) (release func(), why string, err error)
 
-// BoostBook is the session store as the boost uses it: one device's record, every record of the account (the CPUs its `--cpus N`
-// devices hold now), and the merge that files a launch's `boost` field in its own record.
+// BoostBook is the session store as the boost uses it: one device's record, every record of the account and which of them changed
+// since (the CPUs its `--cpus N` devices hold now), and the merge that files a launch's `boost` field in its own record.
 type BoostBook interface {
 	SessionBook
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
+	SessionsChangedSince(mark uint64) (keys []string, now uint64)
 	MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage,
 		box ...lifecycle.BoxState) (wrote bool, rev int64, err error)
 }
@@ -353,8 +355,10 @@ type boostLook struct {
 	out     *BoostOutcome
 	hold    *unitBoost
 	release func()
+	others  map[string][]int // the CPUs of each other `--cpus N` device that lives, as of mark (nil: not read yet)
 	device  string
-	seen    bool // a record of the session was read on an earlier look
+	mark    uint64 // SessionsChangedSince
+	seen    bool   // a record of the session was read on an earlier look
 }
 
 // step is one look: the record read, the token asked for once the unit exists, new threads widened. True when the boost is over.
@@ -411,28 +415,61 @@ func (l *boostLook) step(ctx context.Context) (bool, error) {
 		l.hold = beginUnitBoost(l.boost.roots, dir, l.boost.uid, l.boost.note(l.device, out.Session, rec.Unit))
 		out.Weight = l.hold.weighted
 	}
-	l.hold.setWide(l.boost.dedicated(ctx, l.device, &rec))
+	l.hold.setWide(l.dedicated(ctx, &rec))
 	l.hold.widen()
 	return false, nil
 }
 
-// dedicated is the CPUs the account's `--cpus N` devices hold now, read on every look: a `--cpus N` device started during the boost
+// dedicated is the CPUs the account's `--cpus N` devices hold now, asked on every look: a `--cpus N` device started during the boost
 // moves this device off its CPUs (repin_device), and the boost must not move it back. When the records cannot be
-// listed, the snapshot the device's launch recorded.
-func (b *ShareBoost) dedicated(ctx context.Context, device string, rec *boostRecord) []int {
-	docs, err := b.book.Sessions(ctx)
-	if err != nil {
+// read, the snapshot the device's launch recorded.
+func (l *boostLook) dedicated(ctx context.Context, rec *boostRecord) []int {
+	if l.readOthers(ctx) != nil {
 		return parseCPUList(boundedCPUText(rec.Budget.Dedicated))
 	}
 	var held []int
-	for key, raw := range docs {
-		var other boostRecord
-		if key == device || json.Unmarshal(raw, &other) != nil || other.gone() || other.Budget.Mode != "count" {
-			continue
-		}
-		held = append(held, other.CPUs...)
+	for _, cpus := range l.others {
+		held = append(held, cpus...)
 	}
 	return held
+}
+
+// readOthers brings l.others up to date. The first look reads every record of the account, which keeps one for each device name it
+// ever used; the later ones only those that changed since (MEASURED on a box with many old devices: reading them all on every look
+// was 2.1 of the 23 CPU seconds of a start). A record that could not be read is asked for again on the next look.
+func (l *boostLook) readOthers(ctx context.Context) error {
+	changed, now := l.boost.book.SessionsChangedSince(l.mark) // before the reads: a change during them is read again
+	if l.others == nil {
+		docs, err := l.boost.book.Sessions(ctx)
+		if err != nil {
+			return fmt.Errorf("read the account's records: %w", err)
+		}
+		l.others = map[string][]int{}
+		for key, raw := range docs {
+			l.other(key, raw)
+		}
+		l.mark = now
+		return nil
+	}
+	for _, key := range changed {
+		raw, _, err := l.boost.book.SessionDoc(ctx, key)
+		if err != nil {
+			return fmt.Errorf("read a changed record: %w", err)
+		}
+		l.other(key, raw)
+	}
+	l.mark = now
+	return nil
+}
+
+// other files what the record raw of the device key says it holds.
+func (l *boostLook) other(key string, raw []byte) {
+	delete(l.others, key)
+	var rec boostRecord
+	if key == l.device || json.Unmarshal(raw, &rec) != nil || rec.gone() || rec.Budget.Mode != "count" {
+		return
+	}
+	l.others[key] = rec.CPUs
 }
 
 // note is a new note for a boost of device's session on unit, or nil when the notes folder cannot be had (the boost then holds

@@ -69,6 +69,9 @@ type Store struct {
 	load    *sql.Stmt
 	chain   func() []migration       // the schema this database is migrated to: the core's, or a member's token database's
 	changed map[string]chan struct{} // by session key: closed and replaced when that record changes (SessionsChanged)
+	// changedAt is each session record's last change as changes counts them, from when this process opened the store
+	// (SessionsChangedSince).
+	changedAt map[string]uint64
 	// enrollKeyPath is EnrollKeyFile beside the database ("" for a token database: no invites); enrollKey is its key once read.
 	enrollKeyPath string
 	enrollKey     []byte
@@ -76,6 +79,7 @@ type Store struct {
 	appended      atomic.Int64
 	changeMu      sync.Mutex
 	enrollMu      sync.Mutex
+	changes       uint64
 }
 
 const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, time_scale FROM sessions WHERE device = ?`
