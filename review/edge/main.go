@@ -322,6 +322,11 @@ func readHead(r *bufio.Reader) (*head, error) {
 	if err != nil {
 		return nil, err
 	}
+	for name := range fields { // Go reads on after such a line; for the canvas server's parser the head ends there, and the rest is a body
+		if strings.ContainsAny(name, " \t") {
+			return nil, errors.New("a field name with a blank")
+		}
+	}
 	return &head{raw: raw.Bytes(), first: strings.TrimSpace(string(first)), fields: fields}, nil
 }
 

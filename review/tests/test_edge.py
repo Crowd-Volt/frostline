@@ -335,8 +335,9 @@ class EdgeTests(unittest.TestCase):
                              ('Authorization: Bearer\t%s\r\n' % tok, 401), ('Authorization: bearer %s\r\n' % tok, 401), (good + good, 401),
                              ('Authorization: Bearer other\r\n' + good, 401)):
             self.assertEqual((code(upstream, fields), code(at, fields)), (want, want), fields)
-        # a line that the two would end at different places goes no further than the edge
-        self.assertEqual(code(at, 'X-Other: a\r' + good + 'Authorization: Bearer other\r\n'), 0)
+        # a line or a head that the two would end at different places goes no further than the edge
+        for fields in ('X-Other: a\r' + good + 'Authorization: Bearer other\r\n', 'Bad Name: x\r\n' + good):
+            self.assertEqual(code(at, fields), 0, fields)
 
     def test_the_pages_proof_passes_through_the_edge_only_with_the_token_file(self):
         tmp = Path(tempfile.mkdtemp())

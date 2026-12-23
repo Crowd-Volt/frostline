@@ -110,8 +110,8 @@ func refuseHost(c net.Conn) {
 // in two ways, one token would be another one here than there.
 var bearer = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/-]+=*$`)
 
-// misspelled is whether a request names a token in any way but the one, or names two. (A carriage return inside a line, where the
-// canvas server's parser would end it, never comes this far: readHead refuses it.)
+// misspelled is whether a request names a token in any way but the one, or names two. (A carriage return inside a line and a blank in a
+// field's name, where the canvas server's parser would end the line or the head, never come this far: readHead refuses them.)
 func misspelled(h *head) bool {
 	named := 0
 	for i, line := range strings.Split(string(h.raw), "\n") {

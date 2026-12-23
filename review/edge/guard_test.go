@@ -257,10 +257,12 @@ func TestATokenHasOneSpelling(t *testing.T) {
 			}
 		}
 	}
-	// the canvas server's parser ends a line at a carriage return: a line with one inside gets no answer at all
+	// the canvas server's parser ends a line at a carriage return, and the head at a field name with a blank: these get no answer at all
 	for name, fields := range map[string]string{
 		"inside another field":       "X-Other: a\r" + good + "Authorization: Bearer other\r\n",
 		"a carriage return after it": "Authorization: Bearer " + token + "\r\r\n",
+		"after a name with a blank":  "Bad Name: x\r\n" + good,
+		"a blank after its name":     "Authorization : Bearer " + token + "\r\n",
 	} {
 		for kind, raw := range kinds {
 			conn, err := net.Dial("tcp", at)
