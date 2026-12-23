@@ -65,8 +65,10 @@ type expectation struct { //nolint:govet // read order
 	watch     *observe.ActivityWatch
 	epoch     time.Time
 	baseNodes []observe.Node
-	// baseLocator is the screen --navigated compares with, and moving a region that kept moving since: it is left out of both.
+	// baseLocator is the screen --navigated compares with, baseCut what was not read of it, and moving a region that kept moving
+	// since: it is left out of both.
 	baseLocator []locator.Node
+	baseCut     *observe.TreeCut
 	moving      *model.Rect
 	timeout     float64
 	width       int
@@ -108,7 +110,7 @@ func (e *expectation) wanted() []string {
 		out = append(out, "the screen changes")
 	}
 	if e.navigated {
-		out = append(out, "another screen (navigated)")
+		out = append(out, navigatedWanted)
 	}
 	return out
 }
@@ -128,7 +130,7 @@ func (e *expectation) arm(ctx context.Context) *service.Failure {
 		if err != nil {
 			return readFailure(err)
 		}
-		e.baseNodes, e.baseLocator = screen.Nodes, screen.Locator
+		e.baseNodes, e.baseLocator, e.baseCut = screen.Nodes, screen.Locator, screen.Cut
 	}
 	return nil
 }
@@ -176,24 +178,30 @@ func (e *expectation) unmet(ctx context.Context, screen *ports.Screen, deadline 
 	return out
 }
 
-// tell adds to the failure what of the screen was not read and how to look again, when a label's entry depends on it.
+// tell adds to the failure what of the screen was not read and how to look again, when an entry depends on it.
 func (e *expectation) tell(f *service.Failure, unmet []string, cut *observe.TreeCut) {
-	if cut == nil {
+	if cut == nil && e.baseCut == nil {
 		return
 	}
 	for _, v := range e.visible {
-		if slices.Contains(unmet, "visible "+observe.PyRepr(v)) {
+		if cut != nil && slices.Contains(unmet, "visible "+observe.PyRepr(v)) {
 			f.With("truncated", encode(true)).Set("next", encode(cut.SearchNext(quote(v))))
 			return
 		}
 	}
 	for _, g := range e.gone {
-		if slices.Contains(unmet, cut.NotProven(g)) {
+		if cut != nil && slices.Contains(unmet, cut.NotProven(g)) {
 			f.With("truncated", encode(true)).Set("next", encode(cut.GoneNext("frostline expect --gone "+quote(g)+containsFlag(e.contains))))
 			return
 		}
 	}
+	if slices.Contains(unmet, e.navUnproven(cut)) {
+		f.With("truncated", encode(true)).Set("next", encode(navUnprovenNext))
+	}
 }
+
+// navUnprovenNext does not say "again": --navigated compares with the screen it finds when it starts, which may be the new one now.
+const navUnprovenNext = `frostline look   (which screen this is); a label of the new screen is the surer check: frostline expect --visible "LABEL"`
 
 // containsFlag is the --contains of a command that asks the same question again.
 func containsFlag(contains bool) string {
@@ -301,8 +309,10 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 		if !changed {
 			unmet = append(unmet, "the screen changes")
 		}
-		if e.navigated && haveScreen && !e.moved(&screen) {
-			unmet = append(unmet, "another screen (navigated)")
+		if e.navigated && haveScreen {
+			if why := e.notMoved(&screen); why != "" {
+				unmet = append(unmet, why)
+			}
 		}
 		if len(unmet) == 0 {
 			waited := clock.Now().Sub(t0)
@@ -317,6 +327,10 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			}
 			if len(e.gone) != 0 && screen.Cut != nil {
 				notes = append(notes, acceptedUnread(screen.Cut))
+				out.set("truncated", true)
+			}
+			if e.navigated && e.allowUnread && e.notProven(&screen) {
+				notes = append(notes, e.unreadOf(screen.Cut)+", so it may be the same screen ("+observe.AllowUnread+" accepts that)")
 				out.set("truncated", true)
 			}
 			if notes != nil {
@@ -344,10 +358,41 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	return nil, f
 }
 
-// moved reports whether screen is another screen than the one armed on.
-func (e *expectation) moved(screen *ports.Screen) bool {
-	was, now := locator.NavOf(locator.Outside(e.baseLocator, e.moving)), locator.NavOf(locator.Outside(screen.Locator, e.moving))
-	return locator.NavChanged(&was, &now, expectNavChanges) != ""
+const navigatedWanted = "another screen (navigated)"
+
+// notMoved is the unmet entry of --navigated when screen is not another one than the one armed on, or "". A part of either that
+// was not read makes the two differ on one and the same screen: then it says that nothing is proven.
+func (e *expectation) notMoved(screen *ports.Screen) string {
+	was, now := e.places(screen)
+	switch {
+	case locator.NavChanged(&was, &now, expectNavChanges) == "":
+		return navigatedWanted
+	case !e.allowUnread && e.notProven(screen):
+		return e.navUnproven(screen.Cut)
+	}
+	return ""
+}
+
+// notProven says that what was not read of the two screens may be all that is different.
+func (e *expectation) notProven(screen *ports.Screen) bool {
+	was, now := e.places(screen)
+	return locator.NavProven(&was, &now, expectNavChanges, e.baseCut == nil, screen.Cut == nil) == ""
+}
+
+func (e *expectation) places(screen *ports.Screen) (was, now locator.NavSnapshot) {
+	return locator.NavOf(locator.Outside(e.baseLocator, e.moving)), locator.NavOf(locator.Outside(screen.Locator, e.moving))
+}
+
+// unreadOf says what was not read: of the screen now (cut), else of the one before.
+func (e *expectation) unreadOf(cut *observe.TreeCut) string {
+	if cut != nil {
+		return "now, " + cut.Unread()
+	}
+	return "before, " + e.baseCut.Unread()
+}
+
+func (e *expectation) navUnproven(cut *observe.TreeCut) string {
+	return navigatedWanted + " (not proven: " + e.unreadOf(cut) + ")"
 }
 
 var evidenceStep = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)

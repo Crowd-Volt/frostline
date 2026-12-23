@@ -5016,7 +5016,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this --gone fails, because the label may be in that part",
+     "help": "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this --gone fails, because the label may be in that part. With --navigated: the two screens count as different although only that part may differ",
      "metavar": null,
      "const": true,
      "reach": "none"
