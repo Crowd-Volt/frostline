@@ -1,4 +1,5 @@
 """The generator's names-first step on a small cache built here: no Apple file, no device."""
+import json
 import mmap
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 
 import dyld_cache as cache
+import test_dyld_cache_cross_mount as xm
 from test_dyld_cache_trie import check_signature, signed_file
 
 BASE = 0x180000000
@@ -121,6 +123,70 @@ class NamesFirst(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shared cache file'):
             cache._names_first(self.d)
         self.assertEqual(self.main.read_bytes(), was)
+
+
+class RenewsAnOlderCache(unittest.TestCase):
+    """The first launch of a kit with this step takes the cache the kit before it built, copies it and moves the names there."""
+    admit, carry = xm.CrossMountCarry.admit, xm.CrossMountCarry.carry
+
+    def setUp(self):
+        xm.CrossMountCarry.setUp(self)
+        gen = dict(self.gen, generator=cache.GENERATOR_BEFORE_NAMES)
+        self.main.chmod(0o600)
+        with self.main.open('r+b') as f, mmap.mmap(f.fileno(), 0) as mm:
+            for i, (name, _, _) in enumerate(cache.image_table(self.main)):
+                header, at = image(name), 0x2000 + 0x400 * i
+                mm[at:at + len(header)] = header
+                struct.pack_into('<Q', mm, 0x800 + 32 * i, BASE + at)
+            cache._refresh_code_directory(mm, set(range(4)))
+        signed_file(self.sub_file(), SUB, 0x4000, b'')
+        for p in (self.main, self.sub):
+            p.chmod(0o444)
+        receipt = json.loads(self.receipt.read_text())
+        receipt.update(generation=gen, files=[{'name': p.name, 'bytes': p.stat().st_size, 'sha256': cache._file_sha256(p)} for p in (self.main, self.sub)])
+        self.receipt.chmod(0o600)
+        self.receipt.write_text(json.dumps(receipt))
+        self.receipt.chmod(0o444)
+        self.donor = self.directory.rename(self.root / cache.key(gen))
+        self.new = dict(gen, generator=cache.GENERATOR, view='the next kit')
+
+    def sub_file(self):
+        self.sub.unlink()
+        return self.sub
+
+    def bytes_of(self, directory):
+        return {p.name: p.read_bytes() for p in directory.rglob('*') if p.is_file()}
+
+    def test_the_copy_has_the_names_first_and_the_older_cache_stays_as_it_is(self):
+        for how, donors in (('the account built it', ()), ('the store published it', (self.donor,))):
+            with self.subTest(how), xm.across(*donors):
+                before, new = self.bytes_of(self.donor), dict(self.new, view=how)
+                result = self.carry(new)
+                self.assertEqual((result['state'], result['renewed'], result['copied']), ('carried', True, bool(donors)))
+                target = self.root / cache.key(new)
+                self.assertEqual(self.admit(new, read_only=True)['matched'], len(cache.HOST) + 1)
+                rows, main = cache.image_table(target / cache.BASE), (target / cache.BASE).read_bytes()
+                for i, (name, _, _) in enumerate(rows):
+                    first = commands(main[0x2000 + 0x400 * i:])[0]
+                    self.assertEqual(first == (ID, command(ID, name)), name not in cache.NAME_STAYS, name)
+                self.assertEqual(json.loads((target / 'receipt.json').read_text())['names_first'], len(rows) - 1)
+                check_signature(self, target / cache.BASE)
+                check_signature(self, target / self.sub.name)
+                self.assertEqual(self.bytes_of(self.donor), before)
+                cache._remove_tree(target)   # the next one would take this one instead
+
+    def test_a_cache_of_this_generator_is_taken_before_an_older_one(self):
+        self.carry(self.new)
+        os.utime(self.donor)   # the older one is newer on disk
+        result = self.carry(dict(self.new, view='and one more'))
+        self.assertEqual((result['from'], result['renewed']), (cache.key(self.new), False))
+
+    def test_an_older_cache_that_would_have_to_move_and_one_of_another_generator_are_built_anew(self):
+        with self.assertRaisesRegex(ValueError, 'older generator'):
+            self.carry(dict(self.new, base_receipt='another seal'))
+        with self.assertRaises(cache.NoDonor):
+            self.carry(dict(self.new, generator='a later one'))
+        self.assertEqual([p.name for p in self.root.iterdir() if '.carry-' in p.name], [])
 
 
 if __name__ == '__main__':
