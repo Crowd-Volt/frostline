@@ -208,16 +208,7 @@ __attribute__((constructor)) static void start(void) { if (fl_first_copy()) puts
     def test_the_runner_builds_it_into_every_library_an_app_loads(self) -> None:
         run = (REPO / "runtime/app-runner/run.py").read_text()
         self.assertIn("observer_o2('log-objects-compile', 'log_objects.m')", run)
-        # an app's extensions and the app under a UI test load no observer, but these two libraries
-        self.assertIn(
-            "['-lobjc', '-framework', 'Foundation'], [xl_obj])",
-            run[run.index("xl_obj = log_objects(") :][:600],
-        )
-        # and there it is linked in, in front of what starts threads while the library loads
-        self.assertIn("objs = [*more, obj]", run)
-        self.assertIn("'/bin/' + name, *objs, '-o', lib", run)
-        self.assertIn("ht_objs, ht_fw = [log_objects('hosted_log_objects.o'", run)
-        self.assertIn("FrostlineHostedTree.dylib', *ht_objs, '-o', ht_lib", run)
+        # the libraries that stand in for the observer: test_app_code_pieces.py
         source = (OBS / "log_objects.m").read_text()
         self.assertIn('getenv("FROSTLINE_LOG_OBJECTS")', source)
         self.assertIn("|| !fl_first_copy()) return;", source)
