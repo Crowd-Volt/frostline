@@ -10801,6 +10801,8 @@ def main(config=DEFAULT_CONFIG):
                 else:   # lab 4 L4-0132: default = lazy with UIKit's AX initialization (the bundles); axlazy says the same
                     env['FROSTLINE_AX_RUNTIME'] = 'bundles'
                     record['accessibility_runtime'] = 'lazy-bundles'
+                if ax_ui.get('ApplicationAccessibilityEnabled') is False:   # off for every app process, not only at this boot (text_input.m ax_runtime_saved_off)
+                    env['FROSTLINE_AX_START_OFF'] = '1'
                 if args.extension_registry:
                     env['LINUX_UI_OBSERVER_EXTENSION_REGISTRY'] = '1'
                 env['LINUX_UI_OBSERVER_STATUS_BAR'] = '1'
