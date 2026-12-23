@@ -728,7 +728,6 @@ def check(mode, paths=()):
     def rest():
         norace_run()
         vet()
-        goru_lane()
 
     parallel = lanes_at_once(env)
     lanes = []
@@ -736,8 +735,8 @@ def check(mode, paths=()):
         lanes.append(lint_lane)
     if mode in ('all', 'tests'):
         lanes += [side_lane, test_lane]
-    # `tests` in three, each for a machine of its own: every step of the two lanes above is in exactly one (test_pr_check_parts.py)
-    lanes += {'pins': [pins], 'race': [race], 'rest': [rest]}.get(mode, [])
+    # `tests` in four, each for a machine of its own: every step of the two lanes above is in exactly one (test_pr_check_parts.py)
+    lanes += {'pins': [pins], 'race': [race], 'rest': [rest], 'jail': [goru_lane]}.get(mode, [])
     if parallel or test_lane not in lanes:
         run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
         run_lanes(lanes, parallel)
@@ -859,9 +858,9 @@ def fuzz(env, execs, override='', at_once=1):
 
 
 if __name__ == '__main__':
-    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'pins', 'race', 'rest', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
-        sys.exit('usage: check.py {all,lint,modules,tests,pins,race,rest,fuzz} | check.py packages FILE.go...   (modules: lint only the Go '
-                 'modules beside canon/go; pins, race and rest: tests in three; packages: lint what the named files, repo-relative, belong to)')
+    if not (len(sys.argv) == 2 and sys.argv[1] in ('all', 'lint', 'modules', 'tests', 'pins', 'race', 'rest', 'jail', 'fuzz') or len(sys.argv) > 2 and sys.argv[1] == 'packages'):
+        sys.exit('usage: check.py {all,lint,modules,tests,pins,race,rest,jail,fuzz} | check.py packages FILE.go...   (modules: lint only the Go '
+                 'modules beside canon/go; pins, race, rest and jail: tests in four; packages: lint what the named files, repo-relative, belong to)')
     try:
         check(sys.argv[1], sys.argv[2:])
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:

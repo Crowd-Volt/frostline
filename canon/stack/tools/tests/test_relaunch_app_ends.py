@@ -5,12 +5,23 @@ app replaced alone that ended was "the relaunched app exited", without a cause.
 Run: python3 -m unittest canon/stack/tools/tests/test_relaunch_app_ends.py"""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+from _scratch import scratch_dir  # noqa: E402
+
+os.environ.setdefault("FROSTLINE_HOME", str(HERE.parents[1]))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-relaunch-ends-"))
+sys.argv = ["frostline"]
+import frostline_core as F  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
 from test_relaunch_interrupted import RelaunchCase  # noqa: E402
 
 TRAPPED = "linux-display real-child pid=%d waited=%d status=85 mono_us=1\n"
@@ -106,6 +117,36 @@ class RelaunchAppEnds(RelaunchCase):
         )
         self.assertTrue(reply["next"].startswith("frostline autopsy"), reply)
         self.assertIsNone(reply["app_ended"], "it speaks of a second start that runs")
+
+    def found_out_now(self, pid: int) -> list[dict[str, Any]]:
+        """what the supervisor writes into the session's record when it finds out now that app PID has ended"""
+        written: list[dict[str, Any]] = []
+        with (
+            mock.patch.object(F, "read_session_raw", side_effect=self.record),
+            mock.patch.object(F, "app_exit_scrubber", return_value=None),
+            mock.patch.object(FRU, "app_exit", side_effect=lambda s, n, *a: {"pid": n}),
+        ):
+            got = F._record_dead_app(
+                self.record(), lambda **kw: written.append(kw), known_pid=pid
+            )
+        self.assertEqual(got, pid)
+        return written
+
+    def test_the_end_of_the_app_it_replaced_is_not_written_after_ready(self) -> None:
+        """MEASURED 12-23, 1 of 8 relaunches: the supervisor asks how the old app ended while the relaunch runs, and is told no. Once it
+        asked in the moment after ready: the next app's session then said that an app had exited, and the tap that was reading the
+        screen ended with stale-session"""
+        child = self.start()
+        self.first_app_ends(child)
+        self.assertEqual(self.found_out_now(4242), [], "while it relaunches")
+        self.starts_again(child)
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        self.assertEqual(self.found_out_now(4242), [], "after it said ready")
+        for ended_itself in (5555, 6666):  # its first start, and the app that runs now
+            [row] = self.found_out_now(ended_itself)
+            self.assertEqual(row["app_exit"]["pid"], ended_itself)
 
 
 if __name__ == "__main__":

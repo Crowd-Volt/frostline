@@ -66,6 +66,7 @@ type server struct {
 	upstreamHost string
 	frontKey     []byte // the account's host token, to vouch for a proof request's Host (front.go); nil: no vouching
 	mu           sync.Mutex
+	joining      sync.Mutex // held while a page's connection is counted and let in (tileLink.join)
 	lanes        int
 	origin       string // the review page's, whose pages may open connections too
 	verbose      bool

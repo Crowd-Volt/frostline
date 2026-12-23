@@ -170,11 +170,57 @@ int main(void) {
             self.run_program(program.replace("@CREATE@", body("create"))), ""
         )
 
-    def test_the_runner_builds_it_into_the_observer(self) -> None:
+    def test_of_two_copies_in_a_process_one_works(self) -> None:
+        """An extension loads two of our libraries. `protected`: a library sees its own mark and others find it, as always on iOS."""
+        copy = """
+#include <stdio.h>
+#include "first_copy.h"
+FL_FIRST_COPY(the_mark)
+__attribute__((constructor)) static void start(void) { if (fl_first_copy()) puts(NAME); }
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            d = Path(folder)
+            header = (OBS / "first_copy.h").read_text()
+            self.assertEqual(header.count('visibility("default")'), 1)
+            (d / "first_copy.h").write_text(header.replace('"default"', '"protected"'))
+            (d / "copy.c").write_text(copy)
+            (d / "main.c").write_text("int main(void) { return 0; }")
+            both = [d / "libone.so", d / "libtwo.so"]
+            cc = [
+                shutil.which("clang") or "cc",
+                "-D_GNU_SOURCE",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(d),
+            ]
+            for lib in both:
+                name = f'-DNAME="{lib.stem}"'
+                build = [*cc, "-shared", "-fPIC", name]
+                subprocess.run([*build, d / "copy.c", "-o", lib], check=True)
+            for order in both, both[::-1]:
+                link = ["-Wl,--no-as-needed", *order, f"-Wl,-rpath,{d}"]
+                subprocess.run([*cc, d / "main.c", *link, "-o", d / "app"], check=True)
+                said = subprocess.run([d / "app"], capture_output=True, text=True)
+                self.assertEqual(said.stdout, order[0].stem + "\n")
+
+    def test_the_runner_builds_it_into_every_library_an_app_loads(self) -> None:
         run = (REPO / "runtime/app-runner/run.py").read_text()
         self.assertIn("observer_o2('log-objects-compile', 'log_objects.m')", run)
+        # an app's extensions and the app under a UI test load no observer, but these two libraries
+        self.assertIn(
+            "['-lobjc', '-framework', 'Foundation'], [xl_obj])",
+            run[run.index("xl_obj = log_objects(") :][:600],
+        )
+        # and there it is linked in, in front of what starts threads while the library loads
+        self.assertIn("objs = [*more, obj]", run)
+        self.assertIn("'/bin/' + name, *objs, '-o', lib", run)
+        self.assertIn("ht_objs, ht_fw = [log_objects('hosted_log_objects.o'", run)
+        self.assertIn("FrostlineHostedTree.dylib', *ht_objs, '-o', ht_lib", run)
         source = (OBS / "log_objects.m").read_text()
         self.assertIn('getenv("FROSTLINE_LOG_OBJECTS")', source)
+        self.assertIn("|| !fl_first_copy()) return;", source)
         self.assertLess(
             source.index("!movable(site[i])"), source.index("fl_entry_write(site")
         )

@@ -1926,7 +1926,8 @@ OWN_PART = {'msl': 'runtime/indium-metal/msl'}
 SUITE_PARTS = ('python', *OWN_PART)   # the kinds of part that run suites
 PARTS = {   # name -> (kind, this part's number, how many share the kind's work)
     'lint': ('lint', 1, 1),             # --lint, then the fast pre-check that --tests starts with (gofmt, and Ruff outside the lint roots)
-    'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, the jail's own suite, every fuzz target
+    'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, every fuzz target
+    'go-jail': ('go-jail', 1, 1),       # the jail's own suite, when one of its inputs changed (goru_input): with go-rest it took 270 s
     'go-pins': ('go-pins', 1, 1),       # canon/stack/kit/go-pins.sh
     **{f'go-race-{k}': ('go-race', k, RACE_PARTS) for k in range(1, RACE_PARTS + 1)},     # go test -race, dealt by package
     **{f'python-{k}': ('python', k, PYTHON_PARTS) for k in range(1, PYTHON_PARTS + 1)},   # the other suites, dealt by test file

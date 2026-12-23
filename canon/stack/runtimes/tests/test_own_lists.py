@@ -155,10 +155,14 @@ class Derived(unittest.TestCase):
         import launch
         runtimes = load('frostline_runtimes_kit', self.kit.home / 'stack/tools/frostline_runtimes.py')
         recipe = {'runtime_base': {}, **{k: {'receipt_sha256': 'of 26.5'} for k in ('additions', 'additions_glass', 'additions_car')}}
+        machine = self.kit.machine()
         with mock.patch.object(launch, 'FL_HOME', self.kit.home), mock.patch.dict(sys.modules, {'frostline_runtimes': runtimes}):
-            bound, _ = launch.runtime_bound(recipe, self.kit.machine(), D.FAKE)
+            bound, _ = launch.runtime_bound(recipe, machine, D.FAKE)
+            del machine['runtimes'][D.FAKE]['derived']['font']   # no file of the kit says that this runtime has a font: the made list does
+            with self.assertRaisesRegex(SystemExit, 'lacks its font files on this box: run `frostline setup --key ' + D.FAKE):
+                launch.runtime_bound(recipe, machine, D.FAKE)
         self.assertEqual({k: v for k, v in bound.items() if k != 'runtime_base'},
-                         {'additions_glass': {'receipt_sha256': derived['additions-glass']['receipt_sha256']}})   # and no tree of 26.5
+                         {'additions_glass': {'receipt_sha256': derived['additions-glass']['receipt_sha256']}, 'view_trees': ['font']})   # none of 26.5's
 
     def test_a_file_that_is_not_the_descriptors_is_refused(self):
         font = self.kit.cache / 'runtimes' / D.FAKE / 'RuntimeRoot/System/Library/Fonts/Core/SFUI.ttf'

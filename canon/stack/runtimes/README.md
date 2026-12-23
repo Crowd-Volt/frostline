@@ -77,6 +77,10 @@ A change that adds or edits such a line renews the baseline, once each new numbe
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
 
+`dyld_cache.mode` says where a launch gets its libraries: `optional` (26.5: files, and a cache Frostline builds from them), or `required`
+(27.2: they exist only in the cache the runtime brings, `dyld_cache.uuid`; a launch without that cache is refused). `required` and the
+capability `libdyld_in_prebuilt_cache_only` must agree, and `own_cache()` is what a caller asks.
+
 `pins.font` (optional, `relative`, `sha256`, `size` of `SFUI.ttf`) says that a runtime brings every file of Apple's itself. Such a runtime
 needs only Frostline's own files from the kit, and no list of its own in the repository: `own_lists` in `canon/stack/tools/frostline_runtimes.py`
 makes its two launch inputs, `font` and `additions-glass`, from the default runtime's list and this descriptor. `frostline setup --key` derives
