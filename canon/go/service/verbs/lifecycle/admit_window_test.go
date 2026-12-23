@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/domain/domaintest"
 	"frostline/domain/load"
 )
 
@@ -131,6 +132,7 @@ func TestAStartIsJudgedWithNoWindowUnlessOneCouldChangeTheAnswer(t *testing.T) {
 
 // Whatever the box, an answer given with no window is the one a window would have given: the same start let in or the same reason.
 func TestAnAnswerWithNoWindowIsTheWindowsAnswer(t *testing.T) {
+	domaintest.NoneStarted(t)
 	r := rand.New(rand.NewPCG(20261223, 1)) //nolint:gosec // a repeatable test
 	c := rand.New(rand.NewPCG(20261223, 2)) //nolint:gosec // whose CPU limit it is, drawn apart
 	states := []string{"ready", "ready", "ready", "booting", "launching", "relaunching", "launch-pending"}

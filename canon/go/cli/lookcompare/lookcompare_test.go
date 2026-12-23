@@ -16,6 +16,7 @@ import (
 	"frostline/cli/frontargs"
 	"frostline/cli/lookcompare"
 	"frostline/cli/lookdiff"
+	"frostline/domain/domaintest"
 	"frostline/schema"
 )
 
@@ -348,6 +349,7 @@ func TestLabelMaskTakesOneControlMadeOfTwoButtons(t *testing.T) {
 
 // A mask is rounded outward to the pixels of the compared picture, not to whole points first.
 func TestNativeMaskHidesOnlyThePixelsItNames(t *testing.T) {
+	domaintest.NoneStarted(t)
 	path := baseline(t, blank(1206, 2622))
 	mask := []string{"--compare", path, "--mask", "20.9,200,0.2,0.2"} // native columns 62 and 63, row 600
 	passes(t, run(t, showing(blank(1206, 2622).set(62, 600, rgb{0, 0, 0}).set(63, 600, rgb{0, 0, 0})), true, mask...))
@@ -389,6 +391,7 @@ func TestLabelMaskRefusals(t *testing.T) {
 
 // Every device the product has can be compared, in points and native, upright and on its side, and its masks reach its own edges.
 func TestEveryDeviceCompares(t *testing.T) {
+	domaintest.NoneStarted(t)
 	for _, s := range schema.Screens {
 		for _, k := range []int{1, s.Scale} {
 			for _, side := range []bool{false, true} {

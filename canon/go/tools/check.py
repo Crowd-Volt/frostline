@@ -883,6 +883,12 @@ NORACE_TESTS = {
     'TestATarBombIsRefusedAtTheEntryThatCrossesTheLine': ('adapters/appstore', 'extracts a tar bomb: 7.4/4.6 under -race, 0.5/0.2'),
     'TestMoreEscapeShapesAreRefusedOrHarmless': ('adapters/appstore', 'extracts escape shapes: 6.6/3.0 under -race, 2.2/0.2'),
     'TestAZipOfMillionsOfFoldersIsRefusedEarly': ('adapters/appstore', 'reads a 50,000-name zip: 2.8/1.5 under -race, 0.6/0.3'),
+    # MEASURED 2026-12-23 on a loaded 8-CPU arm64 box held to two CPUs (wall s, under -race then without): each was over half of its package,
+    # and each package was the longest of its race part.
+    'TestEveryDeviceCompares': ('cli/lookcompare', 'compares 1x and native pictures of every device: 184 under -race, 15'),
+    'TestNativeMaskHidesOnlyThePixelsItNames': ('cli/lookcompare', 'compares native pictures pixel by pixel: 38 under -race, 3'),
+    'TestAnAnswerWithNoWindowIsTheWindowsAnswer': ('service/verbs/lifecycle', 'asks 600 made-up boxes twice each: 238 under -race, 31'),
+    'TestFlowRunsKeepTheirFoldersUnderAByteBound': ('adapters/sqlite', 'writes flow runs past their byte bound: 175 under -race, 21'),
 }
 
 
