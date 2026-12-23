@@ -1,5 +1,5 @@
 {
- "_doc": "Seconds each test file (suites) and each TestCase class (classes) took on GitHub's arm64 machine in one run of every part, 2026-12-23; cpu: the CPU seconds of each file in the same run; mem: the MB its process tree held at most. pr_check.py deals the files to the Python parts by these and cuts a long file by its classes. A file without a record is sized by its bytes, so a new test needs none. Rewrite it when the parts drift apart: python3 canon/ci/pr_check.py --local --tests --record-durations",
+ "_doc": "Seconds each test file (suites) and each TestCase class (classes) took on GitHub's arm64 machine in one run of every part, 2026-12-23; cpu: the CPU seconds of each file in the same run; mem: the MB its process tree held at most (NAME@I/K: piece I of a file cut into K; a piece without a line counts as its file). pr_check.py deals the files to the Python parts by these and cuts a long file by its classes. A file without a record is sized by its bytes, so a new test needs none. Rewrite it when the parts drift apart: python3 canon/ci/pr_check.py --local --tests --record-durations",
  "suites": {
   "canon/ci": {
    "test_action": 29.8,
@@ -1166,7 +1166,14 @@
    "test_wishlist_r6": 136
   },
   "review": {
-   "test_edge": 1096,
+   "test_edge": 1200,
+   "test_edge@0/7": 120,
+   "test_edge@1/7": 210,
+   "test_edge@2/7": 440,
+   "test_edge@3/7": 450,
+   "test_edge@4/7": 1200,
+   "test_edge@5/7": 120,
+   "test_edge@6/7": 120,
    "test_live": 217,
    "test_node": 600
   },

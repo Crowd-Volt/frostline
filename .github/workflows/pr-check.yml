@@ -33,7 +33,8 @@ jobs:
           # preprocessor (test_flmsl_trust.HostileClang, PrecompiledPrelude). Without them the worker answers "transient".
           packages="zstd python3-pil python3-numpy bubblewrap strace clang-19 llvm-19"
           case "$PR_CHECK_PART" in   # canon/ci/test_tools.py says what each is for, and refuses to run without it
-            python-*) packages+=" libnss3 libnspr4 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libdrm2 libxrandr2 libgbm1";;
+            # (ffmpeg: the recorder's tests encode real videos; without it they skip, and a skip for that reason fails the part)
+            python-*) packages+=" ffmpeg libnss3 libnspr4 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libdrm2 libxrandr2 libgbm1";;
             msl) packages+=" llvm-19-dev libclang1-19 spirv-tools cmake ninja-build libvulkan-dev";;
           esac
           sudo apt-get install -y -q --no-install-recommends $packages || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $packages; }
@@ -107,12 +108,6 @@ jobs:
     env: {PR_CHECK_PART: python-3}
     steps: *part
     outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
-  python-4:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    env: {PR_CHECK_PART: python-4}
-    steps: *part
-    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
   msl:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
@@ -123,7 +118,7 @@ jobs:
     # pr_check.py passes it only when every part it knows is listed here and ended in exactly "success".
     name: lint + CLI unit tests
     if: always()
-    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, go-race-5, python-1, python-2, python-3, python-4, msl]
+    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, go-race-5, python-1, python-2, python-3, msl]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
