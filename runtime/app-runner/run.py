@@ -3213,13 +3213,13 @@ def _cost(st):   # what a file takes from the quota: one entry and its blocks; a
 
 
 def _cache_use(top, deadline):
-    """what the caches in TOP take. A walk the DEADLINE cuts counts as full; so does a folder closed to this account, which a phone may
-    have made in a held cache and which hides what it holds"""
+    """what the caches in TOP take. A walk the DEADLINE cuts counts as full; so does a folder that cannot be looked into, which a phone
+    may have made in a held cache: one closed to this account, or behind more letters than a path may have"""
     use = 0
 
     def unread(error):
         nonlocal use
-        if isinstance(error, PermissionError):
+        if not isinstance(error, FileNotFoundError):
             use = DEVICE_CACHE_QUOTA + 1
     for d, dirs, files in os.walk(top, onerror=unread):
         if time.monotonic() > deadline:

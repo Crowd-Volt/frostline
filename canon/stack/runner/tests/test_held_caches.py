@@ -6,6 +6,7 @@ import contextlib
 import ctypes
 import errno
 import importlib.util
+import io
 import json
 import os
 import select
@@ -58,7 +59,7 @@ class World:
 
     def __init__(self, tmp, memory=True):
         import frostline_mount as fm
-        self.fm, self.state = fm, Path(tmp) / 'state'
+        self.fm, self.state, self.uid = fm, Path(tmp) / 'state', os.getuid()
         self.store, self.geo = self.state / 'appdata' / APP, self.state / 'appdata' / APP / 'geo-cache'
         self.p = self.state / DEVICE / 'p'
         self.home = self.p / 'Users/runner'
@@ -72,11 +73,14 @@ class World:
         fm.MADE.clear()
 
     def verb(self, *argv):
-        with contextlib.redirect_stderr(sys.stdout if '-v' in sys.argv else open(os.devnull, 'w')):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
             try:
-                return int(self.fm.mount_verb(list(argv), self.state, os.getuid(), os.getgid()) or 0)
+                return int(self.fm.mount_verb(list(argv), self.state, self.uid, os.getgid()) or 0)
             except SystemExit as stop:
                 return int(stop.code or 0)
+            finally:
+                self.said = said.getvalue()
 
     def folders(self):
         """both ends of both caches, with a list and a map file on disk"""
@@ -145,6 +149,57 @@ def probe_the_folder_on_disk_is_the_phones_own(w):
     assert sorted(w.mounts()) == ['p'] and os.listdir(w.list) == ['private']   # the phone's plain folder again
     assert [w.hold(), w.hold('maps'), w.verb('umount', str(w.p)), w.mounts()] == [0, 0, 0, {}]   # the teardown takes all with it
     assert (w.geo / 'trustd/valid.sqlite3').read_text() == 'list'
+
+
+def probe_each_check_of_the_mount_refuses_by_itself(w):
+    """the words say which one it was: with one of them gone, a later one would still refuse most of these"""
+    w.folders()
+
+    def why(*argv, **named):
+        assert w.hold(*argv, **named) == 2, named
+        return w.said.partition('refused: ')[2]
+    for named in (dict(cache='geod'), dict(name='dev1/.com.a.lock'), dict(name='dev1/../dev1'), dict(device='dn-0123abcde')):
+        shutil.copytree(w.state / DEVICE, w.state / 'dn-0123abcde', dirs_exist_ok=True)   # there, and still no name of a phone
+        assert why(**named).startswith('hold ') and 'not trustd or maps, DEVICE/APP, dn-<8 hex>' in w.said, w.said
+    w.uid += 1
+    assert why().startswith('hold runs as the account only'), w.said
+    w.uid -= 1
+    os.chmod(w.geo / 'trustd', 0o720)
+    assert 'may be written by others' in why()
+    os.chmod(w.geo / 'trustd', 0o700)
+    (w.geo / 'trustd/private').symlink_to(w.state)
+    with mock.patch.object(w.fm, 'bind_flags_fd', side_effect=AssertionError('something was attached first')):
+        assert why().startswith('private: ')
+    (w.geo / 'trustd/private').unlink()
+    fd = os.open(w.list, os.O_RDONLY)
+    with contextlib.redirect_stderr(io.StringIO()) as said:
+        try:
+            w.fm.open_own(fd, 'private', os.getuid() + 1)
+            raise AssertionError('a folder of another owner was taken')
+        except SystemExit:
+            assert 'not a directory owned by' in said.getvalue(), said.getvalue()
+    os.close(fd)
+    assert w.hold('maps') == 0 and 'holds another mount' in why('maps')
+    real = w.fm.bind_flags_fd
+
+    def moved_away(sfd, tfd, flags):   # what has the name after the mount is not the folder that was mounted
+        rc = real(sfd, tfd, flags)
+        os.rename(w.home / 'private/var/protected', w.home / 'private/var/away')
+        w.list.mkdir(parents=True)
+        return rc
+    with mock.patch.object(w.fm, 'bind_flags_fd', moved_away):
+        assert w.hold() != 0
+    assert str(w.list) not in w.fm.MADE
+
+
+def probe_a_file_of_another_owner_is_a_fault(w):
+    r = runner()
+    w.folders()
+    fd = os.open(w.geo / 'trustd', os.O_RDONLY)
+    assert r.held_cache_fault(fd) is None
+    with mock.patch.object(os, 'getuid', return_value=os.getuid() + 1):
+        assert 'no plain file or folder of this account: valid.sqlite3' in r.held_cache_fault(fd)
+    os.close(fd)
 
 
 def probe_what_is_refused_leaves_nothing_mounted(w):
@@ -411,10 +466,19 @@ def probe_what_a_phone_hides_is_emptied_while_it_runs(w):
         (w.list / 'y').write_text('')
         w.list.chmod(0)
 
+    def behind_long_names():   # more letters than a path may have
+        at = os.open(w.list, os.O_RDONLY)
+        for _ in range(30):
+            os.mkdir('n' * 200, 0o700, dir_fd=at)
+            at, above = os.open('n' * 200, os.O_RDONLY, dir_fd=at), at
+            os.close(above)
+        os.truncate(os.open('big', os.O_CREAT | os.O_WRONLY, dir_fd=at), 2 << 30)
+        os.close(at)
+
     def deep():
         nest(w.list, 1500)
         os.truncate(os.open(w.list / 'big', os.O_CREAT | os.O_WRONLY), 2 << 30)
-    for hide in (closed, closed_itself, deep):
+    for hide in (closed, closed_itself, behind_long_names, deep):
         assert look(w, r) == [], hide
         hide()
         got = look(w, r)
