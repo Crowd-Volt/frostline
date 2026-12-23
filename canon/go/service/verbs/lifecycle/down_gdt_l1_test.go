@@ -58,6 +58,33 @@ func TestForegroundLiveCountsAnyLiveDeviceButTheBackgroundOne(t *testing.T) {
 	}
 }
 
+// A recording waits for a machine without a device that is up. The warm pool's standby does not count until somebody takes it.
+func TestDeviceUpLeavesOutTheStandbysNobodyTook(t *testing.T) {
+	rec := func(rest string) string {
+		return `{"id":"s1","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5` + rest + `}`
+	}
+	for name, c := range map[string]struct {
+		docs map[string]string
+		want bool
+	}{
+		"none":                  {nil, false},
+		"a running device":      {map[string]string{"d1": rec(`,"state":"ready"`)}, true},
+		"a free standby":        {map[string]string{"p1": rec(`,"state":"standby","standby":{"pool":true}`)}, false},
+		"a standby being made":  {map[string]string{"p1": rec(`,"state":"launching","standby":{"pool":true,"claimed_at":null}`)}, false},
+		"a standby taken":       {map[string]string{"p1": rec(`,"state":"ready","standby":{"pool":true,"claimed_at":1099}`)}, true},
+		"beside a free standby": {map[string]string{"p1": rec(`,"state":"standby","standby":{"pool":true}`), "d1": rec(`,"state":"ready"`)}, true},
+		"the background device": {map[string]string{bgDevice: rec(`,"state":"ready"`)}, false},
+		"an ended device":       {map[string]string{"d1": rec(`,"state":"ended"`)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := gdtL1Reads(t, c.docs)
+			if got, err := r.DeviceUp(context.Background()); err != nil || got != c.want {
+				t.Fatalf("DeviceUp = %v, %v; want %v", got, err, c.want)
+			}
+		})
+	}
+}
+
 func TestForegroundLiveAnswersTheStoreError(t *testing.T) {
 	r := gdtL1Reads(t, nil)
 	boom := errors.New("store down")

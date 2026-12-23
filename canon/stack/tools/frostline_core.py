@@ -2784,6 +2784,16 @@ def _order_stale_edit(fn):
     return _ra_json_edit('.stale', fn, list)
 
 
+def _order_stale() -> list[dict[str, Any]]:
+    """the queue for who only looks (`status`, `wait`, a `down`): it is replaced whole, so this takes no lock and makes no file"""
+    ra = readahead_dir()
+    try:
+        items = json.loads((ra / '.stale.json').read_text()) if ra is not None else []
+    except (OSError, ValueError):
+        return []
+    return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+
 def _ra_json_edit(name, fn, kind):
     """lab 4 L4-0133 (L4-0134: any readahead/NAME.json of KIND list or dict): read-modify-write under readahead/.stale.lock"""
     ra = readahead_dir()
@@ -2868,7 +2878,7 @@ def _order_check(s, a):
 def _order_fg_record(app, variant):
     """lab 4 L4-0140: True when this launch should record APP's order record itself: it is queued stale for the cache it maps
     ('generation' or 'cache'), so replaying it reads a cache the launch does not use. The background pass waits for a quiet host
-    (20 s without a foreground session), which back-to-back cold launches never give it (lab 3 v48: 5 launches, never
+    (REORDER_QUIET_S without a foreground session), which back-to-back cold launches never give it (lab 3 v48: 5 launches, never
     rewritten), so the next foreground launch records instead: one launch without prefetch, then the record is current.
     FROSTLINE_ORDER_FG_RECORD=off leaves it to the background pass."""
     if not app or os.environ.get('FROSTLINE_ORDER_FG_RECORD', 'on') == 'off' or os.environ.get('FROSTLINE_BG_REORDER', 'on') == 'off':
@@ -14541,12 +14551,12 @@ class _ForegroundSince:
         return self.seen
 
 
-BG_DUE = AGENT_ROOT / 'bgcache.due'   # a recording is due: {"at", "why"}. The core looks once a minute (Stopper.StartDue)
+BG_DUE = AGENT_ROOT / 'bgcache.due'   # a recording is due: {"at", "why", "quiet_s"}. The core looks once a minute (Stopper.StartDue)
 
 
 def _order_due(at: float, why: str) -> dict[str, Any]:
     """note that recordings are due AT. Nobody waits for it: no process, no lock"""
-    due = {'at': round(at, 1), 'why': why}
+    due = {'at': round(at, 1), 'why': why, 'quiet_s': REORDER_QUIET_S}   # quiet_s: by how much the core moves it while a device is up
     with contextlib.suppress(OSError):
         AGENT_ROOT.mkdir(parents=True, exist_ok=True)
         tmp = BG_DUE.with_name(f'bgcache.due.{os.getpid()}')
@@ -14576,7 +14586,7 @@ def _order_work() -> tuple[str, str, str, list[str]] | None:
         return app, variant, 'reorder pending (%d apps)' % len(n), n
     # lab 4 L4-0133. w2-prewarm-order: not for items the pass leaves to their app's next launch (key 'none', _bg_restale_items);
     # they started a job that did nothing at every `down` (team box 12-07: two of 12-05, of app copies not launched since)
-    stale = [x for x in _order_stale_edit(lambda items: items) if x.get('key') != 'none']
+    stale = [x for x in _order_stale() if x.get('key') != 'none']
     if stale:
         return stale[0]['app'], stale[0].get('variant') or '', 'stale order records (%d)' % len(stale), [Path(str(x['app'])).name for x in stale]
     why = _kbd_needed()   # lab 6: an install whose generation was admitted before this kit recorded keyboards
@@ -14604,9 +14614,9 @@ def _bg_due() -> dict[str, Any] | None:
     try:
         due = json.loads(BG_DUE.read_text())
         at = float(due['at'])
-    except (OSError, ValueError, LookupError, TypeError):
+        work = _order_work()
+    except (OSError, ValueError, LookupError, TypeError):   # what is due is a remark: it never breaks `status`
         return None
-    work = _order_work()
     return {'at': at, 'in_s': round(max(0.0, at - time.time())), 'why': str(due.get('why') or ''), 'apps': work[3]} if work else None
 
 

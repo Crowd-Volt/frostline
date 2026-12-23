@@ -216,7 +216,7 @@ class KickAfterDown(Fixture):
                 DEVICE="d1",
                 _bg_busy=lambda: False,
                 _bg_record=lambda: {"state": "done", "app": "/s"},
-                _order_stale_edit=lambda fn: list(stale),
+                _order_stale=lambda: list(stale),
                 _kbd_needed=lambda: None,
             ),
             mock.patch.object(

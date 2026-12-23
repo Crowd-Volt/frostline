@@ -416,7 +416,7 @@ class CapturePass(unittest.TestCase):
                 DEVICE="d1",
                 _bg_busy=lambda: False,
                 _bg_record=lambda: {"state": "done", "app": "/s"},
-                _order_stale_edit=lambda fn: [],
+                _order_stale=lambda: [],
             ),
             mock.patch.object(
                 F, "_cache_spawn", return_value={"state": "building"}

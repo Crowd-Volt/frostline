@@ -200,12 +200,26 @@ func psFailure(c *service.Request, class service.Class, message, next string) se
 
 // ForegroundLive is frostline_core._bg_fg_live: a session of any device but the background one is booting or running.
 func (r *Reads) ForegroundLive(ctx context.Context) (bool, error) {
+	return r.anyLive(ctx, func(*stored) bool { return true })
+}
+
+// DeviceUp is frostline_core._fg_quiet's rule for a device that is up: as ForegroundLive, without the warm pool's standbys nobody took
+// (_free_standby).
+func (r *Reads) DeviceUp(ctx context.Context) (bool, error) {
+	return r.anyLive(ctx, func(s *stored) bool {
+		standby := obj(s.doc, "standby")
+		claimed, _ := fnum(standby, "claimed_at")
+		return len(standby) == 0 || claimed != 0
+	})
+}
+
+func (r *Reads) anyLive(ctx context.Context, counts func(*stored) bool) (bool, error) {
 	all, err := r.load(ctx)
 	if err != nil {
 		return false, err
 	}
 	for _, s := range all {
-		if s.key != bgDevice && s.alive && !terminal(str(s.doc, "state")) {
+		if s.key != bgDevice && s.alive && !terminal(str(s.doc, "state")) && counts(s) {
 			return true, nil
 		}
 	}

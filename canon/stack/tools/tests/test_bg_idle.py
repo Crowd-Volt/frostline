@@ -167,6 +167,7 @@ class Due(unittest.TestCase):
             ("readahead_dir", lambda: ra),
             ("stored_sessions", lambda *_a: self.sessions),
             ("supervisor_alive", lambda s: s.get("state") == "ready"),
+            ("_order_stale", lambda: list(self.stale)),
             ("_order_stale_edit", lambda _fn: list(self.stale)),
             ("_kbd_needed", lambda: None),
             ("_setup_order_apps", lambda: []),
@@ -336,6 +337,15 @@ class Due(unittest.TestCase):
         self.pending()  # an `up` recorded it meanwhile
         self.assertIsNone(now())
         self.assertEqual((self.spawned, self.noted()), ([], None))
+
+    def test_a_queue_that_cannot_be_locked_or_read_never_breaks_status(self) -> None:
+        F._order_due(time.time() + 100, "x")
+        self.assertIn("due", F._background_state())
+        full = mock.Mock(side_effect=OSError(24, "Too many open files"))
+        with mock.patch.object(F, "_order_stale_edit", full):  # it takes no lock
+            self.assertIn("due", F._background_state())
+        with mock.patch.object(F, "_order_work", full):
+            self.assertNotIn("due", F._background_state())
 
     def test_a_note_that_does_not_read_is_no_recording(self) -> None:
         for text in ("", "[]", '{"why": "x"}', '{"at": null}'):

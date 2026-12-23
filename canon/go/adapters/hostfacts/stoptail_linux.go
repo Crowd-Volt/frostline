@@ -723,18 +723,33 @@ func (s *Stopper) AfterUp(ctx context.Context, as ports.RunAs) {
 // orderDueMax is the latest a recording is ever noted ahead (frostline_core.REORDER_QUIET_S is 300 s); past it the clock went back.
 const orderDueMax = time.Hour
 
-// StartDue implements ports.DueStarter: it reads the noted time (AGENT/bgcache.due, frostline_core.BG_DUE).
+// StartDue implements ports.DueStarter: it reads the noted time (AGENT/bgcache.due, frostline_core.BG_DUE). While a device is up it
+// moves that time itself, by the pause the note asks for: the job would start a Python process only to do the same.
 func (s *Stopper) StartDue(ctx context.Context) {
 	if s.Jobs == nil {
 		return
 	}
-	at := readJSON(filepath.Join(s.agent(), "bgcache.due"))["at"]
-	if at == nil {
+	path := filepath.Join(s.agent(), "bgcache.due")
+	due := readJSON(path)
+	if due == nil || due["at"] == nil {
 		return
 	}
-	if ahead := num(at) - float64(s.now().UnixNano())/1e9; ahead <= 0 || ahead > orderDueMax.Seconds() {
-		s.StartJob(ctx, ports.RunAs{}, ports.JobOrderDue)
+	now := float64(s.now().UnixNano()) / 1e9
+	if ahead := num(due["at"]) - now; ahead > 0 && ahead <= orderDueMax.Seconds() {
+		return
 	}
+	up, err := s.Records.DeviceUp(ctx)
+	if err != nil { // no answer from the store is never a quiet host: the next minute asks again
+		return
+	}
+	if quiet := num(due["quiet_s"]); up && quiet > 0 {
+		later := map[string]any{"at": math.Round((now+quiet)*10) / 10, "why": "a device is up", "quiet_s": due["quiet_s"]}
+		if b, err := json.Marshal(later); err == nil {
+			_ = replace(path, ".bgcache.due.*", b) // not written: the next minute does it
+		}
+		return
+	}
+	s.StartJob(ctx, ports.RunAs{}, ports.JobOrderDue)
 }
 
 // StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, or a due retention pass, ports.JobRetention), one
