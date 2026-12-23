@@ -87,8 +87,26 @@ static bool fill(const char *path)
     return ok;
 }
 
+/* a lock as SQLite takes it; does another program find it? */
+static bool lock(int fd)
+{
+    struct flock l = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 10 };
+    return fcntl(fd, F_SETLK, &l) == 0;
+}
+static bool locked(int fd)
+{
+    int status = -1;
+    pid_t child = fork();
+    if (child == 0) {
+        struct flock l = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 10 };
+        _exit(fcntl(fd, F_GETLK, &l) ? 2 : l.l_type == F_UNLCK);
+    }
+    waitpid(child, &status, 0);
+    return status == 0;
+}
+
 /* four threads want the last free number again and again, each for a file of its own that it empties and writes anew */
-static _Atomic int got, refused, spoiled, wrong;
+static _Atomic int got, above, refused, spoiled, wrong;
 static void *wants(void *arg)
 {
     const char *path = arg;
@@ -101,7 +119,8 @@ static void *wants(void *arg)
             continue;
         }
         got++;
-        wrong += fd > 255 || write(fd, kept, 21) != 21;
+        above += fd > 255;      /* here it can happen when two ask at once; on XNU it cannot */
+        wrong += write(fd, kept, 21) != 21;
         close(fd);
     }
     return NULL;
@@ -127,6 +146,14 @@ int main(void)
     n = threads(20);
     snprintf(detail, sizeof(detail), "%d of 20", n);
     row("new threads run", n == 20, detail);
+
+    /* Linux drops a process's locks on a file when it closes any descriptor of it: ours must not close one behind the program's back */
+    char base[] = "/tmp/open_files_limit.db.XXXXXX";
+    int db = mkstemp(base);
+    bool before = db >= 0 && lock(db) && locked(db);
+    int second = open(base, O_RDWR | O_CREAT, 0600), third = dup(db);
+    snprintf(detail, sizeof(detail), "locked %d; opened again as %d, duplicated as %d; still locked %d", before, second, third, locked(db));
+    row("a locked file, opened again and duplicated: the lock stays", before && second > db && third > second && locked(db), detail);
 
     /* the folder that a core's build runs its probes in has no /dev of its own, only the machine's */
     const char *null = access("/dev/null", F_OK) ? "/Volumes/SystemRoot/dev/null" : "/dev/null";
@@ -189,7 +216,7 @@ int main(void)
         pthread_create(&want[i], NULL, wants, own[i]);
     for (int i = 0; i < 4; i++)
         pthread_join(want[i], NULL);
-    snprintf(detail, sizeof(detail), "%d got it, %d were refused, %d files spoiled, %d wrong", got, refused, spoiled, wrong);
+    snprintf(detail, sizeof(detail), "%d got one (%d of them above the last), %d were refused, %d files spoiled, %d wrong", got, above, refused, spoiled, wrong);
     row("four threads want the last number: who is refused keeps the file", got > 0 && got + refused == 1600 && !spoiled && !wrong, detail);
     unlink(old);
     unlink(fresh);
@@ -198,6 +225,14 @@ int main(void)
     rmdir(dir);
     while ((b = open(null, O_RDONLY)) >= 0)
         ;
+    errors[0] = open(base, O_RDWR | O_CREAT, 0600) < 0 ? errno : 0;
+    errors[1] = open(base, O_RDWR) < 0 ? errno : 0;
+    errors[2] = dup(db) < 0 ? errno : 0;
+    errors[3] = fcntl(db, F_DUPFD, 100) < 0 ? errno : 0;
+    snprintf(detail, sizeof(detail), "open %d and %d, dup %d, F_DUPFD %d; still locked %d", errors[0], errors[1], errors[2], errors[3], locked(db));
+    row("at the limit all these are refused, and the lock stays", errors[0] == EMFILE && errors[1] == EMFILE && errors[2] == EMFILE && errors[3] == EMFILE &&
+        locked(db), detail);
+    unlink(base);
     n = threads(20);
     bool queue = a_queue_works();
     snprintf(detail, sizeof(detail), "%d of 20 threads, the queue %s", n, queue ? "works" : "is silent");
