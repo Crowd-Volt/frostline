@@ -65,6 +65,9 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// ServeWarning is what this account's serve warns about the address it listens on (a private address can be a cloud VM's
 	// public address's 1:1 NAT target), as doctor shows it; "" or nil: no row.
 	ServeWarning func() string
+	// CutInstall says that the last install of a kit stopped before its end, and the command that finishes it, as doctor shows it; "" or
+	// nil: no row.
+	CutInstall func() (saw, fix string)
 	// Load samples the box and the given launch units for doctor's load readout (ports.LoadSampler); nil: no readout.
 	Load func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	// LoadNow is Load with no window (ports.LoadSampler); nil: only Load.

@@ -210,13 +210,19 @@ class SelfTestGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as top:
             block = self.members_block(top)
             Path(top, 'team.json').write_text('{}')
-            env = f'PHASE=apply TEAM=0 PREFIX={top}/kit BOX_SLOTS=24 ACCOUNT=a WRAP=w\n'
+            env = f'PHASE=apply TEAM=0 PREFIX={top}/kit BOX_SLOTS=24 ACCOUNT=a WRAP=w WORK={top}\n'
             passed = self.run_block(block, env + 'SELFTEST_FAILED=0\n')
+            Path(top, 'silent').write_text('m2, m3')
+            silent = self.run_block(block, env + 'SELFTEST_FAILED=0\n')
+            Path(top, 'silent').write_text('')
             failed = self.run_block(block, env + 'SELFTEST_FAILED=1\n')
             Path(top, 'team.json').unlink()
             fresh = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=1\n')
             fresh_ok = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=0\n')
         self.assertIn("DOIT The members' cores and serves", passed.stdout, passed.stderr)
+        self.assertNotIn('WARN', passed.stdout)
+        self.assertEqual(silent.returncode, 0, silent.stderr)
+        self.assertIn('WARN team members: the systemd of m2, m3 did not answer', silent.stdout)
         self.assertEqual(failed.returncode, 0, failed.stderr)
         self.assertNotIn('DOIT', failed.stdout)
         self.assertIn('WARN team members: their running cores and serves are not restarted on this kit', failed.stdout)
@@ -245,11 +251,14 @@ class SelfTestGate(unittest.TestCase):
         start = INSTALL.index('if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then\n  # the previous kit stays')
         block = INSTALL[start : INSTALL.index('ELAPSED=', start)]
         with tempfile.TemporaryDirectory() as top:
-            env = f'RUN_SETUP=1 KITS={top} PREFIX={top}\nselftest_end(){{ echo "THE WAY BACK"; }}\nfirst_start(){{ [ "$1" = worked ] && echo "$WORKED" || echo "$FAILED"; }}\nwarn(){{ echo "WARN $*"; }}\n'
+            mark = Path(top, '.unfinished')
+            mark.touch()
+            env = f'PHASE=apply RUN_SETUP=1 KITS={top} PREFIX={top}\nselftest_end(){{ [ ! -e {mark} ] && echo "THE WAY BACK"; }}\nfirst_start(){{ [ "$1" = worked ] && echo "$WORKED" || echo "$FAILED"; }}\nwarn(){{ echo "WARN $*"; }}\n'
             cases = {(keep, failed): self.run_block(block, env + f'WORKED=yes FAILED= KEEP_PREV={keep} SELFTEST_FAILED={failed}\n')
                      for keep in (0, 1) for failed in (0, 1)}
             unproven = self.run_block(block, env + 'WORKED= FAILED= PREWARM=0 KEEP_PREV=0 SELFTEST_FAILED=0\n')
             failed_once = self.run_block(block, env + 'WORKED= FAILED=x PREWARM=0 KEEP_PREV=0 SELFTEST_FAILED=0\n')
+            self.assertFalse(mark.exists())   # it came to its end, whatever the self-test found (install.sh CORE_HOLD_SH)
         self.assertNotIn('WARN', unproven.stdout)
         self.assertIn('WARN first start the first start of this kit failed last time, and this install made none: frostline up settings', failed_once.stdout)
         self.assertEqual(failed_once.returncode, 0)

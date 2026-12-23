@@ -8,6 +8,8 @@ import io
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from collections import Counter
@@ -31,7 +33,7 @@ def load(name, path):
 PC = load('pr_check_parts_under_test', CI / 'pr_check.py')
 GATE = load('frostline_go_check_parts_under_test', CI.parent / 'go/tools/check.py')
 PACKAGES = [f'frostline/p{i}' for i in range(23)]
-NORACE, RULINGS = GATE.norace_tests({}), GATE.ruling_packages()   # each reads every Go test file: once is enough here
+NORACE, RULINGS, WORKER_TESTS = GATE.norace_tests({}), GATE.ruling_packages(), GATE.worker_tests()   # each reads every Go test file: once is enough here
 
 
 def parts(kind):
@@ -48,20 +50,26 @@ class GoParts(unittest.TestCase):
         """The commands `check.py MODE` runs, every tool a stand-in; `go test -race` reports each package it is given."""
         ran = []
 
-        def run(*args, env, capture=False, cwd=None, tee=False):
+        def run(*args, env, capture=False, cwd=None, tee=False, events=None):
             args = list(map(str, args))
             ran.append(args)
+            if args[:3] == ['go', 'test', '-run']:   # the jail lane's tests of the real worker: each passes
+                return events([json.dumps({'Action': 'pass', 'Package': p, 'Test': name}) for p, names in WORKER_TESTS.items() for name in names])
             if args[:2] == ['go', 'list']:
                 return ''.join(f'{GATE.ROOT / p.removeprefix("frostline/")}\t{p}\t\t\n' for p in PACKAGES)
             if args[:3] == ['go', 'test', '-race']:
                 return ''.join(f'ok  \t{p}\t1.0s\n' for p in args if p.startswith('frostline/'))
-            if '-list=^Fuzz' in args:
-                return '{"Action":"output","Package":"frostline/p1","Output":"FuzzOne\\n"}\n'
-            return '--- PASS: TestRVGORU (0.1s)\n' if 'build.sh' in ' '.join(args) else ''
+            if 'goru-worker/build.sh' in ' '.join(args):
+                Path(args[2]).write_bytes(b'worker')
+                return '--- PASS: TestRVGORU (0.1s)\n'
+            return ''
         with mock.patch.object(GATE, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
                 mock.patch.object(GATE, 'memory_headroom', return_value=room), \
                 mock.patch.object(GATE, 'norace_tests', return_value=NORACE), mock.patch.object(GATE, 'ruling_packages', return_value=RULINGS), \
-                mock.patch.object(GATE, 'run', mock.MagicMock(side_effect=run)), \
+                mock.patch.object(GATE, 'run', mock.MagicMock(side_effect=run)), mock.patch.object(GATE, 'worker_tests', return_value=WORKER_TESTS), \
+                mock.patch.object(GATE, 'install_nilaway', return_value=Path('/cache/nilaway')), \
+                mock.patch.object(GATE, 'goru_source', return_value=Path('/cache/goru-source-x')), \
+                mock.patch.object(GATE, 'fuzz_targets', return_value=[('frostline/p1', 'FuzzOne')]), \
                 mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.tmp / mode)}):
             for knob in KNOBS:
                 os.environ.pop(knob, None)
@@ -78,15 +86,17 @@ class GoParts(unittest.TestCase):
             if args[:3] == ['go', 'test', '-race']:
                 packages.update(a for a in args if a.startswith('frostline/'))
                 args = [a for a in args if not a.startswith('frostline/') and a != './...']
-            rest[re.sub(r'\S*/flg-\w+', 'SCRATCH', ' '.join(args))] += 1
+            rest[re.sub(r'\S*/(?:flg-|goru-lint-)\w+', 'SCRATCH', ' '.join(args))] += 1
         return rest, packages
 
     def of_the_parts(self, env=None):
         steps, packages = Counter(), Counter()
-        for name in (n for n in PC.PARTS if n.startswith('go-')):
+        for name in (n for n in PC.PARTS if n.startswith('go-') or n == 'lint'):
             kind, k, n = PC.PARTS[name]
             more = {'FROSTLINE_GO_RACE_SHARD': f'{k}/{n}'} if kind == 'go-race' else {}
-            got = self.pieces(self.steps(kind.removeprefix('go-'), {**(env or {}), **more}))
+            with mock.patch.object(PC, 'changed_paths', return_value=None):   # what pr_check itself asks for the part
+                mode = PC.go_plan({}, do_lint=kind == 'lint', do_tests=kind != 'lint', part=name)[0][-1]
+            got = self.pieces(self.steps(mode, {**(env or {}), **more}))
             steps, packages = steps + got[0], packages + got[1]
         return steps, packages
 
@@ -94,13 +104,14 @@ class GoParts(unittest.TestCase):
         for env in ({}, {'FROSTLINE_KIT_RELEASE': '1'}, {'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0'}):
             for room in (64 << 30, 3 << 30):
                 with self.subTest(env=env, room=room):
-                    whole, _ = self.pieces(self.steps('tests', env, room))
+                    whole, _ = self.pieces(self.steps('all', env, room))
                     steps, packages = self.of_the_parts(env)
                     race = next(s for s in whole if s.startswith('go test -race'))
                     listing = next(s for s in whole if s.startswith('go list'))
                     self.assertEqual(steps[race], PC.RACE_PARTS)
-                    self.assertEqual(steps[listing], PC.RACE_PARTS)
-                    self.assertEqual({**steps, race: 1, listing: 1}, dict(whole))
+                    self.assertEqual((whole[listing], steps[listing]), (2, PC.RACE_PARTS + 1))   # for the race run, and for the fuzz targets
+                    self.assertEqual({**steps, race: 1, listing: 2}, dict(whole))
+                    self.assertTrue(any('nilaway -include-pkgs=frostline ' in s for s in whole) and any('-fuzz=^FuzzOne$' in s for s in whole), whole)
                     self.assertEqual(packages, Counter(PACKAGES))   # each of what ./... holds, once
 
     def test_a_selection_of_packages_is_dealt_whole_and_an_empty_part_tests_nothing(self):
@@ -124,8 +135,66 @@ class GoParts(unittest.TestCase):
             for n in (1, 3, 4, 7):
                 hands = GATE.race_shards(listed, n, seconds)
                 self.assertEqual(Counter(p for h in hands for p in h), Counter(listed))
-        load = [sum(seconds[p] for p in h) for h in GATE.race_shards(sorted(seconds), PC.RACE_PARTS, seconds)]
+        whole = GATE.in_pieces(sorted(seconds), PC.RACE_PARTS)
+        load = [sum(GATE.race_cost(p, seconds) for p in h) for h in GATE.race_shards(whole, PC.RACE_PARTS, seconds)]
         self.assertLess(max(load), 1.25 * sum(load) / len(load), load)
+
+    def test_two_pieces_of_a_package_are_never_in_one_part_and_every_piece_is_in_one(self):
+        """in one part they would run at the same time on one machine, where the tests of a package were never side by side before"""
+        seconds = {'frostline/p1': 1000.0, 'frostline/p2': 1.0}
+        with mock.patch.object(GATE, 'RACE_PIECES', {'frostline/p1': 3, 'frostline/p2': 4, 'frostline/gone': 2}):
+            self.assertEqual(GATE.in_pieces(PACKAGES, 1), PACKAGES)
+            for n in (2, 3, 5):
+                whole = GATE.in_pieces(PACKAGES, n)
+                self.assertEqual(len(whole), len(PACKAGES) - 2 + min(3, n) + min(4, n))
+                hands = GATE.race_shards(whole, n, seconds)
+                self.assertEqual(Counter(p for h in hands for p in h), Counter(whole))
+                for h in hands:
+                    self.assertEqual(max(Counter(p.partition('@')[0] for p in h).values()), 1, h)
+
+    def test_a_part_with_a_piece_runs_it_through_race_piece_and_is_red_unless_its_tests_ran(self):
+        tests, left_out = ['TestA', 'TestB', 'TestC'], sorted(NORACE)[0]
+
+        def part(k, ran=None, told=True):
+            seen = {}
+
+            def run(*args, env, capture=False, cwd=None, tee=False, events=None):
+                if args[:2] == ('go', 'list'):
+                    return ''.join(f'{GATE.ROOT / p.removeprefix("frostline/")}\t{p}\t\t\n' for p in PACKAGES)
+                seen['args'], pieces = list(args), json.loads(env.get('FROSTLINE_GO_RACE_PIECES', '{}'))
+                rows = [{'Action': 'output', 'Package': p, 'Output': f'ok  \t{p}\t1.0s\n'} for p in args if p.startswith('frostline/')]
+                rows += [{'Action': 'pass', 'Package': r['Package']} for r in rows]
+                for p, piece in pieces.items():
+                    mine = GATE.race_piece.piece_of([*tests, left_out], piece)
+                    if told:
+                        (Path(env['FROSTLINE_GO_RACE_PIECES_SAY']) / p.replace('/', '_')).write_text(json.dumps({'all': tests, 'mine': mine}))
+                    rows += [{'Action': 'pass', 'Package': p, 'Test': t} for t in (set(mine) - {left_out} if ran is None else ran)]
+                return events([json.dumps(r) for r in rows])
+            out = self.tmp / f'ran{k}.json'
+            with mock.patch.object(GATE, 'RACE_PIECES', {'frostline/p1': 2}), mock.patch.object(GATE, 'run', mock.MagicMock(side_effect=run)), \
+                    mock.patch.object(GATE, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
+                    mock.patch.object(GATE, 'norace_tests', return_value=NORACE), mock.patch.object(GATE, 'worker_tests', return_value={}), \
+                    mock.patch.object(GATE, 'typescript_compiler', return_value=Path('/cache/tsc')), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.tmp), 'FROSTLINE_GO_RACE_SHARD': f'{k}/{PC.RACE_PARTS}',
+                                                 'FROSTLINE_GO_RACE_RAN': str(out)}):
+                for knob in set(KNOBS) - {'FROSTLINE_GO_RACE_SHARD', 'FROSTLINE_GO_RACE_RAN'}:
+                    os.environ.pop(knob, None)
+                GATE.check('race')
+            return seen['args'], json.loads(out.read_text())
+        ran, having = [], []
+        for k in range(1, PC.RACE_PARTS + 1):
+            args, got = part(k)
+            ran += got['ran']
+            self.assertFalse([a for a in args if '@' in a], 'go knows no such package')
+            self.assertEqual('-exec' in args, 'frostline/p1' in args)
+            having += [k] if '-exec' in args else []
+        self.assertEqual(sorted(ran), sorted(got['all']))
+        self.assertTrue({'frostline/p1@0/2', 'frostline/p1@1/2'} <= set(ran) and len(having) == 2)
+        for ended in (['TestA'], ['TestA', 'TestB', 'TestC'], []):   # one lost, one that is the other piece's, none
+            with self.assertRaisesRegex(ValueError, r'^frostline/p1@0/2: it had 2 tests to run and ran '):
+                part(having[0], ended)
+        with self.assertRaisesRegex(ValueError, 'did not run it through race_piece.py'):
+            part(having[0], told=False)
 
     def test_a_part_that_is_no_part_is_refused(self):
         self.assertEqual((GATE.race_shard('2/4'), GATE.race_shard('')), ((2, 4), (1, 1)))
@@ -138,6 +207,7 @@ class GoParts(unittest.TestCase):
         with mock.patch.object(PC, 'changed_paths', return_value=['README.md']), contextlib.redirect_stdout(out):
             for name in (n for n in PC.PARTS if n.startswith('go-')):
                 self.assertEqual(PC.go_check({}, do_lint=False, do_tests=True, part=name), 0)
+            self.assertEqual(PC.go_check({}, do_lint=True, do_tests=False, part='lint'), 0)   # says nothing: it has more to do than Go
         self.assertEqual(out.getvalue().count('nothing to do: no input of the Go gate changed'), len([n for n in PC.PARTS if n.startswith('go-')]))
 
     def test_each_go_part_asks_the_gate_for_its_own_share(self):
@@ -147,6 +217,53 @@ class GoParts(unittest.TestCase):
                     argv, env = PC.go_plan({}, do_lint=False, do_tests=True, part=name)
                     self.assertEqual(argv[-1], kind.removeprefix('go-'))
                     self.assertEqual(env.get('FROSTLINE_GO_RACE_SHARD'), f'{k}/{n}' if kind == 'go-race' else None)
+
+
+class Pieces(unittest.TestCase):
+    """A package cut in pieces, by the real `go test`: between them the pieces run what Go itself lists, each test once."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix='pieces-')
+        self.addCleanup(scratch.cleanup)
+        self.go = Path(scratch.name).resolve() / 'go'
+        (self.go / 'tools').mkdir(parents=True)
+        (self.go / 'a/b').mkdir(parents=True)
+        (self.go / 'tools/race_piece.py').write_text((CI.parent / 'go/tools/race_piece.py').read_text())
+        (self.go / 'go.mod').write_text('module frostline\n\ngo 1.25\n')
+        (self.go / 'a/b/one_test.go').write_text(
+            'package b\n\nimport (\n\t"fmt"\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\tfmt.Println("a word of its own")\n\tos.Exit(m.Run())\n}\n\n'
+            'func TestNoTestSeesThePieces(t *testing.T) {\n\tif s := os.Getenv("FROSTLINE_GO_RACE_PIECES") + os.Getenv("FROSTLINE_GO_RACE_PIECES_SAY"); s != "" {\n'
+            '\t\tt.Fatal(s)\n\t}\n}\n\nfunc TestParts(t *testing.T) {\n\tt.Run("TestA", func(t *testing.T) { t.Parallel() })\n}\n\n'
+            'func TestSideBySide(t *testing.T) { t.Parallel() }\n\nfunc TestSkips(t *testing.T) { t.Skip("no") }\n\nfunc BenchmarkNever(b *testing.B) { b.Fatal("ran") }\n\n'
+            'func FuzzSeeds(f *testing.F) {\n\tf.Add(1)\n\tf.Fuzz(func(t *testing.T, n int) {})\n}\n')
+        (self.go / 'a/b/two_test.go').write_text('package b_test\n\nimport "fmt"\n\nfunc ExampleSays() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n\nfunc Example_quiet() {}\n')
+        self.env = dict(GATE.go_env(GATE.toolchain(GATE.cache_dir(os.environ))), GOFLAGS='')
+
+    def go_test(self, *args, env=None):
+        done = subprocess.run(['go', 'test', '-vet=off', *args, './a/b'], cwd=self.go, env=env or self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def pieces(self, k):
+        """what each of K pieces ran, by go's own events, held against what it took"""
+        ran = []
+        for i in range(k):
+            says = Path(tempfile.mkdtemp(dir=self.go))
+            env = dict(self.env, FROSTLINE_GO_RACE_PIECES=json.dumps({'frostline/a/b': f'{i}/{k}'}), FROSTLINE_GO_RACE_PIECES_SAY=str(says))
+            said = self.go_test('-json', '-count=1', '-exec', f"'{sys.executable}' -I '{self.go}/tools/race_piece.py'", env=env)
+            _, _, ended = GATE.read_events(said.splitlines())
+            GATE.piece_ran('frostline/a/b', f'frostline/a/b@{i}/{k}', says, ended, ())
+            ran += [name for _, name in ended if '/' not in name]
+        return Counter(ran)
+
+    def test_the_pieces_run_what_go_lists_and_a_test_written_a_minute_ago_too(self):
+        for new in ('', 'package b\n\nimport "testing"\n\nfunc TestWrittenAMinuteAgo(t *testing.T) {}\n\nfunc Test\u00c4(t *testing.T) {}\n'):
+            if new:
+                (self.go / 'a/b/three_test.go').write_text(new)
+            listed = {n for n in self.go_test('-list=.').split() if n.startswith(('Test', 'Fuzz', 'Example')) and n != 'Example_quiet'}   # (go only compiles that one)
+            self.assertEqual(len(listed), 8 if new else 6)
+            for k in (2, 3):
+                self.assertEqual(self.pieces(k), Counter(listed), (new, k))
 
 
 class PythonParts(unittest.TestCase):
@@ -165,6 +282,19 @@ class PythonParts(unittest.TestCase):
                     self.assertEqual(whole, sorted(ran))
                     self.assertTrue(all(mine.values()), 'an empty list would mean the whole suite to tests()')
             self.assertEqual(got, want)
+
+    def test_no_part_has_much_more_to_do_than_another(self):
+        """until 2026-12-23 only the tests' seconds were dealt evenly: one part had 553 CPU seconds, another 329, and that is what a part waits for"""
+        seconds, cpu = (PC._read_durations(PC.DURATIONS_FILE, key) for key in ('suites', 'cpu'))
+        work = []
+        for mine, _whole in self.deal():
+            each = [PC.file_work(s, PC.suite_tests_dir(s) / f'{stem}.py', seconds.get(s, {}), cpu.get(s, {})) for s, stems in mine.items() for stem in stems]
+            work.append(max(sum(x) for x in zip(*each)))
+        self.assertLess(max(work), 1.1 * sum(work) / len(work), work)
+
+    def test_what_is_built_for_one_file_alone_counts_as_that_files_work(self):
+        for suite, stem in PC.TOOL_CPU_S:
+            self.assertTrue((PC.suite_tests_dir(suite) / f'{stem}.py').is_file(), 'renamed: its part would get as much as the others')
 
     def test_a_suite_with_a_part_of_its_own_is_in_that_part_alone(self):
         self.assertEqual({k for k, _, _ in PC.PARTS.values()}, {'lint', 'go-rest', 'go-jail', 'go-pins', 'go-race', *PC.SUITE_PARTS})

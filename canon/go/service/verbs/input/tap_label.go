@@ -191,6 +191,8 @@ type labelRun struct { //nolint:govet // read order
 	// it through the frames after the look stood still while the look read the tree, so that tree's view of it stands. They cost
 	// a drawn frame, so they are read only on a device whose last tap by label needed pixels (Verbs.byPixels).
 	early earlyTiles
+	// off says that the target stands still and the app takes no touches there, as the app last said it (ports.Hit.Off).
+	off bool
 }
 
 // earlyTiles is one tiles read and the display's presentation count and the time it was taken at.
@@ -499,6 +501,8 @@ const (
 // (ports.Hit.Rest), so nothing is rendered for the question. The node must have been at rest for labelFresh, so a move the app
 // makes itself, without an animation, shows. Where the device's last tap went, the app's word is not taken (tappedLast).
 func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays {
+	r.off = false // it was said of an earlier look, which may have had another target
+
 	if w.up[node].Synthetic != "" || r.tappedLast(ctx, &w.raw[node]) { // a hosted view's or the system alert's: not in the app's own tree
 		return restUnknown
 	}
@@ -518,6 +522,7 @@ func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays 
 		case err != nil || h.Rest == nil || h.Hit == nil || !*h.Hit:
 			return restUnknown
 		case !*h.Rest:
+			r.off = h.Off
 			return restMoving
 		}
 		left := time.Duration(labelFresh*float64(time.Second)) - h.Held
@@ -575,6 +580,9 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 		if w, node, err = r.lookAgain(ctx); err != nil {
 			return Reply{}, err
 		}
+	}
+	if r.off { // to the end of the wait: the tap goes out all the same, as at a target that never stands still
+		out.TouchesOff = "the app took no touches there for " + strconv.FormatFloat(labelSettle, 'g', 3, 64) + " s (something is still being shown, or it switched them off): the tap may not count"
 	}
 	r.verbs.byPixels.Store(r.o.request.Call.Device, true)
 	s := r.holdStill(ctx, w, node, began)

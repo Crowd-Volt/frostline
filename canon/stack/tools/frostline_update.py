@@ -977,6 +977,49 @@ def previous_kit(home: str | Path) -> tuple[Path, bool]:
     return Path(str(home) + '.prev'), False
 
 
+UNFINISHED = '.unfinished'   # install.sh CORE_HOLD_SH writes it into PREFIX-kits: {from, to, by: kit folders, runs: a folder in /run}
+
+
+def unfinished_install(home: str | Path) -> dict[str, str] | None:
+    """The install that was cut off here between the stop of the core and its end (a power cut, `kill -9`): {from, to, by}, `by` the kit
+    whose installer it was. None when the last one came to its end, when one is at work, or when another kit is active than those two."""
+    try:
+        mark = json.loads((Path(str(home) + '-kits') / UNFINISHED).read_text())
+        said = {k: str(mark[k]) for k in ('from', 'to', 'by', 'runs')}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if os.path.isdir(said.pop('runs')) or os.path.basename(os.path.realpath(home)) not in (said['from'], said['to']):
+        return None
+    return said
+
+
+def rollback_to(home: str | Path, prev: Path) -> tuple[Path, str]:
+    """(the kit `--rollback` goes to, why it is another than PREFIX-kits/prev): after a cut the active and the previous kit alone do not say it"""
+    cut, kits = unfinished_install(home), Path(str(home) + '-kits')
+    if cut and cut['from'] != cut['to']:
+        if cut['by'] == cut['from'] and (kits / cut['to']).is_dir():   # a rollback: MEASURED 12-23, the second one went the other way
+            return kits / cut['to'], 'finished' if os.path.realpath(home) == str(kits / cut['to']) else ''
+        if cut['by'] != cut['from'] and os.path.basename(os.path.realpath(home)) == cut['from']:
+            return Path(os.path.realpath(home)), 'stays'   # MEASURED 12-23: it went to the kit before the active one, two back from the update
+    return Path(os.path.realpath(prev)), ''
+
+
+def killed_copies_go(folder: str = '/var/tmp') -> None:
+    """The archive copies of this account's updates that were killed (about 0.3 GB each) go. One that runs holds its folder's lock; one
+    from before that lock is told by its age."""
+    import shutil
+    for d in Path(folder).glob('frostline-update-????????'):
+        with contextlib.suppress(OSError):
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                st = os.fstat(fd)
+                if st.st_uid == os.geteuid() and time.time() - st.st_mtime > 3600:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(d, ignore_errors=True)
+            finally:
+                os.close(fd)
+
+
 def _account():
     """the account this update is for: the one that runs it (the installer is told it, so it never guesses from sudo)"""
     return subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
@@ -1060,6 +1103,18 @@ def _get_sh(home: str | Path, option: str, env: dict[str, str]) -> list[str]:
     return answer.split(' ', 3)
 
 
+def asked(what: str, whole: str, interactive: bool, yes: bool, short: str = '') -> None:
+    """a person decides what changes the whole machine: at a terminal once, else with --yes"""
+    if yes:
+        print(f'frostline update: {short or what}', file=sys.stderr, flush=True)
+        return
+    if not (interactive and sys.stderr.isatty()):
+        raise UpdateError(f'{what}. {whole} Nothing was changed: a person decides this', next=ASK_FIRST)
+    print(f'frostline update: {what}. {whole}\n  Go ahead? [y/N] ', end='', file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
+        raise UpdateError('nothing was changed', next='frostline update   (asks again)')
+
+
 def newest_release(home: str | Path, interactive: bool, work: Path, yes: bool) -> tuple[Path, str] | None:
     """`frostline update` alone: the newest release's kit, checked by get.sh, in WORK, and its sha256; None when this box has that version.
     A kit that is no release (a contributor's) and one newer than the newest release stay: the person has them on purpose. The kit is the whole
@@ -1076,20 +1131,28 @@ def newest_release(home: str | Path, interactive: bool, work: Path, yes: bool) -
         raise UpdateError(f'the active kit ({have}) is newer than the newest release ({new}); nothing was changed',
                           next='frostline update --list   (the kits on this box)')
     comes = f"{f'release {tag}' if tag != '-' else 'a release'}, kit {new} (this box has {have}{f', {int(size) / 1e6:.0f} MB to download' if int(size) else ''})"
-    if not yes:
-        whole = 'It changes the kit of the whole machine, for every account on it, and every device has to be down.'
-        if not (interactive and sys.stderr.isatty()):
-            raise UpdateError(f'there is {comes}. {whole} Nothing was changed: a person decides this',
-                              next=ASK_FIRST)
-        print(f'frostline update: there is {comes}. {whole}\n  Go ahead? [y/N] ', end='', file=sys.stderr, flush=True)
-        if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
-            raise UpdateError('nothing was changed', next='frostline update   (asks again)')
-    else:
-        print(f'frostline update: {comes}', file=sys.stderr, flush=True)
+    asked(f'there is {comes}', 'It changes the kit of the whole machine, for every account on it, and every device has to be down.', interactive, yes, comes)
     refuse_devices_up(home, interactive, 'frostline update')   # before the download, not after it
     pinned = {} if tag == '-' else {'FROSTLINE_VERSION': tag}   # the release that was looked at, when another one comes out meanwhile
     _, sha256, kit = _get_sh(home, '--fetch', folder | pinned)
     return Path(kit), sha256
+
+
+def finish_install(a: argparse.Namespace, home: str | Path, prev: Path, interactive: bool, t0: float) -> dict[str, Any]:
+    """`frostline update` on the newest release whose install was cut off or failed after the switch: "already on the newest release" was not the
+    whole truth. The active kit's own installer goes on from its own folder, with no download. The same question as for a newer release."""
+    frm = _kit_label(home)
+    asked(f'the last install of {frm} did not finish', 'Finishing it stops Frostline for every account on this machine, and every device has to be down.',
+          interactive, getattr(a, 'yes', False))
+    refuse_devices_up(home, interactive, 'frostline update')
+    kit, prev_before = os.path.realpath(home), _kit_label(prev) if (prev / 'stack/KIT-FILES.json').is_file() else None
+    argv = ['bash', os.path.join(kit, 'install/install.sh'), '--yes', '--kit', kit, '--keep-prev', '--prefix', str(home), '--user', _account()]
+    t1, heard = time.time(), []
+    if rc := _root(argv + (['--no-prewarm'] if getattr(a, 'no_warm', False) else []), interactive, heard):
+        raise installer_failed(home, prev, frm, prev_before, interactive, rc, heard)
+    return {'ok': True, 'cmd': 'update', 'route': 'installed', 'from': frm, 'to': _kit_label(home), 'finished': True, 'install_s': round(time.time() - t1, 1),
+            'warm_up': _warm_installed(home, t1, a, interactive), 'seconds': round(time.time() - t0, 1),
+            'message': f'the last install of {frm} is finished now; the kit is the same', 'next': 'frostline up NAME   (frostline app list lists what is installed)'}
 
 
 def version_parts(version: str) -> list[int]:
@@ -1116,7 +1179,12 @@ def installed_update(a, home):
             raise UpdateError('this install keeps its previous kit as %s.prev (an unversioned kit); install a kit once to move to versioned kits' % home)
         # REVIEW-1430 F4: the active kit's installer re-activates the previous kit's directory (no unpack): it flips PREFIX, prunes
         # what nothing uses and restarts the core. Running devices keep their kit.
-        target = os.path.realpath(prev)
+        goes_to, why = rollback_to(home, prev)
+        target, note = str(goes_to), None
+        if why:
+            note = (f'the last update broke off before it switched, so {frm} stays; frostline update --rollback once more goes to {to}' if why == 'stays'
+                    else f'the last rollback broke off after it switched, so this one finished it; frostline update --rollback once more goes to {to}')
+            to = _kit_label(target)
         argv = ['bash', os.path.join(os.path.realpath(home), 'install/install.sh'), '--yes', '--kit', target, '--keep-prev',
                 '--prefix', str(home), '--user', _account()]
         if getattr(a, 'no_warm', False):
@@ -1135,18 +1203,23 @@ def installed_update(a, home):
             raise UpdateError(f'rollback could not re-activate {target} (see installer output)')
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
-                'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
+                'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev), 'note': note}
     if a.src is not None and not a.src:   # an empty variable in a script means a kit, never the newest release
         raise UpdateError('--from names no kit', next=OWN_KIT)
     if a.sha256 is not None and a.src is None:
         raise UpdateError('--sha256 is the sum of the kit that --from names', next=OWN_KIT)
+    killed_copies_go()
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))   # 0700, this account's: root reads it through sudo
+    held = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        fcntl.flock(held, fcntl.LOCK_SH)
         if a.src is not None:
             archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
         else:
             with ended_like_ctrl_c():   # no longer than the download: an installer that runs is not cut off by it
                 found = newest_release(home, interactive, work, getattr(a, 'yes', False))
+            if not found and unfinished_install(home):
+                return finish_install(a, home, prev, interactive, t0)
             if not found:
                 return {'ok': True, 'cmd': 'update', 'route': 'installed', 'unchanged': True, 'newest': True, 'to': _kit_label(home),
                         'message': 'already on the newest release; nothing changed'}
@@ -1179,22 +1252,7 @@ def installed_update(a, home):
         heard: list[str] = []
         rc = _root(argv, interactive, heard)
         if rc:
-            if rc != SELFTEST_FAILED:   # one that ran to its end has started them itself, and its last line is the way back
-                first_setup_again(home, interactive)
-            message, step = installer_failed_message(home, prev, frm, prev_before), 'the installer named it (see above)'
-            # nothing heard: the terminal got the installer's lines, an agent's answer gets the doctor's, and never the way back unasked
-            why, named = installer_said(heard) if heard or rc != SELFTEST_FAILED else doctor_said(home)
-            # an installer that ran to its end names the way back itself, or the room that is missing: a disk that is too full is no fault of the kit
-            back = any(line.startswith('    Go back:') for line in heard)
-            own = rc == SELFTEST_FAILED and not back and bool(named or not heard)
-            if back and named and 'no phone has started on it yet' in why:   # it may be the machine: first try again, then go back
-                step = named.split('   ')[0] + '   (or go back: frostline update --rollback)'
-            elif not own and _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
-                step = 'frostline update --rollback'   # the kit was switched: the way back, whatever the installer named
-            elif named:
-                step = named
-            raise UpdateError(message.replace('(see above)', f"({why.rstrip('.')})", 1) if why else message, next=step,
-                              said=rc == SELFTEST_FAILED)
+            raise installer_failed(home, prev, frm, prev_before, interactive, rc, heard)
         install_s = round(time.time() - t1, 1)
         warm = _warm_installed(home, t1, a, interactive)
         has_prev = (prev / 'stack/KIT-FILES.json').is_file()
@@ -1209,6 +1267,27 @@ def installed_update(a, home):
     finally:
         import shutil
         shutil.rmtree(work, ignore_errors=True)
+        os.close(held)
+
+def installer_failed(home, prev, frm, prev_before, interactive, rc: int, heard: list[str]) -> UpdateError:
+    """what an installer that ended with RC says to the person, and the next step"""
+    if rc != SELFTEST_FAILED:   # one that ran to its end has started them itself, and its last line is the way back
+        first_setup_again(home, interactive)
+    message, step = installer_failed_message(home, prev, frm, prev_before), 'the installer named it (see above)'
+    # nothing heard: the terminal got the installer's lines, an agent's answer gets the doctor's, and never the way back unasked
+    why, named = installer_said(heard) if heard or rc != SELFTEST_FAILED else doctor_said(home)
+    # an installer that ran to its end names the way back itself, or the room that is missing: a disk that is too full is no fault of the kit
+    back = any(line.startswith('    Go back:') for line in heard)
+    own = rc == SELFTEST_FAILED and not back and bool(named or not heard)
+    if back and named and 'no phone has started on it yet' in why:   # it may be the machine: first try again, then go back
+        step = named.split('   ')[0] + '   (or go back: frostline update --rollback)'
+    elif not own and _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
+        step = 'frostline update --rollback'   # the kit was switched: the way back, whatever the installer named
+    elif named:
+        step = named
+    return UpdateError(message.replace('(see above)', f"({why.rstrip('.')})", 1) if why else message, next=step,
+                       said=rc == SELFTEST_FAILED)
+
 
 def installer_failed_message(home, prev, frm, prev_before):
     """canon4.35 (DOGFOOD-4.34 row 15): name PREFIX.prev only when it exists and holds the kit we came from."""
@@ -1300,6 +1379,10 @@ def words(out: dict[str, Any]) -> list[str]:
         return [f"Already on {out.get('to') or 'this kit'}{', the newest release' if out.get('newest') else ''}; nothing changed."]
     if cmd == 'rollback':
         lines = [f"Went back to {out.get('to') or out.get('rolled_back_to') or 'the previous kit'}{took}."]
+        if note := out.get('note'):
+            lines = [f'{note[0].upper()}{note[1:]}.']
+    elif out.get('finished'):
+        lines = [f"Finished the last install of {out['to']}{took}; the kit is the same.", *after]
     elif cmd == 'update' and out.get('to'):
         lines = [f"Updated from {out.get('from') or 'the previous kit'} to {out['to']}{took}.", *after]
     elif cmd == 'list' and 'active_kit' in out:

@@ -9,9 +9,10 @@ import (
 // ErrSwitching is a core start while the installer holds the core for a kit switch (install.sh CORE_HOLD_SH).
 var ErrSwitching = errors.New("a kit switch is in progress: the core starts when install.sh finishes")
 
-// Switching answers ErrSwitching while lock (the installer's root-owned hold) exists, or cannot be looked at.
+// Switching answers ErrSwitching while lock (the installer's hold) exists, or cannot be looked at. The lock is a link to a
+// folder that goes with the installer: one that leads nowhere was left by an installer that was killed, and holds nothing.
 func Switching(lock string) error {
-	_, err := os.Lstat(lock)
+	_, err := os.Stat(lock)
 	switch {
 	case err == nil:
 		return fmt.Errorf("%w (%s)", ErrSwitching, lock)

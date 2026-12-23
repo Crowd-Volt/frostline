@@ -9,6 +9,7 @@ FROSTLINE_HOME/STATE so the update helpers run without the iOS runtime or a live
 
 from _scratch import scratch_dir
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -354,6 +355,39 @@ class DeviceUpRefusal(unittest.TestCase):
             self.assertNotIn("device is up", str(e.exception))
         finally:
             FU.current_piece = orig
+
+
+class KilledCopies(unittest.TestCase):
+    def test_only_a_killed_updates_copy_goes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            made = {}
+            for name in (
+                "killed01",
+                "young001",
+                "running1",
+                "linked01",
+                "too-long-a-name",
+            ):
+                made[name] = Path(folder, "frostline-update-" + name)
+                if name == "linked01":
+                    Path(folder, "elsewhere").mkdir()
+                    made[name].symlink_to(Path(folder, "elsewhere"))
+                else:
+                    made[name].mkdir()
+                    (made[name] / "kit.tar").write_bytes(b"x")
+                if name != "young001":
+                    os.utime(made[name], (1, 1))
+            running = os.open(made["running1"], os.O_RDONLY)
+            self.addCleanup(os.close, running)
+            fcntl.flock(running, fcntl.LOCK_SH)
+            with unittest.mock.patch.object(FU.os, "geteuid", lambda: os.getuid() + 1):
+                FU.killed_copies_go(folder)
+            self.assertTrue(made["killed01"].is_dir())  # another account's
+            FU.killed_copies_go(folder)
+            left = [name for name, path in made.items() if path.exists()]
+            self.assertEqual(
+                left, ["young001", "running1", "linked01", "too-long-a-name"]
+            )
 
 
 class AtomicSwitch(unittest.TestCase):
@@ -708,6 +742,56 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             len(log.read_text().splitlines()), 2
         )  # before, and after the download
 
+    def test_update_alone_finishes_an_install_that_stopped_after_its_switch(
+        self,
+    ) -> None:
+        """12-23: the kit was switched, then the installer stopped; the same command said "already on the newest release" and left it so"""
+        log = self.answer(0)
+        self.release("4.38.50", "4.38.50")
+        kits = Path(str(self.home) + "-kits")
+        active, before = os.path.realpath(self.home), os.path.realpath(kits / "prev")
+        mark = {
+            "from": os.path.basename(before),
+            "to": os.path.basename(active),
+            "by": os.path.basename(active),
+            "runs": str(kits / "gone"),
+        }
+
+        def cut(**changed: str) -> None:
+            (kits / FU.UNFINISHED).write_text(json.dumps(mark | changed))
+
+        cut()
+        # it stops every account's phones, so it is asked as a newer release is
+        out, _ = self.said()
+        self.assertIsInstance(out, FU.UpdateError)
+        self.assertRegex(str(out), "^the last install of .* did not finish")
+        self.assertIn("a person decides this", str(out))
+        self.assertEqual((self.handed, log.exists()), ([], False))
+        out, said = self.said(yes=True)
+        assert isinstance(out, dict), out
+        self.assertIn("did not finish", said)
+        self.assertNotIn("Downloading", said)
+        self.assertTrue(FU.words(out)[0].startswith("Finished the last install of "))
+        folder = ["bash", f"{active}/install/install.sh", "--yes", "--kit", active]
+        self.assertEqual(self.handed[0][:5], folder)
+        self.assertIn("--keep-prev", self.handed[0])
+        self.assertEqual(len(log.read_text().splitlines()), 1)  # the devices-up check
+        # one that fails says so, and never that all is well
+        with unittest.mock.patch.object(FU, "_root", lambda *_: 1):
+            out, _ = self.said(yes=True)
+        self.assertIn("the kit installer failed", str(out))
+        # at work, of other kits, or none: the kit is the newest, and nothing is changed
+        self.handed.clear()
+        for change in ({"runs": str(kits)}, {"from": "x", "to": "y"}, None):
+            (kits / FU.UNFINISHED).unlink()
+            if change:
+                cut(**change)
+            out, _ = self.said(yes=True)
+            assert isinstance(out, dict), out
+            self.assertTrue(out["unchanged"], change)
+            (kits / FU.UNFINISHED).touch()
+        self.assertEqual(self.handed, [])
+
     def test_update_alone_changes_nothing_off_a_terminal_without_yes(self) -> None:
         """many of our answers name `frostline update` as the next step, and an agent that follows one moves the machine for everybody"""
         log = self.answer(0)
@@ -941,6 +1025,48 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         )
         # root's own copy of the kit archive is what installs
         self.assertTrue(self.handed[1][4].endswith("/kit.tar"))
+
+    def test_a_rollback_after_an_install_that_was_cut_off(self) -> None:
+        """MEASURED 12-23: an update was killed before the link moved, and --rollback went to the kit before the active one. A rollback that
+        was cut after its switch went the other way the second time."""
+        self.answer(0)
+        kits = Path(str(self.home) + "-kits")
+        active = os.path.basename(os.path.realpath(self.home))
+        before = os.path.basename(os.path.realpath(kits / "prev"))
+        gone, at_work = kits.parent / "gone", kits.parent / "at-work"
+        at_work.mkdir()
+        for start, to, by, runs, goes, words in (
+            # an update from the active kit that never switched: the active kit stays
+            (active, "other", "other", gone, active, "before it switched"),
+            # an update that switched: back to the kit it began with, as ever
+            (before, active, active, gone, before, ""),
+            # a rollback that switched already: the second one finishes it
+            (before, active, before, gone, active, "finished it"),
+            # a rollback that never switched
+            (active, before, active, gone, before, ""),
+            # the same kit once more
+            (active, active, active, gone, before, ""),
+            # an installer is at work: it refuses by its own lock
+            (active, "other", "other", at_work, before, ""),
+            # another kit is active since then
+            ("other", "another", "another", gone, before, ""),
+            # nothing was cut off
+            (None, "", "", gone, before, ""),
+        ):
+            (kits / FU.UNFINISHED).unlink(missing_ok=True)
+            if start:
+                mark = {"from": start, "to": to, "by": by, "runs": str(runs)}
+                (kits / FU.UNFINISHED).write_text(json.dumps(mark))
+            self.handed.clear()
+            out = self.update(rollback=True)
+            handed = self.handed[0]
+            case = (start, to, by, str(runs))
+            self.assertEqual(
+                handed[handed.index("--kit") + 1], str(kits.resolve() / goes), case
+            )
+            self.assertIn(words, str(out["note"]), case)
+            self.assertEqual("broke off" in str(out["note"]), bool(words), case)
+            self.assertEqual("broke off" in FU.words(out)[0], bool(words), case)
 
     def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
         self,

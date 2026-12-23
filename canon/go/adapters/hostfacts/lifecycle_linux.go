@@ -49,6 +49,9 @@ func (l *Lifecycle) ServeWarning() string {
 	return (&servebox.Admin{}).ServeWarning(os.Getuid(), servebox.SystemInterfaces)
 }
 
+// CutInstall is whether the last install beside this core's kit was cut off, for doctor.
+func (l *Lifecycle) CutInstall() (saw, fix string) { return CutInstall(l.Home) }
+
 // Sessions implements ports.LifecycleHost.
 func (l *Lifecycle) Sessions(ctx context.Context) (map[string]json.RawMessage, error) {
 	docs, err := l.Book.Sessions(ctx)
