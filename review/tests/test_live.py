@@ -213,7 +213,11 @@ class LiveTests(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
         self.hub.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        # an input is answered before its call has run: the last one of a test may still write here while the folder is emptied, and once more is
+        # enough then, as nothing can write into a folder that is gone
+        end = time.monotonic() + 30
+        while self.tmp.exists() and time.monotonic() < end:
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, method, path, body=None, token='h' * 32):
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
