@@ -1,0 +1,182 @@
+gallivm: no load through an address that nobody has
+
+A load of global memory (buffer device address) ended the process in shaders where no pixel asked for it:
+
+- A load whose address is the same for all lanes has no mask. After the last lane has left a loop the rest of its body runs
+  once more, and a short branch runs whether a lane takes it or not. So a walk to the end of a list, and a pointer that may be
+  null behind a test for it, loaded from address zero. In every shader stage.
+- A loop in a fragment shader ends when no covered pixel's lane is left in it. A helper, an uncovered pixel of the same quad,
+  that still had steps to do leaves with it. What the loop would have given its lane was never written: it reads as zero, or
+  inside another loop as what the round before gave. When it is a pointer that reads as zero, the helper loaded from there.
+
+Such a load now gives zero without reading. No load is moved to another address. One is left out only if it lies within 4 GB
+above zero or 2^48 below it, and only if no covered pixel's lane asks for it. Where nothing is mapped that low, every load that
+is left out ended the process before, so a shader that ran before gives what it gave.
+
+What stays, because the address is not near zero: a table that ends with its last page and is read one entry further when the
+last lane has left the loop, and an index that the loop never gave, from which 1 is taken as an unsigned 32-bit number (the
+address is 16 GB further). Both end the process as before. So does a load at zero that nobody asks for with no branch around it
+and no loop before it: `if (uvec2(q) == uvec2(0)) demote; a = q.v;`. A helper's derivative of what a loop gives is wrong as before.
+
+runtime/lavapipe/tests/loop-pointer-helper is the smallest shader of each. Mesa's main has the same code for both (read at
+0db4b3b3, 2026-12-23, not run).
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -213,6 +213,8 @@
+    LLVMValueRef thread_data_ptr;
+    LLVMValueRef null_qword_ptr;
+    LLVMValueRef noop_store_ptr;
++
++   bool loop_ended; /* a loop can have ended before the code that is built now */
+ 
+    LLVMValueRef ssbo_ptr;
+ 
+@@ -4621,6 +4623,57 @@
+    lp_build_mask_update(bld->mask, mask);
+ }
+ 
++/* Returns a boolean for whether no lane of the mask is set. */
++static LLVMValueRef
++no_lane(struct lp_build_nir_soa_context *bld, LLVMValueRef mask)
++{
++   LLVMBuilderRef builder = bld->base.gallivm->builder;
++   LLVMTypeRef bits = LLVMIntTypeInContext(bld->base.gallivm->context, bld->uint_bld.type.length * 32);
++
++   return LLVMBuildICmp(builder, LLVMIntEQ, LLVMBuildBitCast(builder, mask, bits, ""), LLVMConstNull(bits), "no_lane");
++}
++
++/*
++ * Returns a boolean (per lane) for whether a load goes through an address made
++ * from zero: up to 4 GB above it, so that any 32-bit offset may have been added,
++ * or up to 2^48 below it, which is not user space. The last component is looked
++ * at, so all of them lie there.
++ */
++static LLVMValueRef
++load_near_zero(struct lp_build_nir_soa_context *bld, nir_intrinsic_instr *instr, LLVMValueRef addr)
++{
++   struct gallivm_state *gallivm = bld->base.gallivm;
++   LLVMBuilderRef builder = gallivm->builder;
++   bool divergent = lp_value_is_divergent(addr);
++   struct lp_type type64 = get_int_bld(bld, true, 64, divergent)->type;
++   struct lp_build_context *uint_bld = get_int_bld(bld, true, 32, divergent);
++   unsigned last = (instr->def.num_components - 1) * (instr->def.bit_size / 8);
++
++   /* the upper half is 0, or 0xffff0000 and more */
++   addr = LLVMBuildAdd(builder, addr, lp_build_const_int_vec(gallivm, type64, last), "");
++   LLVMValueRef high = LLVMBuildLShr(builder, addr, lp_build_const_int_vec(gallivm, type64, 32), "");
++   LLVMValueRef span = lp_build_const_int_vec(gallivm, uint_bld->type, 0x10000);
++   high = LLVMBuildTrunc(builder, high, uint_bld->vec_type, "");
++   return LLVMBuildICmp(builder, LLVMIntULE, LLVMBuildAdd(builder, high, span, ""), span, "near_zero");
++}
++
++/*
++ * A load is made through the address that the shader computed, or not at all: it
++ * then gives the zero of null_qword_ptr. It is left out if its address is near
++ * zero and no covered pixel asked for it:
++ *
++ * - The load of a uniform address has no mask, so it is made with no lane active
++ *   too: the rest of a loop's body runs once more after the last lane has left the
++ *   loop, and a short branch runs whether a lane takes it or not.
++ * - A loop ends when no covered pixel's lane is left in it. A helper that still
++ *   had steps to do leaves with it, and what the loop would have given its lane
++ *   was never written.
++ *
++ * Unless memory is mapped that low, such a load ends the process. So the zero is
++ * never seen by a shader that could run without it, whatever it does with it. A
++ * load with nobody active whose address is not near zero has to be made: what it
++ * gives may be an index into the descriptors, and those are read without a mask.
++ */
+ static void
+ visit_load_global(struct lp_build_nir_soa_context *bld,
+                   nir_intrinsic_instr *instr,
+@@ -4636,23 +4689,49 @@
+ 
+    res_bld = get_int_bld(bld, true, instr->def.bit_size, lp_value_is_divergent(addr));
+ 
++   bool only64 = sizeof(void *) == 8; /* near zero is everywhere on a 32-bit host */
++   bool lost_helper = only64 && bld->loop_ended && bld->mask && bld->shader->info.stage == MESA_SHADER_FRAGMENT;
++
+    if (!lp_value_is_divergent(addr)) {
++      LLVMValueRef skip = NULL;
++      if (lost_helper || (only64 && bld->exec_mask.has_mask)) {
++         skip = LLVMBuildAnd(builder, no_lane(bld, mask_vec(bld)), load_near_zero(bld, instr, addr), "");
++      }
++
+       addr = global_addr_to_ptr(gallivm, addr, instr->def.bit_size);
+ 
+       for (unsigned c = 0; c < instr->def.num_components; c++) {
+-         result[c] = lp_build_pointer_get2(builder, res_bld->elem_type,
+-                                           addr, lp_build_const_int32(gallivm, c));
++         LLVMValueRef chan = lp_build_const_int32(gallivm, c);
++         if (!skip) {
++            result[c] = lp_build_pointer_get2(builder, res_bld->elem_type, addr, chan);
++            continue;
++         }
++
++         LLVMValueRef ptr = LLVMBuildGEP2(builder, res_bld->elem_type, addr, &chan, 1, "");
++         LLVMValueRef null_ptr = LLVMBuildBitCast(builder, bld->null_qword_ptr, LLVMTypeOf(ptr), "");
++         ptr = LLVMBuildSelect(builder, skip, null_ptr, ptr, "");
++         result[c] = LLVMBuildLoad2(builder, res_bld->elem_type, ptr, "");
+       }
+       return;
+    }
+ 
+    LLVMValueRef mask = mask_vec_with_helpers(bld);
++   LLVMValueRef skip = NULL;
++   if (lost_helper) {
++      LLVMValueRef helper = LLVMBuildICmp(builder, LLVMIntEQ, lp_build_mask_value(bld->mask), uint_bld->zero, "");
++      skip = LLVMBuildAnd(builder, helper, load_near_zero(bld, instr, addr), "");
++   }
+    for (unsigned c = 0; c < instr->def.num_components; c++) {
+       LLVMValueRef chan_offset = lp_build_const_int_vec(gallivm, uint_bld->type, c * (instr->def.bit_size / 8));
+ 
++      LLVMValueRef ptrs = lp_vec_add_offset_ptr(bld, instr->def.bit_size, addr, chan_offset);
++      if (skip) {
++         LLVMValueRef null_ptrs = lp_build_broadcast(gallivm, LLVMTypeOf(ptrs), bld->null_qword_ptr);
++         ptrs = LLVMBuildSelect(builder, skip, null_ptrs, ptrs, "");
++      }
++
+       result[c] = lp_build_masked_gather(gallivm, res_bld->type.length, instr->def.bit_size, res_bld->vec_type,
+-                                         lp_vec_add_offset_ptr(bld, instr->def.bit_size, addr, chan_offset),
+-                                         mask);
++                                         ptrs, mask);
+       result[c] = LLVMBuildBitCast(builder, result[c], res_bld->vec_type, "");
+    }
+ }
+@@ -5730,14 +5809,35 @@
+    endif_stmt(bld, flatten_else);
+ }
+ 
++static bool
++has_loop(struct exec_list *list)
++{
++   foreach_list_typed(nir_cf_node, node, node, list)
++   {
++      if (node->type == nir_cf_node_loop)
++         return true;
++      if (node->type == nir_cf_node_if) {
++         nir_if *if_stmt = nir_cf_node_as_if(node);
++         if (has_loop(&if_stmt->then_list) || has_loop(&if_stmt->else_list))
++            return true;
++      }
++   }
++   return false;
++}
++
+ static void
+ visit_loop(struct lp_build_nir_soa_context *bld, nir_loop *loop)
+ {
+    assert(!nir_loop_has_continue_construct(loop));
++
++   /* From its second step on, all of the loop comes after the end of one inside it. */
++   if (has_loop(&loop->body))
++      bld->loop_ended = true;
+ 
+    lp_exec_bgnloop(&bld->exec_mask, true);
+    visit_cf_list(bld, &loop->body);
+    lp_exec_endloop(bld->base.gallivm, &bld->exec_mask, bld->mask);
++   bld->loop_ended = true;
+ }
+ 
+ static void
