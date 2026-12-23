@@ -140,8 +140,9 @@ type UnitSample struct {
 	WaitAvg10    float64 `json:"cpu_wait_some_avg10"`
 }
 
-// Host is the box over the window. Busy is the share in use of the CPUs that the box may use: of all it shows or, in a container with
-// a CPU limit, of that limit when it is the larger share (such a container shows the CPUs of the machine below it).
+// Host is the box over the window. Busy is the share in use of the CPUs that the box may use: of all it shows, of the set it may run
+// on, or, in a container with a CPU limit, of that limit when it is the larger share (such a container shows the CPUs of the machine
+// below it).
 // DevicesCPUSome is the CPU pressure of the account's devices alone, all of them together.
 type Host struct {
 	VCPUs          int     `json:"vcpus"`
@@ -155,15 +156,17 @@ type Host struct {
 	MemTotal       int64   `json:"mem_total_bytes"`
 	MemAvailable   int64   `json:"mem_available_bytes"`
 	PSIUnreadable  bool    `json:"-"`
+	// DevicesUnread: the account's devices have a cgroup and its pressure could not be read, so nobody can tell whose wait it is.
+	DevicesUnread bool `json:"-"`
 }
 
 // Pressure is the CPU pressure a new device is judged by. The kernel counts a task that its own cgroup's CPU limit holds back as
 // one that waits for a CPU, so a build under a CPUQuota puts the box's pressure over any knee while most CPUs are idle. With a part
 // of them idle (BusyFull) only the devices' own pressure counts: that one is high when a limit holds the devices themselves (a
 // CPUQuota on their slice), and then one more would wait like the others. With no window the busy share is not known, and the box's
-// pressure counts.
+// pressure counts, as it does when the devices' own could not be read.
 func (h *Host) Pressure() float64 {
-	if h.WindowS > 0 && h.Busy < BusyFull {
+	if h.WindowS > 0 && h.Busy < BusyFull && !h.DevicesUnread {
 		return min(h.CPUSome, h.DevicesCPUSome)
 	}
 	return h.CPUSome
@@ -171,7 +174,7 @@ func (h *Host) Pressure() float64 {
 
 // PressureOpen says that the box's pressure is over its knee and that only a window can tell whether it counts (Pressure).
 func (h *Host) PressureOpen() bool {
-	return h.WindowS == 0 && h.CPUSome >= KneePSISome && h.DevicesCPUSome < KneePSISome
+	return h.WindowS == 0 && h.CPUSome >= KneePSISome && h.DevicesCPUSome < KneePSISome && !h.DevicesUnread
 }
 
 // Sample is one reading of the host and its units.
