@@ -234,10 +234,20 @@ func (s *Stream) Resyncs() uint64 { return s.resyncs }
 
 type header struct{ epoch, head, cap uint64 }
 
+// readAt reads from the ring. A ring shorter than that is one the tap is making (the file is there before its size is) or has
+// just ended: the next look opens it anew.
+func (s *Stream) readAt(p []byte, off int64) error {
+	err := s.ring.ReadAt(p, off)
+	if errors.Is(err, guest.ErrTooLarge) || errors.Is(err, guest.ErrChanged) {
+		return errTorn
+	}
+	return err //nolint:wrapcheck // guest read error
+}
+
 func (s *Stream) header() (header, error) {
 	var b [40]byte
-	if err := s.ring.ReadAt(b[:], 0); err != nil {
-		return header{}, err //nolint:wrapcheck // guest read error
+	if err := s.readAt(b[:], 0); err != nil {
+		return header{}, err
 	}
 	w0 := binary.LittleEndian.Uint64(b[0:])
 	h := header{binary.LittleEndian.Uint64(b[8:]), binary.LittleEndian.Uint64(b[16:]), binary.LittleEndian.Uint64(b[24:])}
@@ -391,8 +401,8 @@ func (s *Stream) read() ([]byte, error) {
 			continue
 		}
 		var lb [4]byte
-		if rerr := s.ring.ReadAt(lb[:], int64(ringHead+off)); rerr != nil { //nolint:gosec // off < cap <= MaxRing
-			return nil, rerr //nolint:wrapcheck // guest read error
+		if rerr := s.readAt(lb[:], int64(ringHead+off)); rerr != nil { //nolint:gosec // off < cap <= MaxRing
+			return nil, rerr
 		}
 		n := uint64(binary.LittleEndian.Uint32(lb[:]))
 		if n == 0 {
@@ -403,8 +413,8 @@ func (s *Stream) read() ([]byte, error) {
 			return nil, errTorn
 		}
 		f := make([]byte, n)
-		if rerr := s.ring.ReadAt(f, int64(ringHead+off+4)); rerr != nil { //nolint:gosec // off+4+n <= cap <= MaxRing
-			return nil, rerr //nolint:wrapcheck // guest read error
+		if rerr := s.readAt(f, int64(ringHead+off+4)); rerr != nil { //nolint:gosec // off+4+n <= cap <= MaxRing
+			return nil, rerr
 		}
 		after, err := s.header()
 		if err != nil {

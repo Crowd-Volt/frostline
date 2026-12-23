@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -364,4 +365,39 @@ func TestARingMadeAfterOpenIsReadFromAFreshSnapshot(t *testing.T) {
 	if s.Resyncs() != 0 {
 		t.Fatalf("%d resyncs: a ring's first SNAPSHOT is not a resync", s.Resyncs())
 	}
+}
+
+// The tap makes the ring's file and only then gives it its size, and cuts it when the last lease ends. A reader that looks in
+// between looks again; its feed does not end.
+func TestARingWithoutItsSizeIsLookedAtAgain(t *testing.T) {
+	dir, d := openDir(t)
+	if err := os.WriteFile(filepath.Join(dir, RingFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	waits := func(when string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if f, err := s.Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s: frame %x, %v", when, f, err)
+		}
+	}
+	waits("an empty file")
+	w := newRing(t, dir, 1<<16, 1)
+	waits("a new ring")
+	w.put(t, frame(tagHello, 1))
+	w.put(t, seqFrame(tagSnapshot, 1, 8))
+	if a, b := next(t, s), next(t, s); a[4] != tagHello || b[4] != tagSnapshot {
+		t.Fatalf("tags %#x %#x", a[4], b[4])
+	}
+	w.put(t, seqFrame(tagCommit, 2, 8))
+	if err := w.f.Truncate(ringHead); err != nil {
+		t.Fatal(err)
+	}
+	waits("a ring that has just ended")
 }
