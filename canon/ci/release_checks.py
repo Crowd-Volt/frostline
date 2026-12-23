@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +49,7 @@ IDENTITY = ('stack/KIT-RELEASE.json', 'stack/KIT-VERSION.json', 'stack/KIT-FILES
 # the core's inputs a kit records by sha256 (core_public.py PINS), read again from the commit being released
 INPUT_PINS = ('canon/darling/base.json', 'runtime/arm-bootstrap/inputs.lock.json')
 SERIES_PATHS = ('canon/darling/series', 'canon/darling/superseded.json', 'canon/stack/core.json')
+LATE_S, LATE_STEP_S = 60.0, 3.0   # how long, and how often, GitHub is asked again for what it was just told
 GH_NOT_FOUND = 'gh: Not Found (HTTP 404)'   # gh's whole stderr for an explicit 404, and the only answer that means "absent"
 # the files the kit's content digest leaves out (make_kit412.py writes them after it, kit_variant.py PIN_FILES)
 PIN_FILES = ('stack/KIT-FILES.json', 'stack/core.json', 'stack/KIT-VERSION.json', 'KIT-MANIFEST.sha256')
@@ -613,27 +615,51 @@ def view(repo: str, tag: str) -> dict | None:
     return release
 
 
-def read_back(repo: str, tag: str, commit: str, expected: dict[str, str], draft: bool) -> list[str]:
-    """what is wrong with the release TAG as GitHub has it: its assets and digests must be EXPECTED, it is a prerelease, a
-    draft when DRAFT, and once public its tag names COMMIT"""
+def read_back(repo: str, tag: str, commit: str, expected: dict[str, str], draft: bool,
+              text: tuple[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """(what is wrong with the release TAG as GitHub has it, what is not there yet). Its assets and digests must be EXPECTED, it
+    is a prerelease, a draft when DRAFT, and once public its tag names COMMIT. TEXT is the (title, notes) that were checked.
+    GitHub can be some seconds late with what it was just told: an answer that lacks something is late, and an answer that
+    says something else is wrong."""
     release = view(repo, tag)
     if release is None:
-        return ['the release %s cannot be read' % tag]
+        return [], ['the release %s cannot be read' % tag]
     published = release['digests']
-    wrong = sorted(n for n in expected.keys() | published.keys() if expected.get(n) != published.get(n))
-    out = ['assets differ: %s' % ', '.join(wrong)] if wrong else []
+    other = sorted(n for n, digest in published.items() if n not in expected or (digest and digest != expected[n]))
+    wrong = ['assets differ: %s' % ', '.join(other)] if other else []
+    missing = sorted(n for n in expected if not published.get(n))
+    late = ['assets or their digests are missing: %s' % ', '.join(missing)] if missing else []
     if release.get('isPrerelease') is not True:
-        out.append('not a prerelease')
+        wrong.append('not a prerelease')
     if release.get('tagName') != tag:
-        out.append('the release is not tagged %s' % tag)
-    if bool(release.get('isDraft')) != draft:
-        out.append('it is %s a draft' % ('not' if draft else 'still'))
+        wrong.append('the release is not tagged %s' % tag)
+    if text is not None and (release.get('name'), release.get('body') or '') != text:
+        wrong.append('its title or notes are not the ones that were checked')
     if draft:
+        if release.get('isDraft') is not True:
+            wrong.append('it is not a draft')
         if release.get('targetCommitish') != commit:
-            out.append('the draft targets %s, not %s' % (str(release.get('targetCommitish'))[:12], commit[:12]))
-    elif tag_commit(repo, tag) != commit:
-        out.append('the tag is not at %s' % commit[:12])
-    return out
+            wrong.append('the draft targets %s, not %s' % (str(release.get('targetCommitish'))[:12], commit[:12]))
+        return wrong, late
+    if release.get('isDraft') is not False:
+        late.append('it is still a draft')
+    at = tag_commit(repo, tag)
+    if at is None:
+        late.append('its tag cannot be read')
+    elif at != commit:
+        wrong.append('the tag is at %s, not at %s' % (at[:12], commit[:12]))
+    return wrong, late
+
+
+def read_back_soon(repo: str, tag: str, commit: str, expected: dict[str, str], draft: bool,
+                   text: tuple[str, str] | None = None) -> list[str]:
+    """read_back, asked again for up to LATE_S while something is only late. -> what is wrong or still missing; [] when nothing"""
+    end = time.monotonic() + LATE_S
+    while True:
+        wrong, late = read_back(repo, tag, commit, expected, draft, text)
+        if wrong or not late or time.monotonic() >= end:
+            return wrong + late
+        time.sleep(LATE_STEP_S)
 
 
 if __name__ == '__main__':

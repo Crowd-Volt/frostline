@@ -186,6 +186,7 @@ class World:
         self.releases: dict[str, dict] = {}
         self.fail: set[str] = set()   # gh verbs that fail: 'create', 'upload', 'publish', 'unpublish', 'delete-asset', 'download'
         self.tamper_after_publish = False
+        self.late: list = []   # changes of the next views' answers once the release is public: one for each view, then none
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, *cmd: str, check: bool = False, data: bytes | None = None) -> subprocess.CompletedProcess:
@@ -223,8 +224,11 @@ class World:
         assets = [{'name': n, 'digest': 'sha256:' + hashlib.sha256(b).hexdigest()} for n, b in sorted(r['files'].items())]
         if self.tamper_after_publish and not r['isDraft']:
             assets[0]['digest'] = 'sha256:' + '0' * 64
-        return json.dumps({'tagName': r['tag'], 'isDraft': r['isDraft'], 'isPrerelease': r['isPrerelease'],
-                           'targetCommitish': r['targetCommitish'], 'name': r['name'], 'body': r['body'], 'assets': assets}).encode()
+        answer = {'tagName': r['tag'], 'isDraft': r['isDraft'], 'isPrerelease': r['isPrerelease'],
+                  'targetCommitish': r['targetCommitish'], 'name': r['name'], 'body': r['body'], 'assets': assets}
+        if self.late and not r['isDraft']:
+            self.late.pop(0)(answer)
+        return json.dumps(answer).encode()
 
     def gh(self, a: tuple[str, ...]) -> subprocess.CompletedProcess:
         repo = REPO
@@ -272,6 +276,19 @@ class World:
                 self.tag_answer = [done(out=json.dumps({'object': {'type': 'commit', 'sha': r['targetCommitish']}}).encode())]
             return done()
         raise AssertionError(a)
+
+
+class Clock:
+    """stands in for release_checks.time: a sleep costs nothing but is counted"""
+    def __init__(self) -> None:
+        self.now, self.slept = 0.0, []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.slept.append(seconds)
 
 
 def scrubbed_env() -> dict:

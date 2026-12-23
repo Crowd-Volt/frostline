@@ -50,7 +50,8 @@ class Publish(unittest.TestCase):
             self.world.calls.append(('SIGN',))
             self.signed.append(sums)
             return self.sign_with(sums)
-        for target, name, value in ((C, 'run', self.world), (C, 'RELEASE_KEY', self.key.pub), (C, 'LOCKED', None),
+        self.clock = F.Clock()
+        for target, name, value in ((C, 'run', self.world), (C, 'time', self.clock), (C, 'RELEASE_KEY', self.key.pub), (C, 'LOCKED', None),
                                     (C, 'scrub', lambda paths, notes, title, words, work: self.scrubbed.append((paths, notes, title))),
                                     (P, 'sign', sign)):
             p = patch.object(target, name, value)
@@ -199,10 +200,117 @@ class Publish(unittest.TestCase):
         self.assertTrue(self.draft['isDraft'])
         self.assertNotIn(C.SIGNATURE, self.draft['files'])
 
+    def test_what_github_is_only_late_with_is_asked_for_again(self) -> None:
+        """a good release is not withdrawn because GitHub needs some seconds: a missing asset, digest, state or tag"""
+        def no_sig(answer: dict) -> None:
+            answer['assets'] = [x for x in answer['assets'] if x['name'] != C.SIGNATURE]
+
+        def no_digest(answer: dict) -> None:
+            answer['assets'][0]['digest'] = None
+
+        def still_draft(answer: dict) -> None:
+            answer['isDraft'] = True
+        self.world.late = [no_sig, no_digest, still_draft]
+        rc, line = self.publish()
+        self.assertEqual(rc, 0, line)
+        self.assertTrue(line.startswith('RELEASE-PUBLISH PUBLISHED'), line)
+        self.assertEqual(len(self.clock.slept), 3)
+
+    def test_a_tag_that_comes_late_is_waited_for_and_one_that_never_comes_is_not_for_ever(self) -> None:
+        real, asked = self.world.gh, []
+
+        def gh(a: tuple) -> object:
+            if a[0] == 'api' and '/git/ref/tags/' in a[1] and not self.draft['isDraft']:
+                asked.append(a)
+                if len(asked) <= late:
+                    return F.done(1, err=F.NOT_FOUND)
+            return real(a)
+        self.world.gh, late = gh, 2
+        rc, line = self.publish()
+        self.assertEqual((rc, len(self.clock.slept)), (0, 2), line)
+        # never: about a minute, then it is withdrawn
+        self.draft['isDraft'], self.clock.slept, late = True, [], 10 ** 6
+        del self.draft['files'][C.SIGNATURE]
+        self.world.tag_answer = [F.done(1, err=F.NOT_FOUND)]
+        asked.clear()
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('its tag cannot be read', line)
+        self.assertEqual(sum(self.clock.slept), C.LATE_S)
+        self.assertTrue(self.draft['isDraft'])
+
+    def test_a_wrong_answer_fails_at_once_and_is_never_asked_again(self) -> None:
+        def digest(answer: dict) -> None:
+            answer['assets'][0]['digest'] = 'sha256:' + '0' * 64
+
+        def extra(answer: dict) -> None:
+            answer['assets'].append({'name': 'extra', 'digest': 'sha256:' + '0' * 64})
+
+        def notes(answer: dict) -> None:
+            answer['body'] = 'other notes'
+
+        def title(answer: dict) -> None:
+            answer['name'] = 'Another title'
+        def digest_and_late(answer: dict) -> None:
+            digest(answer)
+            answer['assets'].pop()
+            answer['isDraft'] = True
+        for change, why in ((digest, 'assets differ'), (digest_and_late, 'assets differ'), (extra, 'assets differ: extra'), (notes, 'title or notes'), (title, 'title or notes')):
+            with self.subTest(change=change.__name__):
+                self.world.tag_answer, self.world.late = [F.done(1, err=F.NOT_FOUND)], [change]
+                rc, line = self.publish()
+                self.assertEqual((rc, self.clock.slept), (1, []), line)
+                self.assertIn(why, line)
+                self.assertTrue(self.draft['isDraft'])
+        real = self.world.gh
+        self.world.tag_answer = [F.done(1, err=F.NOT_FOUND)]
+        self.world.gh = lambda a: (F.done(out=b'{"object": {"type": "commit", "sha": "%s"}}' % (b'd' * 40))
+                                   if a[0] == 'api' and '/git/ref/tags/' in a[1] and not self.draft['isDraft'] else real(a))
+        rc, line = self.publish()
+        self.assertEqual((rc, self.clock.slept), (1, []), line)
+        self.assertIn('the tag is at dddd', line)
+
+    def test_notes_changed_after_the_check_are_never_published(self) -> None:
+        """the notes were checked for private words when the draft was read: a change before the publication stops it, and
+        nothing becomes public"""
+        def sign_then_edit(data: bytes) -> bytes:
+            self.draft['body'] = 'changed while the run signed'
+            return self.key.sign(data)
+        self.sign_with = sign_then_edit
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('its title or notes are not the ones that were checked', line)
+        self.assertFalse(any('--draft=false' in c for c in self.world.calls))
+        self.assertNotIn('And the tag', line, 'nothing was published, so there is no tag to speak of')
+
+    def test_a_tag_that_stays_after_a_withdrawal_is_said_with_what_to_do(self) -> None:
+        self.world.tamper_after_publish = True
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('is a draft again. And the tag v1.2.3 exists', line)
+        self.assertIn('"After a failed publication"', line)
+        self.assertIn('### After a failed publication', (F.CI / 'RELEASE.md').read_text())
+        self.assertFalse(any('DELETE' in c or 'delete-tag' in ' '.join(map(str, c)) or '--cleanup-tag' in c for c in self.world.calls))
+        self.world.tamper_after_publish, self.signed[:] = False, []
+        self.refused('the tag v1.2.3 exists')
+
     def test_a_failed_withdrawal_is_loud(self) -> None:
         self.world.tamper_after_publish = True
         self.world.fail.update({'unpublish', 'delete-asset'})
         rc, line = self.publish()
+        self.assertEqual(rc, 2, line)
+        self.assertIn('take it down by hand. And the tag v1.2.3 exists', line)
+
+    def test_a_withdrawal_that_cannot_be_seen_is_loud_too(self) -> None:
+        """the withdrawal failed, and GitHub answers with less than the whole draft: that is not proof of a withdrawal"""
+        view = C.view
+        self.world.tamper_after_publish = True
+        self.world.fail.update({'unpublish', 'delete-asset'})
+
+        def blind(repo: str, tag: str) -> dict | None:
+            return None if any('--draft=true' in c for c in self.world.calls) else view(repo, tag)
+        with patch.object(C, 'view', blind):
+            rc, line = self.publish()
         self.assertEqual(rc, 2, line)
         self.assertIn('take it down by hand', line)
 

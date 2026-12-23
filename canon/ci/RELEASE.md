@@ -294,11 +294,26 @@ The receipt says what somebody ran. It is not proof against somebody who writes 
    3. openssl checks the signature against `main`'s `release-key.pub`. A signature that does not verify is a signing
       failure, and it is never uploaded;
    4. it uploads `SHA256SUMS.sig`, reads the draft back, publishes it (which makes the tag at the commit), and reads the
-      release back. Following an annotated tag, it reaches the commit.
+      release back. Following an annotated tag, it reaches the commit. Both times the title and the notes must still be the
+      ones it checked. GitHub can be some seconds late: while something is only missing, the tool asks again for up to a
+      minute. An answer that is wrong (another digest, commit, title or text) fails at once.
 
    On any failure from the upload on, the signature is deleted and the release is moved back to draft. If that fails too,
    the last line says so, and someone must take the release down by hand. A run that stops before the upload leaves no
    signature anywhere: the signature exists only in the run's temporary folder.
+
+### After a failed publication
+
+When the run fails after it published, the release is a draft again, but **the tag stays on GitHub**. The last line says
+so. (When it says that the tag cannot be read, look at the repository's page of tags: it may have come since.) The next
+run is refused, because the tag exists. No tool deletes a public tag: for a moment the release was public, and somebody may
+have fetched it. The person who owns the release decides:
+
+- **The files are right** (GitHub was late, or the notes were changed): put the notes right, delete the tag in the browser
+  (the repository's page of tags), and start the workflow again with the same draft and the same `DIGEST`. Whoever fetched
+  the release has the same bytes.
+- **The files are wrong**: leave the tag. Start again at step 1 with the next number for the kit and the next version for
+  the tag, so that no number ever means two different files. Delete the draft.
 
 ## What changed from the private release path
 

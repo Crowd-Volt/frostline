@@ -101,7 +101,7 @@ def upload(repo: str, tag: str, commit: str, assets: Path, rows: dict, sums: byt
              '--notes-file', str(notes), *files).returncode:
         print('RELEASE-CUT ERROR: gh could not make the draft %s (nothing is tagged or signed)' % tag)
         return 2
-    wrong = C.read_back(repo, tag, commit, expected, draft=True)
+    wrong = C.read_back_soon(repo, tag, commit, expected, draft=True)
     if wrong:
         print('RELEASE-CUT FAIL: the draft %s is not what was checked (%s): delete it (gh release delete %s -R %s)'
               % (tag, '; '.join(wrong), tag, repo))

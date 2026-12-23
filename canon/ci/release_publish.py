@@ -20,8 +20,10 @@ Azure CLI in with the run's OIDC token (canon/ci/RELEASE.md). In order:
      checks the signature against main's release-key.pub. A signature that does not check is a signing failure and is
      never uploaded;
   4. the signature is uploaded to the draft, the draft is read back with it, published (which makes the tag at the
-     commit) and read back again. On any failure from the upload on, the signature is deleted from the release and the
-     release is moved back to draft; if that fails, the last line says the release is public and must be taken down.
+     commit) and read back again, its title and notes included. GitHub is asked again for up to a minute while it is only
+     late; an answer that is wrong fails at once. On any failure from the upload on, the signature is deleted from the
+     release and the release is moved back to draft; if that fails, the last line says the release is public and must be
+     taken down. The tag stays: the last line says so, and RELEASE.md what a person then does.
 
 Nothing is signed until every check passed, and the signature exists only in the run's 0700 folder until step 4, so a
 run stopped before step 4 leaves no signature anywhere. Exit 0 = published and read back; 1 = refused (the line says why);
@@ -105,8 +107,21 @@ def withdraw(repo: str, tag: str) -> bool:
     return gone and draft
 
 
-def publish(repo: str, tag: str, commit: str, assets: Path, rows: dict, sums: bytes, expect: str, work: Path) -> int:
-    """sign SUMS (the checked bytes, whose sha256 is EXPECT) last, then upload the signature and publish"""
+def tag_left(repo: str, tag: str) -> str:
+    """what to say about the tag after a publication that did not hold: '' when there is none. Publishing makes the tag, and
+    moving the release back to draft leaves it. No tool here deletes a public tag: somebody may have it already."""
+    try:
+        C.tag_ref_free(repo, tag)
+    except Refused as e:
+        return ('. And %s: no run can publish it until a person has done what canon/ci/RELEASE.md says under "After a failed '
+                'publication"' % e)
+    return ''
+
+
+def publish(repo: str, tag: str, commit: str, assets: Path, rows: dict, sums: bytes, expect: str, work: Path,
+            text: tuple[str, str]) -> int:
+    """sign SUMS (the checked bytes, whose sha256 is EXPECT) last, then upload the signature and publish. TEXT is the (title,
+    notes) that were checked: the release is read back with it before and after it is published."""
     if hashlib.sha256(sums).hexdigest() != expect or C.read_regular(assets / C.SUMS) != sums:
         raise Refused('SHA256SUMS is not the bytes checked (--expect-sums %s)' % expect[:16])
     C.tag_ref_free(repo, tag)   # once more, right before signing: a tag pushed meanwhile stops it unsigned
@@ -123,18 +138,20 @@ def publish(repo: str, tag: str, commit: str, assets: Path, rows: dict, sums: by
         # gh may have uploaded part of it: withdraw it all the same
         wrong = ['gh could not upload %s' % C.SIGNATURE]
     else:
-        wrong = C.read_back(repo, tag, commit, expected, draft=True)
+        wrong = C.read_back_soon(repo, tag, commit, expected, draft=True, text=text)
         if not wrong and C.run(C.GH, 'release', 'edit', tag, '-R', repo, '--draft=false').returncode:
             wrong = ['gh could not publish the draft']
-        wrong = wrong or C.read_back(repo, tag, commit, expected, draft=False)
+        wrong = wrong or C.read_back_soon(repo, tag, commit, expected, draft=False, text=text)
     if not wrong:
         print('RELEASE-PUBLISH PUBLISHED %s at %s, %d files, signed SHA256SUMS %s' % (tag, commit[:12], len(expected), expect[:12]))
         return 0
-    if withdraw(repo, tag) or C.read_back(repo, tag, commit, {k: v for k, v in expected.items() if k != C.SIGNATURE}, draft=True) == []:
-        print('RELEASE-PUBLISH FAIL: %s (%s): the signature was deleted and %s is a draft again' % (tag, '; '.join(wrong), tag))
+    unsigned = {k: v for k, v in expected.items() if k != C.SIGNATURE}
+    if withdraw(repo, tag) or C.read_back(repo, tag, commit, unsigned, draft=True) == ([], []):
+        print('RELEASE-PUBLISH FAIL: %s (%s): the signature was deleted and %s is a draft again%s'
+              % (tag, '; '.join(wrong), tag, tag_left(repo, tag)))
         return 1
     print('RELEASE-PUBLISH ERROR: %s (%s) AND the signature could not be withdrawn: %s may be PUBLIC or signed, take it down '
-          'by hand' % (tag, '; '.join(wrong), tag))
+          'by hand%s' % (tag, '; '.join(wrong), tag, tag_left(repo, tag)))
     return 2
 
 
@@ -156,9 +173,9 @@ def run_checks(a: argparse.Namespace, work: Path) -> int:
     number = C.kit_number(a.repo, commit)
     assets = download(a.repo, a.tag, draft, work)
     rows, sums = C.check_assets(assets, number, commit, a.expect_sums, work, receipt=True)
-    C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, assets / C.RECEIPT], str(draft.get('body') or '').encode(),
-            title, a.words, work)
-    return publish(a.repo, a.tag, commit, assets, rows, sums, a.expect_sums, work)
+    notes = str(draft.get('body') or '')
+    C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, assets / C.RECEIPT], notes.encode(), title, a.words, work)
+    return publish(a.repo, a.tag, commit, assets, rows, sums, a.expect_sums, work, (title, notes))
 
 
 def main(argv: list[str] | None = None) -> int:
