@@ -387,8 +387,8 @@
     "digest": "24811e52d1feaa8d887ce1d7f390aeb633c57f416d9400f1cd306082a4d1e64f"
    },
    "version": {
-    "count": 3,
-    "digest": "eb2460e8d27af0d091462453d40cc1cdefea1628ad56333d618ff9502947e8f1"
+    "count": 4,
+    "digest": "82f6bf65355f2dbd3d5c18aace22f1bc6606303d9f0bbfb5db62bb1ae931c73b"
    }
   },
   "runtime/arm-display/glass/glass_cpu.c": {
