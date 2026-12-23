@@ -1,6 +1,6 @@
-# Frostline 0.2.0: known issues and limits
+# Frostline 0.3.0: known issues and limits
 
-Release 0.2.0 is build 4.38.48: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.3.0 is build 4.38.49: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -33,6 +33,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   INSTALL-CONTRACT.md §1f in the source repository). An encrypted build, such as an App Store download, is refused.
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
   every frame of an animation, start the device with `frostline up APP --time-scale 8`.
+- **Settings shows grey squares in place of its icons for about the first ten seconds**, at each start of a device. The icons then draw.
+  A picture for a comparison is better taken after that.
 - **Maps (MapKit)** on a device's first look at a region shows the loading grid for a few seconds while it downloads that
   region's map resources; the tiles then draw. Overlays that the app draws itself draw at once.
 - **WebGL in web views starts off:** until an app has asked for it, `canvas.getContext('webgl')` and `'webgl2'` return
