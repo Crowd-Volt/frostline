@@ -71,6 +71,8 @@ func folderLaunch(t *testing.T, verb string, others int, runs string, more ...fu
 	for _, change := range more {
 		change(add)
 	}
+	verb, later := strings.CutSuffix(verb, " in two steps") // the launch begins, and its answer comes from Settle
+	var begun ports.Report
 	launch := func(path, build string) (ports.Report, error) {
 		if path != "/state/apps/Probe.app" {
 			t.Errorf("launched %q", path)
@@ -96,7 +98,14 @@ func folderLaunch(t *testing.T, verb string, others int, runs string, more ...fu
 				t.Errorf("a launch without its secrets: %v", spec.Secrets)
 			}
 			done, refused := launch(spec.AppPath, spec.AppBuild)
+			if later && refused == nil {
+				begun = done
+				return ports.Launch{Device: "d1", Session: "s1"}, nil
+			}
 			return ports.Launch{Done: done}, refused
+		},
+		SettleFn: func(ports.RunAs, *ports.BootSpec, *ports.Launch, ports.Observed) (ports.Report, error) {
+			return begun, nil
 		},
 		RelaunchFn: func(_ ports.RunAs, spec *ports.RelaunchSpec) (ports.Report, error) {
 			return launch(spec.AppPath, spec.AppBuild)
@@ -105,7 +114,7 @@ func folderLaunch(t *testing.T, verb string, others int, runs string, more ...fu
 	var out bytes.Buffer
 	c := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &out, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON,
 		InputFile: input, InputKind: wire.FDInDir, Args: folderArgs(t, verb, `{"app":"/x/Probe.app"}`), LaunchSecrets: map[string]string{"tok": "s"}}
-	handle := (&Up{Runtime: runtime, Add: add}).Handle
+	handle := (&Up{Runtime: runtime, Add: add, Sessions: emptySessions{}}).Handle
 	if verb == "relaunch" {
 		handle = (&Relaunch{Runtime: runtime, Add: add}).Handle
 	}
@@ -142,7 +151,7 @@ func TestALaunchOfAFolderStartsThatFolderOrNothing(t *testing.T) {
 // Old records that went to make room for the folder are named in the launch's own answer.
 func TestALaunchSaysWhatWentForItsRoom(t *testing.T) {
 	const own, went = "dev.test.probe", "2 old records (0.5 GB)"
-	for _, verb := range []string{"up", "relaunch"} {
+	for _, verb := range []string{"up", "up in two steps", "relaunch"} {
 		full := func(add *Add) {
 			reserve, asked := add.Budget.Reserve, false
 			add.Budget.Reserve = func(ctx context.Context, account string, uid uint32, size int64, entries int) (uint64, error) {
