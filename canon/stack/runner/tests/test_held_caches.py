@@ -3,7 +3,9 @@ memory: the mount helper's `hold`, run.py's hold_caches around it, and what save
 real kernel, in a user and mount namespace the test makes; the one who asks and the one who mounts are joined by a real socket."""
 import ast
 import contextlib
+import ctypes
 import errno
+import importlib.util
 import json
 import os
 import select
@@ -11,12 +13,14 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -33,9 +37,9 @@ TRUSTD, MAPS = 'private/var/protected/trustd', 'Library/Caches/GeoServices/Resou
 DEVICE, APP = 'dn-0123abcd', 'dev1/com.a'
 RUNNER = {'KEEP_GENERATIONS', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_note_archive', 'archive_dir', '_open_archive', '_rm_contents',
           'prune_old_generations', 'carry_device_data', 'APP_GEO_CACHE', 'HELD_CACHES', 'hold_caches', 'held_cache_fault', 'drop_held_cache',
-          'drop_biggest_held', '_cache_folder', 'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_guest_cache_refused', '_stat_at',
+          'drop_biggest_held', '_load_tool', 'restore_saved', '_cache_folder', 'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_guest_cache_refused', '_stat_at',
           '_copy_fd', '_write_all', '_sig', '_same_entry', '_cost', '_cache_use', 'app_data_restore', 'HomeFolders', 'home_rel', 'is_link_at',
-          'guest_readlink', 'guest_tree'} | GUEST_HELPERS
+          'guest_readlink', 'guest_tree', 'fl_switch'} | GUEST_HELPERS
 
 
 def runner():
@@ -43,7 +47,8 @@ def runner():
     body = [n for n in ast.parse(RUN_PY.read_text()).body if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in RUNNER)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') in RUNNER or getattr(t, 'id', '').startswith('DEVICE_CACHE')
                                                   for t in n.targets))]
-    ns = {**guest_helper_ns(), 'json': json, 'time': time, 'threading': threading, 'select': select, 'signal': signal}
+    ns = {**guest_helper_ns(), 'json': json, 'time': time, 'threading': threading, 'select': select, 'signal': signal,
+          'importlib': importlib, 'sys': sys, 'PROVIDER_ENTRYPOINT': RUN_PY}
     exec(compile(ast.Module(body=body, type_ignores=[]), 'run.py', 'exec'), ns)
     return SimpleNamespace(**ns, ns=ns)
 
@@ -226,16 +231,49 @@ def probe_no_memory_file_system_no_mount(w):
     assert w.hold() == 2
 
 
-def start(w, r, **supervisor):
+def as_account(call):
+    """CALL's result from a thread without the powers of the namespace's root: a closed folder is closed to it, as to any account"""
+    def powerless():
+        assert ctypes.CDLL(None).capset(struct.pack('Ii', 0x20080522, 0), bytes(24)) == 0   # this thread's alone
+    with ThreadPoolExecutor(1, initializer=powerless) as thread:
+        return thread.submit(call).result()
+
+
+def start(w, r, claimed=False, **supervisor):
     """what run.py does at a start -> (hold_caches' answer, what was dropped)"""
-    dropped = []
+    record, args = {}, SimpleNamespace(app_data_store=w.store, standby_claim=claimed)
     w.home.mkdir(parents=True, exist_ok=True)
     with w.supervisor(**supervisor) as channel:
-        how = r.hold_caches(channel, w.home, w.store, w.geo, dropped)
-    held = [r.HELD_CACHES[k][1] for k, v in how.items() if v == 'held']
-    r.app_data_restore(w.home, w.store, set(), w.p, held=held)
-    r.geo_caches(w.home, w.geo)
-    return how, dropped
+        as_account(lambda: r.restore_saved(args, record, channel, w.p, w.home, set(), w.geo))
+        assert channel.closed   # from here on nobody can ask for a mount
+    assert 'why' not in record['app_data'], record['app_data']
+    assert (record['geo_cache']['trustd'] == 'held') is ((record.get('held_caches') or {}).get('trustd') == 'held'), record   # or it was copied
+    return record.get('held_caches'), record.get('held_caches_dropped')
+
+
+def look(w, r):
+    """the look the runner takes every 15 s -> what it dropped"""
+    dropped = []
+    as_account(lambda: r.geo_caches(w.home, w.geo, seed=False, dropped=dropped))
+    return [(d['key'], d['why']) for d in dropped]
+
+
+def nest(top, n):
+    """N folders in each other in TOP, the last with a file"""
+    at = os.open(top, os.O_RDONLY)
+    for _ in range(n):
+        os.mkdir('d', 0o700, dir_fd=at)
+        at, above = os.open('d', os.O_RDONLY, dir_fd=at), at
+        os.close(above)
+    os.close(os.open('f', os.O_CREAT | os.O_WRONLY, dir_fd=at))
+    os.close(at)
+
+
+def ends(w):
+    """the phone is gone"""
+    for at in (w.list, w.maps):
+        w.verb('umount', str(at))
+    shutil.rmtree(w.home)
 
 
 def in_memory(w):
@@ -316,17 +354,19 @@ def probe_a_kept_folder_that_is_not_sound_is_emptied(w):
     r = runner()
     secret = w.state / 'secret'
     secret.write_text('s')
-    how = lambda p: {'link': lambda: p.symlink_to(secret), 'pipe': lambda: os.mkfifo(p), 'big': lambda: os.truncate(os.open(p, os.O_CREAT | os.O_WRONLY), 2 << 30)}   # noqa: E731
-    for kind in ('link', 'pipe', 'big'):
+    how = lambda p: {   # noqa: E731
+        'link': lambda: p.symlink_to(secret), 'pipe': lambda: os.mkfifo(p), 'big': lambda: os.truncate(os.open(p, os.O_CREAT | os.O_WRONLY), 2 << 30),
+        'closed file': lambda: (p.write_text('x'), p.chmod(0)), 'closed folder': lambda: (p.mkdir(), nest(p, 2), p.chmod(0)),
+        '30 folders': lambda: nest(p.parent, 30), '1,500 folders': lambda: nest(p.parent, 1500)}
+    for kind, why in (('link', 'no plain file'), ('pipe', 'no plain file'), ('big', 'more than 1024 MiB'), ('closed file', 'closed'),
+                      ('closed folder', 'closed'), ('30 folders', 'nested deeper than 24'), ('1,500 folders', 'nested deeper than 24')):
         w.folders()
         how(w.geo / 'trustd/planted')[kind]()
         got, dropped = start(w, r)
-        assert got['trustd'] == 'held' and [d['key'] for d in dropped] == ['trustd'] and dropped[0]['why'], (kind, got, dropped)
+        assert got['trustd'] == 'held' and [d['key'] for d in dropped] == ['trustd'] and why in dropped[0]['why'], (kind, got, dropped)
         assert set(os.listdir(w.list)) == {'private'}, kind
         assert secret.read_text() == 's'
-        for at in (w.list, w.maps):
-            w.verb('umount', str(at))
-        shutil.rmtree(w.home)
+        ends(w)
 
 
 def probe_a_cache_that_grows_too_big_while_the_phone_runs(w):
@@ -346,6 +386,76 @@ def probe_a_cache_that_grows_too_big_while_the_phone_runs(w):
         r.geo_caches(w.home, w.geo, seed=False, dropped=dropped)
         assert [d['key'] for d in dropped] == ['GeoServices', 'trustd'] and os.listdir(w.list) == ['private']
         assert opened.read() == 'list'   # a daemon goes on with the file it has open
+    w.verb('umount', str(w.maps))   # one the phone does not hold is the store's own, copied in and out
+    (w.geo / 'GeoServices/Resources/big').write_bytes(b'x' * (70 << 10))
+    dropped = look(w, r)
+    assert [key for key, _ in dropped] == ['trustd'] and (w.geo / 'GeoServices/Resources/big').exists(), dropped
+
+
+def probe_what_a_phone_hides_is_emptied_while_it_runs(w):
+    """a closed folder, folders nested very deep, more files than a look has the time for: the look sees no size, and the cache goes. What
+    is mounted in it, the user's own roots, stays."""
+    r = runner()
+    w.folders()
+    (w.list / 'private').mkdir()
+    (w.list / 'private/TrustStore').write_text('mine')
+    start(w, r)
+    (w.maps / 'more').write_bytes(b'x' * (70 << 10))   # the other cache is the bigger one
+
+    def closed():
+        (w.list / 'x').mkdir()
+        os.truncate(os.open(w.list / 'x/big', os.O_CREAT | os.O_WRONLY), 2 << 30)
+        (w.list / 'x').chmod(0)
+
+    def closed_itself():
+        (w.list / 'y').write_text('')
+        w.list.chmod(0)
+
+    def deep():
+        nest(w.list, 1500)
+        os.truncate(os.open(w.list / 'big', os.O_CREAT | os.O_WRONLY), 2 << 30)
+    for hide in (closed, closed_itself, deep):
+        assert look(w, r) == [], hide
+        hide()
+        got = look(w, r)
+        assert [key for key, why in got if 'while the phone ran' in why] == ['trustd'], (hide, got)
+        assert os.listdir(w.list) == ['private'] and (w.list / 'private/TrustStore').read_text() == 'mine', hide
+        assert (w.maps / 'tiles').read_text() == 'map', hide
+    for k in range(400):
+        (w.maps / str(k)).write_text('')
+    r.ns['DEVICE_CACHE_QUOTA'], stat_at = 100 << 12, r.ns['_stat_at']
+    r.ns['_stat_at'] = mock.Mock(side_effect=stat_at)
+    assert r._cache_use(w.geo, time.monotonic() + 5) > 100 << 12 and r.ns['_stat_at'].call_count < 110   # enough seen, however many more
+    r.ns['_stat_at'] = stat_at
+    got = look(w, r)
+    assert [key for key, _ in got] == ['GeoServices'] and os.listdir(w.maps) == [], got
+    (w.list / 'x').write_text('')
+    phones = os.open(w.list, os.O_RDONLY)   # not as the runner opens it, by the store's path: here the roots can be reached
+    r.ns['_load_tool']('frostline_openat').empty_folder(phones)
+    assert os.listdir(w.list) == ['private'] and (w.list / 'private/TrustStore').read_text() == 'mine'
+
+
+def probe_what_cannot_be_emptied_ends_no_phone(w):
+    r = runner()
+    w.folders()
+    start(w, r)
+    os.truncate(os.open(w.maps / 'big', os.O_CREAT | os.O_WRONLY), 2 << 30)
+    r.ns['drop_held_cache'] = mock.Mock(side_effect=RecursionError('too deep'))
+    assert look(w, r) == [(None, "not emptied: RecursionError('too deep')")]
+
+
+def probe_a_phone_from_the_warm_pool_copies(w):
+    """its processes run already, with the files they opened: nothing is mounted over them"""
+    r = runner()
+    w.folders()
+    for path in (w.geo / 'trustd/valid.sqlite3', w.geo / 'GeoServices/Resources/tiles'):
+        os.utime(path, (1, 1))
+    assert start(w, r, claimed=True) == (None, None)
+    assert sorted(w.mounts()) == ['p'] and (w.list / 'valid.sqlite3').read_text() == 'list'
+    shutil.rmtree(w.home)
+    with mock.patch.dict(os.environ, FROSTLINE_HELD_CACHES='0'):   # and neither does one that is told not to
+        assert start(w, r) == (None, None)
+    assert sorted(w.mounts()) == ['p'] and (w.list / 'valid.sqlite3').read_text() == 'list'
 
 
 def probe_clear_state_takes_the_mount_along(w):
@@ -366,6 +476,11 @@ def probe_clear_state_takes_the_mount_along(w):
         assert (w.maps / 'tiles').read_text() == 'map' and not (w.home / 'Documents').exists()
         assert r.geo_caches(w.home, w.geo, seed=False)['trustd'] == 'held'
     assert not (w.p / 'Users/runner.g1').exists() and (w.geo / 'trustd/valid.sqlite3').read_text() == 'list'
+    # a cache that was not carried over stays in the home put aside: what goes with that home is not the cache in the store
+    r.archive_dir(w.p, w.home, 'Users/runner.g5')
+    w.home.mkdir()
+    r.prune_old_generations(w.p, 5 + r.KEEP_GENERATIONS)
+    assert (w.geo / 'trustd/valid.sqlite3').read_text() == 'list' and (w.geo / 'GeoServices/Resources/tiles').read_text() == 'map'
 
 
 NO_MEMORY = {'no_memory_file_system_no_mount'}

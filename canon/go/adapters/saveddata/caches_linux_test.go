@@ -139,3 +139,37 @@ func TestALiveCopyKeepsTheCachesInTheStore(t *testing.T) {
 	carryCaches(t.Context(), "", stage, 0, &ports.CloneReport{})
 	same(t, "a link in the way", r.files(stage), map[string]string{"home/elsewhere/trustd/valid.sqlite3": "another folder's"})
 }
+
+// A phone writes its caches in the store itself: a clear takes what it closed or nested very deep there, and leaves nothing beside it.
+func TestAClearTakesWhatAPhoneClosedOrNestedVeryDeep(t *testing.T) {
+	r := newRig(t)
+	list := filepath.Join(r.store("@bob", bundle), "geo-cache/trustd")
+	r.write(filepath.Join(list, "closed/more/list"), "list")
+	at, err := unix.Open(list, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	for range 1200 {
+		if err == nil {
+			err = unix.Mkdirat(at, "d", 0o700)
+		}
+		above := at
+		if err == nil {
+			at, err = unix.Openat(above, "d", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = unix.Close(above)
+	}
+	_ = unix.Close(at)
+	for _, closed := range []string{"closed/more", "closed", "."} {
+		if err = os.Chmod(filepath.Join(list, closed), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, cerr := r.data.Clear(t.Context(), ports.StoreRef{Key: "@bob", Bundle: bundle}, false, false); cerr != nil || !got.Cleared {
+		t.Fatalf("%+v %v", got, cerr)
+	}
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(r.store("@bob", bundle)), ".*clear*"))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("left beside the store: %v %v", left, err)
+	}
+}

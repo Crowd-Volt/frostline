@@ -984,15 +984,20 @@ def stage_reap_save(control, generation, proc, gen):
 
 def _load_watch_module():
     """Load canon/stack/tools/frostline_watch.py (repo or installed kit layout), or None."""
+    return _load_tool('frostline_watch')
+
+
+def _load_tool(name):
+    """Load canon/stack/tools/NAME.py (repo or installed kit layout), or None."""
     here = PROVIDER_ENTRYPOINT.parent   # #1085 removed the module-level HERE; #1102's loader reads the provider file's own folder
-    cands = [here.parents[1] / 'canon/stack/tools/frostline_watch.py',
-             here.parents[2] / 'stack/tools/frostline_watch.py']
+    cands = [here.parents[1] / 'canon/stack/tools' / (name + '.py'),
+             here.parents[2] / 'stack/tools' / (name + '.py')]
     if os.environ.get('FROSTLINE_HOME'):
-        cands.insert(0, Path(os.environ['FROSTLINE_HOME']) / 'stack/tools/frostline_watch.py')
+        cands.insert(0, Path(os.environ['FROSTLINE_HOME']) / 'stack/tools' / (name + '.py'))
     for p in cands:
         if p.is_file():
             try:
-                spec = importlib.util.spec_from_file_location('frostline_watch_runner', p)
+                spec = importlib.util.spec_from_file_location(name + '_runner', p)
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
                 return mod
@@ -3207,12 +3212,23 @@ def _cost(st):   # what a file takes from the quota: one entry and its blocks; a
     return DEVICE_CACHE_ENTRY * (1 - -st.st_size // DEVICE_CACHE_ENTRY) if st else 0
 
 
-def _cache_use(top, deadline):   # STATE is the box's own; a walk the call's deadline cuts counts as full
+def _cache_use(top, deadline):
+    """what the caches in TOP take. A walk the DEADLINE cuts counts as full; so does a folder closed to this account, which a phone may
+    have made in a held cache and which hides what it holds"""
     use = 0
-    for d, dirs, files in os.walk(top):
+
+    def unread(error):
+        nonlocal use
+        if isinstance(error, PermissionError):
+            use = DEVICE_CACHE_QUOTA + 1
+    for d, dirs, files in os.walk(top, onerror=unread):
         if time.monotonic() > deadline:
             return float('inf')
-        use += DEVICE_CACHE_ENTRY * len(dirs) + sum(_cost(_stat_at(None, os.path.join(d, f))) for f in files)
+        use += DEVICE_CACHE_ENTRY * len(dirs)
+        for f in files:
+            use += _cost(_stat_at(None, os.path.join(d, f)))
+            if use > DEVICE_CACHE_QUOTA:   # full, however much more there is
+                return use
     return use
 
 
@@ -3485,7 +3501,10 @@ def geo_caches(users, cache_dir, seed=True, keys=None, left=None, dropped=None):
              'room': float('inf')}
     state['room'] = state['room'] if seed else DEVICE_CACHE_QUOTA - _cache_use(cache_dir, state['deadline'])
     if dropped is not None and float('-inf') < state['room'] < 0:   # a copy never makes the store this big: the phone wrote there itself
-        drop_biggest_held(users, cache_dir, dropped)
+        try:
+            drop_biggest_held(users, cache_dir, dropped)
+        except Exception as error:   # noqa: BLE001 - a cache only: never ends a running phone
+            dropped.append({'key': None, 'why': 'not emptied: ' + repr(error)[:200], 'freed_mib': 0, 'wall': round(time.time(), 1)})
     for key, rel in ((k, DEVICE_CACHES[k]) for k in keys or DEVICE_CACHES):
         fds = []
         try:
@@ -3535,7 +3554,10 @@ def _cache_folder(top, parts, fds, create=False):
         if create:
             with contextlib.suppress(FileExistsError):
                 os.mkdir(part, 0o700, dir_fd=fds[-1])
-        fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds[-1]))
+        try:
+            fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds[-1]))
+        except PermissionError:   # a phone closed it
+            fds.append(_load_tool('frostline_openat').open_own(fds[-1], part))
     if os.fstat(fds[-1]).st_uid != os.getuid():
         raise PermissionError(errno.EPERM, 'a folder of another owner', str(Path(top, *parts)))
     return fds[-1]
@@ -3555,6 +3577,9 @@ def held_cache_fault(fd):
                 continue
             if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) or st.st_uid != os.getuid():
                 return 'it holds something that is no plain file or folder of this account: %s' % name[:80]
+            need = 0o600 if stat.S_ISREG(st.st_mode) else 0o700
+            if st.st_mode & need != need:
+                return 'it holds something closed to this account: %s' % name[:80]
             use += _cost(st) if stat.S_ISREG(st.st_mode) else DEVICE_CACHE_ENTRY
         if use > DEVICE_CACHE_QUOTA:
             return 'it holds more than %d MiB' % (DEVICE_CACHE_QUOTA >> 20)
@@ -3563,28 +3588,30 @@ def held_cache_fault(fd):
 
 def drop_held_cache(fd, key, why, dropped):
     """empty the cache folder open on FD (not what another file system holds in it: the phone's own `private`) and say so in DROPPED"""
-    freed = _rm_contents(fd, os.fstat(fd).st_dev)
+    freed = _load_tool('frostline_openat').empty_folder(fd, seconds=5)   # a running phone may go on making files
     dropped.append({'key': key, 'why': why, 'freed_mib': freed >> 20, 'wall': round(time.time(), 1)})
 
 
 def drop_biggest_held(users, cache_dir, dropped):
-    """a running phone's kept caches hold more than DEVICE_CACHE_QUOTA together: the biggest held one is emptied. A daemon with a file of it
-    open goes on with that file; when it starts again it finds an empty folder, as at a first launch, and fetches its cache again."""
+    """a running phone's kept caches hold more than DEVICE_CACHE_QUOTA together, or a folder nobody can look into: the biggest held one is
+    emptied. A daemon with a file of it open goes on with that file; when it starts again it finds an empty folder, as at a first launch,
+    and fetches its cache again."""
     held = []
     try:
         for key, (kept, rel, _) in HELD_CACHES.items():
             fds = []
             with contextlib.suppress(OSError):
+                use = _cache_use(Path(cache_dir) / kept, time.monotonic() + 5)   # before a folder a phone closed is opened below
                 fd = _cache_folder(cache_dir, kept.parts, fds)
                 seen = guest_lstat(guest_root(Path(users).parents[1]), Path(users) / rel)
                 if _same_entry(seen, os.fstat(fd)):
-                    held.append((_cache_use(Path(cache_dir) / kept, time.monotonic() + 5), key, os.dup(fd)))
+                    held.append((use, key, os.dup(fd)))
             for f in fds:
                 os.close(f)
         if held:
-            use, key, fd = max(held)
-            drop_held_cache(fd, key, 'it grew to %s MiB while the phone ran, the caches of an app may hold %d'
-                            % ('many' if use == float('inf') else use >> 20, DEVICE_CACHE_QUOTA >> 20), dropped)
+            _, key, fd = max(held)
+            why = held_cache_fault(fd) or 'the caches of an app hold more than %d MiB together, this one the most' % (DEVICE_CACHE_QUOTA >> 20)
+            drop_held_cache(fd, key, 'while the phone ran: ' + why, dropped)
     finally:
         for _, _, fd in held:
             os.close(fd)
@@ -3625,6 +3652,27 @@ def hold_caches(channel, users, store, cache_dir, dropped):
                 with contextlib.suppress(OSError):
                     os.close(f)
     return out
+
+
+def restore_saved(args, record, channel, prefix, users, seeded, geo_dir):
+    """What the app saved comes to its new home USERS, before a process of the phone runs: the caches that stay on disk in their places
+    (hold_caches), the saved home, then a copy of the caches that do not. After the first, CHANNEL, on which alone a mount can be asked
+    for, is closed. A phone claimed from the warm pool copies: its processes run already. SEEDED: the names the runner itself put there."""
+    held = []
+    if channel is not None:
+        if (geo_dir is not None and args.app_data_store and not args.standby_claim and geo_dir == Path(args.app_data_store) / APP_GEO_CACHE
+                and fl_switch('FROSTLINE_HELD_CACHES') != '0'):
+            record['held_caches'] = hold_caches(channel, users, args.app_data_store, geo_dir, record.setdefault('held_caches_dropped', []))
+            held = [home for ours, (_, home, _) in HELD_CACHES.items() if record['held_caches'].get(ours) == 'held']
+        channel.close()
+    if args.app_data_store:   # canon4.25 goal 1: after the seed is taken, so relaunch --clear-state still returns to the seed
+        try:
+            record['app_data'] = app_data_restore(users, args.app_data_store, seeded, prefix, held=held)
+        except Exception as error:   # noqa: BLE001 - a broken saved tree never fails the launch; nothing is saved over it
+            record['app_data'] = {'store': str(args.app_data_store), 'restore': 'skipped', 'why': repr(error)[:300]}
+            guest_write(guest_root(prefix), Path(prefix) / '.frostline-appdata.json', json.dumps(record['app_data']) + '\n')
+    if geo_dir is not None:   # lab 2 t147: geod's cache is the device's (MapKit attribution on a cleared or new app, and tests)
+        record['geo_cache'] = geo_caches(users, geo_dir)
 
 
 def geo_cache_dir(args, store=None):
@@ -11603,25 +11651,10 @@ def main(config=DEFAULT_CONFIG):
         # lab 2 C116: a link (the var link) is kept as a link (str = its target), and nothing below a linked directory is taken
         users_seed = [(str(rel), data) for rel, data in guest_tree(guest_root(prefix), users)]
         standby_seed = standby_seed_id = None
-        geo_dir, held = geo_cache_dir(args), []
-        if (geo_dir is not None and args.app_data_store and not args.standby_claim and view_channel is not None
-                and geo_dir == Path(args.app_data_store) / APP_GEO_CACHE and fl_switch('FROSTLINE_HELD_CACHES') != '0'):
-            dropped = record.setdefault('held_caches_dropped', [])
-            record['held_caches'] = hold_caches(view_channel, users, args.app_data_store, geo_dir, dropped)
-            held = [home for ours, (_, home, _) in HELD_CACHES.items() if record['held_caches'].get(ours) == 'held']
-        if view_channel is not None:   # nothing of the phone runs yet: from here on nobody in its tree can ask for a mount
-            view_channel.close()
-            view_channel = None
-        if args.app_data_store:   # canon4.25 goal 1: after the seed is taken, so relaunch --clear-state still returns to the seed
-            try:
-                record['app_data'] = app_data_restore(users, args.app_data_store, {rel for rel, data in users_seed if data is not None}, prefix, held=held)
-            except Exception as error:   # noqa: BLE001 - a broken saved tree never fails the launch; nothing is saved over it
-                record['app_data'] = {'store': str(args.app_data_store), 'restore': 'skipped', 'why': repr(error)[:300]}
-                guest_write(guest_root(prefix), Path(prefix) / '.frostline-appdata.json', json.dumps(record['app_data']) + '\n')
-            save()
-        if geo_dir is not None:   # lab 2 t147: geod's cache is the device's (MapKit attribution on a cleared or new app, and tests)
-            record['geo_cache'] = geo_caches(users, geo_dir)
-            save()
+        geo_dir = geo_cache_dir(args)
+        restore_saved(args, record, view_channel, prefix, users, {rel for rel, data in users_seed if data is not None}, geo_dir)
+        view_channel = None
+        save()
         if fl_switch('FROSTLINE_GROUP_CONTAINERS_MCM') != '0':   # lab 2 C106 ("On My iPhone"); canon4.28: or FROSTLINE_CHILD_ENV_
             try:
                 record['group_containers_mcm'] = publish_group_containers(users)

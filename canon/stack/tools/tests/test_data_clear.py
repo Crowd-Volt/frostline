@@ -3,6 +3,7 @@
 container another installed app on the device also uses is kept (warned) unless --force. Frostline keeps each app's saved
 data in <state>/appdata/<device>/<bundle id>/home (its /Users/runner home), so this tests app_data_clear on that layout."""
 import ast
+import contextlib
 import os
 import shutil
 import stat
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -21,7 +23,7 @@ def _load(names):
     fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     consts = [n for n in tree.body if isinstance(n, ast.Assign)
               and any(isinstance(t, ast.Name) and t.id in ('KEYCHAIN_REL', 'SYSTEM_GROUP_CONTAINER') for t in n.targets)]
-    ns = {'os': os, 'json': __import__('json'), 'time': __import__('time'), 'shutil': shutil, 'Path': Path, 'stat': stat,
+    ns = {'os': os, 'contextlib': contextlib, 'json': __import__('json'), 'time': __import__('time'), 'shutil': shutil, 'Path': Path, 'stat': stat,
           'OA': __import__('frostline_openat')}   # on the path _scratch puts the tools on
     exec(compile(ast.Module(body=fns + consts, type_ignores=[]), 'frostline.py', 'exec'), ns)
     return ns
@@ -125,6 +127,46 @@ class DataClearTest(unittest.TestCase):
                 self.assertTrue(self.ns['app_data_clear'](store, keychain=keychain)['cleared'])
                 self.assertFalse((store / 'geo-cache').exists())
                 self.assertEqual((other / 'geo-cache/trustd/valid.sqlite3').read_text(), 'valid')
+
+    def test_a_clear_takes_what_the_app_closed_or_nested_very_deep(self) -> None:
+        """a phone writes its caches in the store itself: a folder of mode 000 there, or folders nested deeper than Python goes, leave
+        nothing behind, and nothing a link names is touched"""
+        store, outside = self.d / 'appdata/default/com.example.app', self.d / 'outside'
+        outside.mkdir()
+        (outside / 'file').write_text('mine')
+        _seed_home(store)
+        kept = store / 'geo-cache/trustd'
+        (kept / 'closed/more').mkdir(parents=True)
+        (kept / 'closed/more/list').write_text('list')
+        (kept / 'link').symlink_to(outside)
+        (kept / 'closed/link').symlink_to(outside / 'file')
+        at = os.open(kept, os.O_RDONLY)
+        for _ in range(1200):
+            os.mkdir('d', dir_fd=at)
+            at, above = os.open('d', os.O_RDONLY, dir_fd=at), at
+            os.close(above)
+        os.fchmod(at, 0)
+        os.close(at)
+        for part in ('closed/more', 'closed', '.'):
+            (kept / part).chmod(0)
+        self.assertTrue(self.ns['app_data_clear'](store)['cleared'])
+        self.assertEqual([p.name for p in store.parent.iterdir() if p.name.startswith('.') and not p.name.endswith('.lock')], [])
+        self.assertFalse(store.exists())
+        self.assertEqual((outside / 'file').read_text(), 'mine')
+
+    def test_an_emptied_folder_keeps_what_cannot_go_and_ends_in_time(self) -> None:
+        import frostline_openat as openat
+        top = self.d / 'top'
+        for k in range(3):
+            (top / f'a/{k}/b').mkdir(parents=True)
+            (top / f'a/{k}/b/file').write_text('12345')
+        fd = os.open(top, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        self.assertEqual((openat.empty_folder(fd, seconds=-1), os.listdir(top)), (0, ['a']))
+        rmdir = os.rmdir
+        with mock.patch.object(openat.os, 'rmdir', side_effect=lambda name, **at: rmdir(name, **at) if name != 'a' else os.stat('gone')):
+            self.assertEqual((openat.empty_folder(fd), os.listdir(top)), (15, ['a']))
+        self.assertEqual((openat.empty_folder(fd), os.listdir(top)), (0, []))
 
     def test_no_saved_data(self):
         out = self.ns['app_data_clear'](self.d / 'appdata/default/com.missing')

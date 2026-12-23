@@ -261,10 +261,8 @@ class ForkError(Exception):
 
 
 def _remove_fork_stage(stage):
-    # A completed directory may have inherited a read-only mode before failure.
-    for _, _, _, fd in os.fwalk(stage, follow_symlinks=False):
-        os.fchmod(fd, 0o700)
-    shutil.rmtree(stage)
+    # A completed directory may have inherited a read-only mode before failure; a store's own may be closed or very deep.
+    frostline_openat.remove_folder(stage)
 
 
 def remove_store(path):

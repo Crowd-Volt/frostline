@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ import (
 // save began (its time is saved_unix), or, with a saved_unix of 0, something the save left behind.
 //
 // held are the caches the device writes in the store itself (run.py hold_caches), by their place in the store: nothing to copy, but
-// run.py is woken to empty one when they hold more than heldMax bytes together.
+// run.py is woken to empty one when they hold more than heldMax bytes together, or a folder that is closed to this account.
 type cacheWatch struct {
 	home         string
 	folders      []string
@@ -59,16 +60,20 @@ func (c *cacheWatch) changed(now float64) bool {
 	return c.last != c.parked && c.last == was || c.tooBig()
 }
 
-// tooBig adds up the sizes of the files in the held folders. Only names and sizes are read, no link is followed.
+// tooBig adds up the sizes of the files in the held folders; a folder that cannot be looked into counts as too big. Only names and
+// sizes are read, no link is followed.
 func (c *cacheWatch) tooBig() bool {
 	s := folderScan{left: heldEntries}
 	for _, path := range c.held {
-		if fd, err := openGuestFolder(path); err == nil {
-			s.entries(fd, "", cacheDepth)
-			_ = syscall.Close(fd)
+		fd, err := openGuestFolder(path)
+		if err != nil {
+			s.closed = s.closed || errors.Is(err, syscall.EACCES)
+			continue
 		}
+		s.entries(fd, "", cacheDepth)
+		_ = syscall.Close(fd)
 	}
-	return c.heldMax > 0 && s.bytes > c.heldMax
+	return c.heldMax > 0 && (s.closed || s.bytes > c.heldMax)
 }
 
 // signature names every entry of the folders with its inode, size and change times, and gives the newest change time (which a guest
@@ -92,11 +97,13 @@ type folderScan struct {
 	left   int
 	newest int64
 	bytes  int64
+	closed bool // a folder on the way did not open
 }
 
 func (s *folderScan) folder(dfd int, rel string, depth int) {
 	fd, err := openGuestFolderAt(dfd, rel)
 	if err != nil {
+		s.closed = s.closed || errors.Is(err, syscall.EACCES)
 		return
 	}
 	defer func() { _ = syscall.Close(fd) }()

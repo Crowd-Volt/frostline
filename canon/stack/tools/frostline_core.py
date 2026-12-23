@@ -4185,9 +4185,10 @@ def app_data_clear(store, keychain=True, force=False, in_use=False):
                             os.close(src)
                             os.close(dst)
                 out['kept'] = sorted(str(rel) for rel in keep)
-            shutil.rmtree(aside, ignore_errors=True)
         except OSError:
-            shutil.rmtree(aside, ignore_errors=True)
+            pass
+        with contextlib.suppress(OSError):   # the app made what is in it: a folder it closed goes too, and one nested thousands deep
+            OA.remove_folder(aside)
     return out
 
 

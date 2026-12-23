@@ -161,3 +161,38 @@ func TestHeldCachesWakeOnlyWhenTheyAreTooBig(t *testing.T) {
 		t.Fatal("two held caches over their bound together did not wake run.py")
 	}
 }
+
+// A device can close a folder of a cache it holds, and what is in it is not seen: run.py is woken to empty it.
+func TestAHeldFolderThatIsClosedWakes(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root enters a closed folder")
+	}
+	home, _ := cacheHome(t)
+	store := t.TempDir()
+	list := filepath.Join(store, "trustd")
+	inner := filepath.Join(list, "more")
+	if err := os.MkdirAll(inner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := newCacheWatch(map[string]any{"home": home, "folders": []any{"Library/Caches/geod"}, "look_monotonic": 10.0, "look_s": 5.0,
+		"held": []any{list}, "held_max": 1000.0})
+	now := 10.0
+	for _, folder := range []string{inner, list} {
+		if c.changed(now) {
+			t.Fatal("woke with nothing closed")
+		}
+		chmod(t, folder, 0)
+		if !c.changed(now + 5) {
+			t.Fatalf("%s is closed and nobody was woken", filepath.Base(folder))
+		}
+		chmod(t, folder, 0o700)
+		now += 10
+	}
+}
+
+func chmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
