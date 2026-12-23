@@ -67,6 +67,9 @@ class NamespaceDoctor(unittest.TestCase):
             status, saw = look()
             self.assertEqual(status, 'warn')
             self.assertEqual(saw, "a device can reach this machine's local services (databases, dev servers, debug ports), though it asked for a localhost of its own: Refused: nft: Operation not permitted")
+            (self.root / 'cloud-guard.why').write_text('Refused: no table')
+            self.assertIn("Operation not permitted; a device can reach the addresses where a cloud answers with this machine's identity: Refused: no table", look()[1])
+            (self.root / 'cloud-guard.why').write_text('')   # as the service does when it is mended
             why.write_text('')
             self.assertEqual(look()[0], 'ok')
             nft.unlink()
