@@ -26,6 +26,7 @@ int main(void) {
     want("in the cache, no file", fl_me_needed(0x80000085u, 0), 1);
     want("in the cache, with its file", fl_me_needed(0x80000085u, 1), 0);
     want("a file only", fl_me_needed(0x85u, 1), 0);
+    want("neither in the cache nor a file", fl_me_needed(0x85u, 0), 0);
     /* who gets the device: the layer's rule for the path, and in QuartzCore the one call */
     want("a renderer", fl_me_gives_device(ROOT "PrivateFrameworks/VectorKit.framework/VectorKit", 100, 1, 0, 0, 0), 1);
     want("a framework that is no renderer", fl_me_gives_device(ROOT "Frameworks/CoreImage.framework/CoreImage", 100, 0, 0, 0, 0), 0);
