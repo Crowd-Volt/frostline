@@ -59,7 +59,9 @@ func SystemBars(w, h int) (status, home int) {
 func MostPoints() int { return largest(func(s Screen) int { return s.Width * s.Height }) }
 
 // MostPixels is the area of the largest native picture in pixels.
-func MostPixels() int { return largest(func(s Screen) int { return s.Width * s.Height * s.Scale * s.Scale }) }
+func MostPixels() int {
+	return largest(func(s Screen) int { return s.Width * s.Height * s.Scale * s.Scale })
+}
 
 func largest(area func(Screen) int) int {
 	most := 0
