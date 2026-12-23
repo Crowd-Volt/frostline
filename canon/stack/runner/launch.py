@@ -211,6 +211,21 @@ def private_dir(path, what, mode=True):
     return Path(path)
 
 
+def shut_own_dir(path):
+    """PATH to mode 0700 when it is a real directory of this user that no other could write to. 0.2.0 made STATE/protected/views 0755
+    in a new state folder beside a store with the account's shared caches (frostline_nsd.own_folders), and private_dir refuses it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return   # missing or no directory: private_dir says what it is
+    try:
+        st = os.fstat(fd)
+        if st.st_uid == os.getuid() and not st.st_mode & 0o022:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+
 RUNNER_LOCK = 'runner.lock'   # run.py RUNNER_LOCK: flocked for the runner's whole life
 
 
@@ -396,6 +411,8 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
         grant.append({'kind': 'dir', 'path': root.name})
     spare = 'dn-' + secrets.token_hex(4)   # view_cache.install builds a missing generation here, on the views' own mount
     (state / 'protected').mkdir(mode=0o700, exist_ok=True)
+    for made in ('views', 'dyld'):
+        shut_own_dir(state / 'protected' / made)
     private_dir(state / 'protected/views', 'views folder')
     private_dir(state / 'protected/views' / ('.ns-' + ns.name[3:]), 'view build folder')
     # the spare is its own view build folder bound at a namespace name (a view record's paths keep their length); view_cache moves
