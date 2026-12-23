@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import dyld_cache as cache
 import test_dyld_cache_cross_mount as xm
@@ -55,6 +56,8 @@ class NamesFirst(unittest.TestCase):
         for path, address in ((self.main, BASE), (self.sub, SUB)):
             with path.open('r+b') as f, mmap.mmap(f.fileno(), 0) as mm:
                 if path == self.main:
+                    mm[:16] = b'dyld_v1   arm64\0'
+                    struct.pack_into('<II', mm, 0xd8, 7, 5888)   # a locally built cache for the simulator
                     struct.pack_into('<II', mm, 0x1c0, 0x400, len(images))
                     for i, (name, at, _) in enumerate(images):
                         struct.pack_into('<QQQII', mm, 0x400 + 32 * i, at, 0, 0, 0x1000 + 256 * i, 0)
@@ -87,7 +90,58 @@ class NamesFirst(unittest.TestCase):
         self.assertEqual(cache._names_first(self.d), 0)
         self.assertEqual((self.main.read_bytes(), self.sub.read_bytes()), bytes_now)
 
-    def test_what_mldr_compares_byte_for_byte_stays(self):
+    def test_an_image_is_found_by_the_files_mappings(self):
+        # two mappings in the main file, the second from 0x10000 in the file
+        for what, second, at in (('it is where one mapping ends and the next begins', BASE + 0x10000, BASE + 0x10000),
+                                 ('its mapping lies elsewhere than its place in the file says', BASE + 0x30000, BASE + 0x34000)):
+            with self.subTest(what):
+                place = 0x10000 + at - second
+                self.build(('/A', BASE + place, image('/A')))
+                with self.main.open('r+b') as f, mmap.mmap(f.fileno(), 0) as mm:
+                    struct.pack_into('<II', mm, 16, 0x200, 2)
+                    struct.pack_into('<QQQII', mm, 0x200, BASE, 0x10000, 0, 1, 1)
+                    struct.pack_into('<QQQII', mm, 0x220, second, 0x10000, 0x10000, 1, 1)
+                    struct.pack_into('<Q', mm, 0x400, at)
+                    cache._refresh_code_directory(mm, {0})
+                self.assertEqual(cache._names_first(self.d), 1)
+                self.assertEqual(commands(self.main.read_bytes()[place:])[0], (ID, command(ID, '/A')))
+                check_signature(self, self.main)
+
+    def test_a_new_build_moves_the_names_and_says_so(self):
+        """generate() with a builder that leaves the cache Apple's would: the names behind the segments."""
+        self.build(*[(n, BASE + 0x4000 * (i + 1), image(n)) for i, n in enumerate(('/A', '/B', *cache.NAME_STAYS))])
+        built = {p.name: p.read_bytes() for p in (self.main, self.sub)}
+        prefix, sha = self.d / 'prefix', cache._file_sha256
+        for rel in cache.HOST_REL:
+            (prefix / rel).parent.mkdir(parents=True, exist_ok=True)
+            (prefix / rel).write_bytes(b'host fixture')
+        gen = {'generator': cache.GENERATOR, 'host': {n: sha(prefix / rel) for n, rel in zip(cache.HOST, cache.HOST_REL)}}
+
+        def inputs(view, destination):
+            destination.mkdir()
+            return {}, [], {}
+
+        def builder(cmd, *_):
+            out = Path(cmd[cmd.index('-cache_dir') + 1].removeprefix(cache.SYSTEM_ROOT))
+            for name, data in built.items():
+                (out / name).write_bytes(data)
+            return 0, 0
+        with mock.patch.multiple(cache, _input_tree=inputs, _capped=builder, link_host=mock.DEFAULT,
+                                 _add_aliases=lambda *_: [], identity_problems=lambda *_: ([], 0, 0)):
+            result = cache.generate(self.d / 'generations', gen, sha, lambda *_: None, [], prefix, self.d / 'view',
+                                    self.d / 'tools', 'not-executed', {}, self.d / 'log')
+        published = Path(result['directory'])
+        receipt = json.loads((published / 'receipt.json').read_text())
+        self.assertEqual((receipt['names_first'], receipt['images']), (2, 4))
+        now = (published / self.main.name).read_bytes()
+        for i, name in enumerate(('/A', '/B', *cache.NAME_STAYS)):
+            first = commands(now[0x4000 * (i + 1):])[0]
+            self.assertEqual(first == (ID, command(ID, name)), name not in cache.NAME_STAYS, name)
+        for row in receipt['files']:   # the digests are those of the files as they were published
+            self.assertEqual(row['sha256'], sha(published / row['name']))
+            check_signature(self, published / row['name'])
+
+    def test_the_two_images_left_out_stay(self):
         images = [(name, BASE + 0x4000 * (i + 1), image(name)) for i, name in enumerate(cache.NAME_STAYS)]
         self.build(*images)
         was = self.main.read_bytes()
@@ -162,14 +216,17 @@ class RenewsAnOlderCache(unittest.TestCase):
             with self.subTest(how), xm.across(*donors):
                 before, new = self.bytes_of(self.donor), dict(self.new, view=how)
                 result = self.carry(new)
-                self.assertEqual((result['state'], result['renewed'], result['copied']), ('carried', True, bool(donors)))
+                self.assertEqual((result['state'], result['renewed'], result['copied']), ('carried', True, True))
                 target = self.root / cache.key(new)
                 self.assertEqual(self.admit(new, read_only=True)['matched'], len(cache.HOST) + 1)
                 rows, main = cache.image_table(target / cache.BASE), (target / cache.BASE).read_bytes()
                 for i, (name, _, _) in enumerate(rows):
                     first = commands(main[0x2000 + 0x400 * i:])[0]
                     self.assertEqual(first == (ID, command(ID, name)), name not in cache.NAME_STAYS, name)
-                self.assertEqual(json.loads((target / 'receipt.json').read_text())['names_first'], len(rows) - 1)
+                receipt = json.loads((target / 'receipt.json').read_text())
+                self.assertEqual(receipt['names_first'], len(rows) - 1)
+                self.assertEqual((receipt['carried']['renewed'], receipt['carried']['copied']), (True, True))
+                self.assertIn('the generator before this one', receipt['carried']['rule'])
                 check_signature(self, target / cache.BASE)
                 check_signature(self, target / self.sub.name)
                 self.assertEqual(self.bytes_of(self.donor), before)
@@ -179,7 +236,13 @@ class RenewsAnOlderCache(unittest.TestCase):
         self.carry(self.new)
         os.utime(self.donor)   # the older one is newer on disk
         result = self.carry(dict(self.new, view='and one more'))
-        self.assertEqual((result['from'], result['renewed']), (cache.key(self.new), False))
+        self.assertEqual((result['from'], result['renewed'], result['copied']), (cache.key(self.new), False, False))
+
+    def test_without_room_for_the_copy_nothing_is_taken_over(self):
+        # the account's own older cache: a carry of today's generator would link its files and need no room
+        with mock.patch.object(cache.store_carry, 'COPY_FLOOR_BYTES', 1 << 62), self.assertRaisesRegex(ValueError, 'no room'):
+            self.carry(self.new)
+        self.assertEqual([p.name for p in self.root.iterdir() if '.carry-' in p.name], [])
 
     def test_an_older_cache_that_would_have_to_move_and_one_of_another_generator_are_built_anew(self):
         with self.assertRaisesRegex(ValueError, 'older generator'):

@@ -1310,9 +1310,10 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
                 raise ValueError('copied cache identity differs: %s: %s' % problems[0])
             receipt = dict(r, generation=gen, identities={n: _persist(v) for n, v in full.items()}, created=time.time(), files=[files[n] for n in sorted(files)],
                            carried={'from': p.name, 'from_view': (r.get('generation') or {}).get('view'), 'check_s': round(t_check, 2),
-                                    'rebound': sorted(rebind), 'copied': copy, 'renewed': not current,
-                                    'rule': 'same runtime, host libraries, tools, generator; cached images (same file, or a copy '
-                                            'of the same bytes, rebound) and aliases unchanged'})
+                                    'rebound': sorted(rebind), 'copied': copy or not current, 'renewed': not current,
+                                    'rule': 'same runtime, host libraries, tools, %s; cached images (same file, or a copy '
+                                            'of the same bytes, rebound) and aliases unchanged'
+                                            % ('generator' if current else 'the generator before this one, its names moved here')})
             (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
             (staging / 'receipt.json').chmod(0o444)
             store_carry.sync_tree(staging, _sync)   # most of a copy's 30 s, before the namespace lock
@@ -1323,7 +1324,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
                     _remove_tree(staging)
                     return {'state': 'already-published'}
                 out = {'state': 'carried', 'from': p.name, 'from_view': receipt['carried']['from_view'], 'check_s': round(t_check, 2),
-                       'rebound': len(rebind), 'copied': copy, 'renewed': not current, 'timing': timing,
+                       'rebound': len(rebind), 'copied': copy or not current, 'renewed': not current, 'timing': timing,
                        'seconds': round(time.monotonic() - started, 2), 'images': r.get('images'), 'aliases': len(r.get('aliases', [])),
                        'refused': reasons}
                 store_carry.release(leases)   # the donor may go now
@@ -1801,8 +1802,9 @@ def _rebind(cache_path, identities, sync=True):
     return n
 
 
-# mldr finds the tpidrro reads of these two in the mapped cache and compares the image's bytes with its table, load commands
-# included (darling series 0067): another order there and every app dies at its first thread-local read.
+# mldr finds the tpidrro reads of these two in the mapped cache (darling series 0067, 0213, 0343). It takes load commands in any
+# order, so nothing known forbids moving these names. They are left out because no phone has run with them moved the way a cache
+# is published, and two names of 1704 are no gain.
 NAME_STAYS = ('/usr/lib/system/libdyld.dylib', '/usr/lib/system/libsystem_pthread.dylib')
 LC_ID_DYLIB = 0xd
 
