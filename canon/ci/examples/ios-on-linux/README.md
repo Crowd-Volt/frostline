@@ -44,14 +44,15 @@ action to a reviewed commit and choose a trusted release.
 ## Use it
 
 1. Copy `ios-tests.yml`, `agent-smoke.js` and `sample/` into your repository.
-2. Push. The macOS job builds the tests (`xcodebuild build-for-testing`, Xcode 26.6 or later); the Linux job runs the
+2. In a **public** repository, add the secret `FROSTLINE_ARTIFACT_KEY` (any long random string) before you push. The
+   macOS job fails without it. A private repository needs no secret.
+3. Push. The macOS job builds the tests (`xcodebuild build-for-testing`, Xcode 26.6 or later); the Linux job runs the
    action (the XCUITest, then `sample/flows`, recorded), then brings the app up and runs `agent-smoke.js`.
-3. Point `XCODE_PROJECT` and `XCODE_SCHEME` at your app, write flows for its screens and rewrite `agent-smoke.js`.
+4. Point `XCODE_PROJECT` and `XCODE_SCHEME` at your app, write flows for its screens and rewrite `agent-smoke.js`.
 
-A **public** repository needs one secret first, `FROSTLINE_ARTIFACT_KEY` (any long random string): the bundle that goes
-from the macOS job to the Linux job holds Apple's XCTest files, and a public repository's artifacts can be downloaded by
-anyone signed in to GitHub. A private repository needs no secret. Pull requests from forks get no secrets, so in a
-public repository their runs stop at that step.
+Why the secret: the bundle that goes from the macOS job to the Linux job holds Apple's XCTest files, and a public
+repository's artifacts can be downloaded by anyone signed in to GitHub, so it is encrypted there. Pull requests from
+forks get no secrets, so in a public repository their runs stop at that step.
 
 ## What it costs
 

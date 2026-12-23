@@ -8,7 +8,7 @@ anchors it names.
 | File | What it is |
 |---|---|
 | `ios-26.5-23F77.json` | iOS 26.5 (23F77) arm64, the default (`"default": true`, status complete) |
-| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured on a test box (#1232, #1220), anchors not scanned |
+| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured on a test box (#1232, #1220); 18 of the 37 anchors found by the scanner, none used by the C yet |
 | `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
 | `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
 | `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
@@ -63,6 +63,11 @@ code before it may have moved. On the image an anchor was measured on it may kee
 no symbol). Anything else is reported `HUMAN` with the reason (a prologue pattern can be ambiguous). An image that exists
 only in Apple's prebuilt cache is read with its own symbol table, static functions and ObjC methods included; a cache
 built with those stripped has exported names only, and the reason says so.
+
+`--write` puts the rows found into the descriptor, without a C consumer when they are new. With a row the patch behind it acts,
+and most patches count on more of a build than the site: a field's place, a register, a second site. Read the patch against the
+new build, then add `"c"` by hand as the default has it, and run `emit-c --write`. A later scan keeps `c`, the notes and every
+row that it does not find.
 
 Use `verify --require-verified` with one `--image LIB=PATH` per library to require binary evidence for every anchor.
 Pattern sites must be aligned inside Mach-O text and cross-check the named symbol when present (`site_position: "entry"` by default, or `"interior"` with optional `symbol_offset` for in-function sites). Offset-only sites use a pinned image identity or Objective-C class/category metadata (requiring owner class and `-`/`+` method kind; images lacking class metadata report `unverified`). With no images supplied, `verify` performs the source and descriptor checks and reports binary sites as unverified.

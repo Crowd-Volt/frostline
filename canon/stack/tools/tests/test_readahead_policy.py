@@ -105,7 +105,7 @@ class Policy(unittest.TestCase):
             mock.patch.object(F, "_bg_reorder") as reorder,
         ):  # SEC-3454 F2: off between the queue read and the pass: no record path is made from None
             items = [{"app": str(self.root / "My.app"), "key": "a" * 64}]
-            self.assertEqual(F._bg_restale_items("me", {}, items, 0.0), [])
+            self.assertEqual(F._bg_restale_items("me", {}, items), [])
         reorder.assert_not_called()
 
 

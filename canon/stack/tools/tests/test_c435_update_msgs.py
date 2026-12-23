@@ -76,7 +76,7 @@ class Fixture(unittest.TestCase):
         self.prev = Path(str(self.home) + '.prev')
         self.calls = []
         self._orig = (FU._root, FU._warm_installed)
-        FU._root = lambda argv, interactive, *, warm=None: self.calls.append(argv) or self.rc
+        FU._root = lambda argv, *_: self.calls.append(argv) or self.rc
         FU._warm_installed = lambda home, since, a, interactive: {'skipped': 'test'}
         check = mock.patch.object(FU, 'refuse_devices_up', lambda home, interactive, again: None)   # test_update.py InstalledRouteDevicesUp
         check.start()
@@ -145,7 +145,7 @@ class OlderKit(Fixture):
         self.assertNotIn('.prev', str(e.exception))
         self.assertIn('still the active kit', str(e.exception))
         # an installer that got as far as moving the old kit aside: PREFIX.prev now holds it
-        FU._root = lambda argv, interactive: (make_home(self.prev, 'a' * 64, release='canon 4.34') and 2)
+        FU._root = lambda argv, *_: (make_home(self.prev, 'a' * 64, release='canon 4.34') and 2)
         with self.assertRaises(FU.UpdateError) as e:
             FU.installed_update(args(src=str(tar)), self.home)
         self.assertIn('the previous kit is in %s' % self.prev, str(e.exception))

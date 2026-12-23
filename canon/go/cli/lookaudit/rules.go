@@ -151,18 +151,20 @@ const (
 
 // tree is a `look --raw` reply.
 type tree struct {
+	Note      string          `json:"truncated_note"` // a part of the screen was not read; the marks below are the app's own process's
 	Nodes     []node          `json:"nodes"`
 	Truncated json.RawMessage `json:"truncated"`
 	Skipped   json.RawMessage `json:"ax_skipped"`    // slow containers left out
-	OutOfTime json.RawMessage `json:"ax_budget_hit"` // the read stopped at its time limit
+	OutOfTime json.RawMessage `json:"ax_budget_hit"` // there was no time for all of it
 	Screen    [2]float64      `json:"screen"`
 }
 
 // labels is the default look's reply: what a person sees. The app's own hit test keeps out of it what a sheet or another view covers,
 // which the raw tree does not say.
 type labels struct {
-	Hidden map[string]int     `json:"nodes_hidden"`
-	Labels []observe.LabelRow `json:"labels"`
+	Hidden    map[string]int     `json:"nodes_hidden"`
+	Labels    []observe.LabelRow `json:"labels"`
+	Truncated bool               `json:"tree_truncated"`
 }
 
 // newScreen is one round of the audit: the tree, and the pictures taken before and after it.

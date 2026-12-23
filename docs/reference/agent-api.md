@@ -426,6 +426,16 @@ d.device.keyboard(options: { change: KeyboardAction; id?: string }): FrostlineKe
 Enable a third-party keyboard (a keyboard extension of an app this session ran) on the device, as Settings > General > Keyboard > Keyboards does on a simulator: d.device.keyboard("add", {id: "org.example.app.keyboard"}), d.device.keyboard("remove", {id: "org.example.app.keyboard"}) or d.device.keyboard("list") (the keyboards the device has, which are those of the apps this session ran, and its enabled list). A keyboard of another app is not on the device: relaunch --app takes only new builds of the session's own app. The running app takes the change at once: the next time a text field shows the keyboard, its globe key ("Next keyboard") switches to the added one, whose keys are in d.look's tree; tap them to type through it.
 Example: d.device.keyboard({change: "list"})
 
+### `d.device.accessibility`
+
+```ts
+d.device.accessibility(options: { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff }): FrostlineAccessibility
+```
+
+The text size, contrast and motion of the running device, as Settings > Accessibility sets them. The app takes a change at once (its own notifications fire) and has it until the device goes down: the next phone starts with the settings from before. Without options it answers what the device has now. A device as it is new: {textSize: "large", contrast: "off", reduceMotion: "off"}. Take a look with an image after a change: the tree does not show text that is cut off.
+Example: d.device.accessibility({textSize: "accessibility-extra-large"})
+Example: d.device.accessibility({contrast: "on", reduceMotion: "on"})
+
 ### `d.device.location`
 
 ```ts

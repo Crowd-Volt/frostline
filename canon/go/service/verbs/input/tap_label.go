@@ -204,7 +204,7 @@ type earlyTiles struct {
 
 // look finds the label on the screen now: waiting wait app seconds, scrolling pages when it is not there.
 func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service.Found, *labelView, error) {
-	q := service.SeekQuery{Label: r.label, Contains: r.contains, Wait: wait, Scroll: pages, ScrollDir: "down"}
+	q := service.SeekQuery{Label: r.label, Contains: r.contains, Wait: wait, Scroll: pages, ScrollDir: "down", Indexed: r.index != nil}
 	began := r.verbs.now()
 	found, failed := r.verbs.finder.Seek(ctx, r.o.request.Call, r.obs, q)
 	if failed != nil {
@@ -212,7 +212,17 @@ func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service
 	}
 	view := viewOf(&found.Screen)
 	view.at = began
+	if r.index != nil && *r.index < 0 && len(found.Hits) != 0 && found.Screen.Cut != nil {
+		return found, nil, r.notLast(found.Screen.Cut)
+	}
 	return found, view, nil
+}
+
+// notLast refuses an index that counts from the end on a screen that was not read whole: the last match may be in the part that is
+// missing, and another one would get the tap.
+func (r *labelRun) notLast(cut *observe.TreeCut) error {
+	return notTyped("not-found", service.ClassNotFound, "frostline tap "+quoted(r.label)+" --index 0   (counted from the start), or frostline look, then tap the reference of the one you mean",
+		"cannot say which %s is number %d from the end: %s; nothing was tapped", observe.PyRepr(r.label), -*r.index, cut.Unread())
 }
 
 // waitFor is --wait, in app seconds, spelled as Python echoes it: the default "0", a number as a float.
@@ -271,16 +281,15 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	if view.unreached(pool) {
 		// every match is covered by another view: the screen may be about to change
 		end := r.verbs.now().Add(time.Duration(max(wait, coveredWait) * float64(r.o.scale()) * float64(time.Second)))
-		for r.verbs.now().Before(end) && view.unreached(pool) && ctx.Err() == nil {
+		for r.verbs.now().Before(end) && (len(found.Hits) == 0 || view.unreached(pool)) && ctx.Err() == nil {
 			r.verbs.poll(ctx, r.obs, coveredPoll)
-			again, next, lookErr := r.look(ctx, 0, 0)
-			if lookErr != nil {
-				return Reply{}, lookErr
+			if found, view, err = r.look(ctx, 0, 0); err != nil {
+				return Reply{}, err
 			}
-			if len(again.Hits) != 0 {
-				found, view = again, next
-				pool = r.candidates(ctx, obs, view, again.Hits, r.keep)
-			}
+			pool = r.candidates(ctx, obs, view, found.Hits, r.keep)
+		}
+		if len(found.Hits) == 0 {
+			return Reply{}, r.lost(&found)
 		}
 	}
 	if pool, view, err = r.clearOfKeyboard(ctx, view, pool); err != nil {
@@ -563,7 +572,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 		count, _ := r.obs.Activity(ctx)
 		_ = r.obs.AwaitPresent(ctx, count, restPoll)
 		var err error
-		if w, node, err = r.lookAgain(ctx, w, node); err != nil {
+		if w, node, err = r.lookAgain(ctx); err != nil {
 			return Reply{}, err
 		}
 	}
@@ -575,7 +584,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 		r.o.request.Call.Stages.Lap("still")
 		return r.fire(ctx, w, node, out)
 	}
-	w, node, err := r.lookAgain(ctx, w, node)
+	w, node, err := r.lookAgain(ctx)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -583,14 +592,23 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 	return r.fire(ctx, w, node, out)
 }
 
-// lookAgain takes the node from a fresh look of the screen; the one at hand stands when the label is not on it now.
-func (r *labelRun) lookAgain(ctx context.Context, w *labelView, node int) (*labelView, int, error) {
-	found, fresh, err := r.look(ctx, 0, 0)
+// lost refuses a tap whose target was on the screen and is not in the newest look: where it stood before is no place to tap.
+func (r *labelRun) lost(found *service.Found) error {
+	return notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), then tap again",
+		"%s was on the screen and was not found again when the tap was due; nothing was tapped", observe.PyRepr(r.label)).searched(found.Screen.Cut, r.label)
+}
+
+// labelGone is how long a target that was on the screen may be missing from it, in app seconds: a transition can hide it for a moment.
+const labelGone = 1.0
+
+// lookAgain takes the node from a fresh look of the screen.
+func (r *labelRun) lookAgain(ctx context.Context) (*labelView, int, error) {
+	found, fresh, err := r.look(ctx, labelGone, 0)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(found.Hits) == 0 {
-		return w, node, nil
+		return nil, 0, r.lost(&found)
 	}
 	pool := r.candidates(ctx, r.obs, fresh, found.Hits, r.keep)
 	keyboards := fresh.keyboardViews()

@@ -24,7 +24,7 @@ class TapRetry(unittest.TestCase):
         frames, trees, cpu = list(frames), list(trees), list(cpu or [])
         with patch.object(F, '_app_cpu_wait', side_effect=lambda s: cpu.pop(0) if cpu else None), \
              patch.object(F.time, 'sleep'), \
-             patch.object(F, 'flow_find', side_effect=lambda s, sel, t: (btn(), trees[0])), \
+             patch.object(F, 'flow_find', side_effect=lambda s, sel, t, *top: (btn(), trees[0])), \
              patch.object(F, 'get_tree', side_effect=lambda s: {'nodes': trees[-1]}), \
              patch.object(F, 'screen_activity', side_effect=Sequence(frames).read), \
              patch.object(F, 'screen_size', return_value=(402, 874)), \

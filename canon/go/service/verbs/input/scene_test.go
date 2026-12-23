@@ -22,6 +22,8 @@ import (
 // tapFeed is a scene tap as the ring reader hands it out: whole frames in order, and after a Resync nothing until the next
 // HELLO (scenetap.Stream's rule). At the end it returns io.EOF.
 type tapFeed struct {
+	asked   string // why it was last asked to start over
+	why     string // and that of the last HELLO
 	frames  [][]byte
 	at      int
 	resyncs int
@@ -35,14 +37,18 @@ func (f *tapFeed) Next(context.Context) ([]byte, error) {
 		if f.skip && b[4] != byte(fls1.TagHello) {
 			continue
 		}
+		if b[4] == byte(fls1.TagHello) {
+			f.why, f.asked = f.asked, ""
+		}
 		f.skip = false
 		return b, nil
 	}
 	return nil, io.EOF
 }
 
-func (f *tapFeed) Resync(context.Context) { f.resyncs++; f.skip = true }
-func (f *tapFeed) Close() error           { return nil }
+func (f *tapFeed) Resync(_ context.Context, why string) { f.resyncs++; f.skip, f.asked = true, why }
+func (f *tapFeed) Why() string                          { return f.why }
+func (f *tapFeed) Close() error                         { return nil }
 
 func framed(t testing.TB, msgs ...fls1.Message) [][]byte {
 	t.Helper()
@@ -250,13 +256,21 @@ func TestABrokenTapMessageIsRefusedAndTheTapResyncs(t *testing.T) {
 	if !errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}
-	var tags, refusals []string
+	var tags, refusals, whys []string
 	for _, h := range out.heads {
 		if h.Refused != "" {
 			refusals = append(refusals, h.Refused)
 		} else {
 			tags = append(tags, h.Tag)
 		}
+		if h.Tag == "snapshot" {
+			whys = append(whys, h.Why)
+		} else if h.Why != "" {
+			t.Fatalf("a %q record says why: %q", h.Tag, h.Why)
+		}
+	}
+	if !equalStrings(whys, []string{"", whyRefused, whyRefused}) {
+		t.Fatalf("the scenes started for %q", whys)
 	}
 	want := []string{"hello", "snapshot", "hello", "snapshot", "commit", "hello", "snapshot"}
 	if !equalStrings(tags, want) || s.refused != 2 || feed.resyncs != 2 {
@@ -460,6 +474,9 @@ func TestAnImageThatLeftAndCameBackIsSentAgain(t *testing.T) {
 		}
 		if s.images != c.images || feed.resyncs != c.resyncs {
 			t.Errorf("%s: images %d (want %d), resyncs %d (want %d)", c.name, s.images, c.images, feed.resyncs, c.resyncs)
+		}
+		if n := len(slices.DeleteFunc(slices.Clone(out.heads), func(h sceneRecord) bool { return h.Why != whyDropped })); n != c.resyncs {
+			t.Errorf("%s: %d scenes say %q, want %d", c.name, n, whyDropped, c.resyncs)
 		}
 		held := map[string]bool{} // what a relay holds: the images since, and those the newest SNAPSHOT or checkpoint names
 		for _, h := range out.heads {

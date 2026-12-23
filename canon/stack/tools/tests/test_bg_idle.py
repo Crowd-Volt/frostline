@@ -3,12 +3,12 @@
 MEASURED (density-publish on lab 4, then lab 8, 0.1.0 = 4.38.47, labctl restore + install): after the shared-cache build the
 load-order pass records the first-touch order of every recently launched app on the background device, about 50 s an app.
 Every 600 s background-idle wait timed out saying only "load-order pass, eta_s=None", and while the bench's own devices were up
-the pass did nothing but wait for them, still counted as busy (wait.go now honours "deferred" only while a device is up:
-TestWaitHonoursADeferredPassOnlyWhileDevicesAreUp). Now the pass says where it is (wait.go gives the eta from its
-pace: TestWaitOnALongPassNamesItsProgress), and a pass that waits for the caller's devices to go down is deferred, not busy.
+the pass did nothing but wait for them, still counted as busy. Now the pass says where it is (wait.go gives the eta from its
+pace: TestWaitOnALongPassNamesItsProgress), and one that may not begin writes down when its recordings are due and ends (12-23):
+nothing runs and nothing is locked until then, and status and wait name them (TestWaitAnswersBesideARecordingThatIsDueAndNamesIt).
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_bg_idle"""
 
-import contextlib
+import argparse
 import json
 import os
 import sys
@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -56,102 +57,6 @@ class Holder(unittest.TestCase):
             False,
         )
 
-    def wait_once(self, sessions: dict, alive: bool = True) -> tuple[bool, list[dict]]:
-        """_wait_fg_quiet with SESSIONS for its first look and a quiet host after it: (its answer, what was seen while it waited)"""
-        seen: list[dict] = []
-        looks = iter([sessions])
-
-        def sleep(_s: float) -> None:
-            seen.append(self.seen())
-
-        with (
-            mock.patch.object(
-                F, "stored_sessions", side_effect=lambda: next(looks, {})
-            ),
-            mock.patch.object(F, "supervisor_alive", return_value=alive),
-            mock.patch.object(F.time, "sleep", side_effect=sleep),
-        ):
-            ok = F._wait_fg_quiet(time.time() + 60)
-        return ok, seen
-
-    def test_a_pass_waiting_for_the_accounts_devices_is_marked_deferred(self) -> None:
-        ok, seen = self.wait_once(
-            {
-                "d1": {"device": "d1", "state": "ready"},
-                "d2": {"device": "d2", "state": "ready"},
-            }
-        )
-        self.assertTrue(ok)
-        self.assertEqual(len(seen), 1)
-        # still running here: wait.go honours deferred only while a device of the account is up
-        self.assertIs(seen[0]["running"], True)
-        self.assertEqual(seen[0]["job"], "load-order pass")
-        self.assertEqual(
-            seen[0]["deferred"], "waits for these devices to go down: d1, d2"
-        )
-        self.assertNotIn("deferred", self.seen())  # recording again: busy
-        self.assertIs(self.seen()["running"], True)
-
-    def test_a_pass_that_is_about_to_run_stays_busy_and_says_why(self) -> None:
-        recent = {
-            "d1": {"device": "d1", "state": "ended", "ended": time.time() - 5}
-        }  # a caller's down 5 s ago
-        ok, seen = self.wait_once(recent, alive=False)
-        self.assertTrue(ok)
-        self.assertIs(seen[0]["running"], True)
-        self.assertNotIn("deferred", seen[0])
-        self.assertRegex(
-            seen[0]["waiting"],
-            r"^a quiet host: a foreground session changed [45] s ago, it needs 20 s$",
-        )
-        self.assertNotIn("waiting", self.seen())
-
-    def wait_held_by(self, **patches: object) -> dict:
-        """_wait_fg_quiet whose first look is held by PATCHES (then a quiet host): what was seen while it waited"""
-        seen: list[dict] = []
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(
-                mock.patch.object(F, "supervisor_alive", return_value=True)
-            )
-            stack.enter_context(
-                mock.patch.object(
-                    F.time, "sleep", side_effect=lambda _s: seen.append(self.seen())
-                )
-            )
-            for name, value in patches.items():
-                stack.enter_context(mock.patch.object(F, name, value))
-            self.assertTrue(F._wait_fg_quiet(time.time() + 60))
-        self.assertEqual(len(seen), 1)
-        return seen[0]
-
-    def test_load_and_a_silent_store_are_waits_never_deferred(self) -> None:
-        """SEC-3453 F3: only the account's devices defer the pass; a loaded host or a store that does not answer keeps it busy"""
-        loads = iter([(2.4, 1.0, 1.0)])
-        with (
-            mock.patch.object(F.os, "sched_getaffinity", return_value={0, 1}),
-            mock.patch.object(
-                F.os, "getloadavg", side_effect=lambda: next(loads, (0.1, 0.1, 0.1))
-            ),
-        ):
-            held = self.wait_held_by(
-                REORDER_LOAD_MAX=0.75, stored_sessions=mock.Mock(return_value={})
-            )
-        self.assertEqual((held["running"], held.get("deferred")), (True, None))
-        self.assertEqual(held["waiting"], "a quiet host: load 1.2 per CPU, over 0.75")
-        answers = iter([F.SS.SessionStoreError("no answer")])
-
-        def store() -> dict:
-            err = next(answers, None)
-            if err:
-                raise err
-            return {}
-
-        held = self.wait_held_by(stored_sessions=mock.Mock(side_effect=store))
-        self.assertEqual((held["running"], held.get("deferred")), (True, None))
-        self.assertEqual(
-            held["waiting"], "a quiet host: the session store did not answer"
-        )
-
     def test_a_damaged_holder_record_stays_busy(self) -> None:
         """SEC-3453 F3: an unreadable holder or a progress that is not a record never reads as idle"""
         self.assertIs(FW.background(None, True, {}, False)["running"], True)
@@ -160,24 +65,13 @@ class Holder(unittest.TestCase):
         )
         self.assertEqual((o["running"], "progress" in o), (True, False))
 
-    def test_a_loaded_host_keeps_the_pass_busy(self) -> None:
-        with (
-            mock.patch.object(F, "REORDER_LOAD_MAX", 0.75),
-            mock.patch.object(F.os, "sched_getaffinity", return_value={0, 1}),
-            mock.patch.object(F.os, "getloadavg", return_value=(2.4, 1.0, 1.0)),
-        ):
-            quiet, _, why = F._fg_quiet(0)
-        self.assertEqual(
-            (quiet, why), (False, ("load", "a quiet host: load 1.2 per CPU, over 0.75"))
-        )
-
     def test_only_the_holder_notes_in_its_record(self) -> None:
         rec = json.loads(self.holder.read_text())
         self.holder.write_text(
             json.dumps(dict(rec, pid=rec["pid"] + 1))
         )  # another worker took the lock since
-        F._bg_holder_note(deferred="x")
-        self.assertNotIn("deferred", json.loads(self.holder.read_text()))
+        F._bg_holder_note(progress="x")
+        self.assertNotIn("progress", json.loads(self.holder.read_text()))
 
     def test_the_pass_notes_its_place_from_its_own_start(self) -> None:
         F._bg_progress(0, 40, "/apps/Bluesky.app")
@@ -244,6 +138,219 @@ class Holder(unittest.TestCase):
             ],  # SEC-3453 F6: B counted as already current
         )
         self.assertNotIn("progress", json.loads(self.holder.read_text()))
+
+
+class Due(unittest.TestCase):
+    """a recording waits for a long pause as a note: no process, no lock. Before (4.38.48): up to 1800 s in a process that held BG_LOCK"""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.stale: list[dict[str, Any]] = []
+        self.spawned: list[tuple[tuple, dict]] = []
+        self.did: list[str] = []
+        ra = self.root / "readahead"
+        ra.mkdir()
+        for name, value in (
+            ("AGENT_ROOT", self.root),
+            ("BG_HOLDER", self.root / "bgcache.holder"),
+            ("BG_WANT", self.root / "bgcache.want"),
+            ("BG_LOCK", self.root / "bgcache.lock"),
+            ("BG_DUE", self.root / "bgcache.due"),
+            ("BG_RECORD", self.root / "bgcache.json"),
+            ("BG_STARTING", self.root / "bgcache.starting"),
+            ("REORDER_LOAD_MAX", 0),
+            ("INSTALLED", True),
+            ("DEVICE", "mine"),
+            ("readahead_dir", lambda: ra),
+            ("stored_sessions", lambda *_a: self.sessions),
+            ("supervisor_alive", lambda s: s.get("state") == "ready"),
+            ("_order_stale", lambda: list(self.stale)),
+            ("_order_stale_edit", lambda _fn: list(self.stale)),
+            ("_kbd_needed", lambda: None),
+            ("_setup_order_apps", lambda: []),
+            ("_order_launches", lambda: None),
+            ("_cache_spawn", self.spawn),
+            ("_prewarm_order", self.record),
+            ("_bg_cpus", lambda: "0"),
+        ):
+            p = mock.patch.object(F, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        apps = [{"path": f"/apps/{n}.app"} for n in ("A", "B", "C")]
+        for target, name, value in (
+            (F.H, "list_apps", lambda _cfg: apps),
+            (F.time, "sleep", self.never),
+        ):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.pending("/apps/A.app", "/apps/B.app", "/apps/C.app")
+
+    def never(self, s: float) -> None:
+        raise AssertionError(f"something waited for {s} s")
+
+    def spawn(self, *a: object, **kw: object) -> dict[str, Any]:
+        self.spawned.append((a, kw))
+        return {"state": "building"}
+
+    def record(self, _me: object, _env: object, path: Path, *_a: object, **_k: object) -> dict[str, Any]:  # fmt: skip
+        self.did.append(path.name)
+        return {"app": str(path), "ok": True}
+
+    def pending(self, *apps: str) -> None:
+        F.BG_RECORD.write_text(
+            json.dumps(
+                {
+                    "state": "done",
+                    "app": "/apps/A.app",
+                    "result": {"dyld_cache": {"key": "k" * 64}},
+                    "reorder_pending": list(apps),
+                }
+            )
+        )
+
+    def ended(self, ago: float) -> None:
+        self.sessions["mine"] = {
+            "device": "mine",
+            "state": "ended",
+            "t_up": time.time() - ago - 60,
+            "ended": time.time() - ago,
+        }
+
+    def noted(self) -> dict[str, Any] | None:
+        return json.loads(F.BG_DUE.read_text()) if F.BG_DUE.exists() else None
+
+    def order_pass(self) -> dict[str, Any]:
+        return F.cmd_cache_build(
+            argparse.Namespace(
+                reorder_only=True, app="/apps/A.app", variant="", why="x"
+            )  # fmt: skip
+        )
+
+    def test_a_pass_that_may_not_begin_notes_when_and_lets_the_lock_go(self) -> None:
+        self.ended(40)
+        out = self.order_pass()
+        self.assertEqual(self.did, [])
+        self.assertEqual(len(out["pending"]), 3)
+        self.assertFalse(F._bg_busy(), "it still holds the lock")
+        due = self.noted()
+        assert due is not None
+        self.assertAlmostEqual(due["at"] - time.time(), F.REORDER_QUIET_S - 40, delta=3)
+        # status and wait: nothing runs, and what is due and when
+        bg = F._background_state()
+        self.assertIs(bg["running"], False)
+        self.assertAlmostEqual(bg["due"]["in_s"], F.REORDER_QUIET_S - 40, delta=3)
+        self.assertEqual(bg["due"]["apps"], ["A.app", "B.app", "C.app"])
+        self.assertRegex(bg["due"]["why"], r"^a device was in use 4\d s ago")
+
+    def test_a_long_pause_records_every_app(self) -> None:
+        self.ended(F.REORDER_QUIET_S + 1)
+        self.assertEqual(self.order_pass()["pending"], [])
+        self.assertEqual(self.did, ["A.app", "B.app", "C.app"])
+        self.assertIsNone(self.noted())
+        self.assertNotIn("due", F._background_state())
+
+    def test_somebody_who_comes_back_during_a_pass_ends_it(self) -> None:
+        """the recording gives way and its record is kept (test_order_recording_gives_way); the rest is due after the next long pause"""
+        self.ended(F.REORDER_QUIET_S + 1)
+
+        def interrupted(me: object, env: object, path: Path, *_a: object, **_k: object) -> dict[str, Any]:  # fmt: skip
+            row = self.record(me, env, path)
+            self.sessions["mine"] = {"device": "mine", "state": "ready", "t_up": time.time() + 1}  # fmt: skip
+            return row
+
+        with mock.patch.object(F, "_prewarm_order", interrupted):
+            out = self.order_pass()
+        self.assertEqual(self.did, ["A.app"])
+        self.assertEqual(len(out["pending"]), 3)
+        self.assertFalse(F._bg_busy())
+        due = self.noted()
+        assert due is not None
+        self.assertAlmostEqual(due["at"] - time.time(), F.REORDER_QUIET_S, delta=3)
+        self.assertEqual(due["why"], "devices are up: mine")
+
+    def test_a_queued_cache_build_goes_before_the_next_recording(self) -> None:
+        F.BG_WANT.write_text("{}")
+        self.assertEqual(F._order_held(), "a shared-cache build is queued")
+        self.assertIsNone(self.noted())
+
+    def test_why_a_host_is_not_quiet(self) -> None:
+        """SEC-3453 F3: a loaded host and a store that does not answer are never quiet"""
+        with (
+            mock.patch.object(F, "REORDER_LOAD_MAX", 0.75),
+            mock.patch.object(F.os, "sched_getaffinity", return_value={0, 1}),
+            mock.patch.object(F.os, "getloadavg", return_value=(2.4, 1.0, 1.0)),
+        ):
+            self.assertEqual(F._order_held(), "load 1.2 per CPU, over 0.75")
+        silent = mock.Mock(side_effect=F.SS.SessionStoreError("no answer"))
+        with mock.patch.object(F, "stored_sessions", silent):
+            self.assertEqual(F._order_held(), "the session store did not answer")
+        due = self.noted()
+        assert due is not None
+        self.assertAlmostEqual(due["at"] - time.time(), F.REORDER_QUIET_S, delta=3)
+
+    def test_a_down_only_notes(self) -> None:
+        self.ended(1)
+        out = F._cache_reorder_kick()
+        self.assertEqual((out["state"], len(out["apps"])), ("due", 3))
+        self.assertAlmostEqual(out["at"] - time.time(), F.REORDER_QUIET_S - 1, delta=3)
+        self.assertEqual(self.spawned, [])
+        self.pending()  # nothing is left to record: the note goes too
+        self.assertIsNone(F._cache_reorder_kick())
+        self.assertIsNone(self.noted())
+
+    def test_what_the_core_starts_when_the_time_has_come(self) -> None:
+        def now() -> dict[str, Any] | None:
+            F._order_due(time.time() - 1, "x")
+            self.spawned.clear()
+            return F.cmd_cache_kick(
+                argparse.Namespace(
+                    app=None,
+                    after_down=False,
+                    retention=False,
+                    build=False,
+                    order_due=True,
+                )  # fmt: skip
+            )["order_records"]
+
+        self.ended(F.REORDER_QUIET_S + 1)
+        self.assertEqual(now(), {"state": "building"})
+        self.assertTrue(self.spawned[0][1]["reorder_only"])
+        self.assertIsNone(self.noted(), "one that fails would start every minute")
+
+        self.ended(100)  # a phone was used since the note
+        due = now()
+        assert due is not None
+        self.assertAlmostEqual(due["in_s"], F.REORDER_QUIET_S - 100, delta=3)
+        self.assertEqual(self.spawned, [])
+
+        self.ended(F.REORDER_QUIET_S + 1)
+        with mock.patch.object(F, "_bg_busy", return_value=True):
+            due = now()
+        assert due is not None
+        self.assertEqual(due["why"], "another background job goes first")
+        self.assertEqual(self.spawned, [])
+
+        self.pending()  # an `up` recorded it meanwhile
+        self.assertIsNone(now())
+        self.assertEqual((self.spawned, self.noted()), ([], None))
+
+    def test_a_queue_that_cannot_be_locked_or_read_never_breaks_status(self) -> None:
+        F._order_due(time.time() + 100, "x")
+        self.assertIn("due", F._background_state())
+        full = mock.Mock(side_effect=OSError(24, "Too many open files"))
+        with mock.patch.object(F, "_order_stale_edit", full):  # it takes no lock
+            self.assertIn("due", F._background_state())
+        with mock.patch.object(F, "_order_work", full):
+            self.assertNotIn("due", F._background_state())
+
+    def test_a_note_that_does_not_read_is_no_recording(self) -> None:
+        for text in ("", "[]", '{"why": "x"}', '{"at": null}'):
+            F.BG_DUE.write_text(text)
+            self.assertIsNone(F._bg_due(), text)
 
 
 if __name__ == "__main__":

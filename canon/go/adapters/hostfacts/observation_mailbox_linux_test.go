@@ -2,6 +2,7 @@ package hostfacts_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -281,6 +283,117 @@ func TestCompleteAddsHostedTreesPlacementOcclusionAndTheAlert(t *testing.T) {
 	defer mu.Unlock()
 	if len(asked) != 2 || asked[0] != "remotehosts " || asked[1] != "hitremote 60,640;201,730" {
 		t.Fatalf("asked %q", asked)
+	}
+}
+
+// What a view service shows that gives no tree may be on the screen: the screen says so. One that shows nothing says nothing.
+func TestAHostedProcessThatGivesNoTreeIsSaid(t *testing.T) {
+	const unread = "part of the app was not read: ShareSheet answered too slowly"
+	for name, c := range map[string]struct{ reply, want string }{
+		"no answer":                 {"", unread},
+		"an answer that is none":    {`{"status":"busy"}`, unread},
+		"nodes that are none":       {`{"status":"ok","nodes":["x"]}`, unread},
+		"nothing shown":             {`{"status":"ok","nodes":[]}`, ""},
+		"no time for the first one": {`{"status":"ok","nodes":[],"ax_budget_hit":1}`, "part of the app was not read: there was no time for all of it in one look"},
+		"only the rest of it":       {`{"status":"ok","nodes":[],"ax_rest":1}`, "part of the app was not read: this look has only what the last one had no time for"},
+		"it ended meanwhile":        {"gone", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mailbox, folder := newMailbox(t)
+			var ended atomic.Bool
+			mailbox.Alive = func(int) bool { return !ended.Load() }
+			if c.reply == "" || c.reply == "gone" {
+				mailbox.Hosted = 300 * time.Millisecond // it is waited for in vain
+			}
+			pid := os.Getpid()
+			if err := os.WriteFile(filepath.Join(folder, fmt.Sprintf("frostline-hosted-%d.ready", pid)), []byte("/x/ShareSheet"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer observer(t, folder, fmt.Sprintf("frostline-hosted-%d-text-cmd-", pid), func(string, string) string {
+				if c.reply == "gone" {
+					ended.Store(true)
+					return ""
+				}
+				return c.reply
+			})()
+			resident, err := guest.ValidateTree([]byte(`{"status":"ok","nodes":[{"i":0,"p":-1,"d":0,"cls":"UIWindow","f":[0,0,402,874],"c":[201,437],"vis":true}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, _ := resident.Value()
+			full, report := mailbox.Complete(t.Context(), &tree, "")
+			if got := full.Cut().Unread(); got != c.want || len(full.Nodes()) != 1 || len(report.Hosted) != 0 {
+				t.Errorf("unread %q, want %q; %d nodes, report %+v", got, c.want, len(full.Nodes()), report)
+			}
+		})
+	}
+}
+
+// Typing into a view of another process knows when it saw only a part of it.
+func TestTypingKnowsOfACutHostedTree(t *testing.T) {
+	const nodes = `"nodes":[{"i":0,"p":-1,"d":0,"cls":"UIWindow","f":[0,0,402,874],"c":[201,437],"vis":true}]`
+	for name, c := range map[string]struct {
+		reply string
+		cut   bool
+	}{
+		"whole": {`{"status":"ok",` + nodes + `}`, false},
+		"cut":   {`{"status":"ok","ax_budget_hit":1,` + nodes + `}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mailbox, folder := newMailbox(t)
+			pid := os.Getpid()
+			if err := os.WriteFile(filepath.Join(folder, fmt.Sprintf("frostline-hosted-%d.ready", pid)), []byte("/x/ShareSheet"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer observer(t, folder, fmt.Sprintf("frostline-hosted-%d-text-cmd-", pid), func(string, string) string { return c.reply })()
+			tree, err := hostfacts.TypistOf(mailbox).Tree(t.Context(), "", pid, false)
+			if err != nil || len(tree.Nodes) != 1 || tree.Truncated != c.cut {
+				t.Errorf("%d nodes, truncated %v, %v; want one node, truncated %v", len(tree.Nodes), tree.Truncated, err, c.cut)
+			}
+		})
+	}
+}
+
+// Every reader of a tree tells the observer how long it waits, so that the look ends before the reader gives up. Other commands are
+// left as they are.
+func TestATreeCommandSaysHowLongItsReaderWaits(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	pid := os.Getpid()
+	short, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	echo := func(verb, argument string) string { return fmt.Sprintf(`{"echo":%q}`, verb+"|"+argument) }
+	defer observer(t, folder, "frostline-text-cmd-", echo)()
+	defer observer(t, folder, fmt.Sprintf("frostline-hosted-%d-text-cmd-", pid), echo)()
+	ask := func(ctx context.Context, verb, argument string, wait time.Duration) (json.RawMessage, error) {
+		return mailbox.Command(ctx, verb, argument, wait)
+	}
+	hosted := func(ctx context.Context, verb, argument string, wait time.Duration) (json.RawMessage, error) {
+		return mailbox.HostedCommand(ctx, pid, verb, argument, wait)
+	}
+	for _, c := range []struct {
+		ask            func(context.Context, string, string, time.Duration) (json.RawMessage, error)
+		verb, argument string
+		want           string
+	}{
+		{ask, "tree", "", "tree|wait=40000"},
+		{ask, "tree", "noax noweb", "tree|noax noweb wait=40000"},
+		{hosted, "tree", "all", "tree|all wait=40000"},
+		{ask, "hitnodes", "1,2", "hitnodes|1,2"},
+	} {
+		reply, err := c.ask(t.Context(), c.verb, c.argument, 40*time.Second)
+		if want := fmt.Sprintf(`{"echo":%q}`, c.want); err != nil || string(reply) != want {
+			t.Errorf("%s, want %s (%v)", reply, want, err)
+		}
+	}
+	reply, err := mailbox.Command(short, "tree", "all", time.Hour) // its caller waits a minute only
+	var said struct{ Echo string }
+	if err != nil || json.Unmarshal(reply, &said) != nil {
+		t.Fatalf("%s %v", reply, err)
+	}
+	if ms, convErr := strconv.Atoi(strings.TrimPrefix(said.Echo, "tree|all wait=")); convErr != nil || ms < 1 || ms > 60000 {
+		t.Errorf("said %q", said.Echo)
 	}
 }
 

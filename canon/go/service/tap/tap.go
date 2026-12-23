@@ -15,6 +15,7 @@ import (
 	"frostline/domain/budget"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/domain/request"
 	"frostline/domain/settle"
 	domaintap "frostline/domain/tap"
@@ -36,6 +37,8 @@ func New(j *journal.Journal, clock ports.Clock) *Runner {
 
 // Screen is one checked read of the accessibility tree, before or after the input.
 type Screen struct {
+	// Cut is the part of the screen that was not read, nil for all of it.
+	Cut *observe.TreeCut
 	// Nodes are the screen's locator nodes, for effect.navigated, which compares them once the settle has said which region
 	// keeps looping.
 	Nodes []locator.Node

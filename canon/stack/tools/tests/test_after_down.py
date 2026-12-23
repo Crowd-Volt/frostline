@@ -48,7 +48,11 @@ class AfterDownTests(unittest.TestCase):
         ):
             out = core.cmd_cache_kick(
                 argparse.Namespace(
-                    app=None, after_down=True, retention=False, build=False
+                    app=None,
+                    after_down=True,
+                    retention=False,
+                    build=False,
+                    order_due=False,
                 )
             )
         return out, order, retention
@@ -71,7 +75,11 @@ class AfterDownTests(unittest.TestCase):
         ):
             out = core.cmd_cache_kick(
                 argparse.Namespace(
-                    app=None, after_down=True, retention=False, build=False
+                    app=None,
+                    after_down=True,
+                    retention=False,
+                    build=False,
+                    order_due=False,
                 )
             )
         self.assertEqual(calls, ["order", "retention"])
@@ -112,7 +120,11 @@ class AfterDownTests(unittest.TestCase):
             ):
                 core.cmd_cache_kick(
                     argparse.Namespace(
-                        app=app, after_down=after, retention=False, build=False
+                        app=app,
+                        after_down=after,
+                        retention=False,
+                        build=False,
+                        order_due=False,
                     )
                 )
             self.assertEqual(raised.exception.kind, "usage")
@@ -142,6 +154,7 @@ class AfterDownTests(unittest.TestCase):
                         after_down=False,
                         retention=False,
                         build=False,
+                        order_due=False,
                     )
                 )["shared_cache"],
                 {"state": "building"},
@@ -159,7 +172,11 @@ class AfterDownTests(unittest.TestCase):
         ):
             out = core.cmd_cache_kick(
                 argparse.Namespace(
-                    app=None, after_down=False, retention=True, build=False
+                    app=None,
+                    after_down=False,
+                    retention=True,
+                    build=False,
+                    order_due=False,
                 )
             )
         self.assertEqual(out, {"ok": True, "retention": {"ran": True}})
@@ -168,7 +185,11 @@ class AfterDownTests(unittest.TestCase):
             with self.subTest(a=a), self.assertRaises(core.Fail):
                 core.cmd_cache_kick(
                     argparse.Namespace(
-                        app=a[0], after_down=a[1], retention=a[2], build=False
+                        app=a[0],
+                        after_down=a[1],
+                        retention=a[2],
+                        build=False,
+                        order_due=False,
                     )
                 )
         self.assertTrue(

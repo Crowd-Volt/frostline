@@ -167,6 +167,8 @@ func jobWords(job ports.Job) []string {
 		return []string{"_cache-kick", "--retention"}
 	case ports.JobCacheBuild:
 		return []string{"_cache-kick", "--build"}
+	case ports.JobOrderDue:
+		return []string{"_cache-kick", "--order-due"}
 	default:
 		return nil
 	}

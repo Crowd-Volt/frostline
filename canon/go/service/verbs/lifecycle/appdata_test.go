@@ -200,6 +200,24 @@ func TestTheFamilysDoctorAsksTheStopTailsDecider(t *testing.T) {
 	t.Fatal("no doctor verb")
 }
 
+type dueStopper struct {
+	ports.Stopper
+	asked *int
+}
+
+func (s dueStopper) StartDue(context.Context) { *s.asked++ }
+
+// The core looks for recordings that are due on the host's own tick: the family hands it the stop tail that starts them.
+func TestTheHostsTickStartsTheRecordingsThatAreDue(t *testing.T) {
+	asked := 0
+	reads := &Reads{atStart: func(ctx context.Context, each func(context.Context)) { each(ctx); each(ctx) }}
+	(&Deps{Reads: reads, Store: &fakeStore{}, Down: &Down{Stopper: dueStopper{asked: &asked}}, Lent: &service.Lent{},
+		Host: &RuntimeReads{}, Record: &Record{}}).Family().Start(t.Context())
+	if asked != 2 {
+		t.Fatalf("asked %d times in 2 ticks", asked)
+	}
+}
+
 // doctor carries ps's leftover processes as a host check (SURFACE-V2 2b, 2d): a warning row, and the fields ps had.
 func TestDoctorNamesTheLeftoverProcesses(t *testing.T) {
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}

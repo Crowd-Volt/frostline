@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"frostline/adapters/ctrl"
 	"frostline/adapters/ctrlchan"
@@ -97,10 +98,10 @@ func (s *ObservationSession) checkHost(ctx context.Context) error {
 }
 
 // Tree reads the selected accessibility tree in the pinned resident generation.
-func (s *ObservationSession) Tree(ctx context.Context, all, hit bool) (validated.Validated[validated.Tree], error) {
+func (s *ObservationSession) Tree(ctx context.Context, look ctrl.Look) (validated.Validated[validated.Tree], error) {
 	client := s.control
 	client.SingleConnectionFence = true
-	result, err := client.Tree(ctx, s.identity, all, hit)
+	result, err := client.Look(ctx, s.identity, look)
 	if err != nil {
 		return validated.Validated[validated.Tree]{}, fmt.Errorf("read resident tree: %w", err)
 	}
@@ -118,13 +119,13 @@ func (s *ObservationSession) Tree(ctx context.Context, all, hit bool) (validated
 // draw above it (placed where the app hosts them, marked where the app covers them) and the system alert. It is in display
 // points, as the resident read is. all and hit are the resident read's options and also the hosted reads'.
 func (s *ObservationSession) FullTree(ctx context.Context, all, hit bool) (validated.Tree, error) {
-	full, _, err := s.trees(ctx, all, hit)
+	full, _, err := s.trees(ctx, ctrl.Look{All: all, Hit: hit})
 	return full, err
 }
 
 // trees is FullTree, and the resident's own tree it began with.
-func (s *ObservationSession) trees(ctx context.Context, all, hit bool) (full, app validated.Tree, err error) {
-	resident, err := s.Tree(ctx, all, hit)
+func (s *ObservationSession) trees(ctx context.Context, look ctrl.Look) (full, app validated.Tree, err error) {
+	resident, err := s.Tree(ctx, look)
 	if err != nil {
 		return validated.Tree{}, validated.Tree{}, err
 	}
@@ -137,18 +138,26 @@ func (s *ObservationSession) trees(ctx context.Context, all, hit bool) (full, ap
 		return validated.Tree{}, validated.Tree{}, err
 	}
 	defer closeMailbox()
-	arg := ""
-	if all {
-		arg = "all"
-	}
-	if hit {
-		arg += " hit"
-	}
-	full, s.completed = mailbox.Complete(ctx, &checked, arg)
+	full, s.completed = mailbox.Complete(ctx, &checked, hostedLook(look))
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return validated.Tree{}, validated.Tree{}, fmt.Errorf("read full tree: %w", ctxErr)
 	}
 	return full, checked, nil
+}
+
+// hostedLook is a look as the hosted processes' observers read it (text_input.m, verb "tree"); the mailbox adds how long it waits.
+func hostedLook(look ctrl.Look) string {
+	arg := ""
+	if look.All {
+		arg = "all"
+	}
+	if look.Hit {
+		arg += " hit"
+	}
+	if look.Reader != 0 {
+		arg += " on=" + strconv.FormatUint(uint64(look.Reader), 10)
+	}
+	return arg
 }
 
 // Completed says what the last full read added (hosted processes, placement, occlusion).

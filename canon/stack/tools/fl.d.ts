@@ -20,6 +20,8 @@ type MotionAction = "set" | "rest" | "status";
 type CameraAction = "set" | "off" | "status";
 type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
+type TextSize = "extra-small" | "small" | "medium" | "large" | "extra-large" | "extra-extra-large" | "extra-extra-extra-large" | "accessibility-medium" | "accessibility-large" | "accessibility-extra-large" | "accessibility-extra-extra-large" | "accessibility-extra-extra-extra-large";
+type OnOff = "on" | "off";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
 type ForkEnds = "run" | "session";
@@ -83,7 +85,7 @@ interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mount
 interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
 interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: "run" | "session"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: "first-screen" | "url"; matches_parent: boolean; missing?: string[]; error?: string } }[] }
 interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }
-interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: "app" | "services" | "device"; why?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: "copy" | "replay"; ms: number; copy?: string; fallback?: string; paused?: boolean; [key: string]: unknown } }
+interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: "app" | "services" | "device"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: "copy" | "replay"; ms: number; copy?: string; fallback?: string; paused?: boolean; [key: string]: unknown } }
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
 interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: "hidden" | "none" | "unknown"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
@@ -101,6 +103,7 @@ interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
 interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number; fetch?: "sent" | "not-running" | "unsupported" | "failed"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }
 interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }
+interface FrostlineAccessibility extends FrostlineResult { text_size: TextSize; contrast: OnOff; reduce_motion: OnOff; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
@@ -326,6 +329,13 @@ interface FrostlineDeviceNamespace {
   keyboard(options: { change: KeyboardAction; id?: string }): FrostlineKeyboard;
   keyboard(change: KeyboardAction, options?: { id?: string }): FrostlineKeyboard;
   /**
+   * The text size, contrast and motion of the running device, as Settings > Accessibility sets them. The app takes a change at once (its own notifications fire) and has it until the device goes down: the next phone starts with the settings from before. Without options it answers what the device has now. A device as it is new: {textSize: "large", contrast: "off", reduceMotion: "off"}. Take a look with an image after a change: the tree does not show text that is cut off.
+   * Example: d.device.accessibility({textSize: "accessibility-extra-large"})
+   * Example: d.device.accessibility({contrast: "on", reduceMotion: "on"})
+   */
+  accessibility(options: { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff }): FrostlineAccessibility;
+  accessibility(options?: { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff }): FrostlineAccessibility;
+  /**
    * Set the device's simulated location, as xcrun simctl location does: d.device.location("set", {points: "37.3346,-122.0090"}), a route d.device.location("route", {points: "37.3346,-122.0090 37.3317,-122.0302", speed: 15}) that moves one point a second at that speed (metres a second, default 20; the reply says how many seconds it takes, at most 40 minutes) and stays at the last point, or d.device.location("clear"). It is the device's location, whatever app is up; a new call ends a route that is playing. The app sees it through Core Location as it would on a simulator, once it has location permission. ok is the device's own report, and an app in the device can set the simulated location itself: a test asserts what the app then shows (d.look, d.expect).
    * Example: d.device.location({change: "set", points: "37.3349,-122.0090"})
    */
@@ -547,6 +557,8 @@ interface FrostlineDeviceGroup {
   push(options: { bundle: string; payload: string; wait?: number }): FrostlineGroupResult<FrostlinePush>;
   keyboard(options: { change: KeyboardAction; id?: string }): FrostlineGroupResult<FrostlineKeyboard>;
   keyboard(change: KeyboardAction, options?: { id?: string }): FrostlineGroupResult<FrostlineKeyboard>;
+  accessibility(options: { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff }): FrostlineGroupResult<FrostlineAccessibility>;
+  accessibility(options?: { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff }): FrostlineGroupResult<FrostlineAccessibility>;
   location(options: { change: LocationAction; points?: string; speed?: number }): FrostlineGroupResult<FrostlineLocation>;
   location(change: LocationAction, options?: { points?: string; speed?: number }): FrostlineGroupResult<FrostlineLocation>;
   privacy(options: { change: PrivacyAction; bundle: string; service: PrivacyService }): FrostlineGroupResult<FrostlinePrivacy>;

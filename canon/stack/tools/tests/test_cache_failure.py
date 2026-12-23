@@ -437,7 +437,7 @@ class CacheFailure(unittest.TestCase):
     def test_a_silent_core_is_never_a_quiet_host(self) -> None:
         with mock.patch.object(F, 'stored_sessions', side_effect=F.SS.SessionStoreError(5, 'test')), \
                 mock.patch.object(F, 'REORDER_LOAD_MAX', 0):
-            self.assertFalse(F._fg_quiet(0)[0])
+            self.assertFalse(F._fg_quiet()[0])
 
     def test_the_build_watchdog_outlives_a_core_restart(self) -> None:
         # its freeze release reads every session: unguarded, the first outage ended the thread, and a paused build stayed paused

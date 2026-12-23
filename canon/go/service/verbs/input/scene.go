@@ -29,7 +29,9 @@ import (
 //
 //	{"scene":1,"device":"a","w":402,"h":874}                          first, once (w, h: the display in interface points)
 //	{"fls1":K,"tag":"commit","seq":S,"bytes":N}                        then N bytes: one FLS1 message, its length field included
-//	{"fls1":K,"tag":"snapshot","seq":S,"images":["<hex>",...],"bytes":N}   a SNAPSHOT names the images its scene uses
+//	{"fls1":K,"tag":"snapshot","seq":S,"images":["<hex>",...],"why":"...","bytes":N}   a SNAPSHOT names the images its scene
+//	                                                                   uses, and says why the scene starts over (no why:
+//	                                                                   another reader asked, or the tap itself)
 //	{"img":"<32 hex>","format":0,"w":W,"h":H,"type":"image/png","bytes":N}   then a PNG (FLS1 section 6), before the
 //	                                                                   first message that names it; again if
 //	                                                                   a checkpoint had dropped it
@@ -69,6 +71,10 @@ const (
 	// relay's line cap (live.py MAX_LINE, 1 MiB). A scene naming more is refused, as a SNAPSHOT or checkpoint a relay could
 	// not frame (SEC re-check N1).
 	sceneHeaderImages = 4096
+
+	// what this session asks the tap for a SNAPSHOT for (the SNAPSHOT's why)
+	whyRefused = "a message was refused"
+	whyDropped = "an image is needed again"
 )
 
 // sceneTag names the tags a tap sends on to a viewer (handle refuses the rest).
@@ -99,6 +105,7 @@ type sceneRecord struct { //nolint:govet // wire key order
 	Format     *uint8   `json:"format,omitempty"`
 	Checkpoint *uint32  `json:"checkpoint,omitempty"`
 	Images     []string `json:"images,omitempty"`
+	Why        string   `json:"why,omitempty"`
 	Refused    string   `json:"refused,omitempty"`
 	Detail     string   `json:"detail,omitempty"`
 	Resyncs    *int     `json:"resyncs,omitempty"`
@@ -193,6 +200,7 @@ func watchSession(ctx context.Context, obs ports.Observer) error {
 // sceneSession is one call's stream: the mirror its messages are checked against, the images already sent, the counts.
 type sceneSession struct {
 	asked  time.Time // when the tap was last asked for a dropped image
+	why    string    // why the scene last started over (ports.SceneSource.Why)
 	w      io.Writer
 	mirror *fls1.Mirror
 	// viewer names the mirror's nodes for the viewers and cuts each commit down to what changed
@@ -264,6 +272,7 @@ func (s *sceneSession) run(ctx context.Context, src ports.SceneSource) error {
 		if err != nil {
 			return err //nolint:wrapcheck // the caller's own end, or the reader's named failure
 		}
+		s.why = src.Why()
 		if err := s.handle(ctx, frame); err != nil {
 			var refused *sceneRefusal
 			if !errors.As(err, &refused) {
@@ -279,7 +288,7 @@ func (s *sceneSession) run(ctx context.Context, src ports.SceneSource) error {
 		if s.missing && time.Since(s.asked) >= s.askAgain {
 			s.missing, s.asked = false, time.Now()
 			s.resyncs++
-			src.Resync(ctx)
+			src.Resync(ctx, whyDropped)
 		}
 	}
 }
@@ -305,7 +314,7 @@ func (s *sceneSession) refuse(ctx context.Context, src ports.SceneSource, err er
 	kept = append(kept, now)
 	s.errs = kept
 	s.mirror = fls1.NewMirror()
-	src.Resync(ctx)
+	src.Resync(ctx, whyRefused)
 	class, detail := "bad message", err.Error()
 	var de *fls1.DecodeError
 	if errors.As(err, &de) {
@@ -422,7 +431,7 @@ func (s *sceneSession) message(m fls1.Message, wrote func([]byte)) error {
 	head := &sceneRecord{Tag: sceneTag(fls1.TagOf(m))}
 	switch x := m.(type) {
 	case fls1.Snapshot:
-		head.Seq = &x.Seq
+		head.Seq, head.Why = &x.Seq, s.why
 		names, err := s.imageNames() // a SNAPSHOT is a checkpoint too: a relay keeps the images it names
 		if err != nil {
 			return err

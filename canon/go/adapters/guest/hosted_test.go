@@ -14,7 +14,6 @@ func TestValidateHostedKeepsGoodNodesAndRefusesBadReplies(t *testing.T) {
 	}
 	for name, bad := range map[string]string{
 		"status":    `{"status":"busy","nodes":[{"i":0}]}`,
-		"no nodes":  `{"status":"ok","nodes":[]}`,
 		"all junk":  `{"status":"ok","nodes":["x"]}`,
 		"duplicate": `{"status":"ok","status":"ok","nodes":[{"i":0}]}`,
 		"utf8":      "{\"status\":\"ok\",\"nodes\":[{\"label\":\"\xff\"}]}",
@@ -22,6 +21,15 @@ func TestValidateHostedKeepsGoodNodesAndRefusesBadReplies(t *testing.T) {
 	} {
 		if _, err := ValidateHosted([]byte(bad), 1, "p"); !errors.Is(err, ErrInvalidTree) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A view service that shows nothing now has a tree without nodes, and may still say that it had no time to look.
+func TestAHostedProcessThatShowsNothing(t *testing.T) {
+	for reply, cut := range map[string]bool{`{"status":"ok","nodes":[]}`: false, `{"status":"ok"}`: false, `{"status":"ok","nodes":[],"ax_budget_hit":true}`: true} {
+		if tree, err := ValidateHosted([]byte(reply), 1, "p"); err != nil || len(tree.Nodes) != 0 || (tree.Cut != nil) != cut {
+			t.Errorf("%s: %+v %v", reply, tree, err)
 		}
 	}
 }

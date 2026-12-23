@@ -99,6 +99,12 @@
     "digest": "4fdd94878cc58f17abb2db2059838f8ad21150918a3f780c3aefe000f3c9aba2"
    }
   },
+  "canon/stack/tools/frostline_bgbuild.py": {
+   "version": {
+    "count": 1,
+    "digest": "945aa32caf6d2611c8980447c125ebe9a74b3fa30b409489443a776503eb73dd"
+   }
+  },
   "canon/stack/tools/frostline_commands/app_only.py": {
    "offset": {
     "count": 1,
@@ -283,8 +289,8 @@
   },
   "runtime/app-runner/text_input.m": {
    "offset": {
-    "count": 11,
-    "digest": "6a8d4bfe00383030764b9387f7bba0aa35eefedd197fb163f1e77e3ca68eead1"
+    "count": 12,
+    "digest": "3935f111bd2f4b07167583d7c2db7cf758ac31ec7b38fb957ee5a9343b1a2b69"
    },
    "version": {
     "count": 2,
@@ -413,12 +419,12 @@
   },
   "runtime/arm-display/iosurface_remote.c": {
    "offset": {
-    "count": 9,
-    "digest": "d1283c96508688a9e174d27cd49feb941349d71920e2f1c4a90962ced2812f47"
+    "count": 13,
+    "digest": "30d2a54d1437cdd6ba5fbfe04d46a005d8d766a83f4b6235c89261d858f53a45"
    },
    "version": {
-    "count": 2,
-    "digest": "b129aada00966b533f93aa1fecc64c18f0b53da80ba702a45ceda1f276aef21a"
+    "count": 3,
+    "digest": "0087b2b254e7e288afe2b4e4648adc7f125d2a6eabde658eb69a606a334f96b5"
    }
   },
   "runtime/arm-display/keyboard_arbiter.m": {
@@ -465,12 +471,12 @@
   },
   "runtime/arm-display/screen_geometry.h": {
    "offset": {
-    "count": 6,
-    "digest": "d991b6932e94ae2ac14f17528b84cef116023b5311735acfadde341b327c6a21"
+    "count": 9,
+    "digest": "1fa6b3c1acf1e635d69849cbbbdd76fdaaeb12a35317cb663fcf672b6de57efe"
    },
    "version": {
-    "count": 1,
-    "digest": "4118d88e5b8052f2a88ace531cc34eba6e6d6465b56855aba71a3867d7adedb4"
+    "count": 3,
+    "digest": "324799559e09e8b0a5f1ac3b788d86de05cc1541416ea6b46f57fb2b7c51494e"
    }
   },
   "runtime/arm-display/springboard_services_wire.h": {
@@ -571,12 +577,12 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 89,
-    "digest": "8d9776b5a712b5ddd980da3f47fd961add70c1780dfd120ba2252a800890354e"
+    "count": 93,
+    "digest": "d7033a5b88f0239c67849d694a0ae1163ed9698545463005f9e4eed2606adce2"
    },
    "version": {
-    "count": 5,
-    "digest": "33a3dd3b6b4342d3b7ddaf52a6ea6481c6dd150d64ca65129bfe9babbc51fbf4"
+    "count": 6,
+    "digest": "41063f3674eecdf8b2e3d0d28c08f58fd16568ae5a003e886acf36b6018aeaee"
    }
   },
   "runtime/arm-genuine-ca/hid_init_oracle.py": {
@@ -615,8 +621,8 @@
   },
   "runtime/arm-genuine-ca/scene_tap.h": {
    "offset": {
-    "count": 19,
-    "digest": "80376c2c15786ae7f82f02630e9a274845cb44cc72d79d5c6ca4c9e6bc035b97"
+    "count": 21,
+    "digest": "7f75b1bc943414c76ec404297e3ac87e83342bd6747b4bf68bb89c1ae7d2a7db"
    }
   },
   "runtime/arm-genuine-ca/scene_tap_qc.h": {
@@ -1291,6 +1297,12 @@
     "digest": "8191db0ec21b3999de08f930fa506a303686c69c27d16d2a507428a34284f78b"
    }
   },
+  "runtime/linux-ui-observer/fl_log_objects.h": {
+   "version": {
+    "count": 1,
+    "digest": "14db1d0ede85f2f63705ed076877de94e9dabd415589729dc4c3201e85ef9790"
+   }
+  },
   "runtime/linux-ui-observer/fl_vmc_qos_guard.h": {
    "version": {
     "count": 1,
@@ -1333,6 +1345,12 @@
    "version": {
     "count": 2,
     "digest": "05d36af983870a9ee59e55cc2a2131d0184de88e4c17f1ce43fcb531b6681e12"
+   }
+  },
+  "runtime/linux-ui-observer/log_objects.m": {
+   "offset": {
+    "count": 1,
+    "digest": "dd8de6feecf9a4bfb072a3fc87a4d446a06ec7a16a2f504febfaf96f78dafd35"
    }
   },
   "runtime/linux-ui-observer/passthrough_gate.m": {

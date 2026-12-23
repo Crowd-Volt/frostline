@@ -556,7 +556,7 @@ def trace(out, stop, seeds):
             binds_at = ts
         if stop_seen is None and os.path.exists(stop):
             stop_seen = ts
-        if stop_seen is None and os.path.exists(stop + '.abort'):
+        if os.path.exists(stop + '.abort'):   # also after STOP: the background pass gave way to a phone somebody started
             # lab 4 L4-0143: `down` of a launch that never reached its first UI (the core's stop: hostfacts traceAbort). No record (it would
             # replace the app's with a partial one) and no more polling: the tracer ran on to TRACE_DEADLINE (240 s), and every
             # later `add` waited for it (MEASURED lab 4 turn 44: three failed warm launches left three tracers polling 4 min)
@@ -565,7 +565,7 @@ def trace(out, stop, seeds):
                     os.unlink(x)
                 except OSError:
                     pass
-            stats.update(aborted='the launch ended before its first UI', stop_ms=t)
+            stats.update(aborted='the launch ended before its first UI' if stop_seen is None else 'the recording gave way', stop_ms=t)
             return stats
         if (stop_seen is not None and ts - stop_seen >= TAIL) or ts - t0 > TRACE_DEADLINE:
             break

@@ -3010,6 +3010,49 @@ def home_rel(anchor, home, rel):
     return Path(*out)
 
 
+def is_link_at(name, fd):
+    try:
+        return bool(os.readlink(name, dir_fd=fd))
+    except OSError:
+        return False
+
+
+class HomeFolders:
+    """The folders of HOME from its top to the one used last, open by descriptor, for a caller that goes through a tree in order.
+    A folder is made and opened O_NOFOLLOW from the open one above it; a link on the way is followed by home_rel, so only inside
+    HOME. Resolving and opening each saved name from the top again cost 66 opens a file (MEASURED: 826 files 4.0 s of an 11 s
+    start on 4 processors, 0.6 s this way)."""
+
+    def __init__(self, anchor, home):
+        self.anchor, self.home, self.parts = anchor, home, []
+        self.open = [(Path(), guest_dir(anchor, home, create=True))]   # [(the folder's own path below HOME, its fd)]
+
+    def close(self, keep=0):
+        while len(self.open) > keep:
+            os.close(self.open.pop()[1])
+
+    def enter(self, rel):
+        """(path below HOME with no link in it, fd) of the folder REL, or None when a link leads out of HOME on the way"""
+        same = next((i for i, (a, b) in enumerate(zip(self.parts, rel.parts, strict=False)) if a != b), min(len(self.parts), len(rel.parts)))
+        self.close(same + 1)
+        del self.parts[same:]
+        for name in rel.parts[same:]:
+            where, fd = self.open[-1]
+            if is_link_at(name, fd):
+                where = home_rel(self.anchor, self.home, where / name)
+                if where is None:
+                    return None
+                new = guest_dir(self.anchor, self.home / where, create=True)
+            else:
+                where = where / name
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=fd)
+                new = os.open(name, _GDIR, dir_fd=fd)
+            self.open.append((where, new))
+            self.parts.append(name)
+        return self.open[-1]
+
+
 def app_data_restore(users, store, seeded, prefix, *, staged=False):
     """canon4.25 goal 1 (root's rule: app data persists as on the simulator): copy the saved home (<store>/home) over the
     launch-seeded application home. Files the launch seeds (device preferences, trust store) keep the seed's bytes; tmp/ starts
@@ -3036,54 +3079,70 @@ def app_data_restore(users, store, seeded, prefix, *, staged=False):
             out.update(restore='skipped', why='the saved data (%d MiB) does not fit the launch prefix (%d MiB free)' % (need >> 20, free >> 20))
         else:
             anchor, users = guest_root(prefix), Path(os.path.abspath(users))
+            folders = None
+
+            def put(p, d, name):
+                with open(p, 'rb') as fi:
+                    st = os.fstat(fi.fileno())
+                    tmp, fd = _guest_temp(d, name, mode=0o600)
+                    try:
+                        with open(fd, 'wb') as fo:
+                            shutil.copyfileobj(fi, fo)
+                            fo.flush()   # before the times: bytes written after them made every restored file new
+                            os.fchmod(fo.fileno(), stat.S_IMODE(st.st_mode) & 0o777)
+                            _guest_copy_meta(fi.fileno(), fo.fileno(), st)
+                        os.replace(tmp, name, src_dir_fd=d, dst_dir_fd=d)
+                    except BaseException:
+                        with contextlib.suppress(OSError):
+                            os.unlink(tmp, dir_fd=d)
+                        raise
+                out['files'] += 1
+                out['bytes'] += st.st_size
+
             try:   # a folder at a saved file's name or a file at a saved folder's (the app's own) is a skipped restore, not a failed launch
+                folders = HomeFolders(anchor, users)
                 for p, rel in entries:
                     # SEC-H2: every write goes by descriptor below the guest write root, no component a link; a seed link is followed
                     # only while it stays in the home (home_rel), and a link or FIFO the guest left at a file's name is replaced
-                    where = home_rel(anchor, users, rel.parent if p.is_symlink() else rel)
-                    if where is not None and p.is_symlink():
-                        # a saved link is made again only when its target stays in the home: relative, `..` only at its start (from a
-                        # real folder), and resolved as home_rel resolves; the seed's own link at the name (its var link) is kept as it is
-                        target = os.readlink(p)
-                        parts = Path(target).parts
-                        if target == guest_readlink(anchor, users / where / rel.name):
-                            continue
-                        if (not target or Path(target).is_absolute() or '..' in parts[next((i for i, x in enumerate(parts) if x != '..'), len(parts)):]
-                                or home_rel(anchor, users, where / target) is None):
-                            where = None
+                    link = p.is_symlink()
+                    if not link and p.is_dir():
+                        where = folders.enter(rel)   # made there
+                    elif (where := folders.enter(rel.parent)) is not None:
+                        here, d = where
+                        if link:
+                            # a saved link is made again only when its target stays in the home: relative, `..` only at its start (from a
+                            # real folder), and resolved as home_rel resolves; the seed's own link at the name (its var link) is kept as it is
+                            target = os.readlink(p)
+                            parts = Path(target).parts
+                            if target == guest_readlink(anchor, users / here / rel.name):
+                                continue
+                            if (not target or Path(target).is_absolute() or '..' in parts[next((i for i, x in enumerate(parts) if x != '..'), len(parts)):]
+                                    or home_rel(anchor, users, here / target) is None):
+                                where = None
+                            else:
+                                with contextlib.suppress(FileExistsError):
+                                    os.symlink(target, rel.name, dir_fd=d)
+                        elif is_link_at(rel.name, d):
+                            where = home_rel(anchor, users, here / rel.name)
+                            if where is not None and str(where) in seeded:
+                                out['seed_kept'] += 1
+                            elif where is not None:
+                                with guest_parent(anchor, users / where, create=True) as (d, name):
+                                    put(p, d, name)
+                        elif str(here / rel.name) in seeded:
+                            out['seed_kept'] += 1
+                        else:
+                            put(p, d, rel.name)
                     if where is None:   # a link on the way, or a saved link's target, leads out of the home (the device's var link: lsd's folder): refused, reported
                         out['refused'] = out.get('refused', 0) + 1
                         if out['refused'] <= 20:
                             out.setdefault('refused_paths', []).append(str(rel))
-                        continue
-                    if p.is_symlink():
-                        dst = users / where / rel.name
-                        guest_mkdir(anchor, dst.parent, parents=True, exist_ok=True)
-                        with contextlib.suppress(FileExistsError):
-                            guest_symlink(anchor, os.readlink(p), dst)
-                    elif p.is_dir():
-                        guest_mkdir(anchor, users / where, parents=True, exist_ok=True)
-                    elif str(where) in seeded:
-                        out['seed_kept'] += 1
-                    else:
-                        with open(p, 'rb') as fi, guest_parent(anchor, users / where, create=True) as (d, name):
-                            st = os.fstat(fi.fileno())
-                            tmp, fd = _guest_temp(d, name, mode=0o600)
-                            try:
-                                with open(fd, 'wb') as fo:
-                                    shutil.copyfileobj(fi, fo)
-                                    os.fchmod(fo.fileno(), stat.S_IMODE(st.st_mode) & 0o777)
-                                    _guest_copy_meta(fi.fileno(), fo.fileno(), st)
-                                os.replace(tmp, name, src_dir_fd=d, dst_dir_fd=d)
-                            except BaseException:
-                                with contextlib.suppress(OSError):
-                                    os.unlink(tmp, dir_fd=d)
-                                raise
-                        out['files'] += 1
-                        out['bytes'] += st.st_size
                 out['restore'] = 'restored'
             except OSError as error:
                 out.update(restore='skipped', why=repr(error)[:300])
+            finally:
+                if folders is not None:
+                    folders.close()
     out['seconds'] = round(time.monotonic() - t0, 3)
     if not staged:
         guest_write(guest_root(prefix), Path(prefix) / '.frostline-appdata.json', json.dumps(out) + '\n')
@@ -9718,7 +9777,8 @@ def main(config=DEFAULT_CONFIG):
             # lab 3 v75 (L3-0385): dyld_cache reads its switches from os.environ; on the installed route they come as
             # FROSTLINE_CHILD_ENV_<NAME> (fl_switch). Only those the caller set (dyld_cache's defaults; test_switch_forward.py)
             for _sw in ('FROSTLINE_DYLD_HEAL', 'FROSTLINE_DYLD_WITHDRAW', 'FROSTLINE_DYLD_CTIME_STRICT', 'FROSTLINE_DYLD_CARRY',
-                        'FROSTLINE_DYLD_CARRY_LINEAGE', 'FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', 'FROSTLINE_ROLLBACK_KIT_PATHS'):
+                        'FROSTLINE_DYLD_CARRY_LINEAGE', 'FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', 'FROSTLINE_ROLLBACK_KIT_PATHS',
+                        'FROSTLINE_MIN_FREE_GB'):
                 if (_v := fl_switch(_sw, None)) is not None:
                     os.environ[_sw] = _v
             cache_view = env.get('DYLD_ROOT_PATH', '')
@@ -10643,6 +10703,14 @@ def main(config=DEFAULT_CONFIG):
                     'mechanism': '23F77 GLEngine _gleClipPoly entry branch (LC_UUID + entry-byte SHA-256 checked, run-time trampoline); '
                                  'after the genuine clip, output vertices with clip x/y == +-w get window x/y rounded to the integer '
                                  'when within 1/64 px'}
+                # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
+                # object. FROSTLINE_LOG_OBJECTS=0 = off.
+                lo_source = observer_o2('log-objects-compile', 'log_objects.m')
+                record['log_objects'] = {'source_sha256': sha(lo_source), 'table_sha256': sha(SRC / 'linux-ui-observer/fl_log_objects.h'),
+                    'entry_patch_sha256': sha(SRC / 'linux-ui-observer/entry_patch.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'env': 'FROSTLINE_LOG_OBJECTS=0 (off)',
+                    'mechanism': 'os_log_create entry branch (the exported symbol, its four entry instructions checked); an answer of '
+                                 'OS_LOG_DISABLED becomes a copy of it, one for each subsystem and category'}
                 # metal-batch-13: AVPlayer's video consumer stops its QoS ladder at non-droppable frames (I-frames only froze video
                 # for good when in-app decoding fell behind). On by default (root 12-11, with #2242); FROSTLINE_VIDEO_QOS_GUARD=0 turns it off.
                 vq_source = observer_o2('vmc-qos-guard-compile', 'vmc_qos_guard.m')

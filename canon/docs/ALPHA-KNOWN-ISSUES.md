@@ -275,7 +275,9 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
 - The first update to a release after alpha-4.38.17 builds a new runtime view. On an 8-CPU box `setup` then takes about
   3.5 minutes (usually under half a minute), the shared cache is rebuilt in the background (about 2-3 minutes; launches are
-  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app).
+  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
+  once no device was used for 5 minutes. A device started during such a recording ends it, and that one start is slower: the
+  recording had thrown the shared cache out of memory. `frostline wait --for background-idle` names a recording that is due.
 - Each runtime view is kept per account and holds about 1.7 GB of its own files, about 450 MB more than in alpha-4.38.17:
   framework executables that carry app extensions are copies. Setup, `update` and the daily cleanup remove old views
   in the account's state, but not the ones already published to the shared store.
