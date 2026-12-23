@@ -97,6 +97,23 @@ def invite(value: str) -> None:
         )
 
 
+def wall(path: str) -> None:
+    """a device in a cgroup that the state names, whose rules are written"""
+    held = FL.LocalWall(lock=os.devnull)
+    with (
+        mock.patch.object(held, "_state", return_value={7: (path, 1, False)}),
+        mock.patch.object(held, "there", return_value=None),
+        mock.patch.object(FL.FWD, "cgroup_id", return_value=7),
+        mock.patch.object(held, "run", went_on),
+    ):
+        held.hold()
+
+
+def asked(unit: str) -> None:
+    with mock.patch.object(N, "asked_locally", went_on):
+        N.op_localhost_asked(mock.Mock(), peer(), {"unit": unit}, [])
+
+
 def boost(device: str) -> None:
     with (
         mock.patch.object(ARB, "require_member"),
@@ -148,6 +165,8 @@ NAMES: dict[str, tuple[str, Callable[[Any], Any]]] = {
         rule(lambda path: FL.CloudGuard.table({7: path})),
     ),
     "a cgroup in a forward's rules": ("user.slice/%s", redirect),
+    "a cgroup in the rules of a localhost of its own": ("user.slice/%s", wall),
+    "a device unit, for what it was refused": ("ios-linux-app-%s.service", asked),
     "a device unit, for a forward": ("ios-linux-app-%s.service", forward_unit),
     "a forward's device": ("%s", lambda name: forward(device=name)),
     "a forward's host name": ("%s", lambda name: forward(name=name)),

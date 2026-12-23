@@ -578,7 +578,7 @@ class LocalWall(Firewall):
                     if there is None or there[0] != word:   # none, another kit's, or one somebody changed: replaced whole, in one transaction
                         script = f'add table {t}\ndelete table {t}\nadd table {t}\n' + rules
                     for p, n in sorted(want.items()):
-                        script += f'add element {t} phones {{ "{p}" : {n:#x} }}\nadd element {t} own {{ "{p}" . {n:#x} }}\n'
+                        script += f'add element {t} phones {{ {nft_cgroup(p)} : {n:#x} }}\nadd element {t} own {{ {nft_cgroup(p)} . {n:#x} }}\n'
                     try:
                         self.run(['-f', '-'], script)
                     except Refused:
