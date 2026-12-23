@@ -346,11 +346,15 @@ guard_accounts() {
 # is not a link, the folder not a link either, both the account's own. A move that stopped after the link went is finished on the
 # next run (the old folder is found by its name); one that never had its link is moved too. Both a real STATE/launch and the old
 # folder: left as they are and said (the account sorts its records), not a refusal. Text the account controls is never printed raw.
+# An account that never had Frostline (a second one on this machine) has no STATE yet: there is nothing to move, and that is no
+# fault. One the account cannot look for (a folder above it is shut to it) is refused like any other fault.
 OLD_RUNNER_SHA256=d7170e5cc7c10cbfe4727b3748abdb2a3ea3ddab25404720b0e3654872fb18c2
 MOVE_RUNNER_SH='st=$1 mode=$2 want=$3 new=$1/launch old=""
 shown() { printf %s "$1" | LC_ALL=C tr -c "[:alnum:]._-" "?" | cut -c1-64; }
 refuse() { echo "$new: $1; nothing was moved (fix it as this account, then run the installer again)" >&2; exit 1; }
 named() { [ "$(printf %s "$1" | sha256sum | cut -c1-64)" = "$want" ]; }
+up=$st; while [ ! -e "$up" ] && [ ! -L "$up" ]; do up=$(dirname -- "$up"); done   # what there is of the path
+if [ "$up" != "$st" ]; then [ -d "$up" ] && [ -x "$up" ] || refuse "this account cannot look into $up"; exit 0; fi
 [ -d "$st" ] && [ ! -L "$st" ] && [ -O "$st" ] || refuse "$st is not a folder of this account"
 for e in "$st"/*; do b=${e##*/}; if named "$b"; then old=$b; fi; done
 if [ -L "$new" ]; then
@@ -3247,6 +3251,10 @@ WantedBy=default.target
   user_ctl daemon-reload || return 1
   user_ctl enable frostline-core.socket frostline-gc.timer || return 1
   if [ -f /etc/systemd/user/frostline-readahead.service ]; then user_ctl enable frostline-readahead.service || return 1; fi
+  # The questions before the hold (gc, device list) wake the account's core. On an account that is new to this machine it is refused at
+  # every start, as its view of the store is not made yet, until the start limit fails the unit; a failed unit keeps its count, so the
+  # start below would be refused too (MEASURED 12-23: a second account's first install). Fails harmlessly for a unit that never ran.
+  user_ctl reset-failed frostline-core.service frostline-core.socket >/dev/null 2>&1 || true
   # A process left in the core's unit now (the hold ended the core's own jobs): the new kit is in place and its units written, so
   # the lock is released and the core's socket started again (a core left down until a reboot helps no one); what is left and its
   # recovery are printed (12-14).
