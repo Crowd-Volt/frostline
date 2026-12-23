@@ -1,5 +1,7 @@
 """Build and stage the generic app inventory used by stock and overlay launches."""
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -179,24 +181,77 @@ def stage_app(
         return d, digest, receipt
     import frostline_sessions as SS
 
-    # named by pid and pidfs inode: frostline_core.rmtree_staged judges a stager live by a pidfd, never by /proc (#2134 B')
+    # named by pid and pidfs inode, by which a kit before the lock judges a stager live (a pidfd, never /proc: #2134 B')
     tmp = staging / f".stage-{os.getpid()}-{SS.pidfs_inode(os.getpid()) or 0}"
-    if tmp.exists():
-        remove(tmp)
-    (tmp / "expanded").mkdir(parents=True)
-    shutil.copytree(
-        src,
-        tmp / "expanded" / src.name,
-        symlinks=True,
-        copy_function=shutil.copy2,
-        ignore=shutil.ignore_patterns("._*", ".DS_Store"),
-    )  # canon4.10: as in the receipt
-    for e in entries:  # copytree keeps modes; re-check the inventory against the receipt before it is used
-        q = tmp / "expanded" / src.name / e["path"]
-        assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
-    (tmp / "receipt.json").write_bytes(body)
-    if d.exists():
-        remove(d)
-    os.rename(tmp, d)
+    making = lock_folder(tmp, remove)
+    try:
+        (tmp / "expanded").mkdir()
+        shutil.copytree(
+            src,
+            tmp / "expanded" / src.name,
+            symlinks=True,
+            copy_function=shutil.copy2,
+            ignore=shutil.ignore_patterns("._*", ".DS_Store"),
+        )  # canon4.10: as in the receipt
+        for e in entries:  # copytree keeps modes; re-check the inventory against the receipt before it is used
+            q = tmp / "expanded" / src.name / e["path"]
+            assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
+        (tmp / "receipt.json").write_bytes(body)
+        put_copy(tmp, d, digest, remove)
+    except BaseException:
+        with contextlib.suppress(OSError):  # a full disk gets its room back
+            remove(tmp)
+        raise
+    finally:
+        fcntl.flock(making, fcntl.LOCK_UN)
+        os.close(making)
     remember(d, digest)
     return d, digest, receipt
+
+
+def lock_folder(tmp: Path, remove: Callable[[Path], None]) -> int:
+    """Make TMP and lock it for as long as a copy is made in it: what ended launches left behind is swept by others
+    (frostline_core._sweep_unfinished), and a lock tells the two apart on every kernel. Answers the lock's descriptor."""
+    while True:
+        if tmp.exists():
+            remove(tmp)
+        tmp.mkdir(parents=True)
+        fd = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with contextlib.suppress(FileNotFoundError):  # a sweep came between the two
+            if os.path.samestat(os.fstat(fd), os.stat(tmp)):
+                return fd
+        os.close(fd)
+
+
+def holds(d: Path, digest: str) -> bool:
+    """whether the copy at D is there and is the one whose receipt has this sha256"""
+    try:
+        body = (d / "receipt.json").read_bytes()
+    except OSError:
+        return False
+    return hashlib.sha256(body).hexdigest() == digest
+
+
+def put_copy(tmp: Path, d: Path, digest: str, remove: Callable[[Path], None]) -> None:
+    """Move the finished copy TMP to its place D. Launches of one build finish theirs together: the first stays and the others use it.
+    A copy that holds is never touched, as another launch's device starts from it. One that does not (its receipt was lost) is moved
+    out of the way whole, never emptied in its place. One launch at a time does this, for as long as two renames take."""
+    gone = tmp.with_name(tmp.name + "-old")
+    place = os.open(d.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(place, fcntl.LOCK_EX)
+        put = not holds(d, digest)
+        if put:
+            if d.exists():
+                os.rename(d, gone)
+            os.rename(tmp, d)
+    finally:
+        # not by the close alone: a process that was forked meanwhile has the descriptor too
+        fcntl.flock(place, fcntl.LOCK_UN)
+        os.close(place)
+    if not put:
+        remove(tmp)
+    if gone.exists():
+        with contextlib.suppress(FileNotFoundError):  # a sweep was first
+            remove(gone)

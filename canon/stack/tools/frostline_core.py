@@ -2032,7 +2032,46 @@ def unreadable_why(path):
     return None
 
 
+_HELD: dict[str, int] = {}   # the copies this launch step gave out, each under a shared lock until the step ends
+
+
+def _hold_copy(d, digest) -> bool:
+    """Hold the copy at D against prune_staged until this launch step ends: by then its session's record names it. False when the
+    cleanup, or a launch of an older kit, took it away first."""
+    from frostline_appstage import holds
+    until = time.monotonic() + 2
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            locked = True
+        except BlockingIOError:
+            locked = False
+        if not holds(Path(d), digest):   # a cleanup that has it locked moves it away at once
+            os.close(fd)
+            return False
+        if locked or time.monotonic() > until:   # a lock that stays is not a cleanup's (an app can lock its own folder), and keeps one off too
+            break
+        time.sleep(0.01)
+    if str(d) in _HELD:
+        os.close(_HELD[str(d)])
+    _HELD[str(d)] = fd
+    return True
+
+
 def stage_app(path, *, staging: Path | None = None):
+    """a copy of the app at PATH for this launch, which stays as it is and where it is until the launch's session names it"""
+    for _ in range(3):
+        d, digest, receipt = _stage_app(path, staging)
+        if staging is not None or _hold_copy(d, digest):
+            return d, digest, receipt
+    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next='the same command again')
+
+
+def _stage_app(path, staging):
     from frostline_appstage import require_build
     from frostline_appstage import stage_app as stage
 
@@ -2043,30 +2082,64 @@ def stage_app(path, *, staging: Path | None = None):
         return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
 
 
-def rmtree_staged(path, *, private: bool = False):
-    """lab 4 L4-0209: remove a staged app copy. copytree keeps the source's modes, so a system app (Settings: 0555
-    directories) stages read-only and a plain rmtree fails half way (MEASURED lab 4: PermissionError on every later
-    `--device d2 up settings`, the staged copy left without its receipt, and one .stage-PID copy left per attempt). A refused
-    unlink or rmdir makes only its own directory owner-writable and is retried, inside `path` only. Then this host's dead
-    stagers' .stage-PID-INO leftovers go the same way: a stager is a hidden core step (#2134 B'), so it is judged by a pidfd and
-    its pidfs inode, never by /proc; a .stage-PID name of a kit before that names no live stager of this one."""
+def _force_rmtree(root):
+    """Remove the tree ROOT whole. copytree keeps the source's modes, so the copy of a system app (Settings: 0555 directories) is
+    read-only and a plain rmtree fails half way (MEASURED lab 4: PermissionError on every later `--device d2 up settings`, the
+    staged copy left without its receipt, and one .stage-PID copy left per attempt). A refused unlink or rmdir makes only its own
+    directory owner-writable and is retried, inside ROOT only. What another launch removes meanwhile is no error, but a ROOT that is
+    not there is."""
     import stat
+    root = Path(root).resolve()
 
-    def force(root):
-        root = Path(root).resolve()
-
-        def onexc(fn, p, exc):
-            parent = Path(os.path.dirname(p))
-            if not (isinstance(exc, PermissionError) and fn in (os.unlink, os.rmdir) and parent.resolve().is_relative_to(root)):
-                raise exc
+    def onexc(fn, p, exc):
+        if isinstance(exc, FileNotFoundError) and Path(p) != root:
+            return
+        parent = Path(os.path.dirname(p))
+        if not (isinstance(exc, PermissionError) and fn in (os.unlink, os.rmdir) and parent.resolve().is_relative_to(root)):
+            raise exc
+        try:
             os.chmod(parent, stat.S_IMODE(os.lstat(parent).st_mode) | 0o700)
             fn(p)
-        shutil.rmtree(root, onexc=onexc)
-    force(path)
-    for old in () if private else APPS.glob('.stage-*'):
-        pid, _, ino = old.name[len('.stage-'):].partition('-')
-        if not (pid.isdigit() and int(pid) == os.getpid()) and not (pid.isdigit() and ino.isdigit() and SS.runs(int(pid), int(ino))):
-            force(old)
+        except FileNotFoundError:
+            pass
+    shutil.rmtree(root, onexc=onexc)
+
+
+def rmtree_staged(path, *, private: bool = False):
+    """lab 4 L4-0209: remove a staged app copy, and then what ended launches left unfinished beside it"""
+    _force_rmtree(path)
+    if not private:
+        _sweep_unfinished()
+
+
+def _sweep_unfinished() -> int:
+    """Remove the copies that launches which ended in the middle left behind (killed, a full disk, the machine stopped): .stage-PID-INO
+    of one that was made, .prune-NAME of one that was removed. Whoever still works on one has it locked. A stager is also told by a
+    pidfd and its pidfs inode, never by /proc (#2134 B'): one of a kit before the lock has only that. What cannot be opened, locked
+    or removed (another account's) stays, and is no error of this launch. Finished copies have other names. Answers how many went."""
+    n = 0
+    try:
+        left = [e.path for e in os.scandir(APPS) if e.name.startswith(('.stage-', '.prune-'))]
+    except OSError:
+        return 0
+    for old in left:
+        kind, _, rest = os.path.basename(old)[1:].partition('-')
+        pid, _, ino = rest.partition('-')
+        if kind == 'stage' and pid.isdigit() and (int(pid) == os.getpid() or ino.isdigit() and SS.runs(int(pid), int(ino))):
+            continue
+        try:
+            fd = os.open(old, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _force_rmtree(old)
+            n += 1
+        except OSError:   # BlockingIOError: somebody works on it
+            pass
+        finally:
+            os.close(fd)
+    return n
 
 
 def live_slot(bid):
@@ -2216,12 +2289,13 @@ def _session_app_dirs():
 def prune_staged(bid=None, keep=2, also_keep=()):
     """lab 4 L4-0140 (contract §4c step 6): content-addressed staged copies (APPS/<bid>-<d12>) are never deleted, and each `up`
     of a new build adds one (build stream: 32 dirs, 205 MB after ~3 h). Keep the newest KEEP per bundle id and every dir a live
-    session uses; live slots (APPS/<bid>-live-<device>) are kept while their device has a live session. Then the kept
-    LaunchServices stores (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the
-    newest KEEP per app path. Returns counts; errors are counted, never raised."""
+    session uses or a launch holds (locked); live slots (APPS/<bid>-live-<device>) are kept while their device has a live session.
+    What ended launches left unfinished goes too, whatever its app (_sweep_unfinished). Then the kept LaunchServices stores
+    (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the newest KEEP per app path. Returns counts; errors are counted, never raised."""
     import shutil
     used = _session_app_dirs() | {str(Path(x)) for x in also_keep}
     out = {'staged_removed': 0, 'lsd_removed': 0, 'bytes': 0, 'errors': 0}
+    _sweep_unfinished()
     groups = {}
     try:
         cands = [d for d in APPS.iterdir() if d.is_dir() and not d.name.startswith('.') and (d / 'receipt.json').is_file()]
@@ -2250,15 +2324,25 @@ def prune_staged(bid=None, keep=2, also_keep=()):
         for _, d in sorted(ds, reverse=True)[keep:]:
             if str(d) in used:
                 continue
+            fd = None
             try:
-                n = du(d)
+                fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # held: a launch was given it (_hold_copy)
+                if str(d) in _session_app_dirs():   # and one that has let go since USED was read has a session by now
+                    continue
                 tmp = APPS / ('.prune-%s-%d' % (d.name, os.getpid()))
                 os.rename(d, tmp)
-                shutil.rmtree(tmp)
+                n = du(tmp)
+                _force_rmtree(tmp)
                 out['staged_removed'] += 1
                 out['bytes'] += n
+            except BlockingIOError:
+                continue
             except OSError:
                 out['errors'] += 1
+            finally:
+                if fd is not None:
+                    os.close(fd)
     try:
         store = Path(FC.protected_dir(CFG, 'lsd-store'))
         by_app = {}

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -14,6 +15,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -23,7 +25,15 @@ Record = dict[str, Any]
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-NAMES = {"stage_app", "rmtree_staged"}
+NAMES = {
+    "stage_app",
+    "_stage_app",
+    "_hold_copy",
+    "rmtree_staged",
+    "_force_rmtree",
+    "_sweep_unfinished",
+}
+HELD: dict[str, int] = {}
 CONSTS = {"GENERIC_KIND", "STAGE_APP_TREE"}
 
 
@@ -90,9 +100,12 @@ def load(apps: Path, helper: Helper) -> Record:
         "re": re,
         "json": json,
         "hashlib": hashlib,
+        "fcntl": fcntl,
+        "_HELD": HELD,
         "Path": Path,
         "Fail": Fail,
         "contextlib": contextlib,
+        "time": time,
         "H": SimpleNamespace(
             is_registry_path=lambda _cfg, _path: False, FILED_BUILD=""
         ),

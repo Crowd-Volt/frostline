@@ -1,0 +1,421 @@
+"""Launches of one app at the same moment share one copy of it, a copy that a launch was given stays as it is, and the cleanup after an `up`
+takes only what nobody works on: unfinished copies of ended launches go, those still being made and finished ones stay.
+Run: python3 -m unittest canon/stack/tools/tests/test_one_copy.py"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import fcntl
+import importlib.util
+import json
+import multiprocessing as mp
+import os
+import plistlib
+import shutil
+import signal
+import sys
+import tempfile
+import time
+import unittest
+from collections.abc import Callable
+from multiprocessing.connection import Connection
+from multiprocessing.synchronize import Barrier, Event
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parents[1]
+BID = "com.example.mine"
+LAUNCHES = 8
+
+
+def core() -> ModuleType:
+    kit = tempfile.mkdtemp()
+    unittest.addModuleCleanup(shutil.rmtree, kit, ignore_errors=True)
+    spec = importlib.util.spec_from_file_location(
+        "frostline_one_copy", TOOLS / "frostline_core.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    with (
+        mock.patch.dict(os.environ, FROSTLINE_HOME=kit, FROSTLINE_STATE=kit),
+        mock.patch.object(sys, "argv", ["frostline.py"]),
+    ):
+        spec.loader.exec_module(module)
+    return module
+
+
+F: ModuleType
+
+
+def setUpModule() -> None:
+    global F
+    F = core()
+
+
+def whole(d: Path) -> bool:
+    """every file that the receipt of the copy D names is there with its size"""
+    try:
+        receipt = json.loads((d / "receipt.json").read_text())
+        app = d / "expanded" / receipt["app_name"]
+        return all(
+            (app / e["path"]).stat().st_size == e["bytes"]
+            for e in receipt["entries"]
+            if e["kind"] == "file"
+        )
+    except (OSError, ValueError):
+        return False
+
+
+class OneCopy(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.apps = self.root / "frostline-apps"
+        self.apps.mkdir()
+        self.ctx = mp.get_context("fork")
+        self.sessions: set[str] = set()
+        self.addCleanup(self.let_go)
+        for name, value in {
+            "APPS": self.apps,
+            "CFG": SimpleNamespace(state=self.root),
+            "_verdict_helper": lambda: None,
+            "_session_app_dirs": lambda: self.sessions,
+        }.items():
+            patch = mock.patch.object(F, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        store = mock.patch.object(
+            F.FC, "protected_dir", lambda _cfg, name: self.root / name
+        )
+        store.start()
+        self.addCleanup(store.stop)
+
+    def let_go(self) -> None:
+        """what the end of a launch step does"""
+        for fd in F._HELD.values():
+            os.close(fd)
+        F._HELD.clear()
+
+    def build(self, mark: str) -> Path:
+        app = self.root / "builds" / mark / "Runner.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": BID, "CFBundleExecutable": "Runner"})
+        )
+        (app / "Runner").write_text(mark)
+        for i in range(40):
+            (app / f"{i}.bin").write_bytes(os.urandom(2048))
+        (app / "en.lproj").mkdir()
+        (app / "en.lproj" / "Localizable.strings").write_text("x")
+        (app / "en.lproj").chmod(0o555)  # as a system app's, and a copy keeps it
+        return app
+
+    def child(self, work: Callable[[Connection], None]) -> tuple[int, Connection]:
+        """WORK in a process of its own, which ends when it is told to or killed"""
+        ours, theirs = self.ctx.Pipe()
+        p = self.ctx.Process(target=work, args=(theirs,))
+        p.start()
+        theirs.close()
+        self.addCleanup(p.join)
+        self.addCleanup(p.kill)
+        assert p.pid is not None
+        return p.pid, ours
+
+    def end(self, pid: int) -> None:
+        os.kill(pid, signal.SIGKILL)
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+
+    def names(self) -> list[str]:
+        return sorted(p.name for p in self.apps.iterdir())
+
+    # ---- launches at the same moment
+
+    def test_launches_at_once_share_the_first_copy_and_none_loses_it(self) -> None:
+        for n in range(4):
+            app = self.build(f"round{n}")
+            start, over = self.ctx.Barrier(LAUNCHES), self.ctx.Event()
+
+            def launch(
+                say: Connection,
+                app: Path = app,
+                start: Barrier = start,
+                over: Event = over,
+            ) -> None:
+                start.wait()
+                try:
+                    d = Path(F.stage_app(app)[0])
+                    first = d.stat().st_ino
+                    while not over.is_set():
+                        assert whole(d) and d.stat().st_ino == first
+                    say.send(d.name)
+                except BaseException as e:  # noqa: BLE001 - told to the test
+                    say.send(repr(e))
+
+            all_ = [self.child(launch)[1] for _ in range(LAUNCHES)]
+            time.sleep(0.2)
+            over.set()
+            self.assertEqual(len({c.recv() for c in all_}), 1)
+            self.assertEqual(len(self.names()), n + 1, "one copy, nothing beside it")
+
+    def test_the_first_copy_stays_and_the_second_goes(self) -> None:
+        d, digest, _ = F.stage_app(self.build("a"))
+        first = Path(d).stat().st_ino
+        late = self.apps / ".stage-1-1"
+        shutil.copytree(d, late)
+        F_stage().put_copy(late, Path(d), digest, F.rmtree_staged)
+        self.assertEqual(Path(d).stat().st_ino, first)
+        self.assertEqual(self.names(), [Path(d).name])
+
+    def test_two_that_finish_together_do_not_meet(self) -> None:
+        app = self.build("a")
+        d = Path(F.stage_app(app)[0])
+        self.let_go()
+        first = self.root / "first"
+        d.rename(first)
+
+        def launch(say: Connection) -> None:
+            say.recv()
+            say.send(Path(F.stage_app(app)[0]).stat().st_ino)
+
+        _, second = self.child(launch)
+        place = os.open(self.apps, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(place, fcntl.LOCK_EX)  # the first launch puts its copy
+        second.send("now")
+        until = time.monotonic() + 20
+        while not list(self.apps.glob(".stage-*/receipt.json")):
+            assert time.monotonic() < until and not d.exists()
+            time.sleep(0.005)
+        self.assertFalse(second.poll(0.3), "the second one waits")
+        first.rename(d)
+        os.close(place)
+        self.assertEqual(second.recv(), d.stat().st_ino)
+        self.assertEqual(self.names(), [d.name])
+
+    def test_a_process_forked_meanwhile_does_not_keep_the_place_locked(self) -> None:
+        app, holds, forked = self.build("a"), F_stage().holds, []
+
+        def fork(d: Path, digest: str) -> bool:
+            if not forked:
+                forked.append(self.child(lambda say: say.recv()))
+            return holds(d, digest)
+
+        with mock.patch.object(F_stage(), "holds", fork):
+            d = Path(F.stage_app(app)[0])
+        for path in (self.apps, d):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            self.addCleanup(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    def test_a_broken_copy_is_replaced_whole(self) -> None:
+        app = self.build("a")
+        d = Path(F.stage_app(app)[0])
+        (d / "receipt.json").unlink()
+        files = os.open(d / "expanded" / "Runner.app", os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, files)
+        seen = []
+
+        def remove(path: Path) -> None:
+            seen.append((Path(path).name.endswith("-old"), len(os.listdir(files))))
+            F.rmtree_staged(path)
+            F.rmtree_staged(path)  # another launch's sweep was first: no error
+
+        with mock.patch.object(F, "_stage_app", lambda path, _: stage(path, remove)):
+            self.assertEqual(Path(F.stage_app(app)[0]), d)
+        self.assertTrue(whole(d))
+        self.assertEqual(seen, [(True, 43)], "moved away with all its files, then gone")
+        self.assertEqual(self.names(), [d.name])
+
+    def test_a_copy_that_fails_leaves_nothing(self) -> None:
+        def full(_src: object, to: Path, **_: object) -> None:
+            Path(to).mkdir()
+            (Path(to) / "half").write_text("x")
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with (
+            mock.patch.object(shutil, "copytree", full),
+            self.assertRaisesRegex(OSError, "No space left"),
+        ):
+            F.stage_app(self.build("a"))
+        self.assertEqual(self.names(), [])
+
+    # ---- the cleanup and the launches that are on their way
+
+    def test_the_cleanup_leaves_a_copy_that_a_launch_was_given(self) -> None:
+        app = self.build("mine")
+
+        def launch(say: Connection) -> None:
+            say.send(F.stage_app(app)[0])
+            say.recv()
+
+        pid, told = self.child(launch)
+        mine = Path(told.recv())
+        for mark in "abc":
+            F.stage_app(self.build(mark))
+        self.let_go()
+        out = F.prune_staged(BID)
+        self.assertTrue(whole(mine), "no session names it yet")
+        self.assertEqual((out["staged_removed"], out["errors"]), (1, 0))
+        self.end(pid)
+        self.assertEqual(F.prune_staged(BID)["staged_removed"], 1)
+        self.assertFalse(mine.exists())
+
+    def test_the_cleanup_asks_the_sessions_again_once_it_has_the_copy(self) -> None:
+        mine = Path(F.stage_app(self.build("mine"))[0])
+        for mark in "ab":
+            F.stage_app(self.build(mark))
+        self.let_go()
+        answers = [set(), {str(mine)}]
+        with mock.patch.object(F, "_session_app_dirs", lambda: answers.pop(0)):
+            self.assertEqual(F.prune_staged(BID)["staged_removed"], 0)
+        self.assertTrue(whole(mine))
+
+    def test_a_copy_that_the_cleanup_took_is_made_again(self) -> None:
+        made = F._stage_app
+        for how, take in {
+            "gone": F._force_rmtree,
+            "its receipt gone": lambda d: (d / "receipt.json").unlink(),
+        }.items():
+            with self.subTest(how):
+                app = self.build(how)
+                taken = []
+
+                def then_taken(
+                    path: Path,
+                    staging: Path | None,
+                    taken: list[Path] = taken,
+                    take: Callable[[Path], None] = take,
+                ) -> object:
+                    given = made(path, staging)
+                    if not taken:
+                        taken.append(given[0])
+                        take(given[0])
+                    return given
+
+                with mock.patch.object(F, "_stage_app", then_taken):
+                    d = Path(F.stage_app(app)[0])
+                self.assertEqual([d], taken)
+                self.assertTrue(whole(d))
+
+    def test_a_lock_that_stays_does_not_stop_a_launch(self) -> None:
+        app = self.build("a")
+        d = Path(F.stage_app(app)[0])
+        self.let_go()
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        t = time.monotonic()
+        self.assertEqual(Path(F.stage_app(app)[0]), d)
+        self.assertLess(time.monotonic() - t, 10)
+
+    # ---- what ended launches left
+
+    def half(self, name: str) -> Path:
+        """an unfinished copy of a system app: its folders are read-only"""
+        app = self.apps / name / "expanded" / "Runner.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_text("x")
+        app.chmod(0o555)
+        return self.apps / name
+
+    def test_a_copy_that_another_launch_still_writes_stays(self) -> None:
+        # its name says nothing: a kernel without pidfs inodes, or a process of another pid namespace
+        name = self.apps / ".stage-999999999-0"
+
+        def write(say: Connection) -> None:
+            F_stage().lock_folder(name, F.rmtree_staged)
+            (name / "expanded").mkdir()
+            say.send("writing")
+            say.recv()
+
+        pid, told = self.child(write)
+        self.assertEqual(told.recv(), "writing")
+        F.prune_staged(BID)
+        self.assertTrue((name / "expanded").is_dir())
+        self.end(pid)
+        F.prune_staged(BID)
+        self.assertEqual(self.names(), [], "killed in the middle: gone")
+
+    def test_a_folder_that_was_swept_before_it_was_locked_is_made_again(self) -> None:
+        name, lock, swept = self.apps / ".stage-1-1", fcntl.flock, []
+
+        def flock(fd: int, how: int) -> None:
+            if not swept:
+                swept.append(name)
+                name.rmdir()
+            lock(fd, how)
+
+        with mock.patch.object(fcntl, "flock", flock):
+            fd = F_stage().lock_folder(name, F.rmtree_staged)
+        self.addCleanup(os.close, fd)
+        self.assertEqual((swept, os.fstat(fd).st_ino), ([name], name.stat().st_ino))
+
+    def test_two_sweeps_of_one_copy_do_not_stop_each_other(self) -> None:
+        half, unlink, others = self.half(".stage-1-1"), os.unlink, []
+
+        def second(name: str, *, dir_fd: int | None = None) -> None:
+            if not others:  # the other sweep takes this file first
+                others.append(name)
+                with contextlib.suppress(PermissionError):
+                    unlink(name, dir_fd=dir_fd)
+                raise FileNotFoundError(errno.ENOENT, "gone", name)
+            unlink(name, dir_fd=dir_fd)
+
+        (half / "receipt.json").write_text("x")
+        (half / "expanded" / "Runner.app").chmod(0o755)
+        with mock.patch.object(os, "unlink", second):
+            F.prune_staged(BID)
+        self.assertEqual((len(others), self.names()), (1, []))
+
+    def test_a_copy_of_an_older_kit_that_is_still_written_stays(self) -> None:
+        ino = F.SS.pidfs_inode(os.getppid())
+        assert ino is not None
+        live = self.half(f".stage-{os.getppid()}-{ino}")  # no lock: only its name
+        dead = self.half(f".stage-{os.getppid()}-{ino + 1}")
+        F.prune_staged(BID)
+        self.assertEqual((live.exists(), dead.exists()), (True, False))
+
+    def test_what_another_account_keeps_shut_stays_and_is_no_error(self) -> None:
+        shut = self.half(".stage-999999999-7")
+        shut.chmod(0)
+        self.addCleanup(shut.chmod, 0o700)
+        if os.access(shut, os.R_OK):
+            self.skipTest("root opens everything")
+        self.assertEqual(F.prune_staged(BID)["errors"], 0)
+        self.assertTrue(shut.exists())
+
+    def test_after_the_machine_stopped_the_halves_go_and_the_whole_stay(self) -> None:
+        d = Path(F.stage_app(self.build("a"))[0])
+        slot = self.apps / f"{BID}-live-d1"
+        shutil.copytree(d, slot)
+        self.let_go()
+        before = {
+            p: p.stat().st_ino for x in (d, slot) for p in [x, *sorted(x.rglob("*"))]
+        }
+        self.sessions.add(str(slot))
+        for name in (
+            ".stage-999999999-7",
+            ".stage-999999999-7-old",
+            f".prune-{BID}-0123456789ab-999999999",
+        ):
+            self.half(name)
+        F.prune_staged("com.example.another")  # the next `up`, of any app
+        self.assertEqual(self.names(), sorted((d.name, slot.name)))
+        self.assertEqual({p: p.stat().st_ino for p in before}, before)
+        self.assertTrue(whole(d) and whole(slot))
+
+
+def F_stage() -> ModuleType:
+    import frostline_appstage
+
+    return frostline_appstage
+
+
+def stage(path: Path, remove: Callable[[Path], None]) -> object:
+    return F_stage().stage_app(path, F.APPS, None, remove, F.Fail)
+
+
+if __name__ == "__main__":
+    unittest.main()
