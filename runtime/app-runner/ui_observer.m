@@ -1057,14 +1057,15 @@ static CFRunLoopObserverRef fl_ready_observer;
  * anything (MEASURED Bluesky: the tree at ui-ready held only the status bar; the welcome screen appeared ~4 s later and the
  * first tap was lost 3/3); the stack announces its own first mount with a notification. The kit's shipped extensions name
  * those stacks (frostline_markers.py: deferred_content) and launch.py passes them to the app child as
- * FROSTLINE_DEFERRED_CONTENT = `Class,Class;ContentNotification;LoadedNotification` groups joined by `|`. In an app that
+ * FROSTLINE_DEFERRED_CONTENT = `Class,Class;ContentNotification;LoadedNotification;--arg,--arg;Class=default` groups joined by
+ * `|`, the last three may be left out. In an app that
  * registers one of a group's classes (at image load), ui-ready also needs that group's content notification; the same
  * settled-tree check then runs on the following run-loop pass. If it never comes, ui-ready is reported FL_DEFERRED_WAIT_S
  * after the native tree settled, with content=timeout. No app, bundle or screen is named. */
 #define FL_DEFERRED_WAIT_S 45
 #define FL_AX_READY_CAP_S 15.0   /* ax-launch-cost: ui-ready waits at most this long for the AX start after the first frame */
 #define FL_DEFERRED_MAX 8
-static struct { char *classes, *content, *loaded; } fl_deferred[FL_DEFERRED_MAX];
+static struct { char *classes, *content, *loaded, *args, *again; } fl_deferred[FL_DEFERRED_MAX];
 static unsigned fl_deferred_n;
 static int fl_deferred_app = -1;      /* -1 unknown, 0 no, 1 yes */
 static _Atomic int fl_deferred_shown;
@@ -1076,11 +1077,12 @@ static void fl_deferred_parse(void) {   /* once, before the notification observe
     if (!spec || !*spec || strlen(spec) > 4096) return;
     char *copy = strdup(spec), *group, *save = NULL;
     for (group = strtok_r(copy, "|", &save); group && fl_deferred_n < FL_DEFERRED_MAX; group = strtok_r(NULL, "|", &save)) {
-        char *a = group, *b = strchr(a, ';'), *c = b ? strchr(b + 1, ';') : NULL;
+        char *a = group, *b = strchr(a, ';'), *c = b ? strchr(b + 1, ';') : NULL, *d = c ? strchr(c + 1, ';') : NULL, *e = d ? strchr(d + 1, ';') : NULL;
         if (!b || b == a || !b[1] || b[1] == ';') continue;
-        *b++ = 0; if (c) *c++ = 0;
+        *b++ = 0; if (c) *c++ = 0; if (d) *d++ = 0; if (e) *e++ = 0;
         fl_deferred[fl_deferred_n].classes = a; fl_deferred[fl_deferred_n].content = b;
         fl_deferred[fl_deferred_n].loaded = (c && *c) ? c : NULL;
+        fl_deferred[fl_deferred_n].args = (d && *d) ? d : NULL; fl_deferred[fl_deferred_n].again = (e && *e) ? e : NULL;
         fl_deferred_n++;
     }
 }
@@ -1153,12 +1155,18 @@ static int fl_stack_shown(void) {   /* 1 = a window the app shows holds such a r
     }
     return 0;
 }
-/* 1 = the app will ask for a script it was given: by a launch argument (React Native's and Expo's, what `rn up` passes), or as the
- * project that Expo's development launcher opened last and opens again by itself */
+/* 1 = the app will ask for a script it was given: by one of the group's launch arguments, or it holds the group's class that opens
+ * the last one again by itself, and the user default that remembers one */
 static int fl_script_named(void) {
-    NSArray *args = NSProcessInfo.processInfo.arguments;
-    if ([args containsObject:@"--initialUrl"] || [args containsObject:@"-RCT_jsLocation"]) return 1;
-    return objc_getClass("EXDevLauncherController") && [NSUserDefaults.standardUserDefaults dictionaryForKey:@"expo.devlauncher.recentlyopenedapps"].count;
+    for (unsigned g = 0; g < fl_deferred_n; g++) {
+        for (NSString *arg in fl_deferred[g].args ? [@(fl_deferred[g].args) componentsSeparatedByString:@","] : @[])
+            if ([NSProcessInfo.processInfo.arguments containsObject:arg]) return 1;
+        NSArray<NSString *> *again = fl_deferred[g].again ? [@(fl_deferred[g].again) componentsSeparatedByString:@"="] : nil;
+        if (again.count != 2 || !objc_getClass(again[0].UTF8String)) continue;
+        id last = [NSUserDefaults.standardUserDefaults objectForKey:again[1]];
+        if (last && !([last respondsToSelector:@selector(count)] && ![last count])) return 1;
+    }
+    return 0;
 }
 static int fl_own_screen(UIWindow *key, UIView *root) {
     if (fl_script_known < 0) fl_script_known = [[NSBundle mainBundle] pathForResource:@"main" ofType:@"jsbundle"] || fl_script_named();

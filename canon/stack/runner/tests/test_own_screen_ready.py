@@ -4,12 +4,12 @@ The observer's Objective-C cannot run on the host; the rule's parts are pinned a
 request that brought it.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/runner --only test_own_screen_ready"""
 
+import json
 import unittest
 from pathlib import Path
 
-UI = (
-    Path(__file__).resolve().parents[4] / "runtime/app-runner/ui_observer.m"
-).read_text()
+ROOT = Path(__file__).resolve().parents[4]
+UI = (ROOT / "runtime/app-runner/ui_observer.m").read_text()
 
 
 def function(signature: str) -> str:
@@ -39,17 +39,13 @@ class OwnScreen(unittest.TestCase):
             'ofType:@"jsbundle"] || fl_script_named();',
             function("static int fl_own_screen("),
         )
-        named = function("static int fl_script_named(")
-        session = (
-            Path(__file__).resolve().parents[4] / "canon/go/cli/rn/session.go"
-        ).read_text()
-        for word in (
-            "--initialUrl",
-            "-RCT_jsLocation",
-        ):  # the words `rn up` starts an app with
-            self.assertIn(f'containsObject:@"{word}"', named)
+        given = json.loads((ROOT / "canon/extensions/rn/markers.json").read_text())[
+            "deferred_content"
+        ][0]["given"]
+        session = (ROOT / "canon/go/cli/rn/session.go").read_text()
+        for word in given["args"]:  # `rn up` starts an app with the same words
             self.assertIn(f'"{word}"', session)
-        self.assertIn("expo.devlauncher.recentlyopenedapps", named)
+        self.assertEqual(len(given["args"]), 2)
 
     def test_a_root_view_or_an_empty_screen_starts_the_two_seconds_again(self) -> None:
         own = function("static int fl_own_screen(")

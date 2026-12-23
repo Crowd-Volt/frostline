@@ -47,6 +47,34 @@ class Markers(unittest.TestCase):
                 MK.deferred_content_env(m), "RootA,RootB;ContentShown;ScriptLoaded"
             )
 
+    def test_how_an_app_is_given_its_content_reaches_the_observer(self) -> None:
+        entry = {
+            "classes": ["RootA"],
+            "content": "ContentShown",
+            "given": {
+                "args": ["--url", "-Place"],
+                "again": {"class": "Launcher", "default": "launcher.last"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            m = MK.load(self.tree(temp, dict(DOC, deferred_content=[entry])))
+        self.assertEqual(
+            MK.deferred_content_env(m),
+            "RootA;ContentShown;;--url,-Place;Launcher=launcher.last",
+        )
+        for bad in (
+            [],
+            {"args": "--url"},
+            {"args": ["url"]},
+            {"args": ["--a;b"]},
+            {"again": {"class": "Launcher"}},
+            {"again": {"class": "a b", "default": "x"}},
+            {"again": {"class": "Launcher", "default": "a|b"}},
+        ):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as temp:
+                doc = dict(DOC, deferred_content=[dict(entry, given=bad)])
+                self.assertEqual(MK.load(self.tree(temp, doc))["deferred_content"], [])
+
     def test_a_file_that_does_not_fit_is_skipped_whole(self) -> None:
         for bad in (
             {"alert_classes": ["a b"]},
