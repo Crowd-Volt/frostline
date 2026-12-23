@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -73,6 +74,43 @@ class LoaderOptIn(unittest.TestCase):
         for d in S.RD.all_descriptors():   # the words that runtime's dyld looks for before it asks its cache
             if d['capabilities']['libdyld_in_prebuilt_cache_only']['value']:
                 self.assertIn('simruntime/Contents/Resources/RuntimeRoot', S.layer_dir(Path('/c'), d['runtime']['cache_key']).as_posix() + '/RuntimeRoot')
+
+    def test_status_looks_where_the_runtime_lies(self):
+        runtime = 'ios-27.2-24B8117-arm64'
+        checked = []
+        module = types.SimpleNamespace(verify=lambda d, sha, deep: checked.append(d) or {'deep_checked': deep, 'entries_count': 3})
+        for where in (runtime + '.simruntime/Contents/Resources', runtime, None):   # this kit's folder, an earlier kit's, nothing there
+            with self.subTest(where), tempfile.TemporaryDirectory() as t:
+                rt = Path(t) / 'cache/runtimes'
+                rt.mkdir(parents=True)
+                if where:
+                    (rt / where).mkdir(parents=True)
+                (rt / (runtime + '.setup.json')).write_text(json.dumps({'receipt_sha256': 'a' * 64, 'files': 3}))
+                checked.clear()
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, {'FROSTLINE_STATE': t + '/state', 'HOME': t}), mock.patch('sys.stdout', out), \
+                        mock.patch.object(S, 'base_layer_module', lambda p: (module, 'x')):
+                    self.assertEqual(S.main(['--status', '--verify', '--cache-dir', t + '/cache', '--json']), 0)
+                e = json.loads(out.getvalue())['runtimes'][runtime]
+                here = bool(where) and where != runtime
+                self.assertEqual(e['installed'], here)
+                self.assertEqual(checked, [rt / where] if here else [])   # never a folder that is not there
+                self.assertEqual(e.get('old_folder'), str(rt / runtime) if where == runtime else None)
+
+    def test_a_runtime_in_the_old_folder_gets_one_sentence(self):
+        runtime = 'ios-27.2-24B8117-arm64'
+        with tempfile.TemporaryDirectory() as t:
+            old = Path(t) / 'cache/runtimes' / runtime
+            old.mkdir(parents=True)
+            old.with_name(runtime + '.setup.json').write_text(json.dumps({'receipt_sha256': 'a' * 64}))
+            env = dict(os.environ, HOME=t, FROSTLINE_STATE=t + '/state', FROSTLINE_OUTPUT='human')
+            env.pop('FROSTLINE_HOME', None)
+            r = subprocess.run([sys.executable, '-B', str(TOOLS / 'frostline_setup.py'), '--status', '--verify', '--cache-dir', t + '/cache'],
+                               env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ''))
+        said = [line for line in r.stdout.splitlines() if 'iOS 27.2' in line]
+        self.assertEqual(len(said), 1, r.stdout)
+        self.assertIn('frostline setup --key %s, then remove %s' % (runtime, old), said[0])
 
     def test_checkout_catalog_is_unchanged(self):
         self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'partial'})

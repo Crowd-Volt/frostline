@@ -22,6 +22,8 @@ Two routes reach the same sealed base layer:
 
 Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/frostline):
   runtimes/<key>/{RuntimeRoot,inventory.jsonl.xz,receipt.json}   the sealed base layer (read-only)
+  runtimes/<key>.simruntime/Contents/Resources/{...}             the same, for a runtime whose libraries exist only in Apple's
+                                                                    prebuilt cache (layer_dir; iOS 27.2)
   runtimes/<key>.setup.json                                         provenance (no key), receipt sha256, counts
   tools/<tool>/...                                                  fetched tools, sha256-verified before use
   work/<key>/                                                       resumable intermediates (removed on success)
@@ -2495,7 +2497,10 @@ def status(a):
             prov = json.loads(p.read_text())
             e.update({k: prov.get(k) for k in ('receipt_sha256', 'entries', 'files', 'symlinks', 'complete', 'source',
                                                'finished_utc', 'path')})
-            if a.verify or a.deep:
+            old = cache / 'runtimes' / key
+            if not e['installed'] and old != layer_dir(cache, key) and old.is_dir():   # an earlier kit's folder for it
+                e['old_folder'] = str(old)
+            if e['installed'] and (a.verify or a.deep):
                 m, _ = base_layer_module(a.base_layer_module)
                 r = m.verify(layer_dir(cache, key), prov['receipt_sha256'], deep=a.deep)
                 e['verified'] = {'ok': True, 'deep': r['deep_checked'], 'entries': r['entries_count']}
@@ -2742,6 +2747,9 @@ def main(argv=None):
                         lines.append('  checked %s entries%s' % ('{:,}'.format(e['verified']['entries']), ', every file re-hashed' if e['verified']['deep'] else ''))
                 elif e.get('in_progress_stage'):
                     lines.append('%s iOS %s: setup stopped during "%s". Run frostline setup to continue.' % (ui.mark('warn'), BUILDS[k]['version'], e['in_progress_stage']))
+                elif e.get('old_folder'):
+                    lines.append(f"{ui.mark('warn')} iOS {BUILDS[k]['version']} lies where an earlier Frostline put it, and this one cannot use it there. "
+                                 f"Run: frostline setup --key {k}, then remove {e['old_folder']}")
                 else:
                     lines.append('%s iOS %s is not installed. Run: frostline setup' % (ui.mark('dot'), BUILDS[k]['version']))
             x = res.get('xctest') or {}

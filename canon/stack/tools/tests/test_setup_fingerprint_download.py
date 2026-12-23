@@ -539,6 +539,7 @@ class TheRoutes(unittest.TestCase):
             self.assertEqual(kept, {"key.setup.json", "key.simruntime"}, again)
             for d in (runtimes / folder, *(runtimes / folder).parents[:2]):
                 self.assertFalse(d.stat().st_mode & 0o022, d)
+            (runtimes / "key.simruntime").chmod(0o775)  # the next setup closes it again
         self.assertTrue(
             S.already_set_up(self.fx.cache, "key", row(self.fx.pin), S.Quiet())[
                 "already"
