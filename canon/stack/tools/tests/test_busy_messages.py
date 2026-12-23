@@ -25,6 +25,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-busy-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import frostline_exec as FX  # noqa: E402
 import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
@@ -204,6 +205,25 @@ class APrivateDevice(_Box):
                     mock.patch.object(F, 'repin_device', lambda *_a: {'cpus': '0-1'}):
                 _, budget = F.allocate_cpus(want, None)
             self.assertIn(F.PRIVATE_DEVICE, self.silent(budget), (want, mode))
+
+    def test_no_command_is_handed_it_by_itself(self) -> None:
+        """a command that names no device was let through to no private one: neither `up --device auto` nor a tool without --device gets one"""
+        words = self.root / 'private' / 'devices'
+        self.assertIn('d1', F._auto_names())
+        (words / 'd1.json').write_text('{}')
+        self.assertEqual(F._auto_names()[0], 'd2')
+        tools = [(name, {'exec_host': {'idle_s': 600}, 'state': 'ready', 'device': name}) for name in ('hush-1', 'd2')]
+        with mock.patch.object(F, 'live_sessions', lambda: tools):
+            self.assertEqual(FX.tool_device(F), 'd2')
+            tools.pop()
+            self.assertIsNone(FX.tool_device(F))
+
+    def test_a_name_nobody_can_look_up_counts_as_private(self) -> None:
+        words = self.root / 'private' / 'devices'
+        words.rename(words.with_name('away'))
+        words.write_text('')   # no folder: every look fails, for root too
+        self.assertEqual(F._auto_names(), [])
+        self.assertEqual(F._said('d2'), F.PRIVATE_DEVICE)
 
     def test_its_own_command_names_it(self) -> None:
         with mock.patch.object(F, 'DEVICE', 'hush-1'):

@@ -273,6 +273,7 @@ def resolve(name, runs_dir, session=None, owner=None, read_owner=None, mine: str
     runs_dir = Path(runs_dir)
     if name in (None, '', 'last'):
         if session and session.get('run') and Path(session['run']).is_dir() and not is_internal(Path(session['run']).name) and \
+                not hidden_runs(runs_dir, mine)(Path(session['run']).name) and \
                 (owner is None or read_owner is None or read_owner(Path(session['run'])) == owner):   # never the kit's own launch
             return Path(session['run']), 'this device\'s last session'
         rows = list_runs(runs_dir, 1, owner=owner, read_owner=read_owner, mine=mine)

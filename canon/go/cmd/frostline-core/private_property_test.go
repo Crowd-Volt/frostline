@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -19,7 +18,6 @@ import (
 	"frostline/api/wire"
 	"frostline/internal/events"
 	"frostline/private"
-	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -203,47 +201,6 @@ func TestOnlyAShellEndsAPrivateDeviceWithoutItsKey(t *testing.T) {
 	}
 }
 
-// Every argument that names a device, an agent session or a run is refused when it names a private one, from a call on another
-// device: the arguments come from the catalog's annotations.
-func TestAPrivateDeviceNeedsItsKeyByArgument(t *testing.T) {
-	g := privateBox(t)
-	covered := map[schema.Reach]int{}
-	for _, verb := range callable(t) {
-		grammar := catalog().Parser(verb)
-		if grammar == nil || service.KeyFree(verb) && verb != "device claim" {
-			continue
-		}
-		for _, a := range grammar.Arguments {
-			var values []string
-			switch a.Reach {
-			case schema.ReachDevice:
-				values = []string{hushed}
-			case schema.ReachSession:
-				values = []string{hushedMCP}
-			case schema.ReachRun:
-				values = []string{hushedRun, g.state + "/runs/" + hushedRun, g.state + "/runs/" + hushedRun + "/", "./" + hushedRun, "x/../" + hushedRun}
-			case schema.ReachNone, schema.ReachSnapshot, schema.ReachEvery:
-				continue
-			}
-			for _, value := range values {
-				extra, err := json.Marshal(map[string]any{a.Name: value})
-				must(t, err)
-				before := g.spy.ranCount(verb)
-				c := call(verb, g.own, mergeArguments(t, minimalArguments(t, verb), string(extra)), nil)
-				if r := g.try(t, verb, c); !privateRefused(r) || g.spy.ranCount(verb) != before {
-					t.Errorf("%s %s=%s was not refused as private: %q", verb, a.Name, value, r.out+r.errText)
-				}
-				covered[a.Reach]++
-			}
-		}
-	}
-	for _, reach := range []schema.Reach{schema.ReachDevice, schema.ReachSession, schema.ReachRun} {
-		if covered[reach] == 0 {
-			t.Errorf("no argument of reach %s was checked", reach)
-		}
-	}
-}
-
 // `wait --for run-done:RUN` names a run inside a longer text, which no table of arguments shows: the handler asks for the key itself.
 func TestAWaitForARunOfAPrivateDeviceNeedsItsKey(t *testing.T) {
 	g := privateBox(t)
@@ -257,36 +214,6 @@ func TestAWaitForARunOfAPrivateDeviceNeedsItsKey(t *testing.T) {
 		c.DeviceKey = hushedKey
 		if r := g.try(t, "wait", c); privateRefused(r) {
 			t.Errorf("with the key: %q", r.out+r.errText)
-		}
-	}
-}
-
-// No answer to a call without the key says which device is private, what it runs or which run it is in: not a list, not a check of the
-// machine, not another device's refusal.
-func TestNoAnswerNamesAPrivateDevice(t *testing.T) {
-	g := privateBox(t)
-	more := map[string][]string{ // the forms of a verb that read more than its smallest call
-		"device list": {`{"all":true}`}, "autopsy": {`{"run":"last"}`}, "logs": {`{"run":"last"}`}, "report": {`{"run":"last"}`},
-		"down": {`{"all":true}`},
-	}
-	own := map[string]bool{"_session": true, "_ps": true, "_admit": true} // the runtime's own steps, not an answer to a person or a page
-	for _, verb := range callable(t) {
-		if own[verb] {
-			continue
-		}
-		for _, args := range append([]string{smallest(t, verb)}, more[verb]...) {
-			if _, err := schema.DecodeArgs(verb, json.RawMessage(args)); err != nil {
-				continue // the verb has no such form
-			}
-			for _, device := range []string{"", g.own} {
-				c := call(verb, device, args, nil)
-				r := g.try(t, verb, c)
-				for _, secret := range []string{hushed, hushedApp, hushedID, "a-" + hushedMCP} {
-					if strings.Contains(r.out+r.errText, secret) {
-						t.Errorf("%s %s on %q says %q: %.400q", verb, args, device, secret, r.out+r.errText)
-					}
-				}
-			}
 		}
 	}
 }

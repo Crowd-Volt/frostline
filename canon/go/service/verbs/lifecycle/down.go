@@ -293,7 +293,7 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if len(left) > 0 {
 		res["prepared_left"] = left
 	}
-	hideStop(c, res)
+	hideStop(c, res, ask.Session)
 	return h.answer(c, started, res)
 }
 

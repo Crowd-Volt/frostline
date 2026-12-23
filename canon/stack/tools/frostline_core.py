@@ -3030,8 +3030,8 @@ def cmd_order_check(a):
 
 
 def _auto_names():
-    """the names `--device auto` tries: d1..d16"""
-    return ['d%d' % n for n in range(1, DEVICE_MAX + 1)]
+    """the names `--device auto` tries: d1..d16, never a private device's, which nobody is handed without its key"""
+    return [name for n in range(1, DEVICE_MAX + 1) if not _has_word(name := 'd%d' % n)]
 
 
 def _another_device_text():
@@ -3086,10 +3086,21 @@ def _session_dir(key):
 PRIVATE_DEVICE = 'a private device'
 
 
+def _has_word(device: str) -> bool:
+    """whether DEVICE is a private one (`up --private`): the core keeps a word for it (canon/go/private). One that cannot be looked for counts"""
+    try:
+        os.lstat(R / 'private' / 'devices' / f'{device}.json')
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def _private(device):
-    """whether DEVICE is a private one (`up --private`) and not this command's own. The core alone decides who reaches one (service/custody.go);
+    """whether DEVICE is a private one and not this command's own. The core alone decides who reaches one (service/custody.go);
     here a message or a record that somebody else reads does not name it."""
-    return bool(device) and device != DEVICE and os.path.lexists(R / 'private' / 'devices' / f'{device}.json')
+    return bool(device) and device != DEVICE and _has_word(device)
 
 
 def _said(device):

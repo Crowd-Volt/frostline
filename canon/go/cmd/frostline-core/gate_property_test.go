@@ -69,7 +69,7 @@ func newGateBox(t *testing.T, with ...func(*service.Config)) *gateBox {
 		cat := catalog()
 		families, closeNatives, err := coreFamilies(t.Context(), bridge, store, cat,
 			func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(state, &bridge.archives),
-			t.TempDir(), state, 0, "owner")
+			t.TempDir(), state, uint32(os.Getuid()), "owner") //nolint:gosec // a uid is none below 0; the folders are this account's, as the core's are: a read of a run's record goes the whole way
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,6 +138,7 @@ func (g *gateBox) send(t *testing.T, verb string, c *wire.Call) reply {
 	c.Args = raw
 	w := dial(t, g.sock) // after the fixtures: the core gives a connection CallReadLimit (5 s) to send its call frame
 	must(t, w.Send(*c, files...))
+	_ = w.Send(wire.StdinEOF{}) // as the front ends a call's input: a command that reads it does not wait for more
 	for _, f := range files {
 		_ = f.Close()
 	}

@@ -3,6 +3,7 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -207,23 +208,72 @@ func firstStart(ctx context.Context, up time.Duration) bool {
 // cancellation and the second disconnects even if the server has stopped reading.
 // While the call waits for another kit to go in, the first one ends it.
 func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
+	exit, unread, err := c.once(ctx, call, files, streams, interrupts, artifacts)
+	if !unread || call.DeviceKey == "" {
+		return exit, err
+	}
+	// A core from before private devices does not know the member their key travels in: it closes the connection on such a call, without a
+	// word and before it does anything (service.Server.serve). It holds nothing private, so the call goes to it without the key; but an
+	// `up --private` would start a device that is open.
+	if privateStart(call) {
+		return exit, fmt.Errorf("%w: %w", errOldCore, err)
+	}
+	keyless := *call
+	keyless.DeviceKey = ""
+	exit, unread, again := c.once(ctx, &keyless, files, streams, interrupts, artifacts)
+	if unread { // it is not the key
+		return exit, err
+	}
+	if streams.Stderr != nil {
+		_, _ = fmt.Fprintln(streams.Stderr, "frostline: the Frostline service that runs does not take the key of a private device (one from before them does not know it): this command went without it")
+	}
+	return exit, again
+}
+
+var errOldCore = errors.New("the Frostline service that runs is from before private devices, so nothing was started (frostline update)")
+
+func privateStart(call *wire.Call) bool {
+	var args struct {
+		Private json.RawMessage `json:"private"`
+	}
+	return call.Verb == "up" && json.Unmarshal(call.Args, &args) == nil && len(args.Private) > 0 && string(args.Private) != "null"
+}
+
+// once is one connection's call. unread says that the core closed it without a frame, which it does to a call it cannot read: whatever
+// it means to run, it first says that it accepted it.
+func (c Client) once(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (exit wire.Exit, unread bool, err error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	said, heard := c.sayWaiting(ctx, call, streams.Stderr)
 	defer heard(false)
+	answered := make(chan struct{})
+	var once sync.Once
+	hear := func(answer bool) {
+		if heard(answer); answer {
+			once.Do(func() { close(answered) })
+		}
+	}
+	defer func() {
+		select {
+		case <-answered:
+		default:
+			_, held := switching(c.Switch) // an installer that stops the core cuts a call off too
+			unread = errors.Is(err, errCut) && !held
+		}
+	}()
 	socket, err := c.dial(ctx, said, interrupts)
 	if err != nil {
-		return wire.Exit{}, err
+		return wire.Exit{}, false, err
 	}
 	unix, ok := socket.(*net.UnixConn)
 	if !ok {
 		_ = socket.Close()
-		return wire.Exit{}, fmt.Errorf("%w: dial returned a non-Unix connection", wire.ErrProtocol)
+		return wire.Exit{}, false, fmt.Errorf("%w: dial returned a non-Unix connection", wire.ErrProtocol)
 	}
 	// Environment, working folder, descriptors and stdin go to whatever listens here: only the account's own core may.
 	if !servedByThisAccount(unix) {
 		_ = unix.Close()
-		return wire.Exit{}, fmt.Errorf("%w: the socket %s is not served by your account", wire.ErrProtocol, c.Socket)
+		return wire.Exit{}, false, fmt.Errorf("%w: the socket %s is not served by your account", wire.ErrProtocol, c.Socket)
 	}
 	conn := wire.NewClientConn(unix)
 	defer func() { _ = conn.Close() }()
@@ -244,17 +294,28 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 	writeMu.Unlock()
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
-			return wire.Exit{}, cause
+			return wire.Exit{}, false, cause
 		}
 		// Admission refusal can race the first send. Read any terminal
 		// frame the server already queued before closing its socket.
 		if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
-			return wire.Exit{}, fmt.Errorf("send Frostline call: %w", err)
+			return wire.Exit{}, false, fmt.Errorf("send Frostline call: %w", err)
 		}
-		return c.whole(receive(ctx, conn, streams, artifacts, heard))
+		exit, err = c.whole(receive(ctx, conn, streams, artifacts, hear))
+		return exit, false, err
 	}
-	go pumpInput(done, streams.Stdin, send, conn)
-	return c.whole(receive(ctx, conn, streams, artifacts, heard))
+	go func() {
+		if call.DeviceKey != "" { // the call may have to go again: its input is read for a core that took it
+			select {
+			case <-answered:
+			case <-done:
+				return
+			}
+		}
+		pumpInput(done, streams.Stdin, send, conn)
+	}()
+	exit, err = c.whole(receive(ctx, conn, streams, artifacts, hear))
+	return exit, false, err
 }
 
 // errCut is a connection that ended before the call's exit frame.

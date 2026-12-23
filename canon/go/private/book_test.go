@@ -96,7 +96,7 @@ func TestAWordNobodyCanReadIsNoOpenDevice(t *testing.T) {
 		must(t, os.MkdirAll(dir, 0o700))
 		must(t, make(filepath.Join(dir, "mine.json")))
 		book := private.Open(state)
-		if w, err := book.Word("mine"); err == nil || w != nil {
+		if w, err := book.Word("mine"); !errors.Is(err, private.ErrDamaged) || w != nil {
 			t.Errorf("%s: %v %v", name, w, err)
 		}
 		if _, err := book.Give("mine", key, time.Now()); !errors.Is(err, private.ErrTaken) {
@@ -108,6 +108,22 @@ func TestAWordNobodyCanReadIsNoOpenDevice(t *testing.T) {
 		if w, err := book.Word("mine"); err != nil || w != nil {
 			t.Errorf("%s: after its end: %v %v", name, w, err)
 		}
+	}
+}
+
+// A folder nobody can read says nothing of any device: another error than a damaged word's, whose data may be thrown away.
+func TestAFolderNobodyCanReadIsNoDamagedWord(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	state := t.TempDir()
+	dir := filepath.Join(state, "private", "devices")
+	must(t, os.MkdirAll(dir, 0o700))
+	must(t, os.Chmod(dir, 0))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // a test's folder
+	if w, err := private.Open(state).Word("mine"); err == nil || w != nil || errors.Is(err, private.ErrDamaged) {
+		t.Fatalf("%v %v", w, err)
 	}
 }
 
@@ -168,15 +184,20 @@ func TestSharedWordOpensToTheSameKeyAndEndsAlone(t *testing.T) {
 	t.Parallel()
 	book := private.Open(t.TempDir())
 	parent := got(t)(book.Give("mine", key, time.Now()))
-	copied := got(t)(book.Share("mine", "mine-f1"))
-	if w, _ := book.Word("mine-f1"); !w.Opens(key) || copied.ID == parent.ID {
+	gave, done, err := book.StartingAs("mine", "mine-f1", time.Now())
+	must(t, err)
+	if w, _ := book.Word("mine-f1"); w == nil || !w.Opens(key) || gave == parent.ID || gave != w.ID {
 		t.Fatal("the copy is not as private as its parent, or has its parent's id")
 	}
-	must(t, book.End("mine-f1", copied.ID))
+	done()
+	if w, _ := book.Word("mine-f1"); w == nil {
+		t.Fatal("the word of a copy went by itself: its data may be there")
+	}
+	must(t, book.End("mine-f1", gave))
 	if w, _ := book.Word("mine"); w == nil {
 		t.Fatal("the end of a copy ended its parent")
 	}
-	if _, err := book.Share("open", "open-f1"); err == nil {
+	if _, _, err := book.StartingAs("open", "open-f1", time.Now()); err == nil {
 		t.Fatal("a word came from a device that has none")
 	}
 }
@@ -228,26 +249,119 @@ func TestMarksOutliveTheWordAndGoWithTheRecord(t *testing.T) {
 func TestAStartAndTheEndOfAWordExcludeEachOther(t *testing.T) {
 	t.Parallel()
 	book := private.Open(t.TempDir())
-	may := func(what string, want bool, use func(string) (func(), bool), device string) func() {
+	may := func(what string, want error, use func(string) (func(), error), device string) func() {
 		t.Helper()
-		done, ok := use(device)
-		if ok != want {
-			t.Fatalf("%s: %v, want %v", what, ok, want)
+		done, err := use(device)
+		if !errors.Is(err, want) || (err == nil) != (want == nil) {
+			t.Fatalf("%s: %v, want %v", what, err, want)
 		}
 		return done
 	}
-	one := may("a start", true, book.Starting, "mine")
-	two := may("a second start of the name, which is refused elsewhere, with better words", true, book.Starting, "mine")
-	may("the end of a word under two starts", false, book.Ending, "mine")
-	may("the end of another device's word", true, book.Ending, "yours")()
+	one := may("a start", nil, book.Starting, "mine")
+	two := may("a second start of the name, which is refused elsewhere, with better words", nil, book.Starting, "mine")
+	may("the end of a word under two starts", private.ErrStarting, book.Ending, "mine")
+	may("the end of another device's word", nil, book.Ending, "yours")()
 	one()
-	may("the end of a word under one start", false, book.Ending, "mine")
+	may("the end of a word under one start", private.ErrStarting, book.Ending, "mine")
 	two()
-	done := may("the end of a word with no start under way", true, book.Ending, "mine")
-	may("a start while the data is erased", false, book.Starting, "mine")
-	may("a second end", false, book.Ending, "mine")
+	done := may("the end of a word with no start under way", nil, book.Ending, "mine")
+	may("a start while the data is erased", private.ErrEnding, book.Starting, "mine")
+	may("a second end", private.ErrEnding, book.Ending, "mine")
+	if _, err := book.StartingUnder("mine", key, time.Now()); !errors.Is(err, private.ErrEnding) {
+		t.Fatalf("a private start while the data is erased: %v", err)
+	}
+	if w, err := book.Word("mine"); w != nil || err != nil {
+		t.Fatalf("a start that was refused left a word: %v %v", w, err)
+	}
 	done()
-	may("a start after the end", true, book.Starting, "mine")()
+	may("a start after the end", nil, book.Starting, "mine")()
+}
+
+// The word a start gave goes with the last start of the device, and only when no run was made under it: a second start of the same line
+// relies on the word while the first one ends.
+func TestAWordNobodyUsedGoesWithTheLastStart(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ run, stays bool }{"no run": {}, "the second made a run": {run: true, stays: true}} {
+		book := private.Open(t.TempDir())
+		first, err := book.StartingUnder("mine", key, time.Now())
+		must(t, err)
+		second, err := book.StartingUnder("mine", key, time.Now())
+		must(t, err)
+		first()
+		w, err := book.Word("mine")
+		if err != nil || w == nil {
+			t.Fatalf("%s: the first start took the word from under the second: %v %v", name, w, err)
+		}
+		if tc.run {
+			must(t, book.MarkRun("run-1", private.Mark{Device: "mine", ID: w.ID}))
+		}
+		second()
+		if w, err := book.Word("mine"); err != nil || (w != nil) != tc.stays {
+			t.Errorf("%s: afterwards %v %v, want it there = %v", name, w, err, tc.stays)
+		}
+	}
+	book := private.Open(t.TempDir())
+	before := got(t)(book.Give("mine", key, time.Now()))
+	done, err := book.StartingUnder("mine", "another-"+key, time.Now())
+	must(t, err)
+	done()
+	if w, err := book.Word("mine"); err != nil || w == nil || w.ID != before.ID {
+		t.Errorf("a start took a word away it did not give: %v %v", w, err)
+	}
+}
+
+// A device that starts as an open one gets no word: it would come up open under it.
+func TestNoWordForADeviceThatStartsOpen(t *testing.T) {
+	t.Parallel()
+	book := private.Open(t.TempDir())
+	got(t)(book.Give("mine", key, time.Now()))
+	done, err := book.Starting("open")
+	must(t, err)
+	if _, err = book.StartingUnder("open", key, time.Now()); !errors.Is(err, private.ErrStarting) {
+		t.Errorf("an open start under way: %v", err)
+	}
+	if _, _, err = book.StartingAs("mine", "open", time.Now()); !errors.Is(err, private.ErrStarting) {
+		t.Errorf("a copy onto an open start under way: %v", err)
+	}
+	if w, unread := book.Word("open"); w != nil || unread != nil {
+		t.Errorf("it has a word all the same: %v %v", w, unread)
+	}
+	done()
+	done, err = book.StartingUnder("open", key, time.Now())
+	must(t, err)
+	done()
+}
+
+// The word a copy got goes once somebody says that nothing of the copy is saved, with the last start, and not for a device that had one.
+func TestTheWordOfACopyThatIsNotThereGoes(t *testing.T) {
+	t.Parallel()
+	book := private.Open(t.TempDir())
+	got(t)(book.Give("mine", key, time.Now()))
+	gave, done, err := book.StartingAs("mine", "copy", time.Now())
+	must(t, err)
+	again, other, err := book.StartingAs("mine", "copy", time.Now())
+	must(t, err)
+	if again != "" {
+		t.Error("a second copy says that it gave the word")
+	}
+	book.Loosen("copy", again) // nothing: it gave none
+	other()
+	book.Loosen("copy", gave)
+	if w, _ := book.Word("copy"); w == nil {
+		t.Error("the word went before the start ended")
+	}
+	done()
+	if w, unread := book.Word("copy"); w != nil || unread != nil {
+		t.Errorf("%v %v", w, unread)
+	}
+	kept := got(t)(book.Give("kept", key, time.Now()))
+	book.Loosen("kept", kept.ID) // outside any start: nothing would ever take it back
+	done, err = book.Starting("kept")
+	must(t, err)
+	done()
+	if w, _ := book.Word("kept"); w == nil {
+		t.Error("a word was let go outside its start")
+	}
 }
 
 func TestRunOf(t *testing.T) {

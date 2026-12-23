@@ -48,39 +48,146 @@ func sumOf(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ErrTaken is a word for a device that has one already.
-var ErrTaken = errors.New("the device is private already")
+var (
+	// ErrTaken is a word for a device that has one already.
+	ErrTaken = errors.New("the device is private already")
+	// ErrStarting is a word for a device that starts without one: it would come up open, or shut to whoever starts it.
+	ErrStarting = errors.New("the device is starting, and not as a private one")
+	// ErrEnding is a start of a device whose data is being erased.
+	ErrEnding = errors.New("the saved data of the device is being erased")
+	// ErrDamaged is a word that is there and is none (a half-written file, a link, a folder): no key opens it, and it can only be ended.
+	// Every other error says that the word could not be read, which may pass: nothing is known of the device then.
+	ErrDamaged = errors.New("not a word")
+)
 
 // Book is the folder the words are kept in: one file per private device, and one mark per run a private device made.
 type Book struct {
-	using map[string]int // by device: how many starts are under way, or -1 while its word ends
+	using map[string]int    // by device: how many starts are under way, or -1 while its word ends
+	loose map[string]string // by device: the ID of a word that goes with the last of those starts when no run was made under it
 	state string
 	mu    sync.Mutex
 }
 
 // Open is the book of the account whose Frostline state folder is state. It touches nothing.
-func Open(state string) *Book { return &Book{state: state, using: map[string]int{}} }
+func Open(state string) *Book {
+	return &Book{state: state, using: map[string]int{}, loose: map[string]string{}}
+}
 
-// Starting holds device's word as it is while a start of device is under way: false while that word is being ended.
-func (b *Book) Starting(device string) (done func(), ok bool) { return b.use(device, 1) }
-
-// Ending keeps every start of device out while its data is erased and its word ended: false while a start is under way.
-func (b *Book) Ending(device string) (done func(), ok bool) { return b.use(device, -1) }
-
-func (b *Book) use(device string, by int) (done func(), ok bool) {
+// Starting holds device's word as it is while a start of device is under way: ErrEnding while that word is being ended.
+func (b *Book) Starting(device string) (done func(), err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if n := b.using[device]; by > 0 && n < 0 || by < 0 && n != 0 {
-		return nil, false
+	return b.start(device)
+}
+
+// StartingUnder is Starting of a device that is private under key from here on: the word is there before anything of the start is, and
+// a device that starts without one gets none (ErrStarting). It leaves a word that is there as it is, whatever its key. The word it gave
+// goes again when no run was made under it by the time the last start of the device has ended, and never before: another start may rely
+// on it by then.
+func (b *Book) StartingUnder(device, key string, now time.Time) (done func(), err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	w, err := b.first(device, sumOf(key), now)
+	if err != nil {
+		return nil, err
 	}
-	b.using[device] += by
+	done, err = b.start(device)
+	if w != nil && err == nil {
+		b.loose[device] = w.ID
+	}
+	return done, err
+}
+
+// StartingAs is StartingUnder with the key that opens from: a copy of a private device is as private as it is. gave is the ID of the
+// word it gave, "" for a device that had one. That word stays, because a copy of from's data may lie under it: Loosen lets it go.
+func (b *Book) StartingAs(from, device string, now time.Time) (gave string, done func(), err error) {
+	source, err := b.Word(from)
+	if err != nil || source == nil {
+		return "", nil, fmt.Errorf("the word of %s: %w", from, cmp.Or(err, fs.ErrNotExist))
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	w, err := b.first(device, source.Sum, now)
+	if err != nil {
+		return "", nil, err
+	}
+	if w != nil {
+		gave = w.ID
+	}
+	done, err = b.start(device)
+	return gave, done, err
+}
+
+// Loosen lets the word gave of device go with the last start of device, unless a run was made under it: nothing of what it guards is
+// saved. The caller holds a start of device.
+func (b *Book) Loosen(device, gave string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if gave != "" && b.using[device] > 0 {
+		b.loose[device] = gave
+	}
+}
+
+// first gives device its word before a start, nil when it has one already.
+func (b *Book) first(device, sum string, now time.Time) (*Word, error) {
+	if !isDevice(device) {
+		return nil, fmt.Errorf("%q cannot be a private device", device)
+	}
+	switch n := b.using[device]; {
+	case n < 0:
+		return nil, ErrEnding
+	case n > 0:
+		if had, err := b.Word(device); had == nil && err == nil {
+			return nil, ErrStarting
+		}
+	}
+	w, err := b.give(device, sum, now)
+	if errors.Is(err, ErrTaken) {
+		return nil, nil //nolint:nilnil // it has one
+	}
+	return w, err
+}
+
+func (b *Book) start(device string) (done func(), err error) {
+	if b.using[device] < 0 {
+		return nil, ErrEnding
+	}
+	b.using[device]++
 	return func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.using[device] -= by; b.using[device] == 0 {
-			delete(b.using, device)
+		if b.using[device]--; b.using[device] > 0 {
+			return
 		}
-	}, true
+		delete(b.using, device)
+		id := b.loose[device]
+		delete(b.loose, device)
+		if id == "" {
+			return
+		}
+		if made, err := b.Made(id); err == nil && !made { // no run, so nothing was saved under the word
+			_ = b.End(device, id)
+		}
+	}, nil
+}
+
+// Ending keeps every start of device out while its data is erased and its word ended: ErrStarting while a start is under way, ErrEnding
+// while another call erases it.
+func (b *Book) Ending(device string) (done func(), err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch n := b.using[device]; {
+	case n > 0:
+		return nil, ErrStarting
+	case n < 0:
+		return nil, ErrEnding
+	}
+	b.using[device] = -1
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.using, device)
+	}, nil
 }
 
 // isName says whether s is a name of at most limit letters, digits and signs that begins with a letter or a digit. It is no regular
@@ -106,8 +213,8 @@ func (b *Book) runs() string    { return filepath.Join(b.state, "private", "runs
 
 const maxBytes = 4096
 
-// Word is device's word, nil for a device that is not private. A word that is there and cannot be read is an error, never "not
-// private".
+// Word is device's word, nil for a device that is not private. A word that is there and is none (ErrDamaged) or cannot be read is an
+// error, never "not private".
 func (b *Book) Word(device string) (*Word, error) {
 	if !isDevice(device) {
 		return nil, nil //nolint:nilnil // no name a device can be started under: never private
@@ -117,15 +224,17 @@ func (b *Book) Word(device string) (*Word, error) {
 
 func readWord(path string) (*Word, error) {
 	raw, err := read(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil, nil //nolint:nilnil // no word: not private
-	}
-	if err != nil {
+	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.EISDIR):
+		return nil, fmt.Errorf("%w: %w", ErrDamaged, err)
+	case err != nil:
 		return nil, err
 	}
 	var w Word
 	if json.Unmarshal(raw, &w) != nil || w.ID == "" || len(w.Sum) != sha256.Size*2 {
-		return nil, errors.New("not a word")
+		return nil, ErrDamaged
 	}
 	return &w, nil
 }
@@ -144,24 +253,12 @@ func read(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// Give makes device private under key. ErrTaken when it is private already, whatever its key.
+// Give makes device private under key, outside any start. ErrTaken when it is private already, whatever its key.
 func (b *Book) Give(device, key string, now time.Time) (*Word, error) {
 	if !isDevice(device) {
 		return nil, fmt.Errorf("%q cannot be a private device", device)
 	}
 	return b.give(device, sumOf(key), now)
-}
-
-// Share makes device private under the key that opens from: a copy of a private device is as private as it is.
-func (b *Book) Share(from, device string) (*Word, error) {
-	w, err := b.Word(from)
-	if err != nil || w == nil {
-		return nil, fmt.Errorf("the word of %s: %w", from, cmp.Or(err, fs.ErrNotExist))
-	}
-	if !isDevice(device) {
-		return nil, fmt.Errorf("%q cannot be a private device", device)
-	}
-	return b.give(device, w.Sum, time.Now())
 }
 
 func (b *Book) give(device, sum string, now time.Time) (*Word, error) {

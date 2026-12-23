@@ -37,6 +37,8 @@ type Store interface {
 	SwapSessions(ctx context.Context, a, b, idA, idB string) error
 	// MoveSession puts the live session id at key from under key to, which holds none live (up --state takes a paused copy).
 	MoveSession(ctx context.Context, to, from, id string) error
+	// ForgetSession takes the record at key away.
+	ForgetSession(ctx context.Context, key string) error
 	// Sessions is every record, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
 	// MovedSession is the record of session id under a key other than from (a swap or a move put it there): that key, the

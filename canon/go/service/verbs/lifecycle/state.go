@@ -22,6 +22,8 @@ import (
 // saved data's own (ports.SavedData).
 type State struct {
 	Saved ports.SavedData
+	// Forget takes the record of a private device's last session away as its word ends (nil in a handler's test: none is kept).
+	Forget func(ctx context.Context, key string) error
 	Reads
 }
 

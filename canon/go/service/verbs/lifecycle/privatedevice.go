@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -9,14 +10,27 @@ import (
 	"frostline/domain/load"
 	"frostline/domain/status"
 	"frostline/ports"
+	"frostline/schema"
 	"frostline/service"
 )
 
 // What the handlers do with a private device (up --private). Who may reach one is decided in service/custody.go alone; here a launch
 // asks for the word, a list leaves out what its call does not reach, and `state clear --all --private` ends the word.
 
-// aPrivateDevice stands where an answer would name a private device to a call without its key.
-const aPrivateDevice = "a private device"
+// aPrivateDevice stands where an answer would name a private device to a call without its key, and maybePrivate where it would name one
+// whose word could not be read.
+const (
+	aPrivateDevice = "a private device"
+	maybePrivate   = "a device that may be private"
+)
+
+// unnamed is what an answer calls a device the call does not reach.
+func unnamed(c *service.Request, device string) string {
+	if c.MaybePrivate(device) {
+		return maybePrivate
+	}
+	return aPrivateDevice
+}
 
 // privateLines are what `up --private` tells a person.
 func privateLines(device string) []string {
@@ -27,30 +41,73 @@ func privateLines(device string) []string {
 	}
 }
 
-// makePrivate gives the launch's device its word before anything of the launch starts: undo takes it back from a launch that made no
-// run. A device that runs already is refused: what it has shown was open.
-func (h *Up) makePrivate(ctx context.Context, c *service.Request, device string) (undo func(), f *service.Failure) {
-	if r := h.read(ctx, device); device != "" && !c.Private(device) && r != nil && !terminal(str(r.doc, "state")) && !unclaimedStandby(r.doc, true) && h.Judge().Judge(&r.rec) == service.Alive {
-		return nil, cliFail("busy", "device "+device+" is running and not private: a device becomes private as it starts",
+// holdStart holds what the launch's device is, private or not, until the launch has answered (service.Caller.StartsPrivate). With
+// --private the device is private from here on, before anything of the launch starts. One that runs already in an open run is refused:
+// what it has shown was open.
+func (h *Up) holdStart(ctx context.Context, c *service.Request, device string, asked bool) (done func(), f *service.Failure) {
+	if !asked {
+		return c.StartsPrivate(device)
+	}
+	open := func() *service.Failure {
+		r := h.read(ctx, device)
+		if r == nil || terminal(str(r.doc, "state")) || unclaimedStandby(r.doc, true) || h.Judge().Judge(&r.rec) != service.Alive || c.KeepsPrivate(device, str(r.doc, "id")) {
+			return nil
+		}
+		return cliFail("busy", "device "+device+" is running and not private: a device becomes private as it starts",
 			map[string]any{"next": "frostline --device " + device + " down, then the same up again"})
 	}
-	undo, f = c.MakePrivate(device, h.now())
-	if undo == nil {
-		undo = func() {}
+	if !c.Private(device) && device != "" { // before it has a word: what a run that is open writes while it has one would count as a private run
+		if running := open(); running != nil {
+			return nil, running
+		}
 	}
-	return undo, f
+	if done, f = c.MakesPrivate(device, h.now()); f != nil {
+		return nil, f
+	}
+	if running := open(); running != nil { // it came up since the look before; no other start is under way now, so this look is the last one
+		done()
+		return nil, running
+	}
+	return done, nil
+}
+
+// openAfterAll is the last look of an `up --private` that is about to say ok, whatever happened before it: a device that is not private
+// under the call's key now, or whose run does not carry that word's mark, is ended and the launch has failed. nil: it is private.
+func (h *Up) openAfterAll(ctx context.Context, c *service.Request, res map[string]any) *service.Failure {
+	args, _ := typedArgs[schema.UpArgs](c.Args)
+	device, run := string(c.Device), str(res, "session")
+	if args == nil || args.Private == nil || res["ok"] != true || run != "" && c.KeepsPrivate(device, run) {
+		return nil
+	}
+	did, next := "it runs on, and any command reaches it", "frostline --device "+device+" down"
+	if run != "" && h.Stop != nil && h.DecodeDown != nil {
+		words, _ := json.Marshal(map[string]any{"session": run, "why": "up --private: the device was not private", "wait": true}) //nolint:errchkjson // plain values
+		if down, err := h.DecodeDown(words); err == nil {
+			if reply, err := h.Stop(context.WithoutCancel(ctx), lentCall(c, device, "down", down)); err == nil && reply.Err == nil && reply.Code == 0 {
+				did, next = "it was ended", "the same up again"
+			}
+		}
+	}
+	return cliFail("launch-failed", "device "+device+" started, but it is not private: "+did, map[string]any{"next": next, "session": run})
+}
+
+// openSession says whether the call may read a stored session record: its device and the run it is of are both open to it. A record
+// outlives its device's word when it could not be taken away with it, and the run's mark still says whose it was.
+func openSession(c *service.Request, device string, doc map[string]any) bool {
+	return c.Reaches(device) && c.ReachesRun(str(doc, "id")) && c.ReachesRun(str(doc, "run"))
 }
 
 // hideDown takes the private devices the call does not reach out of what `down --all` says it stopped: it did stop them.
 func hideDown(c *service.Request, stopped []map[string]any, names ...[]string) {
 	for _, row := range stopped {
 		if device, _ := row["device"].(string); !c.Reaches(device) {
-			row["device"], row["session"], row["app"] = aPrivateDevice, nil, nil
+			name := unnamed(c, device)
+			row["device"], row["session"], row["app"] = name, nil, nil
 			delete(row, "current")
 			delete(row, "superseded_by")
 			delete(row, "remaining_resources")
 			if row["message"] != nil {
-				row["message"] = aPrivateDevice + " was not stopped"
+				row["message"] = name + " was not stopped"
 			}
 		}
 	}
@@ -59,11 +116,20 @@ func hideDown(c *service.Request, stopped []map[string]any, names ...[]string) {
 	}
 }
 
-// hideStop is hideDown for `down` of one device: that it stopped, and how, but not which programs ran on it.
-func hideStop(c *service.Request, res map[string]any) {
-	if !c.Reaches(string(c.Device)) {
-		delete(res, "execs_stopped")
-		delete(res, "audio")
+// hideStop is hideDown for `down` of one device: that it stopped, and how, but not which programs ran on it, nor which run it is or was
+// in beyond the session the caller asked for.
+func hideStop(c *service.Request, res map[string]any, asked string) {
+	if c.Reaches(string(c.Device)) && c.ReachesRun(str(res, "session")) && c.ReachesRun(str(res, "current")) {
+		return
+	}
+	for _, field := range []string{"execs_stopped", "audio", "current", "superseded_by"} {
+		delete(res, field)
+	}
+	if str(res, "session") != asked {
+		res["session"] = nil
+	}
+	if res["not_current"] == true {
+		res["message"] = "session " + asked + " is not on this device now: nothing was stopped"
 	}
 }
 
@@ -91,7 +157,7 @@ func hideProcs(c *service.Request, all []*stored, now *allEndNow) {
 func hideNames(c *service.Request, names []string) {
 	for i := range names {
 		if !c.Reaches(names[i]) {
-			names[i] = aPrivateDevice
+			names[i] = unnamed(c, names[i])
 		}
 	}
 }
@@ -100,7 +166,7 @@ func hideNames(c *service.Request, names []string) {
 func hideLoad(c *service.Request, r *load.Readout) {
 	for i := range r.Devices {
 		if d := &r.Devices[i]; !c.Reaches(d.Device) {
-			d.Device, d.Name, d.Key = aPrivateDevice, "", nil
+			d.Device, d.Name, d.Key = unnamed(c, d.Device), "", nil
 		}
 	}
 }
@@ -108,14 +174,21 @@ func hideLoad(c *service.Request, r *load.Readout) {
 // privateCount is what `device list` says of the private devices its call does not reach: how many are up, and with --private their
 // names, states and ages, the asker's own word for it.
 func (h *Devices) privateCount(c *service.Request, hidden []*stored, named bool, res map[string]any) error {
-	up := map[string]*stored{}
+	up, unread := map[string]*stored{}, 0
 	for _, s := range hidden {
-		if s.alive && !terminal(str(s.doc, "state")) {
+		switch {
+		case !s.alive || terminal(str(s.doc, "state")):
+		case c.MaybePrivate(s.device()):
+			unread++
+		default:
 			up[s.device()] = s
 		}
 	}
 	if len(up) > 0 {
 		res["private"] = len(up)
+	}
+	if unread > 0 {
+		res["maybe_private"] = unread
 	}
 	if !named {
 		return nil
@@ -144,6 +217,9 @@ func privateListLines(res map[string]any) []string {
 	var lines []string
 	if n, _ := res["private"].(int); n > 0 {
 		lines = append(lines, fmt.Sprintf("  %s   (frostline device list --private: names, states and ages)", plural(n, "private device", "private devices")))
+	}
+	if n, _ := res["maybe_private"].(int); n > 0 {
+		lines = append(lines, "  "+plural(n, "device is", "devices are")+" not shown: whether they are private could not be read (the private folder of Frostline's state)")
 	}
 	rows, _ := res["private_devices"].([]map[string]any)
 	for _, r := range rows {
@@ -177,8 +253,12 @@ func (h *State) endPrivate(ctx context.Context, c *service.Request, started time
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
 	}
+	last := "" // the store's key of the device's last session, whose record names the app and the run
 	for _, s := range all {
-		if s.device() == device && s.alive && !terminal(str(s.doc, "state")) {
+		if s.device() != device {
+			continue
+		}
+		if last = s.key; s.alive && !terminal(str(s.doc, "state")) {
 			return h.refuseLaunch(c, cmd, started, cliFail("busy", "device "+device+" is running; end it first",
 				map[string]any{"next": "frostline --device " + device + " down"})), nil
 		}
@@ -202,6 +282,11 @@ func (h *State) endPrivate(ctx context.Context, c *service.Request, started time
 			row["bundle_id"], row["device"] = stores[i].Bundle, device
 		}
 		out = append(out, row)
+	}
+	if last != "" && h.Forget != nil { // before the word ends: from then on every call reads this device
+		if err := h.Forget(ctx, last); err != nil {
+			return service.Reply{}, failure(wire.CodeDeviceFailure, "the saved data is erased, but the record of its last session is not, so the device stays private: the same command again")
+		}
 	}
 	if err := c.EndPrivate(device); err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the saved data is erased, but the device could not be made an ordinary one: "+err.Error())

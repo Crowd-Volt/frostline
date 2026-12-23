@@ -87,7 +87,7 @@ frostline --device mine look
 
 It stays private after `down`, because what the app saved, its logins too, is still there. `frostline --device mine state clear --all
 --private` ends that and erases what it saved; it works without the key as well, so a lost key costs you the data and nothing else.
-`frostline down` needs no key. A private phone keeps out your own other pages, scripts and mistakes, not a program that runs as your
+Its runs, their logs and test results stay shut after that, to everybody. A `fork` of it is private too. `frostline down` needs no key. A private phone keeps out your own other pages, scripts and mistakes, not a program that runs as your
 account: such a program can read the key's file.
 
 Limits: Frostline runs arm64 simulator builds. It does not build apps, and App Store downloads do not run.

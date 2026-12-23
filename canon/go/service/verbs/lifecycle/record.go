@@ -212,6 +212,10 @@ func (r *recordCall) load(ctx context.Context) error {
 		if json.Unmarshal(raw, &r.session) != nil || r.session == nil {
 			return errRecordMalformed
 		}
+		if !openSession(r.c, string(r.c.Device), r.session) { // a private device's last session, whose word has ended: there is none to this call
+			r.session = nil
+			return nil
+		}
 		r.raw = raw
 		if n, ok := r.session["time_scale"].(float64); ok && n >= 1 {
 			r.scale = n

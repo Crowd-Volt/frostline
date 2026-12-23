@@ -45,10 +45,11 @@ func isPrivate(t *testing.T, book *private.Book, device string) bool {
 type bootStub struct {
 	*fake.Runtime
 	boot func() error
+	run  string // the session its answer names
 }
 
 func (l *bootStub) Boot(context.Context, ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
-	return ports.Launch{Done: ports.Report{"ok": json.RawMessage(`true`), "device": json.RawMessage(`"mine"`)}}, l.boot()
+	return ports.Launch{Done: ports.Report{"ok": json.RawMessage(`true`), "device": json.RawMessage(`"mine"`), "session": json.RawMessage(`"` + l.run + `"`)}}, l.boot()
 }
 
 // The word is there before anything of the launch starts, a launch that made no run leaves none, and one that did keeps it however it
@@ -69,7 +70,7 @@ func TestUpPrivateGivesItsWordBeforeTheLaunch(t *testing.T) {
 		var out statusOut
 		c := privateCall(t, book, "up", `{"target":"Demo","private":"/home/me/key"}`, "mine", testKey, &out)
 		before := false
-		h := &Up{Runtime: &bootStub{Runtime: &fake.Runtime{}, boot: func() error {
+		h := &Up{Runtime: &bootStub{Runtime: &fake.Runtime{}, run: tc.run, boot: func() error {
 			before = isPrivate(t, book, "mine")
 			if tc.run != "" {
 				if err := c.MarkPrivateRun("mine", tc.run); err != nil {

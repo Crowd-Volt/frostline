@@ -15,6 +15,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/principal"
 	"frostline/ports"
+	"frostline/private"
 	"frostline/service"
 )
 
@@ -152,6 +153,25 @@ func TestAFlowRunIsKeptAndItsAnswerNamesIt(t *testing.T) {
 	}
 	if tarFile(t, kept.trees[run.ID], "states.yaml") != parityFlow {
 		t.Fatal("the kept folder is not the one sent")
+	}
+}
+
+// A flow run on a private device is not kept, with its key too: up --state starts from a kept run for every call of the account.
+func TestAFlowRunOnAPrivateDeviceIsNotKept(t *testing.T) {
+	book := private.Open(t.TempDir())
+	if _, err := book.Give("mine", testKey, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for device, want := range map[string]int{"mine": 0, "yours": 1} {
+		kept := &memRuns{}
+		engine := &engineAnswers{fakeFlows: fakeFlows{ran: ports.FlowRan{Started: true}}, answer: `{"ok": true}` + "\n"}
+		_, out, err := keptFlowCall(t, kept, engine, flowFile+`}`, func(c *service.Request) {
+			c.Device = wire.DeviceID(device)
+			c.SetKey(book, testKey)
+		})
+		if err != nil || len(kept.docs) != want || strings.Contains(out, "flow_run") != (want == 1) {
+			t.Errorf("%s: kept %d, want %d: %s %v", device, len(kept.docs), want, out, err)
+		}
 	}
 }
 

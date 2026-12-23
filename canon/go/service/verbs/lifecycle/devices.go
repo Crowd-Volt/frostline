@@ -58,7 +58,7 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	accountLive := accountDevicesUp(all)
 	var hidden []*stored // private devices whose key the call does not hold: counted, never shown
 	all = slices.DeleteFunc(all, func(s *stored) bool {
-		reached := c.Reaches(s.device())
+		reached := openSession(c, s.device(), s.doc)
 		if !reached {
 			hidden = append(hidden, s)
 		}

@@ -184,6 +184,9 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 	if rec == nil || perr != nil {
 		return nil, false, fail("device-failed", "the device's session record is malformed; nothing was done")
 	}
+	if !l.c.ReachesRun(rec.ID) || !l.c.ReachesRun(rec.Run) { // a private device's last session, whose word has ended: there is none to this call
+		return nil, false, nil
+	}
 	now := float64(l.Clock.Now().UnixNano()) / 1e9
 	liveness := l.Logs.Liveness(parsed.PID, parsed.Ino)
 	alive = status.SupervisorAlive(parsed, liveness)

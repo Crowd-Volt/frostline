@@ -252,6 +252,25 @@ func (s *Store) PutSession(ctx context.Context, key string, doc []byte, gone fun
 	return rev, err
 }
 
+// ForgetSession takes the record at key away, with the end of its input row (state clear --all --private: the device is an ordinary one
+// from then on, and the record names the app and the run it was private with). The caller has seen that the session is over and that no
+// start of the device is under way. No record is no error.
+func (s *Store) ForgetSession(ctx context.Context, key string) error {
+	if err := ValidSessionKey(key); err != nil {
+		return err
+	}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `DELETE FROM session_docs WHERE device = ?`, key); e != nil {
+			return fmt.Errorf("sqlite: forget session %s: %w", key, e)
+		}
+		return s.endInput(ctx, tx, key)
+	})
+	if err == nil {
+		s.sessionsChanged(key)
+	}
+	return err
+}
+
 // MergeSession is the compare-and-set of the legacy write_session(fields=, expect=), in one transaction: nothing is written
 // unless a record exists, its id is doc's id, and every expect field holds its value; then only the named fields of doc are
 // copied in (stop_by only while the record has none). It reports whether it wrote. A change of `state` that

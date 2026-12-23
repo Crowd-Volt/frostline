@@ -385,7 +385,7 @@ func (h *Up) thawCopy(ctx context.Context, c *service.Request, key string, rec *
 	if json.Unmarshal(rec.App, &app) == nil && app != nil {
 		answer["app"] = app
 	}
-	reply, _ := h.answerUp(c, started, answer)
+	reply, _ := h.answerUp(ctx, c, started, answer)
 	return reply, ""
 }
 
@@ -611,7 +611,7 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	}
 	took.MS = sinceMS(t0, u.now())
 	answer["reached"] = took
-	return h.answerUp(c, started, answer)
+	return h.answerUp(ctx, c, started, answer)
 }
 
 // stateDevice is the caller's device running the run's app: the answer of the up that started it (live false), or of the device

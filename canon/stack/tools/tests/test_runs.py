@@ -151,6 +151,14 @@ class PrivateRuns(unittest.TestCase):
         self.word('w2')   # the name is private again, under another word
         self.assertEqual(self.listed('hush-1'), [self.OLD])
 
+    def test_the_last_session_of_the_device_is_asked_too(self) -> None:
+        """the record of its last session may outlive the word: the mark is the run's own"""
+        self.mark(self.OWN, 'w1')
+        last = {'id': self.OWN, 'run': str(self.runs / self.OWN), 'state': 'ended', 'device': 'hush-1'}
+        self.assertEqual(FRU.resolve('last', self.runs, last, mine='hush-1')[0], self.runs / self.OWN)
+        (self.book / 'devices' / 'hush-1.json').unlink()
+        self.assertEqual(FRU.resolve('last', self.runs, last, mine='hush-1')[0], self.runs / self.OLD)
+
     def test_a_mark_or_word_nobody_can_read_hides_its_run(self) -> None:
         (self.book / 'runs' / self.MARKED).write_text('{')
         self.assertEqual(self.listed('hush-1'), [self.OWN, self.OLD])

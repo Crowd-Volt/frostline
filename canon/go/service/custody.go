@@ -203,12 +203,12 @@ func privateRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Denial {
 	_ = json.Unmarshal(w.Args, &args) // not an object: the decoder refuses the call, and no argument names a device
 	ends := verb.Name == "state clear" && string(args["all"]) == "true" && string(args["private"]) == "true" &&
 		!w.Origin.Restricted() && !c.RunOwnerOnly
-	if !c.Reaches(string(w.Device)) && !ends {
-		return privateDenial(string(w.Device), "device "+string(w.Device)+" is private")
+	device := string(w.Device)
+	if why := c.reach(device); why != nil && !ends {
+		return shutDevice(why, device, "device "+device)
 	}
-	if why := leavesPrivate(verb.Name, args); why != "" && c.Private(string(w.Device)) {
-		return &authz.Denial{Rule: privateRule, Message: "device " + string(w.Device) + " is private, and " + why,
-			Next: "frostline --device " + string(w.Device) + " fork   (a copy of the running device, private under the same key)"}
+	if d := leavesPrivate(verb.Name, args, device); d != nil && c.Private(device) {
+		return d
 	}
 	for _, reach := range verb.Reaches {
 		var value string
@@ -218,16 +218,17 @@ func privateRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Denial {
 		flag := string(w.Verb) + " " + reach.Flag
 		switch reach.Reach {
 		case schema.ReachDevice:
-			if !c.Reaches(value) {
-				return privateDenial(value, flag+" names a private device")
+			if why := c.reach(value); why != nil {
+				return shutDevice(why, value, "the device "+flag+" names")
 			}
 		case schema.ReachSession:
-			if device := session.DeviceOf(session.ID(value)); !c.Reaches(device) {
-				return privateDenial(device, flag+" names an agent session whose device is private")
+			its := session.DeviceOf(session.ID(value))
+			if why := c.reach(its); why != nil {
+				return shutDevice(why, its, "the device of the agent session "+flag+" names")
 			}
 		case schema.ReachRun:
-			if !c.ReachesRun(value) {
-				return privateDenial("", flag+" names a run of a private device")
+			if why := c.reachRun(value); why != nil {
+				return shutRun(why, "the run "+flag+" names")
 			}
 		case schema.ReachEvery, schema.ReachNone, schema.ReachSnapshot: // every: down's alone, which needs no key; no snapshot holds a private device's data
 		}
@@ -235,34 +236,88 @@ func privateRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Denial {
 	return nil
 }
 
-// leavesPrivate is why a call may not run on a private device, with its key too: it would leave what the device saved where no key is
-// asked for ("" for every other call).
-func leavesPrivate(verb string, args map[string]json.RawMessage) string {
+// leavesPrivate is why a call may not run on a private device, with its key too: it would leave what the device saved, or the device
+// itself, where no key is asked for (nil for every other call).
+func leavesPrivate(verb string, args map[string]json.RawMessage, device string) *authz.Denial {
+	why, next := "", "frostline --device "+device+" fork   (a copy of the running device, private under the same key)"
 	switch {
 	case verb == "state save":
-		return "a snapshot is open to every call of the account"
+		why = "a snapshot is open to every call of the account"
 	case verb == "up" && args["state"] != nil && string(args["state"]) != "null":
-		return "--state starts from a flow's copies, which are open to every call of the account"
+		why = "--state starts from a flow's copies, which are open to every call of the account"
+	case verb == "up" && string(args["exec_host"]) == "true":
+		why, next = ExecHostIsOpen, "frostline --device auto up APP --exec-host   (another device)"
+	default:
+		return nil
 	}
-	return ""
+	return &authz.Denial{Rule: privateRule, Message: "device " + device + " is private, and " + why, Next: next}
 }
 
-func privateDenial(device, what string) *authz.Denial {
-	return &authz.Denial{Rule: privateRule, Message: what + ": only a call with its key reaches it", Next: privateNext(device)}
-}
+// ExecHostIsOpen is why no private device is a tool device.
+const ExecHostIsOpen = "--exec-host makes a device that every tool started without --device may take"
 
-func privateNext(device string) string {
-	next := private.KeyEnv + "=FILE before the command, FILE being the key's file it was started with"
-	if device != "" {
-		next += "; without the key only its saved data can be thrown away: frostline --device " + device + " state clear --all --private"
+// Why a call does not reach a private device or its run: it lacks the key, or the word the run was made under has ended. A word that is
+// damaged (private.ErrDamaged) and one that could not be read (any other error) are reasons of their own.
+var (
+	errKeyless = errors.New("private")
+	errOver    = errors.New("the word has ended")
+)
+
+// shutDevice is the refusal of a call that does not reach device, for the reason reach gave; subject is the device as the call named it.
+// Only a device that is private is told how its data can be thrown away: of one whose word could not be read nothing is known, and an
+// ordinary device's data must not go for it.
+func shutDevice(why error, device, subject string) *authz.Denial {
+	erase := "frostline --device " + device + " state clear --all --private"
+	switch {
+	case errors.Is(why, errKeyless):
+		return &authz.Denial{Rule: privateRule, Message: subject + " is private: only a call with its key reaches it",
+			Next: withKey + "; without the key only its saved data can be thrown away: " + erase}
+	case errors.Is(why, private.ErrDamaged):
+		return &authz.Denial{Rule: privateRule, Message: subject + " is private, and the file that says which key opens it is damaged, so none does",
+			Next: "only its saved data can be thrown away: " + erase}
 	}
-	return next
+	return unreadPrivate(subject + " is private")
 }
 
-// PrivateFailure is privateRefusal's answer from a handler that found what is private itself.
-func PrivateFailure(what string) *Failure {
-	f := Fail(ClassPermission, what+": only a call with its key reaches it")
-	f.Next = privateNext("")
+// shutRun is shutDevice for a run.
+func shutRun(why error, subject string) *authz.Denial {
+	switch {
+	case errors.Is(why, errKeyless):
+		return &authz.Denial{Rule: privateRule, Message: subject + " is a private device's: only a call with its key reaches it", Next: withKey}
+	case errors.Is(why, errOver), errors.Is(why, private.ErrDamaged):
+		return &authz.Denial{Rule: privateRule, Message: subject + " is a private device's whose word has ended or is damaged: no key opens its records",
+			Next: "frostline run list"}
+	}
+	return unreadPrivate(subject + " is a private device's")
+}
+
+// unreadPrivate is the refusal of what may be private: the check fails closed, and says that it does not know (as unreadableDenial).
+func unreadPrivate(what string) *authz.Denial {
+	return &authz.Denial{Rule: privateRule, Message: "whether " + what + " could not be read, so every call on it is refused until it can be",
+		Next: "try the call again; if it repeats, the account cannot read its Frostline state's private folder (its open file limit, or the folder's permissions)"}
+}
+
+const withKey = private.KeyEnv + "=FILE before the command, FILE being the key's file it was started with"
+
+// ShutRun is privateRefusal's answer from a handler that found the run itself, nil for a run the call reaches; subject is the run as the
+// call named it.
+func (c *Caller) ShutRun(run, subject string) *Failure {
+	if why := c.reachRun(run); why != nil {
+		return refusedPrivate(shutRun(why, subject))
+	}
+	return nil
+}
+
+func (c *Caller) shutDevice(device string) *Failure {
+	if why := c.reach(device); why != nil {
+		return refusedPrivate(shutDevice(why, device, "device "+device))
+	}
+	return nil
+}
+
+func refusedPrivate(d *authz.Denial) *Failure {
+	f := Fail(ClassPermission, d.Message)
+	f.Next = d.Next
 	return f.WithText("refused_by", privateRule)
 }
 
@@ -281,7 +336,7 @@ func (c *Caller) SetKey(book *private.Book, key string) {
 	}
 }
 
-// Private says whether device is private, whether or not the call holds its key.
+// Private says whether device is private, whether or not the call holds its key. A word that cannot be read counts as one.
 func (c *Caller) Private(device string) bool {
 	if c.private == nil || soloName(device) {
 		return false
@@ -292,41 +347,81 @@ func (c *Caller) Private(device string) bool {
 
 // Reaches says whether the call may reach device as far as privacy goes: the device is not private, or the call holds its key.
 // Handlers that list devices leave out the ones it does not reach.
-func (c *Caller) Reaches(device string) bool {
+func (c *Caller) Reaches(device string) bool { return c.reach(device) == nil }
+
+// reach is why the call does not reach device, nil when it does.
+func (c *Caller) reach(device string) error {
 	if c.private == nil || soloName(device) {
-		return true
+		return nil
 	}
 	w, err := c.private.book.Word(device)
-	return err == nil && (w == nil || c.private.opens(w))
+	switch {
+	case err != nil:
+		return err //nolint:wrapcheck // the refusals ask which error it is
+	case w != nil && !c.private.opens(w):
+		return errKeyless
+	}
+	return nil
+}
+
+// MaybePrivate says whether nothing is known of device, because its word could not be read. No call reaches it until it can be.
+func (c *Caller) MaybePrivate(device string) bool {
+	why := c.reach(device)
+	return why != nil && !errors.Is(why, errKeyless) && !errors.Is(why, private.ErrDamaged)
 }
 
 // ReachesRun says whether the call may read the record of run (its name, or a path to its folder): one a private device made needs
-// that device's key, and after that device's word ended no key opens it.
-func (c *Caller) ReachesRun(run string) bool {
-	if c.private == nil {
-		return true
+// that device's key, and after that device's word ended no key opens it. The mark is the run's own, so it holds for every way to the
+// run, a session record that still names it too, whatever the device is by now.
+func (c *Caller) ReachesRun(run string) bool { return c.reachRun(run) == nil }
+
+func (c *Caller) reachRun(run string) error {
+	if c.private == nil || run == "" {
+		return nil
 	}
 	run = path.Base(path.Clean(run))
 	mark, err := c.private.book.Run(run)
 	if err != nil {
-		return false
+		return err //nolint:wrapcheck // the refusals ask which error it is
 	}
 	if mark != nil {
 		w, err := c.private.book.Word(mark.Device)
-		return err == nil && w != nil && w.ID == mark.ID && c.private.opens(w)
+		switch {
+		case err != nil:
+			return err //nolint:wrapcheck // as above
+		case w == nil || w.ID != mark.ID:
+			return errOver
+		case !c.private.opens(w):
+			return errKeyless
+		}
+		return nil
 	}
 	device, at, named := private.RunOf(run) // a launch's folder is there a moment before its record, which marks it
-	return !named || c.reachesSince(device, at)
+	if !named {
+		return nil
+	}
+	why := c.reach(device)
+	if why == nil || !errors.Is(why, errKeyless) {
+		return why
+	}
+	if w, err := c.private.book.Word(device); err == nil && w != nil && at.Before(w.Since) {
+		return nil // what it made before it was private is as open as it was
+	}
+	return why
 }
 
-// reachesSince is Reaches for what device made at a time: what it made before it was private is as open as it was. A zero time is one
-// nobody recorded.
-func (c *Caller) reachesSince(device string, at time.Time) bool {
-	if c.Reaches(device) {
-		return true
+// KeepsPrivate says whether device is private under the call's key now, and run, the one it is in, marked as made under that word: what
+// `up --private` asks last, before it says ok.
+func (c *Caller) KeepsPrivate(device, run string) bool {
+	if c.private == nil || soloName(device) {
+		return false
 	}
 	w, err := c.private.book.Word(device)
-	return err == nil && w != nil && !at.IsZero() && at.Before(w.Since)
+	if err != nil || w == nil || !c.private.opens(w) {
+		return false
+	}
+	mark, err := c.private.book.Run(path.Base(path.Clean(run)))
+	return err == nil && mark != nil && mark.ID == w.ID
 }
 
 // PrivateDevices are the names of the account's private devices; a handler shows only their number to a call without the key.
@@ -337,9 +432,20 @@ func (c *Caller) PrivateDevices() ([]string, error) {
 	return c.private.book.Devices() //nolint:wrapcheck // the book's own words
 }
 
-// MakePrivate makes device private under the call's key before its launch starts, and answers how to take that back for a launch
-// that never started (nil when it was private under this key already).
-func (c *Caller) MakePrivate(device string, now time.Time) (undo func(), f *Failure) {
+// StartsPrivate holds what device is, private or not, until its start has answered: `state clear --all --private` never ends the word
+// of a device that is starting, which would then be open, and none is given to it. The device may have become private since the call was
+// let through, so the key is asked for again.
+func (c *Caller) StartsPrivate(device string) (done func(), f *Failure) {
+	if c.private == nil || soloName(device) {
+		return func() {}, nil
+	}
+	done, err := c.private.book.Starting(device)
+	return c.held(device, done, err)
+}
+
+// MakesPrivate is StartsPrivate of a device that is private under the call's key from here on, before anything of its launch starts. The
+// word goes again with the last start of the device when no run was made under it (private.Book.StartingUnder).
+func (c *Caller) MakesPrivate(device string, now time.Time) (done func(), f *Failure) {
 	switch {
 	case c.private == nil:
 		return nil, Fail(ClassUsage, "this core keeps no private devices")
@@ -347,68 +453,79 @@ func (c *Caller) MakePrivate(device string, now time.Time) (undo func(), f *Fail
 		return nil, Fail(ClassPermission, "a private device is a person's to start: an agent's call cannot make one")
 	case c.private.key() == "":
 		return nil, Fail(ClassUsage, "--private needs the file of a key, which came with no key: update the frostline this was typed at")
-	case soloName(device) || pickedName.MatchString(device) || session.IsSessionDevice(device) || device == "auto" || device == "default":
-		f := Fail(ClassUsage, "a private device has a name of its own: not the device without --device, not an agent session's, and not one --device auto may pick (d1, d2)")
+	case !ownName(device):
+		f := Fail(ClassUsage, "a private device has "+ownNameIs)
 		f.Next = "frostline --device NAME up APP --private FILE"
 		return nil, f
 	}
-	word, err := c.private.book.Give(device, c.private.key(), now)
+	done, err := c.private.book.StartingUnder(device, c.private.key(), now)
+	return c.held(device, done, err)
+}
+
+// SharePrivate is StartsPrivate of device, a copy of from (a fork), which gets the word of from before anything is copied: a copy of a
+// private device is as private as it is. The word it gave stays until loosen: called when nothing of the copy is saved, it lets the word
+// go with the last start of the device, unless a run was made under it.
+func (c *Caller) SharePrivate(from, device string, now time.Time) (loosen, done func(), f *Failure) {
+	if !c.Private(from) {
+		done, f = c.StartsPrivate(device)
+		return func() {}, done, f
+	}
+	if !ownName(device) {
+		return nil, nil, Fail(ClassUsage, "a copy of a private device is private, so it has "+ownNameIs)
+	}
+	gave, done, err := c.private.book.StartingAs(from, device, now)
+	done, f = c.held(device, done, err)
+	return func() { c.private.book.Loosen(device, gave) }, done, f
+}
+
+// held is a start of device the book let in, or why it did not.
+func (c *Caller) held(device string, done func(), err error) (func(), *Failure) {
 	switch {
-	case errors.Is(err, private.ErrTaken) && c.Reaches(device):
-		return nil, nil
-	case errors.Is(err, private.ErrTaken):
-		return nil, PrivateFailure("device " + device + " is private")
+	case errors.Is(err, private.ErrEnding):
+		return nil, Fail(ClassBusy, "the saved data of device "+device+" is being erased: try again in a moment")
+	case errors.Is(err, private.ErrStarting):
+		f := Fail(ClassBusy, "device "+device+" is starting already, and not as a private device")
+		f.Next = "frostline --device " + device + " down, then the same command again"
+		return nil, f
 	case err != nil:
 		return nil, Fail(ClassDeviceFailed, "device "+device+" could not be made private, so it was not started: "+err.Error())
 	}
-	return func() {
-		if made, err := c.private.book.Made(word.ID); err == nil && !made { // no run, so nothing was saved under the word
-			_ = c.private.book.End(device, word.ID)
-		}
-	}, nil
-}
-
-// pickedName are the names the runtime gives devices by itself: --device auto and app add take dN, a hosted test tN.
-var pickedName = regexp.MustCompile(`^[dt][0-9]+$`)
-
-// SharePrivate gives device, a copy of from (a fork), the word of from, before anything is copied: a copy of a private device is as
-// private as it is. Nothing for a device that is not private.
-func (c *Caller) SharePrivate(from, device string) *Failure {
-	if !c.Private(from) {
-		return nil
-	}
-	if !c.Reaches(device) {
-		return PrivateFailure("device " + device + " is private")
-	}
-	if _, err := c.private.book.Share(from, device); err != nil && !errors.Is(err, private.ErrTaken) {
-		return Fail(ClassDeviceFailed, "device "+device+" could not be made private as "+from+" is, so nothing was copied: "+err.Error())
-	}
-	return nil
-}
-
-// StartsPrivate holds what device is, private or not, until its start has answered: `state clear --all --private` never ends the word
-// of a device that is starting, which would then be open.
-func (c *Caller) StartsPrivate(device string) (done func(), f *Failure) {
-	if c.private == nil || soloName(device) {
-		return func() {}, nil
-	}
-	done, ok := c.private.book.Starting(device)
-	if !ok {
-		return nil, Fail(ClassBusy, "the saved data of device "+device+" is being erased: try again in a moment")
+	if f := c.shutDevice(device); f != nil {
+		done()
+		return nil, f
 	}
 	return done, nil
 }
 
-// EndsPrivate keeps every start of device out while its data is erased and its word ends.
+// ownName says whether device is a name a private device may have: none the runtime gives a device by itself, which a later call would
+// be handed with what the private one saved.
+func ownName(device string) bool {
+	return !soloName(device) && device != "auto" && device != "default" && !session.IsSessionDevice(device) && !givenName.MatchString(device)
+}
+
+const ownNameIs = "a name of its own: not the device without --device, not an agent session's, and not one Frostline gives a device by itself (d1, t1, NAME-p1)"
+
+// givenName are the names the runtime gives devices by itself: --device auto and app add take dN, a hosted test tN, a prepared device
+// NAME-pN, and the two background steps of the kit theirs.
+var givenName = regexp.MustCompile(`^([dt][0-9]+|.*-p[0-9]|bgcache|bgls)$`)
+
+// EndsPrivate keeps every start of device out while its data is erased and its word ends. A device whose word could not be read is
+// refused: it may be an ordinary one, whose data nobody meant.
 func (c *Caller) EndsPrivate(device string) (done func(), f *Failure) {
 	if c.private == nil {
 		return func() {}, nil
 	}
-	done, ok := c.private.book.Ending(device)
-	if !ok {
+	if c.MaybePrivate(device) {
+		return nil, c.shutDevice(device)
+	}
+	done, err := c.private.book.Ending(device)
+	switch {
+	case errors.Is(err, private.ErrStarting):
 		f := Fail(ClassBusy, "device "+device+" is starting: end it first")
 		f.Next = "frostline --device " + device + " down"
 		return nil, f
+	case err != nil:
+		return nil, Fail(ClassBusy, "the saved data of device "+device+" is being erased by another call")
 	}
 	return done, nil
 }
@@ -419,10 +536,12 @@ func (c *Caller) EndPrivate(device string) error {
 		return nil
 	}
 	w, err := c.private.book.Word(device)
-	if err != nil {
-		return c.private.book.Drop(device) //nolint:wrapcheck // a word nobody can read guards nothing any more: the data is gone
-	}
-	if w == nil {
+	switch {
+	case errors.Is(err, private.ErrDamaged):
+		return c.private.book.Drop(device) //nolint:wrapcheck // it guards nothing any more: the data is gone
+	case err != nil:
+		return err //nolint:wrapcheck // the book's own words
+	case w == nil:
 		return nil
 	}
 	return c.private.book.End(device, w.ID) //nolint:wrapcheck // the book's own words
@@ -430,7 +549,7 @@ func (c *Caller) EndPrivate(device string) error {
 
 // MarkPrivateRun marks run as one of device's when device is private, before the run's record can be read.
 func (c *Caller) MarkPrivateRun(device, run string) error {
-	if !c.Private(device) {
+	if c.private == nil || soloName(device) {
 		return nil
 	}
 	w, err := c.private.book.Word(device)
