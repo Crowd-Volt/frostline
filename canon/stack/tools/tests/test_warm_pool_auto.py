@@ -1002,7 +1002,8 @@ class Refill(unittest.TestCase):
         self.assertEqual(ns["_pool_line_why"](90.0), "over the knee")
         fd = os.open(self.box.state / "LAUNCH.lock", os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
-        fcntl.flock(fd, fcntl.LOCK_EX)  # `up --device auto` took the device and stands in line itself
+        # `up --device auto` took the device and stands in line itself
+        fcntl.flock(fd, fcntl.LOCK_EX)
         self.box.line = None
         self.assertIn("another launch", ns["_pool_line_why"](5.0))
         fcntl.flock(fd, fcntl.LOCK_UN)

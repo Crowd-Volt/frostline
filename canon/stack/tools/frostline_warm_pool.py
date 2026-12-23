@@ -1418,7 +1418,8 @@ def _pool_refill_once(
                 return {"ok": True, "refilled": False, "why": why, "device": fl.DEVICE}
             try:
                 in_line = fl._pool_line_why(waited)
-            except BaseException:  # no room at all: the refill ends here, and so does its request
+            except BaseException:
+                # no room at all: the refill ends here, and so does its request
                 fl._pool_cancel_request()
                 raise
             if in_line:

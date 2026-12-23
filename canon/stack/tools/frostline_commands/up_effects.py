@@ -596,7 +596,8 @@ def reserve_launch(
     if host._DEV_ARG != "auto":  # under the lock; auto cleaned its slot as it took it
         host.clear_dead_session(host.read_session())
     waited = time.monotonic()
-    if not getattr(a, "_admitted", False):  # a refill waited in line before it took the device's locks
+    # a refill waited in line before it took the device's locks
+    if not getattr(a, "_admitted", False):
         host.admit_wait(  # lab 4 L4-0245 / DESIGN-density-6-admission: wait in line (checked again under CPUS.lock below)
             None,
             getattr(a, "queue", None),
