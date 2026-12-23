@@ -30,15 +30,16 @@ const (
 	ctrlMaxWork      = 2
 	ctrlWorkWait     = 3 * time.Second
 	ctrlCallBudget   = 25 * time.Second
+	ctrlFactsFresh   = 20 * time.Millisecond // a call that waited longer for its work slot asks for the session's record itself
 	ctrlDrainTimeout = 3 * time.Second
 	ctrlAttach       = 'A' // core -> supervisor: the one descriptor of this message is a new connection
 	ctrlServing      = 'U' // supervisor -> core: connections attached from now on are served
 	ctrlStopped      = 'D' // supervisor -> core: this server stopped (an exec back to Python); attach nothing until 'U'
 )
 
-// ctrlDispatch runs one observer or tap call: deadline covers every lock wait and mailbox search; cancelled turns true
-// when the server stops.
-type ctrlDispatch func(method string, p map[string]json.RawMessage, deadline time.Time, cancelled func() bool) (map[string]any, error)
+// ctrlDispatch runs one observer or tap call: session is what the core said of the session's record with the request (nil: ask
+// it); deadline covers every lock wait and mailbox search; cancelled turns true when the server stops.
+type ctrlDispatch func(method string, p map[string]json.RawMessage, session map[string]any, deadline time.Time, cancelled func() bool) (map[string]any, error)
 
 type ctrlServer struct {
 	dispatch ctrlDispatch
@@ -360,21 +361,26 @@ func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
 		result = map[string]any{"session": s.session}
 		if req.V >= 2 { // the request-ID log's identities, from the device (no work slot: no device I/O)
 			var ids map[string]any
-			if ids, err = s.dispatch("ping", nil, deadline, s.cancelled); err == nil {
-				result["v"], result["epoch"], result["generation"], result["plan"] = ctrlVersion, ids["epoch"], ids["generation"], ctrlPlanMethod
+			if ids, err = s.dispatch("ping", nil, req.Session, deadline, s.cancelled); err == nil {
+				result["v"], result["epoch"], result["generation"], result["plan"], result["facts"] =
+					ctrlVersion, ids["epoch"], ids["generation"], ctrlPlanMethod, ctrlFacts
 			}
 		}
 	case "seen", "tombstone": // the request-ID log: no device I/O, never queued behind taps
-		result, err = s.dispatch(req.Method, req.Params, deadline, s.cancelled)
+		result, err = s.dispatch(req.Method, req.Params, req.Session, deadline, s.cancelled)
 	case "present_wait":
 		after, _ := isUint(req.Params["after"])
 		ms, _ := isInt(req.Params["timeout_ms"], 1, 1000)
 		result = map[string]any{"count": s.presentWait(after, time.Duration(ms)*time.Millisecond)}
 	default:
+		arrived := time.Now()
 		wait := time.NewTimer(min(ctrlWorkWait, time.Until(deadline)))
 		select {
 		case s.work <- struct{}{}:
 			wait.Stop()
+			if time.Since(arrived) > ctrlFactsFresh { // the record may have changed while the call waited: it is read again
+				req.Session = nil
+			}
 		case <-wait.C:
 			out.Error = cfail("busy", "the device is serving other control calls; nothing was sent", nil)
 			return out
@@ -385,7 +391,7 @@ func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
 		}
 		result, err = func() (map[string]any, error) {
 			defer func() { <-s.work }() // released on a dispatcher panic too (REVIEW-1422 M4)
-			return s.dispatch(req.Method, req.Params, deadline, s.cancelled)
+			return s.dispatch(req.Method, req.Params, req.Session, deadline, s.cancelled)
 		}()
 	}
 	if a, ok := result["fd"].(attachedFD); ok { // a descriptor for the reply (frame.capture), not a result field

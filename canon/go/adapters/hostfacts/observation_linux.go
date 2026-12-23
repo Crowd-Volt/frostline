@@ -22,6 +22,7 @@ type ObservationSession struct {
 	state     string
 	device    model.DeviceID
 	identity  ctrl.Identity
+	control   ctrl.Client // to the session's control server, knowing what it takes
 	session   ControlSession
 	uid       uint32
 	// displayPoints reads the display unrotated (WithDisplayPoints).
@@ -40,8 +41,7 @@ func OpenObservation(ctx context.Context, state string, uid uint32, device model
 	if err != nil {
 		return nil, err
 	}
-	client := ctrl.Client{Dial: session.Endpoint.Dial}
-	identity, err := client.Ping(ctx)
+	identity, client, err := ctrl.Client{Dial: session.Endpoint.Dial, Facts: SessionFacts(owners, device, session.ID)}.Identify(ctx)
 	if errors.Is(err, ctrlchan.ErrNoChannel) || errors.Is(err, ctrlchan.ErrNotServing) {
 		return nil, fmt.Errorf("%w: %w", ErrNoControlSocket, err)
 	}
@@ -51,7 +51,7 @@ func OpenObservation(ctx context.Context, state string, uid uint32, device model
 	if identity.Session != session.Endpoint.Key {
 		return nil, ctrl.ErrStale
 	}
-	return &ObservationSession{state: state, device: device, session: session, identity: identity, uid: uid, owners: owners}, nil
+	return &ObservationSession{state: state, device: device, session: session, identity: identity, control: client, uid: uid, owners: owners}, nil
 }
 
 // LookHistoryKey fences caller-side image history to the resident generation.
@@ -75,8 +75,7 @@ func (s *ObservationSession) Check(ctx context.Context) error {
 	if err := s.checkHost(ctx); err != nil {
 		return err
 	}
-	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
-	identity, err := client.Ping(ctx)
+	identity, err := s.control.Ping(ctx)
 	if err != nil {
 		return fmt.Errorf("recheck resident observation session: %w", err)
 	}
@@ -99,7 +98,8 @@ func (s *ObservationSession) checkHost(ctx context.Context) error {
 
 // Tree reads the selected accessibility tree in the pinned resident generation.
 func (s *ObservationSession) Tree(ctx context.Context, all, hit bool) (validated.Validated[validated.Tree], error) {
-	client := ctrl.Client{Dial: s.session.Endpoint.Dial, SingleConnectionFence: true}
+	client := s.control
+	client.SingleConnectionFence = true
 	result, err := client.Tree(ctx, s.identity, all, hit)
 	if err != nil {
 		return validated.Validated[validated.Tree]{}, fmt.Errorf("read resident tree: %w", err)
@@ -217,7 +217,8 @@ func (s *ObservationSession) TreeCut() *observe.TreeCut { return s.cut }
 // WaitPresent waits for a new presentation in the pinned resident generation.
 // An unset result means the resident wait ended without a new presentation.
 func (s *ObservationSession) WaitPresent(ctx context.Context, after validated.PresentCount, timeoutMS uint16) (validated.Validated[validated.Presentation], error) {
-	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
+	client := s.control
+	client.SingleConnectionFence = true
 	count, err := client.PresentWait(ctx, s.identity, uint64(after), timeoutMS)
 	if err != nil {
 		return validated.Validated[validated.Presentation]{}, fmt.Errorf("wait for resident presentation: %w", err)
@@ -250,8 +251,7 @@ func (s *ObservationSession) Capture(ctx context.Context, opts ctrl.CaptureOptio
 		}
 		opts.Held = true
 	}
-	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
-	capture, err := ctrl.CaptureFrame(ctx, client.AttachmentExchange(ReceiveControlAttachment),
+	capture, err := ctrl.CaptureFrame(ctx, s.control.AttachmentExchange(ReceiveControlAttachment),
 		s.identity, model.DeviceID(s.session.ID), opts)
 	if err != nil {
 		return ctrl.Capture{}, fmt.Errorf("capture resident framebuffer: %w", err)

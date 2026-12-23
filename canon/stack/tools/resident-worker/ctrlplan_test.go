@@ -130,7 +130,7 @@ func TestPingAdvertisesThePlanMethod(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)
 	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
-	if r["plan"] != 1.0 || len(r) != 5 {
+	if r["plan"] != 1.0 || r["facts"] != 1.0 || len(r) != 6 {
 		t.Fatal(r)
 	}
 }
