@@ -225,7 +225,7 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   `inet frostline_cloud`, that matches the account's device slice, so the account's other programs still reach them. A connection is reset at
   once. Port 53 stays open, because the DNS server of some clouds has the same address. The service makes sure of the table before each
   device starts and every 30 seconds. It takes the table away when no device is left, and looks once more when it is stopped, so an older kit
-  finds nothing of it. **It needs nftables:** without `/usr/sbin/nft`, or when the kernel refuses the rules, devices start and can reach
+  that is installed while no device is up finds nothing of it. **It needs nftables:** without `/usr/sbin/nft`, or when the kernel refuses the rules, devices start and can reach
   the addresses. `frostline doctor` says so, and `journalctl -u frostline-nsd` has the reason at each start. There is no setting to allow
   the cloud's addresses.
 - **`/proc`.** Each tree mounts a procfs of its own with `hidepid=invisible`, so a device lists and reads only the processes it may ptrace
