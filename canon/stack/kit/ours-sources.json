@@ -1,7 +1,7 @@
 {
  "libFrostlineIndiumMetal.dylib": {
-  "pin": "eede6d02f6caf562a85cf8d36d7b03c55670dbd6dff6b3e56ce3fac8ffb56bc7",
-  "sources": "45df2ece32a84a0c4a1f66a3b0baaf72b3178ee0b90576d05fb6fa3d99d8872a"
+  "pin": "872f16471a324b92a911327fb43cdb0c75f872b4d20f540c4c6d5cd8e34fe20f",
+  "sources": "8091db225ca17c1477db0d6dd6e0503cf137c0c741b805c781d107ac85972495"
  },
  "libFrostlineNoMetalMap.dylib": {
   "pin": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
