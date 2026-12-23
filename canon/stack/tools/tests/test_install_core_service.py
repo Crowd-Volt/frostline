@@ -19,6 +19,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_runs  # noqa: E402
+
 KIT = Path(__file__).resolve().parents[2] / "kit"
 GO = Path(__file__).resolve().parents[3] / "go"
 LOCK = "/etc/frostline/core-switch.lock"
@@ -159,6 +162,13 @@ class TheStateStoreIsOneWay(unittest.TestCase):
         self.assertLess(refuse, pos('doit "Reconcile the background shared-cache job"'))
         self.assertLess(refuse, stop)
         self.assertLess(stop, held)
+        # each `down` of the standbys' end makes the core start the job again, so the job is ended after them, with nothing between
+        # it and the hold (12-23: the update was refused on the job it had ended 2 s earlier)
+        self.assertLess(
+            pos('doit "End the free warm-pool standbys" stop_free_standbys'),
+            pos('doit "Reconcile the background shared-cache job"'),
+        )
+        self.assertEqual(INSTALL[stop:held].count("doit "), 1)
         for later in (
             'doit "Stop runtime page prefetch"',
             'doit "Stop the running Frostline (once: unversioned kit)"',
@@ -497,9 +507,13 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             start = pos(f"{name}='") + len(f"{name}='")
             return INSTALL[start : INSTALL.index("'\n", start)]
 
-        site = INSTALL[pos('if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT=') :].split(
-            "\n", 2
-        )
+        site = [
+            INSTALL[pos(line) :].split("\n", 1)[0]
+            for line in (
+                'if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT=',
+                'doit "Hold the Frostline core for the switch" hold_core',
+            )
+        ]
         with tempfile.TemporaryDirectory() as d:
             calls, state = Path(d, "calls"), Path(d, "state")
             calls.touch()
@@ -846,13 +860,14 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self,
     ) -> None:
         """SEC-3084 F7: setup's order recordings (prewarm-order-*, -again too) launch with no device, as its prewarm does, and
-        are ended the same way; the cache build and launch-services prep (bgcache-*, lsprep-*) on the internal devices are never
-        counted. One list (KIT_JOBS) names them for every snippet that tells the kit's launches from a caller's."""
+        are ended the same way; the cache build, launch-services prep and first-keyboard profile (bgcache-*, lsprep-*, kbd-*) on
+        the internal devices are never counted. One list (KIT_JOBS) names them for every snippet that tells the kit's launches from a caller's."""
         names = [
             "prewarm-order-cde0fb0d-1797278938",
             "prewarm-order-again-cde0fb0d-1797278938",
             "bgcache-20261214T200427",
             "lsprep-20261214T200427",
+            "kbd-20261223T040041",
         ]
         rows: list[dict[str, object]] = [
             {"device": None, "state": "ready", "session": n} for n in names
@@ -875,9 +890,28 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 for n in names
             ],
         )
-        literal = r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}"
+        literal = r"(?:bgcache|lsprep|kbd)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}"
         self.assertEqual(INSTALL.count(literal), 1)
         self.assertEqual(INSTALL.count('os.environ.get("KIT_JOBS") or r"(?!)"'), 3)
+
+    def test_the_list_has_every_name_the_kit_gives_a_launch_of_its_own(self) -> None:
+        """12-23: the first-keyboard profile (kbd-*) was on no list, so an update that met it was refused as if a person's phone was
+        up. The names are read where the kit makes them; `frostline run list` leaves the same ones out."""
+        core = (KIT.parent / "tools/frostline_core.py").read_text()
+        kinds = set(re.findall(r"^ +o?name = '([a-z]+(?:-order)?)[-%]", core, re.M))
+        self.assertEqual(
+            kinds, {"bgcache", "kbd", "lsprep", "prewarm", "prewarm-order"}
+        )
+        start = pos("KIT_JOBS='") + len("KIT_JOBS='")
+        jobs = INSTALL[start : INSTALL.index("'\n", start)]
+        tails = {
+            "prewarm": "-20261214T180906-0a1b2c",
+            "prewarm-order": "-cde0fb0d-1797278938",
+        }
+        for kind in kinds:
+            name = kind + tails.get(kind, "-20261223T040041")
+            self.assertRegex(name, rf"\A(?:{jobs})\Z")
+            self.assertTrue(frostline_runs.is_internal(name), name)
 
     def test_a_name_off_the_list_or_no_list_at_all_is_the_accounts(self) -> None:
         """a session that only starts like a kit launch is the account's; and a classifier given no list (KIT_JOBS unset) calls
@@ -1395,6 +1429,19 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(job.wait(timeout=10), -15)  # SIGTERM, by its pidfd
         self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
         self.assertNotIn("start frostline-core.socket", ctl)
+
+    def test_the_cores_detached_cache_job_left_in_its_unit_is_ended(self) -> None:
+        """12-23: `_cache-build` waits up to 30 minutes for a quiet machine to record what is left; nothing of a switch waits for it"""
+        job = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/frostline.py",
+            "_cache-build",
+            "--reorder-only",
+        )
+        rc, _, out, held = self.hold(job)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+        self.assertEqual(job.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
 
     def test_the_old_kits_page_prefetch_left_in_its_unit_is_ended(self) -> None:
         """lab 8 12-14: a warm start's `readahead.py replay-order` outlived the prefetch stop and refused the restart"""

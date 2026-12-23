@@ -33,23 +33,39 @@ def _warming(session: dict[str, Any]) -> bool:
     return str(session.get("id")).startswith(ADD_WARM_UP)
 
 
-def share_the_box(host: Host, fd: int) -> None:
+OWN_FIRST_START_S = 180  # MEASURED 12-23: 60 to 90 s, order recording included; an uncached one on 4 CPUs up to 140 s
+
+
+def share_the_box(host: Host, fd: int) -> float:
     """a device's shared hold of the host LAUNCH.lock. A live solo session holds it exclusive until its down, so no wait ends
     it: the refusal comes at once (dogfood 12-14: a device `up` beside a solo session said nothing for 30 s, then busy). A solo
     launch that is starting or stopping, or a finishing background build, gets the bounded wait (L4-0160). L4-0247: the
-    refusal names the solo session and what ends it."""
+    refusal names the solo session and what ends it. The kit's own first start, during an install or an update, ends by itself:
+    it is waited for, and said. Answers the seconds waited."""
     try:
         host._launch_lock(fd, fcntl.LOCK_SH, timeout=0)
-        return
+        return 0.0
     except OSError:
         pass
+    if host.own_first_start():
+        started = time.monotonic()
+        print(
+            "frostline up: Frostline is updating: its own first start of the new kit is running, usually a minute; this one "
+            "goes on by itself after it",
+            file=sys.stderr,
+            flush=True,
+        )
+        with contextlib.suppress(OSError):
+            host._launch_lock(fd, fcntl.LOCK_SH, timeout=OWN_FIRST_START_S)
+            return time.monotonic() - started
     if not any(host._session_device(p) is None for p, _ in host.live_sessions()):
         try:
             host._launch_lock(fd, fcntl.LOCK_SH)
-            return
+            return 0.0
         except OSError:
             pass
     host.busy_solo_holds_box()
+    return 0.0
 
 
 def execute(a: argparse.Namespace, host: Host) -> Result:
@@ -610,7 +626,8 @@ def reserve_launch(
     ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them
         host_fd = os.open(host.HOST_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
         a._locks.append(host_fd)
-        share_the_box(host, host_fd)
+        held = share_the_box(host, host_fd)
+        waited, up_deadline = waited + held, up_deadline + held
     # Prune only stale, unused namespaces and keep every live session's namespace.
     keep = sorted(
         {

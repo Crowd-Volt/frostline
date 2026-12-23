@@ -3198,8 +3198,23 @@ def busy_another_launch(name, pid):
                pid=int(pid), user=user, why='A solo launch runs alone on the box.', next='ps -o pid,user,lstart,args -p %s' % pid)
 
 
+OWN_FIRST_START = re.compile(r'prewarm-(\d{8}T\d{6}-[0-9a-f]{6}|order(-again)?-[0-9a-f]{8}-\d{1,12})')   # cmd_prewarm's names, as install.sh's KIT_JOBS has them
+
+
+def own_first_start() -> dict | None:
+    """The kit's own first start (setup's prewarm or its order recording, on the whole box), when nothing else holds the box: it ends
+    by itself within minutes, so an `up` waits for it, and nobody is told to end it."""
+    solo = [x for p, x in live_sessions() if _session_device(p) is None]
+    return solo[0] if solo and all(OWN_FIRST_START.fullmatch(str(x.get('id'))) for x in solo) else None
+
+
 def busy_solo_holds_box():
     """L4-0247: a device `up` while the solo session holds the box (the host LAUNCH.lock exclusive)"""
+    if own := own_first_start():
+        ago = max(0, int(time.time() - float(own.get('t_up') or time.time())))
+        raise Fail('busy', f'Frostline is updating: its own first start of the new kit has run for {ago} s and is not done yet. Nothing is wrong and '
+                   'there is nothing to end; it ends by itself. Try again in a minute.', why='The first start of a new kit runs alone on the machine.',
+                   next='frostline wait --for cache-ready, then this command again')
     solo = [(p, x) for p, x in live_sessions() if _session_device(p) is None]
     if solo:
         h = _holder(*solo[0])

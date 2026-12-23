@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 
 	"frostline/api/wire"
 )
@@ -44,10 +45,71 @@ type Client struct {
 	// socket is gone). It is tried once per call, before the request is sent.
 	Wake   func(ctx context.Context) error
 	Socket string
+	// Switch is the lock an installer holds the core down with while it puts another kit in ("" is none): a call that meets it waits
+	// for the new core (afterSwitch), as the kit is in after some seconds.
+	Switch string
+}
+
+// SwitchLock is where install.sh holds every core of the box down for a switch (canon/stack/kit/install.sh CORE_HOLD_SH). It stays when
+// an install failed after the point of no return.
+const SwitchLock = "/etc/frostline/core-switch.lock"
+
+const (
+	switchWait  = 2 * time.Minute // MEASURED 12-23: the core is held for 8 to 15 s of an update
+	switchLook  = 500 * time.Millisecond
+	switchStale = 10 * time.Minute // a lock this old belongs to an install that did not finish
+)
+
+// ErrSwitching is a call that no core could answer because another kit is going in.
+var ErrSwitching = errors.New("another kit is going in")
+
+// switching is since when an installer holds the cores down, and whether one does.
+func switching(lock string) (time.Time, bool) {
+	info, err := os.Stat(lock)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
+}
+
+// afterSwitch waits for the core of the kit that is going in and dials it.
+func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer) (net.Conn, error) {
+	unfinished := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the installer again (it resumes)",
+		since.Local().Format("15:04"), ErrSwitching)
+	if time.Since(since) > switchStale {
+		return nil, unfinished
+	}
+	if said != nil {
+		_, _ = fmt.Fprintln(said, "frostline: Frostline is updating, the new kit is going in; this goes on by itself after it, usually within 20 s")
+	}
+	ctx, cancel := context.WithTimeout(ctx, switchWait)
+	defer cancel()
+	look := time.NewTicker(switchLook)
+	defer look.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, unfinished
+		case <-look.C:
+		}
+		if _, held := switching(c.Switch); held {
+			continue
+		}
+		var dialer net.Dialer
+		socket, err := dialer.DialContext(ctx, "unix", c.Socket)
+		if err == nil {
+			return socket, nil
+		}
+		if c.Wake != nil {
+			_ = c.Wake(ctx) // the installer starts the socket itself a moment later; the next look dials again
+		}
+	}
 }
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
-func DefaultClient() Client { return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket} }
+func DefaultClient() Client {
+	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock}
+}
 
 // CoreSocketPath is the account's core socket: $XDG_RUNTIME_DIR/frostline/core.sock (the runtime directory of the account's
 // session manager when the variable is unset).
@@ -75,6 +137,14 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 		if wakeErr := c.Wake(ctx); wakeErr == nil {
 			socket, err = dialer.DialContext(ctx, "unix", c.Socket)
 		}
+	}
+	if err != nil && c.Switch != "" {
+		if since, held := switching(c.Switch); held {
+			socket, err = c.afterSwitch(ctx, since, streams.Stderr)
+		}
+	}
+	if errors.Is(err, ErrSwitching) {
+		return wire.Exit{}, err
 	}
 	if err != nil {
 		return wire.Exit{}, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)

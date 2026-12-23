@@ -203,3 +203,110 @@ func listenTestSocket(ctx context.Context, path string) (net.Listener, error) {
 	}
 	return listener, nil
 }
+
+// TestACallMeetsASwitch is a call while an installer holds the core down: it says so, waits, and goes on with the new core.
+func TestACallMeetsASwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	folder := t.TempDir()
+	socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		if err := os.Remove(lock); err != nil {
+			done <- err
+			return
+		}
+		listener, err := listenTestSocket(ctx, socket)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = listener.Close() }()
+		done <- answerOnce(listener)
+	}()
+	var stderr bytes.Buffer
+	client := local.Client{Socket: socket, Switch: lock}
+	reply, err := client.Call(ctx, tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
+	if serverErr := <-done; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+	if err != nil || reply.Code != 0 {
+		t.Errorf("exit=%d, err=%v", reply.Code, err)
+	}
+	if said := stderr.String(); strings.Count(said, "\n") != 1 || !strings.Contains(said, "Frostline is updating") {
+		t.Errorf("said %q, want one line that Frostline is updating", said)
+	}
+}
+
+// TestAnInstallThatDidNotFinish is a call that meets a lock nobody releases: no wait, and the way out.
+func TestAnInstallThatDidNotFinish(t *testing.T) {
+	folder := t.TempDir()
+	lock := filepath.Join(folder, "core-switch.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	client := local.Client{Socket: filepath.Join(folder, "core.sock"), Switch: lock}
+	_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
+	if !errors.Is(err, local.ErrSwitching) || !strings.Contains(err.Error(), "run the installer again") {
+		t.Errorf("err = %v, want the way out of an unfinished install", err)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("said %q before the refusal", &stderr)
+	}
+}
+
+// TestTheSwitchLockIsTheInstallers holds the path to the one the installer makes.
+func TestTheSwitchLockIsTheInstallers(t *testing.T) {
+	installer, err := os.ReadFile("../../../stack/kit/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(installer, []byte("install -o root -g root -m 0644 /dev/null "+local.SwitchLock+"'")) {
+		t.Errorf("install.sh does not make %s", local.SwitchLock)
+	}
+}
+
+func tapCall() *wire.Call {
+	return &wire.Call{
+		V: wire.Version, ID: "test", Verb: "tap", Cwd: "/", Args: json.RawMessage("{}"),
+		Reply: wire.ReplyText, Output: wire.OutputJSON,
+	}
+}
+
+func answerOnce(listener net.Listener) error {
+	socket, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = socket.Close() }()
+	unix, ok := socket.(*net.UnixConn)
+	if !ok {
+		return errors.New("expected Unix socket")
+	}
+	conn, err := wire.NewServerConn(unix, time.Now().Add(3*time.Second))
+	if err != nil {
+		return err
+	}
+	for _, expected := range []wire.Type{wire.TCall, wire.TStdinEOF} {
+		frame, _, readErr := conn.Recv()
+		if readErr != nil {
+			return readErr
+		}
+		if frame.Type() != expected {
+			return fmt.Errorf("frame %s, want %s", frame.Type(), expected)
+		}
+	}
+	if err := conn.Send(wire.Accepted{Call: "test"}); err != nil {
+		return err
+	}
+	return conn.Send(wire.Exit{})
+}

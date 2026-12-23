@@ -278,10 +278,10 @@ for (doc,) in db.execute("SELECT doc FROM session_docs"):
     sb = s.get("standby") if isinstance(s, dict) else None
     if isinstance(sb, dict) and sb and not sb.get("claimed_at") and isinstance(s.get("id"), str):
         print(s["id"])'
-# The sessions the kit itself launches, by their exact names: the shared-cache build and the launch-services
-# prep (on the internal bgcache and bgls devices), setup's prewarm and its order recordings (no device). Every snippet below that tells
+# The sessions the kit itself launches, by their exact names: the shared-cache build, the launch-services
+# prep and the first-keyboard profile (on the internal bgcache and bgls devices), setup's prewarm and its order recordings (no device). Every snippet below that tells
 # the kit's own launches from a caller's reads this list from its environment (KIT_JOBS); without it nothing is the kit's.
-KIT_JOBS='(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}'
+KIT_JOBS='(?:bgcache|lsprep|kbd)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}'
 # stdin: the device list; argv[1]: the unclaimed standby sessions of the records. Prints "free DEVICE SESSION" for each free standby
 # up, "kit - SESSION" for each of the kit's own launches with no device (KIT_JOBS: setup's prewarm and order recordings), "up DEVICE
 # SESSION" for each other device up (? for a name that is not a plain word: it is never put on a command line).
@@ -2191,7 +2191,7 @@ install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
 # unit stopped", the restart refused on that leftover and the switch lock stayed, so the core was down until a reboot. The kit that
 # started the job is the one being replaced (a 4.38.38 box runs this installer), so the installer deals with it: after the stop it
 # waits for the unit's cgroup to empty (CORE_SETTLE_S; the retention pass's own budget is 20 s), then ends the account's own
-# `frostline.py _cache-kick` jobs and `readahead.py replay-order` page prefetches still in it (lab 8 12-14: a warm start's replay
+# `frostline.py _cache-kick` and `_cache-build` jobs and `readahead.py replay-order` page prefetches still in it (lab 8 12-14: a warm start's replay
 # outlived "Stop runtime page prefetch" and refused the restart the same way), each by a pidfd opened before its owner and command
 # line are checked (a reused pid is
 # never signalled), and waits CORE_END_S more. Anything else left, or a job that will not end, refuses the switch before anything was
@@ -2213,8 +2213,8 @@ for pid in pids:
             argv = f.read().split(b"\0")
         signal.pidfd_send_signal(fd, 0)   # still the process the pidfd holds: what was read is its
         ours = len(uids) == 4 and all(int(u) == uid for u in uids)
-        # the core own detached jobs: its cache kick (frostline.py _cache-kick) and its page prefetch (readahead.py replay-order)
-        job = any(a.endswith(b"/stack/tools/frostline.py") for a in argv) and b"_cache-kick" in argv \
+        # the core own detached jobs: its cache kick and cache job (frostline.py _cache-kick, _cache-build) and its page prefetch (readahead.py replay-order)
+        job = any(a.endswith(b"/stack/tools/frostline.py") for a in argv) and (b"_cache-kick" in argv or b"_cache-build" in argv) \
             or any(a.endswith(b"/stack/tools/readahead.py") for a in argv) and b"replay-order" in argv
         if ours and job:
             signal.pidfd_send_signal(fd, signal.SIGTERM)
@@ -2458,6 +2458,13 @@ if [ -n "$old_kit" ] && ! grep -q supervisor_ino "$old_kit/stack/tools/frostline
     else bad "devices up" "$acct's session records could not be read ($st): the switch to pidfs-inode records is refused"; exit 1; fi
   done <<< "$inode_accounts"
 fi
+# exit 3: devices are up (the only step that refuses so; callers can tell it from a failed install, rc 1)
+if [ "$UPGRADE" = 1 ]; then DOIT_RC=3 DOIT_NEXT="as the account named above, fix its runner folder, then this installer again (the core was not touched)" doit "Check each account's runner folder" move_runner_state check; fi
+[ "$PHASE" != apply ] || trap on_exit EXIT   # SEC-3084: from the guard on, any exit starts the first setups it ended again
+if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
+# After the standbys' end: each `down` makes the core start the job again for what it still has to record (order records, the first
+# keyboard). It then waits for a quiet machine, up to 30 minutes at no load, or runs a phone of its own, and a core with either in its
+# unit is not held: MEASURED 12-23, an update refused after 58 s with "end it by the pid above (kill PID)".
 if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
   # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
@@ -2471,10 +2478,6 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
   fi
   doit "Stop the old kit shared-cache warm-up" stop_old_cache_session "$RUN_STATE/frostline-agent" "$RUN_ACCOUNT" ""
 fi
-# exit 3: devices are up (the only step that refuses so; callers can tell it from a failed install, rc 1)
-if [ "$UPGRADE" = 1 ]; then DOIT_RC=3 DOIT_NEXT="as the account named above, fix its runner folder, then this installer again (the core was not touched)" doit "Check each account's runner folder" move_runner_state check; fi
-[ "$PHASE" != apply ] || trap on_exit EXIT   # SEC-3084: from the guard on, any exit starts the first setups it ended again
-if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
 doit "Hold the Frostline core for the switch" hold_core
 if [ "$UPGRADE" = 1 ]; then doit "Move the runner folder to STATE/launch" move_runner_state move; fi
 if [ "$UPGRADE" = 1 ]; then
@@ -3197,7 +3200,8 @@ fi
 [ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1
 ELAPSED=$(( $(date +%s) - T0 ))
 newver=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
-[ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"
+if [ "$UPGRADE" = 1 ] && [ "$KIT_DIR" = 1 ]; then echo "${G}${OKM}${N} ${B}Went back to ${newver:-the previous kit}${N}  ${D}(from ${curver:-the kit before}; your apps and their data are kept)${N}"
+elif [ "$UPGRADE" = 1 ]; then echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"; fi
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
 echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user service (systemctl --user status frostline-core).${N}"
 [ "$RUN_SETUP" = 1 ] || echo "  ${D}No iOS runtime yet (--no-setup): nothing runs until you run this installer again without it.${N}"

@@ -24,7 +24,7 @@ import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
-INTERNAL = ('prewarm-', 'bgcache-', 'prewarm-order-', 'lsprep-', 'cache-')   # the kit's own launches, not the caller's
+INTERNAL = ('prewarm-', 'bgcache-', 'prewarm-order-', 'lsprep-', 'kbd-', 'cache-')   # the kit's own launches, not the caller's
 LINE_MAX = 2000
 SCRUB_MAX = 65536   # a line is scrubbed whole (up to this) and cut to LINE_MAX after: a secret across the cut never shows its start
 REDACTED = '<redacted>'
