@@ -22,8 +22,9 @@ const LoadWindow = time.Second
 const loadFileLimit = 16 << 10
 
 // LoadReader samples the box and the account's own live launch units (DESIGN-density-6-admission PR 1: a readout, it decides
-// nothing). It reads /proc/stat, /proc/meminfo and /proc/pressure, and each unit's cpu.stat, memory.stat, memory.current
-// and cpu.pressure under the account's app.slice: host-owned counters only, no guest file.
+// nothing). It reads /proc/stat, /proc/meminfo and /proc/pressure, the cpu.pressure of the slice that holds the account's devices,
+// and each unit's cpu.stat, memory.stat, memory.current and cpu.pressure under the account's app.slice: host-owned counters only,
+// no guest file.
 type LoadReader struct {
 	// Sleep waits out the window (nil: sampler.Pause, which a ctx that ends early makes an error).
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -42,7 +43,7 @@ func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample
 	if err != nil {
 		return load.Sample{}, err
 	}
-	use0 := l.unitUsage(units)
+	use0, box0 := l.unitUsage(units), l.boxLimit()
 	now := l.Now
 	if now == nil {
 		now = time.Now
@@ -57,6 +58,9 @@ func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample
 		return load.Sample{}, err
 	}
 	out := load.Sample{Host: l.host(cpu0, cpu1, window)}
+	if box := l.boxLimit(); box.cpus > 0 && window > 0 && box.usec >= box0.usec {
+		out.Host.Busy = max(out.Host.Busy, min(1, round2((box.usec-box0.usec)/1e6/window/box.cpus)))
+	}
 	for _, u := range units {
 		if s, ok := l.unitSample(u, use0, window); ok {
 			out.Units = append(out.Units, s)
@@ -114,11 +118,39 @@ func (l *LoadReader) host(cpu0, cpu1 boxStat, window float64) load.Host {
 	mem, okMem := readPSI(filepath.Join(l.Roots.Proc, "pressure", "memory"))
 	h.CPUSome, h.CPUFull, h.MemSome, h.MemFull = cpu.some, cpu.full, mem.some, mem.full
 	h.PSIUnreadable = !okCPU || !okMem
+	devices, _ := readPSI(filepath.Join(devicecg.ManagerDir(l.Roots.Cgroup, uint64(l.UID)), "app.slice", devicecg.Slice, "cpu.pressure"))
+	h.DevicesCPUSome = devices.some // no device has run yet: no folder, no pressure
 	if b, err := readCapped(filepath.Join(l.Roots.Proc, "meminfo"), loadFileLimit); err == nil {
 		h.MemTotal = meminfoBytes(string(b), "MemTotal:")
 		h.MemAvailable = meminfoBytes(string(b), "MemAvailable:")
 	}
 	return h
+}
+
+// boxLimit is the CPU limit of the whole box and the CPU time it has used, when it runs under one: a container's own group is the top
+// of the cgroup tree it sees, and has a cpu.max; the top of a machine's own tree has none.
+type boxLimit struct{ cpus, usec float64 }
+
+func (l *LoadReader) boxLimit() boxLimit {
+	b, err := readCapped(filepath.Join(l.Roots.Cgroup, "cpu.max"), loadFileLimit)
+	if err != nil {
+		return boxLimit{}
+	}
+	f := strings.Fields(string(b)) // "QUOTA PERIOD" in microseconds, "max PERIOD" for none
+	if len(f) != 2 {
+		return boxLimit{}
+	}
+	quota, ok := number(f[0])
+	period, okPeriod := number(f[1])
+	stat, err := readCapped(filepath.Join(l.Roots.Cgroup, "cpu.stat"), loadFileLimit)
+	if !ok || !okPeriod || err != nil || quota <= 0 || period <= 0 {
+		return boxLimit{}
+	}
+	use, ok := keyed(string(stat), "usage_usec")
+	if !ok {
+		return boxLimit{}
+	}
+	return boxLimit{cpus: quota / period, usec: use}
 }
 
 func (l *LoadReader) unitDir(unit string) string {

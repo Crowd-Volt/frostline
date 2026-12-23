@@ -3,6 +3,7 @@ package hostfacts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,6 +29,8 @@ func newLoadBox(t *testing.T) *loadBox {
 	root := t.TempDir()
 	b := &loadBox{t: t, roots: ProcRoots{Proc: filepath.Join(root, "proc"), Cgroup: filepath.Join(root, "cg")}, uid: 1001}
 	b.write("proc/pressure/cpu", "some avg10=74.10 avg60=70.00 avg300=50.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+	b.write("cg/user.slice/user-1001.slice/user@1001.service/app.slice/app-frostline.slice/cpu.pressure",
+		"some avg10=0.04 avg60=0.20 avg300=0.10 total=9\nfull avg10=0.01 avg60=0.00 avg300=0.00 total=1\n")
 	b.write("proc/pressure/memory", "some avg10=1.50 avg60=0.10 avg300=0.00 total=1\nfull avg10=0.75 avg60=0.00 avg300=0.00 total=1\n")
 	b.write("proc/meminfo", "MemTotal:       32505856 kB\nMemFree:  100 kB\nMemAvailable:   20131840 kB\n")
 	b.stat(1000, 800)
@@ -95,7 +98,7 @@ func TestALoadReadingTakesTheWindowsDeltas(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := s.Host
-	if h.VCPUs != 8 || h.Busy != 0.94 || h.CPUSome != 74.1 || h.CPUFull != 0 || h.MemSome != 1.5 || h.MemFull != 0.75 || h.PSIUnreadable {
+	if h.VCPUs != 8 || h.Busy != 0.94 || h.CPUSome != 74.1 || h.DevicesCPUSome != 0.04 || h.CPUFull != 0 || h.MemSome != 1.5 || h.MemFull != 0.75 || h.PSIUnreadable {
 		t.Fatalf("host %+v", h)
 	}
 	if h.MemTotal != 32505856<<10 || h.MemAvailable != 20131840<<10 {
@@ -114,6 +117,35 @@ func TestALoadReadingTakesTheWindowsDeltas(t *testing.T) {
 	}
 }
 
+// A container started with a CPU limit shows the machine's CPUs in /proc/stat: at its limit of 2 CPUs on an idle box of 8 it is full,
+// not a quarter busy. The machine's own share counts when it is the larger, and a group with no limit changes nothing.
+func TestAContainersCPULimitIsTheBoxItIsBusyOf(t *testing.T) {
+	for name, tc := range map[string]struct {
+		limit string
+		idle  int64   // of 1000 jiffies in the window
+		used  float64 // CPU seconds of the container in the window of 2 s
+		want  float64
+	}{
+		"at its limit":                 {limit: "200000 100000", idle: 750, used: 4, want: 1},
+		"half of its limit":            {limit: "200000 100000", idle: 875, used: 2, want: 0.5},
+		"the machine below it is full": {limit: "200000 100000", idle: 30, used: 1, want: 0.97},
+		"more than its limit by a bit": {limit: "200000 100000", idle: 740, used: 4.1, want: 1},
+		"no limit":                     {limit: "max 100000", idle: 750, used: 4, want: 0.25},
+		"not to be read":               {limit: "200000", idle: 750, used: 4, want: 0.25},
+	} {
+		b := newLoadBox(t)
+		b.write("cg/cpu.max", tc.limit+"\n")
+		b.write("cg/cpu.stat", "usage_usec 7000000\nuser_usec 1\n")
+		s, err := b.reader(func() {
+			b.stat(2000, 800+tc.idle)
+			b.write("cg/cpu.stat", fmt.Sprintf("usage_usec %.0f\nuser_usec 1\n", 7e6+1e6*tc.used))
+		}).Sample(t.Context(), nil)
+		if err != nil || s.Host.Busy != tc.want {
+			t.Errorf("%s: busy %v (%v), want %v", name, s.Host.Busy, err, tc.want)
+		}
+	}
+}
+
 // A reading at once has all that is read at one moment, and 0 where only a window tells.
 func TestALoadReadingAtOnceWaitsForNoWindow(t *testing.T) {
 	b := newLoadBox(t)
@@ -123,7 +155,7 @@ func TestALoadReadingAtOnceWaitsForNoWindow(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 	h, a := s.Host, s.Units[0]
-	if h.VCPUs != 8 || h.CPUSome != 74.1 || h.MemAvailable != 20131840<<10 || h.Busy != 0 || h.WindowS != 0 {
+	if h.VCPUs != 8 || h.CPUSome != 74.1 || h.DevicesCPUSome != 0.04 || h.MemAvailable != 20131840<<10 || h.Busy != 0 || h.WindowS != 0 {
 		t.Fatalf("host %+v", h)
 	}
 	if a.AnonBytes != 2029060096+209715200 || a.WaitAvg10 != 14.8 || a.Cores != 0 {
