@@ -30,9 +30,13 @@ The kit's core is built by `build/core_public.py`, run from the Frostline source
    writes the kit's `core/core.json`, which names the series digest (`build/core_record.py` writes the records;
    `build/tpidrro_rows.py` checks the table that ties `libsystem_kernel.dylib` to the `libsystem_pthread.dylib` built here).
 
-A second builder, `build/build_canon3.py`, builds the same seven files from the same series with the compile and link
-commands of an earlier, non-CMake build. Each release compares the two cores' exported and imported symbols
-(`core/route_drift.json` in the kit) and is refused on any difference. Its core is not the one the kit ships.
+Each release builds the core twice by these steps, in two folders and with different numbers of jobs, and is refused when
+the two differ in any exported or imported symbol. It is also compared with the core of the release before: every symbol
+that came or went is named with its reason in the Frostline source's `canon/darling/core-changes.json`. The kit carries
+the result (`core_check` in `stack/core.json`).
+
+An earlier, non-CMake builder of the same seven files is `build/build_canon3.py`. It needs folders of an old build
+machine, and no release uses it.
 
 No artifact of this kit is built from an earlier "o2" build tree; the name survives only in
 `build/base-o2-overrides.diff`, the base's own source delta.
@@ -61,7 +65,7 @@ No artifact of this kit is built from an earlier "o2" build tree; the name survi
   rebuild the base and compose, build and record the core (steps 1 to 4).
 - `build/base.json`, `build/base-o2-overrides.diff`, `build/superseded.json`, `build/series-at.json`: the records and the
   delta those scripts read (steps 1 and 2).
-- `build/build_canon3.py`: the second builder, compared with the first on every release.
+- `build/build_canon3.py`: the earlier builder (see above).
 - `build/darling_series.py`: the registry of the series (what each change does, why, and its evidence).
 - `build/export_split.sh`: how a Darling tree's commits are written out as series patches.
 
