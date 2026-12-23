@@ -998,12 +998,12 @@ print(page.warden.returncode, flush=True)
         finally:
             if fd is not None:
                 os.close(fd)
+        assert p.stdout is not None
+        warden = int(p.stdout.readline() or 0)
+        self.addCleanup(lambda: self.assertTrue(wait_for(lambda: state(warden) in (None, 'Z', 'X'), 10), 'the helper outlives its phone'))
         self.addCleanup(lambda: [f.close() for f in (p.stdin, p.stdout) if f])
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
-        assert p.stdout is not None
-        warden = int(p.stdout.readline())
-        self.addCleanup(lambda: self.assertTrue(wait_for(lambda: state(warden) in (None, 'Z', 'X'), 10), 'the helper outlives its phone'))
         return p, warden
 
     def held(self) -> bool:
@@ -1051,6 +1051,22 @@ print(page.warden.returncode, flush=True)
             self.assertTrue(wait_for(lambda: not self.held(), 10, 0.0005))
             took.append(time.monotonic() - t0)
         self.assertLess(sorted(took)[7], 0.03, took)   # a Python that starts first took 80 ms; the median: this machine may be busy
+
+    def test_it_waits_for_the_page_to_itself(self) -> None:
+        """two that wait for one page never read and write it at the same time: the lock is an exclusive one"""
+        self.page.touch(0o600)
+        fd, own = (os.open(self.page, os.O_RDONLY | os.O_CLOEXEC) for _ in range(2))
+        self.addCleanup(os.close, own)
+        fcntl.flock(own, fcntl.LOCK_SH)
+        p = subprocess.Popen([str(worker_binary()), 'clock-hold', str(fd), '-1', str(fd), ''], pass_fds=[fd])
+        os.close(fd)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM, 10))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            p.wait(0.5)
+        fcntl.flock(own, fcntl.LOCK_UN)
+        self.assertEqual(p.wait(10), 0)
 
     def test_it_writes_what_the_python_part_writes(self) -> None:
         source = re.search(r"^    WARDEN = r'''\n(.*?)^        '''$", self.RUN_PY.read_text(), re.M | re.S)
