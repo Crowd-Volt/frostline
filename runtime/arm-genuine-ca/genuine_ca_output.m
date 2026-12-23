@@ -546,6 +546,10 @@ static int cvdmg_contains(const int32_t o[4],const int32_t i[4]) {
 static BOOL at(const void *function,const void *base,uintptr_t offset) {
     Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base && fl_cached_at(base,offset,function);
 }
+/* for a method the phone draws without: a wrong row leaves that part off, and the phone starts */
+static BOOL atOptional(const void *function,const void *base,uintptr_t offset) {
+    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base && fl_cached_there(base,offset,function);
+}
 static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
                    const void *base,uintptr_t offset) {
     Method m=cls?class_getClassMethod(c,sel_registerName(sel)):class_getInstanceMethod(c,sel_registerName(sel));
@@ -1447,14 +1451,14 @@ static int cvNativeRecording(void) {
     /* L4-0027: optional; pacing stays off when any of the four is not at its pinned 23F77 offset */
     *(void **)&_pcById=dlsym(_image,"CARenderContextById");*(void **)&_pcChanged=dlsym(_image,"CARenderContextGetChangedSeed");
     *(void **)&_pcCommit=dlsym(_image,"CARenderContextGetCommitSeed");*(void **)&_pcRelease=dlsym(_image,"CARenderRelease");
-    _pcReady=at((const void *)_pcById,_base,0xa7e08) && at((const void *)_pcChanged,_base,0xa7e84) &&
-        at((const void *)_pcCommit,_base,0xa7e7c) && at((const void *)_pcRelease,_base,0xa7d30);
+    _pcReady=atOptional((const void *)_pcById,_base,0xa7e08) && atOptional((const void *)_pcChanged,_base,0xa7e84) &&
+        atOptional((const void *)_pcCommit,_base,0xa7e7c) && atOptional((const void *)_pcRelease,_base,0xa7d30);
     /* lab 3 v171 quiet tick: the commit wake. CARenderNotificationAddObserver(name, object, callback, context) at its pinned
      * 23F77 offset (+0xa83f0: mov w4,#0; b CA::Render::add_observer); a NULL object observes every context. Refused: the
      * every-period clock stays. */
     if(_pcReady && cvPacingMode()==2 && cvQuietEnabled()){
         void (*addObs)(uint32_t,void *,void (*)(void *,void *,void *),void *)=dlsym(_image,"CARenderNotificationAddObserver");
-        if(at((const void *)addObs,_base,0xa83f0)){addObs(0,NULL,cvCommitObserved,NULL);cvQuietReady=1;}
+        if(atOptional((const void *)addObs,_base,0xa83f0)){addObs(0,NULL,cvCommitObserved,NULL);cvQuietReady=1;}
         fprintf(stderr,"frostline-pacing quiet %s\n",cvQuietReady?"on (commit, input and /frames wakes)":"refused: no pinned CARenderNotificationAddObserver");
     }
     _renderDisplayLayer=(CVRenderDisplayLayer)dlsym(_image,"CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags");
