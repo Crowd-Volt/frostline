@@ -65,6 +65,22 @@ func TestAnInputsGoneNeedsTheWholeScreen(t *testing.T) {
 	}
 }
 
+// A tap where the app took no touches says so when what it should do did not come.
+func TestAFailedExpectationSaysThatTheAppTookNoTouches(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{readTakes: 100 * time.Millisecond, screens: []ports.Screen{navTo("Alpha")}}
+	a := newAround(o, "tap")
+	expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Visible: []string{"Beta"}, Timeout: seconds(1)})
+	if refused != nil || expecting == nil {
+		t.Fatal(refused)
+	}
+	found := expecting.Check(t.Context(), &service.InputDone{TouchesOff: "the app took no touches there"})
+	if printed := a.stdout.String(); found.Failed == nil || !strings.Contains(printed, `"touches_off":"the app took no touches there"`) ||
+		!strings.Contains(printed, "; the app took no touches there\"") {
+		t.Fatalf("%+v %s", found, printed)
+	}
+}
+
 // A part that was not read makes one screen look like two: --navigated holds only for what no unread part can explain.
 func TestAnUnreadPartIsNotAnotherScreen(t *testing.T) {
 	t.Parallel()

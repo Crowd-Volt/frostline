@@ -319,6 +319,11 @@ class Room(Tree):
         self.assertEqual(self.budget(argv=['--part', 'lint']), PC.MEM_MAX)
         self.assertEqual(self.budget(argv=['--part', 'go-race-1']), PC.OVERLAP_MEM_MAX)
         self.assertEqual(PC.scratch_default(PC.PART_MEM_MAX), PC.SCRATCH_MAX)   # nothing it writes grew
+        # nilaway takes 5.3 GB and runs in go-rest: the cap of the other Go parts would leave it none to spare
+        self.assertEqual(self.budget(argv=['--part', 'go-rest']), PC.REST_MEM_MAX)
+        self.assertEqual(self.budget(argv=['--part', 'go-rest'], paths=['README.md']), PC.MEM_MAX)   # it has nothing to run
+        self.assertGreater(PC.size_arg(PC.REST_MEM_MAX), 1.5 * 5.3e9)
+        self.assertEqual(PC.scratch_default(PC.REST_MEM_MAX), PC.OVERLAP_SCRATCH_MAX)
         self.assertGreater(PC.size_arg(PC.PART_MEM_MAX), PC.size_arg(PC.MEM_MAX))
 
     def test_the_side_modules_lint_alone_keeps_the_ordinary_budget(self):
@@ -543,6 +548,7 @@ class Gate(unittest.TestCase):
                 mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
                 mock.patch.object(self.G, 'goru_source', return_value=Path('/cache/goru-source-x')), \
                 mock.patch.object(self.G, 'memory_headroom', return_value=room), \
+                mock.patch.object(self.G, 'fuzz_targets', return_value=[('frostline/p', 'FuzzOne')]), \
                 mock.patch.object(self.G, 'run', stand_in), \
                 mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
             for knob in GATE_KNOBS:   # the caller's (a release line, a quieter check) are not the test's; patch.dict puts them back
@@ -604,7 +610,7 @@ class Gate(unittest.TestCase):
 
     def test_the_lint_lane_lints_each_go_module_beside_canon_go_in_its_folder_with_the_one_config(self):
         config = self.G.ROOT / '.golangci.yml'
-        for mode, canon_go in (('lint', True), ('all', True), ('modules', False)):
+        for mode, canon_go, nilaway in (('lint', True, True), ('all', True, True), ('golangci', True, False), ('modules', False, False)):
             ran = self.gate({'FROSTLINE_GORU_TESTS': '0'}, mode)
             for module in self.G.LINT_MODULES:
                 folder = self.G.ROOT.parent / module
@@ -619,7 +625,7 @@ class Gate(unittest.TestCase):
             self.assertTrue(any(r.startswith('go mod edit -replace=github.com/caffeineduck/goru=/cache/goru-source-x ') for r in ran))
             self.assertEqual(any(r.endswith('golangci-lint run ./...') for r in ran), canon_go, mode)   # canon/go itself
             self.assertEqual(any(r.endswith(f'-include-pkgs=frostline -include-errors-in-files=/ ./... @{self.G.ROOT}') for r in ran),
-                             canon_go, mode)
+                             nilaway, mode)
             self.assertEqual(any('go test' in r or 'go vet' in r for r in ran), mode == 'all', mode)
 
     def test_nilaway_scopes_each_module_to_the_path_its_go_mod_declares(self):
@@ -689,14 +695,16 @@ class Gate(unittest.TestCase):
         Path(args[2]).write_bytes(b'worker')
         return self.goru_output
 
-    def worker_step(self, env, answer=None, listed=''):
+    def worker_step(self, env, answer=None, listed='', manager=True):
         """The jail lane alone -> (build.sh's environment or None, the step of the real worker's tests as (args, env) or None, what was said).
-        ANSWER: what its `go test -json` says, else every test passes."""
+        ANSWER: what its `go test -json` says, else every test passes. MANAGER: this user has a systemd of their own."""
         seen = {}
 
         def run(*args, env, capture=False, tee=False, events=None):
             if args[:2] == ('go', 'list'):
                 return listed
+            if args[0] == 'systemd-run' and not manager:
+                raise subprocess.CalledProcessError(1, args)
             if 'goru-worker/build.sh' in str(args[1]):
                 seen['build'] = env
                 return self.built_worker(args)
@@ -730,15 +738,23 @@ class Gate(unittest.TestCase):
         self.assertIn('skips: 0 of ', self.said)
 
     def test_a_change_that_reaches_a_package_of_theirs_runs_them_without_the_jails_suite(self):
-        listed = ''.join(f'{self.G.ROOT / p}\tfrostline/{p}\t{imports}\t\n' for p, imports in (
+        # (cmd/frostline as it is: a test of its reads the Go tree, so the race run takes the package for every Go change)
+        reads = 'hidden_commands_test.go'
+        self.assertRegex((self.G.ROOT / 'cmd/frostline' / reads).read_text(), self.G.TREE_READER)
+        listed = ''.join(f'{self.G.ROOT / p}\tfrostline/{p}\t{imports}\t{reads}\n' for p, imports in (
             ('wire', ''), ('codemode/run', 'frostline/wire'), ('cli/coderun', ''), ('cmd/frostline', ''), ('other', '')))
         off = {'FROSTLINE_GORU_TESTS': '0'}
         build, (args, _env, _worker, _pin) = self.worker_step({**off, 'FROSTLINE_GO_RACE_DIRS': 'wire'}, listed=listed)
         self.assertEqual((build['FROSTLINE_GORU_TEST'], [a for a in args if a.startswith('./')]), ('0', ['./codemode/run']))
         self.assertEqual(self.worker_step({**off, 'FROSTLINE_GO_RACE_DIRS': 'other'}, listed=listed), (None, None))
         self.assertIn("the real worker's tests not run", self.said)
-        _, (args, _env, _worker, _pin) = self.worker_step(off)   # every package: a release, or an input of the whole gate changed
-        self.assertEqual(len([a for a in args if a.startswith('./')]), len(self.G.worker_tests()))
+        for more in ({}, {'FROSTLINE_GO_RACE_DIRS': 'other moved'}):   # every package: a release, or an input of the whole gate changed; a folder that is no package
+            _, (args, _env, _worker, _pin) = self.worker_step({**off, **more}, listed=listed)
+            self.assertEqual(len([a for a in args if a.startswith('./')]), len(self.G.worker_tests()), more)
+
+    def test_a_machine_without_a_systemd_user_manager_is_told_so_before_anything_is_built(self):
+        with self.assertRaisesRegex(ValueError, 'need a systemd user manager, .* enable-linger'):
+            self.worker_step({'FROSTLINE_GORU_TESTS': '1'}, manager=False)
 
     def test_one_of_them_that_skips_or_does_not_run_is_red_there(self):
         one = 'TestGoruContainedWorker'
@@ -765,6 +781,23 @@ class Gate(unittest.TestCase):
         (folder.parent / 'c_test.go').write_text('package a\n\nfunc TestElsewhere(t *testing.T) { mid(t) }\n')
         self.assertEqual(self.G.worker_tests(self.tmp / 'go'), {'frostline/a/b': ['TestReads', 'TestThrough']})
 
+    def race(self, rows, listing=''):
+        """The race run alone, over one package: what it prints when `go test -json` says ROWS and `go list` says LISTING."""
+        said = []
+
+        def run(*args, env, capture=False, cwd=None, tee=False, events=None):
+            said.append(events(rows) if events else '')
+            return said[-1] or listing
+        with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
+                mock.patch.object(self.G, 'typescript_compiler', return_value=Path('/cache/tsc')), \
+                mock.patch.object(self.G, 'race_shards', return_value=[['frostline/codemode/run']]), \
+                mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
+                mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.tmp), 'FROSTLINE_GO_RACE_SHARD': '1/1'}, clear=False):
+            for knob in GATE_KNOBS:
+                os.environ.pop(knob, None)
+            self.quiet(lambda: self.G.check('race'))
+        return ''.join(said)
+
     def test_the_race_run_says_what_skipped_and_is_red_for_a_worker_test_the_jail_lane_does_not_know(self):
         def answer(name, words):
             row = {'Package': 'frostline/codemode/run', 'Test': name}
@@ -772,24 +805,11 @@ class Gate(unittest.TestCase):
                     json.dumps({'Package': 'frostline/codemode/run', 'Action': 'output', 'Output': 'ok  \tfrostline/codemode/run\t1.0s\n'}),
                     json.dumps({'Package': 'frostline/codemode/run', 'Action': 'pass'})]
 
-        def race(rows):
-            said = []
-
-            def run(*args, env, capture=False, cwd=None, tee=False, events=None):
-                said.append(events(rows) if events else '')
-                return said[-1]
-            with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
-                    mock.patch.object(self.G, 'typescript_compiler', return_value=Path('/cache/tsc')), \
-                    mock.patch.object(self.G, 'race_shards', return_value=[['frostline/codemode/run']]), \
-                    mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
-                    mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.tmp), 'FROSTLINE_GO_RACE_SHARD': '1/1'}, clear=False):
-                for knob in GATE_KNOBS:
-                    os.environ.pop(knob, None)
-                self.quiet(lambda: self.G.check('race'))
-            return ''.join(said)
+        race = self.race
         missing = 'requires a built frostline-goru worker (FROSTLINE_TEST_GORU)'
         said = race(answer('TestGoruContainedWorker', missing))   # the jail lane runs that one
         self.assertIn(f'ok  \tfrostline/codemode/run\t1.0s\nGo gate: skips: 1 of 1 tests of the race run did not run: 1 x {missing}\n', said)
+        race(answer('TestGoruContainedWorker/a_part', missing))   # and all of its parts
         self.assertIn('did not run: 1 x no room in …, … of …', race(answer('TestNew', 'no room in /tmp/x, 3 of 12')))
         with self.assertRaisesRegex(ValueError, 'frostline/codemode/run.TestNew skipped for want of the Code Mode worker'):
             race(answer('TestNew', missing))
@@ -801,6 +821,8 @@ class Gate(unittest.TestCase):
                 row('output', 'TestA', '--- PASS: TestA (0.00s)\n'), row('pass', 'TestA'), row('output', output='PASS\n'),
                 row('output', output='ok  \tfrostline/a\t0.1s\n'), row('pass')]
         self.assertEqual(self.G.read_events(good), ('ok  \tfrostline/a\t0.1s\n', {}, {('frostline/a', 'TestA')}))
+        none = '?   \tfrostline/b\t[no test files]\n'
+        self.assertEqual(self.G.read_events([row('output', output=none, package='frostline/b'), row('skip', package='frostline/b')]), (none, {}, set()))
         # a race report is booked to a test that passed; the package failed, so it shows
         bad = [row('output', 'TestA', '=== RUN   TestA\n'), row('output', 'TestA', 'WARNING: DATA RACE\n'), row('output', 'TestA', '--- PASS: TestA (0.00s)\n'),
                row('pass', 'TestA'), row('output', 'TestB', '--- FAIL: TestB (0.00s)\n'), row('fail', 'TestB'), row('output', output='FAIL\tfrostline/a\t0.1s\n'), row('fail')]
@@ -817,6 +839,9 @@ class Gate(unittest.TestCase):
             text = self.G.Steps()(str(fake), 'test', './a', env=dict(os.environ), tee=True, events=lambda lines: self.G.read_events(lines)[0])
         self.assertEqual(text, 'test -json ./a ')
         self.assertTrue(out.getvalue().startswith(f'Go gate: {fake} test ./a\n'), out.getvalue())
+        fake.write_text(fake.read_text() + 'exit 1\n')
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError):
+            self.G.Steps()(str(fake), 'test', './a', env=dict(os.environ), tee=True, events=lambda lines: self.G.read_events(lines)[0])
 
     def test_a_skipped_test_or_a_missing_corpus_fails_the_jails_suite(self):
         for output, want in (('--- SKIP: TestLandlockAloneDeniesFilesTCPAndPtrace (0.00s)\n--- PASS: TestRVGORUX (1s)\n',
@@ -856,7 +881,7 @@ class Gate(unittest.TestCase):
             ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
             for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
                          'go test -race -shuffle=on ' + ' '.join(self.G.test_processes({})) + ' -skip ' + self.G.norace_pattern(self.G.NORACE_TESTS)
-                         + ' ./...', 'go test -json -list=^Fuzz ./...'):
+                         + ' ./...', 'go test -run=^$ -fuzz=^FuzzOne$ -fuzztime=50000x -parallel=2 frostline/p'):
                 self.assertIn(want, ran, (parallel, want))
 
     def test_a_change_runs_the_norace_set_without_the_detector_and_a_release_runs_it_there_and_everything_under_it(self):
@@ -1055,7 +1080,10 @@ class Gate(unittest.TestCase):
             self.assertEqual(any('go-pins.sh' in r for r in ran), runs, value)
 
     def test_every_fuzz_target_runs_its_full_count_one_at_a_time_or_several(self):
-        listing = ''.join('{"Action":"output","Package":"p/%d","Output":"Fuzz%s\\n"}\n' % (i, n) for i, n in enumerate('ABCDE'))
+        for i, n in enumerate('ABCDE'):
+            (self.tmp / f'p{i}').mkdir()
+            (self.tmp / f'p{i}/a_test.go').write_text(f'package p\n\nfunc Fuzz{n}(f *testing.F) {{\n}}\n')
+        listing = ''.join(f'{self.tmp}/p{i}\tp/{i}\t\ta_test.go\n' for i in range(5))
         for at_once in (1, 2, 8):
             ran = []
 
@@ -1070,6 +1098,20 @@ class Gate(unittest.TestCase):
             self.assertEqual(sorted((a[3], a[4], a[5], a[6]) for a in ran),
                              [('-fuzz=^Fuzz%s$' % n, '-fuzztime=1234x', '-parallel=2', 'p/%d' % i)
                               for i, n in enumerate('ABCDE')], at_once)
+        with mock.patch.object(self.G, 'run', mock.MagicMock(return_value='')), self.assertRaisesRegex(ValueError, 'no fuzz target found'):
+            self.G.fuzz({}, 1234)
+
+    def test_the_fuzz_targets_are_read_from_the_source_and_the_race_run_is_red_for_one_that_is_not_seen(self):
+        """until 2026-12-23 `go test -list` built all 139 test binaries for these names, 32 to 34 s"""
+        (self.tmp / 'a_test.go').write_text('package a\n\nfunc FuzzA(f *testing.F) {\n}\n\nfunc Fuzz(f *testing.F) {\n}\n\n// func FuzzNo(f *testing.F) {\nfunc fuzzHelp(f *testing.F) {\n}\n\n'
+                                            'func Fuzzy(f *testing.F) {\n}\n\nfunc Fuzz_b(\n\tf *testing.F) {\n}\n')
+        (self.tmp / 'b_test.go').write_text('package a_test\n\nimport tt "testing"\n\nfunc FuzzB(ff *tt.F) {\n}\n')
+        listing = f'{self.tmp}\tfrostline/a\tos\ta_test.go b_test.go\n{self.tmp}/none\tfrostline/none\t\t \n'
+        self.assertEqual(self.G.fuzz_targets(listing), [('frostline/a', 'FuzzA'), ('frostline/a', 'Fuzz'), ('frostline/a', 'FuzzB')])
+        rows = [json.dumps({'Action': 'pass', 'Package': 'frostline/a', 'Test': name}) for name in ('TestA', 'FuzzA', 'FuzzA/seed#0', 'Fuzz', 'FuzzB')]
+        self.race(rows, listing)
+        with self.assertRaisesRegex(ValueError, r'^frostline/a\.Fuzz_b: a fuzz target that the fuzz step does not see'):
+            self.race([*rows, json.dumps({'Action': 'pass', 'Package': 'frostline/a', 'Test': 'Fuzz_b'})], listing)
 
     def test_only_a_named_release_fuzzes_at_the_release_count_and_the_targets_share_the_race_runs_cpus(self):
         for env, mode, want in (({}, 'all', 'pr'), ({'FROSTLINE_KIT_RELEASE': '1'}, 'all', 'pr'),

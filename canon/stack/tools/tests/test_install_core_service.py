@@ -1115,12 +1115,19 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             )
             done = subprocess.run(
                 [*BASH, "-uo", "pipefail", "-c", script],
-                env={**CLEAN_ENV, "PREFIX": d, "FIRST_SETUP_STOPPED": str(record_file)},
+                env={
+                    **CLEAN_ENV,
+                    "PREFIX": d,
+                    "WORK": d,
+                    "FIRST_SETUP_STOPPED": str(record_file),
+                },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
+            silent = Path(d, "silent")
+            self.silent = silent.read_text() if silent.exists() else None
             left = record_file.read_text() if record_file.exists() else None
             return done.returncode, left, done.stdout
 
@@ -1147,6 +1154,13 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             json.dumps({"restarted": [], "deferred": ["m2"], "skipped": ["m1"]})
         )
         self.assertEqual((rc, left), (0, "m1 2000\n"))
+
+    def test_the_members_whose_systemd_did_not_answer_are_named(self) -> None:
+        answer = {"restarted": ["m1"], "deferred": [], "skipped": []}
+        for silent, named in ((["m2", "m3"], "m2, m3"), ([], ""), (None, "")):
+            more = {} if silent is None else {"silent": silent}  # none: an older kit's
+            self.assertEqual(self.sync(json.dumps(answer | more))[0], 0)
+            self.assertEqual(self.silent, named)
 
     def test_a_sync_answer_that_cannot_be_read_keeps_the_whole_record(self) -> None:
         for answer in (
@@ -1348,7 +1362,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             "systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket",
             err,
         )
-        self.assertIn("then run this installer again (it resumes)", err)
+        self.assertIn("then run the same install command again (it resumes)", err)
         self.assertNotRegex(
             INSTALL, r"user_ctl[^\n]*clean --what=fdstore"
         )  # the account's call, never the installer's
@@ -1504,6 +1518,48 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(replay.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {replay.pid}", out)
 
+    def test_the_same_kit_again_ends_a_cache_build_that_runs_in_the_cores_unit(
+        self,
+    ) -> None:
+        """12-23: an install was cut off, the first `up` asked for the shared cache, and the same install command again ended with rc 1:
+        the build's phone was left in the core's unit. A build outside of it goes on (setup started it)"""
+        tool = "/opt/frostline-kits/k/stack/tools/frostline.py"
+        build = self.spawn(tool, "_cache-build", "--app", "x")
+        phone = self.spawn(tool, "_supervise", "bgcache-20261223T142416")
+        keyboard = self.spawn(tool, "_supervise", "kbd-20261223T142416")
+        other = self.spawn(tool, "_supervise", "agent-20261223T142416-1-mine")
+        kick = self.spawn(tool, "_cache-kick", "--retention")
+        with tempfile.TemporaryDirectory() as d:
+            unit = Path(d, "core")
+            unit.mkdir()
+            script = (
+                'user_ctl() { echo "$UNIT"; }\n'
+                + (
+                    shell_function("core_unit_pids") + shell_function("build_in_core")
+                ).replace("/sys/fs/cgroup", d)
+                + "build_in_core\n"
+            )
+            for procs, there, found in (
+                ([kick, build], "/core", True),
+                ([phone], "/core", True),
+                ([keyboard], "/core", True),
+                ([kick, other], "/core", False),
+                ([], "/core", False),
+                ([build], "", False),  # no core here: a first install
+            ):
+                pids = "".join(f"{p.pid}\n" for p in procs)
+                (unit / "cgroup.procs").write_text(pids)
+                Path(d, "cgroup.procs").write_text(pids)
+                done = subprocess.run(
+                    [*BASH, "-uo", "pipefail", "-c", script],
+                    env={"PATH": os.environ["PATH"], "UNIT": there},
+                    timeout=20,
+                )
+                self.assertEqual(done.returncode == 0, found, (pids, there))
+        start = pos('if [ "$UPGRADE" = 1 ] || build_in_core; then')
+        self.assertLess(pos('doit "End the free warm-pool standbys"'), start)
+        self.assertLess(start, pos('doit "Reconcile the background shared-cache job"'))
+
     def test_the_recorder_of_a_refused_start_left_in_its_unit_is_ended(self) -> None:
         """12-23: a start that iOS never came up for leaves `readahead.py trace` for 240 s, and people update just then"""
         trace = self.spawn(
@@ -1608,6 +1664,15 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         )
         self.assertIsNone(other.poll())
 
+    def test_the_way_on_is_the_command_the_person_typed(self) -> None:
+        """who came by `curl ... | bash` has no installer they know of, and get.sh takes its copy away: no path of it is printed"""
+        lines = [x for x in INSTALL.splitlines() if "resumes)" in x]
+        self.assertGreater(len(lines), 5)
+        for line in lines:
+            self.assertRegex(
+                line, r"[Rr]un the same install command again \(it resumes\)"
+            )
+
     def test_a_kept_lock_names_rerunning_the_installer_not_starting_the_socket(
         self,
     ) -> None:
@@ -1621,7 +1686,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual((rc, held), (1, True))
         self.assertIn("end it by the pid above (kill PID), then", out)
         self.assertIn(
-            "run this installer again: the core's switch lock stays until an install finishes, and no start of"
+            "run the same install command again: the core's switch lock stays until an install finishes, and no start of"
             " frostline-core.socket or .service runs while it is there",
             out,
         )

@@ -40,7 +40,7 @@ func TestTheABArmsSitEitherSideOfTheKnee(t *testing.T) {
 
 // A live guard is over at its knee value itself; the demand may reach its own. Busy alone never holds a device.
 func TestAGuardIsOverAtItsLimitTheDemandIsNot(t *testing.T) {
-	at := Assess(&Sample{Host: host(0.5, KneePSISome, 20)})
+	at := Assess(&Sample{Host: host(BusyFull, KneePSISome, 20)})
 	if at.UnderKnee || !at.Guards[1].Over {
 		t.Fatalf("at the live limit: %+v", at.Guards)
 	}
@@ -112,5 +112,34 @@ func TestTheLastMinuteDecidesActivityAndThePredictionTheDemand(t *testing.T) {
 	r := Assess(&Sample{Host: host(0.3, 10, 20), Units: []UnitSample{quiet, busy}})
 	if r.ActiveN != 1 || r.IdleN != 1 || r.Devices[0].Activity != Active || r.DemandCores != 0.5 || r.ModelledN != 1 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// The kernel counts what a CPU limit holds back as waiting for a CPU. Read on a box of 16 with two builds held to 2 cores each: the
+// box's pressure 85, its devices' own 0.04, 33 to 41 % of the CPUs in use. Such pressure holds no device. A box that is really taken,
+// or devices that a limit of their own holds back, do; and it never holds one that the box's own pressure would have let in.
+func TestThePressureOfAGroupUnderACPULimitHoldsNoDevice(t *testing.T) {
+	for name, tc := range map[string]struct {
+		busy, box, devices, counted float64
+		over                        bool
+	}{
+		"two builds under a limit":             {busy: 0.41, box: 85, devices: 0.04, counted: 0.04},
+		"the same builds without it":           {busy: 0.99, box: 85, devices: 0.04, counted: 85, over: true},
+		"a fifth of the CPUs idle and no more": {busy: BusyFull, box: 85, devices: 0.04, counted: 85, over: true},
+		"a limit on the devices themselves":    {busy: 0.41, box: 90, devices: 88, counted: 88, over: true},
+		"their limit, the box's pressure low":  {busy: 0.41, box: 60, devices: 88, counted: 60},
+		"nothing waits":                        {busy: 0.2, box: 3, devices: 1, counted: 1},
+	} {
+		h := host(tc.busy, tc.box, 20)
+		h.DevicesCPUSome = tc.devices
+		r := Assess(&Sample{Host: h})
+		if r.CPUPressure != tc.counted || r.UnderKnee == tc.over || r.Guards[1].Over != tc.over || h.PressureOpen() {
+			t.Errorf("%s: counted %v, under the knee %v, guard %+v", name, r.CPUPressure, r.UnderKnee, r.Guards[1])
+		}
+		h.WindowS, h.Busy = 0, 0 // read at one moment: nobody knows how busy the CPUs are, so the box's pressure counts
+		open := tc.box >= KneePSISome && tc.devices < KneePSISome
+		if r := Assess(&Sample{Host: h}); r.CPUPressure != tc.box || h.PressureOpen() != open {
+			t.Errorf("%s, at one moment: counted %v, open %v, want %v and %v", name, r.CPUPressure, h.PressureOpen(), tc.box, open)
+		}
 	}
 }
