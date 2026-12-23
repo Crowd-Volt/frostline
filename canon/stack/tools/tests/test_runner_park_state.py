@@ -510,7 +510,8 @@ class ParkState(unittest.TestCase):
         for d in (tiles, store):
             d.mkdir(parents=True)
         (tiles / 'old').write_text('an old tile')
-        os.utime(tiles / 'old', (time.time() - 60,) * 2)
+        minute_ago = time.time() - 60
+        os.utime(tiles / 'old', (minute_ago, minute_ago))
         if late:
             (tiles / late).write_text('a tile of this second')
         r, w = os.pipe()
@@ -553,11 +554,12 @@ class ParkState(unittest.TestCase):
         for d in (tiles, store):
             d.mkdir(parents=True)
         (tiles / 'a').write_text('x')
-        os.utime(tiles / 'a', (time.time() - 60,) * 2)
+        minute_ago = time.time() - 60
+        os.utime(tiles / 'a', (minute_ago, minute_ago))
 
         def left(**limits: float) -> bool:
             out: list[bool] = []
-            with mock.patch.multiple(m, DEVICE_CACHE_MAX_DEPTH=8, **limits):
+            with mock.patch.dict(vars(m), {'DEVICE_CACHE_MAX_DEPTH': 8, **limits}):
                 m.geo_caches(top / 'home', store, seed=False, left=out)
             return bool(out)
         self.assertTrue(left(DEVICE_CACHE_MAX_SECONDS=-1.0), 'cut off by its time')
