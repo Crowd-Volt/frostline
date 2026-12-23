@@ -65,6 +65,9 @@ DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|predic
 RUNTIME_TOKEN = r'runtime\.(ios-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?-[0-9A-Za-z]{3,12}-arm64)'
 ADDITION_TREES = (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
                   ('additions_xct', 'additions-xct'))
+# the other trees setup derives from a runtime -> the runner's flag for each. The default runtime has them all; an opt-in one has those
+# that setup made for it, so that no tree of one iOS is laid over another
+VIEW_TREES = {'font': 'font', 'coreglyphs': 'glyph', 'extra-fonts': 'extra-font', 'icu': 'icu', 'textinputui': 'textinputui'}
 
 
 def lab_runner_folder(worker):
@@ -1176,15 +1179,18 @@ def main():
         # scan every image (Glide: 60 s+ at 100 % CPU in didFinishLaunching, so its AX server never answered and XCTest failed
         # "has not loaded accessibility"); cached, the same launch takes under a second, as under `frostline up`.
         # FROSTLINE_XCT_DYLD_CACHE=off = UI tests uncached, as before.
+        # A runtime with its own cache (runtime_bound) has nothing to build one from: the runner maps the one in the layer.
         dyld_tools = Path(rb['path'] + '.tools')
         xct_cache = os.environ.get('FROSTLINE_XCT_DYLD_CACHE', os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_XCT_DYLD_CACHE', 'on')) != 'off'
-        if 'nodyldcache' not in tokens and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
+        if 'nodyldcache' not in tokens and 'own_cache' not in rb and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
                 os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
                 args.app_directory and (not args.xct or xct_cache) and dyld_tools.is_dir():   # route-exception: dyld_tools
             flags += ['--dyld-cache-root', str(pcfg.protected / 'dyld' if overlay_requested else FC.protected_dir(pcfg, 'dyld')), '--dyld-cache-tools', str(dyld_tools)]
             flags += ['--dyld-cache-generate'] if os.environ.get('FROSTLINE_DYLD_CACHE_GENERATE') == '1' else []
     else:
         assert 'rtbase' not in tokens, 'VARIANT rtbase but the recipe names no runtime base (frostline setup)'
+        if 'own_cache' in recipe.get('runtime_base', {}):
+            raise SystemExit('frostline: this iOS runtime has its libraries in the layer only: it cannot start with nortbase.')
     # canon4.11 H13: app group container lookups are answered for every --app launch (the interpose only serves lookups the
     # app makes; entitled apps need them, others never call it); noappgroup = off; the baseline product keeps opt-in appgroup
     flags += ['--app-group-containers'] if 'appgroup' in tokens or (args.app_directory and not args.xct and 'noappgroup' not in tokens) else []   # route-exception: appgroup
@@ -1476,7 +1482,7 @@ def main():
         worker = worker.replace(marker, insertion + marker, 1)
         iohid_marker = " app.insert(app.index('--genuine-ca-server')+1,'--hid-delivery-transport-refusal')"
         worker = sub1(worker, iohid_marker, " app.insert(app.index('--genuine-ca-server')+1,'--iohid-transport')\n" + iohid_marker, 'iohid')
-    pick = recipe['additions_glass']
+    pick = recipe.get('additions_glass')
     if xct:
         pick = recipe.get('additions_xct')   # canon4.16: absent until setup --derive --xctest-platform DIR
         if pick is None:
@@ -1487,6 +1493,8 @@ def main():
     # The baseline product keeps its validated additions-glass.
     if args.app_directory and not xct and 'additions_car' in recipe:   # route-exception: car; lab 2 wave 1: + the genuine 23F77 CoreUI DesignLibrary .car repositories
         pick = recipe['additions_car']
+    if pick is None:
+        raise SystemExit('frostline: this kit has no additions for this iOS runtime: it cannot start an app on it.')
     additions_dir, additions_sha = pick['path'], pick['receipt_sha256']
     assert sha(Path(additions_dir) / 'receipt.json') == additions_sha, 'canon3 additions receipt differs'
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
@@ -1999,7 +2007,8 @@ def xct_label(xct, label):
 
 def runtime_bound(recipe, m, key):
     """ios27 R1c: (recipe, record) of opt-in runtime KEY: machine.json runtimes[KEY] (setup --key derives it; never a partial
-    runtime), its descriptor's base layer and the kit's derive/runtimes/KEY pins. A tree with no spec there is left out."""
+    runtime), its descriptor's base layer and the kit's derive/runtimes/KEY pins. A tree with no spec there is left out.
+    A runtime that brings its own library cache says so in runtime_base.own_cache: it runs on that one, and nothing is composed."""
     if key not in (m.get('runtimes') or {}):
         raise SystemExit('frostline: the %s runtime is not set up on this box for this kit: run `frostline setup --key %s`.' % (key, key))
     import frostline_runtimes   # stack/tools, on the path for trust_roots
@@ -2009,8 +2018,16 @@ def runtime_bound(recipe, m, key):
     rt = d['runtime']
     recipe = dict(recipe, runtime_base=dict(recipe['runtime_base'], runtime_version=rt['version'], runtime_build=rt['build'],
                                             inventory_sha256=d['pins']['base_layer']['inventory_sha256']))
+    own = frostline_runtimes.loader().own_cache(d)
+    if own:
+        recipe['runtime_base']['own_cache'] = own
+    lists, derived = FL_HOME / 'derive/runtimes' / key, m['runtimes'][key]['derived']
+    recipe['view_trees'] = [name for name in VIEW_TREES if name in derived]
+    lacks = [name for name in VIEW_TREES if name not in derived and (lists / name / 'layout.json').is_file()]
+    if lacks:   # a phone without its fonts or its ICU data would start and be wrong
+        raise SystemExit('frostline: the %s runtime lacks its %s files on this box: run `frostline setup --key %s`.' % (key, lacks[0], key))
     for k, name in ADDITION_TREES:
-        layout = FL_HOME / 'derive/runtimes' / key / name / 'layout.json'
+        layout = lists / name / 'layout.json'
         if k in recipe and layout.is_file():
             recipe[k] = dict(recipe[k], receipt_sha256=json.loads(layout.read_text())['receipt_sha256'])
         else:
@@ -2158,21 +2175,30 @@ def child_env_to_file(argv, folder):
     return rest + ['--child-env-file', str(path)]
 
 
+def view_tree_flags(recipe, derived, names):
+    """The runner's flags for those of NAMES (VIEW_TREES) that this launch's runtime has."""
+    argv = []
+    for name in names:
+        if name in recipe.get('view_trees', VIEW_TREES):
+            flag, tree = VIEW_TREES[name], derived[name]
+            argv += ['--%s-input' % flag, tree['path'], '--%s-receipt' % flag, tree['receipt_sha256']]
+    return argv
+
+
 def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sha, xct, additions_dir, additions_sha):
     m = recipe['_machine']
     assert args.app_directory, 'installed mode launches a generic app (frostline up --app); the lab fixture is lab-only'
     d = m['derived']
+    own_cache = recipe.get('runtime_base', {}).get('own_cache')   # then the sealed layer is the whole runtime: nothing is composed
     cpus = flags[flags.index('--cpu-list') + 1]
     argv = ['taskset', '-c', cpus, 'prlimit', '--as=34359738368', '--', '/usr/bin/python3', '-B', '-I', runner]
     if xct:
         argv += ['--xct', str(Path(args.xct).resolve())]
     argv += flags
     argv += ['--core-record', str(core_path), '--core-sha256', core_sha, '--app-directory', str(args.app_directory),
-             '--runtime-composition', d['runtime']['path'], '--runtime-receipt', d['runtime']['receipt_sha256'],
+             *([] if own_cache else ['--runtime-composition', d['runtime']['path'], '--runtime-receipt', d['runtime']['receipt_sha256']]),
              '--runtime-additions', additions_dir, '--runtime-additions-receipt', additions_sha,
-             '--font-input', d['font']['path'], '--font-receipt', d['font']['receipt_sha256'],
-             '--glyph-input', d['coreglyphs']['path'], '--glyph-receipt', d['coreglyphs']['receipt_sha256'],
-             '--extra-font-input', d['extra-fonts']['path'], '--extra-font-receipt', d['extra-fonts']['receipt_sha256'],
+             *view_tree_flags(recipe, d, ('font', 'coreglyphs', 'extra-fonts')),
              '--software-display', '--ui-observer', '--late-ui-observer', '--uis-initialization', '--frontboard-host-scene',
              '--genuine-ca-server', '--first-hosted-frame', '--late-hosted-frames', '--follow-hosted-scene', '--compose-hosted-scene',
              '--early-hosted-frame-clocks', '--hid-delivery-transport-refusal', '--bks-keyboard-service', '--iohid-transport',
@@ -2186,8 +2212,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     argv += ['--bootstrap-evidence-files', '512',
              '--dns-sd-build', args.build_record, '--dns-sd-sha256', args.build_sha256,
              '--dns-sd-serve', serve['path'], '--dns-sd-serve-sha256', serve['sha256'],
-             '--icu-input', d['icu']['path'], '--icu-receipt', d['icu']['receipt_sha256'],
-             '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
+             *view_tree_flags(recipe, d, ('icu', 'textinputui')),
              ] + ([] if '--prebuilt-record' in flags else ['--prebuilt-store', str(FL_HOME / 'prebuilt')])   # a record launch compiles
     unit, name = launch_names()
     # Controller files are host records. The native run below launch is guest-writable.
@@ -2209,7 +2234,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         view = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(view)
         base_receipt = flags[flags.index('--runtime-base-layer-receipt') + 1] if '--runtime-base-layer-receipt' in flags else None
-        stable_view_key = launch_stable_view_key(FL_STATE, Path(d['runtime']['path']), d['runtime']['receipt_sha256'],
+        tree = m['runtime_base'] if own_cache else d['runtime']
+        stable_view_key = launch_stable_view_key(FL_STATE, Path(tree['path']), tree['receipt_sha256'],
                                                  base_receipt, additions_sha, view.LS_VIEW_RULES)
     tree_helper = ['/usr/bin/python3', '-B', str(tools / 'frostline_tree.py')]
     # systemd expands dollar expressions in ExecStart arguments unless escaped.
@@ -2218,7 +2244,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),
            'FROSTLINE_STATE': str(FL_STATE), 'FROSTLINE_CACHE': str(FL_CACHE), 'OS_ACTIVITY_MODE': 'disable',
-           'FROSTLINE_RUNTIME_TRANSFER': str(d['runtime-transfer']['path']),   # derive's copy: receipt + uncompressed manifest
+           **({} if own_cache else   # derive's copy: receipt + uncompressed manifest of what is composed
+              {'FROSTLINE_RUNTIME_TRANSFER': str(d['runtime-transfer']['path'])}),
            'FROSTLINE_PROVIDER_HEAD': (FL_HOME / 'frostline/PROVIDER-HEAD').read_text().strip(),
            'FROSTLINE_OVERLAY_VERSION': recipe['kit'].get('frostline_overlay_version', recipe['kit']['recipe_content_sha256']),
            'FROSTLINE_VIEW_CHANNEL': '1', 'FROSTLINE_VIEW_MOUNT': json.dumps(tree_helper + ['view', 'mount']),

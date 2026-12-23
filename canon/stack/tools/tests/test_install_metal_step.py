@@ -61,7 +61,8 @@ class MetalStep(unittest.TestCase):
                 f"set -u\nPHASE={phase}; LOG={log}; G=; N=; D=; R=; Y=; OKM=ok; WORK={work}; PKG_PID=; PKG_MARK={d}/mark\n"
                 'exec {LOGFD}>>"$LOG"\nlog() { printf "%s\\n" "$*" >> "$LOG"; }\nwarn() { echo "WARN $1: $2"; }\n'
                 'would() { echo "WOULD $1: $2"; }\ntick_start() { :; }\ntick_stop() { :; }\n'
-                f"{block().replace('/etc/frostline/store', store)}\n{run}\n"
+                # the installer's fallback too: a machine with Frostline has a store there, and the steps then start beside the setup
+                f"{block().replace('/etc/frostline/store', store).replace('/var/lib/frostline-store', f'{d}/no-store')}\n{run}\n"
             )
             r = subprocess.run(
                 ["bash", "-c", script],

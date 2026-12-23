@@ -16,10 +16,15 @@ live() { find "$state/up" -type f | wc -l; }
 proc() {   # rewrite the fake box's /proc files for the devices up now
   [ -n "${FAKE_PROC:-}" ] || return 0
   mkdir -p "$FAKE_PROC"
+  # one at a time: of two ups at once, the one that counted 1 device could write after the one that counted 2, and that stayed
+  local turn
+  exec {turn}>"$state/proc.lock"
+  flock "$turn"
   printf 'MemTotal:       16777216 kB\nMemFree:         1000000 kB\nMemAvailable:   %d kB\n' $(( 12582912 - $(live) * 1048576 )) >"$FAKE_PROC/meminfo.$$"
   mv "$FAKE_PROC/meminfo.$$" "$FAKE_PROC/meminfo"
   [ -e "$FAKE_PROC/stat" ] || echo "cpu  100 0 100 1000 0 0 0 0 0 0" >"$FAKE_PROC/stat"
   [ -e "$FAKE_PROC/cpuinfo" ] || echo "CPU part	: 0xd4f" >"$FAKE_PROC/cpuinfo"
+  exec {turn}>&-
 }
 proc
 case "$1 ${2:-}" in

@@ -59,6 +59,27 @@ class FastQuality(unittest.TestCase):
         self.assertIn("PR-CHECK FAIL fast CLI quality", self.said)
         self.assertIn(f"{CLI_FILE}: ruff:unformatted", self.printed.call_args.args[0])
 
+    def test_a_refusal_says_the_command_that_mends_or_shows_it(self):
+        other, run = "canon/stack/tools/frostline", "uv run --locked --python 3.12"
+        rows = (
+            f"{CLI_FILE}: ruff:ANN001 found 18, allowed 17",
+            f"{CLI_FILE}: ruff:E501 found 2, allowed 0",
+            f"{CLI_FILE}: ruff:unformatted found 1, allowed 0",
+            f"{other}: ruff:ANN001 found 3, allowed 2",
+            f"{other}: ty:unresolved-import found 1, allowed 0",
+        )
+        self.ask(
+            [CLI_FILE], rc=1, stdout=REFUSED.splitlines()[0] + "\n" + "\n".join(rows)
+        )
+        self.assertEqual(
+            self.said[1:],
+            [
+                f"  fix: {run} ruff format {CLI_FILE}",
+                f"  see them: {run} ruff check {other} {CLI_FILE}",
+                f"  see them: {run} ty check --extra-search-path canon/stack/tools {other}",
+            ],
+        )
+
     def test_tools_that_cannot_run_are_never_a_pass_and_never_a_refusal(self):
         got = self.ask([CLI_FILE], rc=1, stderr="error: Failed to fetch: ruff")
         self.assertEqual(got, (2, 1))
