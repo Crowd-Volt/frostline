@@ -2,6 +2,7 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -97,22 +98,28 @@ func (c Client) another(account int) bool {
 
 // startsNoPhone are the commands that look at a phone that runs or touch it. They alone go on while another account's update runs: a phone
 // that starts then takes its files from the kit that is being switched, and keeps this account's core on the kit before. A command that is
-// not here waits; so does down, after which the core gets the next phone ready.
+// not here waits: down too, after which the core gets the next phone ready, and device open-url, which starts Safari for a link that the app
+// does not take.
 var startsNoPhone = map[wire.VerbName]bool{
 	"look": true, "tap": true, "type": true, "swipe": true, "key": true, "gesture": true, "wait": true, "expect": true, "logs": true, "status": true,
 	"live": true, "scene": true, "autopsy": true, "record": true, "version": true, "app list": true, "state list": true,
 	"device list": true, "device types": true, "device rotate": true, "device posture": true, "device appearance": true,
-	"device open-url": true, "device clipboard": true, "device push": true, "device keyboard": true, "device accessibility": true,
+	"device clipboard": true, "device push": true, "device keyboard": true, "device accessibility": true,
 	"device media": true, "device location": true, "device privacy": true, "device shake": true, "device motion": true,
 	"device camera": true, "device bluetooth": true, "device conditions": true, "device home": true, "device foreground": true,
 	"device lock": true, "device unlock": true, "device hold": true, "device release": true, "device ask": true,
 }
 
+// goesOn reports a call that starts no phone. A wait for the shared cache starts its build when none runs, and that is a hidden phone.
+func goesOn(call *wire.Call) bool {
+	return startsNoPhone[call.Verb] && (call.Verb != "wait" || !bytes.Contains(call.Args, []byte("cache-ready")))
+}
+
 // held is whether a call has to wait for an installer: it is at work, and stops this account's core, or keeps it from starting, or the call
 // could start a phone.
-func (c Client) held(ctx context.Context, verb wire.VerbName) (time.Time, bool) {
+func (c Client) held(ctx context.Context, call *wire.Call) (time.Time, bool) {
 	since, account, there := switching(c.Switch)
-	if !there || c.unfinished(since) || c.another(account) && startsNoPhone[verb] && c.Runs != nil && c.Runs(ctx) {
+	if !there || c.unfinished(since) || c.another(account) && goesOn(call) && c.Runs != nil && c.Runs(ctx) {
 		return time.Time{}, false
 	}
 	return since, true
@@ -126,9 +133,9 @@ func (c Client) unfinished(since time.Time) bool {
 // dial connects to the core, or to the next one while another kit goes in. An installer takes the lock first and stops the core a moment
 // later: a call that looked at the lock only when nothing answers could still reach that core, and was cut off there (MEASURED 12-23: one
 // of ten).
-func (c Client) dial(ctx context.Context, verb wire.VerbName, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
-	if since, held := c.held(ctx, verb); held {
-		return c.afterSwitch(ctx, verb, since, said, interrupts)
+func (c Client) dial(ctx context.Context, call *wire.Call, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
+	if since, held := c.held(ctx, call); held {
+		return c.afterSwitch(ctx, call, since, said, interrupts)
 	}
 	var dialer net.Dialer
 	socket, err := dialer.DialContext(ctx, "unix", c.Socket)
@@ -141,13 +148,13 @@ func (c Client) dial(ctx context.Context, verb wire.VerbName, said io.Writer, in
 		return socket, nil
 	}
 	if since, _, there := switching(c.Switch); there {
-		return c.afterSwitch(ctx, verb, since, said, interrupts)
+		return c.afterSwitch(ctx, call, since, said, interrupts)
 	}
 	return nil, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
 }
 
 // afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
-func (c Client) afterSwitch(ctx context.Context, verb wire.VerbName, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
+func (c Client) afterSwitch(ctx context.Context, call *wire.Call, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
 	stuck := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the installer again (it resumes)",
 		since.Local().Format("15:04"), ErrSwitching)
 	if c.unfinished(since) {
@@ -171,7 +178,7 @@ func (c Client) afterSwitch(ctx context.Context, verb wire.VerbName, since time.
 	}()
 	var socket net.Conn
 	err := sampler.Until(ctx, sampler.Retry, switchLook, func(ctx context.Context) (bool, error) {
-		if _, held := c.held(ctx, verb); held {
+		if _, held := c.held(ctx, call); held {
 			return false, nil
 		}
 		var dialer net.Dialer
@@ -258,7 +265,7 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 	defer cancel(nil)
 	said, heard := c.sayWaiting(ctx, call, streams.Stderr)
 	defer heard(false)
-	socket, err := c.dial(ctx, call.Verb, said, interrupts)
+	socket, err := c.dial(ctx, call, said, interrupts)
 	if err != nil {
 		return wire.Exit{}, err
 	}

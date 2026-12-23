@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -390,53 +389,67 @@ func (w *endsAtFirstWord) Write(said []byte) (int, error) {
 	return w.Buffer.Write(said) //nolint:wrapcheck // a buffer never fails
 }
 
-// TestAnotherAccountsUpdateHoldsWhatStartsAPhone is every command of the box's service beside another account's update, with this account's
-// own core up: only one that starts no phone reaches it. A command that nobody sorted yet waits.
+// besideAnUpdate says for every command of the box's service whether it goes on while another account's update runs. A new command fails the
+// test until it is put on one side: only one that cannot start a phone, by no argument and no detour, may go on.
+var besideAnUpdate = map[bool][]string{
+	true: {
+		"app list", "autopsy", "device accessibility", "device appearance", "device ask", "device bluetooth", "device camera",
+		"device clipboard", "device conditions", "device foreground", "device hold", "device home", "device keyboard", "device list",
+		"device location", "device lock", "device media", "device motion", "device posture", "device privacy", "device push", "device release",
+		"device rotate", "device shake", "device types", "device unlock", "expect", "gesture", "key", "live", "logs", "look", "record",
+		"scene", "state list", "status", "swipe", "tap", "type", "version", "wait",
+	},
+	false: {
+		"up", "down", "fork", "relaunch", "test", "run", "setup", "update", "wait --for cache-ready", "a command nobody knows",
+		"app", "app add", "app remove", "artifacts", "device", "device claim", "device open-url", "device pause", "device resume",
+		"device spawn", "device trust", "device untrust", "doctor", "frame", "gc", "help", "mcp", "net", "report", "state", "state clear",
+		"state push", "state restore", "state rm", "state save", "token",
+		"_admit", "_blob", "_cache-build", "_cache-kick", "_enroll", "_evidence", "_forward-agent", "_forward-ended", "_ls-prep", "_ocr",
+		"_order-check", "_pool-refill", "_prewarm", "_ps", "_read-run", "_record-capture", "_runtime", "_scrub", "_session", "_shot",
+		"_supervise", "_test-step", "_views-gc", "_warm-app", "_warm-wait",
+	},
+}
+
+// TestAnotherAccountsUpdateHoldsWhatStartsAPhone is each of them beside another account's update, with this account's own core up.
 func TestAnotherAccountsUpdateHoldsWhatStartsAPhone(t *testing.T) {
 	catalog, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
 	}
-	verbs := []string{"a new verb"}
 	for verb := range catalog.Verbs {
-		if _, known := schema.CoreRoute(verb); known {
-			verbs = append(verbs, verb)
+		if _, known := schema.CoreRoute(verb); known && slices.Contains(besideAnUpdate[true], verb) == slices.Contains(besideAnUpdate[false], verb) {
+			t.Errorf("%s has to stand on one side of besideAnUpdate: can it start a phone?", verb)
 		}
 	}
-	if len(verbs) < 40 {
-		t.Fatalf("the box's service answers %d commands", len(verbs))
-	}
-	through := map[string]bool{}
-	for _, verb := range verbs {
-		t.Run(verb, func(t *testing.T) {
-			socket, lock, answered := lockedCore(t, 0)
-			client := local.Client{Socket: socket, Switch: lock, Account: os.Getuid() + 1, Runs: func(context.Context) bool { return true }}
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-			defer cancel()
-			call := tapCall()
-			call.Verb = wire.VerbName(verb)
-			told := &endsAtFirstWord{end: cancel}
-			if _, err := client.Call(ctx, call, nil, local.Streams{Stderr: told}, nil, nil); err == nil {
-				through[verb] = true
-				if serverErr := <-answered; serverErr != nil {
-					t.Error(serverErr)
+	for goesOn, verbs := range besideAnUpdate {
+		for _, verb := range verbs {
+			t.Run(verb, func(t *testing.T) {
+				socket, lock, answered := lockedCore(t, 0)
+				client := local.Client{Socket: socket, Switch: lock, Account: os.Getuid() + 1, Runs: func(context.Context) bool { return true }}
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				call := tapCall()
+				name, condition, _ := strings.Cut(verb, " --for ")
+				call.Verb = wire.VerbName(name)
+				if condition != "" {
+					call.Args = json.RawMessage(`{"cond":["` + condition + `"]}`)
 				}
-			} else if !strings.Contains(told.String(), "Frostline is updating") {
-				t.Errorf("waits without a reason: %q, %v", told, err)
-			}
-		})
-	}
-	for _, verb := range []string{"up", "test", "fork", "relaunch", "down", "device spawn", "state restore", "state clear", "app add", "a new verb"} {
-		if through[verb] {
-			t.Errorf("%s went on during the update", verb)
+				told := &endsAtFirstWord{end: cancel}
+				_, err := client.Call(ctx, call, nil, local.Streams{Stderr: told}, nil, nil)
+				if (err == nil) != goesOn {
+					t.Fatalf("goes on: %v, want %v (%v)", err == nil, goesOn, err)
+				}
+				if !goesOn && !strings.Contains(told.String(), "Frostline is updating") {
+					t.Errorf("waits without a reason: %q, %v", told, err)
+				}
+				if goesOn {
+					if serverErr := <-answered; serverErr != nil {
+						t.Error(serverErr)
+					}
+				}
+			})
 		}
 	}
-	for _, verb := range []string{"look", "tap", "type", "swipe", "wait", "expect", "logs", "record", "status", "device list"} {
-		if !through[verb] {
-			t.Errorf("%s waited for another account's update", verb)
-		}
-	}
-	t.Logf("go on: %v", slices.Sorted(maps.Keys(through)))
 }
 
 // TestAnInstallerThatDiesWhileACallWaits is a call that came while the lock was young. Once no installer can hold it, and no core answers, the
