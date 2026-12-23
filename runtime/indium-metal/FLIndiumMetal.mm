@@ -458,17 +458,14 @@ static NSArray *fl_vertex_attributes(id fn);   // lab 3 v64 (L3-0354), below
 
 // MTLFunctionConstantValues has no public getters: record what the app sets (calls Apple's implementation too).
 static const void *kFLConstKey = &kFLConstKey;
+// a scalar's size times the number of its elements: Metal numbers a scalar and its vectors one after another. Eight-byte constants were cut to four.
 static NSUInteger fl_data_type_size(MTLDataType t) {
-    switch (t) {
-        case MTLDataTypeBool: case MTLDataTypeChar: case MTLDataTypeUChar: return 1;
-        case MTLDataTypeShort: case MTLDataTypeUShort: case MTLDataTypeHalf: case MTLDataTypeBool2: return 2;
-        case MTLDataTypeHalf2: case MTLDataTypeShort2: case MTLDataTypeUShort2: case MTLDataTypeBool4: return 4;
-        case MTLDataTypeHalf3: case MTLDataTypeShort3: case MTLDataTypeUShort3: return 6;
-        case MTLDataTypeFloat2: case MTLDataTypeInt2: case MTLDataTypeUInt2: case MTLDataTypeHalf4: case MTLDataTypeShort4: case MTLDataTypeUShort4: return 8;
-        case MTLDataTypeFloat3: case MTLDataTypeInt3: case MTLDataTypeUInt3: return 12;
-        case MTLDataTypeFloat4: case MTLDataTypeInt4: case MTLDataTypeUInt4: return 16;
-        default: return 4;
-    }
+    static const struct { MTLDataType one; NSUInteger size; } scalars[] = {
+        {MTLDataTypeFloat, 4}, {MTLDataTypeInt, 4}, {MTLDataTypeUInt, 4}, {MTLDataTypeHalf, 2}, {MTLDataTypeBFloat, 2}, {MTLDataTypeShort, 2}, {MTLDataTypeUShort, 2},
+        {MTLDataTypeBool, 1}, {MTLDataTypeChar, 1}, {MTLDataTypeUChar, 1}, {MTLDataTypeLong, 8}, {MTLDataTypeULong, 8},
+    };
+    for (auto& s : scalars) if (t >= s.one && t < s.one + 4) return s.size * (t - s.one + 1);
+    return 4;
 }
 static NSMutableArray *fl_consts(id values) {
     NSMutableArray *a = objc_getAssociatedObject(values, kFLConstKey);
