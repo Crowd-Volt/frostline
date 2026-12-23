@@ -42,11 +42,6 @@
    "max": 3
   },
   {
-   "reason": "no ffmpeg/ffprobe for the review bundle's images and clips",
-   "why": "ffmpeg is not installed on the pool (root's call); review/pack.py makes every bundle view, thumbnail, anchor hash and clip with it, so these run where ffmpeg is (dev-box, labs, Mac runners), and AnchorTests and FlowPlanTests run without it",
-   "max": 11
-  },
-  {
    "reason": "no ffmpeg/ffprobe for the colour round trip",
    "why": "ffmpeg is not installed on the pool (installing it changes every lane's check: root's call); the encode and decode run where ffmpeg is, and EncoderArgv checks the matrix and tags without it",
    "max": 4
@@ -70,11 +65,6 @@
    "reason": "needs root and the installer's account",
    "why": "runs the extraction as root and the installer account, which only a lab has",
    "max": 1
-  },
-  {
-   "reason": "acquire.py export runs on the Mac",
-   "why": "runtime/arm-inputs: the export side records its source volume with macOS /sbin/mount; the extraction cases run here",
-   "max": 5
   },
   {
    "reason": "the public tree holds no private part",
