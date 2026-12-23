@@ -532,6 +532,7 @@ static bool fl_linked_function(id<MTLFunction> f, Indium::LinkedFunction& out) {
     if (fn->_stitched) { out = *fn->_stitched; if (fn->_linkName) out.name = fn->_linkName.UTF8String; return true; }
     FLILibrary *lib = fn->_lib;
     if (!lib || !lib->_l) return false;
+    out.constants = fl_constant_values(fn->_consts);   // Indium 0106
     out.name = (fn->_linkName ?: fn->_name).UTF8String; out.symbol = fn->_name.UTF8String;
     try { out.bitcode = lib->_l->functionBitcode(out.symbol); } catch (const std::exception& ex) { FLLOG("linked function %s: %s", out.symbol.c_str(), ex.what()); }
     return !out.bitcode.empty();
@@ -542,6 +543,7 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
     str(l.name); str(l.symbol); uint64_t n = l.bitcode.size(); mix(&n, 8); mix(l.bitcode.data(), l.bitcode.size());
     for (auto& node: l.nodes) { str(node.function); for (auto a: node.arguments) mix(&a, 8); mix("|", 1); for (auto d: node.controlDependencies) mix(&d, 8); mix(";", 1); }
     mix(&l.output, 8);
+    for (auto& c: l.constants) { uint64_t i = c.index, b = c.bytes.size(); mix(&i, 8); str(c.name); mix(&b, 8); mix(c.bytes.data(), c.bytes.size()); }
     for (auto& g: l.functions) h = fl_link_hash(g, h);
     return h;
 }
@@ -604,12 +606,7 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
         // Indium function: pipelines take it only in linkedFunctions, which Iridium resolves by inlining calls within the
         // module (0004). FROSTLINE_INDIUM_VISIBLE=0: nil as before.
         if (FLIFunction *pending = [self fl_pending:name consts:nil]) return pending;   // Indium 0098
-        NSNumber *ty = _types[name]; static int vis = -1; if (vis < 0) { const char *v = getenv("FROSTLINE_INDIUM_VISIBLE"); vis = !(v && !strcmp(v, "0")); }
-        if (vis && ty && ty.intValue > 2) {
-            static std::atomic<int> nv{0}; if (nv++ < 4 || fl_trace) FLLOG("newFunctionWithName:%s -> visible function (type %d, no stage translation)", name.UTF8String, ty.intValue);
-            // Indium 0098: its library, so that a pipeline can link it (linkedFunctions) or a stitched library call it
-            FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_type = MTLFunctionTypeVisible; fn->_lib = self; fn->_libKey = _key; return fn;
-        }
+        if (FLIFunction *visible = [self fl_visible:name consts:nil]) return visible;
         if (fl_trace) FLLOG("newFunctionWithName:%s -> nil (absent or not translated)", name.UTF8String); return nil;
     }
     FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy]; fn->_libKey = _key; fn->_lib = self;
@@ -619,6 +616,15 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
         default: fn->_type = MTLFunctionTypeKernel; break;
     }
     return fn;
+}
+// the visible function `name` (see newFunctionWithName:), nil for a stage function or an unknown name. A pipeline that links it folds
+// its constants (Indium 0106).
+- (FLIFunction *)fl_visible:(NSString *)name consts:(NSArray *)consts {
+    NSNumber *ty = _types[name]; static int vis = -1; if (vis < 0) { const char *v = getenv("FROSTLINE_INDIUM_VISIBLE"); vis = !(v && !strcmp(v, "0")); }
+    if (!vis || !ty || ty.intValue <= 2) return nil;
+    static std::atomic<int> nv{0}; if (nv++ < 4 || fl_trace) FLLOG("newFunctionWithName:%s -> visible function (type %d, no stage translation)", name.UTF8String, ty.intValue);
+    // Indium 0098: its library, so that a pipeline can link it (linkedFunctions) or a stitched library call it
+    FLIFunction *fn = [FLIFunction new]; fn->_name = [name copy]; fn->_type = MTLFunctionTypeVisible; fn->_lib = self; fn->_libKey = _key; fn->_consts = consts; return fn;
 }
 // lab 3 v119 (L3-0428): the kernel `name` with the app's constants plus the reserved constant "__frostline_stage_in" (the
 // compute stage-input layout, see fl_stage_in_layout), which Iridium 0053 lowers [[stage_in]] parameters with.
@@ -650,6 +656,7 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
     FLHIT();
     NSArray *consts = nil; if (v) @synchronized (v) { consts = [objc_getAssociatedObject(v, kFLConstKey) copy]; }
     id<MTLFunction> f = nil;
+    if (consts.count && (f = [self fl_visible:name consts:consts])) return f;
     if (consts.count) {
         std::vector<Indium::FunctionConstantValue> values = fl_constant_values(consts);
         NSMutableString *key = [NSMutableString stringWithString:name];

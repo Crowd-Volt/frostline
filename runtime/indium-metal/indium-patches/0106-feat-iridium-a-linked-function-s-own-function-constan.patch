@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 04:30:00 +0000
+Subject: [PATCH] feat(iridium): a linked function's own function constants
+
+A pipeline can link a visible function that was itself made with function constants (newFunctionWithName:constantValues:). The
+linked function now carries those values, and they are folded into its module before it is linked in, as a stage function's are.
+They are part of the translation cache's request. A linked module without function constants is linked as before.
+---
+ include/indium/library.hpp                                  |  1 +
+ include/iridium/iridium.hpp                                 |  1 +
+ src/indium/library.cpp                                      |  1 +
+ src/iridium/air.cpp                                         |  3 +++
+ src/iridium/cache.cpp                                       | 10 ++++++++--
+ test/linked-functions/README.md                             |  3 ++-
+ test/linked-functions/linked-functions.cpp                  | 12 ++++++++++++
+ test/linked-functions/shadersrc/linked-functions-effects.ll | 13 +++++++++++++
+ 8 files changed, 41 insertions(+), 3 deletions(-)
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index 40fb7af..468c003 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -259,6 +259,7 @@ namespace Indium {
+ 		std::vector<StitchedNode> nodes;
+ 		int64_t output = -1;
+ 		std::vector<LinkedFunction> functions;
++		std::vector<FunctionConstantValue> constants;   // Indium 0106: the function constants it was made with
+ 	};
+ 
+ 	class Library {
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index 51d0560..a6726c9 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -189,6 +189,7 @@ namespace Iridium {
+ 		std::vector<StitchedNode> nodes;      // a stitched function: its nodes, each after its arguments and dependencies
+ 		int64_t output = -1;                  // the node whose result the stitched function returns (-1: none)
+ 		std::vector<LinkedFunction> functions;   // the functions its nodes call (MTLStitchedLibraryDescriptor.functions)
++		std::vector<FunctionConstant> constants;   // the function constants it was made with (constants not given are undefined; Indium 0106)
+ 	};
+ 	void* translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants,
+ 		const std::vector<LinkedFunction>& linked, size_t& outputSize, OutputInfo& outputInfo);
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index 931d3de..4f0d990 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -212,6 +212,7 @@ static Iridium::LinkedFunction toIridium(const Indium::LinkedFunction& f) {
+ 	Iridium::LinkedFunction out { f.name, f.symbol, f.bitcode, {}, f.output, {} };
+ 	for (auto& n: f.nodes) out.nodes.push_back({ n.function, n.arguments, n.controlDependencies });
+ 	for (auto& g: f.functions) out.functions.push_back(toIridium(g));
++	for (auto& c: f.constants) out.constants.push_back({ c.index, c.name, c.bytes });
+ 	return out;
+ }
+ 
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 1b6423d..24f416a 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1216,6 +1216,9 @@ static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::Link
+ 		throw std::runtime_error("linked function " + function.name + ": its bitcode defines no function " + symbol);
+ 	}
+ 	DynamicLLVM::LLVMSetValueName2(definition, as.data(), as.size());
++	// Indium 0106: the function was made with constants of its own (newFunctionWithDescriptor: with constantValues), which its
++	// module declares like a stage function's
++	specializeFunctionConstants(other, definition, &function.constants);
+ 	// only that function is wanted: whatever else its module defines is its own (helpers, other functions of a library whose
+ 	// modules hold several), so two linked modules never define one name twice
+ 	for (auto f = DynamicLLVM::LLVMGetFirstFunction(other); f; f = DynamicLLVM::LLVMGetNextFunction(f)) {
+diff --git a/src/iridium/cache.cpp b/src/iridium/cache.cpp
+index 908891f..e475258 100644
+--- a/src/iridium/cache.cpp
++++ b/src/iridium/cache.cpp
+@@ -172,10 +172,15 @@ void Iridium::storeTranslation(const void* inputData, size_t inputSize, const st
+ 	c.store(c.context, inputData, inputSize, request, encode(spirv, size, outputInfo));
+ }
+ 
++static void writeConstants(Writer& w, const std::vector<Iridium::FunctionConstant>& constants) {
++	w.u64(constants.size());
++	for (const auto& c: constants) { w.u64(c.index); w.str(c.name); w.u64(c.bytes.size()); w.raw(c.bytes.data(), c.bytes.size()); }
++}
++
+ std::string Iridium::functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants) {
+ 	Writer w;
+-	w.str("function"); w.str(name); w.u64(constants.size());
+-	for (const auto& c: constants) { w.u64(c.index); w.str(c.name); w.u64(c.bytes.size()); w.raw(c.bytes.data(), c.bytes.size()); }
++	w.str("function"); w.str(name);
++	writeConstants(w, constants);
+ 	return std::string(w.out.begin(), w.out.end());
+ }
+ 
+@@ -190,6 +195,7 @@ static void writeLinked(Writer& w, const Iridium::LinkedFunction& l) {
+ 	}
+ 	w.u64(uint64_t(l.output));
+ 	w.u64(l.functions.size()); for (const auto& f: l.functions) writeLinked(w, f);
++	writeConstants(w, l.constants);   // Indium 0106
+ }
+ 
+ std::string Iridium::functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants, const std::vector<LinkedFunction>& linked) {
+diff --git a/test/linked-functions/README.md b/test/linked-functions/README.md
+index d20caa5..9a499fd 100644
+--- a/test/linked-functions/README.md
++++ b/test/linked-functions/README.md
+@@ -13,9 +13,10 @@ The program checks, through Indium's `Library` API:
+ - a stitched `shade` = `plus(twice(x), t)`, after a node that returns nothing: `2x + t`;
+ - `call_optional`, which calls `tint` only behind a bit of a `uint4` function constant (the form of newer RenderBox fragments,
+   Indium 0105): with the bit clear and nothing linked every thread writes `2x`; with the bit set it is left out;
++- `scaled` of the second library, made with a function constant of its own and linked as `shade` (Indium 0106): `x * 5 + t`;
+ - a stitched graph whose node is given too few arguments is refused.
+ 
+-Both linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
++The linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
+ 
+ ## Provenance of the modules
+ 
+diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
+index e425b61..5a212e8 100644
+--- a/test/linked-functions/linked-functions.cpp
++++ b/test/linked-functions/linked-functions.cpp
+@@ -8,6 +8,7 @@
+ //   - linked to a stitched `shade` (MTLFunctionStitchingGraph): plus(twice(x), t) after a node that returns nothing: 2x + t;
+ //   - call_optional, which calls `tint` only when a bit of a uint4 function constant is set: translated with nothing linked when
+ //     the bit is clear (the branch is dead), left out when it is set (Indium 0105);
++//   - linked to `scaled`, made with a function constant of its own (Indium 0106): x * 5 + t;
+ //   - a stitched graph whose node is given the wrong number of arguments is refused.
+ // Prints SKIP and exits 0 without a Vulkan device.
+ 
+@@ -69,6 +70,7 @@ void writeSPIRV(const char* what, const std::vector<Indium::LinkedFunction>& lin
+ 		Iridium::LinkedFunction out { f.name, f.symbol, f.bitcode, {}, f.output, {} };
+ 		for (auto& n: f.nodes) out.nodes.push_back({ n.function, n.arguments, n.controlDependencies });
+ 		for (auto& g: f.functions) out.functions.push_back(convert(g));
++		for (auto& c: f.constants) out.constants.push_back({ c.index, c.name, c.bytes });
+ 		return out;
+ 	};
+ 	std::vector<Iridium::LinkedFunction> links;
+@@ -126,6 +128,16 @@ int main() {
+ 			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { mulAdd }), "linked library function",
+ 				[](float x, float t) { return x * 3.0f + t; });
+ 
++			auto scaled = libraryFunction(*effects, "scaled", "shade");
++			const float gain = 5.0f;
++			Indium::FunctionConstantValue g;
++			g.index = 1;
++			g.bytes.assign(reinterpret_cast<const uint8_t*>(&gain), reinterpret_cast<const uint8_t*>(&gain) + sizeof gain);
++			scaled.constants = { g };
++			writeSPIRV("constant", { scaled });
++			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { scaled }), "linked function with a constant of its own",
++				[](float x, float t) { return x * 5.0f + t; });
++
+ 			Indium::LinkedFunction stitched;
+ 			stitched.name = "shade";
+ 			stitched.functions = { libraryFunction(*effects, "twice", "twice"), libraryFunction(*effects, "plus", "plus"), libraryFunction(*effects, "touch", "touch") };
+diff --git a/test/linked-functions/shadersrc/linked-functions-effects.ll b/test/linked-functions/shadersrc/linked-functions-effects.ll
+index ea4f40a..e6e4c9e 100644
+--- a/test/linked-functions/shadersrc/linked-functions-effects.ll
++++ b/test/linked-functions/shadersrc/linked-functions-effects.ll
+@@ -1,10 +1,12 @@
+ ; Hand-written AIR (no Metal compiler): a second library of visible functions, as [[visible]] / [[stitchable]] functions:
+ ;   float mul_add(float a, float b) { return a * 3 + b; }   float twice(float x) { return x * 2; }
+ ;   float plus(float a, float b) { return a + b; }           void touch() { }
++;   constant float gain [[function_constant(1)]];            float scaled(float a, float b) { return a * gain + b; }   (Indium 0106)
+ ; air-test visible: mul_add
+ ; air-test visible: twice
+ ; air-test visible: plus
+ ; air-test visible: touch
++; air-test visible: scaled
+ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+ target triple = "air64-apple-macosx14.0.0"
+ 
+@@ -28,7 +30,18 @@ define void @touch() {
+   ret void
+ }
+ 
++@gain.MTL_FC_INIT_1_f = internal unnamed_addr addrspace(2) externally_initialized constant float undef, section "air.fc_initializer", align 4
++
++define float @scaled(float %a, float %b) {
++  %g = load float, ptr addrspace(2) @gain.MTL_FC_INIT_1_f, align 4
++  %m = fmul float %a, %g
++  %r = fadd float %m, %b
++  ret float %r
++}
++
++!air.function_constants = !{!40}
+ !air.version = !{!20}
+ !air.language_version = !{!21}
+ !20 = !{i32 2, i32 6, i32 0}
+ !21 = !{!"Metal", i32 3, i32 0, i32 0}
++!40 = !{ptr addrspace(2) @gain.MTL_FC_INIT_1_f, !"float", !"gain", i32 1, i1 true}
+-- 
+2.43.0
+
