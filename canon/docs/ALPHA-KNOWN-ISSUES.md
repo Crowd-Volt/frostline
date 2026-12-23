@@ -275,9 +275,10 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   (`frostline wait --for cache-ready`). While that work runs it takes CPU beside your devices (often a core for some
   minutes): `frostline device list` and `frostline doctor` show it as Background. Time measurements after it ends.
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
+- The first time a release goes in, an update takes some minutes, most of it the first start of iOS on the new kit. From 0.2.0 it took
+  153 s on 16 CPUs and 172 s on 8 CPUs, without the download from GitHub. The same kit once more took 38 s on the 16 CPUs.
 - The first update to a release after alpha-4.38.17 builds a new runtime view. On an 8-CPU box `setup` then takes about
-  3.5 minutes (usually under half a minute), the shared cache is rebuilt in the background (about 2-3 minutes; launches are
-  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
+  3.5 minutes, the shared cache is rebuilt in the background (about 2-3 minutes; launches are slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
   once no device was used for 5 minutes. A device started during such a recording ends it, and that one start is slower: the
   recording had thrown the shared cache out of memory. `frostline wait --for background-idle` names a recording that is due.
 - Each runtime view is kept per account and holds about 1.7 GB of its own files, about 450 MB more than in alpha-4.38.17:

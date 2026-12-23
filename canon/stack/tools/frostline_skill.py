@@ -70,9 +70,9 @@ frostline test xctest --headless path/to/MyAppTests.xctest --only MyTests/testLo
 _10. Update and roll back (run as the admin user, without sudo)_
 
 ```sh
-frostline update                              # the newest release: fetched, checked, installed
+frostline update                              # the newest release: fetched, checked, installed; ~2-3 min the first time
 frostline update --list                       # active kit and the kits kept
-frostline update --from ./frostline-kit.tar --sha256 HEX   # apps and their data are kept; ~2-2.5 min first time
+frostline update --from ./frostline-kit.tar --sha256 HEX   # a kit you name; apps and their data are kept
 frostline update --rollback                   # back to the previous kit (only if update --list shows one)
 frostline --version
 ```

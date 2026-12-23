@@ -716,16 +716,26 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             ],
         )
 
-    def test_update_alone_leaves_a_kit_that_the_person_has_on_purpose(self) -> None:
-        self.answer(0)
+    def test_update_alone_never_goes_back_and_leaves_a_kit_of_your_own(self) -> None:
+        """a kit newer than the newest release (one that is not out yet) and one that is no release: nobody typed that they should go"""
+        log = self.answer(0)
         for have, why in (
             ("4.38.51", "the active kit (4.38.51) is newer than the newest release"),
             ("4.38.100", "is newer than the newest release (4.38.50)"),
             (None, "the active kit is not a release"),
         ):
-            out, _ = self.bare("4.38.50", have)
+            out, said = self.bare("4.38.50", have)
             self.assertIsInstance(out, FU.UpdateError)
             self.assertIn(why, str(out))
+            self.assertEqual(said, "")  # no download began
+        self.assertEqual((self.handed, log.exists()), ([], False))
+        # and were the first question answered wrongly: get.sh asks the installed frostline itself before it fetches
+        self.release("4.38.50", "4.38.51")
+        with (
+            unittest.mock.patch.object(FU, "kit_release", lambda _: "canon 4.38.49"),
+            self.assertRaisesRegex(FU.UpdateError, r"\(4\.38\.51\) is newer than"),
+        ):
+            self.update()
         self.assertEqual(self.handed, [])
 
     def test_update_alone_downloads_nothing_while_a_device_is_up(self) -> None:
