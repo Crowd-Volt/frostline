@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"frostline/domain/model"
+	"frostline/ports"
 )
 
 // relaunchFix is a host whose session store holds one record.
@@ -116,6 +117,19 @@ func TestReadyAndOtherPhasesAreUnchangedByTheRelaunchMark(t *testing.T) {
 		}
 		if phase == "ready" && err != nil {
 			t.Errorf("a ready record with a leftover mark still reads: %v", err)
+		}
+	}
+}
+
+// The wait for the next picture is what `live` stands on. When the device goes, the resident refuses it as "unavailable" or does
+// not answer at all (MEASURED: `live` ended with the resident's words, never with "relaunching"); the host's record knows why.
+func TestAWaitForAPictureSaysWhyTheDeviceWent(t *testing.T) {
+	for state, want := range map[string]ports.ReadKind{"relaunching": ports.ReadRelaunching, "ended": ports.ReadNoSession} {
+		fix := writeRelaunchRecord(t, "dv", map[string]any{"state": state, "relaunch_t0": float64(time.Now().Unix())})
+		o := observer{session: &ObservationSession{state: fix.state, uid: uint32(os.Getuid()), device: "dv", owners: fix.book}} //nolint:gosec // uid
+		var read *ports.ReadError
+		if err := o.AwaitPresent(t.Context(), 1, time.Millisecond); !errors.As(err, &read) || read.Kind != want {
+			t.Errorf("%s: %+v (%v)", state, read, err)
 		}
 	}
 }

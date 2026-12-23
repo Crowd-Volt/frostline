@@ -220,6 +220,11 @@ func (s *ObservationSession) WaitPresent(ctx context.Context, after validated.Pr
 	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
 	count, err := client.PresentWait(ctx, s.identity, uint64(after), timeoutMS)
 	if err != nil {
+		// A device that goes away refuses the wait in the resident's own words, or nothing answers it: the host's record says
+		// whether it is relaunching or has ended.
+		if gone := s.checkHost(ctx); errors.Is(gone, ErrNoControlSession) {
+			return validated.Validated[validated.Presentation]{}, gone
+		}
 		return validated.Validated[validated.Presentation]{}, fmt.Errorf("wait for resident presentation: %w", err)
 	}
 	if checkErr := s.checkHost(ctx); checkErr != nil {

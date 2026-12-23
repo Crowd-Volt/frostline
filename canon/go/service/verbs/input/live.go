@@ -174,13 +174,21 @@ func (l *liveLines) landed() <-chan int {
 	return done
 }
 
-// endWhy is what the reply says about a screen that went away: a relaunch in words, any other failed read as it is.
+// endWhy is what the reply says about a screen that went away: a relaunch and the end of the device in words, any other failed
+// read as it is.
 func endWhy(err error) string {
 	var read *ports.ReadError
-	if errors.As(err, &read) && read != nil && read.Kind == ports.ReadRelaunching {
-		return "the device is relaunching: run live again once it is ready"
+	if !errors.As(err, &read) || read == nil {
+		return err.Error()
 	}
-	return err.Error()
+	switch read.Kind { //nolint:exhaustive // the two ends a viewer can act on
+	case ports.ReadRelaunching:
+		return "the device is relaunching: run live again once it is ready"
+	case ports.ReadNoSession:
+		return "the device has ended: start it with frostline up"
+	default:
+		return err.Error()
+	}
 }
 
 // Handle runs the session until stdin ends, the caller goes or the device's session changes.

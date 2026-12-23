@@ -55,6 +55,15 @@ func TestALiveSessionAnswersAtOnceWhenItsScreenGoesAndStdinStaysOpen(t *testing.
 	}
 }
 
+func TestTheReasonOfALiveSessionThatEndedIsInWords(t *testing.T) {
+	for kind, want := range map[ports.ReadKind]string{ports.ReadRelaunching: "the device is relaunching", ports.ReadNoSession: "the device has ended",
+		ports.ReadFailed: "read the screen: resident"} {
+		if why := endWhy(&ports.ReadError{Kind: kind, Cause: errors.New("resident")}); !strings.HasPrefix(why, want) {
+			t.Errorf("%d: %q", kind, why)
+		}
+	}
+}
+
 // A line that is being sent when the screen goes away still lands before the reply, which counts it.
 func TestALiveSessionWaitsForTheLineBeingSentWhenItsScreenGoes(t *testing.T) {
 	sending, land := make(chan struct{}), make(chan struct{})
