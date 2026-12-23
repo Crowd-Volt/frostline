@@ -1,17 +1,22 @@
-"""release_publish.py, the release-sign workflow's script: it checks the box's unsigned draft again from scratch (the pinned
+"""release_publish.py, the release-sign workflow's script: `check` checks the box's unsigned draft again from scratch (the pinned
 repository, the tag, a draft prerelease on a commit of main, GitHub's digests against the downloaded bytes, every
-release_checks check and the receipt), signs SHA256SUMS last, and withdraws the signature on any later failure. gh, git and
-the vault are fakes; openssl is the real one."""
+release_checks check and the receipt), `publish` signs SHA256SUMS last and withdraws the signature whatever goes wrong
+after that, and `state` says what GitHub has. gh, git and the vault are fakes; openssl is the real one."""
 from __future__ import annotations
 
 import contextlib
 import io
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_fixtures as F  # noqa: E402
@@ -65,16 +70,31 @@ class Publish(unittest.TestCase):
     def draft(self) -> dict:
         return self.world.releases[F.TAG]
 
-    def publish(self, expect: str | None = None) -> tuple[int, str]:
+    def step(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = P.main(['--repo', F.REPO, '--tag', F.TAG, '--expect-sums', expect or self.assets.sums, '--words', str(self.words)])
-        return rc, out.getvalue().strip().splitlines()[-1]
+            rc = P.main([argv[0], '--repo', F.REPO, '--tag', F.TAG, *argv[1:]])
+        return rc, (out.getvalue().strip().splitlines() or [''])[-1]
+
+    def check(self, expect: str | None = None) -> tuple[int, str]:
+        self.checked = Path(tempfile.mkdtemp(dir=self.tmp)) / 'checked'
+        return self.step('check', '--expect-sums', expect or self.assets.sums, '--words', str(self.words), '--checked', str(self.checked))
+
+    def publish(self, expect: str | None = None, between: Callable[[], None] = lambda: None) -> tuple[int, str]:
+        """the workflow's two steps; BETWEEN runs where the login to the vault does"""
+        signed = len(self.signed)
+        rc, line = self.check(expect)
+        if rc:
+            return rc, line
+        self.assertEqual(len(self.signed), signed, 'the check signs nothing')
+        record = line.rpartition('record ')[2]
+        between()
+        return self.step('publish', '--expect-sums', expect or self.assets.sums, '--checked', str(self.checked), '--record', record)
 
     def refused(self, why: str, **kw) -> None:
         rc, line = self.publish(**kw)
         self.assertEqual(rc, 1, line)
-        self.assertTrue(line.startswith('RELEASE-PUBLISH REFUSE'), line)
+        self.assertRegex(line, '^RELEASE-(CHECK|PUBLISH) REFUSE')
         self.assertIn(why, line)
         self.assertEqual(self.signed, [], 'nothing is signed after a refusal')
         self.assertNotIn(C.SIGNATURE, self.draft['files'])
@@ -96,7 +116,7 @@ class Publish(unittest.TestCase):
         tag_checks = [i for i, c in enumerate(calls) if c[0] == C.GH and c[1] == 'api' and '/git/ref/tags/' in c[2]]
         before = [c for c in calls[:sign] if c[0] == C.GH and c[1] == 'release']
         self.assertLess(tag_checks[-2], sign, 'the tag is checked free right before signing')
-        self.assertEqual([c[2] for c in before], ['view', 'download'], 'nothing is uploaded or edited before the signature')
+        self.assertEqual([c[2] for c in before], ['view', 'download', 'view'], 'nothing is uploaded or edited before the signature')
         after = [c[2] for c in calls[sign:] if c[0] == C.GH and c[1] == 'release']
         self.assertEqual(after[:3], ['upload', 'view', 'edit'])
         self.assertTrue(any(c[0] == C.GIT and c[3] == 'show' and c[4].endswith('series-at.json') for c in calls[:sign]))
@@ -119,7 +139,7 @@ class Publish(unittest.TestCase):
                 self.draft.update(change)
                 try:
                     rc, line = self.publish()
-                    self.assertEqual((rc, line.startswith('RELEASE-PUBLISH REFUSE')), (1, True), line)
+                    self.assertEqual((rc, line.startswith('RELEASE-CHECK REFUSE')), (1, True), line)
                     self.assertIn(why, line)
                     self.assertEqual(self.signed, [])
                 finally:
@@ -128,6 +148,48 @@ class Publish(unittest.TestCase):
         rc, line = self.publish()
         self.assertEqual(rc, 1, line)
         self.assertIn('there is no draft release', line)
+
+    def test_a_commit_that_is_not_on_main_is_never_signed(self) -> None:
+        self.world.on_main = False
+        self.refused('%s is not on %s main' % (F.COMMIT[:12], F.REPO))
+        self.world.on_main = True
+        self.refused('is not on %s main' % F.REPO, between=lambda: setattr(self.world, 'on_main', False))
+
+    def test_the_second_step_takes_only_what_the_first_one_checked(self) -> None:
+        def write(name: str, data: bytes) -> Callable[[], None]:
+            return lambda: (self.checked / name).write_bytes(data) and None
+
+        def draft(**change) -> Callable[[], None]:
+            return lambda: self.draft.update(change)
+        saved = dict(self.draft, files=dict(self.draft['files']))
+        for between, why in ((write(C.SUMS, b'other sums'), 'is not what the check step wrote'),
+                             (write(P.RECORD, b'{}'), 'is not what the check step wrote'),
+                             (draft(body='changed while the run logged in'), 'title or notes'),
+                             (draft(targetCommitish='d' * 40), 'the draft targets dddd'),
+                             (draft(files=dict(saved['files'], **{'canvaskit.js': b'x'})), 'assets differ: canvaskit.js'),
+                             (draft(files=dict(saved['files'], more=b'x')), 'assets differ: more')):
+            with self.subTest(why=why):
+                self.refused(why, between=between)
+                self.world.releases[F.TAG] = dict(saved, files=dict(saved['files']))
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.checked.stat().st_mode & 0o777, 0o700)
+        rc, line = self.step('publish', '--expect-sums', self.assets.sums, '--checked', str(self.checked), '--record', '0' * 64)
+        self.assertEqual((rc, self.signed), (1, []), line)
+        # a record of another tag, though its digest is right
+        record = (self.checked / P.RECORD).read_bytes().replace(b'"v1.2.3"', b'"v1.2.4"')
+        (self.checked / P.RECORD).write_bytes(record)
+        rc, line = self.step('publish', '--expect-sums', self.assets.sums, '--checked', str(self.checked), '--record',
+                             P.hashlib.sha256(record).hexdigest())
+        self.assertEqual((rc, self.signed), (1, []), line)
+        self.assertIn('checked another draft (v1.2.4)', line)
+
+    def test_the_second_step_stays_locked_too(self) -> None:
+        with patch.object(C, 'LOCKED', None):
+            self.assertEqual(self.check()[0], 0)
+        with patch.object(C, 'LOCKED', 'not reviewed yet'):
+            rc, line = self.step('publish', '--expect-sums', self.assets.sums, '--checked', str(self.checked), '--record', '0' * 64)
+        self.assertEqual((rc, self.signed), (1, []), line)
+        self.assertIn('signing is locked', line)
 
     def test_a_draft_already_signed_is_refused(self) -> None:
         self.draft['files'][C.SIGNATURE] = b'sig'
@@ -146,7 +208,7 @@ class Publish(unittest.TestCase):
         self.world.series = {'release': '4.5.6', 'private_commit': 'b' * 40}
         self.refused("not the series-at.json")
         self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon4.5.6.tar'
-        self.refused('is not above 4.5.6')
+        self.refused('does not follow 4.5.6')
 
     def test_a_forged_kit_in_the_draft_is_refused(self) -> None:
         members = F.kit_members(self.assets.tree, self.assets.mark)
@@ -255,7 +317,8 @@ class Publish(unittest.TestCase):
             digest(answer)
             answer['assets'].pop()
             answer['isDraft'] = True
-        for change, why in ((digest, 'assets differ'), (digest_and_late, 'assets differ'), (extra, 'assets differ: extra'), (notes, 'title or notes'), (title, 'title or notes')):
+        for change, why in ((digest, 'assets differ'), (digest_and_late, 'assets differ'), (extra, 'assets differ: extra'),
+                            (notes, 'title or notes'), (title, 'title or notes')):
             with self.subTest(change=change.__name__):
                 self.world.tag_answer, self.world.late = [F.done(1, err=F.NOT_FOUND)], [change]
                 rc, line = self.publish()
@@ -294,6 +357,151 @@ class Publish(unittest.TestCase):
         self.world.tamper_after_publish, self.signed[:] = False, []
         self.refused('the tag v1.2.3 exists')
 
+    def dies(self, verb: str, how: Callable[[], None], after: bool, times: int = 1) -> None:
+        """gh VERB, once something is signed, calls HOW instead of an answer: before or AFTER GitHub did it"""
+        real, left = self.world.gh, [None] * times
+
+        def gh(a: tuple[str, ...]) -> subprocess.CompletedProcess:
+            is_it = a[:2] == ('release', verb.partition(' ')[0]) and (' ' not in verb or a[-1] == verb.partition(' ')[2])
+            if is_it and self.signed and left:
+                left.pop()
+                if after:
+                    real(a)
+                how()
+            return real(a)
+        self.world.gh = gh
+
+    def test_whatever_stops_it_after_the_signature_is_out_it_is_withdrawn(self) -> None:
+        """a gh that hangs or cannot run, an answer that breaks the tool, a cancelled run (SIGINT, or SIGTERM): the release is a
+        draft again without a signature, whether GitHub had done it or not"""
+        def throw(e: BaseException) -> Callable[[], None]:
+            def how() -> None:
+                raise e
+            return how
+
+        def send(n: int) -> Callable[[], None]:
+            return lambda: os.kill(os.getpid(), n)
+        before = [signal.default_int_handler, signal.SIG_DFL]
+        self.assertEqual([signal.getsignal(n) for n in P.STOPS], before)
+        for verb in ('upload', 'edit --draft=false', 'view'):
+            for after in (False, True):
+                for how, name in ((throw(subprocess.TimeoutExpired(['gh'], 120)), 'TimeoutExpired'), (throw(OSError('gone')), 'OSError'),
+                                  (throw(ValueError('x')), 'ValueError'), (send(signal.SIGINT), 'KeyboardInterrupt SIGINT'),
+                                  (send(signal.SIGTERM), 'KeyboardInterrupt SIGTERM')):
+                    with self.subTest(verb=verb, after=after, how=name):
+                        self.signed.clear()
+                        self.world.tag_answer, gh = [F.done(1, err=F.NOT_FOUND)], self.world.gh
+                        self.dies(verb, how, after)
+                        try:
+                            rc, line = self.publish()
+                        finally:
+                            self.world.gh = gh
+                        self.assertEqual(rc, 1, line)
+                        self.assertIn('stopped by %s' % name, line)
+                        self.assertIn('is a draft again', line)
+                        self.assertTrue(self.draft['isDraft'])
+                        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+                        self.assertEqual(len(self.signed), 1)
+        self.assertEqual([signal.getsignal(n) for n in P.STOPS], before)
+        self.assertEqual(C.RUN_S, 1800.0)
+
+    def test_a_withdrawal_is_not_stopped_and_tried_again(self) -> None:
+        """GitHub sends a second signal 7.5 s after the first; and one gh that hangs is no reason to leave it public"""
+        seen = []
+
+        def twice() -> None:
+            for n in (signal.SIGINT, signal.SIGTERM, signal.SIGINT):
+                seen.append(signal.getsignal(n))
+                os.kill(os.getpid(), n)
+
+        def hang() -> None:
+            raise subprocess.TimeoutExpired(['gh'], 120)
+        self.world.tamper_after_publish = True
+        self.dies('edit --draft=true', twice, False)
+        self.dies('delete-asset', hang, False, times=3)
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertEqual(seen, [signal.SIG_IGN] * 3)
+        self.assertTrue(self.draft['isDraft'])
+        self.assertNotIn(C.SIGNATURE, self.draft['files'])
+        self.assertEqual(self.clock.slept, [C.LATE_STEP_S] * 3)
+
+    def test_the_first_signal_shuts_out_the_next_one(self) -> None:
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.default_int_handler)
+        with self.assertRaisesRegex(KeyboardInterrupt, 'SIGTERM'):
+            P.stopped(signal.SIGTERM, None)
+        self.assertEqual([signal.getsignal(n) for n in P.STOPS], [signal.SIG_IGN] * 2)
+
+    def test_it_leaves_the_public_page_before_the_signature_goes(self) -> None:
+        self.world.tamper_after_publish = True
+        self.publish()
+        after = [c[2] for c in self.world.calls if c[0] == C.GH and c[1:3] in (('release', 'edit'), ('release', 'delete-asset'))]
+        self.assertEqual(after, ['edit', 'edit', 'delete-asset'])
+
+    def test_a_call_to_github_has_minutes_and_not_half_an_hour_once_it_is_signed(self) -> None:
+        real, longest = self.world.gh, set()
+
+        def gh(a: tuple[str, ...]) -> subprocess.CompletedProcess:
+            if a[0] == 'release' and self.signed:
+                longest.add(C.RUN_S)
+            return real(a)
+        self.world.gh = gh
+        self.assertEqual(self.publish()[0], 0)
+        self.assertEqual(longest, {P.PUBLISH_S})
+
+    def test_one_failed_read_does_not_take_down_a_good_release(self) -> None:
+        real, bad = self.world.gh, [1, 1]
+
+        def gh(a: tuple[str, ...]) -> subprocess.CompletedProcess:
+            if a[:2] == ('release', 'view') and self.signed and not self.draft['isDraft'] and bad:
+                bad.pop()
+                return F.done(1, err=b'HTTP 502')
+            return real(a)
+        self.world.gh = gh
+        rc, line = self.publish()
+        self.assertEqual((rc, bad, self.draft['isDraft']), (0, [], False), line)
+
+    def test_a_draft_moved_to_another_commit_is_not_published(self) -> None:
+        def sign_then_move(data: bytes) -> bytes:
+            self.draft['targetCommitish'] = 'd' * 40
+            return self.key.sign(data)
+        self.sign_with = sign_then_move
+        rc, line = self.publish()
+        self.assertEqual(rc, 1, line)
+        self.assertIn('the draft targets dddd', line)
+        self.assertFalse(any('--draft=false' in c for c in self.world.calls))
+
+    def test_a_withdrawal_that_leaves_it_public_or_signed_is_loud(self) -> None:
+        for fails, draft, signature in (('unpublish', False, False), ('delete-asset', True, True)):
+            with self.subTest(fails=fails):
+                self.world.tag_answer, self.world.tamper_after_publish, self.world.fail = [F.done(1, err=F.NOT_FOUND)], True, {fails}
+                rc, line = self.publish()
+                self.assertEqual(rc, 2, line)
+                self.assertIn('take it down by hand', line)
+                self.assertEqual((self.draft['isDraft'], C.SIGNATURE in self.draft['files']), (draft, signature))
+                self.draft['isDraft'], self.world.fail = True, set()
+                self.draft['files'].pop(C.SIGNATURE, None)
+
+    def test_the_last_step_says_what_state_the_release_is_in(self) -> None:
+        def says(rc: int, *parts: str) -> None:
+            got, line = self.step('state')
+            self.assertEqual(got, rc, line)
+            self.assertTrue(line.startswith('RELEASE-STATE '), line)
+            for part in parts:
+                self.assertIn(part, line)
+        says(0, 'v1.2.3 is a draft, nothing is public; not signed', 'does not exist, or cannot be read')
+        self.draft['files'][C.SIGNATURE] = b'sig'
+        says(0, 'nothing is public, but it holds a signature: delete SHA256SUMS.sig')
+        self.draft['isDraft'], self.world.tag_answer = False, [F.done(out=b'{"object": {"type": "commit", "sha": "%s"}}' % F.COMMIT.encode())]
+        says(0, 'v1.2.3 is PUBLIC and signed', 'Its tag is at %s' % F.COMMIT[:12])
+        del self.draft['files'][C.SIGNATURE]
+        says(0, 'is PUBLIC and NOT SIGNED: take it down')
+        del self.world.releases[F.TAG]
+        says(2, 'UNKNOWN', 'look at the releases page')
+        self.assertEqual(sum(self.clock.slept), C.LATE_S)
+        self.assertEqual({c[2] for c in self.world.calls if c[:2] == (C.GH, 'release')}, {'view'}, 'it changes nothing')
+
     def test_a_failed_withdrawal_is_loud(self) -> None:
         self.world.tamper_after_publish = True
         self.world.fail.update({'unpublish', 'delete-asset'})
@@ -324,18 +532,61 @@ class Publish(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
-    """the workflow runs this script, from main, in the release environment, with no secret in a command line"""
-    def test_the_workflow_runs_the_script_isolated_from_main_in_the_release_environment(self) -> None:
-        text = (C.ROOT / '.github/workflows/release-sign.yml').read_text()
-        self.assertIn('/usr/bin/python3 -I -B canon/ci/release_publish.py', text)
-        self.assertIn("github.ref == 'refs/heads/main'", text)
-        self.assertIn('    environment: release\n', text)
-        self.assertIn('persist-credentials: false', text)
-        self.assertNotIn('client-secret', text)
-        self.assertNotIn('${{ inputs.', text.split('run: |', 1)[1], 'inputs reach the script through env, never the shell text')
-        for line in text.splitlines():
+    """what the workflow file has to be. export.py check 6 pins its sha256: whoever changes the file changes that pin, and these
+    say what must still be true of it"""
+    def setUp(self) -> None:
+        self.text = (C.ROOT / '.github/workflows/release-sign.yml').read_text()
+        self.y = yaml.safe_load(self.text)
+        self.assertEqual(list(self.y['jobs']), ['sign'], 'one job')
+        self.job = self.y['jobs']['sign']
+        self.steps = self.job['steps']
+
+    def test_it_runs_by_hand_from_main_in_the_release_environment(self) -> None:
+        self.assertEqual(list(self.y[True]), ['workflow_dispatch'])   # YAML reads the key `on` as true
+        self.assertEqual(self.y['permissions'], {})
+        self.assertEqual(self.job['permissions'], {'id-token': 'write', 'contents': 'write'})
+        self.assertEqual(self.job['environment'], 'release')
+        self.assertIn("github.ref == 'refs/heads/main'", self.job['if'])
+        self.assertNotIn('uses', self.job)
+
+    def test_the_approver_sees_the_tag_and_the_digest(self) -> None:
+        self.assertEqual(self.y['run-name'], 'sign ${{ inputs.tag }}, SHA256SUMS ${{ inputs.sums_sha256 }}')
+
+    def test_the_login_comes_after_every_check_and_right_before_signing(self) -> None:
+        what = [s.get('uses', '').partition('@')[0] or s['run'] for s in self.steps]
+        self.assertEqual(what[0], 'actions/checkout')
+        self.assertIn('release_publish.py check ', what[1])
+        self.assertEqual(what[2], 'azure/login')
+        self.assertIn('release_publish.py publish ', what[3])
+        self.assertIn('release_publish.py state ', what[4])
+        self.assertEqual(len(what), 5)
+        self.assertEqual(['AZURE' in str(s) or 'VAULT' in str(s) for s in self.steps], [False, False, True, True, False])
+        self.assertEqual(['WORDS' in str(s) for s in self.steps], [False, True, False, False, False])
+
+    def test_only_the_last_step_runs_whatever_happened(self) -> None:
+        self.assertEqual([s.get('if') for s in self.steps], [None, None, None, None, '${{ always() }}'])
+        self.assertFalse(any('continue-on-error' in s for s in self.steps))
+
+    def test_a_cancelled_run_reaches_the_tool_itself(self) -> None:
+        self.assertIn('\nexec /usr/bin/python3 -I -B canon/ci/release_publish.py publish ', self.steps[3]['run'])
+
+    def test_no_secret_or_input_is_in_a_command_line_or_a_plain_variable(self) -> None:
+        self.assertNotIn('${{ vars.', self.text, "a variable's value is shown in the public log")
+        self.assertNotIn('client-secret', self.text)
+        for s in self.steps:
+            self.assertNotIn('${{', s.get('run', ''), 'inputs reach the script through env, never the shell text')
+        self.assertIs(self.steps[0]['with']['persist-credentials'], False)
+        for line in self.text.splitlines():
             if line.strip().startswith('- uses:'):
                 self.assertRegex(line, r'@[0-9a-f]{40} # v', 'actions are pinned by commit')
+
+    def test_every_step_s_command_is_one_the_tool_takes(self) -> None:
+        for s in self.steps:
+            run = s.get('run', '')
+            if 'release_publish.py' in run:
+                argv = run.split('release_publish.py ')[1].split('\nrm ')[0].replace('\\\n', ' ').replace('"', '').split()
+                with self.subTest(argv=argv), patch.object(P, 'STEPS', dict.fromkeys(P.STEPS, (lambda a, work: 7, 'X'))):
+                    self.assertEqual(P.main(argv), 7)
 
 
 if __name__ == '__main__':

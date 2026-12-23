@@ -4,10 +4,11 @@
   release_cut.py --repo OWNER/NAME --tag vX.Y.Z --commit SHA --assets DIR --notes FILE --words FILE [--expect-sums DIGEST] [--go]
 
 Run it as the release user (not root), from that user's own clean clone of SHA, with gh signed in as that user
-(canon/ci/RELEASE.md: no agent starts, approves or publishes a release without the word of the person who owns it). DIR holds what a release build of SHA wrote on the box: the kit, its one installer pinned to it, the
-sample app, the Darling source tarball, CanvasKit, SHA256SUMS listing each of them, and PROOF-RECEIPT.json, the receipt
-release_proof.py wrote of the kit proven on the box. DIR is copied once into a fresh 0700 folder, and every check and the
-upload read that copy alone.
+(canon/ci/RELEASE.md: no agent starts, approves or publishes a release without the word of the person who owns it). DIR
+holds what a release build of SHA wrote on the box, and nothing else: the kit, its one installer pinned to it, the sample
+app, the Darling source tarball, CanvasKit's two files, SHA256SUMS listing each of them, and PROOF-RECEIPT.json, in which
+the people who ran the checks of RELEASE.md's table say that they passed (release_proof.py). DIR is copied once into a fresh
+0700 folder, and every check and the upload read that copy alone.
 
 Without --go every check runs and nothing changes ("DRY RUN"). With --go (and --expect-sums, the dry run's SHA256SUMS
 digest retyped) the staged files are uploaded to a DRAFT prerelease on SHA, nothing signed, and GitHub's digest of each
@@ -21,12 +22,18 @@ allowlisted environment; REPO is the pinned repository (its numeric id, not a fo
 sets no fsmonitor, hooks path, http.*, include, alias or URL rewrite; SHA is on main as a fresh fetch has it; the checkout is
 SHA with nothing changed, untracked or ignored, and no file marked skip-worktree or assume-unchanged; its release-key.pub is
 main's; TAG is vX.Y.Z and neither the tag nor a release of it exists (only gh's exact Not Found counts as free);
-the kit's number, which series-at.json at SHA claims, is above every released one; SHA256SUMS lists exactly DIR's files, each
-with its sha256, and its own sha256 is --expect-sums; the kit, its pinned installer and the sample carry that number; the
-kit's members are plain files, directories and hard links under ./, once each, its content digest recomputed equals
+the kit's number, which series-at.json at SHA claims, is the next one after the newest released; SHA256SUMS lists exactly the
+six files of a release, each with its sha256, and its own sha256 is --expect-sums; the installer is SHA's install.sh with
+the kit filled in, byte for byte, CanvasKit the build SHA pins, the sample SHA's files and the app SHA pins; the kit's
+members are plain files, directories and hard links under ./, once each, its content digest recomputed equals
 KIT-FILES.json's, its identity files all claim that number, and its claim and build record name SHA built clean; its core was
-built from SHA's patches and pinned inputs; the source archive is the one the kit names; the receipt names SHA and this
-SHA256SUMS and records every check passed; the scrub gate finds no word in any file, the notes or the title.
+sealed with SHA's patches and pinned inputs, and its core check passed on these binaries against the newest release; the
+source archive is the one the kit names, with every patch of the core and its source; the receipt names SHA and this
+SHA256SUMS and says that every check passed (nothing here runs them again); the scrub gate finds no word in any file, the
+notes or the title.
+
+What the kit says of its own making (built clean from SHA, the core check) is the build machine's word: RELEASE.md, "What is
+trusted".
 
 Exit 0 = checked (and, with --go, uploaded as a draft and read back); 1 = refused (the line says why); 2 = gh failed. The
 last line is `RELEASE-CUT ...`."""
@@ -130,11 +137,12 @@ def cut(a: argparse.Namespace, work: Path) -> int:
     checkout_is(a.commit)
     C.tag_ref_free(a.repo, a.tag)
     C.no_release(a.repo, a.tag)
-    number = C.kit_number(a.repo, a.commit)
+    last = C.newest_kit(a.repo)
+    number = C.kit_number(a.commit, last['release'])
     assets = C.stage(a.assets, work, allow=(C.RECEIPT,))
     notes = work / 'NOTES.md'
     notes.write_bytes(C.read_regular(a.notes))
-    rows, sums = C.check_assets(assets, number, a.commit, a.expect_sums, work, receipt=a.go or (assets / C.RECEIPT).exists())
+    rows, sums = C.check_assets(assets, number, last, a.commit, a.expect_sums, work, receipt=a.go or (assets / C.RECEIPT).exists())
     extra = [assets / C.RECEIPT] if (assets / C.RECEIPT).exists() else []
     C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, *extra], notes.read_bytes(), title, a.words, work)
     if not a.go:

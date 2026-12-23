@@ -26,8 +26,9 @@ CHECKS, the table (canon/ci/RELEASE.md, "What a release has to pass"):
   prebuilt-fit          every prebuilt part of the kit fits the sources beside it
 
 The receipt (release_checks.receipt_refusal reads it):
-  {"format": "frostline-release-proof/2", "commit": SHA, "sums_sha256": the sha256 of DIR/SHA256SUMS,
-   "time": "YYYY-MM-DDTHH:MM:SSZ" (UTC, when it was written), "checks": the rows in the table's order, "result": "pass"}
+  {"format": "frostline-release-proof/2", "about": who speaks here, the sentence ABOUT, "commit": SHA,
+   "sums_sha256": the sha256 of DIR/SHA256SUMS, "time": "YYYY-MM-DDTHH:MM:SSZ" (UTC, when it was written),
+   "checks": the rows in the table's order, "result": "pass"}
 
 It is uploaded with the draft and published with the release, so a command in it names no machine, person or home folder.
 SHA256SUMS does not list it (it names SHA256SUMS's digest), and the signature does not cover it."""
@@ -40,6 +41,9 @@ import time
 from pathlib import Path
 
 FORMAT = 'frostline-release-proof/2'
+HOLDS = ('format', 'about', 'commit', 'sums_sha256', 'time', 'checks', 'result')
+ABOUT = ('Written by the people who made this release. No tool ran these checks again, and the signature does not cover this '
+         'file.')
 CHECKS = ('first-install', 'update-little-room', 'update-much-room', 'update-while-in-use', 'rollback', 'settings',
           'react-native', 'https-page', 'xctest', 'prebuilt-fit')
 FIELDS = ('name', 'command', 'rc', 'ok', 'sums_sha256', 'log_sha256')
@@ -47,7 +51,7 @@ RECEIPT = 'PROOF-RECEIPT.json'
 
 
 def rows_refusal(rows: object, sums_sha256: str) -> str | None:
-    """why ROWS do not prove the release whose SHA256SUMS has the digest SUMS_SHA256; None when they do"""
+    """why ROWS are not every check, passed, on the files whose SHA256SUMS has the digest SUMS_SHA256; None when they are"""
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         return 'the rows are not a list of objects'
     names = [r.get('name') for r in rows]
@@ -70,7 +74,7 @@ def rows_refusal(rows: object, sums_sha256: str) -> str | None:
 
 def receipt(commit: str, sums_sha256: str, rows: list[dict], when: float | None = None) -> bytes:
     """the receipt of ROWS, which rows_refusal passed, for COMMIT's SHA256SUMS"""
-    body = {'format': FORMAT, 'commit': commit, 'sums_sha256': sums_sha256,
+    body = {'format': FORMAT, 'about': ABOUT, 'commit': commit, 'sums_sha256': sums_sha256,
             'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(when)),
             'checks': sorted(rows, key=lambda r: CHECKS.index(r['name'])), 'result': 'pass'}
     return (json.dumps(body, indent=1, sort_keys=True) + '\n').encode()

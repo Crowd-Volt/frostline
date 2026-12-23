@@ -4,12 +4,14 @@ signed."""
 
 import base64
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,9 +123,29 @@ class ReleaseSignTest(unittest.TestCase):
             self.assertEqual(TOKEN(), 'tok')
         self.assertEqual(seen['cmd'][:3], ['/usr/bin/az', 'account', 'get-access-token'])
         self.assertEqual(seen['env'], {'PATH': '/usr/bin:/bin', 'HOME': '/home/runner', 'AZURE_CONFIG_DIR': '/home/runner/.azure'})
-        with patch.object(release_sign.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', 'not logged in')):
-            with self.assertRaisesRegex(release_sign.SignError, 'no vault token'):
+        said = 'AADSTS700213: No matching record for subject repo:x. Trace ID: 1111 example-vault-1'
+        with patch.object(release_sign.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', said)):
+            with self.assertRaisesRegex(release_sign.SignError, r'no vault token .*: exit 1 AADSTS700213$'):
                 TOKEN()
+
+    def test_what_the_vault_answers_is_never_printed(self) -> None:
+        """the log is public, and such an answer names the caller, its address and the vault: a number and a code, no more"""
+        def failing(error: Exception) -> object:
+            class Opener:
+                def open(self, request: object, timeout: float) -> object:
+                    raise error
+            return Opener
+
+        def http(body: bytes) -> urllib.error.HTTPError:
+            return urllib.error.HTTPError('https://example-vault-1.vault.azure.net/', 403, 'Forbidden by example-vault-1', {}, io.BytesIO(body))
+        long = json.dumps({'error': {'code': 'Forbidden', 'message': 'Client address: 203.0.113.7 Caller: appid=1111 example-vault-1'}}).encode()
+        for error, said in ((http(long), 'the vault answered 403 Forbidden'), (http(b'<html>example-vault-1'), 'the vault answered 403'),
+                            (http(b'{"error": {"code": "example-vault-1 1111"}}'), 'the vault answered 403'), (http(b'[]'), 'the vault answered 403'),
+                            (urllib.error.URLError(OSError('no route to example-vault-1')), 'no answer from the vault (OSError)'),
+                            (TimeoutError('example-vault-1'), 'no answer from the vault (TimeoutError)')):
+            with self.subTest(said=said), patch.object(release_sign, '_opener', failing(error)), self.assertRaises(release_sign.SignError) as e:
+                release_sign.sign_sums(b'x', hashlib.sha256(b'x').hexdigest())
+            self.assertEqual(str(e.exception), said)
 
     def test_tls_trusts_the_system_bundle_and_ignores_ssl_cert_variables(self) -> None:
         with patch.dict('os.environ', {'SSL_CERT_FILE': '/nonexistent/ca.pem', 'SSL_CERT_DIR': '/nonexistent'}):

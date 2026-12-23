@@ -178,7 +178,8 @@ jobs:
 
 
 class TestReleaseSignWorkflow(unittest.TestCase):
-    """check 6 lets id-token and contents write through in the release signer alone, and only in its reviewed shape"""
+    """check 6 lets id-token and contents write through in the release signer alone, and only byte for byte as reviewed. What the
+    file has to say is test_release_publish.py's (Workflow)"""
     PATH = '.github/workflows/release-sign.yml'
 
     def setUp(self):
@@ -196,23 +197,21 @@ class TestReleaseSignWorkflow(unittest.TestCase):
         self.assertEqual(len(whats), 2, whats)
         self.assertTrue(all('release signer alone' in w for w in whats), whats)
 
-    def test_without_the_environment_or_with_another_trigger_or_job_it_is_refused(self):
-        for change, why in (((b'    environment: release\n', b''), 'environment'),
-                            ((b'    environment: release\n', b'    environment: other\n'), 'environment'),
-                            ((b'  workflow_dispatch:\n', b'  push:\n  workflow_dispatch:\n'), 'workflow_dispatch alone'),
-                            ((b'permissions: {}\n', b'permissions:\n  contents: read\n'), 'are not {}'),
-                            ((b'jobs:\n', b'jobs:\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n'), 'one job')):
-            with self.subTest(why=why):
+    def test_any_other_byte_in_it_is_refused(self):
+        second = b'jobs:\n  extra:\n    permissions:\n      id-token: write\n    uses: somebody/else/.github/workflows/x.yml@main\n'
+        for change in ((b'    environment: release\n', b''), (b'  workflow_dispatch:\n', b'  "push":\n  workflow_dispatch:\n'),
+                       (b'  workflow_dispatch:\n', b'  push :\n  workflow_dispatch:\n'), (b'jobs:\n', second), (b'refs/heads/main', b'refs/heads/other'),
+                       (b'# AGENTS:', b'# agents:'), (b' check \\\n', b' state \\\n')):
+            with self.subTest(change=change):
                 text = self.text.replace(*change)
                 self.assertNotEqual(text, self.text)
                 whats = [f['what'] for f in self.findings(text)]
-                self.assertTrue(whats and all(why in w for w in whats), whats)
+                self.assertTrue(whats and all('SIGN_WORKFLOW_SHA256' in w for w in whats), whats)
 
     def test_a_broader_permission_is_refused_even_there(self):
         text = self.text.replace(b'      contents: write\n', b'      contents: write\n      packages: write\n')
         whats = [f['what'] for f in self.findings(text)]
-        self.assertEqual(len(whats), 1, whats)
-        self.assertIn('packages', whats[0])
+        self.assertIn('permission packages: write is broader than read access to contents and pull-requests', whats)
 
 
 if __name__ == '__main__':

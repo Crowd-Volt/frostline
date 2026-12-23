@@ -132,7 +132,7 @@ class Cut(unittest.TestCase):
                 self.refused(why)
         # a receipt of the old SHA256SUMS once the assets change
         (self.dir / C.RECEIPT).write_bytes(F.receipt_bytes(F.COMMIT, self.assets.sums))
-        (self.dir / 'extra.txt').write_text('x')
+        self.assets.write_kit(extra={'bin/more': b'x'})
         self.assets.write_sums(receipt=False)
         self.refused('is for SHA256SUMS')
 
@@ -294,23 +294,38 @@ class Cut(unittest.TestCase):
 
     # the two numbers: a kit's number only ever goes up, whatever the tag says
 
-    def test_a_kit_number_not_above_the_newest_released_one_is_refused(self) -> None:
-        for released in ('4.5.6', '4.5.7', '4.5.10', '5.0', '10.0.0'):
-            with self.subTest(released=released):
-                self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon%s.tar' % released
-                self.refused('the kit number 4.5.6 is not above %s' % released)
-        self.world.listed[0]['assets'][0]['name'] = 'install-canon4.5.7.sh'   # the installer alone is enough to know it
-        self.refused('is not above 4.5.7')
-        for released in ('4.5.5', '4.5', '4.4.99', '3.99.99'):
-            with self.subTest(released=released):
-                self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon%s.tar' % released
-                self.assertEqual(self.cut(go=False)[0], 0)
+    def newest(self, kit: str) -> None:
+        """the newest published release is KIT, and this kit's core was compared with it"""
+        self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon%s.tar' % kit
+        self.world.listed[1]['assets'] = []
+        self.assets.write_kit(tree=dict(self.assets.tree, core_check=dict(F.CORE_CHECK, last=dict(F.LAST, release=kit))))
+        self.assets.write_sums()
 
-    def test_the_public_version_is_no_kit_number(self) -> None:
-        """what this repository's first plan did: a kit labelled with the tag's 0.3.0 sorts below 4.38.48"""
-        self.world.series['release'] = '0.3.0'
-        self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon4.38.48.tar'
-        self.refused('the kit number 0.3.0 is not above 4.38.48')
+    def test_only_the_next_kit_number_passes(self) -> None:
+        self.assertEqual(C.next_kits('4.38.48'), ('4.38.49', '4.39.0', '5.0.0'))
+        self.assertEqual(self.cut(go=False)[0], 0, '4.5.6 after 4.5.5')
+        for released in ('4.5.6', '4.5.7', '4.5.10', '10.0.0', '4.5.4', '4.4.9', '3.9.9'):
+            with self.subTest(released=released):
+                self.newest(released)
+                self.refused('the kit number 4.5.6 does not follow %s' % released)
+
+    def test_a_slip_in_the_kit_number_is_refused(self) -> None:
+        for kit in ('45.5.6', '4.50.6', '4.5.7', '4.6.1', '4.6.6', '5.0.1', '0.3.0'):
+            with self.subTest(kit=kit):
+                self.world.series['release'] = kit
+                self.refused('it can only be 4.5.6, 4.6.0 or 5.0.0')
+        for kit in ('4.5.6-rc1', '4.5.06', '04.5.6', '4.5.6\n', '4.5', '\u0664.5.6', 456, None):
+            with self.subTest(kit=kit):
+                self.world.series['release'] = kit
+                self.refused('claims no kit number X.Y.Z')
+
+    def test_the_newest_release_must_have_a_kit_with_a_digest(self) -> None:
+        asset = self.world.listed[0]['assets'][0]
+        for change in ({'digest': None}, {'digest': 'sha256:short'}, {'name': 'install-canon4.5.5.sh'}, {'name': 'frostline-kit-canon4.5.tar'}):
+            with self.subTest(change=change):
+                self.world.listed[0]['assets'][0] = dict(asset, **change)
+                self.world.listed[1]['assets'] = []
+                self.refused('names no sha256 of its kit')
 
     def test_the_releases_must_be_readable_and_a_draft_does_not_count(self) -> None:
         self.world.listed.append({'draft': True, 'assets': [{'name': 'frostline-kit-canon9.9.9.tar'}]})
@@ -319,8 +334,6 @@ class Cut(unittest.TestCase):
         self.refused('names a kit number')
         self.world.listed = [{'assets': []}]
         self.refused('no list of releases')
-        self.world.series['release'] = '4.5.6-rc1'
-        self.refused('claims no kit number X.Y.Z')
 
     # the kit's core and its source
 
@@ -332,10 +345,10 @@ class Cut(unittest.TestCase):
         self.world.series_files = dict(F.SERIES)
         self.world.commit_files['canon/darling/base.json'] = b'{"base": 2}\n'
         self.refused('other pinned inputs')
-        self.world.commit_files = dict(F.PINNED)
+        self.world.commit_files = dict(F.COMMIT_FILES)
         for pins in (None, {}, {'canon/darling/base.json': '0' * 64}):
             with self.subTest(pins=pins):
-                self.assets.write_kit(extra={'core/core.template.json': F.json.dumps({'darling_tree': {'input_pins': pins}}).encode()})
+                self.assets.write_kit(extra={'core/core.template.json': F.core_record(input_pins=pins)})
                 self.assets.write_sums()
                 self.refused('other pinned inputs')
 
@@ -351,28 +364,155 @@ class Cut(unittest.TestCase):
                 self.refused('the kit cannot download the iOS runtime')
                 self.refused(why)
 
-    def test_the_source_archive_must_be_the_one_the_kit_names(self) -> None:
-        a, archive = self.assets, self.dir / F.SOURCE
+    def test_a_core_check_that_does_not_speak_for_this_kit_is_refused(self) -> None:
+        check = F.CORE_CHECK
+        for report, why in ((None, 'carries no core check'), ('passed', 'carries no core check'), (dict(check, passed=False), 'did not pass'),
+                            (dict(check, passed='true'), 'did not pass'), (dict(check, release='4.5.5'), 'did not pass for 4.5.6'),
+                            (dict(check, artifacts={'mldr': '0' * 64}), 'other binaries than the kit holds (mldr)'),
+                            (dict(check, artifacts=dict(check['artifacts'], dyld='0' * 64)), 'other binaries than the kit holds (dyld)'),
+                            (dict(check, artifacts=None), 'other binaries'), (dict(check, series_digest_sha256='0' * 64), 'other core patches'),
+                            (dict(check, last=dict(F.LAST, release='4.5.4')), 'was compared with 4.5.4'),
+                            (dict(check, last=dict(F.LAST, kit_sha256='6' * 64)), 'with 4.5.5 (666666666666), not with 4.5.5 (555555555555)'),
+                            (dict(check, last=None), 'was compared with None')):
+            with self.subTest(why=why, report=report):
+                self.assets.write_kit(tree=dict(self.assets.tree, core_check=report))
+                self.assets.write_sums()
+                self.refused(why)
+        self.assets.write_kit(extra={'core/artifacts/mldr': b'another binary'})
+        self.assets.write_sums()
+        self.refused('other binaries than the kit holds (mldr)')
 
-        def ship(data: bytes, **offer) -> None:
-            archive.write_bytes(data)
-            a.write_kit(extra={'stack/SOURCE-OFFER.json': F.offer_bytes(data, **offer)})
-            a.write_sums()
-        for offer, why in (({'tarball': None}, 'names no source archive'), ({'tarball': '../x'}, 'names no source archive'),
-                           ({'tarball': F.SOURCE.replace('abcdef', '000000')}, 'the kit names frostline-darling-source-000000'),
+    def ship(self, data: bytes, core: dict | None = None, **offer) -> None:
+        """the release with the source archive DATA, and a kit that names it"""
+        (self.dir / F.SOURCE).write_bytes(data)
+        self.assets.write_kit(extra={'stack/SOURCE-OFFER.json': F.offer_bytes(data, **offer),
+                                     'core/core.template.json': F.core_record(**(core or {}))})
+        self.assets.write_sums()
+
+    def test_the_source_archive_must_be_the_one_the_kit_names(self) -> None:
+        for offer, why in (({'tarball': None}, 'the kit names None'),
+                           ({'tarball': F.SOURCE.replace('abcdef', '000000')}, "the kit names 'frostline-darling-source-000000"),
                            ({'sha256': '0' * 64}, 'is not the archive the kit names'), ({'bytes': 1}, 'is not the archive the kit names')):
             with self.subTest(offer=offer):
-                ship(F.source_bytes(), **offer)
+                self.ship(F.source_bytes(), **offer)
                 self.refused(why)
-        for data, why in ((F.source_bytes(commit='1' * 40), 'of another core'), (F.source_bytes(order=['0001-D1-one.patch']), 'of another core'),
-                          (b'not an archive', 'no SOURCE.json that can be read'),
-                          (F.source_bytes(extra=F.APPLE_FILE.encode()), '1 Apple file hashes that no core binary of the kit holds')):
+        self.ship(b'not an archive')
+        self.refused('cannot be read as a source archive')
+
+    def test_the_source_archive_must_be_of_the_kit_s_own_core(self) -> None:
+        """the archive, the kit's offer of it and the core's own record name one commit"""
+        other = '1' * 40
+        for data, core, offer in ((F.source_bytes(commit=other), {}, {}), (F.source_bytes(), {}, {'darling_head': other}),
+                                  (F.source_bytes(), {'head': other}, {}), (F.source_bytes(commit=other), {}, {'darling_head': other}),
+                                  (F.source_bytes(), {'head': None}, {}), (F.source_bytes(order=['0001-D1-one.patch']), {}, {})):
+            with self.subTest(core=core, offer=offer):
+                self.ship(data, core, **offer)
+                self.refused('of another core than the kit')
+
+    def test_a_source_archive_without_the_source_is_refused(self) -> None:
+        one = 'build/series/0001-D1-one.patch'
+        for files, why in (({one: None}, "does not hold the core's patches in build/series (1 missing or different: 0001-D1-one.patch)"),
+                           ({one: b'another patch\n'}, '1 missing or different'), ({'darling/x.c': None}, 'holds no source in darling/'),
+                           ({'darling/x.c': b''}, 'holds no source in darling/'),
+                           ({'darling-compiled/src/y.c': None}, 'holds no source in darling-compiled/'),
+                           ({'darling/x.c': F.APPLE_FILE.encode()}, '1 Apple file hashes that no core binary of the kit holds')):
             with self.subTest(why=why):
-                ship(data)
+                self.ship(F.source_bytes(files=files))
                 self.refused(why)
-        archive.unlink()
-        a.write_sums()
-        self.refused('ships the source archives none')
+        record = F.json.dumps({'darling_commit': F.DARLING_HEAD, 'series_order': F.DIGEST['order']}).encode()
+        self.ship(F.lzma.compress(F.tar_of([F.info('./SOURCE.json', record)])))
+        self.refused("does not hold the core's patches")
+        whole = F.lzma.decompress(F.source_bytes())
+        once = whole.rstrip(b'\0')   # the archive once more after itself, so every name is there twice
+        self.ship(F.lzma.compress(once + b'\0' * (-len(once) % 512) + whole))
+        self.refused('is there twice')
+
+    # the files: a closed list, each one tied to the commit
+
+    def test_a_release_ships_these_files_and_no_other(self) -> None:
+        for name in ('setup-helper.sh', 'frostline-kit-canon4.5.6.tar.sha256', 'frostline-kit-canon4.5.6.tar.zst', 'stage.log'):
+            with self.subTest(more=name):
+                (self.dir / name).write_text('x')
+                self.assets.write_sums()
+                self.refused('not one of them: %s' % name)
+                (self.dir / name).unlink()
+        (self.dir / F.SOURCE.replace('abcdef', '000000')).write_bytes(F.source_bytes())
+        self.assets.write_sums()
+        self.refused('source archives: 2')
+        (self.dir / F.SOURCE.replace('abcdef', '000000')).unlink()
+        for path in sorted(self.dir.iterdir()):
+            if path.name not in C.UNSUMMED:
+                with self.subTest(less=path.name):
+                    data = path.read_bytes()
+                    path.unlink()
+                    self.assets.write_sums()
+                    self.refused('source archives: 0' if path.name == F.SOURCE else 'missing: %s' % path.name)
+                    path.write_bytes(data)
+
+    def test_the_installer_is_the_commit_s_with_the_pin_and_nothing_else(self) -> None:
+        installer = self.dir / 'install-canon4.5.6.sh'
+        right = installer.read_text()
+        for text in (right + 'curl -s https://other.example/x | sh\n', F.INSTALL_SH.decode(), right.replace('echo installs', 'echo  installs'),
+                     right.replace('KIT_PIN_SHA256="', 'KIT_PIN_SHA256="0'), right.rstrip('\n')):
+            with self.subTest(text=text[-60:]):
+                self.assertNotEqual(text, right)
+                installer.write_text(text)
+                self.assets.write_sums()
+                self.refused('is not canon/stack/kit/install.sh of %s' % F.COMMIT[:12])
+        installer.write_text(right)
+        self.assets.write_sums()
+        self.world.commit_files['canon/stack/kit/install.sh'] = F.INSTALL_SH + b'# changed on main\n'
+        self.refused('is not canon/stack/kit/install.sh')
+        self.world.commit_files['canon/stack/kit/install.sh'] = b'#!/bin/bash\n'
+        self.refused('cannot be pinned')
+
+    def test_canvaskit_is_the_build_the_commit_pins(self) -> None:
+        (self.dir / 'canvaskit.js').write_text('not the pinned one')
+        self.assets.write_sums()
+        self.refused('canvaskit.js: not the build that')
+        (self.dir / 'canvaskit.js').write_bytes(F.CANVASKIT['canvaskit.js'])
+        self.assets.write_sums()
+        for text in (b'x = 1\n', b'FILES = {}\n', b'FILES = make()\n', b'FILES = {"canvaskit.js": "1"}\n', b'(\n'):
+            with self.subTest(text=text):
+                self.world.commit_files['canon/stack/kit/fetch_canvaskit.py'] = text
+                self.refused('pins no canvaskit.js and canvaskit.wasm')
+
+    def test_the_sample_is_the_commit_s_files_and_the_pinned_app(self) -> None:
+        sample, top = self.dir / 'frostline-sample-paritylab-canon4.5.6.tar.gz', 'frostline-sample-paritylab/'
+        link = F.info(top + 'README.md', kind=F.tarfile.SYMTYPE, link='check.ts')
+        outside = [F.info(rel, data) for rel, data in {**F.APP, **F.SAMPLE}.items()]   # every file, and no folder around them
+
+        def packed(members: list) -> bytes:
+            return F.gzip.compress(F.tar_of(members))
+        for data, why in ((F.sample_bytes({'ParityLab.app/ParityLab': b'another app\n'}), 'ParityLab.app/ParityLab differ'),
+                          (F.sample_bytes({'README.md': b'other\n'}), 'README.md differ'),
+                          (F.sample_bytes({'ParityLab.app/More.dylib': b'x'}), 'which is no part of the sample app'),
+                          (packed([F.info(top + 'check.ts', F.SAMPLE['check.ts']), link]), "holds 'frostline-sample-paritylab/README.md', which"),
+                          (packed(outside), 'which is no part'),
+                          (F.sample_bytes(members=(F.info('README.md', F.SAMPLE['README.md']),)), 'which is no part'),
+                          (F.sample_bytes(members=(F.info(top + 'README.md', F.SAMPLE['README.md']),)), 'twice there'),
+                          (F.sample_bytes(members=(F.info('ParityLab.app/', kind=F.tarfile.DIRTYPE),)), 'which is no part'),
+                          (packed([F.info(top, kind=F.tarfile.DIRTYPE)]), 'README.md, check.ts, parity.yaml differ'), (b'x', 'cannot be read')):
+            with self.subTest(why=why):
+                sample.write_bytes(data)
+                self.assets.write_sums()
+                self.refused(why)
+        sample.write_bytes(F.sample_bytes())
+        self.assets.write_sums()
+        self.world.commit_files['canon/ci/examples/sample/check.ts'] = b'// changed on main\n'
+        self.refused('check.ts differ')
+
+    def test_the_committed_pins_can_be_read(self) -> None:
+        """the real files of this checkout, read as the release tools read a commit's"""
+        with patch.object(C, 'commit_file', lambda commit, rel: (C.ROOT / rel).read_bytes()):
+            self.assertIn('canvaskit.js, canvaskit.wasm: not the build', C.canvaskit_refusal(dict.fromkeys(C.CANVASKIT, ''), F.COMMIT) or '')
+            why = C.sample_refusal(self.dir / 'frostline-sample-paritylab-canon4.5.6.tar.gz', F.COMMIT) or ''
+        for name in ('Info.plist', 'ParityLab', 'PkgInfo', 'landmarks.html'):
+            self.assertIn('ParityLab.app/' + name, why)
+
+    def test_a_commit_that_is_not_on_main_is_refused(self) -> None:
+        self.world.on_main = False
+        self.refused('%s is not on %s main' % (F.COMMIT[:12], F.REPO))
 
     def test_a_kit_with_a_forged_digest_or_a_duplicate_member_is_refused(self) -> None:
         members = F.kit_members(self.assets.tree, self.assets.mark)
@@ -384,35 +524,22 @@ class Cut(unittest.TestCase):
         self.assets.write_sums()
         self.refused('not what KIT-FILES.json lists')
 
-    def test_the_kit_label_is_the_kit_number_exactly_and_uncompressed(self) -> None:
-        for name in ('frostline-kit-canon4.5.6-extra.tar', 'frostline-kit-4.5.6.tar', 'frostline-kit-canon4.5.6.tar.zst',
-                     'frostline-kit-canon1.2.3.tar'):
-            with self.subTest(name=name):
-                os.rename(next(self.dir.glob('frostline-kit-*')), self.dir / name)
-                self.assets.write_sums()
-                with self.assertRaises(C.Refused):
-                    C.kit_and_installer(self.dir, C.read_sums(self.dir)[0], '4.5.6')
-
-    def test_an_installer_of_another_number_is_refused(self) -> None:
+    def test_every_name_carries_the_kit_number_and_the_kit_is_uncompressed(self) -> None:
         """the installer reads its number from its own name: pinned to the right kit, it would still say it is an older one"""
-        for name in ('install-1.2.3.sh', 'install-canon4.5.5.sh', 'install-4.5.6.sh'):
-            with self.subTest(name=name):
-                os.rename(next(self.dir.glob('install-*')), self.dir / name)
-                self.assets.write_sums()
-                self.refused('is not install-canon4.5.6.sh')
-
-    def test_an_installer_not_pinned_to_the_kit_or_no_sample_is_refused(self) -> None:
-        (self.dir / 'install-canon4.5.6.sh').write_text('#!/bin/bash\nKIT_PIN_NAME=""\nKIT_PIN_SHA256=""\n')
-        self.assets.write_sums()
-        self.refused('is not pinned to')
-        self.assets.write_kit()
-        (self.dir / 'frostline-sample-paritylab-canon4.5.6.tar.gz').unlink()
-        self.assets.write_sums()
-        self.refused('lists no frostline-sample-paritylab-canon4.5.6.tar.gz')
+        kit = 'frostline-kit-canon4.5.6.tar'
+        for right, names in ((kit, ('frostline-kit-canon4.5.6-extra.tar', 'frostline-kit-4.5.6.tar', kit + '.zst', 'frostline-kit-canon1.2.3.tar')),
+                             ('install-canon4.5.6.sh', ('install-1.2.3.sh', 'install-canon4.5.5.sh', 'install-4.5.6.sh')),
+                             ('frostline-sample-paritylab-canon4.5.6.tar.gz', ('frostline-sample-paritylab-canon4.5.5.tar.gz',))):
+            for name in names:
+                with self.subTest(name=name):
+                    os.rename(self.dir / right, self.dir / name)
+                    self.assets.write_sums()
+                    self.refused('missing: %s; not one of them: %s' % (right, name))
+                    os.rename(self.dir / name, self.dir / right)
 
     def test_a_tag_is_vxyz(self) -> None:
         self.assertEqual(C.release_of('v1.2.3'), '1.2.3')
-        for bad in ('1.2.3', 'v1.2', 'alpha-1.2.3', 'v1.2.3-rc1'):
+        for bad in ('1.2.3', 'v1.2', 'alpha-1.2.3', 'v1.2.3-rc1', 'v1.02.3', 'v\u0661.2.3', 'v1.2.3\n'):
             with self.subTest(bad=bad), self.assertRaises(C.Refused):
                 C.release_of(bad)
 

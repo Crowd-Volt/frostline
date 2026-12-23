@@ -488,6 +488,7 @@ canon/ci/examples/ios-on-linux/
 canon/ci/examples/maestro-suite.yml
 canon/ci/examples/reset-fixtures.sh
 canon/ci/examples/sample/
+canon/ci/examples/sample-app.sha256
 canon/stack/kit/
 # the derive spec: each input tree's layout (Apple runtime files by path and size, hashes tokenised) and our own files in them
 canon/stack/derive-spec/

@@ -8,7 +8,7 @@ and only the SHA256SUMS bytes it checked, whose sha256 the operator gave the wor
 file by name.
 
 The key is an ECDSA P-256 key in a Premium vault's HSM (EC-HSM, not exportable, operations sign and verify only): KEY
-in the vault FROSTLINE_RELEASE_VAULT names (the release environment's variable, not the repository's). Its vault uses
+in the vault FROSTLINE_RELEASE_VAULT names (a secret of the release environment). Its vault uses
 Azure RBAC. The one identity that may sign holds "Key Vault Crypto User" on this key alone, and only a GitHub Actions
 run in the protected `release` environment of this repository can act as it (a federated credential, no client secret:
 canon/ci/RELEASE.md). The token comes from the Azure CLI that azure/login signed in with OIDC.
@@ -17,7 +17,8 @@ Requests go straight to the vault: no proxy from the environment, no redirect fo
 token to another host), and TLS trusts only the system CA bundle SYSTEM_CA (SSL_CERT_FILE and SSL_CERT_DIR are never
 read). The vault signs the SHA-256 digest of the file (ES256) and answers r||s; this writes the DER form OpenSSL reads, so a
 user verifies with `openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS` (OpenSSL 1.1, 3 and
-LibreSSL alike). Nothing here prints a token."""
+LibreSSL alike). The workflow's log is public: nothing here prints a token, the vault's name, or more of an answer than its
+number and its error code."""
 import argparse
 import base64
 import hashlib
@@ -32,7 +33,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# The vault's name is the release environment's setting, not the repository's: FROSTLINE_RELEASE_VAULT (canon/ci/RELEASE.md).
+# The vault's name is a secret of the release environment: FROSTLINE_RELEASE_VAULT (canon/ci/RELEASE.md)
 VAULT_ENV = 'FROSTLINE_RELEASE_VAULT'
 KEY = 'frostline-release-sums'
 API = '7.4'
@@ -59,8 +60,7 @@ def _unb64url(text: str) -> bytes:
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, 'redirect refused (to %s)' % urllib.parse.urlsplit(newurl).netloc,
-                                     headers, fp)
+        raise urllib.error.HTTPError(req.full_url, code, 'redirect refused', headers, fp)
 
 
 def _tls() -> ssl.SSLContext:
@@ -77,18 +77,20 @@ def _opener():
 
 
 def _json(request) -> dict:
+    """the vault's answer. A failure says the HTTP number and the vault's error code: the rest of such an answer names the caller,
+    its address and the vault, and the log is public."""
     try:
         with _opener().open(request, timeout=TIMEOUT) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         try:
-            error = json.loads(e.read()).get('error', {})
-            why = '%s: %s' % (error.get('code'), str(error.get('message', ''))[:160])
-        except (ValueError, AttributeError, OSError):
-            why = str(e.reason)[:160]
-        raise SignError('%s answered %d: %s' % (urllib.parse.urlsplit(request.full_url).netloc, e.code, why)) from None
+            code = str(json.loads(e.read())['error']['code'])
+        except (ValueError, KeyError, TypeError, OSError):
+            code = ''
+        raise SignError('the vault answered %d%s' % (e.code, ' ' + code if re.fullmatch('[A-Za-z]{1,40}', code) else '')) from None
     except (urllib.error.URLError, OSError, ValueError) as e:
-        raise SignError('%s: %s' % (urllib.parse.urlsplit(request.full_url).netloc, e)) from None
+        reason = getattr(e, 'reason', e)
+        raise SignError('no answer from the vault (%s)' % type(reason if isinstance(reason, Exception) else e).__name__) from None
 
 
 def token() -> str:
@@ -102,8 +104,8 @@ def token() -> str:
     except (OSError, subprocess.SubprocessError) as e:
         raise SignError('%s cannot run: %s' % (AZ, e)) from None
     if p.returncode or not p.stdout.strip():
-        raise SignError('the Azure CLI gave no vault token (is azure/login done in the release environment?): %s'
-                        % p.stderr.strip()[-200:])
+        raise SignError('the Azure CLI gave no vault token (is azure/login done in the release environment?): exit %d %s'
+                        % (p.returncode, ' '.join(sorted(set(re.findall(r'AADSTS[0-9]+', p.stderr))))))
     return p.stdout.strip()
 
 

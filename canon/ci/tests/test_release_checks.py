@@ -121,12 +121,20 @@ class Receipt(unittest.TestCase):
     def test_a_receipt_of_another_commit_or_sums_or_a_failure_is_refused(self) -> None:
         good = json.loads(F.receipt_bytes(F.COMMIT, self.SUMS))
         cases = (({'commit': 'd' * 40}, 'is for dddd'), ({'sums_sha256': 'f' * 64}, 'SHA256SUMS ffff'),
-                 ({'format': 'other/1'}, 'is not frostline-release-proof/2'), ({'time': 'yesterday'}, 'no time'),
+                 ({'format': 'other/1'}, 'is not frostline-release-proof/2'), ({'about': 'Proven by a machine.'}, 'does not say who speaks'),
+                 ({'signed_by': 'somebody'}, 'does not hold exactly'), ({'time': 'yesterday'}, 'no time'),
                  ({'checks': 'all'}, 'not a list'), ({'result': 'fail'}, 'result fail'))
         for change, why in cases:
             with self.subTest(change=change):
                 self.assertIn(why, C.receipt_refusal(json.dumps(dict(good, **change)).encode(), F.COMMIT, self.SUMS))
         self.assertIn('not JSON', C.receipt_refusal(b'{', F.COMMIT, self.SUMS))
+        without = json.dumps({k: v for k, v in good.items() if k != 'about'}).encode()
+        self.assertIn('does not hold exactly', C.receipt_refusal(without, F.COMMIT, self.SUMS))
+
+    def test_the_receipt_says_whose_word_it_is(self) -> None:
+        about = json.loads(F.receipt_bytes(F.COMMIT, self.SUMS))['about']
+        self.assertEqual(about, 'Written by the people who made this release. No tool ran these checks again, and the signature does '
+                                'not cover this file.')
 
     def test_every_row_must_have_passed_on_these_files(self) -> None:
         """the writer and the reader share one rule: a row that is missing, twice, unknown, failed, without a log, or run on

@@ -4,6 +4,7 @@ that hold one repository with its releases. Nothing here talks to GitHub or a va
 from __future__ import annotations
 
 import contextlib
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -34,6 +35,19 @@ DARLING_HEAD = 'abcdef012345' + '6' * 28
 SOURCE = 'frostline-darling-source-%s.tar.xz' % DARLING_HEAD[:12]
 APPLE_FILE = hashlib.sha256(b'a file of the runtime').hexdigest()
 NOT_FOUND = b'gh: Not Found (HTTP 404)\n'
+INSTALL_SH = b'#!/bin/bash\nKIT_PIN_NAME=""\nKIT_PIN_SHA256=""\necho installs\n'
+CANVASKIT = {'canvaskit.js': b'// canvaskit\n', 'canvaskit.wasm': b'\0asm'}
+APP = {'ParityLab.app/Info.plist': b'<plist/>\n', 'ParityLab.app/ParityLab': b'the app\n'}
+SAMPLE = {'README.md': b'# the sample\n', 'check.ts': b'// a check\n', 'parity.yaml': b'steps: []\n'}
+LAST = {'release': RELEASED, 'kit_sha256': '5' * 64}   # what GitHub has of the newest published release
+COMMIT_FILES = {
+    **PINNED, 'canon/stack/kit/install.sh': INSTALL_SH, **{'canon/ci/examples/sample/' + n: data for n, data in SAMPLE.items()},
+    'canon/stack/kit/fetch_canvaskit.py': ('import os\nFILES = %r\n' % {n: hashlib.sha256(d).hexdigest() for n, d in CANVASKIT.items()}).encode(),
+    'canon/ci/examples/sample-app.sha256': ('# the app\n' + ''.join('%s  %s\n' % (hashlib.sha256(d).hexdigest(), n)
+                                                                    for n, d in APP.items())).encode()}
+MLDR = b'mldr\n'   # the one binary of the fixture's core
+CORE_CHECK = {'passed': True, 'release': KIT, 'artifacts': {'mldr': hashlib.sha256(MLDR).hexdigest()}, 'last': dict(LAST, changes=[]),
+              'series_digest_sha256': hashlib.sha256(json.dumps(DIGEST, sort_keys=True, separators=(',', ':')).encode()).hexdigest()}
 
 
 def load(name: str, file: str):
@@ -57,12 +71,17 @@ def info(name: str, data: bytes = b'', kind: bytes = tarfile.REGTYPE, link: str 
     return i, data
 
 
+def core_record(**change) -> bytes:
+    """the core's own record in a kit: the commit it was built at, and its pinned inputs"""
+    return json.dumps({'darling_tree': dict({'head': DARLING_HEAD, 'input_pins': {
+        rel: hashlib.sha256(data).hexdigest() for rel, data in PINNED.items()}}, **change)}).encode()
+
+
 def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | None = None) -> list[tuple[tarfile.TarInfo, bytes]]:
     """the members of a kit sealed as make_kit412.py seals one: its files, then core.json, KIT-FILES.json and KIT-VERSION.json
     carrying the content digest of every file but those, and the release MARK claims"""
-    files = {'bin/frostline': b'#!/bin/sh\n', 'stack/runner/launch.py': b'print(1)\n', 'core/artifacts/mldr': b'mldr\n',
-             'core/core.template.json': json.dumps({'darling_tree': {'input_pins': {
-                 rel: hashlib.sha256(data).hexdigest() for rel, data in PINNED.items()}}}).encode(),
+    files = {'bin/frostline': b'#!/bin/sh\n', 'stack/runner/launch.py': b'print(1)\n', 'core/artifacts/mldr': MLDR,
+             'core/core.template.json': core_record(),
              'stack/setup/manifests/runtime.manifest.jsonl.xz': lzma.compress(
                  json.dumps({'path': 'usr/lib/a', 'size': 21, 'sha256': APPLE_FILE}).encode() + b'\n'),
              'stack/setup/layouts/runtime.apfs-layout.xz': lzma.compress(b'layout\n'),
@@ -99,10 +118,19 @@ def kit_bytes(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | No
     return tar_of(kit_members(tree, mark, extra))
 
 
-def source_bytes(commit: str = DARLING_HEAD, order: list[str] | None = None, extra: bytes = b'int x;\n') -> bytes:
-    """a source archive as canon/darling/pack_source.py packs one"""
+def source_bytes(commit: str = DARLING_HEAD, order: list[str] | None = None, files: dict[str, bytes | None] | None = None) -> bytes:
+    """a source archive as canon/darling/pack_source.py packs one; None in FILES leaves a file out"""
     source = json.dumps({'darling_commit': commit, 'series_order': DIGEST['order'] if order is None else order}).encode()
-    return lzma.compress(tar_of([info('./', kind=tarfile.DIRTYPE), info('./SOURCE.json', source), info('./darling/x.c', extra)]))
+    held = {'SOURCE.json': source, 'darling/x.c': b'int x;\n', 'darling-compiled/src/y.c': b'int y;\n',
+            **{rel.replace('canon/darling/', 'build/'): data for rel, data in SERIES.items() if rel.endswith('.patch')}, **(files or {})}
+    return lzma.compress(tar_of([info('./', kind=tarfile.DIRTYPE), *(info('./' + rel, d) for rel, d in held.items() if d is not None)]))
+
+
+def sample_bytes(files: dict[str, bytes] | None = None, members: tuple = ()) -> bytes:
+    """the sample archive: one folder with the app and its three files, FILES in their place and MEMBERS after them"""
+    top, held = 'frostline-sample-paritylab/', {**APP, **SAMPLE, **(files or {})}
+    return gzip.compress(tar_of([info(top, kind=tarfile.DIRTYPE), info(top + 'ParityLab.app/', kind=tarfile.DIRTYPE),
+                                 *(info(top + rel, data) for rel, data in held.items()), *members]), mtime=0)
 
 
 def offer_bytes(archive: bytes, **change) -> bytes:
@@ -136,17 +164,19 @@ class Key:
 
 
 class Assets:
-    """a release's assets folder as the box's build writes it: the kit, its pinned installer, the sample, the source archive,
-    SHA256SUMS and the proof receipt"""
+    """a release's assets folder: the kit, its pinned installer, the sample, the source archive, CanvasKit, SHA256SUMS and the
+    proof receipt"""
     def __init__(self, d: Path, checks) -> None:
         self.dir, self.C = d, checks
         d.mkdir()
         self.tree = {'release_series': True, 'series_release': KIT, 'release': KIT, 'series_private_commit': CLAIM,
-                     'series_at': COMMIT, 'series_digest': DIGEST}
+                     'series_at': COMMIT, 'series_digest': DIGEST, 'core_check': CORE_CHECK}
         self.mark = {'release': 'canon' + KIT, 'build_commit': COMMIT, 'build_tree_clean': True}
         self.write_kit()
-        (d / ('frostline-sample-paritylab-canon%s.tar.gz' % KIT)).write_bytes(b'sample')
+        (d / ('frostline-sample-paritylab-canon%s.tar.gz' % KIT)).write_bytes(sample_bytes())
         (d / SOURCE).write_bytes(source_bytes())
+        for name, data in CANVASKIT.items():
+            (d / name).write_bytes(data)
         self.write_sums()
 
     def write_kit(self, data: bytes | None = None, tree: dict | None = None, mark: dict | None | str = 'default',
@@ -155,7 +185,7 @@ class Assets:
         kit.write_bytes(data if data is not None else kit_bytes(self.tree if tree is None else tree,
                                                                 self.mark if mark == 'default' else mark, extra))
         installer = self.dir / ('install-canon%s.sh' % KIT)
-        installer.write_text('#!/bin/bash\nKIT_PIN_NAME=""\nKIT_PIN_SHA256=""\n')
+        installer.write_bytes(INSTALL_SH)
         with contextlib.redirect_stdout(io.StringIO()):
             load('pin_kit_fixture', '../stack/kit/pin_kit.py').pin(installer, kit)
 
@@ -179,9 +209,11 @@ class World:
         self.config = b'local\tcore.bare\ncommand\tcore.fsmonitor\ncommand\tcore.hookspath\n'
         self.main_key: bytes | None = key.pub.read_bytes()
         self.series = {'release': KIT, 'private_commit': CLAIM}
-        self.commit_files, self.series_files = dict(PINNED), dict(SERIES)
+        self.commit_files, self.series_files = dict(COMMIT_FILES), dict(SERIES)
+        self.on_main = True   # COMMIT is an ancestor of main
         # what GitHub lists as releases beside those held here
-        self.listed = [{'draft': False, 'assets': [{'name': 'frostline-kit-canon%s.tar' % RELEASED}, {'name': 'SHA256SUMS'}]},
+        self.listed = [{'draft': False, 'assets': [{'name': 'frostline-kit-canon%s.tar' % RELEASED, 'digest': 'sha256:' + LAST['kit_sha256']},
+                                                   {'name': 'SHA256SUMS'}]},
                        {'draft': False, 'assets': [{'name': 'install-canon4.5.4.sh'}]}]
         self.tag_answer = [done(1, err=NOT_FOUND)]   # one answer per call, the last repeats
         self.release_absent = done(1, err=b'release not found\n')
@@ -202,8 +234,10 @@ class World:
         return self.gh(cmd[1:])
 
     def git(self, a: tuple[str, ...]) -> subprocess.CompletedProcess:
-        if a[0] in ('fetch', 'merge-base'):
+        if a[0] == 'fetch':
             return done()
+        if a[0] == 'merge-base':
+            return done(0 if a == ('merge-base', '--is-ancestor', COMMIT, self.C.MAIN_REF) and self.on_main else 1)
         if a[0] == 'config':
             return done(out=self.config)
         if a[0] == 'status':

@@ -2,13 +2,18 @@
 # there proves nothing about a person. No agent ever approves a run of this workflow, starts one without the
 # word of the person who owns the release, or changes the rules of the `release` environment.
 #
-# Signs and publishes a release that release_cut.py uploaded from the box as an unsigned draft
+# Signs and publishes a release that release_cut.py uploaded from the build machine as an unsigned draft
 # (canon/ci/RELEASE.md). It runs only by hand, from main, in the protected `release` environment, whose
-# required reviewer approves each run. canon/ci/release_publish.py checks the draft again from scratch,
-# signs SHA256SUMS last (Azure Key Vault, through an OIDC login with no client secret), uploads the
-# signature, publishes, and reads the release back. export.py check 6 allows this file's id-token and
-# contents write only with the environment set and this trigger alone.
+# required reviewer approves each run. canon/ci/release_publish.py checks the draft again from scratch; only
+# then does the run log in to Azure (OIDC, no client secret), and the Key Vault signs SHA256SUMS last. The last
+# step says what state the release is in, whatever happened before it.
+#
+# export.py check 6 lets this file alone hold id-token and contents write, and only byte for byte as it stands:
+# its sha256 is SIGN_WORKFLOW_SHA256 there. Whoever changes this file changes who can sign: read RELEASE.md,
+# "Who can sign, then", first. No such change is merged between a release's commit and its publication.
 name: release-sign
+# the person who approves sees this line: the tag, and the digest they were told
+run-name: sign ${{ inputs.tag }}, SHA256SUMS ${{ inputs.sums_sha256 }}
 
 on:
   workflow_dispatch:
@@ -44,23 +49,46 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Check the draft, sign SHA256SUMS last, publish
+      - name: Check the draft from scratch
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           SUMS: ${{ inputs.sums_sha256 }}
-          FROSTLINE_RELEASE_VAULT: ${{ vars.FROSTLINE_RELEASE_VAULT }}
           WORDS: ${{ secrets.RELEASE_SCRUB_WORDS }}
         run: |
           umask 077
           words="$RUNNER_TEMP/scrub-words.json"
           printf '%s' "$WORDS" > "$words"
           unset WORDS
-          /usr/bin/python3 -I -B canon/ci/release_publish.py \
-            --repo "$GITHUB_REPOSITORY" --tag "$TAG" --expect-sums "$SUMS" --words "$words"
+          /usr/bin/python3 -I -B canon/ci/release_publish.py check \
+            --repo "$GITHUB_REPOSITORY" --tag "$TAG" --expect-sums "$SUMS" --words "$words" --checked "$RUNNER_TEMP/checked"
+          rm -f "$words"
+          echo "record=$(sha256sum "$RUNNER_TEMP/checked/CHECKED.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # only now: no login to Azure exists while the draft's files are opened, and its proof lives 5 minutes
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign SHA256SUMS, publish, read back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SUMS: ${{ inputs.sums_sha256 }}
+          RECORD: ${{ steps.check.outputs.record }}
+          FROSTLINE_RELEASE_VAULT: ${{ secrets.FROSTLINE_RELEASE_VAULT }}
+        # exec: a cancelled run signals this process alone, and it has to withdraw what it put out
+        run: |
+          umask 077
+          exec /usr/bin/python3 -I -B canon/ci/release_publish.py publish \
+            --repo "$GITHUB_REPOSITORY" --tag "$TAG" --expect-sums "$SUMS" --checked "$RUNNER_TEMP/checked" --record "$RECORD"
+
+      - name: Say what state the release is in
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: /usr/bin/python3 -I -B canon/ci/release_publish.py state --repo "$GITHUB_REPOSITORY" --tag "$TAG"
