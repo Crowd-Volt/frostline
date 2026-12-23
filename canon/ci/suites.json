@@ -15,7 +15,12 @@
    "canon/stack/tools",
    "canon/stack/scoreboard/tools",
    "canon/stack/runner",
-   "canon/ci"
+   "canon/ci",
+   "runtime/arm-bootstrap",
+   "runtime/arm-display",
+   "runtime/arm-hello",
+   "runtime/arm-iohid-transport",
+   "runtime/arm-keyboard-service"
   ]
  }
 }
