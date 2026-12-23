@@ -10,6 +10,7 @@
 #import "hid_rule_inspector.inc"
 #import "hid_rule_registration.inc"
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
+#include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
 #if CV_HID_TOLERANT
 #include <stdio.h>
 /* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
@@ -60,6 +61,8 @@ static NSString *const hashes[] = {
     @"3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab"
 };
 static int hashFile(NSString *path, NSString *expected) {
+    const struct fl_cached_image *cached=fl_cached_path(path.fileSystemRepresentation);   /* no file: known by its UUID */
+    if(cached)return fl_cached_is(cached,expected.UTF8String) ? 0 : EACCES;
     int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if(fd<0)return errno;
     CC_SHA256_CTX h;CC_SHA256_Init(&h);unsigned char b[65536],d[32];ssize_t n;
@@ -87,7 +90,11 @@ static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, uintptr_t offset, NSS
     IMP imp=m?method_getImplementation(m):NULL;Dl_info a={0},b={0};
     if(!imp || !dladdr((const void *)imp,&a) || !dladdr((__bridge const void *)cls,&b) ||
        !a.dli_fname || a.dli_fbase!=b.dli_fbase ||
-       (uintptr_t)imp-(uintptr_t)a.dli_fbase!=offset)return NO;
+       (uintptr_t)imp-(uintptr_t)a.dli_fbase!=fl_cached_offset(a.dli_fbase,offset))return NO;
+    NSString *expected=cls==objc_getClass("BSAuditToken")?hashes[0]:
+        cls==objc_getClass("BKSHIDEventDeliveryManager")?hashes[2]:hashes[1];
+    const struct fl_cached_image *cached=fl_cached_image_at(a.dli_fbase);
+    if(cached)return fl_cached_is(cached,expected.UTF8String) && fl_cached_code_same(a.dli_fbase,offset,(const void *)imp);
     unsigned char code[32];int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if(fd<0)return NO;ssize_t n=pread(fd,code,sizeof(code),(off_t)offset);close(fd);
     if(n!=sizeof(code) || !dh_code_same((const void *)imp,code,sizeof(code)))return NO;   /* lab 2 t176: cache rewrites allowed */
@@ -95,8 +102,6 @@ static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, uintptr_t offset, NSS
     if(access(mapped.fileSystemRepresentation,R_OK) && [mapped hasPrefix:@"/"] &&
        ![mapped hasPrefix:@"/Volumes/SystemRoot/"])
         mapped=[@"/Volumes/SystemRoot" stringByAppendingString:mapped];
-    NSString *expected=cls==objc_getClass("BSAuditToken")?hashes[0]:
-        cls==objc_getClass("BKSHIDEventDeliveryManager")?hashes[2]:hashes[1];
     return hashFile(mapped,expected)==0;
 }
 static NSData *peerAudit(id connection) {

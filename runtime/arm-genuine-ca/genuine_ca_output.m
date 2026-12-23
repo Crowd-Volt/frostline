@@ -71,6 +71,11 @@ static NSString *readableImage(const char *path) {
     if(access(path,R_OK) && [s hasPrefix:@"/"])s=[@"/Volumes/SystemRoot" stringByAppendingString:s];return s;
 }
 #include "dh_image.h"   /* lab 2 t176: pinned offsets and islands with a cached QuartzCore */
+#include "cached_images.h"   /* a QuartzCore that an iOS build has only in its library cache */
+/* QuartzCore is the pinned one: IMAGE by the UUID of the mapped image, or the file at PATH by its bytes */
+static BOOL quartzCorePinned(const struct fl_cached_image *image,NSString *path) {
+    return image ? fl_cached_is(image,QCPin.UTF8String) : [sha([NSData dataWithContentsOfFile:path]) isEqual:QCPin];
+}
 #include "sw_fill18.h"
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
@@ -540,7 +545,7 @@ static int cvdmg_contains(const int32_t o[4],const int32_t i[4]) {
 #define dladdr cvMemoDladdr
 static BOOL at(const void *function,const void *base,uintptr_t offset) {
     Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base &&
-        (uintptr_t)function-(uintptr_t)base==offset;
+        (uintptr_t)function-(uintptr_t)base==fl_cached_offset(base,offset);
 }
 static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
                    const void *base,uintptr_t offset) {
@@ -1411,7 +1416,7 @@ static int cvNativeRecording(void) {
     self=[super init];if(!self)return nil;
     if(!path.isAbsolutePath || !w || !h || w>4096 || h>4096 || getenv("CA_FORCE_LOCAL_SERVER")) {
         fail(error,EINVAL,@"Need bounded geometry and fresh provider without inherited local-server flag.");return nil;}
-    if(![sha([NSData dataWithContentsOfFile:path]) isEqual:QCPin]) {
+    if(!quartzCorePinned(fl_cached_path(path.fileSystemRepresentation),path)) {
         fail(error,EACCES,@"QuartzCore file pin mismatch before initialization.");return nil;}
     bool expected=false;
     if(!atomic_compare_exchange_strong(&claimed,&expected,true)) {
@@ -1429,7 +1434,7 @@ static int cvNativeRecording(void) {
     if(!_image)return fail(error,ENOENT,@"Pinned QuartzCore dlopen failed.");
     Dl_info origin={0};void *anchor=dlsym(_image,"CARenderServerStart");
     if(!anchor || !dladdr(anchor,&origin) ||
-        ![sha([NSData dataWithContentsOfFile:readableImage(origin.dli_fname)]) isEqual:QCPin])
+        !quartzCorePinned(fl_cached_image_at(origin.dli_fbase),readableImage(origin.dli_fname)))
         return fail(error,EACCES,@"Mapped QuartzCore origin/hash mismatch.");
     _base=origin.dli_fbase;
 #define LOAD(field,symbol,offset) do { *(void **)(&_api.field)=dlsym(_image,symbol); \

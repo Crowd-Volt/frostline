@@ -12,6 +12,7 @@ anchors it names.
 | `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
 | `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
 | `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
+| `cached_images.py`, `cached/BUILD.json` | where a build that has its frameworks only in Apple's library cache (iOS 27.2) has the methods DisplayHost checks; `emit-c` writes them into `runtime/arm-genuine-ca/cached_images.h` |
 | `version-audit-baseline.json` | the measured drift baseline the audit ratchets against |
 
 ```sh
@@ -37,6 +38,18 @@ changed set of such lines. Regenerate the baseline only when a change is intende
 
 ```sh
 python3 canon/stack/runtimes/runtime_anchor_scan.py audit --write
+```
+
+## DisplayHost's checks on a build without framework files (`cached_images.py`)
+
+DisplayHost checks each of Apple's methods before it calls or hooks it: the offset the source names, in a framework whose file has a
+pinned sha256. The numbers in the sources are the default runtime's. A build whose frameworks exist only in Apple's library cache has
+a file `cached/BUILD.json` instead: per framework its UUID, the file it stands for, and per method the offset there. A method without a
+row is refused. After a change to a check, or for a new build (on a machine that has both runtimes):
+
+```sh
+python3 canon/stack/runtimes/cached_images.py scan 24B8117 --default-root ROOT_26_5 --cache ROOT_27_2/System/Library/Caches/com.apple.dyld
+python3 canon/stack/runtimes/cached_images.py emit-c --write
 ```
 
 ## Patch anchors in C (`resolve`, `emit-c`)
