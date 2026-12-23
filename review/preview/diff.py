@@ -450,12 +450,13 @@ main{max-width:1480px}h3{font-size:14px;margin:0;font-weight:600}h3 .tag{font-we
 h3 .changed{background:var(--chg-bg)}h3 .added{background:var(--add-bg)}h3 .removed{background:var(--del-bg)}
 .sub:has(+.sub){margin-bottom:4px}.devices{display:grid;gap:10px 16px;align-items:start}.devices .none{aspect-ratio:auto;min-height:220px}
 figure img{box-shadow:0 1px 10px rgba(0,0,0,.16)}
-.devices h3{grid-row:1}.devices figure{grid-row:2}.unch{gap:12px 28px}.unch .pair{display:flex;gap:12px;align-items:flex-start}
+.devices+.devices{margin-top:20px}.devices h3{grid-row:1}.devices figure{grid-row:2}.unch{gap:12px 28px}.unch .pair{display:flex;gap:12px;align-items:flex-start}
 @media (max-width:760px){.devices{grid-template-columns:repeat(2,minmax(0,1fr))!important;max-width:none!important}
 .devices h3,.devices figure{grid-row:auto;grid-column:auto!important}.devices h3{grid-column:1/-1!important}.devices h3:not(:first-child){margin-top:12px}
 .devices .one{grid-column:1/-1!important}}
 '''
 PHONE_W, SCALE_MOST, SMALL = 402.0, 0.62, 0.28   # points; pixels a point, at most, in a state's row and among the unchanged
+ROW_POINTS = 2900   # points a row holds, or the pictures get below half a pixel a point: an iPhone and an iPad, before and after, are 2444
 Run = dict   # {'name': the device, 'result': diff()'s, 'base' and 'head': what to_json says of each side}
 
 
@@ -513,8 +514,31 @@ def summary_md_devices(runs: list[Run], meta: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def in_rows(devices: list[tuple[str, list[str], list[float]]]) -> str:
+    """(title, pictures, each one's width in points) of each device, beside each other as far as a row goes. A picture has a column of its
+    own, below its device's name; on a narrow screen one device comes after the other. All pictures of a row have one scale."""
+    rows: list[list[tuple[str, list[str], list[float]]]] = []
+    for one in devices:
+        if not rows or sum(w for d in [*rows[-1], one] for w in d[2]) > ROW_POINTS:
+            rows.append([])
+        rows[-1].append(one)
+    out = []
+    for row in rows:
+        cols, cells = [w for d in row for w in d[2]], []
+        at = 1
+        for title, figs, widths in row:
+            cells.append('<h3 style="grid-column:%d/span %d">%s</h3>' % (at, len(widths), title))
+            for i, fig in enumerate(figs):
+                cells.append(fig.replace('<figure>', '<figure%s style="grid-column:%d;max-width:%dpx">' % (
+                    ' class="one"' if len(figs) == 1 else '', at + i, round(widths[i] * SCALE_MOST)), 1))
+            at += len(widths)
+        out.append('<div class="devices" style="grid-template-columns:%s;max-width:%dpx">%s</div>' % (
+            ' '.join('minmax(0,%gfr)' % w for w in cols), round(sum(cols) * SCALE_MOST + 16 * (len(cols) - 1)), ''.join(cells)))
+    return ''.join(out)
+
+
 def page_devices(runs: list[Run], meta: dict, out: Path) -> None:
-    """Each state once, on every device beside each other. All pictures of a row have one scale: an iPad is as much larger as it is."""
+    """Each state once, on every device beside each other: an iPad is as much larger as it is."""
     assets = out / 'assets'
     assets.mkdir(parents=True, exist_ok=True)
     e = html.escape
@@ -523,22 +547,14 @@ def page_devices(runs: list[Run], meta: dict, out: Path) -> None:
         body += [_broke(b, assets, 'broke-%d-%d' % (d, i), r['name']) for i, b in enumerate(r['result']['broken'])]
     same, quiet = [], []
     for n, (label, on) in enumerate(by_state(runs)):
-        cells, pics, cols, below, trees = [], [], [], {}, []
+        devices, below, trees = [], {}, []
         for d, r in enumerate(runs):
             en = on.get(r['name'])
             shown = [] if en is None else [(en['head'], '')] if en['class'] == 'unchanged' else [(en['base'], 'before (base)'), (en['head'], 'after (head)')]
             wide = max((s.width or PHONE_W for s, _ in shown if s), default=PHONE_W)
             word = 'no such state' if en is None else WORDS.get(en['class'], en['class'])
-            cells.append('<h3 style="grid-column:%d/span %d">%s<span class="tag %s">%s</span></h3>' % (
-                len(cols) + 1, max(1, len(shown)), e(r['name']), TAGS.get(en['class'], '') if en else '', e(word)))
-            for s, cap in shown:   # each picture in a column of its own, below its device's name; on a narrow screen one device after the other
-                fig = _fig(_copy(s.image, assets, '%s-%d-%d' % (cap.split(' ')[0] or 'same', n, d)) if s else None, cap or 'before and after')
-                pics.append(fig)
-                cols.append(wide)
-                cells.append(fig.replace('<figure>', '<figure%s style="grid-column:%d;max-width:%dpx">' % (
-                    ' class="one"' if len(shown) == 1 else '', len(cols), round(wide * SCALE_MOST)), 1))
-            if not shown:
-                cols.append(wide)
+            figs = [_fig(_copy(s.image, assets, '%s-%d-%d' % (cap.split(' ')[0] or 'same', n, d)) if s else None, cap or 'before and after') for s, cap in shown]
+            devices.append(('%s<span class="tag %s">%s</span>' % (e(r['name']), TAGS.get(en['class'], '') if en else '', e(word)), figs, [wide] * max(1, len(figs))))
             if en is None:
                 continue
             lines = ([] if en['class'] == 'unchanged' or not (en['head'] or en['base']).into else [
@@ -552,12 +568,12 @@ def page_devices(runs: list[Run], meta: dict, out: Path) -> None:
                 trees.append('<details><summary>%s: accessibility tree diff (normalised)</summary>%s</details>' % (e(r['name']), _tree(en['tree_diff'])))
         below = ['<p class="into">%s: %s</p>' % (e(said_together(names)), e(line)) for line, names in below.items()] + trees
         if len(on) == len(runs) and all(en['class'] == 'unchanged' for en in on.values()):
-            small = [f.replace('<figure>', '<figure style="width:%dpx">' % round(w * SMALL)).replace('>before and after<', '>%s<' % e(r['name'])) for f, w, r in zip(pics, cols, runs, strict=True)]
+            small = [figs[0].replace('<figure>', '<figure style="width:%dpx">' % round(widths[0] * SMALL)).replace('>before and after<', '>%s<' % e(r['name']))
+                     for (_, figs, widths), r in zip(devices, runs, strict=True)]
             same.append('<div><h3>%s</h3><div class="pair">%s</div></div>' % (e(label), ''.join(small)))
             quiet += [line.replace('<p class="into">', '<p class="into">%s, ' % e(label)) for line in below]
             continue
-        body.append('<section class="state"><div class="head"><h2>%s</h2></div><div class="devices" style="grid-template-columns:%s;max-width:%dpx">%s</div>%s</section>' % (
-            e(label), ' '.join('minmax(0,%gfr)' % w for w in cols), round(sum(cols) * SCALE_MOST + 16 * (len(cols) - 1)), ''.join(cells), ''.join(below)))
+        body.append('<section class="state"><div class="head"><h2>%s</h2></div>%s%s</section>' % (e(label), in_rows(devices), ''.join(below)))
     if same:
         body.append('<section class="state"><div class="head"><h2>Unchanged on every device</h2></div><div class="unch">%s</div>%s</section>' % (''.join(same), ''.join(quiet)))
     _write(out, body, CSS_DEVICES)

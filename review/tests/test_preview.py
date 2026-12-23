@@ -354,6 +354,17 @@ class Devices(unittest.TestCase):
         self.assertIn('Feed, iPad: 1 row differs only in an age', page)
         self.assertIn('are not counted; the page names them', md)
 
+    def test_devices_that_do_not_fit_beside_each_other_go_on_in_a_new_row(self) -> None:
+        import re
+        two = [self.pair(name, {'a': LOGIN}, {'a': FEED}) for name in ('iPhone 17', 'iPhone Air', 'iPad')]
+        _, _, page = self.run_diff(*two[0], *two[2])
+        self.assertEqual(page.count('<div class="devices"'), 1)          # an iPhone and an iPad, before and after: one row
+        _, _, page = self.run_diff(*(x for p in two for x in p))
+        rows = re.findall('<div class="devices" style="grid-template-columns:([^;]*);.*?(?=<div class="devices"|<p class="into")', page)
+        self.assertEqual([r.count('minmax') for r in rows], [4, 2])      # both iPhones, then the iPad
+        self.assertEqual(re.findall('<h3 style="grid-column:([^"]*)">([^<]*)', page), [('1/span 2', 'iPhone 17'), ('3/span 2', 'iPhone Air'), ('1/span 2', 'iPad')])
+        self.assertEqual(page.count('<img '), 6)
+
     def test_the_two_commits_are_links_to_the_repository(self) -> None:
         one, two = '1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d', 'f' * 40
         repo = 'https://github.com/o/app'

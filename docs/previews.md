@@ -109,8 +109,9 @@ of them:
 ```
 
 The page then shows each state once, with every device beside the others and before and after for each. All pictures of a row
-have one scale. A state that changed on one device only shows one picture of the others. The comment has a column for each
-device, and the result says each by its name: "iPhone 17: No change in 3 states. iPad (A16): Changes 1 screen."
+have one scale. What does not fit in a row at a readable size, such as an iPad after two iPhones, goes on in the next. A state
+that changed on one device only shows one picture of the others. The comment has a column for each device, and the result says
+each by its name: "iPhone 17: No change in 3 states. iPad (A16): Changes 1 screen."
 
 - `frostline device types` lists the names. A name this release does not have stops the job before it starts anything.
 - The flow is the same on every device. It must work on all of them: a tab bar at the bottom of an iPhone is at the top of an
