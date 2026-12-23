@@ -3384,7 +3384,7 @@ def _admit(app=None, hold=False, uncached: bool = False):
     team box's memory is its arbiter's (frostline_arbiter.inside_room). SEC-3049: only `admit: true` starts (F3); a core that is not
     there is ('absent', ...) and one that gave no answer this time ('unanswered', ...): the caller's floor or line decides (F1). A
     refusal or a reply that is no decision stops the up (lab 8 12-14: a misnamed argument was refused, and admitting on it hid that)."""
-    args = dict({'for_device': DEVICE, **({'hold': True} if hold else {}), **({'uncached': True} if uncached else {})}, **{k: app[f] for k, f in (('bundle', 'bundle_id'), ('build', 'receipt_sha256')) if app and app.get(f)})
+    args = dict({'for_device': DEVICE, **({'hold': True} if hold else {}), **({'uncached': True} if uncached else {})}, **({'bundle': app['bundle_id']} if app and app.get('bundle_id') else {}), **({'build': app['receipt_sha256']} if app and app.get('receipt_sha256') else {}))
     try:
         r = __import__('frostline_corecall').core_call('_admit', args, 'the load reader', 'admit')
     except OSError as e:

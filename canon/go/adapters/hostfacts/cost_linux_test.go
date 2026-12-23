@@ -47,9 +47,9 @@ func tracker(b *loadBox, book *memBook, docs map[string]json.RawMessage, clock *
 		Sessions: func(context.Context) (map[string]json.RawMessage, error) { return docs, nil }}
 }
 
-// The first tick only marks a unit; the next, a minute later, learns the minute: cores asked = used + waited over the gap,
-// active by use, anon (shmem included). A device that started while the shared-cache build ran is keyed uncached for its
-// unit's life; the build itself is never learnt.
+// The first tick only marks a unit, and the first minute teaches nothing: its work is the start's. Each one after it is learned:
+// cores asked = used + waited over the gap, active by use, anon (shmem included). A device that started while the shared-cache build
+// ran is keyed uncached for its unit's life; the build itself is never learnt.
 func TestTheTrackerLearnsAMinuteAskedNotJustUsed(t *testing.T) {
 	b := newLoadBox(t)
 	b.write("cg/user.slice/user-1001.slice/user@1001.service/app.slice/"+unitC+".service/memory.stat", "anon 100\nshmem 0\nfile 5\n")
@@ -70,8 +70,14 @@ func TestTheTrackerLearnsAMinuteAskedNotJustUsed(t *testing.T) {
 	docs["d2"] = session("d2", "s-2", unitC, "dev.frostline.parity.lab") // starts after the build is gone: cached
 	delete(docs, "bgcache")
 	clock = clock.Add(time.Minute)
-	b.usage(unitA, 1_000_000+26_400_000) // 0.44 core used over the minute
-	b.pressure(unitA, 9_000_000)         // and 0.15 core waited
+	b.usage(unitA, 31_000_000) // half a core: the app still starts
+	tr.Tick(t.Context())
+	if len(book.rows) != 0 {
+		t.Fatalf("the start's own minute was learned as use: %+v", book.rows)
+	}
+	clock = clock.Add(time.Minute)
+	b.usage(unitA, 31_000_000+26_400_000) // 0.44 core used over the minute
+	b.pressure(unitA, 9_000_000)          // and 0.15 core waited
 	tr.Tick(t.Context())
 	key := load.Key{Bundle: "xyz.blueskyweb.app", Build: buildA(), Uncached: true}
 	f, ok := book.rows[key]

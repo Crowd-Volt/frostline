@@ -249,6 +249,12 @@ func (h *Admit) want(ctx context.Context, args *schema.InternalAdmitArgs, s *loa
 		u := byUnit[str(st.doc, "unit")]
 		if u != nil && u.Predicted != nil {
 			expect, cores = u.Predicted.AnonBytes, u.Predicted.DemandCores
+		} else if h.Price != nil {
+			// The tracker looks at a device once it is ready. Until then it is priced as its own app, not as the one that asks; one whose
+			// record names no app is an unknown app.
+			app, _ := st.doc["app"].(map[string]any)
+			own := h.Price(ctx, load.Key{Bundle: str(app, "bundle_id"), Build: str(app, "receipt_sha256"), Uncached: key.Uncached})
+			expect, cores = own.AnonBytes, own.DemandCores
 		}
 		// Its CPU, until the readout counts it: lab 5 12-14, a wave of cached starts each saw the box before the others'
 		// CPU showed (16 active, 12.7 cores asked of a 10.96 knee).
