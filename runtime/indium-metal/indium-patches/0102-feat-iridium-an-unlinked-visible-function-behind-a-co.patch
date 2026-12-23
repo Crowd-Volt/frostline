@@ -9,18 +9,75 @@ call off and the pipeline therefore links nothing. Metal compiles such a pipelin
 A module that still calls an unlinked visible function has its constants followed through the globals the static
 initialisers write (gvn, sccp), and its dead branches removed, before the usual passes. Every other module takes the same
 passes as before, so its SPIR-V is unchanged. A call that stays reachable is refused as before.
----
- src/iridium/air.cpp                                | 16 +++++-
- test/linked-functions/README.md                    |  2 +
- test/linked-functions/linked-functions.cpp         | 19 ++++++-
- .../shadersrc/linked-functions-optional.ll         | 64 ++++++++++++++++++++++
- 4 files changed, 99 insertions(+), 2 deletions(-)
 
+Such a function is now translated with its constants left at zero, so the library has it, and its call may still be reachable with
+the constants of a pipeline. Then it waits for the pipeline: newFunction(name, constants) answers nullptr and no stub, so that the
+embedder links it later, as it does a function that the library left out. A pipeline that links nothing gets the stub as before.
+A deferred library (more than 256 functions) had given that stub at once, for every function that waits for a link.
+---
+ private-include/indium/library.private.hpp         |  2 +
+ src/indium/library.cpp                             | 12 ++-
+ src/iridium/air.cpp                                | 16 +++-
+ src/iridium/iridium.cpp                            | 36 +++++++--
+ test/linked-functions/README.md                    |  4 +
+ test/linked-functions/linked-functions.cpp         | 46 ++++++++++-
+ .../shadersrc/linked-functions-effects.ll          |  7 ++
+ .../shadersrc/linked-functions-optional.ll         | 94 ++++++++++++++++++++++
+ 8 files changed, 204 insertions(+), 13 deletions(-)
+
+diff --git a/private-include/indium/library.private.hpp b/private-include/indium/library.private.hpp
+index a818b3f..b4d4b83 100644
+--- a/private-include/indium/library.private.hpp
++++ b/private-include/indium/library.private.hpp
+@@ -58,6 +58,8 @@ namespace Indium {
+ 	private:
+ 		FunctionInfoMap _functionInfos;
+ 
++		std::shared_ptr<Function> specialise(const std::string& name, const std::vector<FunctionConstantValue>& constants, const std::vector<LinkedFunction>* linked);
++
+ 	public:
+ 		/**
+ 		 * @param data A buffer containing the SPIR-V bytecode for the library.
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index 931d3de..9bf9382 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -205,7 +205,7 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ 	if (constants.empty() || airData.empty() || (!deferred && _functionInfos.find(name) == _functionInfos.end())) {
+ 		return newFunction(name);
+ 	}
+-	return newFunction(name, constants, {});
++	return specialise(name, constants, nullptr);
+ };
+ 
+ static Iridium::LinkedFunction toIridium(const Indium::LinkedFunction& f) {
+@@ -221,13 +221,19 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ 	if (airData.empty()) {
+ 		return linked.empty() ? newFunction(name) : nullptr;
+ 	}
++	return specialise(name, constants, &linked);
++};
++
++// linked: what a pipeline links, possibly nothing; nullptr: no pipeline has asked yet, and a function that waits for one is nullptr (0102)
++std::shared_ptr<Indium::Function> Indium::PrivateLibrary::specialise(const std::string& name, const std::vector<FunctionConstantValue>& constants, const std::vector<LinkedFunction>* linked) {
+ 	std::vector<Iridium::FunctionConstant> values;
+ 	for (auto& c: constants) values.push_back({ c.index, c.name, c.bytes });
+ 	std::vector<Iridium::LinkedFunction> links;
+-	for (auto& l: linked) links.push_back(toIridium(l));
++	if (linked) for (auto& l: *linked) links.push_back(toIridium(l));
+ 	size_t size = 0;
+ 	Iridium::OutputInfo info;
+-	void* spirv = Iridium::translateFunction(airData.data(), airData.size(), name, values, links, size, info);
++	void* spirv = linked ? Iridium::translateFunction(airData.data(), airData.size(), name, values, links, size, info)
++		: Iridium::translateFunction(airData.data(), airData.size(), name, values, size, info);
+ 	if (!spirv) {
+ 		return nullptr;
+ 	}
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index b2dc952..1b6423d 100644
+index bc5d88b..0945e69 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
-@@ -1710,6 +1710,18 @@ static void foldFunctionIDs(LLVMValueRef function) {
+@@ -1657,6 +1657,18 @@ static void foldFunctionIDs(LLVMValueRef function) {
  	}
  }
  
@@ -39,7 +96,7 @@ index b2dc952..1b6423d 100644
  Iridium::AIR::Function::Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants,
  	const std::vector<VisibleFunctionSource>* visible, const std::vector<LinkedFunction>* linked):
  	_name(name),
-@@ -1793,7 +1805,9 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+@@ -1740,7 +1752,9 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
  	// function, and simplifycfg forms switches from if-chains too (a table dispatch's). 0022 kept the switches of a module with
  	// more than 32 cases, because Iridium's CFG analysis was set-based then and ImageIO's tables took minutes; since 0026 it
  	// works from a dominator tree, and RenderBox's fragments (96 to 220 cases a module) translate in milliseconds.
@@ -50,30 +107,93 @@ index b2dc952..1b6423d 100644
  		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,structurizecfg)", nullptr, passOptions);
  	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
  	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index bbcd447..d83d840 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -314,24 +314,46 @@ void* Iridium::translate(const void* inputData, size_t inputSize, size_t& output
+ 	return out;
+ };
+ 
+-void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo) {
+-	return translateFunction(inputData, inputSize, name, constants, {}, outputSize, outputInfo);
+-};
++// Indium 0102: whether the function refers to `extern [[visible]]` functions. Read here and not with linkedFunctionReferences,
++// which takes the translation lock that the caller holds.
++static bool refersToLinkedFunctions(const void* data, size_t size, const std::string& name) {
++	int type = -1;
++	const uint8_t* bitcode = nullptr;
++	size_t bitcodeSize = 0;
++	if (!headerFunction(data, size, name, type, bitcode, bitcodeSize) || !bitcode) return false;
++	try {
++		return !Iridium::AIR::visibleFunctionReferences(bitcode, bitcodeSize).empty();
++	} catch (const std::exception&) {
++		return false;
++	}
++}
+ 
+-void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants,
+-	const std::vector<LinkedFunction>& linked, size_t& outputSize, OutputInfo& outputInfo) {
++// linked: what a pipeline links, possibly nothing; nullptr: no pipeline has asked yet. Then a function that does not translate
++// because it waits for a linked function is nullptr, not a stub: the embedder asks again when a pipeline links it.
++static void* translateFunctionOrStub(const void* inputData, size_t inputSize, const std::string& name, const std::vector<Iridium::FunctionConstant>& constants,
++	const std::vector<Iridium::LinkedFunction>* links, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
++	const std::vector<Iridium::LinkedFunction> linked = links ? *links : std::vector<Iridium::LinkedFunction>();
+ 	const std::string request = functionRequest(name, constants, linked);
+ 	std::lock_guard<std::mutex> guard(translationLock());
+ 	if (void* hit = cachedTranslation(inputData, inputSize, request, outputSize, outputInfo)) return hit;
+ 	void* out = translateFunctionUncached(inputData, inputSize, name, constants, linked, outputSize, outputInfo);
+ 	if (out) storeTranslation(inputData, inputSize, request, out, outputSize, outputInfo);
+-	else if (stubEnabled()) {   // lab 3 v148: a stub of the same stage, never cached
++	else if (stubEnabled() && (links || !refersToLinkedFunctions(inputData, inputSize, name))) {   // lab 3 v148: a stub of the same stage, never cached
+ 		int stage = headerStage(inputData, inputSize, name);
+ 		if (stage >= 0) {
+-			outputInfo = OutputInfo();
++			outputInfo = Iridium::OutputInfo();
+ 			out = stubFunction(stage, name, outputSize, outputInfo);
+ 			if (out) reportStub(name, stage);
+ 		}
+ 	}
+ 	return out;
++}
++
++void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo) {
++	return translateFunctionOrStub(inputData, inputSize, name, constants, nullptr, outputSize, outputInfo);
++};
++
++void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants,
++	const std::vector<LinkedFunction>& linked, size_t& outputSize, OutputInfo& outputInfo) {
++	return translateFunctionOrStub(inputData, inputSize, name, constants, &linked, outputSize, outputInfo);
+ };
 diff --git a/test/linked-functions/README.md b/test/linked-functions/README.md
-index 0520f4c..d20caa5 100644
+index 0520f4c..3d9f151 100644
 --- a/test/linked-functions/README.md
 +++ b/test/linked-functions/README.md
-@@ -11,6 +11,8 @@ The program checks, through Indium's `Library` API:
+@@ -11,6 +11,10 @@ The program checks, through Indium's `Library` API:
  - nothing linked: the library leaves `call_linked` out and `linkedFunctionReferences` names `shade`;
  - `mul_add` of the second library linked as `shade`: every thread writes `x * 3 + t`;
  - a stitched `shade` = `plus(twice(x), t)`, after a node that returns nothing: `2x + t`;
 +- `call_optional`, which calls `tint` only behind a bit of a `uint4` function constant (the form of newer RenderBox fragments,
 +  Indium 0102): with the bit clear and nothing linked every thread writes `2x`; with the bit set it is left out;
++- the same with stubs on, as the Metal layer asks: with the bit set the function waits for the pipeline (nullptr, no stub), linked to
++  `hundred` it writes `100x`, and a pipeline that links nothing gets a stub that writes nothing;
  - a stitched graph whose node is given too few arguments is refused.
  
  Both linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
 diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
-index c82f73a..e425b61 100644
+index c82f73a..c025335 100644
 --- a/test/linked-functions/linked-functions.cpp
 +++ b/test/linked-functions/linked-functions.cpp
-@@ -6,11 +6,14 @@
+@@ -6,11 +6,17 @@
  //   - with nothing linked, the library leaves call_linked out, and names `shade` as the function it needs;
  //   - linked to the library function mul_add under the name `shade` (MTLFunctionDescriptor.specializedName): x * 3 + t;
  //   - linked to a stitched `shade` (MTLFunctionStitchingGraph): plus(twice(x), t) after a node that returns nothing: 2x + t;
 +//   - call_optional, which calls `tint` only when a bit of a uint4 function constant is set: translated with nothing linked when
 +//     the bit is clear (the branch is dead), left out when it is set (Indium 0102);
++//   - the same as the Metal layer asks it, with stubs: first newFunction(name, constants), where nullptr means that the function waits
++//     for a pipeline, then with the pipeline's links; a pipeline that links nothing gets a stub that draws nothing;
  //   - a stitched graph whose node is given the wrong number of arguments is refused.
++// Everything runs twice, the second time with libraries translated a function at a time (FROSTLINE_INDIUM_DEFER_FUNCTIONS=1).
  // Prints SKIP and exits 0 without a Vulkan device.
  
  #include "linked-functions.h"
@@ -82,7 +202,25 @@ index c82f73a..e425b61 100644
  
  #include <indium/indium.hpp>
  #include <iridium/iridium.hpp>
-@@ -108,7 +111,8 @@ int main() {
+@@ -25,6 +31,8 @@
+ #include <thread>
+ #include <vector>
+ 
++#include <unistd.h>
++
+ namespace {
+ 
+ constexpr size_t threads = 64;
+@@ -88,7 +96,7 @@ Indium::LinkedFunction libraryFunction(Indium::Library& library, const char* nam
+ 
+ }
+ 
+-int main() {
++int main(int, char** argv) {
+ 	setenv("FROSTLINE_INDIUM_STUB", "0", 1);   // a function that does not translate is nullptr, not a stub that draws nothing
+ 	Indium::init(nullptr, 0, false);
+ 	unsigned failures = 0;
+@@ -108,7 +116,8 @@ int main() {
  		auto queue = device->newCommandQueue();
  		auto library = device->newLibrary(linked_functions_metallib, linked_functions_metallib_len);
  		auto effects = device->newLibrary(linked_functions_effects_metallib, linked_functions_effects_metallib_len);
@@ -92,7 +230,7 @@ index c82f73a..e425b61 100644
  			std::printf("FAIL a library does not load\n");
  			++failures;
  		} else {
-@@ -135,6 +139,19 @@ int main() {
+@@ -135,6 +144,32 @@ int main() {
  			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { stitched }), "stitched function",
  				[](float x, float t) { return x * 2.0f + t; });
  
@@ -109,20 +247,77 @@ index c82f73a..e425b61 100644
 +			std::printf("%s optional call switched on, nothing linked: left out\n", kept ? "PASS" : "FAIL");
 +			failures += !kept;
 +
++			setenv("FROSTLINE_INDIUM_STUB", "1", 1);
++			auto hundred = libraryFunction(*effects, "hundred", "dye");
++			failures += !run(*device, *queue, optional->newFunction("call_dye", state(3)), "asked with constants, call switched off",
++				[](float x, float) { return x * 2.0f; });
++			bool waits = !optional->newFunction("call_dye", state(4));
++			std::printf("%s asked with constants, call switched on: waits for the pipeline, no stub\n", waits ? "PASS" : "FAIL");
++			failures += !waits;
++			failures += !run(*device, *queue, optional->newFunction("call_dye", state(4), { hundred }), "then linked by the pipeline",
++				[](float x, float) { return x * 100.0f; });
++			failures += !run(*device, *queue, optional->newFunction("call_dye", state(4), {}), "or a pipeline that links nothing: a stub writes nothing",
++				[](float, float) { return -12345.0f; });
++			setenv("FROSTLINE_INDIUM_STUB", "0", 1);
++
  			auto bad = stitched;
  			bad.nodes[1].arguments = { 0 };   // plus takes two
  			bool refused = !library->newFunction("call_linked", {}, { bad });
+@@ -146,5 +181,12 @@ int main() {
+ 		devicePollingThread.join();
+ 	}
+ 	Indium::finit();
++	if (!failures && !getenv("FROSTLINE_INDIUM_DEFER_FUNCTIONS")) {   // read once per process
++		std::printf("again, a function at a time\n");
++		std::fflush(nullptr);
++		setenv("FROSTLINE_INDIUM_DEFER_FUNCTIONS", "1", 1);
++		execv("/proc/self/exe", argv);
++		return 1;
++	}
+ 	return failures ? 1 : 0;
+ }
+diff --git a/test/linked-functions/shadersrc/linked-functions-effects.ll b/test/linked-functions/shadersrc/linked-functions-effects.ll
+index ea4f40a..cfab03a 100644
+--- a/test/linked-functions/shadersrc/linked-functions-effects.ll
++++ b/test/linked-functions/shadersrc/linked-functions-effects.ll
+@@ -1,10 +1,12 @@
+ ; Hand-written AIR (no Metal compiler): a second library of visible functions, as [[visible]] / [[stitchable]] functions:
+ ;   float mul_add(float a, float b) { return a * 3 + b; }   float twice(float x) { return x * 2; }
+ ;   float plus(float a, float b) { return a + b; }           void touch() { }
++;   float hundred(float x) { return x * 100; }
+ ; air-test visible: mul_add
+ ; air-test visible: twice
+ ; air-test visible: plus
+ ; air-test visible: touch
++; air-test visible: hundred
+ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+ target triple = "air64-apple-macosx14.0.0"
+ 
+@@ -24,6 +26,11 @@ define float @plus(float %a, float %b) {
+   ret float %r
+ }
+ 
++define float @hundred(float %x) {
++  %r = fmul float %x, 1.000000e+02
++  ret float %r
++}
++
+ define void @touch() {
+   ret void
+ }
 diff --git a/test/linked-functions/shadersrc/linked-functions-optional.ll b/test/linked-functions/shadersrc/linked-functions-optional.ll
 new file mode 100644
-index 0000000..70abb9f
+index 0000000..6a4a0c5
 --- /dev/null
 +++ b/test/linked-functions/shadersrc/linked-functions-optional.ll
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,94 @@
 +; Hand-written AIR (no Metal compiler): a kernel that calls an `extern [[visible]]` function behind a function constant, the
 +; form of newer RenderBox fragments (Indium 0102):
 +;   constant uint4 _state [[function_constant(0)]];   constant uint flags = _state.y;   (a global a static initialiser writes)
 +;   [[visible]] extern float tint(float x, texture2d<float> t);
 +;   kernel void call_optional(...) { out[tid] = (flags & 4) ? tint(in[tid], texture2d<float>()) : in[tid] * 2; }
++;   [[visible]] extern float dye(float x);
++;   kernel void call_dye(...) { out[tid] = (flags & 4) ? dye(in[tid]) : in[tid] * 2; }
 +target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 +target triple = "air64-apple-macosx14.0.0"
 +
@@ -162,17 +357,44 @@ index 0000000..70abb9f
 +  ret void
 +}
 +
++define void @call_dye(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %i = zext i32 %tid to i64
++  %pin = getelementptr inbounds float, ptr addrspace(1) %in, i64 %i
++  %x = load float, ptr addrspace(1) %pin, align 4
++  %f = load i32, ptr addrspace(2) @flags, align 4
++  %bit = and i32 %f, 4
++  %off = icmp eq i32 %bit, 0
++  br i1 %off, label %plain, label %dyed
++
++dyed:
++  %c = call float @dye.MTL_VISIBLE_FN_REF(float %x)
++  br label %done
++
++plain:
++  %d = fmul float %x, 2.000000e+00
++  br label %done
++
++done:
++  %r = phi float [ %c, %dyed ], [ %d, %plain ]
++  %pout = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %pout, align 4
++  ret void
++}
++
++declare float @dye.MTL_VISIBLE_FN_REF(float) section "air.externally_defined"
 +declare ptr addrspace(1) @air.get_null_texture_2d()
 +declare float @tint.MTL_VISIBLE_FN_REF(float, ptr addrspace(1)) section "air.externally_defined"
 +@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_linked, ptr null }]
 +
-+!air.kernel = !{!1}
++!air.kernel = !{!1, !2}
 +!air.function_constants = !{!40}
 +!air.version = !{!20}
 +!air.language_version = !{!21}
-+!air.visible_function_references = !{!31}
++!air.visible_function_references = !{!31, !32}
 +
 +!1 = !{ptr @call_optional, !10, !11}
++!2 = !{ptr @call_dye, !10, !11}
 +!10 = !{}
 +!11 = !{!12, !13, !14}
 +!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
@@ -181,6 +403,7 @@ index 0000000..70abb9f
 +!20 = !{i32 2, i32 6, i32 0}
 +!21 = !{!"Metal", i32 3, i32 0, i32 0}
 +!31 = !{!"air.visible_function_reference", ptr @tint.MTL_VISIBLE_FN_REF, !"tint"}
++!32 = !{!"air.visible_function_reference", ptr @dye.MTL_VISIBLE_FN_REF, !"dye"}
 +!40 = !{ptr addrspace(2) @_state.MTL_FC_INIT_0_Dv4_j, !"uint4", !"_state", i32 0, i1 true}
 -- 
 2.43.0
