@@ -2858,6 +2858,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
         cvPace.calmGen=wakeGen;
         cvPace.calm=cvQuietEnabled() && !want && !damage && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
             now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
+            !(cvst.active && stq_waits(&cvst.q)) &&   /* the scene tap still has pictures for a reader */
             !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
         cvPace.active=1;
     }

@@ -8,9 +8,9 @@
 //
 // Each Stream has its own cursor, so two readers of one device each get a valid stream: HELLO, then a SNAPSHOT, then
 // COMMIT/CLOCK/RAWIMAGE. SNAPSHOT/COMMIT seq is renumbered per reader from 1. Each says on the demand page how far it has read
-// (place.go), and the tap writes images only where the slowest has been. A reader that falls more than the ring behind all the
-// same asks the tap for a SNAPSHOT and drops everything until the next HELLO; a SNAPSHOT another reader asked for passes
-// through (the relay's mirror resets on it).
+// (place.go), and the tap writes images only while little is unread. A reader that falls more than the ring behind all the
+// same asks the tap for a SNAPSHOT, a slow one not again and again, and drops everything until the next HELLO; a SNAPSHOT
+// another reader asked for passes through (the relay's mirror resets on it).
 package scenetap
 
 import (
@@ -91,16 +91,20 @@ type Stream struct {
 	page    sync.Mutex // one write of the page at a time, so that a SNAPSHOT owed is asked for once
 
 	mu   sync.Mutex
-	want bool  // a SNAPSHOT request is owed to the page (the beat goroutine retries it)
-	at   place // how far this reader is
-	said place // the last one it tried to say on the page
+	want uint64 // the SNAPSHOT requests so far
+	told uint64 // of those, the ones the page has: when it has fewer, one is owed, and the next beat writes it
+	at   place  // how far this reader is
+	said place  // the last one it tried to say on the page
+
+	slow  slowness
+	askAt time.Time // it fell behind and asks for a SNAPSHOT then; zero: it does not wait to ask
 }
 
 // Open starts the lease, asks the tap for a SNAPSHOT and opens the ring. same reports whether FRAMES/scene.fls1 is still the
 // file r reads (nil: never re-checked). now is the host's CLOCK_MONOTONIC in ns, 0 when it cannot be read (nil: CLOCK
 // stamps pass as the tap wrote them). The lease ends with Close or when ctx ends.
 func Open(ctx context.Context, frames Frames, same func(ctx context.Context, r *guest.Ranges) bool, now func() uint64) (*Stream, error) {
-	s := &Stream{frames: frames, sameAs: same, now: now, stop: make(chan struct{}), done: make(chan struct{}), want: true,
+	s := &Stream{frames: frames, sameAs: same, now: now, stop: make(chan struct{}), done: make(chan struct{}), want: 1,
 		asked: whyFirst, id: readerID(), wake: make(chan struct{}, 1)}
 	// the cursor starts at the ring's head, and only then does the page ask for a SNAPSHOT (want is set): the tap's answer
 	// is written after the cursor, never behind it
@@ -118,7 +122,7 @@ func (s *Stream) bump(ctx context.Context) {
 	s.page.Lock()
 	defer s.page.Unlock()
 	s.mu.Lock()
-	want, at := s.want, s.at
+	want, owed, at := s.want, s.want != s.told, s.at
 	s.said = at // also when the write fails: the next one is the next beat's, or placeEvery bytes on
 	s.mu.Unlock()
 	err := s.frames.EditPage(ctx, DemandPage, demandSize, lockWait, true, func(p []byte) {
@@ -128,7 +132,7 @@ func (s *Stream) bump(ctx context.Context) {
 			clear(p)
 			w = [3]uint64{demandMagic | 1<<32, 0, 0}
 		}
-		if want {
+		if owed {
 			w[1]++
 		}
 		w[2]++
@@ -141,9 +145,9 @@ func (s *Stream) bump(ctx context.Context) {
 		binary.LittleEndian.PutUint64(p[24:], demandCheck(w[0], w[1], w[2]))
 		s.seen.say(p, s.id, at, time.Now())
 	})
-	if err == nil && want {
+	if err == nil {
 		s.mu.Lock()
-		s.want = false
+		s.told = want // one asked for meanwhile is still owed
 		s.mu.Unlock()
 	}
 }
@@ -209,7 +213,7 @@ func (s *Stream) Why() string { return s.why }
 func (s *Stream) ask(ctx context.Context, why string) {
 	s.asked = why
 	s.mu.Lock()
-	s.want = true
+	s.want++
 	s.mu.Unlock()
 	s.synced = 0
 	s.bump(ctx)
@@ -270,7 +274,7 @@ func (s *Stream) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.epoch, s.cap, s.pos, s.synced = h.epoch, h.cap, h.head, 0
+	s.epoch, s.cap, s.pos, s.synced, s.slow.level = h.epoch, h.cap, h.head, 0, time.Now()
 	s.moved()
 	return nil
 }
@@ -297,6 +301,10 @@ func (s *Stream) Next(ctx context.Context) ([]byte, error) {
 // step reads what the ring holds now: the next frame, or nil when there is none yet (then the sampler waits a poll).
 func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) {
 	for {
+		if !s.askAt.IsZero() && !time.Now().Before(s.askAt) {
+			s.askAt = time.Time{}
+			s.Resync(ctx, whyBehind)
+		}
 		if s.ring == nil || (!reopenAt.IsZero() && time.Now().After(*reopenAt)) {
 			*reopenAt = time.Time{}
 			if err := s.open(ctx); err != nil {
@@ -318,7 +326,7 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 			}
 			continue
 		case errors.Is(err, errLost):
-			s.Resync(ctx, whyBehind)
+			s.fellBehind(ctx, time.Now())
 			return nil, nil // and wait a poll: a guest that keeps the ring moving gets one page write per look
 		case errors.Is(err, errTorn), errors.Is(err, errNewEpoch):
 			if s.ring != nil {
@@ -330,6 +338,7 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 		case err != nil:
 			return nil, err
 		}
+		s.slow.level = time.Now()
 		// nothing new: a replaced ring (the tap started over) is found by its epoch or by its inode
 		if s.sameAs != nil && reopenAt.IsZero() && !s.sameAs(ctx, s.ring) {
 			*reopenAt = time.Now()
@@ -337,6 +346,20 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 			continue
 		}
 		return nil, nil
+	}
+}
+
+// fellBehind: the ring ran over this reader, which goes on at its head. What comes is dropped until the next HELLO, and one is
+// asked for now or, by a slow reader, later (slowness). Another reader's HELLO does as well (accept).
+func (s *Stream) fellBehind(ctx context.Context, now time.Time) {
+	wait := s.slow.wait(now)
+	s.slow.level = now
+	switch {
+	case !s.askAt.IsZero(): // it waits already
+	case wait == 0:
+		s.Resync(ctx, whyBehind)
+	default:
+		s.synced, s.askAt = 0, now.Add(wait)
 	}
 }
 
@@ -405,7 +428,7 @@ func (s *Stream) accept(f []byte) []byte {
 	tag := f[4]
 	switch {
 	case tag == tagHello:
-		s.synced = 1
+		s.synced, s.askAt = 1, time.Time{}
 		s.why, s.asked = s.asked, ""
 		return f
 	case s.synced == 0:

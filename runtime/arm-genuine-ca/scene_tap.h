@@ -39,9 +39,10 @@
  * beat: the tap does nothing at all.
  * From byte 64 on it holds ST_PLACES readers' places of 64 bytes, each {u64 reader, u64 epoch, u64 position, u64 beat, u64 check}:
  * the reader (0: the place is free) has copied everything before position out of the ring of that epoch. A picture is written
- * only where the slowest of them has been (st_ring_room), so one commit's pictures no longer run over the ones before them. A
- * reader that has stood behind for ST_PLACE_NS is left out and falls behind the ring, as without places. A host that writes no
- * places leaves zeros there: nothing waits. The beat is for the readers among themselves (whose place is free again). */
+ * only while the slowest of them has little left to read (st_ring_room): pictures never run over the ones before them, and the
+ * words behind them come soon. A reader whose next bytes have lain there for ST_PLACE_NS holds up nobody else, and may then
+ * fall behind the ring, as without places (st_demand_slowest). A host that writes no places leaves zeros there: nothing waits.
+ * The beat is for the readers among themselves (whose place is free again). */
 #ifndef FL_SCENE_TAP_H
 #define FL_SCENE_TAP_H
 #include <stdint.h>
@@ -735,18 +736,14 @@ static inline int st_ring_put(st_ring *r, const uint8_t *msg, size_t n) {
     return 0;
 }
 
-/* what a record of n bytes takes from the ring now: itself, its length, and the end it leaves unused when it does not fit there */
-static inline uint64_t st_ring_cost(const st_ring *r, size_t n) {
-    uint64_t off = r->head % r->cap;
-    return (off + 4 + n > r->cap ? r->cap - off : 0) + 4 + n;
-}
-/* whether a picture of n bytes may go into the ring while its slowest reader has `unread` bytes to go: the picture, the older
- * pictures that still wait (keep; twice, as one that has to start over at the ring's front costs up to twice itself) and an
- * eighth of the ring for every other message fit beside what is not read yet. A large picture may never fit so: it goes when
- * nothing older waits and that reader has at most 1/32 left. A picture is at most 15/32 of the ring (ST_MAX_MSG of 32 MiB), so
- * that never overruns the reader either, and no picture waits for good while readers read. */
+/* whether a picture of n bytes may go into the ring while its slowest reader has `unread` bytes to go: this one and the older
+ * pictures that still wait (keep) make no more than an eighth of the ring unread, 4 of 32 MiB. A reader that keeps up takes less
+ * in a tick, so it never runs dry, and what a commit says never waits behind more than that. A larger picture never fits so: it
+ * goes alone, when nothing older waits and that reader has at most 1/32 left. As every younger one then leaves it that room (keep),
+ * its turn comes. A picture is at most 15/32 of the ring (ST_MAX_MSG of 32 MiB) and takes at most twice itself (the end it leaves
+ * unused when it does not fit there), so neither way overruns the reader. */
 static inline int st_ring_room(const st_ring *r, uint64_t unread, size_t n, size_t keep) {
-    return unread + st_ring_cost(r, n) + 2 * (uint64_t)keep + r->cap / 8 <= r->cap || (!keep && unread <= r->cap / 32);
+    return unread + n + keep <= r->cap / 8 || (!keep && unread <= r->cap / 32);
 }
 
 /* ---------- demand page ---------- */
@@ -754,10 +751,12 @@ static inline int st_ring_room(const st_ring *r, uint64_t unread, size_t n, size
 #define ST_LEASE_NS 2000000000ull
 #define ST_RECHECK_NS 250000000ull
 enum { ST_PLACES = 8, ST_PLACE_AT = 64, ST_PLACE_SIZE = 64, ST_DEMAND_READ = ST_PLACE_AT + ST_PLACES * ST_PLACE_SIZE };
-#define ST_PLACE_NS 1000000000ull
-typedef struct { uint64_t reader, epoch, pos, moved_ns; } st_place;
+#define ST_PLACE_NS 250000000ull
+#define ST_STOOD 20
+typedef struct { uint64_t reader, epoch, pos; unsigned stood; } st_place;   /* stood: marks since pos moved with something left to read */
 typedef struct { int fd; dev_t dev; ino_t ino; uint64_t next_check, want, beat, beat_ns; int have, active, why, why_told;
-                 st_place place[ST_PLACES]; int behind; uint64_t slowest; } st_demand;   /* behind: a reader counts, at slowest (st_demand_slowest) */
+                 st_place place[ST_PLACES]; int behind; uint64_t slowest;   /* behind: a reader counts, at slowest (st_demand_slowest) */
+                 uint64_t ring, old, mark, aged, tick_ns; } st_demand;   /* the ring's head ST_PLACE_NS ago or longer (old), and `aged` ns ago (mark) */
 static inline uint64_t st_words_check(const uint64_t *w, int n) {
     uint64_t h = 0xcbf29ce484222325ull;
     for (int i = 0; i < n; i++) { h ^= w[i]; h *= 0x9e3779b97f4a7c15ull; h ^= h >> 29; }
@@ -767,27 +766,38 @@ static inline uint64_t st_demand_check(uint64_t w0, uint64_t want, uint64_t beat
     uint64_t w[3] = {w0, want, beat}; return st_words_check(w, 3);
 }
 /* the readers' places as the page has them now. One that is being written (its check does not hold) keeps what it said before */
-static inline void st_demand_places(st_demand *d, const uint8_t *b, size_t n, uint64_t now) {
+static inline void st_demand_places(st_demand *d, const uint8_t *b, size_t n) {
     for (int i = 0; i < ST_PLACES; i++) {
         st_place *p = &d->place[i]; uint64_t w[5] = {0};
         size_t at = ST_PLACE_AT + (size_t)i * ST_PLACE_SIZE;
         if (at + sizeof w <= n) for (int j = 0; j < 5; j++) for (int k = 0; k < 8; k++) w[j] |= (uint64_t)b[at + 8 * j + k] << 8 * k;
         if (!w[0]) { memset(p, 0, sizeof *p); continue; }
         if (w[4] != st_words_check(w, 4)) continue;
-        if (p->reader != w[0] || p->epoch != w[1] || p->pos != w[2]) *p = (st_place){w[0], w[1], w[2], now};
+        if (p->reader != w[0] || p->epoch != w[1] || p->pos != w[2]) *p = (st_place){w[0], w[1], w[2], 0};
     }
 }
-/* finds the slowest reader of ring r that still reads (d->behind, d->slowest), once per tick before anything is written. A place
+/* finds the reader of ring r that pictures wait for (d->behind, d->slowest), once per tick before anything is written. A place
  * counts when it is of this ring and not further back than the ring holds or ahead of its head (nobody read what is not
- * written), and while it moved, or had read everything, within ST_PLACE_NS. */
+ * written). It is late when what it reads next was written ST_PLACE_NS ago or longer: a slow one, or one that hangs; not one
+ * that has read everything, however long the screen stood still, and not one that has a lot to read at once. Pictures wait for
+ * the slowest that is not late, so a slow reader never sets a quick one's pace. When all are late they wait for the one furthest
+ * ahead: a slow reader alone gets everything at its own pace and is never started over. One that has not moved for ST_STOOD
+ * marks hangs, and holds up nothing. The head is noted (d->mark) once per ST_PLACE_NS, so a reader is late after one to two:
+ * at under 8 to 16 MB a second. The relay's reads 150 of flat pictures and about 50 of photographs (it makes a PNG of each).
+ * One tick ages the mark by a quarter of that at most: after a moment in which the whole machine stood still, nobody is late. */
 static inline void st_demand_slowest(st_demand *d, const st_ring *r, uint64_t now) {
-    d->behind = 0;
+    uint64_t since = now - d->tick_ns; d->tick_ns = now; d->aged += since < ST_PLACE_NS / 4 ? since : ST_PLACE_NS / 4;
+    if (d->ring != r->epoch) { d->ring = r->epoch; d->old = 0; d->mark = r->head; d->aged = 0; }
+    if (d->aged >= ST_PLACE_NS) {
+        d->old = d->mark; d->mark = r->head; d->aged = 0;
+        for (int i = 0; i < ST_PLACES; i++) d->place[i].stood = d->place[i].pos < r->head ? d->place[i].stood + 1 : 0;
+    }
+    int late = 0; d->behind = 0;
     for (int i = 0; i < ST_PLACES; i++) {
-        st_place *p = &d->place[i];
+        const st_place *p = &d->place[i];
         if (!p->reader || p->epoch != r->epoch || p->pos > r->head || r->head - p->pos > r->cap) continue;
-        if (p->pos == r->head) p->moved_ns = now;
-        if (now - p->moved_ns >= ST_PLACE_NS) continue;
-        if (!d->behind || p->pos < d->slowest) { d->behind = 1; d->slowest = p->pos; }
+        int l = p->pos < d->old; if (l && p->stood >= ST_STOOD) continue;
+        if (!d->behind || (l == late ? (l ? p->pos > d->slowest : p->pos < d->slowest) : late)) { d->behind = 1; d->slowest = p->pos; late = l; }
     }
 }
 /* whether a picture may be written now (st_ring_room); always when no reader says how far it is */
@@ -827,7 +837,7 @@ static inline int st_demand_poll(st_demand *d, const char *path, uint64_t now) {
     }
     int was = d->active;
     uint8_t b[ST_DEMAND_READ]; ssize_t got = d->fd >= 0 ? pread(d->fd, b, sizeof b, 0) : -1;
-    st_demand_places(d, b, got > 0 ? (size_t)got : 0, now);
+    st_demand_places(d, b, got > 0 ? (size_t)got : 0);
     if (got >= 32) {
         uint64_t w[4]; for (int i = 0; i < 4; i++) { w[i] = 0; for (int k = 0; k < 8; k++) w[i] |= (uint64_t)b[8 * i + k] << 8 * k; }
         if ((uint32_t)w[0] == ST_DEMAND_MAGIC && (uint32_t)(w[0] >> 32) == 1 && w[3] == st_demand_check(w[0], w[1], w[2])) {

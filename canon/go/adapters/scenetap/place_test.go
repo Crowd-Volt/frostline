@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -117,12 +118,116 @@ func TestSmallMessagesCostNoPageWrites(t *testing.T) {
 	}
 }
 
+// heldPage lets a test fail the page's writes, or hold one back between its bytes and its return, as a stopped process does.
+type heldPage struct {
+	Frames
+	mu          sync.Mutex
+	fail        bool
+	hold, there chan struct{}
+}
+
+func (p *heldPage) set(fail bool, hold, there chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fail, p.hold, p.there = fail, hold, there
+}
+
+func (p *heldPage) EditPage(ctx context.Context, name string, size int, wait time.Duration, create bool, edit func([]byte)) error {
+	p.mu.Lock()
+	fail, hold, there := p.fail, p.hold, p.there
+	p.hold, p.there = nil, nil
+	p.mu.Unlock()
+	if fail {
+		return os.ErrDeadlineExceeded
+	}
+	err := p.Frames.EditPage(ctx, name, size, wait, create, edit)
+	if hold != nil {
+		close(there)
+		<-hold
+	}
+	return err //nolint:wrapcheck // the fake passes it on
+}
+
+// A request for a SNAPSHOT reaches the page: when its write failed, and when it comes while the write of the one before it is
+// still under way. A reader whose request is lost would wait for good.
+func TestNoRequestIsLost(t *testing.T) {
+	dir, d := openDir(t)
+	newRing(t, dir, 1<<16, 5)
+	p := &heldPage{Frames: d}
+	s, err := Open(t.Context(), p, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	asked := func() uint64 { want, _ := page(t, dir); return want }
+	was := asked()
+	p.set(true, nil, nil)
+	s.Resync(t.Context(), "the page is busy")
+	if asked() != was {
+		t.Fatal("this write did not fail: the test shows nothing")
+	}
+	hold, there := make(chan struct{}), make(chan struct{})
+	p.set(false, hold, there)
+	<-there // the beat has written it, and has not come back yet
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		s.Resync(t.Context(), "and once more")
+	}()
+	eventually(t, "the second request was not made", time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.want == 3
+	})
+	close(hold)
+	<-second
+	eventually(t, "a request is lost", 3*BeatEvery, func() bool { return asked() == was+2 })
+}
+
+// The beat and the reader both write the page, one at a time: a request that is on its way is not made a second time.
+func TestARequestIsMadeOnce(t *testing.T) {
+	dir, d := openDir(t)
+	p := &heldPage{Frames: d}
+	s := &Stream{frames: p, id: 99}
+	s.bump(t.Context())
+	was, _ := page(t, dir)
+	s.want++
+	hold, there := make(chan struct{}), make(chan struct{})
+	p.set(false, hold, there)
+	var both sync.WaitGroup
+	both.Go(func() { s.bump(t.Context()) })
+	<-there
+	both.Go(func() { s.bump(t.Context()) })
+	time.Sleep(50 * time.Millisecond) // for the second to get as far as it can
+	close(hold)
+	both.Wait()
+	if want, _ := page(t, dir); want != was+1 {
+		t.Fatalf("one request, and the page counts %d", want-was)
+	}
+}
+
+// A page that does not check is made anew, and what its places said is not believed either.
+func TestATornPageStartsWithoutPlaces(t *testing.T) {
+	dir, d := openDir(t)
+	p := make([]byte, demandSize)
+	new(neighbours).say(p, 7, place{epoch: 1, pos: 100}, time.Now())
+	binary.LittleEndian.PutUint64(p, demandMagic|1<<32)                            // and no check
+	if err := os.WriteFile(filepath.Join(dir, DemandPage), p, 0o644); err != nil { //nolint:gosec // a test file
+		t.Fatal(err)
+	}
+	s := &Stream{frames: d, id: 99, at: place{epoch: 1, pos: 500}}
+	s.bump(t.Context())
+	if got := placesOn(t, dir); len(got) != 1 || got[99].pos != 500 {
+		t.Fatalf("places %+v", got)
+	}
+}
+
 // The page as this side writes it: the tap's own test reads the same bytes (canon/stack/runner/tests/test_scene_tap.py,
 // test_the_hosts_page_is_read_as_it_wrote_it).
 func TestThePageTheTapReads(t *testing.T) {
 	dir, d := openDir(t)
 	now := time.Now()
-	s := &Stream{frames: d, id: 0x0102030405060709, want: true, at: place{epoch: 42, pos: 7654321}}
+	s := &Stream{frames: d, id: 0x0102030405060709, want: 1, at: place{epoch: 42, pos: 7654321}}
 	s.bump(t.Context())
 	s = &Stream{frames: d, id: 0x1112131415161719, at: place{epoch: 43, pos: 1234567}}
 	s.seen.say(make([]byte, demandSize), s.id, s.at, now)
@@ -262,6 +367,128 @@ func TestAWriterThatWaitsForThePlaceNeverOverruns(t *testing.T) {
 	}
 	if got, resyncs := run(t, false, time.Second); resyncs == 0 {
 		t.Fatalf("not waiting: %d of %d images and no start over: this test shows nothing", got, images)
+	}
+}
+
+// A slow reader that falls behind starts every reader over, so it asks later each time. One that keeps up asks at once.
+func TestASlowReaderDoesNotAskAgainAndAgain(t *testing.T) {
+	t0 := time.Now()
+	at := func(d time.Duration) time.Time { return t0.Add(d) }
+	t.Run("one that kept up until now", func(t *testing.T) { // a tap that knows no places: eight times a second
+		var l slowness
+		for k := range 100 {
+			now := at(time.Duration(k) * 125 * time.Millisecond)
+			if w := l.wait(now); k > 0 && w != 0 {
+				t.Fatalf("time %d: it waits %v", k, w)
+			}
+			l.level = now
+		}
+	})
+	t.Run("a slow one", func(t *testing.T) {
+		l, now := slowness{level: t0}, t0
+		for k, want := range []time.Duration{2, 4, 8, 16, 30, 30} {
+			now = now.Add(2 * time.Second) // and it has not read everything since it was started over
+			got := l.wait(now)
+			if got != want*time.Second {
+				t.Fatalf("time %d: it waits %v, want %d s", k, got, want)
+			}
+			now = now.Add(got)
+			l.level = now
+		}
+		if got := l.wait(now.Add(slowForgiven + slowMost)); got != slowPause {
+			t.Fatalf("after a long good time it waits %v", got)
+		}
+	})
+}
+
+// A slow reader beside a quick one: what the quick one is sent does not start over because of it more than now and then.
+func TestASlowReaderWaitsBeforeItStartsTheOthersOver(t *testing.T) {
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<16, 1)
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	start := func() {
+		w.put(t, frame(tagHello, 1))
+		w.put(t, seqFrame(tagSnapshot, 1, 10))
+	}
+	overrun := func() {
+		t.Helper()
+		s.slow.level = time.Now().Add(-slowAfter) // it has been slow for a second
+		for range 40 {
+			w.put(t, seqFrame(tagCommit, 2, 4000))
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+		defer cancel()
+		if f, err := s.Next(ctx); err == nil {
+			t.Fatalf("a frame: %x", f)
+		}
+	}
+	asked := func() uint64 { want, _ := page(t, dir); return want }
+	start()
+	next(t, s)
+	next(t, s)
+	was := asked()
+	overrun()
+	if asked() != was || s.askAt.IsZero() {
+		t.Fatal("it waits before it asks")
+	}
+	start() // another reader asked: that is its start too, and it asks no more
+	if f := next(t, s); f[4] != tagHello || s.Why() != "" || !s.askAt.IsZero() {
+		t.Fatalf("tag %x, why %q", f[4], s.Why())
+	}
+	next(t, s)
+	overrun()
+	if asked() != was || time.Until(s.askAt) < slowPause {
+		t.Fatal("the second time it waits longer")
+	}
+	s.askAt = time.Now().Add(100 * time.Millisecond)
+	w.put(t, seqFrame(tagCommit, 3, 10)) // what comes meanwhile is dropped
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if f, err := s.Next(ctx); err == nil {
+		t.Fatalf("a frame: %x", f)
+	}
+	if asked() != was+1 {
+		t.Fatalf("and then asks: %d, was %d", asked(), was)
+	}
+	start()
+	if f := next(t, s); f[4] != tagHello || s.Why() != whyBehind {
+		t.Fatalf("tag %x, why %q", f[4], s.Why())
+	}
+}
+
+// A reader that had read everything a moment ago is not slow, however long it has been there: it asks at once when a tap that
+// knows no places runs over it.
+func TestAReaderThatKeptUpAsksAtOnce(t *testing.T) {
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<16, 1)
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	look := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+		defer cancel()
+		if f, err := s.Next(ctx); err == nil {
+			t.Fatalf("a frame: %x", f)
+		}
+	}
+	w.put(t, frame(tagHello, 1))
+	next(t, s)
+	s.slow.level = time.Now().Add(-time.Hour)
+	look()
+	was, _ := page(t, dir)
+	for range 40 {
+		w.put(t, seqFrame(tagCommit, 2, 4000))
+	}
+	look()
+	if want, _ := page(t, dir); want != was+1 {
+		t.Fatalf("it asked %d times", want-was)
 	}
 }
 

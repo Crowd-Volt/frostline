@@ -399,6 +399,8 @@ static inline unsigned stq_level(unsigned waited) {
     if (waited > 7) for (l = 5; waited >>= 1;) l++;
     return l < STQ_WAITS ? l : STQ_WAITS - 1;
 }
+/* whether the last commit left images over: they come only as ticks go on, also on a screen that stands still */
+static inline int stq_waits(const stq *q) { for (unsigned l = 0; l < STQ_WAITS; l++) if (q->wnext[l]) return 1; return 0; }
 /* the commits the node has waited up to the last one: its reserved room is paid back now, whatever its contents are this time */
 static inline unsigned stq_iwait(stq *q, st_node *nd) {
     unsigned waited = nd && nd->iwgen && nd->iwgen == q->cgen - 1 ? nd->iwait : 0;
@@ -406,14 +408,16 @@ static inline unsigned stq_iwait(stq *q, st_node *nd) {
     if (nd) { nd->iwait = 0; nd->iwgen = 0; nd->iwn = 0; }
     return waited;
 }
-/* whether n more image bytes fit this commit, and the ring (q->room: its slowest reader). The budget keeps room for images that
- * have waited longer than this one and are not met yet, so an image that keeps changing early in the walk can never hold back
- * one later in it for good. When they do not fit, the node waits one more commit (its wait level goes up) and is described
- * again then. */
+/* whether n more image bytes fit this commit, and the ring (q->room: its slowest reader). Both keep room for images that have
+ * waited longer than this one and are not met yet, so an image that keeps changing early in the walk can never hold back one
+ * later in it for good. The ring also keeps room for those that this walk has met and left over: it does not start empty at the
+ * next commit, as the budget does, so a large image early in the walk would find it filled by the later ones each time. When
+ * they do not fit, the node waits one more commit (its wait level goes up) and is described again then. */
 static inline int stq_room(stq *q, st_node *nd, unsigned waited, size_t n) {
     size_t keep = 0; for (unsigned l = stq_level(waited) + 1; l < STQ_WAITS; l++) keep += q->wbytes[l] > q->wseen[l] ? q->wbytes[l] - q->wseen[l] : 0;
     if (q->img_out + n + keep <= ST_IMAGE_BUDGET) {
-        if (!q->room || q->room(q->emit_ctx, n + 64, keep)) return 1;   /* 64: a RAWIMAGE's own words, at most */
+        size_t left = 0; for (unsigned l = stq_level(waited + 1) + 1; l < STQ_WAITS; l++) left += q->wnext[l];
+        if (!q->room || q->room(q->emit_ctx, n + 64, keep + left)) return 1;   /* 64: a RAWIMAGE's own words, at most */
         q->ring_waits++;
     }
     waited += waited < 0xffff; q->wnext[stq_level(waited)] += n; q->retry = 1;   /* this commit's images are full: next commit */

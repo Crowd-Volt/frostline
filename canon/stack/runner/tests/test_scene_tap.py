@@ -197,7 +197,7 @@ int main(int argc, char **argv) {
             unsigned long long cap, head, unread, n, keep; if (sscanf(line, "%llu %llu %llu %llu %llu", &cap, &head, &unread, &n, &keep) != 5) continue;
             st_ring ring = {.fd = -1, .tick = -1, .epoch = 1, .head = head, .cap = cap}; st_demand d = {.fd = -1};
             int none = st_demand_room(&d, &ring, n, keep); d.behind = 1; d.slowest = head - unread;
-            printf("%llu %d %d\n", (unsigned long long)st_ring_cost(&ring, n), st_demand_room(&d, &ring, n, keep), none);
+            uint64_t off = head % cap; printf("%llu %d %d\n", (off + 4 + n > cap ? cap - off : 0) + 4 + n, st_demand_room(&d, &ring, n, keep), none);
         }
     }
     st_msg_bye(&M, "device"); put();
@@ -667,20 +667,31 @@ class SceneTap(unittest.TestCase):
         return bytes(b)
 
     def test_the_slowest_reader_that_still_reads(self):
-        """which reader's place the pictures wait for: the furthest back of those that move, of this ring"""
+        """which reader's place the pictures wait for: the furthest back of this ring's that is not late, else the furthest ahead"""
         page, s, e = os.path.join(self.tmp, 'places.demand'), 1_000_000_000, 42
         cmd = [self.exe, os.path.join(self.tmp, 'p.fls1'), os.path.join(self.tmp, 'p.tick'), str(1 << 20), 'places', page]
 
-        def run(*steps):   # (page or None to leave it, seconds, head)
+        def run(*steps):   # (page or None to leave it, seconds, head[, the ring's epoch]); 'sleep': no tick until the next step
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-            out = []
-            for n, (b, at, head) in enumerate(steps):
+            out, last, asleep = [], None, False
+
+            def tick(at, head, ring=e):
+                p.stdin.write('tick %d %d %d\n' % (s + round(at * s), ring, head))
+                p.stdin.flush()
+                return p.stdout.readline().split()[1]
+            for step in steps:
+                if step == 'sleep':
+                    asleep = True
+                    continue
+                b, at, head, *ring = step
+                while last and not asleep and at - last[0] > .02:   # a phone ticks sixty times a second
+                    last = (last[0] + .0166, *last[1:])
+                    tick(*last)
                 if b is not None:
                     Path(page).write_bytes(b)
                     os.chmod(page, 0o644)
-                p.stdin.write('tick %d %d %d\n' % (s + round(at * s), e, head))
-                p.stdin.flush()
-                out.append(p.stdout.readline().split()[1])
+                last, asleep = (at, head, *ring), False
+                out.append(tick(*last))
             p.stdin.close()
             p.wait(timeout=30)
             p.stdout.close()
@@ -696,12 +707,27 @@ class SceneTap(unittest.TestCase):
         self.assertEqual(run((P((7, e, 5000, 'torn')), 0, 9000)), ['none'])
         self.assertEqual(run((P((7, e, 5000)), 0, 9000), (P((7, e, 6000, 'torn')), .1, 9000), (P((7, e, 6000)), .2, 9000), (P(), .3, 9000)),
                          ['5000', '5000', '6000', 'none'])                                  # half written: as before; given back: gone
-        # one that stands behind for a second is left out, also while its beat goes on, and counts again once it reads on
-        self.assertEqual(run((P((7, e, 5000), (8, e, 8000)), 0, 9000), (P((7, e, 5000), (8, e, 8500), beat=2), .9, 9000),
-                             (P((7, e, 5000), (8, e, 8600), beat=3), 1.1, 9000), (P((7, e, 5100), (8, e, 8600), beat=4), 1.2, 9000)),
-                         ['5000', '5000', '8600', '5100'])
-        # one that has read everything of a still screen is there when it moves again
-        self.assertEqual(run((P((7, e, 9000)), 0, 9000), (P((7, e, 9000), beat=2), 1.5, 9000), (None, 1.6, 9500)), ['9000', '9000', '9000'])
+        # one that has not read what was there a quarter of a second ago is late: the quick one is waited for, until it has caught up
+        self.assertEqual(run((P((7, e, 5000), (8, e, 8000)), 0, 9000), (P((7, e, 5000), (8, e, 9000), beat=2), .2, 9500),
+                             (P((7, e, 8900), (8, e, 9500), beat=3), .3, 9900), (P((7, e, 9100), (8, e, 9500), beat=4), .32, 9900)),
+                         ['5000', '5000', '9500', '9100'])
+        # a lot to read at once is not late, for whoever reads on
+        self.assertEqual(run((P((7, e, 9000)), 0, 9000), (P((7, e, 9000)), .02, 20 << 20), (P((7, e, 5 << 20)), .2, 30 << 20), (P((7, e, 18 << 20)), .3, 31 << 20)),
+                         ['9000', '9000', str(5 << 20), str(18 << 20)])
+        # a phone that slept for a minute: what was written before it is old, and who has read it all is not late
+        self.assertEqual(run((P((7, e, 9000), (8, e, 9000)), 0, 9000), (None, .1, 9500), 'sleep', (P((7, e, 9500), (8, e, 9500), beat=2), 60, 9500),
+                             (None, 60.02, 9 << 20), (P((7, e, 5 << 20), (8, e, 9 << 20), beat=3), 60.2, 9 << 20), (None, 60.3, 9 << 20)),
+                         ['9000', '9000', '9500', '9500', str(5 << 20), str(5 << 20)])
+        # a machine that stood still for five seconds, in the middle of a lot to read: nobody is late for it
+        self.assertEqual(run((P((7, e, 9000), (8, e, 9000)), 0, 9000), (None, .1, 9000), (P((7, e, 1 << 20), (8, e, 4 << 20), beat=2), .2, 4 << 20), (None, .3, 4 << 20), 'sleep',
+                             (None, 5.3, 4 << 20), (None, 5.35, 4 << 20), (None, 5.8, 4 << 20)), ['9000', '9000'] + [str(1 << 20)] * 4 + [str(4 << 20)])
+        # only slow ones: the one furthest ahead, at its own pace, for as long as it reads
+        slow = [(P((7, e, 1000 * k), (8, e, 400 * k), beat=k + 1), k, 9000 + 2000 * k) for k in range(1, 30)]
+        self.assertEqual(run(*slow)[2:], [str(1000 * k) for k in range(3, 30)])
+        # one that hangs is waited for a few seconds when it is alone, then no more; as soon as it reads on, again
+        self.assertEqual(run(*[(P((7, e, 5000), beat=k + 1), k / 2, 9000) for k in range(14)], (P((7, e, 5001), beat=15), 6.6, 9000)), ['5000'] * 11 + ['none'] * 3 + ['5001'])
+        # a new ring forgets the old one's marks
+        self.assertEqual(run((P((7, e, 9000)), 0, 9000), (P((7, e, 9000)), 3, 9000), (P((7, e + 1, 10), (8, e + 1, 50)), 3.1, 50, e + 1)), ['9000', '9000', '10'])
 
     def test_the_hosts_page_is_read_as_it_wrote_it(self):
         """the bytes the Go reader writes (canon/go/adapters/scenetap, TestThePageTheTapReads pins them)"""
@@ -718,10 +744,10 @@ class SceneTap(unittest.TestCase):
             # cap, head, unread, n, keep -> cost, may it go
             ((32 * M, 0, 0, M, 0), M + 4, 1),
             ((32 * M, 32 * M - 100, 0, M, 0), 100 + M + 4, 1),              # over the end: the 100 bytes there are left out
-            ((32 * M, 8 * M, 27 * M - 4, M, 0), M + 4, 1),                  # up to an eighth of the ring stays free
-            ((32 * M, 8 * M, 27 * M - 3, M, 0), M + 4, 0),
-            ((32 * M, 8 * M, 10 * M, M, 8 * M), M + 4, 1),                  # an older one still waits: twice its size stays free too
-            ((32 * M, 8 * M, 12 * M, M, 8 * M), M + 4, 0),
+            ((32 * M, 8 * M, 3 * M, M, 0), M + 4, 1),                       # up to an eighth of the ring is unread
+            ((32 * M, 8 * M, 3 * M + 1, M, 0), M + 4, 0),
+            ((32 * M, 8 * M, 2 * M, M, M), M + 4, 1),                       # an older one still waits: its room is kept
+            ((32 * M, 8 * M, 2 * M, M, M + 1), M + 4, 0),
             ((32 * M, 18 * M, M, 15 * M, 0), 29 * M + 4, 1),                # a large one over the end: once nearly all is read
             ((32 * M, 18 * M, M + 1, 15 * M, 0), 29 * M + 4, 0),
             ((32 * M, 18 * M, 0, 15 * M, 1), 29 * M + 4, 0),
