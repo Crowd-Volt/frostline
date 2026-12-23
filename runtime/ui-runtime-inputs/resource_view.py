@@ -451,8 +451,7 @@ def _icu_data_link(item, root):
 # simulator root, not the host) and layer-only directories on the path of such a symlink are expanded. Without a base
 # layer nothing in the view changes.
 def _parent(rel):
-    parent = str(PurePosixPath(rel).parent)
-    return '' if parent == '.' else parent
+    return rel.rpartition('/')[0]   # REL is a walk's own name; path objects took 12 of a plan's 14 s (MEASURED 12-23)
 
 
 def _view_symlink_target(rel, target):
@@ -634,12 +633,20 @@ def _layer_plan(base, layer, branches=(), ls_bundles=False):
                if not any(k == x or k.startswith(x + '/') for x in LAYER_EXCLUDED)}
     children = {}
     for rel in entries:
-        children.setdefault(_parent(rel), set()).add(PurePosixPath(rel).name)
+        parent, _, name = rel.rpartition('/')
+        children.setdefault(parent, set()).add(name)
     base_modes = {'': base.lstat().st_mode}
-    for parent, dirs, files in os.walk(base, followlinks=False):
-        for name in dirs + files:
-            path = Path(parent) / name
-            base_modes[str(path.relative_to(base))] = path.lstat().st_mode
+    cut, stack = len(os.path.join(base, '')), [str(base)]   # names cut from one string: a runtime that is its own layer has 820,000 entries
+    while stack:
+        try:
+            it = os.scandir(stack.pop())
+        except OSError:   # a folder that cannot be read is left out, as os.walk does
+            continue
+        with it:
+            for e in it:
+                base_modes[e.path[cut:]] = e.stat(follow_symlinks=False).st_mode
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
     merge, shadowed = set(), []
     for rel in sorted(entries):
         if rel in base_modes:
