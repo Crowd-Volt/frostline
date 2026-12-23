@@ -106,6 +106,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/typist_linux.go:MainThreadWait",              // host: /proc schedstat of a pid placed inside the session's launch
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
+		"adapters/sqlite/readthrough.go:readThrough",                     // host: the core's own store in its private folder, O_NOFOLLOW, regular, bounded, never kept
 		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
 		"cli/local/namespace.go:namespaceUp",                             // host: the namespace service's record of the account's namespace (root-written, read-only)
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
@@ -147,7 +148,6 @@ func hostReadHelper(file, function string) bool {
 		"cli/agentdevice/run.go:writeConfig",                             // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
 		"cli/view/view.go:readPrivate",                                   // host: the account's own view token and ready file, O_NOFOLLOW, regular, its own, mode 600
 		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
-		"cmd/frostline-core/owner_store.go:readStoreThrough",             // host: the core's own store in its private folder, O_NOFOLLOW, regular, bounded, never kept
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder
 		"cmd/frostline-core/record_directory.go:openRecordDirectory",     // host: the core-owned recordings folder
