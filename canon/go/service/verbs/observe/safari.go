@@ -78,7 +78,9 @@ func (s *Safari) Switch(ctx context.Context, c *service.Request, session *ports.
 		return "", &BrowserRefusal{Stopped: true}
 	}
 	words := map[string]any{"target": "safari", "variant": "webkit", "no_recipe": true}
-	lifecycle.SameLocalhost(words, session.Variant)
+	if word := lifecycle.LocalhostWord(session.Variant); word != "" {
+		words[word] = true
+	}
 	up, _ := json.Marshal(words) //nolint:errchkjson // plain values
 	started, ok := s.run(ctx, c, s.Pages.Up(), "up", string(up))
 	if !ok {

@@ -209,7 +209,7 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   - **Whoever starts a device for somebody else's app** (a hosted device, a preview of a fork's pull request, an editor that runs a stranger's
     project) asks with that one word, `--own-localhost`, or sets the file for the account that does nothing else. The session
     record says it (`ownlocalhost` in `variant`), whoever decided it. What copies a device or takes its place has the same: a fork, a restart
-    for a WebGL setting, Safari for a web link (`SameLocalhost` in `domain/lifecycle`), a flow's `launchApp`, and `up --state`, which takes no
+    for a WebGL setting, Safari for a web link (`LocalhostWord` in `domain/lifecycle`), a flow's `launchApp`, and `up --state`, which takes no
     paused copy that has another one.
   - **Frostline starts apps by itself too:** to record the order of their files, for a new shared cache, for the LaunchServices store, and once at
     `app add`. Such a launch gives an app no more than the last launch did that somebody asked for: a wall is noted with the app

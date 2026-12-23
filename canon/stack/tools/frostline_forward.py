@@ -607,11 +607,13 @@ class Agent:
 
     def localhost_tick(self) -> None:
         control = self.local_control
-        unit = (self.session or {}).get('unit')
-        if control is None or not unit or not (self.session or {}).get('cgroup_id'):
+        session = self.session or {}
+        unit = session.get('unit')
+        if control is None or not unit or not session.get('cgroup_id'):
             return
-        if self.spec['localhost'] == IF_OWN and 'ownlocalhost' not in (self.session.get('variant') or '').split('+'):
-            self.local_control, self.spec = None, dict(self.spec, localhost=False)   # the app's localhost is the box and stays so
+        if self.spec['localhost'] == IF_OWN and 'ownlocalhost' not in (session.get('variant') or '').split('+'):
+            self.local_control = None   # the app's localhost is the box and stays so
+            self.spec['localhost'] = False
             return
         retry = False
         try:

@@ -630,10 +630,17 @@ func (h *Fork) sweepRuns(ctx context.Context) {
 	}
 }
 
+// sameLocalhost gives the words of an up the localhost of a device with this launch variant.
+func sameLocalhost(words map[string]any, variant string) {
+	if word := lifecycle.LocalhostWord(variant); word != "" {
+		words[word] = true
+	}
+}
+
 // launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. variant is its parent's.
 func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool, variant string) forkOut {
 	up := map[string]any{"app": app}
-	lifecycle.SameLocalhost(up, variant)
+	sameLocalhost(up, variant)
 	if ofRun {
 		up["minutes"] = forkRunMinutes
 	}

@@ -219,7 +219,7 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 			words["variant"] = variant
 		}
 	}
-	lifecycle.SameLocalhost(words, facts.Variant)
+	sameLocalhost(words, facts.Variant)
 	if args.ClearState != nil && *args.ClearState {
 		words["clear_state"] = true
 	}

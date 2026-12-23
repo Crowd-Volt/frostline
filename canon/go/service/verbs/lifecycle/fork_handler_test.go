@@ -34,18 +34,18 @@ type forkWorld struct {
 	upFails  map[string]bool
 	labels   map[string][]string
 	claims   map[string]*claim
-	log      []string
-	slept    []time.Duration
-	stores   []appdata.Store
-	releases int
-	ups      int
-	elapsed  atomic.Int64 // how far the handler's clock (Reads.Now) has moved past nowFn, in ns; only the test moves it (onFlush)
-	mu       sync.Mutex
-	held     bool // the parent's clock is held (a freeze or a frame-step take)
-	torn     bool // the hold ended by itself before Release
-	panics   bool
 	// localhost: whose localhost the last fork's up asked for ("own", "machine", "" for neither)
 	localhost string
+	log       []string
+	slept     []time.Duration
+	stores    []appdata.Store
+	releases  int
+	ups       int
+	elapsed   atomic.Int64 // how far the handler's clock (Reads.Now) has moved past nowFn, in ns; only the test moves it (onFlush)
+	mu        sync.Mutex
+	held      bool // the parent's clock is held (a freeze or a frame-step take)
+	torn      bool // the hold ended by itself before Release
+	panics    bool
 }
 
 func (w *forkWorld) say(line string) {

@@ -456,7 +456,9 @@ func TestUpStateKeepsWhoseLocalhostTheDeviceHas(t *testing.T) {
 		w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "variant": c.live, "app": parity}))
 		w.screens["mia-1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
 		w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(false))
-		w.docs["mia-1-c1"]["variant"] = c.paused
+		if doc := w.docs["mia-1-c1"]; doc != nil {
+			doc["variant"] = c.paused
+		}
 		if answer, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"}`, nil); reply.Err != nil || reachedOf(t, answer)["via"] != c.via {
 			t.Errorf("%s up, a copy of %s: %+v %v", c.live, c.paused, reply.Err, answer)
 		}

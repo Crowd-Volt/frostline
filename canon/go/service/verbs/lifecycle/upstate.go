@@ -670,7 +670,7 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 		err = json.Unmarshal(raw, &words)
 	}
 	if !isSet(args.OwnLocalhost) && !isSet(args.MachineLocalhost) {
-		lifecycle.SameLocalhost(words, moved)
+		sameLocalhost(words, moved)
 	}
 	var decoded service.Args
 	if err == nil {

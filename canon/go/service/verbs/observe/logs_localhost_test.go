@@ -20,6 +20,9 @@ func TestLogsTellWhichPortsOfThisMachineTheAppWasRefused(t *testing.T) {
 	var asked []string
 	verbs := &Verbs{Refused: func(_ context.Context, unit string) []ports.RefusedPort { asked = append(asked, unit); return refused }}
 	rec := parseRecord([]byte(`{"unit":"ios-linux-app-x","run":"/r"}`))
+	if rec == nil {
+		t.Fatal("the record of the session was not read")
+	}
 	reply := func(device string) *object {
 		l := &logsCall{Verbs: verbs, device: device}
 		return l.withRefused(t.Context(), rec, newObject().set("ok", true).set("source", "js").set("lines", []string{}))
