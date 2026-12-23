@@ -100,6 +100,9 @@ class Guessed(unittest.TestCase):
         for argv, nxt in (
             (['down', 'phone1'], 'frostline --device phone1 down'),
             (['down', '--wait', 'phone1'], 'frostline --device phone1 down'),
+            (['down', 'all'], 'frostline down --all'),
+            (['logs', 'native'], 'frostline logs --native'),
+            (['report', 'out'], 'frostline report --help'),
             (['down', 'phone1', 'phone2'], 'frostline down --help'),
             (['down', './My.app'], 'frostline down --help'),
             (['gc', 'all'], 'frostline gc --help'),

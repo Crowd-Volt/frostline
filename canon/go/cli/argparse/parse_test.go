@@ -84,6 +84,9 @@ func TestAWordThatNamesADeviceIsAnsweredWithTheCommandForIt(t *testing.T) {
 		{"frostline --device phone1 down", []string{"down", "phone1"}},
 		{"frostline --device phone1 down", []string{"down", "--wait", "phone1"}},
 		{"frostline --device My-2 status", []string{"status", "My-2"}},
+		{"frostline down --all", []string{"down", "all"}}, // its own option, never a device called all: no device would end
+		{"frostline logs --native", []string{"logs", "native"}},
+		{"frostline report --help", []string{"report", "out"}}, // its option wants a value
 		{"frostline device --help", []string{"device", "list", "mine"}},
 		{"frostline down --help", []string{"down", "phone1", "phone2"}},  // two names: no one command does it
 		{"frostline down --help", []string{"down", "./My.app"}},          // no device is called that

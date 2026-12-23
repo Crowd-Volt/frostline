@@ -287,6 +287,16 @@ def suggest_flags(p, verb, unknown):
 ON_ONE_DEVICE = ('autopsy', 'down', 'logs', 'relaunch', 'report', 'status')
 
 
+def _name_after_verb(p: argparse.ArgumentParser, verb: str, name: str) -> dict[str, str]:
+    """`frostline down phone1`: what was meant (canon/go/cli/argparse nameAfterVerb). `down all` is the verb's own option, no device called all"""
+    for action in public_verbs(p)[verb]._actions:
+        if f'--{name}' in action.option_strings and action.help is not argparse.SUPPRESS:
+            return {'message': f'{verb} takes no name ({name}): did you mean --{name}?',
+                    'next': f"frostline {verb} --{name if action.nargs == 0 else 'help'}"}
+    return {'message': f'{verb} takes no name ({name}): a device is named before the verb. `frostline {verb}` alone means the one you started '
+                       'without a name', 'next': f'frostline --device {name} {verb}'}
+
+
 def usage_extra(p, argv, message):
     """extra fields for a usage error: {'did_you_mean': [...], 'next': '...', 'message': better text}. Never raises."""
     try:
@@ -306,8 +316,7 @@ def usage_extra(p, argv, message):
                     'next': 'frostline look --out PATH',
                 }
             if verb in ON_ONE_DEVICE and [x for x in argv if not x.startswith('-')] == [verb, unexpected] and re.fullmatch(NAMES.DEVICE_RE, unexpected):
-                nxt = f'frostline --device {unexpected} {verb}'   # `frostline down phone1`
-                return {'message': f'{verb} takes no name ({unexpected}): a device is named before the verb', 'next': nxt}
+                return _name_after_verb(p, verb, unexpected)
             unknown = [x for x in unexpected.split() if x.startswith('-')]
             hints = suggest_flags(p, verb, unknown)
             if hints:

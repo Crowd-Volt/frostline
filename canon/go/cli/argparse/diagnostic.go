@@ -102,9 +102,7 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 			break
 		}
 		if name := strings.TrimSpace(strings.TrimPrefix(failure.message, "unrecognized arguments:")); slices.Contains(onOneDevice, verb) && slices.Equal(words(args), []string{verb, name}) && deviceName(name) {
-			// `frostline down phone1`: the person means a device, and the words before told nobody how to name one
-			result.Next = "frostline --device " + name + " " + verb
-			result.Message = verb + " takes no name (" + name + "): a device is named before the verb"
+			result.Next, result.Message = p.nameAfterVerb(verb, name)
 			break
 		}
 		result.Suggestions = p.flagSuggestions(verbs, first, strings.TrimPrefix(failure.message, "unrecognized arguments:"))
@@ -127,6 +125,23 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 
 // onOneDevice are the verbs that work on one device and take no word of their own (frostline_cliux.ON_ONE_DEVICE). `gc all` means no device.
 var onOneDevice = []string{"autopsy", "down", "logs", "relaunch", "report", "status"}
+
+// nameAfterVerb is the command that somebody meant who typed `frostline down phone1`, and why this one was refused: the words before
+// told nobody how to name a device. `frostline down all` is the verb's own option and no device called all: no device would end.
+func (p *parser) nameAfterVerb(verb, name string) (next, message string) {
+	for _, a := range p.catalog.Parser(verb).Arguments {
+		if !slices.Contains(a.Flags, "--"+name) || hidden(a, p.options.Advanced) {
+			continue
+		}
+		next = "frostline " + verb + " --" + name
+		if a.Action == "store" { // it wants a value
+			next = "frostline " + verb + " --help"
+		}
+		return next, verb + " takes no name (" + name + "): did you mean --" + name + "?"
+	}
+	return "frostline --device " + name + " " + verb, verb + " takes no name (" + name + "): a device is named before the verb. " +
+		"`frostline " + verb + "` alone means the one you started without a name"
+}
 
 // words are the arguments that are no flags.
 func words(args []string) []string {
