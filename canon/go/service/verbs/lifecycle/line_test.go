@@ -152,7 +152,7 @@ func TestAnUpShowsItsLineBeforeTheLaunchHasARecord(t *testing.T) {
 func TestTheRuntimesWordsStandAlone(t *testing.T) {
 	t.Parallel()
 	seen, t0 := &screen{}, time.Unix(1_800_000_000, 0)
-	p := newLaunchProgress(seen, true, "Demo", t0)
+	p := &launchProgress{w: seen, tty: true, app: "Demo", begun: t0}
 	p.stepLook(t0.Add(time.Second))
 	p.say("frostline up: waiting in line (starting), 2 s so far")
 	p.stepLook(t0.Add(3 * time.Second))

@@ -76,7 +76,7 @@ func (s *screen) String() string {
 
 // A core that is slow to answer: an `up` says that it waits, the line is gone before the core's first word, and every other
 // command stays silent.
-func TestAnUpThatWaitsForTheCoreSaysSo(t *testing.T) {
+func TestTheWaitIsSaid(t *testing.T) {
 	t.Parallel()
 	boot, none := func(context.Context) bool { return true }, func(context.Context) bool { return false }
 	for name, tc := range map[string]struct {
