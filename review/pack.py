@@ -356,6 +356,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
     (work / 'cp').mkdir(parents=True)
     run: dict = {'format': BS.FORMAT, 'created': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     checkpoints, actions, transitions, missing = [], [], [], []
+    given: list[str] = []       # every state's id, also of one that lost its picture: the flow's declared ids count it too
     pending: list[int] = []
     proven: list[str] = []      # labels the flow's own assertVisible steps found since the previous state
     prev_labels: set = set()
@@ -377,7 +378,8 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         name = shot_name(row.get('arg'))
         if not name:
             continue
-        cid = checkpoint_id(name, n, [c['id'] for c in checkpoints])
+        cid = checkpoint_id(name, n, given)
+        given.append(cid)
         png = flow_out / (Path(name).name if name.endswith('.png') else Path(name).name + '.png')
         if not png.is_file():
             missing.append({'what': 'image', 'checkpoint': cid, 'why': 'no %s in the flow output' % png.name})
