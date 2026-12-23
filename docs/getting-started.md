@@ -67,7 +67,8 @@ use [`frostline view`](view.md) (newer than release 0.2.0).
 
 A device ends by itself after 23 minutes unless you pass `--minutes N`. After an install, Frostline builds a shared
 cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#install)); launches work meanwhile, and get faster once it is done.
-`frostline wait --for cache-ready` waits for it.
+`frostline wait --for cache-ready` waits for it. After you stop a device, Frostline may run a phone of its own for a
+few minutes to make your app's next start faster. It ends by itself, or as soon as you start a device.
 
 ## 4. Your app
 

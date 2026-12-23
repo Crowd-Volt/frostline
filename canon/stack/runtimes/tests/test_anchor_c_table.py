@@ -124,6 +124,14 @@ class GeneratedBlocksMatchDescriptors(unittest.TestCase):
         self.assertEqual(problems, ['runtime/linux-ui-observer/passthrough_gate.m: GENERATED block differs from the '
                                     'descriptors (run emit-c --write)'])
 
+    def test_a_later_build_only_adds_lines_of_its_own_to_the_c(self):
+        alone, together = S.c_blocks([RD.load_descriptor(KEY)]), S.c_blocks(descriptors())
+        self.assertEqual(set(together), set(alone))
+        names = [n for d in descriptors() if d['key'] != KEY for n in ('{"%s"' % d['key'], '_%s =' % d['runtime']['build'])]
+        self.assertTrue(names)
+        for file, block in together.items():
+            self.assertEqual([x for x in block.splitlines() if not any(n in x for n in names)], alone[file].splitlines(), file)
+
     def test_hand_edit_and_stray_block_are_drift(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
@@ -342,6 +350,16 @@ class ResolveNeverTrustsTheHint(unittest.TestCase):
             r = S.resolve_anchor(dict(a, uuid=UUID), img)
             self.assertEqual((r['status'], r['how'], r['offset']), ('resolved', 'symbol+offset', 0x1008))
 
+    def test_a_found_site_does_not_switch_a_patch_on(self):
+        c, src = {'file': 'runtime/x.c', 'name': 'x'}, ['x', 'y', 'z']
+        found = [self.anchor(uuid=UUID, c=c, note='measured on the other build', source='runtime/x.c:1')]
+        kept = {'id': 'z', 'offset_hint': 4, 'c': c}   # by hand: the scan does not find it
+        first = S.rows_to_write([kept], found, src)
+        self.assertEqual([(a['id'], 'c' in a, 'note' in a, 'source' in a) for a in first], [('x', False, False, False), ('z', True, False, False)])
+        first[0].update(c=c, note='the fields hold here too')   # a person looked at the patch behind it
+        again = S.rows_to_write(first, found, src)
+        self.assertEqual((again[0]['c'], again[0]['note'], again[1]), (c, 'the fields hold here too', kept))
+
     def test_a_cached_image_is_read_with_its_own_symbols(self):
         for stripped in (False, True):
             with self.subTest(stripped=stripped), tempfile.TemporaryDirectory() as t:
@@ -352,6 +370,18 @@ class ResolveNeverTrustsTheHint(unittest.TestCase):
                 self.assertIn('exports only' if stripped else 'words differ', r['detail'])
                 r = S.resolve_anchor(self.anchor(symbol='static_function'), img)
                 self.assertEqual((r['status'], r['how'], r['offset']), ('resolved', 'pattern' if stripped else 'symbol', 0x1000))
+
+    def test_an_anchor_pinned_by_file_is_pinned_by_uuid_in_a_cache(self):
+        a = self.anchor(symbol='static_function', kind='image_offset', pattern_hex=None, image_sha256='cd' * 32)
+        del a['uuid']
+        with tempfile.TemporaryDirectory() as t:   # an image that exists only in a cache has no file to hash
+            _cache(Path(t), '/usr/lib/libX.dylib', {'_static_function': 0x1000})
+            img = S.parse_cache_image(t, '/usr/lib/libX.dylib')
+            r = S.apply_resolved(a, S.resolve_anchor(a, img), img)
+        self.assertEqual((r['uuid'], r['offset_hint'], 'image_sha256' in r), (UUID, 0x1000, False))
+        d = copy.deepcopy(RD.load_descriptor(KEY))
+        d['patch_anchors'] = [r]
+        self.assertEqual(RD.validate_descriptor(d), [])
 
     def test_export_trie(self):
         # root: no terminal, one edge "_f" -> node with terminal (flags 0, address 0x1234)

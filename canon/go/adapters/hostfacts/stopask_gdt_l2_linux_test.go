@@ -175,6 +175,10 @@ func (r *gdtL2Records) ForegroundLive(ctx context.Context) (bool, error) {
 	return r.inner.ForegroundLive(ctx) //nolint:wrapcheck // the fixture passes its inner store through
 }
 
+func (r *gdtL2Records) DeviceUp(ctx context.Context) (bool, error) {
+	return r.inner.DeviceUp(ctx) //nolint:wrapcheck // the fixture passes its inner store through
+}
+
 // gdtL2Holder holds slot's lock with an untagged record; with a marker, SIGTERM makes it touch marker and only then exit, so its
 // slot is let go strictly after the marker exists.
 func gdtL2Holder(t *testing.T, slots, slot, marker string) *exec.Cmd {

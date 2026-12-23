@@ -49,6 +49,11 @@ type NavSnapshot struct {
 	Labels []string
 }
 
+// Blank reports a screen without any navigation evidence: two blank screens can not be told apart.
+func (s *NavSnapshot) Blank() bool {
+	return len(s.Back)+len(s.Titles)+len(s.Bars)+len(s.Lists)+len(s.Labels) == 0
+}
+
 func area(n *Node) float64 {
 	if len(n.Frame) != 4 {
 		return 0
@@ -146,15 +151,40 @@ func Outside(nodes []Node, region *model.Rect) []Node {
 	return kept
 }
 
-// NavProven is NavChanged for screens of which a part may not have been read: what is missing in such a screen may only be unread,
-// so it holds only for a difference that stays whatever that part shows. That is a back control or a title that the other screen,
-// which was read whole, does not have.
-func NavProven(before, after *NavSnapshot, minLabelChanges int, beforeWhole, afterWhole bool) string {
-	switch {
-	case beforeWhole && afterWhole:
+// NavEvidence says which differences between two screens hold when a part of them was not read: what a screen lacks may only be unread.
+type NavEvidence uint8
+
+const (
+	// NavNothing is no evidence: any difference may come from a part that was not read.
+	NavNothing NavEvidence = iota
+	// NavAll is two screens that were read whole.
+	NavAll
+	// NavSwaps is two screens that lack a part in the same place, at the end when there was no more time, or a slow one. Of two such
+	// reads of one screen the shorter has nothing that the longer lacks, so it is another screen when one title went and another came.
+	// Labels prove nothing here: a few that change by themselves and an end that is missing look like another screen.
+	NavSwaps
+	// NavCame is evidence for what came: the first was read whole, so a title or a back control that only the second has is new.
+	NavCame
+	// NavWent is evidence for what went: the second was read whole, so a title or a back control that only the first has is gone.
+	NavWent
+)
+
+// NavProven is NavChanged as far as the evidence goes.
+func NavProven(before, after *NavSnapshot, minLabelChanges int, evidence NavEvidence) string {
+	proven := false
+	switch evidence {
+	case NavAll:
 		return NavChanged(before, after, minLabelChanges)
-	case beforeWhole && (!within(after.Back, before.Back) || !within(after.Titles, before.Titles)),
-		afterWhole && (!within(before.Back, after.Back) || !within(before.Titles, after.Titles)):
+	case NavSwaps:
+		proven = swapped(before.Back, after.Back) || swapped(before.Titles, after.Titles) || swapped(before.Bars, after.Bars) ||
+			swapped(before.Lists, after.Lists)
+	case NavCame:
+		proven = !within(after.Back, before.Back) || !within(after.Titles, before.Titles)
+	case NavWent:
+		proven = !within(before.Back, after.Back) || !within(before.Titles, after.Titles)
+	case NavNothing:
+	}
+	if proven {
 		return "navigation"
 	}
 	return ""
@@ -166,10 +196,7 @@ func within[T comparable](items, all []T) bool {
 
 // swapped says each list has an item the other lacks: one screen's id went and another's came. One that only appears or goes,
 // as a list scrolled into view or a bar that hid, is no other screen.
-func swapped(a, b []Identifier) bool {
-	return slices.ContainsFunc(a, func(id Identifier) bool { return !slices.Contains(b, id) }) &&
-		slices.ContainsFunc(b, func(id Identifier) bool { return !slices.Contains(a, id) })
-}
+func swapped[T comparable](a, b []T) bool { return !within(a, b) && !within(b, a) }
 
 // NavChanged says why two screens are different screens: "navigation" when a back control or a title changed or the id of a
 // navigation bar or a screen-sized list was swapped for another, "labels" when at

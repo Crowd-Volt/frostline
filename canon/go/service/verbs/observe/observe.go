@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"frostline/api/wire"
@@ -499,13 +500,19 @@ type treeWait struct {
 	at     time.Time
 	// deadline bounds every read: a read that has not finished by then is not waited for.
 	deadline time.Time
-	period   time.Duration
-	runS     float64
-	reads    int
-	checks   int
-	seen     uint64
-	seenOK   bool
-	fresh    bool
+	// top is the last screen that was read from the top. Its Cut is what the reads that went on from it have left unread. The rest of
+	// a screen is only searched: whatever is said of the screen is said of this one.
+	top    ports.Screen
+	period time.Duration
+	runS   float64
+	reads  int
+	checks int
+	seen   uint64
+	// reader is the number of a wait for something that is there: its reads go on where the last one stopped
+	// (ports.Observer.Search). 0: every read begins at the top.
+	reader uint32
+	seenOK bool
+	fresh  bool
 	// quick is how many more reads may follow the last at the display's next frame, without waiting out the gap.
 	quick int
 }
@@ -521,19 +528,52 @@ func newTreeWait(obs ports.Observer, clock Clock, period time.Duration) *treeWai
 	return &treeWait{obs: obs, clock: clock, period: period}
 }
 
+// lastReader is the number of the reader that began last, in this process.
+var lastReader atomic.Int64 //nolint:gochecknoglobals // two readers of one process must not have the same number
+
+// readerNumber is a new number for a wait that searches: the time in tens of microseconds, in 31 bits, and of two that begin together
+// the second one's is higher. Of two readers at the same time the observer lets the one read on that began last (text_input.m,
+// ax_tour_t), so a command never waits for the one before it.
+func readerNumber(now time.Time) uint32 {
+	for {
+		last := lastReader.Load()
+		next := max(last+1, now.UnixMicro()/10)
+		if lastReader.CompareAndSwap(last, next) {
+			return max(1, uint32(next&math.MaxInt32)) //nolint:gosec // 31 bits
+		}
+	}
+}
+
+// held is how long the last read kept the app's main thread: the app has as long for itself before the next one. 0 for a short one, which
+// the gap between two reads outlasts anyway.
+func (t *treeWait) held() time.Duration {
+	if held := time.Duration(t.runS * float64(time.Second)); held > t.period {
+		return held
+	}
+	return 0
+}
+
 func (t *treeWait) gap() time.Duration {
 	gap := time.Duration(t.runS / treeWaitBudget * float64(time.Second))
-	return min(treeWaitMax, max(t.period, gap))
+	return max(t.held(), min(treeWaitMax, max(t.period, gap)))
+}
+
+// goesOn says that the next read has the rest of a screen that the last one had no time for.
+func (t *treeWait) goesOn() bool {
+	return t.reader != 0 && t.screen != nil && t.screen.Cut != nil && t.screen.Cut.Unfinished
 }
 
 func (t *treeWait) due(now time.Time, count uint64, known bool) bool {
+	since := now.Sub(t.at)
 	switch {
 	case t.screen == nil || !known || !t.seenOK:
 		return true
-	case now.Sub(t.at) >= treeWaitForce:
+	case since < t.held():
+		return false
+	case since >= treeWaitForce:
 		return true
 	}
-	return count != t.seen && (t.quick > 0 || now.Sub(t.at) >= t.gap())
+	return (count != t.seen || t.goesOn()) && (t.quick > 0 || since >= t.gap())
 }
 
 // read is the screen: a new read when the display presented since the last one (or force), else the last one.
@@ -552,12 +592,17 @@ func (t *treeWait) read(ctx context.Context, force, all bool) (ports.Screen, err
 		if t.screen != nil && t.quick > 0 {
 			t.quick--
 		}
-		screen, err := t.obs.Read(readCtx, all)
+		screen, err := t.look(readCtx, all)
 		if err != nil {
 			t.fresh = false // nothing new was read: a final answer reads again
 			return ports.Screen{}, err
 		}
 		t.screen = &screen
+		if screen.Cut.IsRest() {
+			t.top.Cut = t.top.Cut.With(screen.Cut)
+		} else {
+			t.top = screen
+		}
 		t.reads++
 		t.seen, t.seenOK, t.at = count, known, t.clock.Now()
 		t.runS = screen.RunMS / 1000
@@ -566,6 +611,13 @@ func (t *treeWait) read(ctx context.Context, force, all bool) (ports.Screen, err
 		return ports.Screen{}, nil
 	}
 	return *t.screen, nil
+}
+
+func (t *treeWait) look(ctx context.Context, all bool) (ports.Screen, error) {
+	if t.reader != 0 && !all {
+		return t.obs.Search(ctx, t.reader) //nolint:wrapcheck // the callers name the failure (readFailure)
+	}
+	return t.obs.Read(ctx, all) //nolint:wrapcheck // as above
 }
 
 // last is the newest screen for a final answer: one more read when the last check reused an older one.
@@ -580,10 +632,14 @@ func (t *treeWait) last(ctx context.Context, all bool) (ports.Screen, error) {
 func (t *treeWait) pause(ctx context.Context, remaining time.Duration) {
 	remaining = max(remaining, 0)
 	if !t.seenOK {
-		_ = t.clock.Wait(ctx, min(t.period, remaining)) // no display record to wake on
+		_ = t.clock.Wait(ctx, min(max(t.period, t.held()), remaining)) // no display record to wake on
 		return
 	}
 	now := t.clock.Now()
+	if wait := t.at.Add(t.held()).Sub(now); wait > 0 && t.quick > 0 {
+		_ = t.clock.Wait(ctx, min(wait, remaining))
+		return
+	}
 	if wait := t.at.Add(t.gap()).Sub(now); wait > 0 && t.quick > 0 {
 		_ = t.obs.AwaitPresent(ctx, t.seen, max(min(wait, remaining), time.Millisecond)) // a quick read: at the next frame
 		return

@@ -183,6 +183,34 @@ ONE_FILE_SYSTEM = (
 )
 
 
+NO_ROOM = (
+    "no room for the shared cache"  # how dyld_store_carry.leaves_room's refusal begins
+)
+CACHE_BYTES = 3_300_000_000  # MEASURED 12-23, iOS 26.5: 3.28 GB; install.sh reads it, as text, for the room an update needs
+
+
+def no_room(protected: Path, floor_gb: float) -> str | None:
+    """Why no shared cache is made here now, or None: beside one (3.3 GB) the disk would hold less than every launch asks to find
+    free, and no phone would start any more. A launch without the cache is slow; a refused one is none."""
+    try:
+        st = os.statvfs(protected)
+    except OSError:
+        return None
+    free = st.f_bavail * st.f_frsize
+    if free - CACHE_BYTES >= floor_gb * 1e9:
+        return None
+    return (
+        f"{NO_ROOM}: it takes {CACHE_BYTES / 1e9:.1f} GB, {free / 1e9:.1f} GB are free, and every launch asks to find "
+        f"{floor_gb:g} GB free"
+    )
+
+
+def make_room(floor_gb: float) -> str:
+    """What a person does about no_room: the command that frees what is Frostline's, then the wait for the cache."""
+    to = int(floor_gb + CACHE_BYTES / 1e9 + 1)
+    return f"frostline gc --yes --free-to {to}   (or free space on that disk yourself), then frostline wait --for cache-ready"
+
+
 def file_system(device: int, mountinfo: str = "/proc/self/mountinfo") -> str:
     """The type of the file system with this st_dev, as the kernel names it ("ext4"); its number when no mount shows it."""
     number = f"{os.major(device)}:{os.minor(device)}"

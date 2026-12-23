@@ -43,6 +43,8 @@ type app struct {
 	looking func(look int)
 	// covered are the nodes under a sheet: the default look counts them and lists the others.
 	covered []int
+	// labelsCut says that the default look left out a part.
+	labelsCut bool
 }
 
 func (a *app) labels() map[string]any {
@@ -145,10 +147,17 @@ func run(t *testing.T, a *app, truncated string, jsonMode bool, argv ...string) 
 				tree := map[string]any{"ok": true, "screen": [2]int{wide, high}, "nodes": a.nodes, "truncated": json.RawMessage(truncated)}
 				if a.leftOut != "" {
 					tree[a.leftOut] = 1
+					if a.leftOut == "truncated_note" {
+						tree[a.leftOut] = "Part of the app answered too slowly and is missing here."
+					}
 				}
 				_ = json.NewEncoder(out).Encode(tree)
 			case plain["all_labels"] == true:
-				_ = json.NewEncoder(out).Encode(a.labels())
+				seen := a.labels()
+				if a.labelsCut {
+					seen["tree_truncated"] = true
+				}
+				_ = json.NewEncoder(out).Encode(seen)
 			default:
 				_, _ = out.Write(lookdiff.EncodePNG(a.picture.W, a.picture.H, a.picture.Pix))
 			}
@@ -509,10 +518,14 @@ func TestAnAuditOfAPartOfTheScreenDoesNotPass(t *testing.T) {
 	if got.code != 1 || got.reply.OK || got.reply.Error != "expectation" || !strings.Contains(got.reply.Audit.Unchecked, "not checked") || len(got.asked) != 4 {
 		t.Fatalf("exit %d after %d looks: %s", got.code, len(got.asked), got.stdout)
 	}
-	for _, sign := range []string{"ax_skipped", "ax_budget_hit"} {
+	// a part can come back between the two looks: what the first one missed is not hidden from VoiceOver, it was not read
+	// "truncated_note" alone: the part is a view service's, whose own marks are not in the reply
+	for _, sign := range []string{"ax_skipped", "ax_budget_hit", "truncated_note", "only the first look"} {
 		slow := newApp()
-		slow.leftOut = sign
-		if got := audit(t, slow); got.code != 1 || !strings.Contains(got.reply.Message, "too slowly") || !strings.Contains(got.reply.Next, "30 seconds") {
+		if slow.labelsCut = sign == "only the first look"; !slow.labelsCut {
+			slow.leftOut = sign
+		}
+		if got := audit(t, slow); got.code != 1 || !strings.Contains(got.reply.Message, "was not read") || !strings.Contains(got.reply.Next, "again") {
 			t.Errorf("%s: exit %d: %s", sign, got.code, got.stdout)
 		}
 		if got := run(t, slow, "0", false, "--audit"); got.code != 1 || !strings.HasPrefix(got.stdout, "✗ nothing found") || !strings.Contains(got.stdout, "Not all was checked: ") {

@@ -752,6 +752,9 @@ func relaunchLines(m status.Marks, o map[string]any) []string {
 	if why != "" {
 		lines = append(lines, "  "+why)
 	}
+	if ended := str(o, "app_ended"); ended != "" { // it ended at its start and runs now
+		lines = append(lines, "  "+ended, "  frostline logs --native   (what the first one said)")
+	}
 	if line := webglLine(o); line != "" {
 		lines = append(lines, line)
 	}

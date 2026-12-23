@@ -3233,16 +3233,36 @@ static uint32_t cvKeyboardContext(void) {
 /* lab 3 v176 (review of #1095, design section 3): DisplayHost's /frames watch thread (frostline.frames-watch, fl_dir_watch.h). It
  * wakes the genuine CA clock (cv_gca_pacing_wake, which also clears its 100 ms probe caches) when a native shot request or the
  * native record switch appears, independently of the touch injector's progress, and on every RESCAN (an overflow or a lost watch:
- * a file may have been missed). The clock sleeps only while this watch is armed (cv_gca_pacing_set_armed). Armed, it blocks in
+ * a file may have been missed). A host reader wakes it too: one of pixels with each write of display.demand, one of the scene
+ * with each new request in scene.demand (CVSceneAsked). The clock sleeps only while this watch is armed (cv_gca_pacing_set_armed). Armed, it blocks in
  * poll() for up to CV_FRAMES_WATCH_RECHECK_MS, then re-checks the path's identity (fl_dw_same: an ancestor moved or a mount
  * covering /frames changes the inode at the path with no self event on the watched one; review of the idle stack, 11-22) and
  * rescans on a mismatch; a quiet timeout kicks nobody. Unarmed it re-arms on the header's backoff. FROSTLINE_SCENE_FILE_POLL=1 opens nothing: no thread,
  * never armed, so the clock keeps the every-period tick and its 100 ms probes. Started once, with the first paced chain. */
 enum { CV_FRAMES_WATCH_FAST_MS = 100, CV_FRAMES_WATCH_RECHECK_MS = 5000 };
 static void (*cvFramesFileWake)(void);
+/* scene-asked-begin (test_scene_followers.py compiles this region) */
+/* 1 when a write of the scene tap's demand page is worth a tick: its request counter (the second word, scene_tap.h) moved. A
+ * reader writes the page four times a second, and those writes ask for nothing: a still screen's clock sleeps on through them.
+ * The two writes after a request count too: the tap looks for a new page only every ST_RECHECK_NS (250 ms, one beat), so the
+ * tick for the request itself may come too early. The words are only compared here, the tap checks them. A tick that comes for
+ * nothing is all that a wrong page can cause. */
+enum { CV_SCENE_ASKED_WRITES = 3 };
+static int CVSceneAsked(const char *path, uint64_t *want, int *left) {
+    uint64_t w[2]; int fd = open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY);
+    if (fd < 0) return 0;
+    ssize_t n = pread(fd,w,sizeof w,0); close(fd);
+    if (n != (ssize_t)sizeof w) return 0;
+    if (w[1] != *want) { *want = w[1]; *left = CV_SCENE_ASKED_WRITES; }
+    if (*left <= 0) return 0;
+    --*left; return 1;
+}
+/* scene-asked-end */
 static int CVFramesWatchMatch(const char *name, void *unused) {
+    static uint64_t sceneWant; static int sceneLeft;   /* this thread's alone */
     (void)unused;
     if ((!strcmp(name,"frostline-native-shot.req") || !strcmp(name,"frostline-native-record") || !strcmp(name,"display.demand")) && cvFramesFileWake) cvFramesFileWake();
+    else if (!strcmp(name,"scene.demand")) { if (CVSceneAsked("/frames/scene.demand",&sceneWant,&sceneLeft) && cvFramesFileWake) cvFramesFileWake(); }
     else if (!strcmp(name,"device-orientation")) CVSceneFileKick(&cvSceneKickOrientation);   /* lab 3 v172/v176: scene followers */
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
     else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);

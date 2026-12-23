@@ -227,7 +227,7 @@ class TrieAllocation(unittest.TestCase):
             p.write_bytes(b'host fixture')
         sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
         gen = {'host': {n: sha(prefix / rel) for n, rel in zip(cache.HOST, cache.HOST_REL)}}
-        def inputs(view, destination):
+        def inputs(view, destination, *_):
             destination.mkdir()
             return {'/image': (1, 2, 3)}, [('/alias', '/image')], {}
         def builder(cmd, *args):

@@ -6,10 +6,12 @@ import errno
 import hashlib
 import json
 import os
+import plistlib
 import secrets
 import shutil
 import sqlite3
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -35,7 +37,7 @@ def _runner_restore():
     src = next(p for p in cands if p.is_file() and 'def app_data_restore' in p.read_text())
     tree = ast.parse(src.read_text())
     names = {'app_data_restore', 'home_rel', '_GDIR', 'guest_root', 'guest_dir', 'guest_parent', '_guest_temp', 'guest_write', 'guest_mkdir',
-             'guest_symlink', 'guest_lstat', 'guest_readlink', '_guest_copy_meta'}   # SEC-H2: the restore writes by descriptor below the guest write root
+             'guest_symlink', 'guest_lstat', 'guest_readlink', '_guest_copy_meta', 'HomeFolders', 'is_link_at'}   # SEC-H2: the restore writes by descriptor below the guest write root
     body = [n for n in tree.body if getattr(n, 'name', None) in names or any(getattr(t, 'id', None) in names for t in getattr(n, 'targets', ()))]
     ns = {'os': os, 'json': json, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib,
           'contextmanager': contextlib.contextmanager, 'errno': errno, 'secrets': secrets, 'stat': stat, 'hashlib': hashlib}
@@ -628,6 +630,132 @@ class AppDataTest(unittest.TestCase):
         self.assertFalse(appdata.save(p, store)['saved'])
         self.assertEqual((store / 'home/Documents/keep').read_text(), 'x')
 
+
+
+def _binary(objects: list[bytes]) -> bytes:
+    """a binary property list by hand, of the encoded OBJECTS, the first one on top: plistlib does not write what a phone may"""
+    out, offsets = b'bplist00', []
+    for o in objects:
+        offsets.append(len(out))
+        out += o
+    table = len(out)
+    out += b''.join(struct.pack('>H', o) for o in offsets)
+    return out + struct.pack('>6xBBQQQ', 2, 1, len(objects), 0, table)
+
+
+def _text(s: str) -> bytes:
+    return (bytes([0x50 | len(s)]) if len(s) < 15 else b'\x5f\x10' + bytes([len(s)])) + s.encode()
+
+
+class SettingsOfTheRunningPhone(unittest.TestCase):
+    """what `frostline device accessibility` changed ends with the phone, however it ends"""
+    SIZE, MOTION, CONTRAST = 'UIPreferredContentSizeCategoryName', 'ReduceMotionEnabled', 'DarkenSystemColors'
+
+    def setUp(self) -> None:
+        self.d = Path(scratch_dir(self.addCleanup))
+        self.prefix, self.store, self.control = self.d / 'p', self.d / 's', self.d / 'ctl'
+        self.prefs = self.prefix / 'Users/runner/Library/Preferences'
+        self.prefs.mkdir(parents=True)
+        self.control.mkdir()
+        (self.prefix / '.frostline-appdata.json').write_text('{"restore": "restored"}')
+
+    def device(self, domain: str, **prefs: object) -> Path:
+        path = self.prefs / (domain + '.plist')
+        path.write_bytes(plistlib.dumps({k.replace('__', '.'): v for k, v in prefs.items()}, fmt=plistlib.FMT_BINARY))
+        return path
+
+    def saved(self, domain: str) -> dict[str, object]:
+        out = plistlib.loads((self.store / 'home/Library/Preferences' / (domain + '.plist')).read_bytes())
+        assert isinstance(out, dict)
+        return out
+
+    def test_the_next_phone_has_the_settings_from_before(self) -> None:
+        size = self.device('com.apple.UIKit', Other=3, UIPreferredContentSizeCategoryName='UICTContentSizeCategoryAccessibilityXL',
+                           FrostlineBefore__UIPreferredContentSizeCategoryName='UICTContentSizeCategoryS')
+        self.device('com.apple.Accessibility', ReduceMotionEnabled=False, DarkenSystemColors=True, KeyRepeatEnabled=False,
+                    FrostlineBefore__ReduceMotionEnabled='1', FrostlineBefore__DarkenSystemColors='')
+        size.chmod(0o640)
+        for periodic in (True, False):   # a killed phone leaves its last periodic save, any other the one at its end
+            with self.subTest(periodic=periodic):
+                out = appdata.save(self.prefix, self.store, periodic=periodic, control=self.control)
+                self.assertEqual((out['saved'], sorted(out['settings_undone'])), (True, sorted([self.SIZE, self.MOTION, self.CONTRAST])))
+                self.assertEqual(self.saved('com.apple.UIKit'), {'Other': 3, self.SIZE: 'UICTContentSizeCategoryS'})
+                self.assertEqual(self.saved('com.apple.Accessibility'), {self.MOTION: True, 'KeyRepeatEnabled': False})
+                self.assertEqual(stat.S_IMODE((self.store / 'home/Library/Preferences/com.apple.UIKit.plist').stat().st_mode), 0o640)
+        self.assertEqual(plistlib.loads(size.read_bytes())[self.SIZE], 'UICTContentSizeCategoryAccessibilityXL')   # the phone keeps it
+
+    def test_a_setting_that_went_on_the_phone_comes_back_too(self) -> None:
+        self.device('com.apple.Accessibility', FrostlineBefore__ReduceMotionEnabled='0')
+        appdata.save(self.prefix, self.store)
+        self.assertEqual(self.saved('com.apple.Accessibility'), {self.MOTION: False})
+
+    def test_what_the_command_did_not_change_is_kept(self) -> None:
+        path = self.prefs / 'com.apple.UIKit.plist'
+        path.write_bytes(plistlib.dumps({self.SIZE: 'UICTContentSizeCategoryXL'}, fmt=plistlib.FMT_XML))   # not written again: its bytes stay
+        out = appdata.save(self.prefix, self.store)
+        self.assertNotIn('settings_undone', out)
+        self.assertEqual((self.store / 'home/Library/Preferences/com.apple.UIKit.plist').read_bytes(), path.read_bytes())
+
+    def test_a_file_that_is_no_property_list_and_a_link_do_not_stop_the_save(self) -> None:
+        host = self.d / 'host.plist'
+        marked = plistlib.dumps({'FrostlineBefore.' + self.SIZE: ''})
+        host.write_bytes(marked)
+        os.symlink(host, self.prefs / 'com.apple.UIKit.plist')
+        (self.prefs / 'com.apple.Accessibility.plist').write_text('no property list')
+        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertEqual(host.read_bytes(), marked)
+        self.assertEqual(os.readlink(self.store / 'home/Library/Preferences/com.apple.UIKit.plist'), str(host))
+        self.assertEqual((self.store / 'home/Library/Preferences/com.apple.Accessibility.plist').read_text(), 'no property list')
+
+    def odd(self, body: bytes) -> dict[str, object]:
+        """a save of a phone whose com.apple.UIKit.plist is BODY: the rest of its home is saved, whatever the file is"""
+        path = self.prefs / 'com.apple.UIKit.plist'
+        path.write_bytes(body)
+        (self.prefix / 'Users/runner/note.txt').write_text('hello')
+        self.device('com.apple.Accessibility', FrostlineBefore__ReduceMotionEnabled='', ReduceMotionEnabled=True)
+        out = appdata.save(self.prefix, self.store)
+        self.assertTrue(out['saved'], out)
+        self.assertEqual((self.store / 'home/note.txt').read_text(), 'hello')
+        self.assertEqual(self.saved('com.apple.Accessibility'), {})   # the other file's settings are undone all the same
+        return out
+
+    def test_a_file_that_cannot_be_written_again_stays_and_the_save_says_so(self) -> None:
+        for name, body in (('a number as a key', _binary([b'\xd2\x01\x02\x03\x04', b'\x10\x07', _text('FrostlineBefore.K'), _text('x'), _text('1')])),
+                           ('a number too large', _binary([b'\xd2\x01\x02\x03\x04', _text('big'), _text('FrostlineBefore.K'),
+                                                           b'\x14\x7f' + b'\xff' * 15, _text('1')]))):
+            with self.subTest(name=name):
+                self.assertIn('FrostlineBefore.K', plistlib.loads(body))
+                out = self.odd(body)
+                self.assertEqual((out['settings_undone'], out['settings_kept']), ([self.MOTION], ['com.apple.UIKit']))
+                self.assertEqual((self.store / 'home/Library/Preferences/com.apple.UIKit.plist').read_bytes(), body)
+
+    def test_no_room_for_the_file_costs_the_setting_only(self) -> None:
+        self.device('com.apple.UIKit', FrostlineBefore__UIPreferredContentSizeCategoryName='', UIPreferredContentSizeCategoryName='XL')
+        with mock.patch.object(appdata.frostline_openat, 'write_beneath', side_effect=OSError(errno.ENOSPC, 'no room')):
+            out = appdata.save(self.prefix, self.store)
+        self.assertEqual((out['saved'], out['settings_kept'], 'settings_undone' in out), (True, ['com.apple.UIKit'], False))
+        self.assertEqual(self.saved('com.apple.UIKit'), {'FrostlineBefore.' + self.SIZE: '', self.SIZE: 'XL'})
+        self.assertEqual(appdata.save(self.prefix, self.store)['settings_undone'], [self.SIZE])   # the next save does it
+
+    def test_what_the_command_never_writes_is_no_mark(self) -> None:
+        for name, prefs in (('a list', {'FrostlineBefore.K': ['a'], 'K': 1}), ('no name', {'FrostlineBefore.': '', '': 2, 'K': 1})):
+            with self.subTest(name=name):
+                body = plistlib.dumps(prefs)
+                out = self.odd(body)
+                self.assertNotIn('settings_kept', out)
+                self.assertEqual((self.store / 'home/Library/Preferences/com.apple.UIKit.plist').read_bytes(), body)
+
+    def test_a_property_list_of_another_kind_stays_as_it_is(self) -> None:
+        kept = plistlib.dumps(['FrostlineBefore.' + self.SIZE])
+        (self.prefs / 'com.apple.UIKit.plist').write_bytes(kept)
+        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertEqual((self.store / 'home/Library/Preferences/com.apple.UIKit.plist').read_bytes(), kept)
+
+    def test_no_more_than_a_bounded_part_of_a_file_is_read(self) -> None:
+        large = self.device('com.apple.Accessibility', FrostlineBefore__ReduceMotionEnabled='', ReduceMotionEnabled=True)
+        with mock.patch.object(appdata, 'SETTING_MAX', 16):
+            self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertEqual((self.store / 'home/Library/Preferences/com.apple.Accessibility.plist').read_bytes(), large.read_bytes())
 
 
 class PeriodicSave(unittest.TestCase):

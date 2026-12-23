@@ -25,9 +25,13 @@ memory limit, MemTotal, the state file system):
   min_free_gb()         the free-space gate for a launch on the state file system: FROSTLINE_MIN_FREE_GB, else 50 on
                         the lab (lab rule), 10 in installed mode (a launch writes about 2-5 GB of prefix and runs).
 """
+import functools
 import json
 import os
+import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -264,12 +268,41 @@ def image_profile(cfg):
         return False
 
 
+LAUNCH_FLOOR_GB = 10.0   # what an installed machine's launch asks to find free. The one place this number is written: install.sh reads it, as
+# text, out of the kit it installs, and launch.py hands it to the runner, whose shared-cache copies and builds leave it free (dyld_store_carry.floor_bytes)
+
+
+@functools.cache
+def core_floor() -> str:
+    """The floor this machine's administrator set on the account's core ('' = none). The core hands it to its own steps; a command
+    that runs beside the core (gc, setup, the installer's reckoning) reads it off the core's unit, so all of them keep the same one."""
+    if os.environ.get('FROSTLINE_CORE_NONDUMPABLE'):   # a step of the core: what was set is in the environment already
+        return ''
+    try:
+        unit = subprocess.run(['systemctl', '--user', 'show', 'frostline-core.service', '-p', 'Environment', '--value'],
+                              capture_output=True, text=True, timeout=5, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    found = re.search(r'(?:^|\s)FROSTLINE_MIN_FREE_GB=(\S+)', unit)
+    return found[1] if found else ''
+
+
+@functools.cache
+def floor_number(said: str) -> float | None:
+    """the floor that was set, 0 included; None, said once, when it is no number (the floor is then the usual one)"""
+    if re.fullmatch(r'\d{1,6}(?:\.\d+)?', said):
+        return float(said)
+    print(f'frostline: FROSTLINE_MIN_FREE_GB={said[:24]!r} is no number of GB: a launch asks for the usual room', file=sys.stderr)
+    return None
+
+
 def min_free_gb(cfg):
-    if os.environ.get('FROSTLINE_MIN_FREE_GB'):
-        return float(os.environ['FROSTLINE_MIN_FREE_GB'])
+    said = os.environ.get('FROSTLINE_MIN_FREE_GB') or (core_floor() if cfg.installed else '')
+    if said and (floor := floor_number(said)) is not None:
+        return floor
     if cfg.installed and image_profile(cfg):
         return 1.0
-    return 10.0 if cfg.installed else 50.0
+    return LAUNCH_FLOOR_GB if cfg.installed else 50.0
 
 
 def resources(cfg):

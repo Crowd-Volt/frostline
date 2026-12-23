@@ -110,18 +110,21 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 	if timeout == 0 {
 		w.tw.deadline = t0.Add(onceRead * time.Duration(r.scale)) // the one read needs time of its own: bounded by "now" it is never made
 	}
+	if !w.gone && w.evidence == nil { // a label that is there; "gone" and "new" are said of a whole screen
+		w.tw.reader = readerNumber(clock.Now())
+	}
 	base := clock.Now()
 	w.watch = observe.NewWaitWatch(nil, func() float64 { return clock.Now().Sub(base).Seconds() })
 	var stall *stalled
 	seen, echoOnly := false, false
-	var screen ports.Screen
+	var look, screen ports.Screen // the last read, and the last one from the top (treeWait.top)
 	haveScreen := false
 	for {
 		if !haveScreen || clock.Now().Before(deadline) {
 			read, err := w.tw.read(ctx, false, false)
 			switch {
 			case err == nil:
-				screen, haveScreen, stall = read, true, nil
+				look, screen, haveScreen, stall = read, w.tw.top, true, nil
 			case !isTimeout(err):
 				return nil, readFailure(err)
 			default:
@@ -140,24 +143,23 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 				}
 			}
 		}
-		var nodes []observe.Node
+		var nodes, candidates []observe.Node
 		if haveScreen {
-			nodes = screen.Nodes
+			nodes, candidates = screen.Nodes, look.Nodes
 		}
-		candidates := nodes
 		if w.evidence != nil {
-			candidates = observe.FreshNodes(nodes, w.evidence)
+			candidates = observe.FreshNodes(candidates, w.evidence)
 		}
 		hits := observe.MatchNodes(candidates, w.label, w.contains)
 		echoOnly = false
 		if len(hits) != 0 && w.typed != nil && w.typed.TypedScope != nil {
-			upright := observe.ToInterface(nodes, &screen.Geometry, screen.Orientation)
+			upright := observe.ToInterface(look.Nodes, &look.Geometry, look.Orientation)
 			kept := hits[:0:0]
 			for _, i := range hits {
 				if i >= len(candidates) {
 					continue
 				}
-				node := observe.ToInterface([]observe.Node{candidates[i]}, &screen.Geometry, screen.Orientation)
+				node := observe.ToInterface([]observe.Node{candidates[i]}, &look.Geometry, look.Orientation)
 				if !observe.IsTypedEcho(&node[0], w.typed, w.label, w.contains, upright) {
 					kept = append(kept, i)
 				}
@@ -212,7 +214,10 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 			}
 		}
 		if len(hits) != 0 && !w.gone {
-			return w.found(candidates, hits, &screen, polls), nil
+			if w.evidence != nil && w.evidence.Unread != "" && !flag(w.args.AllowUnread) {
+				return nil, w.notNew()
+			}
+			return w.found(candidates, hits, &look, polls), nil
 		}
 		if haveScreen && w.gone && len(hits) == 0 && (screen.Cut == nil || flag(w.args.AllowUnread)) {
 			return w.goneAnswer(&screen, seen, polls), nil
@@ -330,6 +335,9 @@ func (w *waiter) found(candidates []observe.Node, hits []int, screen *ports.Scre
 		set("matches", len(hits))
 	if w.evidence != nil {
 		out.set("new_since", w.evidence.Kind) // --new: the input whose screen was the baseline (a wait is never one)
+		if w.evidence.Unread != "" {
+			out.set("note", "of the screen before the last action, "+w.evidence.Unread+", so the label may be an old one ("+observe.AllowUnread+" accepts that)")
+		}
 	}
 	return out
 }
@@ -357,6 +365,14 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 		answer.set("truncated", true).set("note", note+acceptedUnread(screen.Cut))
 	}
 	return answer
+}
+
+// notNew is the failure of wait --new whose label is on the screen, when the screen before the last input was not read whole.
+func (w *waiter) notNew() *service.Failure {
+	label := quote(w.label) + containsFlag(w.contains)
+	return fail("expectation", fmt.Sprintf("cannot say that %s is new: of the screen before the last action, %s", observe.PyRepr(w.label), w.evidence.Unread)).
+		With("new_since", encode(w.evidence.Kind)).With("truncated", encode(true)).
+		With("next", encode(fmt.Sprintf("frostline wait %s   (it is on the screen now); frostline wait %s --new %s takes it for new", label, label, observe.AllowUnread)))
 }
 
 // acceptedUnread is what an answer that a label is gone says when a part of the screen was not read and the caller accepted that.

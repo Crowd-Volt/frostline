@@ -34,6 +34,8 @@ type persistentConn struct {
 	plans atomic.Bool
 	// facts is whether the last ping on this connection said the server takes the session's facts with a request.
 	facts atomic.Bool
+	// looks is whether the last ping on this connection said the server takes wait_ms and reader with a tree request.
+	looks atomic.Bool
 }
 
 // TakesPlans reports whether the server of this persistent client takes "plan", as of its last ping. One started before
@@ -46,6 +48,7 @@ func (p *persistentConn) pinged(raw json.RawMessage) (err error) {
 	says := takesOf(raw)
 	p.plans.Store(err == nil && says.Plan >= 1)
 	p.facts.Store(err == nil && says.Facts >= 1)
+	p.looks.Store(err == nil && says.Looks >= 1)
 	return err
 }
 
@@ -53,6 +56,7 @@ func (p *persistentConn) pinged(raw json.RawMessage) (err error) {
 type takes struct {
 	Plan  uint8 `json:"plan"`
 	Facts uint8 `json:"facts"`
+	Looks uint8 `json:"looks"`
 }
 
 func takesOf(raw json.RawMessage) (says takes) {

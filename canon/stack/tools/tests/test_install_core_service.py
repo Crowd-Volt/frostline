@@ -414,8 +414,10 @@ class CoreService(unittest.TestCase):
         )
         # a refused switch (store crossing) is before the hold: it has no lock to give back (the third is uninstall's). 12-14: the
         # hold's own refusal (a process left in the stopped core's unit, before anything is switched) and install_user_units'
-        # refusal on one give it back too, with the core's socket started again
-        self.assertEqual(len(re.findall(re.escape(f"rm -f {LOCK}"), INSTALL)), 5)
+        # refusal on one give it back too, with the core's socket started again; so does any other way out before the switch
+        # (core_let_go: test_update_room)
+        self.assertEqual(len(re.findall(re.escape(f"rm -f {LOCK}"), INSTALL)), 6)
+        self.assertIn(f"rm -f {LOCK}", shell_function("core_let_go"))
         hold = shell_function("hold_core")
         self.assertLess(
             hold.index("core_jobs_settle && return 0"), hold.index(f"rm -f {LOCK}")
@@ -508,12 +510,16 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             return INSTALL[start : INSTALL.index("'\n", start)]
 
         site = [
-            INSTALL[pos(line) :].split("\n", 1)[0]
-            for line in (
-                'if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT=',
-                'doit "Hold the Frostline core for the switch" hold_core',
+            line
+            for line in INSTALL.splitlines()
+            if line.startswith(
+                (
+                    'if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT=',
+                    'doit "Hold the Frostline core for the switch"',
+                )
             )
         ]
+        assert len(site) == 2, site
         with tempfile.TemporaryDirectory() as d:
             calls, state = Path(d, "calls"), Path(d, "state")
             calls.touch()

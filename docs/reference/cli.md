@@ -65,7 +65,9 @@ Flags
   -v, --verbose           show every step
   -q, --quiet             print only the result and errors
   -y, --yes               never ask (setup asks nothing today; accepted for scripts)
-  --no-prewarm            skip the first launch that does this machine's one-time work
+  --no-prewarm            skip the first launch that does this machine's one-time work. The first
+                          start of an app then does it: it reads all of iOS once, about 30 s, and
+                          again at each start until an app without saved data was started
   --log FILE              write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)
   --derive                only (re)build the launch inputs from the installed runtime
   --xctest-platform PATH  your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its
@@ -309,39 +311,65 @@ Examples
   frostline device open-url 'myapp://fixture/list'
 
 Commands
-  list        devices, apps and time left
-  types       device models and screen sizes
-  rotate      turn the device
-  posture     fold or unfold a foldable device
-  pause       stop the device where it is
-  resume      start a paused device again
-  appearance  switch light or dark
-  open-url    open a URL on the device
-  clipboard   read or set the clipboard
-  push        deliver a simulated push notification
-  privacy     grant, revoke or reset a permission
-  location    set a location or a route
-  keyboard    use another app's keyboard
-  media       add photos, videos or contacts
-  shake       shake the device
-  motion      hold the device at an attitude, or move it, for the app's motion sensors
-  camera      show the app's camera a picture, a QR code or a test pattern
-  bluetooth   give the device a Bluetooth LE radio with virtual peripherals
-  conditions  slow the network or the CPU down, or cut the network
-  home        send the app to the background
-  foreground  bring the app back
-  lock        lock the device
-  unlock      unlock the device
-  hold        hold the device for a person
-  release     end a hold, answer the ask
-  ask         ask a person for help
-  spawn       run one simulator tool
-  trust       trust a root certificate
-  untrust     stop trusting a certificate
+  list           devices, apps and time left
+  types          device models and screen sizes
+  rotate         turn the device
+  posture        fold or unfold a foldable device
+  pause          stop the device where it is
+  resume         start a paused device again
+  appearance     switch light or dark
+  open-url       open a URL on the device
+  clipboard      read or set the clipboard
+  push           deliver a simulated push notification
+  privacy        grant, revoke or reset a permission
+  location       set a location or a route
+  keyboard       use another app's keyboard
+  accessibility  text size, contrast, less motion
+  media          add photos, videos or contacts
+  shake          shake the device
+  motion         hold the device at an attitude, or move it, for the app's motion sensors
+  camera         show the app's camera a picture, a QR code or a test pattern
+  bluetooth      give the device a Bluetooth LE radio with virtual peripherals
+  conditions     slow the network or the CPU down, or cut the network
+  home           send the app to the background
+  foreground     bring the app back
+  lock           lock the device
+  unlock         unlock the device
+  hold           hold the device for a person
+  release        end a hold, answer the ask
+  ask            ask a person for help
+  spawn          run one simulator tool
+  trust          trust a root certificate
+  untrust        stop trusting a certificate
 
 See also
   frostline up
   frostline status
+```
+
+#### `frostline device accessibility`
+
+```text
+Text size, contrast, less motion
+
+Usage
+  frostline device accessibility [flags]
+
+Examples
+  frostline device accessibility --text-size accessibility-extra-large
+  frostline device accessibility --contrast on --reduce-motion on
+  # as they are now
+  frostline device accessibility
+  # as on a new device
+  frostline device accessibility --text-size large --contrast off --reduce-motion off
+
+Flags
+  --text-size SIZE          the size of text: extra-small, small, medium, large (a new device),
+                            extra-large, extra-extra-large, extra-extra-extra-large, then
+                            accessibility-medium, -large, -extra-large, -extra-extra-large and
+                            -extra-extra-extra-large; the names xcrun simctl ui content_size takes
+  --contrast {on,off}       Increase Contrast
+  --reduce-motion {on,off}  Reduce Motion
 ```
 
 #### `frostline device appearance`
@@ -1261,9 +1289,9 @@ Arguments
 Flags
   --gone              with LABEL: wait until no visible node has the label
   --allow-unread      with --gone: the label counts as gone although a part of the app was not
-                      read (it answered too slowly, or the screen has more than one read keeps);
-                      without this --gone waits on, and fails at the timeout, because the label
-                      may be in that part
+                      read (it answered too slowly, one look had no time for it, or the screen has
+                      more than one read keeps); without this --gone waits on, and fails at the
+                      timeout, because the label may be in that part
   --contains          with LABEL: the label may be part of a longer one
   --new               match only labels added since the last action
   --still             wait until the screen stops changing (see --ms)
@@ -1300,9 +1328,10 @@ Flags
   --visible LABEL    this label is on screen (repeatable)
   --gone LABEL       this label is not on screen (repeatable)
   --allow-unread     with --gone: the label counts as gone although a part of the app was not read
-                     (it answered too slowly, or the screen has more than one read keeps); without
-                     this --gone fails, because the label may be in that part. With --navigated:
-                     the two screens count as different although only that part may differ
+                     (it answered too slowly, one look had no time for it, or the screen has more
+                     than one read keeps); without this --gone fails, because the label may be in
+                     that part. With --navigated: the two screens count as different although only
+                     that part may differ
   --pixel COND       a colour check, X,Y=RRGGBB (repeatable)
   --change           the screen changes (pixels) from now
   --navigated        another screen than now: most visible labels are different
@@ -1501,7 +1530,8 @@ Flags
   --snapshot-days DAYS  an app-data snapshot older than this is stale (default 30)
   --older-than HOURS    only records older than this many hours (default 72)
   --keep N              always keep the newest N of each kind (default 20)
-  --free-to GB          also remove the oldest until this many GB are free
+  --free-to GB          also remove the previous kit's shared cache and the oldest records until
+                        this many GB are free
 
 See also
   frostline gc --help-all (every flag in full)
@@ -2409,12 +2439,13 @@ Flags
   --force-derive          re-derive even if the recipe did not change
   --xctest-platform PATH  with --derive: Xcode 26.6 iPhoneSimulator.platform/Developer copy
   --warm                  wait for the background warm-up after the switch
-  --no-warm               installed box: skip setup's prewarm launch after the switch (the first
-                          app then seeds LaunchServices and builds the view)
+  --no-warm               installed box: skip setup's prewarm launch after the switch. The first
+                          start of an app then builds the view and, when the new kit needs it,
+                          reads all of iOS once, about 30 s, and again at each start until an app
+                          without saved data was started
   --no-gc                 keep every cached resource view
   -v, --verbose           show the tarball sha256
-  --json                  accepted for symmetry with every other verb: the result is always one
-                          JSON object on stdout
+  --json                  one JSON object on stdout (the default when stdout is not a terminal)
   -q, --quiet             print only the result and errors
 
 See also

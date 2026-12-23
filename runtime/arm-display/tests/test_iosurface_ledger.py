@@ -497,7 +497,7 @@ def server_state(src):
 
 def server_cut(src):
     return (cut(r'\n(/\* metal-batch-15: the use-count word.*?\n)static void stats_tick', src, 'ledger functions')
-            + cut(r'\n(static uint64_t method_of\(.*?\n)static void handle\(', src, 'one-way path'))
+            + cut(r'\n(static uint64_t method_of\(.*?\n)static void answer\(', src, 'one-way path'))
 
 
 def client_cut(src):
@@ -648,8 +648,8 @@ class LedgerTest(unittest.TestCase):
         self.assertLess(gone.index('int pid = conn_pid(c);'), gone.index('xpc_connection_set_context(c, NULL);'))
         unref = cut(r'(static void surf_unref\(.*?\n\})', src, 'surf_unref')
         self.assertLess(unref.index('page_retire('), unref.index('iosl_free(&s->holders);'))
-        handle = cut(r'(static void handle\(.*?\nout:)', src, 'handle')
-        self.assertIn('if (!r) { handle_oneway(conn, m); stats_tick(0); return; }', handle)
+        self.assertIn('if (!r) { handle_oneway(conn, m); stats_tick(0); return; }', cut(r'(static void handle\(.*?\n\})', src, 'handle'))
+        handle = cut(r'(static void answer\(.*?\nout:)', src, 'answer')
         self.assertLess(handle.index('if (method > 2 && !s && method != 3)'), handle.index('iosl_holder_method(method)'))
         self.assertLess(handle.index('iosl_holder_method(method)'), handle.index('switch (method)'))
         # every plain count change goes through the ledger; categories refresh the pages
@@ -729,7 +729,7 @@ class LedgerTest(unittest.TestCase):
 
     def test_server_lookup_rules(self):
         src = SERVER.read_text()
-        handle = re.search(r'static void handle\(.*?\nout:', src, re.S).group(0)
+        handle = re.search(r'static void answer\(.*?\nout:', src, re.S).group(0)
         case2 = handle[handle.index('case 2:'):handle.index('case 3:')]
         # no reference for a connection without its context: checked before anything is looked up or created
         self.assertLess(case2.index('if (!xpc_connection_get_context(conn)) { err = IOS_NOT_FOUND; break; }'), case2.index('by_id('))

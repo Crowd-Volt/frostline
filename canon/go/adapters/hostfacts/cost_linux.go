@@ -1,6 +1,7 @@
 package hostfacts
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"path/filepath"
@@ -40,6 +41,7 @@ type CostTracker struct {
 	Now      func() time.Time
 	marks    map[string]*costMark
 	Roots    ProcRoots
+	every    time.Duration // CostEvery, shorter in a test
 	mu       sync.Mutex
 	UID      uint32
 }
@@ -66,9 +68,14 @@ type costSession struct {
 	State  string `json:"state"`
 }
 
-// Run ticks every CostEvery until ctx ends.
-func (t *CostTracker) Run(ctx context.Context) {
-	sampler.Heartbeat(ctx, sampler.CostSample, CostEvery, func() { t.Tick(ctx) })
+// Run ticks every CostEvery until ctx ends. ALSO is what else the core looks at then (nil: nothing).
+func (t *CostTracker) Run(ctx context.Context, also func(ctx context.Context)) {
+	sampler.Heartbeat(ctx, sampler.CostSample, cmp.Or(t.every, CostEvery), func() {
+		t.Tick(ctx)
+		if also != nil {
+			also(ctx)
+		}
+	})
 }
 
 // Tick takes one sample of every live device and records it. A unit seen for the first time is only marked.

@@ -624,16 +624,27 @@ def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
     return {'truncated': True, 'note': note, 'next': nxt}
 
 
+def unread_parts(reply: Mapping[str, Any]) -> list[str] | None:
+    """The slow parts that a tree read left out, or None when it lacks something that has no name (Go's observe.TreeCut.SameParts)."""
+    skipped, names = reply.get('ax_skipped'), sorted(n for n in reply.get('ax_slow') or [] if isinstance(n, str))
+    slow = type(skipped) is int and skipped > 0
+    if reply.get('truncated') or reply.get('hosted_unread') or reply.get('ax_rest') or slow != bool(names):
+        return None
+    return names
+
+
 def unread(reply: Mapping[str, Any]) -> str:
     """What a tree read did not read, in the Go core's words (observe.TreeCut.Unread), or '' for a whole screen."""
     if reply.get('truncated'):
         return 'part of the app was not read: the screen has more than one read keeps'
-    skipped = reply.get('ax_skipped')
-    if not (type(skipped) is int and skipped > 0) and reply.get('ax_budget_hit') not in (1, True):
-        return str(reply.get('hosted_unread') or '')
+    skipped, unread = reply.get('ax_skipped'), 'part of the app was not read: '
+    slow, unfinished = type(skipped) is int and skipped > 0, reply.get('ax_budget_hit') in (1, True)
+    if not slow:
+        rest = unread + 'this look has only what the last one had no time for' if reply.get('ax_rest') in (1, True) else ''
+        return unread + 'there was no time for all of it in one look' if unfinished else str(reply.get('hosted_unread') or rest)
     names = [''.join(c for c in n if c.isprintable())[:80] for n in reply.get('ax_slow') or [] if isinstance(n, str)][:16]
     who = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
-    return f"part of the app was not read: {who or 'it'} answered too slowly"
+    return f"{unread}{who or 'it'} answered too slowly" + (', and there was no time for all of the rest' if unfinished else '')
 
 
 def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
@@ -654,6 +665,8 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     if c:
         lines.append('shared caches no installed kit or device uses: %s' % (c.get('error') or '%d %s, %.2f GB' % (
             c.get('count') or 0, 'can go' if o.get('dry_run') else 'removed', c.get('gb') or 0)))
+        if c.get('note'):
+            lines.append(f"  {c['note']}")
     k = o.get('kept') or {}
     lines.append('kept: %d pinned, %d in use (live or a device\'s last run), %d newest, %d too recent' % (
         len(k.get('pinned') or []), len(k.get('in_use') or []), k.get('newest') or 0, k.get('recent') or 0))

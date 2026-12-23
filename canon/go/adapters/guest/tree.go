@@ -40,11 +40,13 @@ type treeWire struct {
 }
 
 // slowWire is how the observer says that it left out a part of the app that answered too slowly: how many it skipped, and whether
-// the time for all of them was spent.
+// there was no time for all of the others.
 type slowWire struct {
 	Skipped   json.RawMessage `json:"ax_skipped"`
 	OutOfTime json.RawMessage `json:"ax_budget_hit"`
-	Names     json.RawMessage `json:"ax_slow"` // the classes of the skipped ones, sorted
+	Names     json.RawMessage `json:"ax_slow"`     // the classes of the skipped ones, sorted
+	RetryMS   json.RawMessage `json:"ax_retry_ms"` // until all of them are read again; an older observer does not say
+	Rest      json.RawMessage `json:"ax_rest"`     // only what the reader's last look had no time for
 }
 
 // maxSlowNames is how many names of slow parts are kept from one reply.
@@ -52,10 +54,17 @@ const maxSlowNames = 16
 
 // cut is what was left out, or nil when nothing was.
 func (w *slowWire) cut() *observe.TreeCut {
-	if n, ok := smallCount(w.Skipped); (!ok || n == 0) && !flagged(w.OutOfTime) {
-		return nil
+	skipped, _ := smallCount(w.Skipped)
+	cut := &observe.TreeCut{Slow: skipped > 0, Unfinished: flagged(w.OutOfTime), Rest: flagged(w.Rest)}
+	if !cut.Slow {
+		if !cut.Unfinished && !cut.Rest {
+			return nil
+		}
+		return cut
 	}
-	cut := &observe.TreeCut{Slow: true}
+	if ms, ok := smallCount(w.RetryMS); ok {
+		cut.RetryS = max(1, (ms+999)/1000)
+	}
 	var names []string
 	if len(w.Names) == 0 || json.Unmarshal(w.Names, &names) != nil {
 		return cut
@@ -121,7 +130,7 @@ func treeCut(wire *treeWire) *observe.TreeCut {
 	}
 	cut := &observe.TreeCut{Limits: true}
 	if slow != nil {
-		cut.Slow, cut.Parts = true, slow.Parts
+		cut.Slow, cut.Unfinished, cut.Rest, cut.Parts, cut.RetryS = slow.Slow, slow.Unfinished, slow.Rest, slow.Parts, slow.RetryS
 	}
 	cut.CapNodes, _ = smallCount(wire.CapNodes)
 	cut.CapVisited, _ = smallCount(wire.CapVisited)

@@ -1,0 +1,112 @@
+"""A relaunch whose app ends at its start. The runner then starts the device's services and the app once more. `relaunch` answered ok
+and said nothing of the first start, and the next `look` waited 10 s for nothing: the reads of the first app had moved the command
+number on, and the second app counts from 1 (MEASURED 12-23: 4 of 4 relaunches whose app was ended 2.2 to 4 s after its start). An
+app replaced alone that ended was "the relaunched app exited", without a cause.
+Run: python3 -m unittest canon/stack/tools/tests/test_relaunch_app_ends.py"""
+
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_relaunch_interrupted import RelaunchCase  # noqa: E402
+
+TRAPPED = "linux-display real-child pid=%d waited=%d status=85 mono_us=1\n"
+
+
+class RelaunchAppEnds(RelaunchCase):
+    def first_app_ends(self, child: subprocess.Popen[str]) -> None:
+        """the first app of the new generation is up and was read twice, then it is gone"""
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        self.watched(child, 1)
+        (self.d / "counter-text").write_text("3")
+        self.ends(5555)
+
+    def watched(self, child: subprocess.Popen[str], apps: int) -> None:
+        seen = self.d / "watches"
+        self.wait_for(
+            child,
+            lambda: seen.exists() and seen.stat().st_size == apps,
+            f"app {apps} was not waited for",
+        )
+
+    def ends(self, pid: int) -> None:
+        with (self.d / "app" / "stderr.log").open("a") as log:
+            log.write(TRAPPED % (pid, pid))
+        (self.d / "app-pid").write_text("0")
+
+    def starts_again(self, child: subprocess.Popen[str]) -> None:
+        (self.d / "gen").write_text("3")
+        self.wait_for(
+            child,
+            lambda: not (self.d / "counter-text").exists(),
+            "the second app's commands do not count from 1",
+        )
+        (self.d / "app-pid").write_text("6666")
+        self.watched(child, 2)
+
+    def test_the_second_start_is_said_with_how_the_first_one_ended(self) -> None:
+        child = self.start()
+        self.first_app_ends(child)
+        self.starts_again(child)
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        rec = self.record()
+        self.assertEqual((rec["state"], rec["generation"]), ("ready", 3))
+        row = rec["relaunches"][-1]
+        self.assertEqual((row["pid"], row["generation"]), (6666, 3))
+        self.assertIn(
+            "the app (pid 5555) exited at its start (SIGTRAP)", row["app_ended"]
+        )
+        self.assertIn("started it again", row["app_ended"])
+
+    def test_without_a_receipt_the_second_start_is_waited_for_at_once(self) -> None:
+        child = self.start()
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        self.watched(child, 1)
+        (self.d / "gen").write_text("3")
+        (self.d / "app-pid").write_text("6666")  # no line says how 5555 ended
+        self.watched(child, 2)  # within 30 s: it did not sit out the receipt's 60
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        row = self.record()["relaunches"][-1]
+        self.assertEqual(row["pid"], 6666)
+        self.assertIn("the app (pid 5555) exited at its start;", row["app_ended"])
+
+    def test_a_start_that_stays_up_says_nothing_of_the_kind(self) -> None:
+        child = self.start()
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        self.assertNotIn("app_ended", self.record()["relaunches"][-1])
+
+    def test_an_app_that_ends_twice_fails_the_relaunch_with_its_cause(self) -> None:
+        child = self.start()
+        self.first_app_ends(child)
+        self.starts_again(child)
+        self.ends(6666)
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 3, (out, err))
+        reply = json.loads(out.splitlines()[-1])
+        self.assertEqual(reply["error"], "gone")
+        self.assertEqual(
+            reply["message"],
+            "the app (pid 6666) exited at its start (SIGTRAP), and so did the start before it",
+        )
+        self.assertTrue(reply["next"].startswith("frostline autopsy"), reply)
+        self.assertIsNone(reply["app_ended"], "it speaks of a second start that runs")
+
+
+if __name__ == "__main__":
+    unittest.main()

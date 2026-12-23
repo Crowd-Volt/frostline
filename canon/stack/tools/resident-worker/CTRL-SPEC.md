@@ -94,7 +94,7 @@ unique per connection. Each request gets exactly one reply: `{"jsonrpc":"2.0","i
 | method | params (exactly these) | result |
 | --- | --- | --- |
 | `ping` | `{}` | `{"session": key}` |
-| `tree`, `look` | `all_nodes` bool, `hit` bool | the observer's reply: `status` string (≤ 64 chars) and optional `nodes` (≤ 50,000 objects) |
+| `tree`, `look` | `all_nodes` bool, `hit` bool; optional `wait_ms` integer 1..25000, `reader` integer 1..2^31-1 | the observer's reply: `status` string (≤ 64 chars) and optional `nodes` (≤ 50,000 objects) |
 | `tap` | `x`, `y` finite numbers in [-4096, 4096]; `hold_ms` integer 0..10000 | `{"plan": n, "injector": status}` |
 | `present_wait` | `after` uint64; `timeout_ms` 1..1000 | `{"count": n}` once the activity count differs from `after`, or `{"count": null}` on timeout. The wait ends on DisplayHost's write of the count to `display.tick` (an inotify watch, armed before the first read; the count is re-read under the page's seqlock, so the write is only a hint), with a bound of 250 ms between reads; a device without `display.tick` is sampled every 10 ms. |
 | `plan` (version 2 only) | `rid`, `epoch`, `generation` as a version-2 `tap`; `await_ms` 0..3600000; `steps` base64 of 1..8192 whole 32-byte plan steps (down, move, up, key down, key up, touch frame, finger), finite points | `{"plan": n, "injector": "done"}`, or `"queued"` when `await_ms` is 0 |
@@ -115,7 +115,7 @@ Error codes: `busy`, `timeout`, `unavailable`, `no-session`, `session`, `usage`,
 - A request without `"v"` is version 1. The server answers version N and N-1, today 2 and 1. A version-1 request is answered
   in the version-1 shape.
 - A version outside that range closes the connection. The caller learns the server's version from `ping`, which in version 2
-  replies `{"session", "v", "epoch", "generation", "plan", "facts"}`. `plan` is the version of the "plan" method the server
+  replies `{"session", "v", "epoch", "generation", "plan", "facts", "looks"}`. `plan` is the version of the "plan" method the server
   takes (1). A server without the member was started before "plan" existed and closes the connection on it, so a caller does
   not send one and says to stop the device and start it again (a relaunch keeps the supervisor).
 - `facts` is the version of the request's optional `"session"` member the server takes (1); a server without it closes the
@@ -124,7 +124,11 @@ Error codes: `busy`, `timeout`, `unavailable`, `no-session`, `session`, `usage`,
   record it asks the core for (`_session get`), and asks only when a request brings none or has waited more than 20 ms for its
   work slot. Only the core can send one: holding the channel is the authentication. The core reads the record anew for every
   request, so a fenced read's trailing ping sees a relaunch that began during the read.
-  The member counts toward the frame's limit: a caller whose request fits only without it sends it without, and the server asks.
+  `looks` is the version of the two optional members of a `tree` or `look` the server takes (1); a server without it closes the
+  connection on them. `wait_ms` is how long the caller waits, from the request's arrival: the observer ends the look well
+  before that with what it has read. `reader` is the number of a caller that searches: when its last look was cut, this one goes
+  on there and its reply has `ax_rest`.
+  The member `"session"` counts toward the frame's limit: a caller whose request fits only without it sends it without, and the server asks.
 
 ## Version 2: the request-ID log (root ruling 17)
 

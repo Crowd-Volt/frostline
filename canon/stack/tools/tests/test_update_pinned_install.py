@@ -154,7 +154,7 @@ class InstalledUpdatePin(unittest.TestCase):
     def update(self, sha256: str | None, validate: object) -> list[str]:
         handed: list[list[str]] = []
 
-        def root(argv: list[str], interactive: bool) -> int:
+        def root(argv: list[str], *_: object) -> int:
             handed.append(argv)
             return subprocess.run(argv, capture_output=True, timeout=60).returncode
 

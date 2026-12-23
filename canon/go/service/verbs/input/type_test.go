@@ -451,7 +451,11 @@ func (s *fieldScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe
 	}
 	return out, nil
 }
-func (s *fieldScreen) Activity(context.Context) (uint64, bool)             { return 0, false }
+func (s *fieldScreen) Activity(context.Context) (uint64, bool) { return 0, false }
+func (s *fieldScreen) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
+	return s.Read(ctx, false)
+}
+
 func (s *fieldScreen) LastChangeAge(context.Context) (time.Duration, bool) { return time.Second, true }
 func (s *fieldScreen) AnimationPending(context.Context) bool {
 	if s.field.animating > 0 {

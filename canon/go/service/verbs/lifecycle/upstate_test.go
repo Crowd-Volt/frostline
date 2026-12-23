@@ -93,6 +93,8 @@ func (w *stateWorld) observe(_ context.Context, d model.DeviceID) (ports.Observe
 // fakeScreen is one device's screen: its words, and a picture that is a falling (or rising) grey ramp.
 type fakeScreen struct {
 	ports.Observer
+	// cut is what the reads before the third did not read.
+	cut    *observe.TreeCut
 	labels []string
 	// later are the words after the first read (a thawed app that draws its labels a moment late)
 	later  []string
@@ -102,15 +104,38 @@ type fakeScreen struct {
 
 func (s *fakeScreen) Read(context.Context, bool) (ports.Screen, error) {
 	s.reads++
-	words := s.labels
-	if s.reads > 1 && s.later != nil {
-		words = s.later
+	words, cut := s.labels, s.cut
+	if s.later != nil && (s.reads > 1 && cut == nil || s.reads > 2) {
+		words, cut = s.later, nil
 	}
 	var nodes []observe.Node
 	for _, l := range words {
 		nodes = append(nodes, observe.Node{Label: l})
 	}
-	return ports.Screen{Nodes: nodes}, nil
+	return ports.Screen{Nodes: nodes, Cut: cut}, nil
+}
+
+// A label that is missing from a part of the screen may be in the rest: the check looks again, and says what it could not read.
+func TestAStatesCheckLooksAgainWhenAPartWasNotRead(t *testing.T) {
+	w, cut := newStateWorld(t), &observe.TreeCut{Unfinished: true}
+	u := w.up().State
+	u.Recheck = time.Millisecond
+	at := &atState{Labels: []string{"Home", "Save"}}
+	for name, tc := range map[string]struct {
+		why    string
+		screen fakeScreen
+		reads  int
+	}{
+		"it is in the next look": {"", fakeScreen{labels: []string{"Home"}, later: []string{"Home", "Save"}, cut: cut}, 3},
+		"no look has all of it":  {"missing “Save”, but part of the app was not read: there was no time for all of it in one look", fakeScreen{labels: []string{"Home"}, cut: cut}, checkLooks},
+		"all was read":           {"missing “Save”", fakeScreen{labels: []string{"Home"}}, 1},
+	} {
+		screen := tc.screen
+		w.screens["dev"] = &screen
+		if _, why := u.check(t.Context(), "dev", at, false); why != tc.why || screen.reads != tc.reads {
+			t.Errorf("%s: %q after %d looks", name, why, screen.reads)
+		}
+	}
 }
 
 func (s *fakeScreen) Frame(context.Context) (ports.Pixels, error) { return ramp(s.rising), nil }

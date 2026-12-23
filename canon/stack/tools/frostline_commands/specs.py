@@ -220,7 +220,7 @@ def _rect_arg(v: str) -> list[int]:
     return r
 
 
-ALLOW_UNREAD = "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this "
+ALLOW_UNREAD = "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, one look had no time for it, or the screen has more than one read keeps); without this "
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +254,9 @@ class WaitArgs:
         False,
         "--new",
         action="store_true",
-        help="with LABEL: match only labels added since the last action, excluding typed text",
+        help="with LABEL: match only labels added since the last action, excluding typed text; "
+        "fails when a part of the screen before that action was not read, because the label may be an old one "
+        "(--allow-unread accepts that)",
     )
     still: bool = flag(
         False,
@@ -304,7 +306,7 @@ class WaitArgs:
         dest="cond",
         nargs="+",
         metavar="CONDITION",
-        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now; one that waits for your devices to go down is not working)",
+        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due)",
     )
     timeout: float | str | None = flag(
         None,
@@ -760,7 +762,7 @@ class GcArgs:
         None,
         "--free-to",
         metavar="GB",
-        help="beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds",
+        help="until this many GB would be free, also take the shared cache of the kit before this one, then beyond the age rule the oldest of the remaining records (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds",
         convert=float,
     )
 

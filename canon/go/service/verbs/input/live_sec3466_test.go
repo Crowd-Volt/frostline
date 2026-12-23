@@ -65,6 +65,10 @@ func (s *probeScreen) Frame(context.Context) (ports.Pixels, error) {
 	}
 	return ports.Pixels{RGBA: make([]byte, 16), Width: 2, Height: 2}, nil
 }
+func (s *probeScreen) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
+	return s.Read(ctx, false)
+}
+
 func (s *probeScreen) LastChangeAge(context.Context) (time.Duration, bool) { return 0, false }
 func (s *probeScreen) Check(context.Context) error {
 	s.checks.Add(1)

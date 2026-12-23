@@ -233,7 +233,7 @@ class SourcePins(unittest.TestCase):
         self.assertIn('count <= 4000', elements)             # the old cap is unchanged
 
     def test_the_walk_hands_its_clip_and_state_to_the_element_reader(self):
-        self.assertIn('tree_ax_elements(container, clip, s, &automation, &declared)', body('static void tree_ax_walk('))
+        self.assertIn('tree_ax_elements(p->container, p->clip, s, &automation, &declared)', body('static long tree_ax_list('))
 
     def test_only_a_table_that_matches_its_data_source_is_banded_and_nothing_uses_frames_to_find_rows(self):
         read = body('static NSIndexSet *tree_ax_band_read(')
@@ -262,10 +262,8 @@ class SourcePins(unittest.TestCase):
         self.assertIn('++s->ax_band_fallback', band)
 
     def test_an_unbanded_all_read_does_not_mark_a_container_slow(self):
-        walk = body('static void tree_ax_walk(')
-        self.assertEqual(len(re.findall(r'if \(!s->all\) tree_ax_slow_mark\(container\);', walk)), 2)
-        self.assertNotIn('tree_ax_slow setObject', walk)
-        self.assertIn('[tree_ax_slow setObject:', body('static void tree_ax_slow_mark('))
+        # that such a read marks nothing is played in test_ax_slow.py (test_a_read_of_all_nodes_marks_nothing)
+        self.assertIn('ax_read_begin(&state.ax, &tree_ax_ops, &state, &tours[all ? 1 : 0], all, budget, reader);', SRC)
 
     def test_the_margin_and_the_floor_are_bounded(self):
         self.assertRegex(SRC, r'#define TREE_AX_BAND_MARGIN 64\.0')

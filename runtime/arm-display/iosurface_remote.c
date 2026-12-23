@@ -46,6 +46,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "iosurface_ledger.h"   /* metal-batch-15: holders of each surface, their use counts, the page */
+#include "../arm-genuine-ca/dh_image.h"   /* pinned call sites and islands in a cached image (own_install) */
 
 typedef void *IOSClient;
 static IOSClient (*em_create)(CFDictionaryRef);
@@ -587,9 +588,7 @@ static void handle_oneway(xpc_connection_t conn, xpc_object_t m) {
     if (use_change(s, pid, method == 15 ? 1 : -1)) st.ow_applied++; else st.ow_floor++;
 }
 
-static void handle(xpc_connection_t conn, xpc_object_t m) {
-    xpc_object_t r = xpc_dictionary_create_reply(m);
-    if (!r) { handle_oneway(conn, m); stats_tick(0); return; }
+static void answer(xpc_connection_t conn, xpc_object_t m, xpc_object_t r) {   /* server queue: conn's request m into its reply r */
     uint64_t method = method_of(m);
     uint64_t err = 0;
     struct surf *s = method > 2 ? by_id((uint32_t)xpc_dictionary_get_uint64(m, K_SurfaceID)) : NULL;
@@ -716,10 +715,43 @@ out:
         (unsigned long long)method, s ? s->id : 0, (unsigned long long)err, peer_pid(conn)); }
     xpc_dictionary_set_uint64(r, K_ErrorCode, err);
     if (s && method != 1) put_state(r, s);
+}
+
+static void handle(xpc_connection_t conn, xpc_object_t m) {
+    xpc_object_t r = xpc_dictionary_create_reply(m);
+    if (!r) { handle_oneway(conn, m); stats_tick(0); return; }
+    answer(conn, m, r);
     xpc_connection_send_message(conn, r);
     xpc_release(r);
     stats_tick(0);
 }
+
+/* DisplayHost's own requests, answered in place. The render server is in this process and asks this server for the memory of every
+ * picture an app takes of a view: create, attributes, lock, unlock: 13 synchronous messages, each through the kernel layer to a thread
+ * of the same process and back. MEASURED (26.5): about 8 of the 12 ms the app waits for the picture a navigation bar takes of
+ * itself at each push and pop; drawing it takes 0.2 ms. The framework's two calls that wait for an answer (the create or lookup, and
+ * every other method) come here instead. The request runs on the server queue, in turn with every other process's, on the framework's own
+ * connection to this server, so its references, holders, use counts and refusals are the ones the message would have made; only the trip
+ * is left out. The release stays a message: the framework does not wait for it (IOSurface.framework +0x958c), so a request answered here
+ * can come before a release sent earlier, and the surface lives until that release arrives. Without the connection (not made yet, or
+ * gone) the message is sent as before. Other processes are not touched: the pages patched are this process's copy. */
+struct own_ask { xpc_object_t m, r; };
+static unsigned long long own_answered;
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *);
+static void own_on_q(void *p) {
+    struct own_ask *a = p;
+    if (!self_conn || !xpc_connection_get_context(self_conn)) return;
+    void *pool = objc_autoreleasePoolPush();   /* the caller's thread runs this: what the request autoreleases goes with it */
+    if ((a->r = xpc_dictionary_create(NULL, NULL, 0))) { answer(self_conn, a->m, a->r); own_answered++; stats_tick(0); }
+    objc_autoreleasePoolPop(pool);
+}
+static xpc_object_t own_send(xpc_connection_t c, xpc_object_t m) {   /* as xpc_connection_send_message_with_reply_sync: a retained reply */
+    struct own_ask a = {m, NULL};
+    dispatch_sync_f(q, &a, own_on_q);
+    return a.r ? a.r : xpc_connection_send_message_with_reply_sync(c, m);
+}
+/* own-send-end */
 
 static int resolve(void) {
     void *h = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_LAZY);
@@ -757,6 +789,36 @@ static int resolve(void) {
     { const char **v = dlsym(h, "IOSurfaceRemoteKeySurfaceState"); if (!v || !*v) { fprintf(stderr, "linux-display iosurface-remote missing key SurfaceState\n"); return -3; } K_SurfaceState = *v; }
     { const char **v = dlsym(h, "IOSurfaceRemoteKeyYCbCrMatrixIndex"); if (!v || !*v) { fprintf(stderr, "linux-display iosurface-remote missing key YCbCrMatrixIndex\n"); return -3; } K_YCbCrMatrixIndex = *v; }
     return 0;
+}
+
+/* The framework's calls of xpc_connection_send_message_with_reply_sync: in the create, and in the one function every other method but the
+ * release goes through. (Its connect sends the first message itself, and must: that message makes the connection. The one in the release
+ * runs only in the framework's test mode.) */
+#define OWN_CREATE 0x91ac
+#define OWN_METHOD 0x97f0
+DH_CACHE_TEXT("own-surface.create-call", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_CREATE, 0x91ac, 4);
+DH_CACHE_TEXT("own-surface.method-call", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_METHOD, 0x97f0, 4);
+DH_CACHE_ISLAND("own-surface.send", "/System/Library/Frameworks/IOSurface.framework/IOSurface", OWN_CREATE, 16, 0x91ac, 0x97f0);
+static void own_install(void) {
+    static const struct { uint32_t off, word; } site[2] = {{OWN_CREATE, 0x940016c1u}, {OWN_METHOD, 0x94001530u}};
+    Dl_info di; memset(&di, 0, sizeof di);
+    if (!dladdr((const void *)em_create, &di) || !di.dli_fbase) { LOG("own requests by message: no framework\n"); return; }
+    uintptr_t base = (uintptr_t)di.dli_fbase;
+    for (int i = 0; i < 2; i++) {
+        uint32_t w; memcpy(&w, (const void *)(base + site[i].off), 4);
+        if (w != site[i].word) { LOG("own requests by message: +%#x holds %08x, not %08x\n", site[i].off, w, site[i].word); return; }
+    }
+    uint32_t code[4] = {0x58000050u, 0xd61f0200u, 0, 0}; void *fn = (void *)own_send;   /* ldr x16,#8; br x16; .quad fn */
+    memcpy(code + 2, &fn, 8);
+    char why[200];
+    void *island = dh_island(di.dli_fbase, base + OWN_CREATE, base + OWN_METHOD, 0x3fb0000u, 16, code, sizeof code, why, sizeof why);
+    if (!island) { LOG("own requests by message: %s\n", why); return; }
+    int done = 0;
+    for (int i = 0; i < 2; i++) {   /* each call stands alone: one that stays a message is answered as before */
+        uint32_t bl = 0x94000000u | ((uint32_t)(((intptr_t)island - (intptr_t)(base + site[i].off)) >> 2) & 0x3ffffffu);
+        done += !dh_code_write(base + site[i].off, &bl, 4);
+    }
+    LOG("own requests answered in place at %d of 2 calls\n", done);
 }
 
 /* SEC-3280: the scene tap (genuine_ca_output.m, same process, by dlsym) reads a surface's pixels only when a guest process
@@ -814,5 +876,6 @@ __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t
     if (!MACH_PORT_VALID(right)) return EIO;
     *port = right;
     LOG("listening port=%u service=com.apple.IOSurface.Remote\n", right);
+    own_install();
     return 0;
 }

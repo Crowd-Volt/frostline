@@ -8,7 +8,11 @@ import unittest
 from pathlib import Path
 
 INSTALL = (Path(__file__).resolve().parents[2] / "kit/install.sh").read_text()
-FUNCTION = re.search(r"^prune_shared_caches\(\) \{.*?^\}\n", INSTALL, re.S | re.M)
+FUNCTION = re.search(
+    r"^run_cache_prune\(\) \{.*?^\}\nprune_shared_caches\(\) \{.*?^\}\n",
+    INSTALL,
+    re.S | re.M,
+)
 
 
 class PruneSharedCaches(unittest.TestCase):
@@ -70,8 +74,7 @@ class PruneSharedCaches(unittest.TestCase):
         first = INSTALL.index('then prune_shared_caches "$KIT"; fi')
         self.assertLess(first, INSTALL.index("free_gb=$(df --output=avail"))
         self.assertIn(
-            '  prune_retired_kits "$(( KEEP_PREV || ${SELFTEST_FAILED:-0} ))"   # a failed Self-test keeps the previous kit for a rollback\n'
-            "  prune_shared_caches",
+            '  prune_retired_kits "$keep"\n  prune_shared_caches',
             INSTALL,
         )
 

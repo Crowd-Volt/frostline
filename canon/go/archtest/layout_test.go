@@ -89,7 +89,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/observe_look_early.go":  1846,
 	"cmd/frostline-core/observe_output.go":      1618,  // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
 	"cmd/frostline-core/observe_screenshot.go":  10574, // +138: the import and case that answer a held clock's native refusal
-	"cmd/frostline-core/observe_uitree.go":      12735,
+	"cmd/frostline-core/observe_uitree.go":      12360,
 	"cmd/frostline-core/observe_zoom.go":        2731,
 	"cmd/frostline-core/output.go":              1249, // +18: the hidden device threads handed to the workspace
 	"cmd/frostline-core/owner_store.go":         1348,
@@ -101,7 +101,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/session_store.go":       2584, // +549: the lab route's Down on a tree's state (hostfacts.Stopper with no kit, no background build); +782: a stop's orphan view and the run's record copy
 	"cmd/frostline-core/status_handler.go":      1613,
 	"cmd/frostline-core/tap_linux.go":           17369, // -22: the session makes its own control client (hostfacts.ControlSession.Client)
-	"cmd/frostline-core/tap_locator_linux.go":   9077,
+	"cmd/frostline-core/tap_locator_linux.go":   9000,
 	"cmd/frostline-core/tap_other.go":           407,
 	"cmd/frostline-core/tap_ready_linux.go":     11525,
 	"cmd/frostline-core/tap_records_linux.go":   699,

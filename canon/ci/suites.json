@@ -45,6 +45,7 @@
    "runtime/arm-iohid-transport/tests/open_policy_test.c": "test_host_c.py beside it builds and runs it",
    "runtime/arm-iohid-transport/tests/ring_test.c": "test_host_c.py beside it builds and runs it",
    "runtime/arm-keyboard-service/keyboard_store_test.c": "tests/test_keyboard_store.py builds and runs it",
+   "runtime/lavapipe/tests": "NOT RUN HERE: no pull request's check builds the driver. canon/stack/kit/build_ours.py builds and runs them on every driver it builds, and refuses one that fails",
    "canon/ci/test_tools.py": "no test: it brings the tools the suites need",
    "canon/stack/tools/frostline_test.py": "no test: it is `frostline test`"
   }
