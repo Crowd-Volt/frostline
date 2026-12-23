@@ -4978,6 +4978,11 @@ def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update
     picture, and its record says at once how the app ended: `up` reads it when the state changes."""
     import frostline_runs as FRU
     app_run = s.get('app_run') or own_app_run(s)
+    if died := FRU.phone_died(s, app_run):   # not the app's doing, and nothing is left that a relaunch could use
+        update(state='failing', reason=died[1], failure_kind=died[0],
+               failure_next='frostline autopsy   (what ended the phone); then frostline up starts a new one')
+        stop_run(s, proc)
+        return _supervise_end(s, proc, stop_file, update, terminal_state='failed') or 8
     try:
         exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid))
     except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor

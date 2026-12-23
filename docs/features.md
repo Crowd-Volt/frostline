@@ -448,6 +448,9 @@ frostline report --out /tmp    # one file to attach to a bug report
 
 `report` writes a file and sends nothing. Read it before you share it: it can hold pictures of your app.
 
+When an app ends right at its start, the run also keeps the screen as the app left it, `last-picture.png`. `up` and `autopsy` name it.
+It stays in the run's folder and goes when the run goes; `report` does not take it.
+
 **Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
 
 ```sh

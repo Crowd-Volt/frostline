@@ -2,11 +2,13 @@
 and answered after 120 s "its unit stopped"; the app had been dead after 0.1 s (MEASURED 12-23, proof train, a React Native app).
 Run: python3 -m unittest canon/stack/tools/tests/test_up_app_ends_early.py"""
 
+import json
 import os
 import sys
 import tempfile
 import unittest
 from argparse import Namespace
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -72,6 +74,20 @@ class HowItEnded(unittest.TestCase):
         got = self.ended((LAUNCHED + bad_pointer + END).format(pid=41))
         self.assertEqual(got["fault_at"], "in a call from EndsEarly+0x1108")
 
+    def test_the_calls_of_another_thread_are_not_the_crash_s(self) -> None:
+        other = FAULT_BELOW.replace("tid={pid} what=f", "tid=99 what=f")
+        got = self.ended((LAUNCHED + other + END).format(pid=41))
+        self.assertNotIn("fault_at", got)
+
+    def test_words_long_before_a_crash_are_not_about_it(self) -> None:
+        caught = "Unhandled JS Exception: a picture did not load\n"
+        many = caught + "a line of the app\n" * 30
+        got = self.ended((LAUNCHED + many + FAULT + END).format(pid=41))
+        self.assertNotIn("abort_reason", got)
+        frames = "darling: native-fault-frame tid=41 frame=1 fp=0x1 lr=0x2\n" * 32
+        got = self.ended((LAUNCHED + caught + frames + FAULT + END).format(pid=41))
+        self.assertEqual(got["abort_reason"], caught.strip())
+
     def test_no_call_with_a_name_of_its_own_is_no_place(self) -> None:
         nameless = FAULT_BELOW.replace("image=EndsEarly", "image=anon")
         got = self.ended((LAUNCHED + nameless + END).format(pid=41))
@@ -106,6 +122,8 @@ class UpLooksForTheApp(unittest.TestCase):
         self.now, self.t0 = 100.0, 100.0
         self.dead: dict[int, float] = {}  # pid: when it ended
         self.starts: list[tuple[float, int]] = []  # when a pid is in the receipt
+        self.oom = False
+        self.result: dict[str, Any] = {}  # what the runner wrote of this launch
         self.s = {"id": "s1", "frames": str(self.root), "app_seconds": 60}
         self.enterContext(
             mock.patch.object(core.time, "time", side_effect=lambda: self.now)
@@ -132,6 +150,11 @@ class UpLooksForTheApp(unittest.TestCase):
             return None
         return pid if self.now < self.dead.get(pid, float("inf")) else None
 
+    def unit_oom(self, _s: dict[str, Any], update: Callable[..., None]) -> bool:
+        if self.oom:
+            update(reason=FRU.OOM_REASON)
+        return self.oom
+
     def wait(self) -> int | None:
         with mock.patch.object(core, "DEVICE", None):
             return core._wait_app_ready(
@@ -157,6 +180,12 @@ class UpLooksForTheApp(unittest.TestCase):
         self.assertIsNone(self.wait())
         self.assertGreaterEqual(self.now, 220)
 
+    def test_an_app_that_is_away_twice_for_a_moment_has_not_ended(self) -> None:
+        self.starts = [(100.25, 41), (101.0, 42), (106.75, 43)]
+        self.dead = {41: 100.3, 42: 106.0}
+        self.assertIsNone(self.wait())
+        self.assertGreaterEqual(self.now, 220)
+
     def test_before_there_is_an_app_nothing_has_ended(self) -> None:
         self.assertIsNone(self.wait())
         self.assertGreaterEqual(self.now, 220)
@@ -166,9 +195,12 @@ class UpLooksForTheApp(unittest.TestCase):
         self.watch.ready.side_effect = lambda: 1.0 if self.now >= 100.75 else None
         self.assertIsNone(self.wait())
 
-    def supervise(self, *, stop: bool = False) -> list[dict[str, Any]]:
+    def supervise(
+        self, *, stop: bool = False, died: tuple[str, str] | None = None
+    ) -> list[dict[str, Any]]:
         app_run = self.root / "app"
-        app_run.mkdir()
+        app_run.mkdir(exist_ok=True)
+        (app_run / "result.json").write_text(json.dumps(self.result))
         (app_run / "stderr.log").write_text((LAUNCHED + FAULT + END).format(pid=41))
         if stop:
             (self.root / "stop").touch()
@@ -183,12 +215,19 @@ class UpLooksForTheApp(unittest.TestCase):
             mock.patch.object(core, "_claim_bound_check"),
             mock.patch.object(core.SS, "boot_write"),
             mock.patch.object(core, "supervise_tail", return_value=0) as tail,
+            mock.patch.object(FRU, "unit_oom", side_effect=self.unit_oom),
+            mock.patch.object(core, "stop_run") as stop_run,
+            mock.patch.object(core, "_supervise_end", return_value=0) as end,
             mock.patch.object(core, "DEVICE", None),
         ):
-            core._supervise_app_ready(
+            code = core._supervise_app_ready(
                 self.s, self.proc, self.root / "stop", update, self.root, float("inf")
             )
-        tail.assert_called_once()
+        if died:
+            self.assertEqual(code, 8)
+            stop_run.assert_called_once()
+            self.assertEqual(end.call_args.kwargs, {"terminal_state": "failed"})
+        self.assertEqual(tail.call_count, 0 if died else 1)
         return [dict(call.kwargs) for call in update.call_args_list]
 
     def test_the_record_says_all_of_it_in_one_write(self) -> None:
@@ -202,6 +241,36 @@ class UpLooksForTheApp(unittest.TestCase):
         self.assertEqual(said["app_exit"]["pid"], 41)
         self.assertIs(said["app_exit"]["verified"], True)
         self.assertEqual(said, updates[-1])
+
+    def test_a_phone_that_died_as_a_whole_is_not_the_app_s_crash(self) -> None:
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        server = {"exit_signal": "SIGKILL", "t_run_s": 6.3, "generation": 1}
+        for kind, why in (
+            ("server-died", "darlingserver died (SIGKILL) 6.3 s into generation 1"),
+            ("out-of-memory", FRU.OOM_REASON),
+        ):
+            with self.subTest(kind):
+                self.now = 100.0
+                self.oom = kind == "out-of-memory"
+                self.result = {} if self.oom else {"server_death": server}
+                updates = self.supervise(died=(kind, why))
+                self.assertFalse(any("app_exit" in row for row in updates))
+                self.assertEqual(
+                    (
+                        updates[-1]["state"],
+                        updates[-1]["reason"],
+                        updates[-1]["failure_kind"],
+                    ),
+                    ("failing", why, kind),
+                )
+                self.assertNotIn("relaunch", updates[-1]["failure_next"])
+
+    def test_a_log_that_cannot_be_read_does_not_stop_the_supervisor(self) -> None:
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        with mock.patch.object(FRU, "app_exit", side_effect=UnicodeError("the app")):
+            said = self.supervise()[-1]
+        self.assertEqual(said["app_exit"]["read_error"], "UnicodeError")
+        self.assertIn("right after its first picture", said["reason_ui"])
 
     def test_a_test_runner_that_ends_is_no_crash(self) -> None:
         self.s["xct"] = "/run/xct.json"

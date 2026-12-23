@@ -306,7 +306,7 @@ class WaitArgs:
         dest="cond",
         nargs="+",
         metavar="CONDITION",
-        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due)",
+        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due). first-ui and ready end at once, as up does (launch-failed, exit 8), when the app of that start has ended or drew nothing in its time",
     )
     timeout: float | str | None = flag(
         None,
