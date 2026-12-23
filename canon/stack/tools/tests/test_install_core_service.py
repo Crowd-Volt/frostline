@@ -520,6 +520,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         team: dict[str, list[dict[str, object]] | str] | None = None,
         units_up: bool = False,
         registry: str | None = None,
+        alone: dict[str, list[dict[str, object]] | str] | None = None,
         setup_stuck: bool = False,
         record: str = "",
     ) -> tuple[int, list[str], str]:
@@ -527,7 +528,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
         empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr). TEAM: the
         team registry's other members, each one's `device list` answering its rows (then nothing); their calls are logged
-        "MEMBER: argv". REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
+        "MEMBER: argv". ALONE: the same for accounts with their own Frostline on a machine without a team.
+        REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
         has no account on the box. RECORD: the first setups an earlier guard ended (FIRST_SETUP_STOPPED); whether a record is
         left after the call is in self.record_left. The kit's own directory is "KIT" in the calls."""
 
@@ -561,14 +563,17 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             registry_file = Path(d, "team.json")
             if team is not None:
                 registry_file.write_text(json.dumps({"members": ["me", *team]}))
-                for member, member_rows in team.items():
-                    Path(d, member).mkdir()
-                    Path(d, member, "list0").write_text(
-                        member_rows
-                        if isinstance(member_rows, str)
-                        else json.dumps({"devices": member_rows})
-                    )
-                    Path(d, member, "list1").write_text("")
+            Path(d, "others").write_text(
+                "".join(f"{n} 2000 {d}/home-{n}/s\n" for n in alone or ())
+            )
+            for member, member_rows in {**(team or {}), **(alone or {})}.items():
+                Path(d, member).mkdir()
+                Path(d, member, "list0").write_text(
+                    member_rows
+                    if isinstance(member_rows, str)
+                    else json.dumps({"devices": member_rows})
+                )
+                Path(d, member, "list1").write_text("")
             if registry is not None:
                 registry_file.write_text(registry)
             if docs is not None:
@@ -606,7 +611,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
                 'doit() { shift; "$@" || exit 1; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
-                "STANDBY_SETTLE_S=0\n"
+                "STANDBY_SETTLE_S=0 STORE_VIEWS=/views\n"
+                'others_here() { cat "$DIR/others"; }\n'
                 + shell_function("guard_accounts")
                 + shell_function("device_rows")
                 + shell_function("first_setup_stopped")
@@ -1276,12 +1282,28 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(calls[-1], "HOLD")
 
+    def test_without_a_team_the_other_accounts_devices_refuse_it_too(self) -> None:
+        """12-23, release 0.2.0: a second account's install did not see the first one's phone, and took its store file away under it"""
+        up: list[dict[str, object]] = [
+            {"device": "d1", "session": "s1", "standby": False}
+        ]
+        rc, calls, err = self.stop([], alone={"ana": up})
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "1 device is up (device/session ana:d1/s1): as ana run frostline down --all, then this installer again",
+            err,
+        )
+        self.assertFalse([c for c in calls if "HOLD" in c or " down " in c], calls)
+        rc, calls, _ = self.stop([], alone={"ana": []})
+        self.assertEqual(rc, 0)
+        self.assertTrue([c for c in calls if c.startswith("ana: ")], calls)
+
     def test_an_unreadable_registry_refuses(self) -> None:
         for text in ("{", json.dumps({"members": ["me", "m 2;x"]})):
             rc, calls, err = self.stop([], registry=text)
             self.assertEqual(rc, 1, text)
             self.assertNotIn("HOLD", calls)
-            self.assertIn("the members' devices could not be counted", err)
+            self.assertIn("their devices could not be counted", err)
 
     def test_the_devices_check_runs_before_anything_is_changed(self) -> None:
         """`frostline update` runs the active kit's installer with --devices-check (as root) before it hands off: that mode is

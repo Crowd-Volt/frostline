@@ -67,8 +67,12 @@ def function() -> str:
 
 class Uninstall(unittest.TestCase):
     def run_uninstall(
-        self, active: Sequence[str], present: Sequence[str] = PRESENT
+        self,
+        active: Sequence[str],
+        present: Sequence[str] = PRESENT,
+        others: str = "true",
     ) -> tuple[str, list[str], list[str]]:
+        """OTHERS: what others_here runs, the other accounts that have Frostline on this machine"""
         t = Path(self.enterContext(tempfile.TemporaryDirectory()))
         units, act, calls, left = t / "units", t / "active", t / "calls", t / "left"
         units.write_text("".join(u + "\n" for u in list(present) + DEVICE))
@@ -80,6 +84,7 @@ class Uninstall(unittest.TestCase):
             f"UNITS={units} ACTIVE={act} CALLS={calls} LEFT={left}\n"
             "ACCOUNT=alice ACCOUNT_UID=1001 PREFIX=/opt/frostline STATE=/home/alice/.local/state/frostline\n"
             + FAKE_SYSTEMCTL
+            + f"others_here() {{ {others}; }}\n"
             + function()
             + "uninstall_account\n"
         )
@@ -100,6 +105,20 @@ class Uninstall(unittest.TestCase):
             self.assertIn("disable " + u, calls)
             self.assertIn("rm -f /etc/systemd/user/" + u, calls)
         self.assertNotIn("still running", out)
+
+    def test_the_unit_files_stay_while_another_account_has_frostline(self) -> None:
+        """/etc/systemd/user is the machine's: without its files the other account's core never starts again"""
+        two = r"printf 'ana 1002 /home/ana/s\ncy 1003 /home/cy/s\n'"
+        for others, named in ((two, "ana, cy"), ("return 1", "could not be read")):
+            out, still, calls = self.run_uninstall(PRESENT[:2] + DEVICE, others=others)
+            self.assertEqual(still, [])
+            for u in PRESENT:
+                self.assertIn("disable " + u, calls)
+            self.assertEqual(
+                [c for c in calls if c.startswith("rm ")],
+                ["rm -f /etc/frostline/core-switch.lock"],
+            )
+            self.assertRegex(out, f"the unit files stay for .*{named}")
 
     def test_a_box_without_some_units_still_stops_the_rest(self) -> None:
         """a box installed before readahead, serve or the brokers existed has no such unit files: one call naming all of

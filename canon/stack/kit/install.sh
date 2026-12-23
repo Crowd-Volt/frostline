@@ -317,18 +317,40 @@ STANDBY_SETTLE_S=3   # between a round of downs and the next read; at most 4 rou
 # installing account's: an admin's update replaced the kit under a member's parked devices. Every account in the team registry
 # (/etc/frostline/team.json, the arbiter's) is read too, each as itself. guard_accounts prints "ACCOUNT UID STATE" for the account
 # the kit runs as, then for each other member with an account on this box (one without has no devices); 1 when the registry cannot
-# be read (the caller refuses: the members' devices could not be counted).
+# be read (the caller refuses: the members' devices could not be counted). Without a team the others are the accounts that installed
+# Frostline for themselves (others_here): they share the kit, the store and the unit files with this one just the same.
 TEAM_JSON=/etc/frostline/team.json
+STORE_VIEWS=/var/lib/frostline-store.a
 TEAM_MEMBERS_PY='import json, re, sys
 word = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*").fullmatch
 for m in json.load(open(sys.argv[1]))["members"]:
     if not (isinstance(m, str) and word(m)):
         sys.exit("not an account name: %r" % (m,))
     print(m)'
+# VIEWS/UID.name (root's) names each account that ever had a view of the store. It has Frostline while its core's socket is wanted: an
+# uninstall takes that link away and leaves the rest. An account that is gone, or whose uid is somebody else's now, has none.
+OTHERS_HERE_PY='import os, pwd, sys
+views, but = sys.argv[1], int(sys.argv[2])
+for f in sorted(os.listdir(views)):
+    uid, dot, rest = f.partition(".")
+    if not (uid.isdigit() and rest == "name") or int(uid) == but:
+        continue
+    with open(os.path.join(views, f)) as t:
+        name = t.read(256).strip()
+    try:
+        a = pwd.getpwnam(name)
+    except KeyError:
+        continue
+    if a.pw_uid == int(uid) and os.path.lexists(os.path.join(a.pw_dir, ".config/systemd/user/sockets.target.wants/frostline-core.socket")):
+        print(a.pw_name, a.pw_uid, os.path.join(a.pw_dir, ".local/state/frostline"))'
+others_here() {   # others_here UID: "ACCOUNT UID STATE" for every other account with its own Frostline; 1 when that cannot be read
+  [ -d "$STORE_VIEWS" ] || return 0
+  timeout -k 2 10 python3 -I -c "$OTHERS_HERE_PY" "$STORE_VIEWS" "$1"   # a home on a server that does not answer ends it
+}
 guard_accounts() {
   local members acct uid
   printf '%s %s %s\n' "$RUN_ACCOUNT" "$RUN_UID" "$RUN_STATE"
-  [ -f "$TEAM_JSON" ] || return 0
+  [ -f "$TEAM_JSON" ] || { others_here "$RUN_UID" || return 1; return 0; }
   members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$TEAM_JSON") || return 1
   while IFS= read -r acct; do
     [ -n "$acct" ] && [ "$acct" != "$RUN_ACCOUNT" ] || continue
@@ -374,7 +396,7 @@ if [ -L "$new" ]; then rm -- "$new" || exit 1; fi
 if [ -d "$o" ]; then mv -T -- "$o" "$new"; fi'
 move_runner_state() {   # move_runner_state check|move
   local accounts acct uid st
-  accounts=$(guard_accounts) || { echo "the team registry $TEAM_JSON could not be read" >&2; return 1; }
+  accounts=$(guard_accounts) || { echo "the accounts that have Frostline here could not be read ($TEAM_JSON or $STORE_VIEWS)" >&2; return 1; }
   while read -r acct uid st; do
     [ -n "$acct" ] || continue
     [ -z "$OLD_STATE" ] || [ "$st" != "$OLD_STATE" ] || continue   # the old layout's state is left as it is
@@ -449,9 +471,9 @@ for line in open(sys.argv[1]):
         print(line.rstrip())' "$FIRST_SETUP_STOPPED") || return 0
   if [ -n "$left" ]; then ( umask 077; printf '%s\n' "$left" > "$FIRST_SETUP_STOPPED" ); else rm -f -- "$FIRST_SETUP_STOPPED"; fi
 }
-team_sync() {   # every member's core, serve and brokers on the kit now active, and its first setup started (the arbiter's team.sync)
-  local out rc=0
-  out=$(python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync) || rc=$?
+team_sync() {   # team_sync [ACCOUNT...]: every member's core, serve and brokers on the kit now active, and its first setup started (the
+  local out rc=0   # arbiter's team.sync); without a team, those of the accounts named
+  out=$(python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync "$@") || rc=$?
   printf '%s\n' "$out"
   [ "$rc" = 0 ] || return "$rc"
   printf '%s\n' "$out" | tail -n 1 | python3 -I -c 'import json, sys; sys.stdout.write(", ".join(json.load(sys.stdin).get("silent") or []))' > "$WORK/silent" || true
@@ -481,7 +503,7 @@ first_setup_ended() {   # first_setup_ended UID: 0 once the account's first-setu
 stop_free_standbys() {   # every account's free standbys and kit warm-ups ended; 1, with the devices still up named, when any account has one
   local accounts acct uid st rows free kit up d s n round quiet member deadline all='' who='' shown=''
   local -A first
-  accounts=$(guard_accounts) || { first_setup_again; echo "the team registry $TEAM_JSON could not be read, so the members' devices could not be counted (the core was not touched)" >&2; return 1; }
+  accounts=$(guard_accounts) || { first_setup_again; echo "the accounts that have Frostline here could not be read ($TEAM_JSON or $STORE_VIEWS), so their devices could not be counted (the core was not touched)" >&2; return 1; }
   while read -r acct uid st <&4; do   # pass 1: read only
     member=member; [ "$acct" != "$RUN_ACCOUNT" ] || member=''
     rows=$(device_rows "$acct" "$uid" "$st" $member); first[$acct]=$rows
@@ -712,15 +734,18 @@ if { [ "$OLD_LAYOUT" = 1 ] && getent group frostline-users >/dev/null 2>&1; } \
 ACCOUNT_UNITS='frostline-core.socket frostline-core.service frostline-gc.timer frostline-gc.service frostline-readahead.service
   frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service frostline-forward-broker.socket frostline-forward-broker.service'
 uninstall_account() {
-  local u left
+  local u left others
+  others=$(others_here "$ACCOUNT_UID" 2>/dev/null | cut -d' ' -f1 | paste -sd, -) || others='other accounts (they could not be read)'
   user_ctl stop 'ios-linux-app-*.service' 'frostline-helper-*.scope' >/dev/null 2>&1 || true
   for u in $ACCOUNT_UNITS; do user_ctl disable --now "$u" >/dev/null 2>&1 || true; done
   user_ctl kill frostline-core.service >/dev/null 2>&1 || true   # KillMode=process: a stop leaves its workers (readahead, a supervisor) running
-  for u in $ACCOUNT_UNITS; do rm -f "/etc/systemd/user/$u"; done
+  # the unit files are the machine's: they go with the last account that has Frostline
+  [ -n "$others" ] || for u in $ACCOUNT_UNITS; do rm -f "/etc/systemd/user/$u"; done
   rm -f /etc/frostline/core-switch.lock
   user_ctl daemon-reload >/dev/null 2>&1 || true
   left=$(user_ctl list-units --no-legend --plain --state=active 'frostline-*' 'ios-linux-app-*' 2>/dev/null | awk '{printf "%s ", $1}') || left=''
-  echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units removed"
+  if [ -n "$others" ]; then echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units are off; the unit files stay for ${others//,/, }"
+  else echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units removed"; fi
   [ -z "$left" ] || echo "install.sh: still running for $ACCOUNT: $left(systemctl --user stop them as $ACCOUNT)"
   echo "install.sh: these stay; docs/install.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
     "/etc/frostline (with the warm pool's policy folder pool/), the kits ($PREFIX, ${PREFIX}-kits), the compiler lane copy (/opt/frostline-toolchain), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
@@ -749,51 +774,12 @@ case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!'
 LOG=/var/log/frostline-install.log
 if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
 
-# A second account's own install, on a machine where another one has Frostline: refused before anything is written or stopped, --force
-# included. The install replaces the shared store's machine.json under the first account's running core, which holds the old file, so
-# each launch of the first account is refused until its core starts again (MEASURED 12-23 with 0.2.0: also by an install that itself
-# failed after 12 s). `frostline team add` gives a person a place without that. An account that had Frostline here before goes on:
-# this is its update. So does a team's member, and any account when the first one is gone or uninstalled its Frostline.
-FIRST_ACCOUNT_PY='
-import os, pwd, sys
-views, me = sys.argv[1:3]
-STATE = ".local/state/frostline/control-socket/tap-state.sqlite"   # there once the account core ran
-WANTED = ".config/systemd/user/sockets.target.wants/frostline-core.socket"   # gone after its --uninstall
-def has(account, *names):
-    return all(os.path.lexists(os.path.join(account.pw_dir, n)) for n in names)
-def accounts():
-    for f in sorted(os.listdir(views)):
-        uid, dot, rest = f.partition(".")
-        if not (uid.isdigit() and rest == "name"):
-            continue
-        with open(os.path.join(views, f)) as t:
-            name = t.read(256).strip()
-        try:
-            a = pwd.getpwnam(name)
-        except KeyError:
-            continue
-        if a.pw_uid == int(uid):   # not a uid given to somebody else since
-            yield a
-mine = pwd.getpwnam(me)
-if not has(mine, STATE):
-    for a in accounts():
-        if a.pw_uid != mine.pw_uid and has(a, STATE, WANTED):
-            print(a.pw_name)
-            break
-'
-first_account() {   # first_account VIEWS TEAM_JSON: the account whose Frostline this install would stop; nothing when there is none
-  local members
-  if [ -f "$2" ] && members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$2" 2>/dev/null) && grep -qxF -- "$ACCOUNT" <<< "$members"; then return 0; fi
-  python3 -I -c "$FIRST_ACCOUNT_PY" "$1" "$ACCOUNT" 2>/dev/null
-}
-FIRST=$(first_account /var/lib/frostline-store.a "$TEAM_JSON") || FIRST=""   # no such folder: a first install
-if [ -n "$FIRST" ] && [ "$MODE" = install ]; then
-  echo "  ${R}${BADM}${N} ${B}$FIRST has Frostline on this machine${N}, and an install for $ACCOUNT as well would stop $FIRST's phones. Nothing was changed."
-  if [ -f "$TEAM_JSON" ]; then echo "    ${D}Next:${N} this machine has a team: sudo frostline team add $ACCOUNT"
-  else
-    echo "    ${D}Next:${N} make it a machine for several people. $FIRST runs, once:  curl -fsSL https://frostline.sh | bash -s -- --team"
-    echo "          then, for each person:  sudo frostline team add $ACCOUNT   (docs/team.md)"
-  fi
+# On a team machine an account outside the team starts no phone (the arbiter refuses it), so its own install says what gives it a place.
+# One that has Frostline here already goes on: this is its update.
+if [ "$MODE" = install ] && [ -f "$TEAM_JSON" ] && members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$TEAM_JSON" 2>/dev/null) \
+   && ! grep -qxF -- "$ACCOUNT" <<< "$members" && [ ! -L "$ACCOUNT_HOME/.config/systemd/user/sockets.target.wants/frostline-core.socket" ]; then
+  echo "  ${R}${BADM}${N} ${B}$ACCOUNT is not on this machine's team${N}. Nothing was changed."
+  echo "    ${D}Next:${N} sudo frostline team add $ACCOUNT   (docs/team.md)"
   exit 1
 fi
 
@@ -1793,7 +1779,6 @@ if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/fr
   elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
-[ -z "$FIRST" ] || bad "another account" "$FIRST has Frostline on this machine: an install for $ACCOUNT is refused"
 KIT_SHA=""; KIT_VER=""; KIT_DIR=0; KIT_FROM=""; KIT_COPY_DIR=""
 # private_kit_copy TAR: the installer reads the kit archive only from its own copy in a folder of its own (0700), made once: the
 # hash, the member list and the unpack all read that copy. An archive that more accounts than root and the caller can change (it or
@@ -3459,9 +3444,13 @@ fi
 
 # A failed Self-test moves no running member onto the new kit and makes no new team box; both wait for an install that passes it.
 # The shared user units and the wrapper already name the new kit, so a member's next login or a reboot starts it there.
-MEMBERS_MOVE=1
+MEMBERS_MOVE=1; OTHERS=''
+if [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
+  OTHERS=$(others_here "$ACCOUNT_UID" | cut -d' ' -f1) || warn "other accounts" "who else has Frostline here could not be read: their cores keep the old kit until they start again"
+fi
 if [ "${SELFTEST_FAILED:-0}" != 0 ] && [ "$PHASE" = apply ]; then
   MEMBERS_MOVE=0
+  [ -z "$OTHERS" ] || warn "other accounts" "the running cores of ${OTHERS//$'\n'/, } are not restarted on this kit (the self-test failed); a reboot or a core restart moves them"
   if [ -f /etc/frostline/team.json ]; then
     warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot moves them"
   elif [ "$TEAM" = 1 ] && [ ! -f /etc/frostline/team.json ]; then
@@ -3472,8 +3461,11 @@ fi
 # new kit's views and shared cache in the background. After setup: the installing account's own `frostline setup` holds the cache lock.
 if [ "$MEMBERS_MOVE" = 1 ] && [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
   doit "The members' cores and serves" team_sync
-  [ ! -s "$WORK/silent" ] || warn "team members" "the systemd of $(cat -- "$WORK/silent") did not answer: Frostline tries again for 30 minutes, a reboot helps too"
+elif [ "$MEMBERS_MOVE" = 1 ] && [ -n "$OTHERS" ]; then
+  mapfile -t others <<< "$OTHERS"
+  doit "The cores of ${OTHERS//$'\n'/, }" team_sync "${others[@]}"
 fi
+[ ! -s "$WORK/silent" ] || warn "team members" "the systemd of $(cat -- "$WORK/silent") did not answer: Frostline tries again for 30 minutes, a reboot helps too"
 # A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
 # are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.
 if [ "$MEMBERS_MOVE" = 1 ] && [ "$TEAM" = 1 ] && [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
