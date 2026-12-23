@@ -477,6 +477,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
 	answer := saved.tell(plain(finished))
+	if filed != nil {
+		tellCleared(answer, filed.Cleared)
+	}
 	if f := wrongApp(answer, filed); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
@@ -758,11 +761,12 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	}
 	mark := ups.restarting(tgt.Device) // from here a `down` of the device calls a restart off
 	defer ups.restarted(mark, nil)
+	cleared := ""
 	file := func() *service.Failure {
 		upload := ports.BootSpec{App: args.App}
 		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
 		if failed == nil {
-			spec.AppPath, spec.AppBuild = filed.Path, filed.Build
+			spec.AppPath, spec.AppBuild, cleared = filed.Path, filed.Build, cmp.Or(filed.Cleared, cleared)
 		}
 		return failed
 	}
@@ -798,7 +802,9 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	if h.Add != nil {
 		h.stampLaunch(ctx, h.Add.Store, cmp.Or(tgt.Device, soloKey), "", spec.AppPath)
 	}
-	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, plain(res)), relaunchLines)
+	answer := plain(res)
+	tellCleared(answer, cleared)
+	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, answer), relaunchLines)
 }
 
 // relaunchLines is frostline_human.RENDER.relaunch (no colour).
@@ -858,7 +864,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	rel := lifecycle.NamespacedApp(stem, "", false)
 	_, exists := h.Store.Existing(rel)
 	noRoom := func(err error) *service.Failure {
-		refused := h.noRoom(ctx, c, err)
+		refused := stageRoomRefusal(err)
 		said := map[string]any{"next": refused.Next}
 		if refused.Why != "" {
 			said["why"] = refused.Why
@@ -879,6 +885,11 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return nil, uploadFailure(err)
 	}
 	defer func() { _ = staged.Close() }()
+	defer func() {
+		if filed != nil {
+			filed.Cleared = held.cleared
+		}
+	}()
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
 		return same, nil
 	}

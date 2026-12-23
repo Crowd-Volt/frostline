@@ -112,8 +112,10 @@ func (r Runtime) WayOut(ctx context.Context, as ports.RunAs, free, want uint64) 
 		return ports.WayOut{}, err
 	}
 	var out ports.WayOut
-	if err := field(obj, "why", &out.Why); err != nil {
-		return ports.WayOut{}, err
+	for name, to := range map[string]*string{"cleared": &out.Cleared, "why": &out.Why} {
+		if err := field(obj, name, to); err != nil {
+			return ports.WayOut{}, err
+		}
 	}
 	return out, field(obj, "next", &out.Next)
 }

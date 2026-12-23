@@ -376,15 +376,31 @@ class State(unittest.TestCase):
 
     def test_the_way_out_of_a_full_disk_is_the_launch_floors_own(self) -> None:
         asked = []
+        passes: list[dict[str, float]] = []
+        done: dict[str, object] = {"ran": False, "skipped": "ran 9 s ago"}
+
+        def auto_gc(**bounds: float) -> dict[str, object]:
+            passes.append(bounds)
+            return done
 
         def way_out(free: float, need: float) -> tuple[str, str]:
             asked.append((free, need))
             return "Can go: 3.1 GB shared caches no kit uses.", "frostline gc --yes"
 
-        out, _ = ask(
-            "state", "state.way-out", {"free_gb": 8.6, "want_gb": 12}, _way_out=way_out
-        )
+        def way(**spec: object) -> dict[str, object]:
+            return ask(
+                "state",
+                "state.way-out",
+                spec,
+                _way_out=way_out,
+                auto_gc=auto_gc,
+                _state_free_gb=lambda: 9.1,
+            )[0]
+
+        out = way(free_gb=8.6, want_gb=12)
         self.assertEqual(asked, [(8.6, 12.0)])
+        self.assertEqual(out["cleared"], "")
+        self.assertEqual(passes, [{"budget_s": 5.0}], "a launch's own bound")
         self.assertEqual(out["why"], "Can go: 3.1 GB shared caches no kit uses.")
         self.assertEqual(out["next"], "frostline gc --yes")
         for spec in (
@@ -393,7 +409,23 @@ class State(unittest.TestCase):
             {"free_gb": 8, "want_gb": True},
         ):
             with self.subTest(spec=spec), self.assertRaises(F.Fail):
-                ask("state", "state.way-out", spec, _way_out=way_out)
+                way(**spec)
+        self.assertEqual(len(passes), 1, "a request that is refused clears nothing")
+        rows: tuple[tuple[dict[str, object], str], ...] = (
+            (
+                {"removed_count": 2, "freed_bytes": 5e8},
+                "2 old run and launch records (0.5 GB)",
+            ),
+            ({"removed_count": 0, "freed_bytes": 2e8}, "old logs (0.2 GB)"),
+            (
+                {"freed_bytes": 0, "session_data": {"removed_count": 3}},
+                "the saved data of 3 ended agent sessions",
+            ),
+        )
+        for done, said in rows:
+            with self.subTest(done=done):
+                self.assertEqual(way(free_gb=8.6, want_gb=12)["cleared"], said)
+                self.assertEqual(asked[-1], (9.1, 12.0), "the disk is read again")
 
     def test_doctor_takes_no_words(self) -> None:
         with self.assertRaises(F.Fail):
