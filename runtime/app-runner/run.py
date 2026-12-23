@@ -411,7 +411,10 @@ def prebuilt_unnorm_arg(a, roots):
 APP_CODE_PIECES = {'log_objects.m': ['-fobjc-arc', '-fblocks', '-O2'], 'swift_deadline.m': ['-fblocks', '-O0']}
 # Pieces for what a process shows or what a look reads of it: in FrostlineHostedTree.dylib only, which every process with a screen loads, an extension too.
 APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gradient_space.m': ['-fobjc-arc', '-fblocks', '-O2'],
-                     'rb_shadow_guard.m': ['-fobjc-arc', '-fblocks', '-O2']}
+                     'rb_shadow_guard.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     # on a phone without Metal: Core Image on the CPU, large OpenGL textures, OpenGL at the edge of the screen
+                     'ci_context.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gl_clip_edge.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     'gl_texture_limit.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-deprecated-declarations']}
 
 
 def observer_addition_sources(src):
@@ -5928,6 +5931,9 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_RB_MIN_SCALE', '0', ('app', 'hosted')),   # rb_shadow_guard.m: every shadow is drawn, however small its shape
     ('FROSTLINE_SW_BENT', '0', ('DisplayHost',)),   # sw_minify.h: content under displacementMap (a glass tab bar's moving drop) is dropped
     ('FROSTLINE_SW_OPACITY_PAIR', '0', ('DisplayHost',)),   # sw_opacity_pair.h: a layer under opacityPair (the pill of a glass tab bar) is dropped
+    ('FROSTLINE_CI_CPU_FALLBACK', '0', ('app', 'hosted')),   # ci_context.m: no CIContext without a GPU
+    ('FROSTLINE_GL_TEXLIMIT', '0', ('app', 'hosted')),   # gl_texture_limit.m: an OpenGL texture above the limit fails
+    ('FROSTLINE_GL_CLIP_EDGE', '0', ('app', 'hosted')),   # gl_clip_edge.m: OpenGL loses a polygon at the edge of the screen
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
 # rest beat under 1000 ms to 1000, and the design names 0 as the off value; before, a caller's 0 was dropped on the installed route.
