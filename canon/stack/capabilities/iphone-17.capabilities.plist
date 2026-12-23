@@ -39,6 +39,8 @@
 		<false/>
 		<key>DeviceSupportsEnhancedMultitasking</key>
 		<false/>
+		<key>GPSCapability</key>
+		<true/>
 		<key>HEVCDecoder8bitSupported</key>
 		<true/>
 		<key>HasThinBezel</key>
