@@ -1,4 +1,4 @@
-// D390: which files mldr's tpidrro_prebind accepts, and how much of them it reads. run_tpidrro_file_uuid_test.sh compiles the
+// D391: which files mldr's tpidrro_prebind accepts, and how much of them it reads. run_tpidrro_file_uuid_test.sh compiles the
 // tree's real mldr elfcalls/tpidrro.c into this file. Each case writes a small arm64 Mach-O file below a scratch runtime root,
 // maps it private r-x as the loader does, and calls tpidrro_prebind with rows of up to three builds for that one path. read and
 // pread are counted, so a case can require that the file was read whole once, and not at all for a row of another build.
@@ -166,13 +166,13 @@ static void check(const char* name, struct result r, int bound, size_t least, si
 // names_another_build may refuse only what macho_matches refuses: headers with random damage
 static void never_stricter(void)
 {
-#ifndef WITHOUT_D390
+#ifndef WITHOUT_D391
 	struct tpidrro_pin_image pin = { .filetype = 6 };
 	int fd = memfd_create("header", MFD_CLOEXEC), refused = 0, wrong = 0;
 	enum { ROUNDS = 40000, HEAD = 4096 };
 
 	memcpy(pin.uuid, B, 16);
-	srand(390);
+	srand(391);
 	for (int i = 0; i < ROUNDS; i++)
 	{
 		uint64_t text;

@@ -1,6 +1,6 @@
 """A process start reads and hashes a pinned file once, however many runtime builds the TPIDRRO table holds.
 
-mldr (D390) refuses a row by the UUID in the file's own header before it reads the file whole. That makes one hash of it only
+mldr (D391) refuses a row by the UUID in the file's own header before it reads the file whole. That makes one hash of it only
 while no two builds pin the same path with the same UUID; canon/darling/tests/run_tpidrro_file_uuid_test.sh tests mldr itself
 when a core is built."""
 

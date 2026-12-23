@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# D390: mldr reads and hashes a pinned image's file once per process start, however many runtime builds the table holds: a row
+# D391: mldr reads and hashes a pinned image's file once per process start, however many runtime builds the table holds: a row
 # of another build is refused by the file's own LC_UUID, before the file is read whole. What is accepted stays the same: the
 # pinned UUID with other bytes is still refused by its SHA-256. tpidrro_file_uuid_probe.c compiles the tree's own mldr
-# elfcalls/tpidrro.c and calls tpidrro_prebind on Mach-O files it writes and maps itself. On a tree without D390
+# elfcalls/tpidrro.c and calls tpidrro_prebind on Mach-O files it writes and maps itself. On a tree without D391
 # one-build-of-three fails (three whole reads instead of one).
 set -euo pipefail
 darling=$(realpath "${1:?usage: run_tpidrro_file_uuid_test.sh DARLING_TREE}")
