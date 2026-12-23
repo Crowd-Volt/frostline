@@ -245,7 +245,7 @@ int main(int argc, char **argv) {
         kids(root, two, 2);
         C[0] = (ctx){5, 1, root, 1}; table(&C[0], 16);
         uint32_t ids[] = {5, 9};
-        if (!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbflip") || !strcmp(argv[2], "gbflags") || !strcmp(argv[2], "gboff") || !strcmp(argv[2], "gbgone")) {
+        if (!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbflip") || !strcmp(argv[2], "gbflags") || !strcmp(argv[2], "gboff") || !strcmp(argv[2], "gbgone") || !strcmp(argv[2], "gbalso")) {
             /* a portal whose source comes later in the walk (C9) */
             uint8_t *h = handle(src), *nd = tput(&C[0], R, h);
             for (int i = 1; i <= 40 && strcmp(argv[2], "gbgone"); i++) tput(&C[0], R + 0x30 * (uint64_t)i, handle(layer(1, 1, 2, 2)));
@@ -263,6 +263,9 @@ int main(int argc, char **argv) {
             if (!strcmp(argv[2], "gboff")) {   /* off: a match animation is cut 'anim-kind' as before */
                 Q.res = 0; double pt[2] = {0, 0}; uint8_t *an[1] = {match_move(R, 5, 0, 2, pt, 0x1111)};
                 P(src, 0x90, (uintptr_t)arr(0x14220, 1, an)); }
+            if (!strcmp(argv[2], "gbalso")) {   /* the portal carries an animation that cannot travel (three numbers are no points) */
+                double odd[3] = {1, 2, 3}; uint8_t *an[1] = {match_move(R, 5, 0, 3, odd, 0x1111)};
+                P(pl, 0x90, (uintptr_t)arr(0x14220, 1, an)); }
             if (argc > 3 && !strcmp(argv[3], "poison")) { Q.lock = lk_p; Q.unlock = ulk_p; tbl_poison(&C[0], 1); }
             if (argc > 3 && !strcmp(argv[3], "poisonall")) { tbl_poison(&C[0], 1); }   /* sanity: poisoned under the lock too: must fail */
             printf("check %d\n", stq_check(&Q, 5, 402, 874));
@@ -1827,22 +1830,39 @@ class SceneTapReader(unittest.TestCase):
         for mask in (15, 31, 63, 127, 1023):
             self.assertEqual([g & mask for g in got], [wang(i, mask) for i in ids])
 
-    def test_glassb_a_portals_source_later_in_the_walk_ships_the_next_commit(self):
+    @staticmethod
+    def gb_words(commit, node):
+        """what one commit says of a node's groups, in its order"""
+        return [op[2] for op in commit[4] if op[0] == 'PROPS' and op[1] == node]
+
+    def test_glassb_a_portals_source_later_in_the_walk_ships_in_the_same_commit(self):
         """C9, C10: the source is resolved after the context's walk, before its unlock, against the layers that walk visited in
-        that context; the portal carries it from the next commit (its context is walked again), cut 'portal' until then"""
+        that context. The portal names it in the same commit, after the source's own node, and the cut 'portal' is taken back:
+        no commit leaves a viewer with a portal that has no source"""
         m, out, st = self.gb('gbportal')
         c = self.gb_commits(m)
-        kinds = {op[1]: op[2] for op in c[0][4] if op[0] == 'NODE'}
-        portal = [k for k, v in kinds.items() if v == 7][0]
-        src = [op[2] for op in c[0][4] if op[0] == 'KIDS' and portal in op[2]][0][1]
-        props = [{op[1]: op[2] for op in x[4] if op[0] == 'PROPS'} for x in c]
-        self.assertEqual(props[0][portal][27], {'source': 0, 'flags': 7})
-        self.assertIn('portal', props[0][portal][24])
-        self.assertEqual(props[1][portal][27], {'source': src, 'flags': 7})
-        self.assertNotIn('portal', props[1][portal].get(24, ()))
-        self.assertEqual(len(c), 3)   # the third commit: nothing moved, nothing sent
-        self.assertEqual({op[1]: op[2] for op in c[2][4] if op[0] == 'PROPS'}[portal][27], {'source': src, 'flags': 1})   # flags alone
-        self.assertEqual((st['hit'], st['miss'], st['moved'], st['locks']), (3, 0, 1, 1))
+        ops = c[0][4]
+        portal = [op[1] for op in ops if op[0] == 'NODE' and op[2] == 7][0]
+        src = [op[2] for op in ops if op[0] == 'KIDS' and portal in op[2]][0][1]
+        first, last = self.gb_words(c[0], portal)
+        self.assertEqual((first[27], first[24]), ({'source': 0, 'flags': 7}, ('portal',)))
+        self.assertEqual(last, {24: (), 27: {'source': src, 'flags': 7}})   # these two groups and no other
+        at = {op[0:2]: i for i, op in enumerate(ops) if op[0] in ('NODE', 'PROPS')}   # the last place of each
+        self.assertLess(at['NODE', src], at['PROPS', portal])
+        self.assertEqual(len(c), 2)   # the second and third walk: nothing moved, nothing sent
+        self.assertEqual(self.gb_words(c[1], portal), [{27: {'source': src, 'flags': 1}}])   # flags alone
+        self.assertEqual((st['hit'], st['miss'], st['moved'], st['locks']), (2, 0, 1, 1))
+
+    def test_glassb_a_portal_cut_for_another_reason_too_waits_for_the_next_commit(self):
+        """the other reason's text is not kept, so the node is described again, and the reason stays"""
+        m, out, st = self.gb('gbalso')
+        c = self.gb_commits(m)
+        portal = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7][0]
+        words = [self.gb_words(x, portal) for x in c]
+        self.assertEqual([len(w) for w in words], [1, 1])
+        self.assertEqual((words[0][0][27]['source'], words[0][0][24]), (0, ('anim-value', 'portal')))
+        self.assertNotEqual(words[1][0][27]['source'], 0)
+        self.assertEqual(words[1][0][24], ('anim-value',))
 
     def test_glassb_no_address_or_render_id_leaves_in_the_stream(self):
         """C19: the scene laid out at known addresses: no layer, Handle, table, node, context or portal address, render id or
@@ -1878,7 +1898,7 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
         st = [x for x in p.stdout.split('\n') if x.startswith('res ')][-1].split()
         st = dict(zip(st[0::2], map(int, st[1::2])))
-        self.assertEqual((st['hit'], st['miss'], st['locks']), (3, 0, 1))
+        self.assertEqual((st['hit'], st['miss'], st['locks']), (2, 0, 1))
 
     def test_glassb_portal_flags_are_read_only_inside_the_walks_lock(self):
         """SEC-3386: the portal objects (flags word, opacity scale) are poisoned with the table outside the lock; the refused
@@ -1888,7 +1908,7 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
         st = [x for x in p.stdout.split('\n') if x.startswith('res ')][-1].split()
         st = dict(zip(st[0::2], map(int, st[1::2])))
-        self.assertEqual((st['flags'], st['hit'], st['locks']), (6, 4, 1))
+        self.assertEqual((st['flags'], st['hit'], st['locks']), (6, 2, 1))
         self.assertEqual([st['fw%d' % i] for i in range(6)], [1, 1, 1, 1, 1, 1])
         q = subprocess.run([self.exe, path, 'gbflags', 'poisonall'], capture_output=True, text=True)
         os.unlink(path)
@@ -1903,8 +1923,8 @@ class SceneTapReader(unittest.TestCase):
         c = self.gb_commits(m)
         portals = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7]
         self.assertEqual(len(portals), 8)   # bit 2; opacity 128; bit 4; bit 5; bit 6; bit 7; bit 8; bit 9
-        first = {op[1]: op[2] for op in c[0][4] if op[0] == 'PROPS'}
-        self.assertEqual([first[p][27]['source'] for p in portals], [0] * 8)   # the source comes later in the walk (C9)
+        self.assertEqual([self.gb_words(c[0], p)[0][27]['source'] for p in portals], [0] * 8)   # the source comes later in the walk (C9)
+        self.assertEqual([len(self.gb_words(c[0], p)) for p in portals], [2, 1, 2, 1, 1, 1, 1, 1])   # the two that travel name it
         last = {}
         for commit in c:
             last.update({op[1]: op[2] for op in commit[4] if op[0] == 'PROPS'})
@@ -1917,7 +1937,7 @@ class SceneTapReader(unittest.TestCase):
             self.assertNotIn('portal', last[p].get(24, ()))
         for p in portals[1:2] + portals[3:]:
             self.assertIn('portal', last[p][24])
-        self.assertEqual((st['flags'], st['hit'], st['miss']), (6, 4, 0))   # the two that travel resolve on the 2 later commits
+        self.assertEqual((st['flags'], st['hit'], st['miss']), (6, 2, 0))   # the two that travel
         # each refusal counted by reason (bits 5, 6, 7, 8, 9 and up, opacity scale), each its portal's sole reason: crossDisplay
         # (bit 5) is refused on its own
         self.assertEqual([st['fw%d' % i] for i in range(6)], [1, 1, 1, 1, 1, 1])
@@ -1932,11 +1952,11 @@ class SceneTapReader(unittest.TestCase):
         c = self.gb_commits(m)
         portal = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7][0]
         props = [{op[1]: op[2] for op in x[4] if op[0] == 'PROPS'} for x in c]
-        src = props[1][portal][27]['source']
+        src = props[0][portal][27]['source']
         self.assertNotEqual(src, 0)
-        self.assertEqual(len(c), 3)
-        self.assertEqual(props[2][portal][27], {'source': 0, 'flags': 7})
-        self.assertIn('portal', props[2][portal][24])
+        self.assertEqual(len(c), 2)
+        self.assertEqual(props[1][portal][27], {'source': 0, 'flags': 7})
+        self.assertIn('portal', props[1][portal][24])
         self.assertEqual((st['flags'], st['fw0'], st['fs0']), (1, 1, 1))
 
     def test_glassb_off_cuts_portals_and_match_animations_as_before(self):
@@ -1959,7 +1979,7 @@ class SceneTapReader(unittest.TestCase):
         last = {op[1]: op[2] for op in c[-1][4] if op[0] == 'PROPS'}
         self.assertEqual(last[portal][27]['source'], 0)
         self.assertIn('portal', last[portal][24])
-        self.assertEqual((st['hit'], st['miss'], st['moved']), (2, 2, 2))
+        self.assertEqual((st['hit'], st['miss'], st['moved']), (1, 2, 2))
 
     def test_glassb_bad_headers_turn_the_resolver_off_not_the_tap(self):
         """C5, C23: count 0, count 3, count 1 << 21, mask not count - 1, log2 not the count's, buckets at 0x10, buckets 4-aligned:
@@ -1988,7 +2008,7 @@ class SceneTapReader(unittest.TestCase):
         unknown) is a miss and byId is never called for it; each context's own sources resolve under its own lock, one at a time"""
         m, out, st = self.gb('gbctx')
         self.assertIn('byid11 0', out)
-        self.assertEqual((st['byid9'], st['locks'], st['xctx'], st['hit'], st['miss']), (2, 1, 2, 2, 1))
+        self.assertEqual((st['byid9'], st['locks'], st['xctx'], st['hit'], st['miss']), (2, 1, 2, 1, 1))
 
     def test_glassb_a_matches_position_source_is_resolved_as_any_other(self):
         """bits 2 and 4 now travel: the same two contexts with every portal at matchesPosition | allowsBackdropGroups look up,
@@ -1998,7 +2018,7 @@ class SceneTapReader(unittest.TestCase):
         for scen in ('gbctx', 'gbctxpos'):
             m, out, st = self.gb(scen)
             self.assertIn('byid11 0', out)
-            self.assertEqual((st['byid9'], st['locks'], st['xctx'], st['hit'], st['miss'], st['flags']), (2, 1, 2, 2, 1, 0))
+            self.assertEqual((st['byid9'], st['locks'], st['xctx'], st['hit'], st['miss'], st['flags']), (2, 1, 2, 1, 1, 0))
             streams[scen] = [(i, op[1], op[2][27]) for i, commit in enumerate(self.gb_commits(m)) for op in commit[4]
                              if op[0] == 'PROPS' and 27 in op[2]]
         plain, pos = streams['gbctx'], streams['gbctxpos']
@@ -2062,8 +2082,8 @@ class SceneTapReader(unittest.TestCase):
         a miss, and the portal's source goes back to 0, never the stale node"""
         m, out, st = self.gb('gbidcap')
         rs = [dict(zip(x.split()[0::2], map(int, x.split()[1::2]))) for x in out if x.startswith('res ')]
-        self.assertEqual((rs[0]['hit'], rs[0]['moved']), (2, 1))
-        self.assertEqual((rs[1]['hit'], rs[1]['miss'], rs[1]['moved']), (2, 1, 2))
+        self.assertEqual((rs[0]['hit'], rs[0]['moved']), (1, 1))
+        self.assertEqual((rs[1]['hit'], rs[1]['miss'], rs[1]['moved']), (1, 1, 2))
 
     def test_glassb_says_why_the_resolver_is_off(self):
         """the resolver-off log line names its cause: 1 a pin is missing (stq_init), 2 a table header failed (C23)"""
