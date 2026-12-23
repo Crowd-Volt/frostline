@@ -26,9 +26,9 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if p, ok := host.(ports.AppPricer); ok { // a host that keeps the per-app cost model prices a device before it starts
 		price = p.Price
 	}
-	var sample func(ctx context.Context, units []load.Unit) (load.Sample, error)
+	var sample, now func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	if l, ok := host.(ports.LoadSampler); ok { // a host that can read its cgroups samples the load
-		sample = l.LoadSample
+		sample, now = l.LoadSample, l.LoadNow
 	}
 	var runtimes func() ([]lifecycle.Runtime, error)
 	if r, ok := host.(interface {
@@ -43,6 +43,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	return &Reads{
 		Price:        price,
 		Load:         sample,
+		LoadNow:      now,
 		ServeWarning: serveWarning,
 		atStart:      atStart,
 		AppSeen:      seen,

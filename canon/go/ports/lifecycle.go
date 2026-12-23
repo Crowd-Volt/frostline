@@ -41,9 +41,11 @@ type LifecycleHost interface {
 }
 
 // LoadSampler is a host that can sample its load for doctor's readout (DESIGN-density-6-admission PR 1): the box's CPU, PSI and
-// memory, and each given launch unit's use, over a short window.
+// memory, and each given launch unit's use, over a short window. LoadNow is the same at once, with no window: what is read as a
+// difference (the box's busy share, each unit's cores) is 0 in it.
 type LoadSampler interface {
 	LoadSample(ctx context.Context, units []load.Unit) (load.Sample, error)
+	LoadNow(ctx context.Context, units []load.Unit) (load.Sample, error)
 }
 
 // AppPricer is a host that keeps the per-app cost model (DESIGN-density-6-admission PR 2): what one active device of an app
