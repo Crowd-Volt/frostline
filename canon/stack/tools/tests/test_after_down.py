@@ -159,7 +159,8 @@ class AfterDownTests(unittest.TestCase):
                 )["shared_cache"],
                 {"state": "building"},
             )
-        self.assertEqual(spawn.call_args.args[:2], ("/apps/Demo.app", "v1"))
+        # the ordinary phone's, whatever the last build was made for
+        self.assertEqual(spawn.call_args.args[:2], ("/apps/Demo.app", ""))
 
     def test_retention_alone_runs_the_pass(self) -> None:
         """go-port-lifecycle round 10: the pass the core starts after a launch (ports.JobRetention) runs alone, no order kick"""

@@ -80,6 +80,7 @@ from frostline_setup import (  # shared machinery of every route
     make_readable,
     manifest_later,
     need,
+    own_cache_uuid,
     pinned_tool,
     publish,
     route_line,
@@ -1298,6 +1299,7 @@ def verify_tree(
         "system_version": sv,
         "mach_o_census": census,
         "key_binaries": key_bins,
+        "own_cache_uuid": own_cache_uuid(root, row),
     }
     report["failure"] = mismatches(report)
     report["ok"] = not any(report[k] for k in MISMATCHES) and structure_ok(report, row)

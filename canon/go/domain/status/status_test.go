@@ -2,6 +2,7 @@ package status
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode"
@@ -45,6 +46,21 @@ func TestPyFloatIsPythonRepr(t *testing.T) {
 		1e-5: "1e-05", 0.0001: "0.0001", -2.5: "-2.5", 1.5e300: "1.5e+300"} {
 		if got := pyFloat(f); got != want {
 			t.Errorf("%v: %q, want %q", f, got, want)
+		}
+	}
+}
+
+// MEASURED 12-23: every phone of a machine ran without its shared cache, and `status` said nothing about it to a person.
+func TestHumanLinesNameACacheNoLaunchTakes(t *testing.T) {
+	answer := `{"ok":true,"state":"ready","session":"s","uptime_s":1,"shared_cache":{"background":"done","admitted_key":"k1","ready":%s,` +
+		`"note":"launches run without it","next":"frostline setup"%s}}`
+	for _, c := range []struct {
+		ready, refused string
+		want           bool
+	}{{"false", `,"refused":{"device":"one"}`, true}, {"true", "", false}} {
+		text := strings.Join(HumanLines(UnicodeMarks, []byte(fmt.Sprintf(answer, c.ready, c.refused))), "\n")
+		if got := strings.Contains(text, "launches run without it") && strings.Contains(text, "Next  frostline setup"); got != c.want {
+			t.Errorf("refused %q: %q", c.refused, text)
 		}
 	}
 }

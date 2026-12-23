@@ -102,8 +102,12 @@ type SavedData interface {
 	// out of the home, and a copy that ends with ctx is not published.
 	CloneLive(ctx context.Context, req *LiveClone) (CloneReport, error)
 	// DropStages removes the half-made clones (a store's .fork-new stage) that a clone which ended with its process left behind, each
-	// under its store's lock, and says how many. A core calls it as it starts.
+	// under its store's lock, and says how many. It reads the notes the clones made of themselves, no device's folder, so a core
+	// calls it as it starts, however much is saved.
 	DropStages(ctx context.Context) (int, error)
+	// DropLostStages removes the half-made clones nothing wrote down (an older frostline made them): it looks through every device's
+	// folder, at its leisure, and does nothing for a week after a look that came to its end. A core calls it beside its devices.
+	DropLostStages(ctx context.Context) (int, error)
 	// Remove deletes one of the member's snapshots; not-found when there is none.
 	Remove(ctx context.Context, member, name string) error
 	// Quota is what one member may keep: the box's environment names it, else the default.
