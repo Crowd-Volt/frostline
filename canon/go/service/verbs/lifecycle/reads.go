@@ -21,10 +21,12 @@ import (
 // Reads are the host facts the read verbs of the family (apps, devices, ps) answer from. The core wires them (adapters/
 // hostfacts and the state store); tests replace them.
 type Reads struct { //nolint:govet // fields grouped by what they read, not by pointer alignment
-	BgFrozen func() *lifecycle.BgPause
-	Procs    func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
-	Profiles func() ([]status.Profile, error)
-	Types    func() ([]lifecycle.DeviceType, error)
+	// ProcessAge is how long a process has run, 0 when nobody knows (nil: a host that does not say).
+	ProcessAge func(pid int32) time.Duration
+	BgFrozen   func() *lifecycle.BgPause
+	Procs      func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
+	Profiles   func() ([]status.Profile, error)
+	Types      func() ([]lifecycle.DeviceType, error)
 	// Runtimes are the kit's iOS runtimes and which this state derived, for `up --runtime`; nil: none read, so --runtime is refused.
 	Runtimes func() ([]lifecycle.Runtime, error)
 	Apps     func() ([]lifecycle.App, error)
@@ -82,6 +84,22 @@ const (
 	bgDevice = "bgcache"
 	lsDevice = "bgls"
 )
+
+// longestWait is how long a command may have run before it asked: one that is older did something else first.
+const longestWait = time.Hour
+
+// typed is when the person began to wait for what c asks, which this service has had since started: when they typed the command. A
+// service that was not running yet (the machine was just switched on) got the call seconds later. A caller that serves others, and a host
+// that does not say, begin with the call.
+func (r *Reads) typed(c *service.Request, started time.Time) time.Time {
+	if r.ProcessAge == nil || c.Origin.Restricted() {
+		return started
+	}
+	if typed := r.now().Add(-r.ProcessAge(c.Principal.PID)); typed.Before(started) && started.Sub(typed) < longestWait {
+		return typed
+	}
+	return started
+}
 
 func (r *Reads) now() time.Time {
 	if r.Now != nil {

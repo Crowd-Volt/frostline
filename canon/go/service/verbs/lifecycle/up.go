@@ -353,7 +353,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	pending := h.ups.begin(string(c.Device), began)
 	defer h.ups.finish(pending, false)
-	prog := h.progress(c, args, started)
+	prog := h.progress(c, args, h.typed(c, started))
 	prepared := prog.busy(ctx, h.now)
 	defer prepared()
 	refuse := func(f *service.Failure) service.Reply { // printed on a clear line
@@ -678,14 +678,15 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 
 // answerUp is `up`'s answer, worded for where the call came from.
 func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
-	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
+	waited := started.Sub(h.typed(c, started))
+	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin, waited) })
 }
 
 const mcpInstall = "frostline mcp install"
 
 // upLines is what a person reads of a launch (no colour): what is on screen, what needs their attention and what to type next.
-// The timings and the cache's admission are the JSON's alone.
-func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
+// The timings and the cache's admission are the JSON's alone. The seconds are the person's: waited is what went by before the launch.
+func upLines(m status.Marks, o map[string]any, from wire.Origin, waited time.Duration) []string {
 	app, _ := o["app"].(map[string]any)
 	name := str(app, "display")
 	if name == "" {
@@ -701,7 +702,7 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 	if shown == 0 {
 		shown, _ = o["up_s"].(float64)
 	}
-	lines := []string{m.OK + " " + name + " is on screen  (" + status.HumanTime(shown) + ")"}
+	lines := []string{m.OK + " " + name + " is on screen  (" + status.HumanTime(shown+waited.Seconds()) + ")"}
 	if o["state"] == "booting" {
 		lines[0] = m.OK + " Device is booting · frostline wait --for ready"
 	}
