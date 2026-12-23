@@ -678,14 +678,15 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 
 // answerUp is `up`'s answer, worded for where the call came from.
 func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
-	waited := started.Sub(h.typed(c, started))
+	waited := h.now().Sub(h.typed(c, started))
 	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin, waited) })
 }
 
 const mcpInstall = "frostline mcp install"
 
 // upLines is what a person reads of a launch (no colour): what is on screen, what needs their attention and what to type next.
-// The timings and the cache's admission are the JSON's alone. The seconds are the person's: waited is what went by before the launch.
+// Its seconds are the ones they waited, from the command to this answer. The launch's own timings and the cache's admission are the
+// JSON's alone.
 func upLines(m status.Marks, o map[string]any, from wire.Origin, waited time.Duration) []string {
 	app, _ := o["app"].(map[string]any)
 	name := str(app, "display")
@@ -695,14 +696,7 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin, waited time.Dur
 			name = "the app"
 		}
 	}
-	shown := 0.0
-	if boot, ok := o["boot"].(map[string]any); ok {
-		shown, _ = boot["first_frame"].(float64)
-	}
-	if shown == 0 {
-		shown, _ = o["up_s"].(float64)
-	}
-	lines := []string{m.OK + " " + name + " is on screen  (" + status.HumanTime(shown+waited.Seconds()) + ")"}
+	lines := []string{m.OK + " " + name + " is on screen  (" + status.HumanTime(waited.Seconds()) + ")"}
 	if o["state"] == "booting" {
 		lines[0] = m.OK + " Device is booting · frostline wait --for ready"
 	}

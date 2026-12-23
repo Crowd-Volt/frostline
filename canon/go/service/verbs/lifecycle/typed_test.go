@@ -66,26 +66,60 @@ func TestTheMovingLineGoesOnFromTheWait(t *testing.T) {
 	}
 }
 
-// The last line of a start includes the wait. The JSON keeps the launch's own seconds.
-func TestTheLastLineOfAStartIncludesTheWait(t *testing.T) {
+// waiting is a person who typed the command 5 s before the service had the call and has the answer 50 s after it.
+func waiting() Reads {
+	called, asked := time.Unix(1_800_000_000, 0), 0
+	now := func() time.Time {
+		if asked++; asked == 1 {
+			return called
+		}
+		return called.Add(50 * time.Second)
+	}
+	return Reads{Now: now, ProcessAge: func(pid int32) time.Duration {
+		if pid != 42 || asked < 2 {
+			return 0
+		}
+		return 55 * time.Second
+	}}
+}
+
+// The last line of a start is the whole wait: from the command, over the launch's own seconds, until the answer. The JSON keeps the
+// launch's own seconds.
+func TestTheLastLineOfAStartIsTheWholeWait(t *testing.T) {
 	t.Parallel()
 	done := map[string]json.RawMessage{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`), "app": json.RawMessage(`{"display":"Probe"}`),
 		"boot": json.RawMessage(`{"first_frame":48.2}`), "up_s": json.RawMessage(`49.1`)}
-	now := time.Unix(1_800_000_000, 0)
 	run := func(output wire.OutputMode) string {
 		var out strings.Builder
-		h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: done}},
-			Reads: Reads{ProcessAge: runs(5 * time.Second), Now: func() time.Time { return now }}}
+		h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: done}}, Reads: waiting()}
 		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{PID: 42}, Origin: wire.OriginCLI}, Output: output, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t)}
 		if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 0 {
 			t.Fatalf("%+v %v %q", r, err, out.String())
 		}
 		return out.String()
 	}
-	if got := run(wire.OutputHuman); !strings.HasPrefix(got, "✓ Probe is on screen  (53 s)\n") {
+	if got := run(wire.OutputHuman); !strings.HasPrefix(got, "✓ Probe is on screen  (55 s)\n") {
 		t.Errorf("the last line: %s", got)
 	}
 	if got := run(wire.OutputJSON); !strings.Contains(got, `"first_frame":48.2`) || !strings.Contains(got, `"up_s":49.1`) {
 		t.Errorf("the JSON: %s", got)
+	}
+}
+
+// `up --state` says how long it took, also when it took a copy and launched nothing (it said 0 s).
+func TestTheLastLineOfAStateIsTheWholeWait(t *testing.T) {
+	t.Parallel()
+	w := newStateWorld(t)
+	w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(false))
+	h := w.up()
+	h.Reads = waiting()
+	var out strings.Builder
+	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001, PID: 42}, Origin: wire.OriginCLI},
+		Args: addArgs0(t, "up", `{"state":"0123456789ab:success"}`), Stdout: &out, Stderr: io.Discard, Output: wire.OutputHuman, Device: "mia-2"}
+	if r, err := h.Handle(t.Context(), c); err != nil || r.Err != nil {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if !strings.Contains(out.String(), " is on screen  (55 s)\n") {
+		t.Errorf("the last line: %s", out.String())
 	}
 }
