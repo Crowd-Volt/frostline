@@ -21,12 +21,13 @@ import (
 
 // WarmApp is what `add` leaves to the launch machinery once an app is filed: the first launch that does its one-time work
 // and the LaunchServices prep. They are the Python CLI's (`_warm-app`) until `up` is Go. Warm is false for a build that was
-// kept as it was, or when the caller asked for no warm-up.
+// kept as it was, or when the caller asked for no warm-up. OwnLocalhost is ports.WarmSpec's.
 type WarmApp struct {
-	Path     string
-	Name     string
-	BundleID string
-	Warm     bool
+	Path         string
+	Name         string
+	BundleID     string
+	Warm         bool
+	OwnLocalhost bool
 }
 
 // Warmer runs WarmApp as the caller and answers the keys it adds to the reply ("warm", "ls_prep"): at most those two.
@@ -117,7 +118,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		keep = lifecycle.NamespacedApp(keep, "", shared)
 		if kept := h.Store.Kept(keep, sig); kept != nil {
 			h.Store.MarkAdded(keep)
-			return h.kept(ctx, c, started, kept)
+			return h.kept(ctx, c, started, kept, isSet(args.OwnLocalhost))
 		}
 	}
 	hold, err := h.reserve(ctx, c)
@@ -155,7 +156,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	} else {
 		prog.at(stepReady)
 	}
-	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: warm})
+	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: warm, OwnLocalhost: isSet(args.OwnLocalhost)})
 	for k, v := range extra {
 		res[k] = v
 	}
@@ -273,7 +274,7 @@ func (h *Add) launch(path string) json.RawMessage {
 }
 
 // kept answers an add of a build already filed and untouched: the registry's own row, no copy and no warm-up.
-func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, info *lifecycle.AppInfo) (service.Reply, error) {
+func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, info *lifecycle.AppInfo, ownLocalhost bool) (service.Reply, error) {
 	res := map[string]any{"name": info.Name, "path": info.Path, "bundle_id": info.BundleID, "version": info.Version, "display": info.Display,
 		"platforms": info.Platforms, "executable": info.Executable, "ok": true, "unchanged": true}
 	if launch := h.launch(info.Path); launch != nil {
@@ -282,7 +283,7 @@ func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, i
 	bakedJS(res, info.Path)
 	prog := h.progress(ctx, c, info.Path)
 	prog.at(stepReady)
-	extra := h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID)})
+	extra := h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID), OwnLocalhost: ownLocalhost})
 	prog.done()
 	for k, v := range extra {
 		res[k] = v

@@ -11526,6 +11526,20 @@
      "reach": "none"
     },
     {
+     "name": "own_localhost",
+     "flags": ["--own-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "for an app you do not trust: its first launch, and those that Frostline makes of it by itself, have a localhost of their own, as with frostline up --own-localhost",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "replace",
      "flags": ["--replace"],
      "action": "storetrue",
@@ -11648,7 +11662,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
     ],
     "mutex": []
    },
@@ -11657,7 +11671,7 @@
      "cli": ["app", "add"],
      "scope": "install",
      "pos": ["PI"],
-     "flags": {"--name": "W", "--no-warm": "F", "--replace": "F", "--keep": "W"},
+     "flags": {"--name": "W", "--no-warm": "F", "--own-localhost": "F", "--replace": "F", "--keep": "W"},
      "writes": true,
      "required_flags": ["--name"],
      "min_pos": 1,

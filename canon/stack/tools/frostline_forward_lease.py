@@ -59,10 +59,22 @@ APP_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/*.servi
 DEVICE_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/app-frostline.slice/*.service'   # launch.py DEVICE_SLICE
 
 
+def plain_cgroup(cgroup: object) -> bool:
+    """whether CGROUP is an absolute cgroup path of names as systemd makes them. An account names the folders below its own manager as it likes."""
+    return (isinstance(cgroup, str) and len(cgroup) <= 1024 and re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255}){1,32}', cgroup) is not None
+            and not {'.', '..'} & set(cgroup.split('/')))
+
+
+def nft_cgroup(path: str) -> str:
+    """PATH, below the cgroup root, as a rule names it: the only place that writes one into a script. nft takes no number for a cgroup."""
+    if not plain_cgroup('/' + path):
+        raise Refused('forward-firewall', 'no rule can name this cgroup')
+    return f'"{path}"'
+
+
 def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
     """(relative path, level) of a cgroup the caller owns; refused otherwise. Walked from the cgroup root with O_NOFOLLOW."""
-    if (not isinstance(cgroup, str) or not cgroup.startswith('/') or len(cgroup) > 1024
-            or not re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255})+', cgroup) or any(p in ('.', '..') for p in cgroup.split('/'))):
+    if not plain_cgroup(cgroup):
         raise Refused('forward-firewall', 'cgroup must be an absolute cgroup path (letters, digits, @ _ . : \\ -)')
     parts = cgroup.strip('/').split('/')
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -278,7 +290,7 @@ class Firewall:
                 for family, handle, group in owned if group in pending]
 
     def attach_localhost(self, tag: str, cgroup: str, cgroup_id: int, addr: str, port: int, high: int) -> str:
-        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} "{cgroup}"'
+        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} {nft_cgroup(cgroup)}'
         guard = f'fwd-local:{cgroup_id}:{port}'
         fd = self._locked()
         try:
@@ -401,7 +413,7 @@ class CloudGuard(Firewall):
                f'add chain {t} out {{ type filter hook output priority -150; policy accept; }}']
         mark = hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]   # another kit's table is another mark: it is replaced
         for i, path in sorted(groups.items()):
-            who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} "{path}"'
+            who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} {nft_cgroup(path)}'
             out += [f'{who} ip daddr @v4 jump refuse comment "cloud:{mark}:{i}:4"', f'{who} ip6 daddr @v6 jump refuse comment "cloud:{mark}:{i}:6"']
         return '\n'.join(out) + '\n'
 
@@ -428,7 +440,8 @@ class CloudGuard(Firewall):
                 whole, rules = there or (False, {})
                 groups = self.groups(starting, {int(m[1]): p for c, p in rules.items() if (m := re.fullmatch(r'cloud:\w+:(\d+):[46]', c))})
                 script = self.table(groups)
-                if (whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script))) or (there is None and not groups):
+                as_wanted = whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script)) if groups else there is None
+                if as_wanted:
                     return False
                 try:
                     if groups:
@@ -506,12 +519,15 @@ class LocalWall(Firewall):
         out.append(f'add rule {t} in ct state new {number} jump judge comment "{word}"')
         return '\n'.join(out) + '\n', word
 
-    def _state(self) -> dict[int, tuple[str, int, bool]]:
+    def _state(self) -> dict[int, tuple[str, int, bool]] | None:
+        """None: it is there and cannot be read"""
         try:
             with open(self.state) as f:
                 return {int(i): (str(p), int(n), bool(o)) for i, (p, n, o) in json.load(f).items()}
-        except (OSError, ValueError, TypeError, AttributeError):
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
 
     def there(self) -> tuple[str, dict[str, int]] | None:
         """(the word of the rules, {launch unit: number}) as the kernel has them, or None without the table"""
@@ -529,13 +545,18 @@ class LocalWall(Firewall):
         unit = launch_unit(starting) if starting else None
         if own and not unit:
             raise Refused('own-localhost', f'{starting} is no launch unit')
-        if not unit and all(is_open for _, _, is_open in self._state().values()):
+        if not unit and (state := self._state()) is not None and all(is_open for _, _, is_open in state.values()):
             return False   # nobody asked: a tick has nothing to look after
         fd = self._locked()
         try:
             for left in (2, 1, 0):
-                was = self._state()
+                state = self._state()
+                was = state or {}
                 now = {i: d for i, d in was.items() if FWD.cgroup_id(CG_ROOT + '/' + d[0]) == i}
+                there = self.there() if own or state is None or any(not is_open for _, _, is_open in was.values()) else None
+                for p, n in (there or ('', {}))[1].items():   # a device that the state lost keeps its wall
+                    if p not in {d[0] for d in was.values()} and (i := FWD.cgroup_id(CG_ROOT + '/' + p)) is not None:
+                        now[i] = (p, n, False)
                 if unit and (i := FWD.cgroup_id(CG_ROOT + '/' + unit)) is not None and i not in now:   # the first word stands
                     taken = {d[1] for j, d in now.items() if j != i}
                     number = next(n for k in range(LOCAL_NUMBERS + 1) if (n := LOCAL_MARK | (i + k) & LOCAL_NUMBERS) not in taken)
@@ -544,9 +565,7 @@ class LocalWall(Firewall):
                 if own and unit not in want:
                     raise Refused('own-localhost', 'the device started without one, or is gone')
                 t = 'inet ' + LOCAL_TABLE
-                if all(is_open for _, _, is_open in (*was.values(), *now.values())):   # nobody asks, and nobody did: nftables is not looked at
-                    changed = False
-                elif (there := self.there()) is None and not want:
+                if there is None and not want:   # nobody asks, and nobody did
                     changed = False
                 elif not want:
                     self.run(['delete', 'table', *t.split()])
@@ -559,7 +578,7 @@ class LocalWall(Firewall):
                     if there is None or there[0] != word:   # none, another kit's, or one somebody changed: replaced whole, in one transaction
                         script = f'add table {t}\ndelete table {t}\nadd table {t}\n' + rules
                     for p, n in sorted(want.items()):
-                        script += f'add element {t} phones {{ "{p}" : {n:#x} }}\nadd element {t} own {{ "{p}" . {n:#x} }}\n'
+                        script += f'add element {t} phones {{ {nft_cgroup(p)} : {n:#x} }}\nadd element {t} own {{ {nft_cgroup(p)} . {n:#x} }}\n'
                     try:
                         self.run(['-f', '-'], script)
                     except Refused:
@@ -567,7 +586,7 @@ class LocalWall(Firewall):
                             raise
                         continue
                     changed = True
-                if now != was:
+                if now != state:
                     new = f'{self.state}.{os.getpid()}'
                     with open(new, 'w') as f:
                         json.dump(now, f)
@@ -580,7 +599,7 @@ class LocalWall(Firewall):
     def asked(self, cgroup: str) -> tuple[bool, list[tuple[str, int, str]]]:
         """(whether the device in CGROUP has its wall, [(protocol, port, ASKED's word)] it was refused although a program of this machine listens there)"""
         unit = launch_unit(cgroup)
-        number = next((n for p, n, is_open in self._state().values() if p == unit and not is_open), None)
+        number = next((n for p, n, is_open in (self._state() or {}).values() if p == unit and not is_open), None)
         if number is None:
             return False, []
         sets = {x['set']['name']: x['set'].get('elem') or [] for x in self._listing(['-j', 'list', 'table', 'inet', LOCAL_TABLE]) if 'set' in x}

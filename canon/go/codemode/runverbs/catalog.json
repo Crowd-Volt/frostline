@@ -426,6 +426,7 @@
     "--keep": "W",
     "--name": "W",
     "--no-warm": "F",
+    "--own-localhost": "F",
     "--replace": "F"
    },
    "min_pos": 1,

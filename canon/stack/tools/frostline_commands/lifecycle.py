@@ -50,6 +50,14 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
     One warm-up launch does the app's one-time work (skipped with --no-warm, or while the solo session runs), on a device of
     its own (#3334: never the whole box), then the LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
     out: Result = {}
+    s = host.read_session()
+    if getattr(a, "own_localhost", False) or (
+        # `relaunch --app DIR` files the app that goes on in the device
+        s
+        and host.supervisor_alive(s)
+        and "ownlocalhost" in (s.get("variant") or "").split("+")
+    ):
+        up_effects.note_own_localhost(up_effects.localhost_note(host, a.app))
     host._order_launches(a.app)  # w2-prewarm-order: an add counts as a launch
     if not a.no_warm:
         out["warm"] = _warm_launch(a, host)
@@ -91,7 +99,9 @@ def up_step(a: argparse.Namespace, host: Host) -> Result:
     supervisor), finish (the answer of a launch the Go verb waited for) and run (the runtime's own launches, waiting)."""
     # the shared-cache build, prewarm, the LaunchServices prep and add's warm-up name their own app path
     if a.phase == "run":
-        return up_effects.execute(_launch_args(host, "up", a, registry=False), host)
+        ua = _launch_args(host, "up", a, registry=False)
+        ua._by_frostline = True
+        return up_effects.execute(ua, host)
     ua = _launch_args(host, "up", a)
     if a.phase == "check":
         return {}

@@ -6,6 +6,7 @@ Run: cd canon/stack/tools && python3 -m unittest tests.test_up_own_localhost"""
 import argparse
 import importlib.util
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ import frostline_config as FC  # noqa: E402
 import frostline_forward_lease as FL  # noqa: E402
 import frostline_human as H  # noqa: E402
 import frostline_warm_pool as WP  # noqa: E402
-from frostline_commands import up_effects  # noqa: E402
+from frostline_commands import lifecycle, up_effects  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
     "launch_own_localhost_under_test", TOOLS.parent / "runner/launch.py"
@@ -94,6 +95,49 @@ class OwnLocalhost(unittest.TestCase):
             self.ask()
             with self.assertRaisesRegex(NoStart, "needs nftables"):
                 self.variant()
+
+    def launch(self, app: str = "A", **given: bool) -> str:
+        """the variant of `up APP`; ours=True: a launch that Frostline makes by itself"""
+        ours = given.pop("ours", False)
+        a = argparse.Namespace(variant=None, app=app, **given)
+        host = mock.Mock(DEVICE_SETTING_FLAGS=(), Fail=lambda *w, **_: NoStart(*w))
+        host.CFG.protected = self.home / "protected"  # not there on a new machine
+        host.readahead_key = lambda app: app
+        with mock.patch.object(
+            up_effects,
+            "execute",
+            lambda ua, host: up_effects.staged_variant(ua, host, []),
+        ):
+            if ours:
+                with mock.patch.object(lifecycle, "_launch_args", return_value=a):
+                    lifecycle.up_step(argparse.Namespace(phase="run"), host)
+            else:
+                up_effects.execute(a, host)
+        return a.variant or ""
+
+    def test_a_launch_of_our_own_gives_an_app_no_more_than_the_person_did(self) -> None:
+        self.assertEqual(self.launch(ours=True), "", "nobody has said anything")
+        self.assertEqual(os.listdir(self.home), [])
+        self.assertEqual(self.launch(own_localhost=True), "ownlocalhost")
+        self.assertEqual(self.launch(ours=True), "ownlocalhost")
+        self.assertEqual(self.launch(ours=True), "ownlocalhost", "and the next one")
+        self.assertEqual(self.launch("B", ours=True), "", "another app")
+        self.assertEqual(self.launch(), "", "the person's latest word")
+        self.assertEqual(self.launch(ours=True), "")
+        self.ask()
+        self.assertEqual(self.launch(), "ownlocalhost")
+        shutil.rmtree(self.home / ".config")  # one account's file, another's pass
+        self.assertEqual(self.launch(ours=True), "ownlocalhost")
+        self.assertEqual(self.launch(machine_localhost=True), "machinelocalhost")
+        self.assertEqual(self.launch(ours=True), "")
+
+    def test_a_launch_of_our_own_is_refused_too_when_there_is_no_wall_to_have(
+        self,
+    ) -> None:
+        self.launch(own_localhost=True)
+        with mock.patch.object(FL, "NFT", "/nonexistent/nft"):
+            with self.assertRaisesRegex(NoStart, "needs nftables"):
+                self.launch(ours=True)
 
     def test_the_runner_takes_the_word_and_asks_the_account_for_a_launch_without(
         self,
