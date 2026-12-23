@@ -2111,6 +2111,31 @@ def merge_warnings():
         return [f'PR-CHECK WARNING canary-lite: the reminder itself failed: {exc!r}']
 
 
+def new_core_warnings():
+    """A release check (FROSTLINE_KIT_RELEASE) says when the core is not the last release's: the shared cache is made with the
+    core's loader and host libraries, so after such an update every machine builds a new one. The last release is the newest
+    v* tag below this commit."""
+    if not os.environ.get('FROSTLINE_KIT_RELEASE'):
+        return []
+
+    def git(*args):
+        return subprocess.run(['git', '-C', str(REPO), *args], capture_output=True, text=True, check=True).stdout
+
+    try:
+        tags = git('tag', '--merged', 'HEAD', '--no-contains', 'HEAD', '--list', 'v[0-9]*', '--sort=-v:refname').split()
+        if not tags:
+            return ['PR-CHECK WARNING core: no earlier release tag here, so the core was not compared with the last release']
+        was = json.loads(git('show', f'{tags[0]}:canon/stack/core.json'))['core']['sha256']
+        now = json.loads((REPO / 'canon/stack/core.json').read_text())['core']['sha256']
+    except Exception as exc:   # as merge_warnings: a reminder that breaks says so
+        return [f'PR-CHECK WARNING core: the core was not compared with the last release: {exc!r}']
+    if was == now:
+        return []
+    return [f'PR-CHECK WARNING core: the core differs from {tags[0]} ({was[:10]}, now {now[:10]}). Unless its loader and host libraries '
+            'are the same, every machine builds a new shared cache after this update: 4 to 6 minutes in which phones start '
+            'slowly. The release notes must say so']
+
+
 OPS_GIT_DIR_ENV = 'FROSTLINE_OPS_GIT_DIR'
 
 
@@ -4444,7 +4469,7 @@ def main(argv=None):
                 or a.inventory is not None)
     if full and not (os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') or os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD')):
         # computed where the pull request can be read (a runner has no GitHub credentials), said again after the verdict
-        WARNINGS[:] = merge_warnings()
+        WARNINGS[:] = merge_warnings() + new_core_warnings()
         for line in WARNINGS:
             say(line)
     fast_done = os.environ.pop('FROSTLINE_PR_CHECK_FAST_DONE', None)
