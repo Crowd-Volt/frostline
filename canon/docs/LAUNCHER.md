@@ -198,11 +198,14 @@ may open it, and a list of what is hidden misses the ones nobody thought of. Eac
 | `/dev/pts`, `ptmx`, `shm`, `mqueue` | the tree's own, mounted fresh |
 
 A socket, a node or a mount made later is under the cover and never seen, so a daemon that starts again after the device did makes none it can
-reach. One more entry needs its reason in the table there and a line in `tests/test_nsd.py` (`TreePlaces`). Three things to know:
+reach. One more entry needs its reason in the table there and a line in `tests/test_nsd.py` (`TreePlaces`). Four things to know:
 
 - **DNS servers that change while a device runs do not reach it.** It keeps the file it started with. Where the file names the machine's own
   resolver (`127.0.0.53`, systemd-resolved's default) the content never changes. Elsewhere, such as a laptop that joins another network or a VPN, start the device again.
-- **A resolver file that leads nowhere** is said in the service's journal (`journalctl -u frostline-nsd`), with where it led; the device starts without the file.
+- **A resolver file that leads nowhere** is said in the service's journal (`journalctl -u frostline-nsd`), with where it led. The device starts and has no DNS
+  servers, so it finds no name on the internet.
+- **Nothing in a tree can be asked who an account is** when the answer comes over a socket in `/run` (systemd-homed, LDAP, Active Directory). The
+  service puts `HOME`, `USER` and `LOGNAME` into the tree's environment (`tree_env`), and what runs there uses those.
 - **A device that was up before an update** keeps the view it started with until it starts again.
 
 What it still shares with the account:

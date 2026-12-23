@@ -728,6 +728,26 @@ class Programs(unittest.TestCase):
             with self.assertRaises(N.Refused, msg=bad):
                 self.tree(worker, tree_env=bad)
 
+    def test_a_tree_is_told_who_its_account_is(self) -> None:
+        env = N.tree_env(
+            "ana",
+            "/home/ana",
+            {"TMPDIR": "/t"},
+            {"FROSTLINE_NSGUARD": "1", "FROSTLINE_ORIGIN_MNT_NS": "mnt:[1]"},
+        )
+        self.assertEqual(
+            env,
+            {
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C",
+                "HOME": "/home/ana",
+                "USER": "ana",
+                "LOGNAME": "ana",
+                "TMPDIR": "/t",
+                "FROSTLINE_NSGUARD": "1",
+            },
+        )
+
     def test_the_callers_loader_variables_are_dropped(self) -> None:
         env = N.clean_env(
             {

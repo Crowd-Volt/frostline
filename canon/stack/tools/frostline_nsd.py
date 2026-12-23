@@ -2252,7 +2252,7 @@ def tree_argv(worker: list[str]) -> list[str]:
 
 
 def tree_environment(raw: object) -> dict[str, str]:
-    """The environment the caller asks for its worker (over the service's default `PATH` and `LANG`; its own `FROSTLINE_NSGUARD*`
+    """The environment the caller asks for its worker (over the service's defaults, tree_env; its own `FROSTLINE_NSGUARD*`
     markers always win): names only, no loader variable and nothing that names a sudo caller, a bounded number and size."""
     if raw is None:
         return {}
@@ -2273,6 +2273,22 @@ def tree_environment(raw: object) -> dict[str, str]:
     if size > MAX_TREE_ENV_BYTES:
         raise Refused("tree_env is too large")
     return dict(raw)
+
+
+def tree_env(
+    name: str, home: str, asked: dict[str, str], extra: dict[str, str]
+) -> dict[str, str]:
+    """The worker's environment. It names the account: a tree cannot ask who it is where the answer comes over a socket in /run
+    (systemd-homed, LDAP, Active Directory)."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C",
+        "HOME": home,
+        "USER": name,
+        "LOGNAME": name,
+        **asked,
+        **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
+    }
 
 
 def mask(path: str, flags: int = MS_RDONLY) -> None:
@@ -2338,7 +2354,7 @@ Shown = tuple[
 
 def run_entries(path: str, run: str = "/run") -> list[Shown]:
     """What `path`, a file of /etc, needs of `run`: each link on its way there and the file at its end; nothing when it does not lead
-    there. A way that ends nowhere is said in the service's journal: the device starts, as it did, without the file."""
+    there. A way that ends nowhere is said in the service's journal: the device starts without DNS servers."""
     out: list[Shown] = []
     here = path
     for _ in range(8):
@@ -2358,7 +2374,7 @@ def run_entries(path: str, run: str = "/run") -> list[Shown]:
         else:
             return out
     print(
-        f"frostline-nsd: {path} leads to {here}, which is no file: this device starts without it",
+        f"frostline-nsd: {path} leads to {here}, which is no file: this device has no DNS servers",
         file=sys.stderr,
         flush=True,
     )
@@ -2748,12 +2764,7 @@ class Spawn:
         place_fds(self.fds, errfd)
         env = clean_env(self.env, extra)
         if self.kind == "tree":
-            env = {
-                "PATH": "/usr/bin:/bin",
-                "LANG": "C",
-                **self.tree_env,
-                **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
-            }
+            env = tree_env(name, home, self.tree_env, extra)
         for var in ("LISTEN_PID", "WATCHDOG_PID"):
             if var in env:
                 env[var] = str(

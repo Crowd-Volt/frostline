@@ -80,7 +80,9 @@ class LaunchConfig:
 
 
 PROVIDER_ENTRYPOINT = Path(__file__).resolve()
-LAB_INPUTS = Path('~/work/ios-linux-lab').expanduser()   # the lab tree's inputs (an installed kit reads home/infra/ios-linux-lab)
+# The lab tree's inputs (an installed kit reads home/infra/ios-linux-lab). os.path's expanduser leaves the `~` for an account without a home;
+# Path's raises, and a device tree has no HOME and may not reach the service that knows the account (a socket in /run: homed, LDAP, AD).
+LAB_INPUTS = Path(os.path.expanduser('~/work/ios-linux-lab'))
 DEFAULT_CONFIG = LaunchConfig(PROVIDER_ENTRYPOINT.parent.parent, PROVIDER_ENTRYPOINT.parent.parent,
                               LAB_INPUTS, PROVIDER_ENTRYPOINT)
 APP_RECEIPT = '20890445808f029310d559c0592806deaf43236e344be2036db70fd5ca508716'
