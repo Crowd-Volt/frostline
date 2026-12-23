@@ -3230,8 +3230,23 @@ def busy_another_launch(name, pid):
                pid=int(pid), user=user, why='A solo launch runs alone on the box.', next='ps -o pid,user,lstart,args -p %s' % pid)
 
 
+OWN_FIRST_START = re.compile(r'prewarm-(\d{8}T\d{6}-[0-9a-f]{6}|order(-again)?-[0-9a-f]{8}-\d{1,12})')   # cmd_prewarm's names, as install.sh's KIT_JOBS has them
+
+
+def own_first_start() -> dict | None:
+    """The kit's own first start (setup's prewarm or its order recording, on the whole box), when nothing else holds the box: it ends
+    by itself within minutes, so an `up` waits for it, and nobody is told to end it."""
+    solo = [x for p, x in live_sessions() if _session_device(p) is None]
+    return solo[0] if solo and all(OWN_FIRST_START.fullmatch(str(x.get('id'))) for x in solo) else None
+
+
 def busy_solo_holds_box():
     """L4-0247: a device `up` while the solo session holds the box (the host LAUNCH.lock exclusive)"""
+    if own := own_first_start():
+        ago = max(0, int(time.time() - float(own.get('t_up') or time.time())))
+        raise Fail('busy', f'Frostline is updating: its own first start of the new kit has run for {ago} s and is not done yet. Nothing is wrong and '
+                   'there is nothing to end; it ends by itself. Try again in a minute.', why='The first start of a new kit runs alone on the machine.',
+                   next='frostline wait --for cache-ready, then this command again')
     solo = [(p, x) for p, x in live_sessions() if _session_device(p) is None]
     if solo:
         h = _holder(*solo[0])
@@ -4508,9 +4523,10 @@ def _warm_cli():
     from frostline_warm_pool import CLI as WarmPoolCLI
 
     return WarmPoolCLI(lambda: dict(
-        AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CANON=CANON, CFG=CFG,
+        ADMIT_ASK_S=ADMIT_ASK_S, AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CANON=CANON, CFG=CFG,
         DEFAULT_UI_TIMEOUT=DEFAULT_UI_TIMEOUT, DEFAULT_UP_TIMEOUT=DEFAULT_UP_TIMEOUT, DEVICE=DEVICE,
-        DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, R=R,
+        DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LAUNCH_LOCK=LAUNCH_LOCK, LS_DEVICE=LS_DEVICE,
+        PRESSURE_WAIT_S=PRESSURE_WAIT_S, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
         _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
@@ -4520,7 +4536,7 @@ def _warm_cli():
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
         _pool_decision_why=_pool_decision_why, _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
-        _pool_request_path=_pool_request_path,
+        _pool_line_why=_pool_line_why, _pool_refill_once=_pool_refill_once, _pool_request_path=_pool_request_path,
         _pool_should_yield=_pool_should_yield, _pool_staged_app=_pool_staged_app, _pool_standbys=_pool_standbys,
         _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
         _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
@@ -4529,7 +4545,7 @@ def _warm_cli():
         _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
-        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, claim_shown=claim_shown,
+        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
         show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, metal_refused=metal_refused,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
@@ -4549,15 +4565,15 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 
 # the warm-pool module's functions as this CLI calls them (_warm_call binds the CLI)
 (_claim_bound_check, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
- _pool_decision_why, _pool_epoch, _pool_evict_for_capacity, _pool_lock, _pool_memory, _pool_psi_some10, _pool_reclaim_path, _pool_refill,
- _pool_refill_decision, _pool_request_path, _pool_should_yield, _pool_staged_app,
+ _pool_decision_why, _pool_epoch, _pool_evict_for_capacity, _pool_line_why, _pool_lock, _pool_memory, _pool_psi_some10,
+ _pool_reclaim_path, _pool_refill, _pool_refill_decision, _pool_refill_once, _pool_request_path, _pool_should_yield, _pool_staged_app,
  _pool_standbys, _pool_up, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
  _standby_decisions, _standby_expire, _standby_idle_s, _standby_lock, _standby_profile_decisions, _standby_refusal,
  _standby_rules_key, _standby_stop, _standby_variant_refused, _supervise_standby, _up_warm, _warm_env_settings, _warm_given,
  _warm_kit_id, _warm_mismatch, _warm_pool_args, _warm_trust_digest) = (_warm_partial(_warm_call, n) for n in (
     '_claim_bound_check', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
-    '_pool_discard', '_pool_decision_why', '_pool_epoch', '_pool_evict_for_capacity', '_pool_lock', '_pool_memory', '_pool_psi_some10',
-    '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_request_path',
+    '_pool_discard', '_pool_decision_why', '_pool_epoch', '_pool_evict_for_capacity', '_pool_line_why', '_pool_lock', '_pool_memory',
+    '_pool_psi_some10', '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_refill_once', '_pool_request_path',
     '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_standby',
     '_pool_withdraw', '_proc_start_wall', '_process_age_s', '_session_bound_end', '_standby_decisions', '_standby_expire',
     '_standby_idle_s', '_standby_lock', '_standby_profile_decisions', '_standby_refusal', '_standby_rules_key',
@@ -13833,6 +13849,24 @@ def _prewarm_up(me: list[str], *argv: object, **kw: Any) -> dict[str, Any]:  # n
         return {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
 
 
+def _phone_of_this_kit(limit_s: float) -> str | None:
+    """The device of a phone that showed its first picture on this kit, or None. An `up` that waited for an update gets in before the update's own
+    first start, which then finds the machine taken: the person's phone is the check of the new kit then. Waits for one that is starting, and
+    says so once; one whose app ended before it drew anything (ready, ui False) proves nothing any more."""
+    cli, end, said = str(Path(CLI_FILE).resolve()), time.monotonic() + limit_s, False
+    while True:
+        phones = [s for k, s in live_sessions() if _session_device(k) not in (None, BG_DEVICE, LS_DEVICE) and s.get('supervisor_cli') == cli
+                  and not _free_standby(s) and s.get('ui') is not False]
+        if done := next((s for s in phones if s.get('state') == 'ready'), None):
+            return str(done.get('device'))
+        if not phones or time.monotonic() >= end:
+            return None
+        if not said:
+            print(ERR.OWN_PHONE_FIRST % phones[0].get('device') + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
+            said = True
+        time.sleep(1)
+
+
 def cmd_prewarm(a):
     """canon4.12 (lab 4 L4-0060, B16): do every first-on-state job before a user's first `up`. One ordinary launch per app
     to its first screen, then down: on a new state root that is the base-layer fingerprint and custody record, the runtime
@@ -13871,6 +13905,9 @@ def cmd_prewarm(a):
                              env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
                                       **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
+            own = None
+            if up.get('error') == 'busy' and attempt == 1 and (own := _phone_of_this_kit(wait)) is None:
+                continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))
             shot = None
@@ -13889,6 +13926,7 @@ def cmd_prewarm(a):
                               # its kind: setup tells the machine's reasons, and somebody's `frostline down`, from the kit's
                               'error': None if up.get('ok') else 'stopped' if up.get('stopped_by') else up.get('error'),
                               'down_ok': down},
+                             **({'proved_by': own} if own else {}),
                              **({'limit_s': up.get('limit_s') or wait, 'began': up.get('stage') in ERR.IOS_BEGAN} if up.get('error') == 'timeout' else {}),
                              # a launch refused before iOS: what that means, what to run
                              **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], 'next': up.get('next')} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))

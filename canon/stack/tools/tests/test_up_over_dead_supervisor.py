@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -146,6 +147,30 @@ class UpOverADeadSupervisor(unittest.TestCase):
         while args._locks:
             os.close(args._locks.pop())
         return got
+
+    def test_the_wait_for_the_box_is_not_the_ups_own_time(self) -> None:
+        """an `up` that waited 40 s for the kit's own first start still has its whole limit for the launch"""
+        limits: list[float] = []
+
+        def step(
+            _argv: list[str], deadline: float, **_: object
+        ) -> subprocess.CompletedProcess[str]:
+            limits.append(deadline)
+            return subprocess.CompletedProcess([], 0, "{}", "")
+
+        limit = time.monotonic() + 100
+        args = argparse.Namespace(no_wait=False, standby=False, _pool=None, _locks=[])
+        intent = up_effects.LaunchIntent(None, None, None, limit, 0, None, {}, {})
+        with (
+            mock.patch.object(up_effects, "share_the_box", return_value=40.0),
+            mock.patch.object(F, "_run_up_preparation", step),
+        ):
+            got = up_effects.reserve_launch(args, F.CommandHost(vars(F)), intent)
+        while args._locks:
+            os.close(args._locks.pop())
+        self.assertGreaterEqual(got.waited_s, 40)
+        self.assertTrue(limits)
+        self.assertGreaterEqual(min(limits), limit + 40)
 
     def test_up_removes_the_dead_sessions_processes_and_mounts_before_it_starts(
         self,
