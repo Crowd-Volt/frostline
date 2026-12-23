@@ -60,6 +60,8 @@ class PrewarmKits(unittest.TestCase):
         os.environ['FROSTLINE_SETUP_PREWARM_PER_KIT'] = '0'
         self.assertEqual(FS._prewarm_kits(), (None, []))
 
+    asked: dict[str, Any] = {'state': 'building'}   # what becomes of the request for the shared cache
+
     def first_start(self, *answers: dict[str, Any], load: float = 0.0) -> tuple[dict[str, Any], str]:
         """setup's first start with these ANSWERS from `frostline prewarm`, all of them asked for -> (the marker after it, what the
         person reads)"""
@@ -70,7 +72,7 @@ class PrewarmKits(unittest.TestCase):
         stage = mock.MagicMock()
         ui = SimpleNamespace(stage=lambda *_, **__: stage, detail=lambda *_: None)
         done = [subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '') for answer in answers]
-        with (mock.patch.object(FS.subprocess, 'run', side_effect=done) as run,
+        with (mock.patch.object(FS.subprocess, 'run', side_effect=done) as run, mock.patch.object(FS, 'kick_shared_cache', return_value=self.asked) as self.kick,
               mock.patch.object(FS.os, 'getloadavg', return_value=(0.0, load, 0.0)), mock.patch.object(FS.os, 'cpu_count', return_value=8)):
             FS.prewarm(SimpleNamespace(no_prewarm=False), ui, layer)
         self.assertEqual(run.call_count, len(answers))
@@ -87,8 +89,22 @@ class PrewarmKits(unittest.TestCase):
                 after, said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': kind, 'message': 'why it was'}]})
                 self.assertEqual(after, {**before, 'failed': {'kit': 'r7', 'why': 'iOS did not reach the home screen: why it was'}} if noted else before)
                 self.assertIn('why it was', said)
+                self.assertEqual(self.kick.call_count, not noted)   # no place for this start: the shared cache is asked for without it
         after, said = self.first_start({'ok': False, 'error': 'busy', 'message': 'A session is live'})
         self.assertIn('another session is running', said)
+        self.assertEqual(self.kick.call_count, 1)
+        self.first_start({'ok': True, 'apps': [{'ok': True}], 'shared_cache': {'state': 'building'}})
+        self.assertEqual(self.kick.call_count, 0)   # a start that worked has asked for it itself
+
+    def test_setup_says_what_became_of_the_shared_cache_without_a_first_start(self) -> None:
+        """MEASURED 12-23: beside three phones `setup` ended with exit 0, had asked for no cache, and said nothing about it"""
+        for self.asked, words in (({'state': 'queued'}, 'the shared cache is being built meanwhile'),
+                                  ({'state': 'unavailable', 'note': 'two file systems'}, 'no shared cache here: two file systems'),
+                                  ({'error': 'TimeoutExpired'}, 'NO shared cache was asked for (TimeoutExpired): frostline wait --for cache-ready')):
+            for answer in ({'ok': False, 'error': 'busy', 'message': 'm'}, {'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'm' * 400}]}):
+                with self.subTest(words, answer=answer):
+                    self.marker.write_text('{}')
+                    self.assertIn(words, self.first_start(answer)[1])
 
     def test_a_new_first_start_forgets_what_the_one_before_it_left(self) -> None:
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))

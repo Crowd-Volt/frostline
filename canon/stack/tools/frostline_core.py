@@ -6337,6 +6337,7 @@ def cmd_status_config():
 
 
 CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'
+CACHE_BUILD = 'frostline wait --for cache-ready   (starts the build, also beside running devices, and waits for it)'
 CACHE_TOOLS_REPAIR = 'frostline setup --runtime-tools --runtime-tools-dmg /path/to/runtime.dmg'
 CACHE_GC = 'frostline gc --yes   (drops the published shared cache whose view was built again), then frostline wait --for cache-ready'
 CACHE_WARNING_PREFIX = 'frostline: launching uncached ('
@@ -6579,7 +6580,7 @@ def _shared_cache_state(s=None):
             out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next='frostline test xctest PRODUCTS   (the next XCUITest launch tries again; its record keeps the reason)',
                        note='XCUITest and hosted-test launches run without the shared cache (%s)' % str(miss.get('reason'))[:200])
         if refused := _refused_shared_cache():
-            out.update(uncached=True, refused=refused, reason=refused['reason'], next=_cache_fix(rec) if out['background'] == 'failed' else CACHE_RETRY,
+            out.update(uncached=True, refused=refused, reason=refused['reason'], next=_cache_fix(rec, CACHE_BUILD) if out['background'] == 'failed' else CACHE_BUILD,
                        note='a shared cache is published, but the last launch could not take it: launches run without it (slower, and about four '
                             f"times the memory): {refused['reason'][:200]}")
         elif out['background'] == 'failed':   # the build published its key, then failed: launches are cached, its passes did not run
@@ -14198,7 +14199,7 @@ def _cache_lazy(s, a):
         tries[dc['key']] = tries.get(dc['key'], 0) + 1   # built, and the launch after it could not take it: no better than a failed one
         _bg_write(rec)
     if tries.get(dc['key'], 0) >= 2:
-        return {'state': 'uncached', 'uncached': True, 'next': CACHE_RETRY,
+        return {'state': 'uncached', 'uncached': True, 'next': CACHE_BUILD,
                 'note': f'this launch ran without the shared cache (slower, and about four times the memory), and two builds did not change that: {_cache_refusal(dc)}'}
     return dict(_cache_spawn(str(app), s.get('variant') or '', why='no generation for key %s' % dc['key'][:12]), key=dc['key'][:12])
 

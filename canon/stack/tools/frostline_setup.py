@@ -1713,6 +1713,16 @@ def _machine_was() -> str:
     return f"the machine was {'busy' if load > 0.75 * cpus else 'calm'} (load {load:.1f} on {cpus} CPUs)"   # 0.75: ORDER_LOAD_MAX
 
 
+def cache_asked(out: dict[str, Any], layer: str | Path) -> str:
+    """asks for the shared cache without a first start (there was no place for one), and says what became of that"""
+    out['shared_cache'] = asked = kick_shared_cache(layer) or {}
+    if asked.get('state') in ('building', 'queued'):
+        return 'the shared cache is being built meanwhile (frostline wait --for cache-ready)'
+    if asked.get('state') == 'unavailable':
+        return f"no shared cache here: {asked.get('note')}"
+    return 'NO shared cache was asked for (%s): frostline wait --for cache-ready starts the build' % (asked.get('error') or asked.get('skipped') or 'no answer')
+
+
 def prewarm(a, ui, layer):
     """First-on-state work (base-layer fingerprint and verify, resource view, DNS-SD build, compile cache) through the
     real launcher, by launching the runtime's Settings app once. The user's first `frostline up` then costs what a
@@ -1795,9 +1805,13 @@ def prewarm(a, ui, layer):
                 except OSError:
                     pass
         elif r.get('error') == 'busy':
-            stg.warn(f'{slow}; the second try found another session running' if slow else 'skipped: another session is running')
+            asked = cache_asked(out, layer)
+            stg.warn((f'{slow}; the second try found another session running' if slow else 'skipped: another session is running') + '; ' + asked)
         elif isinstance(first, dict) and first.get('error') in NOT_THE_KITS:
-            stg.warn(f"no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:450])
+            # MEASURED 12-23: `status` advised `frostline setup` for a missing shared cache; beside three phones it ended after 31 s, exit 0,
+            # and had asked for none. The build is a device of its own and needs no empty machine
+            asked = cache_asked(out, layer)
+            stg.warn(f"{asked}; no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:600])
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
             first_start_failed(f"iOS did not reach the home screen: {first['refused']}")
             stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))

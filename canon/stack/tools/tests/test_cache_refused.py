@@ -110,7 +110,7 @@ class TheStateSaysIt(Machine):
         row = F._doctor_shared_cache() or {}
         self.assertEqual((row["check_status"], row["reason"]), ("warn", LEFT))
         self.assertIn(
-            "_warm-wait", row["next"]
+            "wait --for cache-ready", row["next"]
         )  # doctor's command for a build that is missing
 
     def test_it_is_ready_again_when_a_launch_takes_it_or_its_own_is_published(
@@ -141,7 +141,7 @@ class TheStateSaysIt(Machine):
         )
         self.assertEqual(F._shared_cache_state()["next"], "frostline gc --yes")
         F._bg_write({"state": "done"})
-        self.assertEqual(F._shared_cache_state()["next"], F.CACHE_RETRY)
+        self.assertEqual(F._shared_cache_state()["next"], F.CACHE_BUILD)
 
     def test_launches_that_say_nothing_about_an_ordinary_one(self) -> None:
         self.launch("noservices", 200, REFUSED, view=0)
@@ -230,7 +230,7 @@ class TheRightOneIsBuilt(Machine):
         out = F._cache_lazy(self.launch("one", 200, REFUSED), None)
         self.assertEqual((out["state"], self.spawned), ("uncached", []))
         self.assertIn("RawCamera", out["note"])
-        self.assertIn("frostline setup", out["next"])
+        self.assertIn("wait --for cache-ready", out["next"])
 
     def test_a_build_no_launch_can_take_is_made_twice_and_not_for_ever(self) -> None:
         for n in range(4):

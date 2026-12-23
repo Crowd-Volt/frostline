@@ -333,14 +333,14 @@ func TestWaitForCacheReadyDoesNotTakeARefusedCacheForOne(t *testing.T) {
 	steps := map[string]map[string]json.RawMessage{"background": {
 		"background": json.RawMessage(`{"job":null,"running":false,"queued":false}`),
 		"shared_cache": json.RawMessage(`{"background":"done","admitted_key":"k1","refused":{"device":"one","reason":"left the view"},` +
-			`"note":"the last launch could not take it: left the view","next":"frostline setup   (retry)"}`),
+			`"note":"the last launch could not take it: left the view","next":"frostline wait --for cache-ready"}`),
 		"ready": json.RawMessage(`false`), "devices_up": json.RawMessage(`1`)}}
 	jobs := &buildJobs{exited: ended()}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
 	r.h.Jobs = jobs
 	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
 	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "the last launch could not take it: left the view" ||
-		obj["next"] != "frostline setup   (retry)" || len(jobs.jobs) != 1 {
+		obj["next"] != cacheRetry || len(jobs.jobs) != 1 {
 		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
 	}
 }

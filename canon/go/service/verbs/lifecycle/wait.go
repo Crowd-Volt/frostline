@@ -705,7 +705,7 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 				message = "shared-cache build failed"
 			}
 			next, _ := sc["next"].(string)
-			if next == "" {
+			if next == "" || why == "cache-refused" { // its own next is this wait
 				next = cacheRetry
 			}
 			rep.stop = &waitStop{message: message, extra: map[string]any{"why": why, "shared_cache": sc, "next": next}}
