@@ -340,7 +340,8 @@ def host_lacks():
 
 def apt_line(missing):
     packages = sorted({p for _what, names in missing for p in names.split()})
-    return ', '.join(what for what, _names in missing) + f' (get them: sudo apt-get install -y {" ".join(packages)})'
+    return (', '.join(what for what, _names in missing) + f' (get them: sudo apt-get install -y --no-install-recommends {" ".join(packages)})'
+            + ('; mesa-vulkan-drivers adds Vulkan drivers to this machine' if 'mesa-vulkan-drivers' in packages else ''))
 
 
 def box_lacks(suites, *, lint, go):
@@ -1880,7 +1881,7 @@ def skip_report(skipped, enforce):
     refused = sum('namespace' in why for why in skipped.values())
     if refused and namespaces_blocked():
         say(f'PR-CHECK {refused} of them need a user namespace, and Ubuntu gives none to ordinary programs here ({USERNS_SETTING} = 1). To run '
-            f'them too, until the next restart: sudo sysctl -w {USERNS_SETTING}=0. It is a protection of this machine: set it back with =1.')
+            f'them too: sudo sysctl -w {USERNS_SETTING}=0. That lowers a protection of this machine until its next restart, or until you set =1 again.')
     return int(enforce)
 
 
@@ -2242,7 +2243,7 @@ def changed_paths(base=None):
 # also carries the agent skill.
 GO_CODE_MODE_INPUTS = ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js', 'canon/stack/tools/fl.d.ts',
                        'canon/stack/tools/prelude.js', 'canon/stack/tools/frostline_code_mode.py',
-                       'canon/docs/agent/SKILL.md')
+                       'canon/docs/agent/SKILL.md', 'canon/stack/tools/removed_verbs.json')
 # Python a Go test runs as its oracle and no other input brings in: the redact floor (parity/redact_floor_test.go) runs scrub_bytes,
 # so a change to its shapes is a change to what Go must hide (#2514 changed them and only the canary's full gate saw it).
 GO_ORACLE_INPUTS = ('canon/stack/tools/frostline_scrub.py',)
@@ -2843,7 +2844,7 @@ def fast_go_lint(go_files):
 
 def fast_catalog(paths):
     """Are the files written from the command catalog current? 0, 1 with the commands that write them, 2 when it cannot be asked."""
-    if not set(CATALOG_FILES) & set(paths) or not (REPO / CATALOG).is_file():
+    if not {*CATALOG_FILES, *GO_CODE_MODE_INPUTS} & set(paths) or not (REPO / CATALOG).is_file():
         return 0
     try:
         tools = go_tools()
@@ -2853,10 +2854,15 @@ def fast_catalog(paths):
             asked = subprocess.run([shutil.which(argv[0], path=env['PATH']) or argv[0], *argv[1:]], cwd=REPO / cwd, env=env,
                                    capture_output=True, text=True, timeout=FAST_GO_LINT_SECONDS)
             if asked.returncode:
-                said = [line.strip() for line in (asked.stdout + asked.stderr).splitlines() if re.search(r'stale|differs|error|\.go:\d', line)]
-                say('PR-CHECK FAIL fast catalog: a file written from verbs.json is not current: '
-                    + (said[0] if said else (asked.stderr or asked.stdout).strip()[-400:]))
-                say(f'  fix: {CATALOG_FIX}')
+                lines = [line.strip() for line in (asked.stdout + asked.stderr).splitlines()]
+                if old := [line for line in lines if re.search(r'is stale|\(\) differs from', line)]:
+                    say(f'PR-CHECK FAIL fast catalog: a generated file is not current: {old[0]}')
+                    say(f'  fix: {CATALOG_FIX}')
+                elif broken := [line for line in lines if re.search(r'\.go:\d+:\d+: ', line)]:   # writing the files again would mend nothing
+                    say(f'PR-CHECK FAIL fast catalog: canon/go does not build: {broken[0]}')
+                else:
+                    say(f'PR-CHECK FAIL fast catalog: in {cwd}, {" ".join(argv[1:])} ended with {asked.returncode}: '
+                        + '\n'.join(lines).strip()[-400:])
                 return 1
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         say(f'PR-CHECK CANNOT RUN: fast catalog check: {e}')

@@ -116,7 +116,7 @@ def chrome_libs(binary):
     lost = sorted({line.split()[0] for line in run.stdout.splitlines() if '=> not found' in line})
     if lost:
         packages = ' '.join(sorted({CHROME_PACKAGES.get(lib, '') for lib in lost} - {''}))
-        raise Missing(f'headless Chrome needs {", ".join(lost)}' + (f' (get them: sudo apt-get install -y {packages})' if packages else ''))
+        raise Missing(f'headless Chrome needs {", ".join(lost)}' + (f' (get them: sudo apt-get install -y --no-install-recommends {packages})' if packages else ''))
     return binary
 
 
@@ -325,7 +325,7 @@ def msl(cache, env):
     """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel.
     Keyed by everything they are built from, so a change to the patch series, the plugin or the test programs rebuilds them."""
     if missing := msl_lacks():
-        raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y {MSL_PACKAGES})')
+        raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y --no-install-recommends {MSL_PACKAGES})')
     config = f'llvm-config-{LLVM}'
     msl_dir, tests = METAL / 'msl', METAL / 'msl/tests'
     patches = sorted((METAL / 'indium-patches').glob('*.patch'))

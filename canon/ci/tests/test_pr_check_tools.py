@@ -78,6 +78,7 @@ class Skips(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn('PR-CHECK 2 of them need a user namespace', out)
         self.assertIn('sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0', out)
+        self.assertIn('lowers a protection of this machine until its next restart', out)
         run.assert_not_called()
         with mock.patch.object(PC, 'namespaces_blocked', return_value=False):
             self.assertNotIn('sysctl', self.report(skipped, False)[1])
@@ -193,7 +194,7 @@ class Tools(unittest.TestCase):
         done = subprocess.CompletedProcess(['ldd'], 0, out, '')
         with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
             with self.assertRaisesRegex(TOOLS.Missing, r'libXrandr\.so\.2, libgbm\.so\.1, libodd\.so\.9 \(get them: '
-                                                       r'sudo apt-get install -y libgbm1 libxrandr2\)'):
+                                                       r'sudo apt-get install -y --no-install-recommends libgbm1 libxrandr2\)'):
                 TOOLS.chrome_libs(Path('/x/chrome-headless-shell'))
         done = subprocess.CompletedProcess(['ldd'], 0, '\tlibnss3.so => /lib/libnss3.so (0x1)\n', '')
         with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
@@ -214,7 +215,8 @@ class Tools(unittest.TestCase):
         """a clean Ubuntu (2026-12-23) was refused for uv, then bubblewrap, then two libraries of Chrome, then two more without a package"""
         said = self.bare(PC.SUITES, lint=True, go=True)
         self.assertNotIn('\n', said)
-        command = re.search(r'sudo apt-get install -y ([^)]*)\)', said)[1].split()
+        command = re.search(r'sudo apt-get install -y --no-install-recommends ([^)]*)\)', said)[1].split()
+        self.assertIn('adds Vulkan drivers to this machine', said)
         self.assertEqual(command, sorted({'zstd', 'python3-pil', 'python3-numpy', 'bubblewrap', 'build-essential',
                                           *TOOLS.CHROME_PACKAGES.values(), *TOOLS.MSL_PACKAGES.split()}))
         for name in ('cc', 'zstd', 'python module numpy', 'bwrap', 'libatk-1.0.so.0', f'clang++-{TOOLS.LLVM}', 'lvp_icd.json', 'uv (get it: '):
@@ -228,7 +230,8 @@ class Tools(unittest.TestCase):
         self.assertNotIn('lib', said)
         self.assertNotIn('uv', said)
         some = self.bare([TOOLS.REVIEW_SUITE], lint=False, go=False, have=('zstd', 'bwrap'), libraries=set(TOOLS.CHROME_PACKAGES) - {'libgbm.so.1'})
-        self.assertIn('libgbm.so.1 (get them: sudo apt-get install -y libgbm1 python3-numpy', some)
+        self.assertIn('libgbm.so.1 (get them: sudo apt-get install -y --no-install-recommends libgbm1 python3-numpy', some)
+        self.assertNotIn('Vulkan', some)
         self.assertNotIn('libnss3', some)
         self.assertNotIn('libnss3', self.bare([TOOLS.REVIEW_SUITE], lint=False, go=False, libraries=None))   # no list to ask: Chrome is asked later
 
@@ -517,7 +520,7 @@ class Tools(unittest.TestCase):
 
     def test_a_box_without_llvm_19_cannot_run_the_msl_suite_and_is_told_what_to_install(self):
         with tempfile.TemporaryDirectory() as cache, mock.patch.object(TOOLS.shutil, 'which', return_value=None), \
-                self.assertRaisesRegex(TOOLS.Missing, r'clang\+\+-19.*spirv-val.*apt-get install -y clang-19 llvm-19-dev'):
+                self.assertRaisesRegex(TOOLS.Missing, r'clang\+\+-19.*spirv-val.*apt-get install -y --no-install-recommends clang-19 llvm-19-dev'):
             TOOLS.msl(Path(cache), {})
 
     def test_the_msl_suite_is_in_the_check(self):
