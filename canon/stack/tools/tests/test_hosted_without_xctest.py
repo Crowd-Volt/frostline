@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -22,6 +23,7 @@ import frostline_test as ft  # noqa: E402
 LOADER = "__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib/libXCTestBundleInject.dylib"
 ON_THE_PHONE = "@SIMROOT@/Developer/usr/lib/libXCTestBundleInject.dylib"
 MACHO = b"\xcf\xfa\xed\xfe" + bytes(60)
+FAT = b"\xca\xfe\xba\xbe" + bytes(60)
 UNIT = {
     "BlueprintName": "AppTests",
     "IsAppHostedTestBundle": True,
@@ -99,21 +101,73 @@ class HostedWithoutXCTest(unittest.TestCase):
         self.lacks(config)
 
     def test_an_app_that_may_start_its_own_tests_stays_as_it_is(self) -> None:
-        """the name may be in the app or in a library of it, as Xcode's debug builds have it"""
+        """the name may be in the app or in a library of it, as Xcode's debug builds have it, for one processor or for more"""
         for name, data in (
-            ("App", b"@rpath/XCTest.framework/XCTest"),
-            ("App.debug.dylib", b"/usr/lib/libXCTestBundleInject.dylib"),
-            ("Frameworks/Runner.framework/Runner", b"XCTestSuite"),
-            ("Frameworks/Runner.framework/Runner", b"XCTestDriver"),
-            ("App", b"PlugIns/AppTests.xctest"),
+            ("App", MACHO + b"@rpath/XCTest.framework/XCTest"),
+            ("App", FAT + b"@rpath/XCTest.framework/XCTest"),
+            ("App.debug.dylib", MACHO + b"/usr/lib/libXCTestBundleInject.dylib"),
+            ("Frameworks/Runner.framework/Runner", MACHO + b"XCTestSuite"),
+            ("Frameworks/Runner.framework/Runner", MACHO + b"XCTestDriver"),
+            ("Testing", MACHO + b"XCTestSuite"),
+            ("App", MACHO + b"PlugIns/AppTests.xctest"),
         ):
             with self.subTest(name=name, data=data):
-                self.put(name, MACHO + data)
+                self.put(name, data)
                 config = self.prepare()
                 self.assertIsNone(self.inserted(config))
                 self.lacks(config)
                 self.put(name, MACHO)
         self.assertEqual(self.inserted(self.prepare()), ON_THE_PHONE)
+
+    def test_a_test_that_runs_twice_in_one_start_keeps_its_worse_result(self) -> None:
+        """the entry is there and the app starts its tests by itself too"""
+        suite = "Test Suite 'All tests' %s at 2026-12-23 12:00:00.000.\n"
+        case = "Test Case '-[T testA]' started.\n%s"
+        ends = "Test Case '-[T testA]' %s (0.100 seconds).\n"
+        for first, then, result in (
+            ("passed", "", "passed"),
+            ("passed", "passed", "passed"),
+            ("failed", "passed", "failed"),
+            ("passed", "failed", "failed"),
+            ("failed", "skipped", "failed"),
+        ):
+            with self.subTest(first=first, then=then):
+                log = "".join(
+                    suite % "started" + case % (ends % r) + suite % "passed"
+                    for r in (first, then)
+                    if r
+                )
+                got = self.count(log)
+                self.assertEqual((got["run"], got[result]), (1, 1))
+                self.assertIs(got["started_twice"], bool(then))
+        log = suite % "started" + case % (ends % "passed") + suite % "passed"
+        again = suite % "started" + case % ""
+        for stop, result in ("exit", "crashed"), ("suite", "passed"):
+            with self.subTest("the second one never ended", stop=stop):
+                got = self.count(log + again, stop)
+                self.assertEqual((got["run"], got[result]), (1, 1))
+
+    def test_a_swift_testing_run_that_comes_twice_is_told_too(self) -> None:
+        run = "Test run started.\n\u2714 Test a() %s after 0.001 seconds.\n"
+        once, twice = (
+            self.count(run % "passed"),
+            self.count(run % "failed" + run % "passed"),
+        )
+        self.assertEqual((once["run"], once["started_twice"]), (1, False))
+        self.assertEqual((twice["failed"], twice["passed"]), (1, 1))
+        self.assertIs(twice["started_twice"], True)
+
+    def test_the_note_names_a_double_start_only_when_the_entry_is_ours(self) -> None:
+        config = self.prepare()
+        self.assertIn("ran twice", ft.test_note(config, 1, True))
+        self.assertNotIn("twice", ft.test_note(config, 1, False))
+        theirs = {"DYLD_INSERT_LIBRARIES": LOADER}
+        config = self.prepare(TestingEnvironmentVariables=theirs)
+        self.assertEqual(ft.test_note(config, 1, True), "")
+
+    def count(self, log: str, stop: str = "suite") -> dict[str, Any]:
+        with mock.patch.object(ft, "logs", return_value=log):
+            return ft.aggregate([{"name": "1", "app_run": "/x", "stop": stop}])
 
     def test_what_xcode_writes_goes_through_without_a_note(self) -> None:
         mine = "/usr/lib/libRPAC.dylib:" + LOADER

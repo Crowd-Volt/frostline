@@ -40,6 +40,8 @@ OWN_XCTEST = (b'XCTest.framework', b'libXCTest', b'XCTestSuite', b'XCTestDriver'
 DARWIN = '/Volumes/SystemRoot'       # host path as the Darwin side sees it (lab 3: dyld_sim and the skip file)
 SUITE_DONE = re.compile(r"^Test Suite '(All tests|Selected tests)' (passed|failed) at", re.M)
 CASE = re.compile(r"Test Case '-\[(\S+) (\S+)\]' (started|passed|failed|skipped)(?: \((\d+(?:\.\d+)?) seconds\))?")
+SUITE_BEGUN = re.compile(r"^Test Suite '(?:All tests|Selected tests)' started at", re.M)
+WORSE = ('passed', 'skipped', 'failed')   # of two results of one test in one start the later in this row counts
 FAILURE = re.compile(r"^(\S+:\d+): error: -\[(\S+) (\S+)\] : (.*)$", re.M)
 # Match top-level XCTest activities. Nested diagnostics are indented further after the timestamp.
 XCT_EVENT = re.compile('|'.join((CASE.pattern, FAILURE.pattern, r'^ +t = +[0-9.]+s (\S.*)$')), re.M)
@@ -705,9 +707,10 @@ def _starts_its_own_tests(app: Path) -> bool:
     """an app that loads XCTest by itself names it, or a test bundle, in one of its own binaries. Its test bundles and Apple's
     own test libraries, which Xcode may copy beside them, do not count."""
     import frostline_exec as FX
+    apples = {x + '.framework' for x in FX.TEST_FRAMEWORKS}
     for p in sorted(app.rglob('*')):
         parts = p.relative_to(app).parts
-        if any(x.endswith('.xctest') or x.startswith('libXCTest') or x.removesuffix('.framework') in FX.TEST_FRAMEWORKS for x in parts):
+        if any(x.endswith('.xctest') or x.startswith('libXCTest') or x in apples for x in parts):
             continue
         if p.is_symlink() or not p.is_file() or p.stat().st_size < 4:
             continue
@@ -738,9 +741,13 @@ def _load_xctest(t: Mapping[str, Any], env: dict[str, str], app: Path) -> dict[s
     return {'note': said + '. This run added it'}
 
 
-def test_note(cfg: Mapping[str, Any], run: int) -> str:
-    """what the summary says of the products: an entry that prepare added, or, when no test ran, the one that is missing"""
-    return cfg.get('note') or ('' if run else cfg.get('lacks') or '')
+def test_note(cfg: Mapping[str, Any], run: int, twice: bool = False) -> str:
+    """what the summary says of the products: an entry that prepare added, or, when no test ran, the one that is missing. twice: one
+    start of the app ran the tests twice, which an entry of ours does when the app starts them too."""
+    said = cfg.get('note') or ('' if run else cfg.get('lacks') or '')
+    if twice and cfg.get('note'):
+        said += '. The tests ran twice in one start: the app may start them by itself too'
+    return said
 
 
 def targets(xctestrun):
@@ -1064,13 +1071,17 @@ def xctest_failures(txt):
 def aggregate(iterations):
     """iterations: [{'name', 'app_run', 'stop'}...] in order -> summary (lab 3 xct_agg semantics)."""
     seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0, 'expected_failure': 0}
-    failures, steps, st_runs, nf, st_incomplete_its = {}, {}, [], 0, []
+    failures, steps, st_runs, nf, st_incomplete_its, twice = {}, {}, [], 0, [], False
     for it in iterations:
         txt = logs(it['app_run']) if it.get('app_run') else ''
-        done, secs = {}, {}
+        done, secs, still = {}, {}, None
         for c, m, r, s in CASE.findall(txt):
-            if r != 'started':
+            still = (c, m) if r == 'started' else None
+            if r != 'started' and WORSE.index(r) >= WORSE.index(done.get((c, m), WORSE[0])):   # a test may run more than once in one start
                 done[(c, m)] = r; secs[(c, m)] = float(s) if s else None
+        if still in done and it.get('stop') != 'suite':   # it passed once and the app ended in it the next time
+            done[still], secs[still] = 'crashed', None
+        twice = twice or len(SUITE_BEGUN.findall(txt)) > 1 or len(ST_START.findall(txt)) > 1
         for case, message, step in xctest_failures(txt):
             failures.setdefault(case, []).append(message)
             steps.setdefault(case, step)
@@ -1126,7 +1137,8 @@ def aggregate(iterations):
             'stops': [it.get('stop') for it in iterations], 'swift_testing_runs': st_runs, 'native_fault_lines': nf,
             # lab 3 v46: iterations whose Swift Testing run never printed its "Test run with N tests" line; the Swift tests
             # that did not start there are not counted anywhere (run is a lower bound)
-            'swift_testing_incomplete': st_incomplete_its}
+            'swift_testing_incomplete': st_incomplete_its,
+            'started_twice': twice}   # one start of the app ran the tests twice
 
 
 def test_session_after(
