@@ -129,7 +129,7 @@ func (e *Env) pushFailure(ctx context.Context, err error) int {
 	var changed *nativeChangedError
 	if errors.As(err, &changed) {
 		answer["error"], answer["changes"] = "native-changed", changed.changes
-		answer["next"] = "if you know the shell still fits, record that: frostline rn stamp " + changed.shell
+		answer["next"] = "if you know the shell still fits, record that: frostline rn stamp " + shellWord(changed.shell)
 	}
 	printJSON(e.IO.Stdout, answer)
 	return 1

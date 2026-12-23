@@ -626,6 +626,12 @@ func TestNextQuotesAPathWithASpace(t *testing.T) {
 	if !strings.Contains(got.reply.Next, "frostline look --out '"+path+"'") {
 		t.Errorf("next %q", got.reply.Next)
 	}
+	out := filepath.Join(t.TempDir(), "my diff.png")
+	got = run(t, showing(points().set(0, 0, rgb{0, 0, 0})), true, "--compare", path, "--diff-out", out)
+	fails(t, got)
+	if !strings.Contains(got.reply.Next, "open '"+out+"'") {
+		t.Errorf("next %q", got.reply.Next)
+	}
 }
 
 func TestBaselineUnderHome(t *testing.T) {

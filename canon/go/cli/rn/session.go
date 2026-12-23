@@ -660,7 +660,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	if baked && len(ended) == 0 {
 		result["ok"], result["error"], result["device_started"] = false, "unsupported", true
 		result["message"] = o.App + " is a release build: it carries its own JavaScript and asked Metro for none, so no edit would show"
-		result["next"] = "frostline rn down, then either: frostline rn push " + o.App + " (puts this project's JavaScript into it; run it " +
+		result["next"] = "frostline rn down, then either: frostline rn push " + shellWord(o.App) + " (puts this project's JavaScript into it; run it " +
 			"again after each edit), or add a development build (Debug, arm64 simulator) and use rn up with that"
 	}
 	result["front_log"] = filepath.Join(h.run, "front.log")
@@ -693,7 +693,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		result["error"], result["session_kept"] = "not-ready", true
 		result["message"] = fmt.Sprintf("the app is up, but %q did not show within 60 s", o.WaitFor)
 		result["next"] = "the device and its forwards stay up. Copy the label from app_ready.near_matches, then run frostline rn up " +
-			o.App + " --wait-for LABEL again (it uses this session, no relaunch), or frostline wait LABEL. frostline rn down ends the session."
+			shellWord(o.App) + " --wait-for LABEL again (it uses this session, no relaunch), or frostline wait LABEL. frostline rn down ends the session."
 	}
 	answer(result, ok(result))
 	if !ok(result) && !missed {

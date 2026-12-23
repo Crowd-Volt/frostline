@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+import frostline_errors as ERR
 import frostline_guard as GUARD
 import frostline_labels as LBL
 import frostline_runs as FRU
@@ -410,7 +411,7 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
                 cannot[0],
                 why="session-limit",
                 minutes_max=host.CU.session_limit(host.CANON)["max"],
-                next=f"frostline up {target} --minutes {cannot[1]:d}",
+                next=f"frostline up {ERR.shell_word(target)} --minutes {cannot[1]:d}",
             )
     if not getattr(a, "standby", False) and host.DEVICE not in (
         host.BG_DEVICE,
