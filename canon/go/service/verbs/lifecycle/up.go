@@ -433,8 +433,15 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return refuse(launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), deviceWords(tgt.Device)+"up ")), nil
 	}
 	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
+	tell := func(r ports.Report) map[string]any {
+		answer := saved.tell(plain(r))
+		if filed != nil {
+			tellCleared(answer, filed.Cleared)
+		}
+		return answer
+	}
 	if begun.Done != nil {
-		answer := saved.tell(plain(begun.Done))
+		answer := tell(begun.Done)
 		if f := wrongApp(answer, filed); f != nil {
 			return h.refuseLaunch(c, "up", started, f), nil
 		}
@@ -476,10 +483,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
-	answer := saved.tell(plain(finished))
-	if filed != nil {
-		tellCleared(answer, filed.Cleared)
-	}
+	answer := tell(finished)
 	if f := wrongApp(answer, filed); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}

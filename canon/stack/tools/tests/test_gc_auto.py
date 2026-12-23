@@ -415,6 +415,18 @@ class RunnerLock(Box):
         self.assertTrue(d.exists())
         self.assertEqual(out["running_records"], 1)
 
+    def test_the_list_a_person_asks_for_leaves_a_live_runners_record_too(self) -> None:
+        """`gc` and `gc --free-to N`, for a phone that runs and whose session does not name this record"""
+        live = self.record(self.lr, "live", 200, size=MIB, finished=True)
+        done = self.record(self.lr, "done", 200, size=MIB, finished=True)
+        self.runner(live)
+        for need in (0, 10 * MIB):
+            pl = GC.plan(
+                self.runs, self.lr, [], set(), 72, 0, self.now, need_bytes=need
+            )
+            self.assertEqual([x["path"] for x in pl["remove"]], [str(done)])
+            self.assertEqual(pl["kept"]["in_use"], [str(live)])
+
     def test_a_killed_runners_record_is_finished_and_goes(self) -> None:
         d = self.record(
             self.lr, "killed", 5, size=MIB, finished=False

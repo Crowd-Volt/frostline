@@ -84,7 +84,8 @@ func NewRunner(wrapper, home, state string) (*Runner, error) {
 // Without this, an up's step, which runs in sudo's reset environment, read none of them (canary 11-30: typing at 8 devices ran
 // against the default cap, then 5 per 8 CPUs).
 func Knobs(environ []string) map[string]string {
-	names := []string{"FROSTLINE_MAX_DEVICES", "FROSTLINE_MIN_FREE_GB", "FROSTLINE_CPUS"}
+	names := []string{"FROSTLINE_MAX_DEVICES", "FROSTLINE_MIN_FREE_GB", "FROSTLINE_CPUS",
+		"FROSTLINE_GC_AUTO", "FROSTLINE_GC_PIN", "FROSTLINE_RUNS_MAX_GB", "FROSTLINE_RUNS_MAX_AGE_H"}
 	out := map[string]string{}
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")

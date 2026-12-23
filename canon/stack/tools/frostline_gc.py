@@ -270,7 +270,7 @@ def plan(runs_dir, launch_r, protected, pin_names, older_than_h=OLDER_THAN_H, ke
             age_h = (now - mt) / 3600.0
             if is_pinned(p, pin_names):
                 kept['pinned'].append(str(p))
-            elif str(p) in protected or str(p.resolve()) in protected:
+            elif str(p) in protected or str(p.resolve()) in protected or (kind == 'launch' and _runner_holds(p)):
                 kept['in_use'].append(str(p))
             elif spared < keep:
                 spared += 1

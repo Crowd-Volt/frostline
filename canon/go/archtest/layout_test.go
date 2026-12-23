@@ -75,7 +75,7 @@ func TestEveryPackageHasAProductionCaller(t *testing.T) {
 // "shrank"), so a column limit (cmdColumns) goes with it.
 var cmdFiles = map[string]int{
 	"cmd/frostline-budget-fakecore/main.go":     4713,
-	"cmd/frostline-core/archive_budget.go":      9787, // +101: what a take writes outside its folder (archiveUsage.beside); +24: a refusal gets the recordings one by one; +93: the app registry's usage cache (hostfacts.UsageCache) wired into the admission
+	"cmd/frostline-core/archive_budget.go":      9786, // +101: what a take writes outside its folder (archiveUsage.beside); +24: a refusal gets the recordings one by one; +93: the app registry's usage cache (hostfacts.UsageCache) wired into the admission
 	"cmd/frostline-core/blob_assemble.go":       15742,
 	"cmd/frostline-core/blob_handler.go":        6324,
 	"cmd/frostline-core/blob_manifest.go":       15785,

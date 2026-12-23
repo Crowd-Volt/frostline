@@ -479,6 +479,17 @@ func (s *Stopper) poolDefault() map[string]any {
 // TeamBox is whether this is a box of several accounts (teambox.Is on its own records).
 func TeamBox() bool { return teambox.Is(teambox.NamespaceRecord, teambox.File) }
 
+// Team is TeamBox for a rule that is tested with either answer: what Says says, else what the box's records say.
+type Team struct{ Says func() bool }
+
+// Is answers for this box.
+func (t Team) Is() bool {
+	if t.Says != nil {
+		return t.Says()
+	}
+	return TeamBox()
+}
+
 // hostPoolFacts is frostline_core._mem_total_gb (physical memory in GiB) and frostline_config.team_box() (an unreadable
 // record says team).
 func hostPoolFacts() (float64, bool) {

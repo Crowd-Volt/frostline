@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -57,7 +58,7 @@ func folderArgs(t *testing.T, verb, raw string) service.Args {
 
 // folderLaunch calls verb with the caller's folder /x/Probe.app while others file their own build as Probe before each of the
 // first OTHERS copies, and answers the exit, the answer and the builds the launches were given.
-func folderLaunch(t *testing.T, verb string, others int, runs string) (code int, answer map[string]any, given []string) {
+func folderLaunch(t *testing.T, verb string, others int, runs string, more ...func(*Add)) (code int, answer map[string]any, given []string) {
 	t.Helper()
 	input, err := os.Create(t.TempDir() + "/in")
 	if err != nil {
@@ -67,6 +68,9 @@ func folderLaunch(t *testing.T, verb string, others int, runs string) (code int,
 	store := &oneName{fakeStore: &fakeStore{}}
 	add := (&addHarness{store: store.fakeStore}).handler()
 	add.Store = store
+	for _, change := range more {
+		change(add)
+	}
 	launch := func(path, build string) (ports.Report, error) {
 		if path != "/state/apps/Probe.app" {
 			t.Errorf("launched %q", path)
@@ -131,6 +135,32 @@ func TestALaunchOfAFolderStartsThatFolderOrNothing(t *testing.T) {
 		}
 		if code != service.ExitFor("busy") || o["ok"] != false || o["error"] != "busy" || o[replacedField] != "dev.test.other" || len(given) != 2 {
 			t.Errorf("%s replaced each time: exit %d, %v, given %v", verb, code, o, given)
+		}
+	}
+}
+
+// Old records that went to make room for the folder are named in the launch's own answer.
+func TestALaunchSaysWhatWentForItsRoom(t *testing.T) {
+	const own, went = "dev.test.probe", "2 old records (0.5 GB)"
+	for _, verb := range []string{"up", "relaunch"} {
+		full := func(add *Add) {
+			reserve, asked := add.Budget.Reserve, false
+			add.Budget.Reserve = func(ctx context.Context, account string, uid uint32, size int64, entries int) (uint64, error) {
+				if !asked {
+					return 0, &ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}
+				}
+				return reserve(ctx, account, uid, size, entries)
+			}
+			add.State = &fake.Runtime{WayOutFn: func(ports.RunAs, uint64, uint64) (ports.WayOut, error) {
+				asked = true
+				return ports.WayOut{Cleared: went}, nil
+			}}
+		}
+		if code, o, _ := folderLaunch(t, verb, 0, own, full); code != 0 || o["ok"] != true || o["cleared"] != went {
+			t.Errorf("%s on a full disk: exit %d, %v", verb, code, o)
+		}
+		if code, o, _ := folderLaunch(t, verb, 0, own); code != 0 || o["cleared"] != nil {
+			t.Errorf("%s with room: exit %d, %v", verb, code, o)
 		}
 	}
 }
