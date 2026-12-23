@@ -7,6 +7,7 @@
 #import <sys/mman.h>
 #import <unistd.h>
 #include "entry_patch.h"
+#include "first_copy.h"
 #include "fl_log_objects.h"
 
 /*
@@ -16,11 +17,15 @@
  * Logger, the frameworks. Apple's function runs first, through a trampoline; only its answer OS_LOG_DISABLED is replaced, so with the log
  * on (frostline up --app-logs) every object is Apple's. The site is the exported symbol, so no offset of one iOS version is kept: the
  * four displaced instructions must be of the kinds a function's frame is made with, which run the same at another address.
+ * Linked into the observer (the app), FrostlineHostedTree (the app under a UI test, view services) and FrostlineXPCServiceRole
+ * (an app's extensions, extensionkitservice, hosted framework services). An extension loads the last two: the first copy works
+ * (first_copy.h).
  * Kill-switch: FROSTLINE_LOG_OBJECTS=0. One stderr line when the function looks different and is left alone.
  */
 
 typedef void *(*CreateFn)(const char *subsystem, const char *category);   // os_log_t: plain pointers here, nothing counts references
 static CreateFn g_real;
+FL_FIRST_COPY(frostline_log_objects_mark)
 
 static void say(const char *s) { (void)write(STDERR_FILENO, s, strlen(s)); }
 
@@ -39,7 +44,7 @@ static int movable(uint32_t word) {
 __attribute__((constructor))
 static void frostline_log_objects_init(void) {
     const char *v = getenv("FROSTLINE_LOG_OBJECTS");
-    if (v && !strcmp(v, "0")) return;
+    if ((v && !strcmp(v, "0")) || !fl_first_copy()) return;
     uint32_t *site = dlsym(RTLD_DEFAULT, "os_log_create");
     for (int i = 0; i < 4; i++)
         if (!site || !movable(site[i])) { say("frostline-log-objects off: os_log_create has another entry\n"); return; }

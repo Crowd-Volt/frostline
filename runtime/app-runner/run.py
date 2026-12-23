@@ -10278,14 +10278,23 @@ def main(config=DEFAULT_CONFIG):
             else:
                 shutil.copyfile(source, destination)
 
-        def provider_dylib(role, source, name, cflags, libs=()):   # a provider library: compiled + linked (same step names and argv as before) unless overlaid, copied to /bin/<name>
+        def provider_dylib(role, source, name, cflags, libs=(), more=()):   # a provider library: compiled + linked (same step names and argv as before) unless overlaid, copied to /bin/<name>
             obj, lib, dest = run / (source.stem + '.o'), run / name, Path(prefix) / 'bin' / name
+            objs = [*more, obj]   # more: objects of other sources, already compiled; first, so that their initializers run first
             if role not in overlay_paths:
                 command(role.replace('_', '-') + '-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk] + cflags + ['-Wall', '-Wextra', '-c', source, '-o', obj])
                 command(role.replace('_', '-') + '-link', [lane_root/lane['ld'], '-dylib', '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5', '-syslibroot', sdk,
-                        '-undefined', 'error', '-twolevel_namespace', '-install_name', '/bin/' + name, obj, '-o', lib, '-lSystem'] + list(libs))
+                        '-undefined', 'error', '-twolevel_namespace', '-install_name', '/bin/' + name, *objs, '-o', lib, '-lSystem'] + list(libs))
             install_provider(role, lib, dest)
             files['bin/' + name] = sha(dest)
+
+        def log_objects(name, role, library):   # linux-ui-observer/log_objects.m as an object for a library other than the observer
+            source, obj = SRC / 'linux-ui-observer/log_objects.m', run / name
+            if role not in overlay_paths:
+                command(obj.stem.replace('_', '-') + '-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
+                        '-fobjc-arc', '-fblocks', '-O2', '-g', '-Wall', '-Wextra', '-c', source, '-o', obj])
+            record.setdefault('log_objects_elsewhere', []).append({'source_sha256': sha(source), 'embedded_in': library})
+            return obj
 
         bootstrap = None   # the verified DisplayHost image that receives the nested guest ruleset
         guest_policy = None
@@ -10494,7 +10503,10 @@ def main(config=DEFAULT_CONFIG):
             if args.extensionkit_service or args.framework_xpc_service or args.view_services:   # lab 2 C95: extension jobs use it too
                 # lab 2 C17: the XPC-service role library for hosted framework XPC services (Foundation + libxpc only).
                 xs_source = SRC / 'linux-xpc-service/xpc_service_role.m'
-                provider_dylib('xpc_service_role', xs_source, 'FrostlineXPCServiceRole.dylib', ['-fobjc-arc', '-fblocks', '-O0', '-g'], ['-lobjc', '-framework', 'Foundation'])
+                # An app's extension and Apple's hosted services load this library and no observer: their log categories get objects of their
+                # own here (log_objects.m).
+                xl_obj = log_objects('service_log_objects.o', 'xpc_service_role', '/bin/FrostlineXPCServiceRole.dylib')
+                provider_dylib('xpc_service_role', xs_source, 'FrostlineXPCServiceRole.dylib', ['-fobjc-arc', '-fblocks', '-O0', '-g'], ['-lobjc', '-framework', 'Foundation'], [xl_obj])
                 if args.extensionkit_service: record['extensionkit_service']['role_source_sha256'] = sha(xs_source)
                 for xr in record.get('framework_xpc_services', []): xr['role_source_sha256'] = sha(xs_source)
             # canon4.25 r4: opt-in (variant hostedtree, or FROSTLINE_HOSTED_TREE=1). On by default it dropped characters typed into
@@ -10516,7 +10528,10 @@ def main(config=DEFAULT_CONFIG):
                 # lab 2 C96 (W4-16): the text/tree channel in every hosted view-service job (sheets a view service draws above the
                 # app), per pid; the CLI merges those trees into ui-tree. FROSTLINE_HOSTED_TREE=0 = off.
                 ht_source = SRC / 'app-runner/text_input.m'; ht_obj = run / 'hosted_tree.o'; ht_lib = run / 'FrostlineHostedTree.dylib'
-                ht_objs, ht_fw = [], []
+                # The app under a UI test and Apple's view services load this library and no observer: their log categories get objects of
+                # their own here. First in the link: text_input.m starts a thread while the library loads, and the entry of os_log_create
+                # is written before anything else can call it (entry_patch.h).
+                ht_objs, ht_fw = [log_objects('hosted_log_objects.o', 'hosted_tree', '/bin/FrostlineHostedTree.dylib')], []
                 if hosted_tree_on:
                     if 'hosted_tree' not in overlay_paths:
                         command('hosted-tree-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator',
