@@ -293,7 +293,7 @@ func readBounded(path string) (data []byte, err error) {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	return io.ReadAll(io.LimitReader(file, lookdiff.MaxPNGBytes+1))
+	return io.ReadAll(io.LimitReader(file, int64(lookdiff.MaxPNGBytes)+1))
 }
 
 // diffDestination refuses, before anything is captured, a --diff-out that cannot be written or would replace the baseline.
