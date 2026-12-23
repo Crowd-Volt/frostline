@@ -440,17 +440,17 @@ class PrCheck(unittest.TestCase):
         self.assertTrue(said[0].startswith(f'::warning file=s/tests/test_flaky.py,line={line},title=Passed only at the second try::'
                                            'test_flaky.T.test_second_try failed, then passed when run again alone.'), said)
 
-    def test_ten_second_tries_are_named_and_the_rest_is_one_number(self):
+    def test_nine_second_tries_are_named_and_the_rest_is_one_number(self):
         said = []
         reruns = [('canon/ci', f'test_gone.T.test_{n}') for n in range(11)] + [('canon/ci', 'script test_gone_too.py')]
         with mock.patch.object(PC, 'say', side_effect=said.append), mock.patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}):
-            PC.warn_second_tries(reruns[:10])
-            self.assertEqual(len(said), 10)
+            PC.warn_second_tries(reruns[:9])
+            self.assertEqual(len(said), 9)
             said.clear()
             PC.warn_second_tries(reruns)
-            self.assertEqual(len(said), 11)
+            self.assertEqual(len(said), 10)   # GitHub shows no more of one step
             self.assertTrue(said[0].startswith('::warning file=canon/ci/tests/test_gone.py,line=1,'), said[0])   # no such file: no line
-            self.assertTrue(said[-1].endswith('::and 2 more: look for RERUN-PASSED in the log'), said[-1])
+            self.assertTrue(said[-1].endswith('::and 3 more: look for RERUN-PASSED in the log'), said[-1])
             said.clear()
             PC.warn_second_tries(reruns[-1:])
             self.assertTrue(said[0].startswith('::warning file=canon/ci/tests/test_gone_too.py,line=1,'), said[0])

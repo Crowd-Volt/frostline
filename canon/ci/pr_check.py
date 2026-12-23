@@ -4807,7 +4807,7 @@ def record_verdict(path, verdict, seconds, scope, reruns, commit=None):
         say(f'PR-CHECK verdict ledger not written: {e}')
 
 
-SECOND_TRIES_SAID = 10
+SECOND_TRIES_SAID = 9   # GitHub keeps ten warnings of a step and drops the rest: the tenth says how many more
 
 
 def warn_second_tries(reruns):
