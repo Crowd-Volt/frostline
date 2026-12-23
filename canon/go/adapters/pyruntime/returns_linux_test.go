@@ -116,8 +116,8 @@ func TestAChannelReturnedAtTheVeryEndIsThereWhenRunAnswers(t *testing.T) {
 func TestCollectTakesWhatArrivedAfterReceiveStopped(t *testing.T) {
 	r := &Runner{Channels: ctrlchan.New("", nil)}
 	rs, err := r.returnSocket(&exec.Cmd{})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || rs == nil {
+		t.Fatalf("return socket %v, %v", rs, err)
 	}
 	close(rs.read) // receive has stopped
 	channel, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
