@@ -129,7 +129,7 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 	asked := func(word string) bool { return slices.Contains(given, word) }
 	if e.forPeople() && verb != StepAdapter && !asked("--json") && !asked("--keeper") { // a keeper answers the rn up that started it
 		shown := *e
-		people := &peopleOutput{out: e.IO.Stdout, notes: e.IO.Stderr, up: verb == "up"}
+		people := &peopleOutput{out: e.IO.Stdout, notes: e.IO.Stderr, verb: verb}
 		shown.IO.Stdout, e = people, &shown
 		defer people.flush()
 	}

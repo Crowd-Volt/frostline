@@ -15,11 +15,12 @@ func (e *Env) forPeople() bool {
 }
 
 // peopleOutput takes the JSON answers of a call and shows a person what they can use: a refusal as the front prints its own,
-// and nothing for an `rn up` that worked, whose summary is on stderr already. Any other answer passes as it is.
+// nothing for an `rn up` that worked, whose summary is on stderr already, and one word for an `rn down` that left nothing behind. Any
+// other answer passes as it is.
 type peopleOutput struct {
 	out, notes io.Writer
+	verb       string
 	line       []byte
-	up         bool
 }
 
 func (p *peopleOutput) Write(data []byte) (int, error) {
@@ -57,8 +58,12 @@ func (p *peopleOutput) show(line []byte) error {
 			refusal.Next = "frostline help rn"
 		}
 		return refusal.Write(p.out, p.notes, false) //nolint:wrapcheck // the front's own printer
-	case said && p.up:
+	case said && p.verb == "up":
 		return nil
+	case said && p.verb == "down":
+		if left, _ := answer["leftover"].([]any); len(left) == 0 && text(answer, "rn_session") == "ended" {
+			line = []byte("Stopped.\n")
+		}
 	}
 	if _, err := p.out.Write(line); err != nil {
 		return fmt.Errorf("rn: %w", err)

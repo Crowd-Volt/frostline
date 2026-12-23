@@ -30,7 +30,7 @@ func TestRnPrintsForPeopleInATerminal(t *testing.T) {
 	if out, _, code = call("status"); code != 0 || !strings.HasPrefix(out, "{") { // what it shows is the answer itself
 		t.Fatalf("status: %q (%d)", out, code)
 	}
-	if _, _, code = call("down"); code != 0 {
-		t.Fatalf("down %d", code)
+	if out, _, code = call("down"); code != 0 || out != "Stopped.\n" {
+		t.Fatalf("down: %q (%d)", out, code)
 	}
 }
