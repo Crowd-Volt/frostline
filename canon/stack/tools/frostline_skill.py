@@ -144,7 +144,7 @@ frostline status --json                       # is the session still there, and 
 frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; prints its path
 ```
 
-- Every error says why and what to run next (`next`). A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `autopsy` or `doctor`.
+- Every error says why and what to run next (`next`). A `next` that a person decides ("a person decides this", "ask the person …") you pass on and never run unasked: it changes the machine for everybody on it. A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `autopsy` or `doctor`.
 - `error: disk` (exit 9, free space is under the floor `doctor` shows): `frostline gc --dry-run`, then `frostline gc --yes` (`touch RUN/PINNED` keeps a run).
 - `autopsy` lists the app's own errors first; known runtime noise comes last.
 - `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.

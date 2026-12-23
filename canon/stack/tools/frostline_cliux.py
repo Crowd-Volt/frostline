@@ -135,7 +135,7 @@ def session_limit(stack):
             if "'--seconds'" in text and SESSION_OLD_RANGE in text:
                 out = {'max': 60, 'also': [MINUTES_MAX],
                        'why': 'on this kit a session of 61 to %d minutes fails at start: the per-device DNS daemon takes up to 60 '
-                              'minutes, or exactly %d (24 h). A later kit lifts this (frostline update)' % (MINUTES_MAX - 1, MINUTES_MAX)}
+                              'minutes, or exactly %d (24 h). A later kit lifts this (frostline update; a person decides this)' % (MINUTES_MAX - 1, MINUTES_MAX)}
             break
         _SESSION_LIMIT[key] = out
     return _SESSION_LIMIT[key]

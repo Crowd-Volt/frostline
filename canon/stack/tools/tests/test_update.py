@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -718,12 +719,50 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             r"^there is a release, kit 4\.38\.50 \(this box has 4\.38\.49, \d+ MB to download\)\. It changes the kit of the whole machine, "
             r"for every account on it, and every device has to be down\. Nothing was changed: a person decides this$",
         )
-        self.assertEqual(out.next, "frostline update --yes   (a person decides this)")
+        # an agent runs a `next` that begins with a command
+        self.assertEqual(
+            out.next,
+            "ask the person whose machine this is; after their yes: frostline update --yes",
+        )
         self.assertEqual((said, self.handed, log.exists()), ("", [], False))
         self.release("4.38.49", "4.38.49")  # nothing to decide
         out, _ = self.said()
         assert isinstance(out, dict), out
         self.assertTrue(out["unchanged"])
+
+    def test_a_download_that_is_ended_leaves_nothing_and_ends(self) -> None:
+        """an agent's time limit sends SIGTERM to `frostline update` alone: the folder stayed, and curl went on into it"""
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        curl, began = self.top / "bin/curl", self.top / "began"
+        curl.write_text(
+            '#!/bin/bash\nfor a in "$@"; do case $a in *.tar.part) echo "$$ $FROSTLINE_DIR" > '
+            f'"{began}.new"; mv "{began}.new" "{began}"; exec sleep 100;; esac; done\n'
+            'exec /usr/bin/curl "$@"\n'
+        )
+        curl.chmod(0o755)
+        code = (
+            f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); import argparse, frostline_update as U\n"
+            f"U.SUDO = 'false'; U._account = lambda: 'me'\n"
+            f"U.refuse_devices_up = lambda *_: None\n"
+            f"U.installed_update(argparse.Namespace(list=False, rollback=False, src=None, sha256=None, yes=True), {str(self.home)!r})"
+        )
+        for sent in (signal.SIGTERM, signal.SIGINT):
+            began.unlink(missing_ok=True)
+            child = subprocess.Popen(
+                [sys.executable, "-B", "-c", code],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            limit = time.monotonic() + 30
+            while not began.exists() and time.monotonic() < limit:
+                time.sleep(0.02)
+            pid, work = began.read_text().split()
+            self.assertTrue(Path(work).is_dir())
+            child.send_signal(sent)
+            self.assertNotEqual(child.wait(20), 0)
+            self.assertFalse(Path(work).exists(), work)
+            self.assertFalse(Path("/proc", pid).exists(), "curl goes on")
 
     def test_update_alone_asks_once_at_a_terminal(self) -> None:
         self.answer(0)

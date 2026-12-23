@@ -38,12 +38,14 @@ import io
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -1018,13 +1020,35 @@ GET = 'install/get.sh'   # the install line's own script, the kit's copy: the re
 OWN_KIT = 'frostline update --from KIT.tar --sha256 HEX   (a kit you downloaded or built)'
 
 
+# no command at its beginning: an agent runs the `next` it is given
+ASK_FIRST = 'ask the person whose machine this is; after their yes: frostline update --yes'
+
+
+@contextlib.contextmanager
+def ended_like_ctrl_c() -> Generator[None, None, None]:
+    """SIGTERM, as an agent's time limit sends it, ends this process by its `finally` lines too, not on the spot: what it downloads goes"""
+    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def _get_sh(home: str | Path, option: str, env: dict[str, str]) -> list[str]:
     """what the kit's own get.sh answers to OPTION (--look, --fetch), word by word; what it says on the way goes to stderr as it comes"""
     script = Path(os.path.realpath(home), GET)
     if not script.is_file():
         raise UpdateError(f'this kit has no {GET}: name a kit with --from', next=OWN_KIT)
-    p = subprocess.run(['bash', str(script), option], stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, env={**os.environ, **env})
-    answer = p.stdout.strip()
+    # a process group of its own: get.sh and the curl under it end with this process, whatever ends it
+    p = subprocess.Popen(['bash', str(script), option], stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, env={**os.environ, **env},
+                         process_group=0)
+    try:
+        answer = p.communicate()[0].strip()
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGTERM)
+        p.wait()
+        raise
     if p.returncode or not answer:
         why = answer.removeprefix('no ').removesuffix(': nothing was installed') or 'the newest release could not be fetched (see above)'
         raise UpdateError(f'{why}; nothing was changed', next=OWN_KIT)
@@ -1051,7 +1075,7 @@ def newest_release(home: str | Path, interactive: bool, work: Path, yes: bool) -
         whole = 'It changes the kit of the whole machine, for every account on it, and every device has to be down.'
         if not (interactive and sys.stderr.isatty()):
             raise UpdateError(f'there is {comes}. {whole} Nothing was changed: a person decides this',
-                              next='frostline update --yes   (a person decides this)')
+                              next=ASK_FIRST)
         print(f'frostline update: there is {comes}. {whole}\n  Go ahead? [y/N] ', end='', file=sys.stderr, flush=True)
         if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
             raise UpdateError('nothing was changed', next='frostline update   (asks again)')
@@ -1115,11 +1139,13 @@ def installed_update(a, home):
     try:
         if a.src is not None:
             archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
-        elif found := newest_release(home, interactive, work, getattr(a, 'yes', False)):
-            archive, archive_sha = found
         else:
-            return {'ok': True, 'cmd': 'update', 'route': 'installed', 'unchanged': True, 'newest': True, 'to': _kit_label(home),
-                    'message': 'already on the newest release; nothing changed'}
+            with ended_like_ctrl_c():   # no longer than the download: an installer that runs is not cut off by it
+                found = newest_release(home, interactive, work, getattr(a, 'yes', False))
+            if not found:
+                return {'ok': True, 'cmd': 'update', 'route': 'installed', 'unchanged': True, 'newest': True, 'to': _kit_label(home),
+                        'message': 'already on the newest release; nothing changed'}
+            archive, archive_sha = found
         archive_size = archive.stat().st_size
         tar_path = unpack_zstd(archive, work)
         kf = validate_kit(tar_path)

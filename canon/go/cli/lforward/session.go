@@ -331,7 +331,7 @@ func (d *Daemon) noHello(first bool, text string, code int) ending {
 		return ending{kind: endFatal, detail: "the box no longer accepts this context's token: " + line}
 	case text == "":
 		if first {
-			return d.startFailed(true, "no-forward", "the box did not start a forward (no answer)", "the box needs a kit with `frostline net forward` (frostline update on the box)")
+			return d.startFailed(true, "no-forward", "the box did not start a forward (no answer)", "the box needs a kit with `frostline net forward` (frostline update on the box; a person decides this)")
 		}
 		return ending{kind: endLost, detail: "no answer from the box"}
 	case !first && takenText.MatchString(text): // the old box end has not let go of the port yet
