@@ -2,6 +2,7 @@
 
 Every test runs a COPY of pr_check.py inside a small made-up repository in a temporary folder, with its own slot folder
 (FROSTLINE_PR_CHECK_SLOT_DIR), so nothing here waits for the box's real slots or touches the real suites."""
+import importlib.util
 import os
 import re
 import shutil
@@ -12,8 +13,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SRC = Path(__file__).resolve().parents[1] / 'pr_check.py'
+spec = importlib.util.spec_from_file_location('pr_check_second_tries', SRC)
+PC = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(PC)
 
 LEAKY = '''
 import os, tempfile, unittest
@@ -420,6 +425,37 @@ class PrCheck(unittest.TestCase):
         self.assertNotIn('RERUN-PASSED s: test_flaky.T.test_always', out)
         self.assertRegex(out, r'PR-CHECK tests PASS suite=s unittest=2 scripts=0 \d+s rerun_passed=1')
         self.assertRegex(out.strip().splitlines()[-1], r'^PR-CHECK PASS \d+s rerun_passed=1')
+
+    def test_on_github_a_second_try_is_a_warning_on_its_test_and_the_run_stays_green(self):
+        s = self.suite('s', test_flaky=FLAKY)
+        for on_github in ('', 'true'):
+            self.env['GITHUB_ACTIONS'] = on_github
+            self.mark.unlink(missing_ok=True)
+            rc, out = self.run_check('--suite', s)
+            self.assertEqual(rc, 0, out)
+            self.assertIn('RERUN-PASSED s: test_flaky.T.test_second_try', out)
+            said = [text for text in out.splitlines() if text.startswith('::')]
+            self.assertEqual(len(said), 1 if on_github else 0, out)
+        line = FLAKY.splitlines().index('    def test_second_try(self):') + 1
+        self.assertTrue(said[0].startswith(f'::warning file=s/tests/test_flaky.py,line={line},title=Passed only at the second try::'
+                                           'test_flaky.T.test_second_try failed, then passed when run again alone.'), said)
+
+    def test_nine_second_tries_are_named_and_the_rest_is_one_number(self):
+        said = []
+        reruns = [('canon/ci', f'test_gone.T.test_{n}') for n in range(11)] + [('canon/ci', 'script test_gone_too.py')]
+        with mock.patch.object(PC, 'say', side_effect=said.append), mock.patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}):
+            PC.warn_second_tries(reruns[:9])
+            self.assertEqual(len(said), 9)
+            said.clear()
+            PC.warn_second_tries(reruns)
+            self.assertEqual(len(said), 10)   # GitHub shows no more of one step
+            self.assertTrue(said[0].startswith('::warning file=canon/ci/tests/test_gone.py,line=1,'), said[0])   # no such file: no line
+            self.assertTrue(said[-1].endswith('::and 3 more: look for RERUN-PASSED in the log'), said[-1])
+            said.clear()
+            PC.warn_second_tries(reruns[-1:])
+            self.assertTrue(said[0].startswith('::warning file=canon/ci/tests/test_gone_too.py,line=1,'), said[0])
+            PC.warn_second_tries([])
+            self.assertEqual(len(said), 1)
 
     def test_a_test_that_fails_twice_fails(self):
         rc, out = self.run_check('--suite', self.suite('s', test_broken=BROKEN))
