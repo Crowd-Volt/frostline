@@ -6449,8 +6449,6 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
     tokens = set((variant or '').split('+'))
     if 'nodyldcache' in tokens:
         reason, fix = 'nodyldcache variant', 'remove nodyldcache from --variant'
-    elif 'nortbase' in tokens:
-        reason, fix = 'nortbase variant', 'remove nortbase from --variant'
     elif not generic_app:
         reason, fix = 'this launch does not request a shared cache', 'launch an added app or pass --app'
     elif any(os.environ.get(k) == 'off' for k in ('FROSTLINE_DYLD_CACHE', 'FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE')):

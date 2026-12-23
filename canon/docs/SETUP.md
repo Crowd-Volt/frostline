@@ -237,8 +237,7 @@ Setup's own verify also matched all 524,052 files against the pinned manifest.
 
 The kit build's inputs file names the layer: its `runtime` key is the `RuntimeRoot` `frostline setup` made.
 `seal.py seal --inputs FILE` records it as `runtime_base` in the recipe: receipt pin, build, counts, inventory sha256, stat digest
-and the setup provenance sha256. `launch.py` passes `--runtime-base-layer` by default for `frostline up APP` launches.
-`nortbase` turns the layer off.
+and the setup provenance sha256. `launch.py` passes `--runtime-base-layer` for every `frostline up APP` launch.
 
 The resource view never serves the layer's `private/var`: that is the simulator's per-device data area. A launch-time
 cache (`$FROSTLINE_STATE/protected/layercache`, variant `nolc` turns it off) keys the full verify and the view plan by a
