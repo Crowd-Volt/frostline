@@ -477,6 +477,10 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
                 else "No apps are added yet.",
             )
         a.app = hit
+    if getattr(a, "app", None) and device_type_info:
+        host._app_for_device(
+            a.app, str(device_type_info["id"]), getattr(a, "_typed_argv", None)
+        )
     if getattr(a, "dev", False):
         a.variant = plan.development_variant(a.variant or "")
     return LaunchIntent(

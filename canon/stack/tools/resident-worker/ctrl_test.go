@@ -422,6 +422,18 @@ func TestPointsOffTheScreenAreUsageErrors(t *testing.T) {
 	}
 }
 
+func TestPixelsAreDividedByTheDevicesOwnScale(t *testing.T) {
+	for _, row := range []struct {
+		scale int
+		want  string
+	}{{2, "pixels of a 2x picture; in points they are 700 1000"}, {3, "pixels of a 3x picture; in points they are 467 667"}} {
+		err := pointCheck(820, 1180, 1400, 2000, row.scale)
+		if err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("scale %d: %v", row.scale, err)
+		}
+	}
+}
+
 func TestPresentWaitReturnsANewActivityCount(t *testing.T) {
 	f := newFixture(t)
 	page := make([]byte, 256)

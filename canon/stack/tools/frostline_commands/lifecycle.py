@@ -1252,6 +1252,12 @@ def _cmd_test(
             next="chmod o+x every parent and chmod -R a+rX the folder, or copy it under /var/tmp and pass "
             "--same-path COPY=ORIGINAL_PATH",
         ) from e
+    try:
+        host._app_for_test(a, d, receipt)
+    except host.Fail:
+        if not getattr(a, "keep_products", False):
+            shutil.rmtree(d, ignore_errors=True)
+        raise
     assert out is not None
     name = out.stem
     ft.prepare_evidence_run(out, getattr(a, "replace", False), host.Fail)

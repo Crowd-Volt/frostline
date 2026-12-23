@@ -1960,14 +1960,14 @@ class UpArgs:
         None,
         "--scale",
         choices=(1, 2, 3),
-        help="the screen scale the app sees (default: 3 = @3x, e.g. 1206x2622 px on iPhone 17, as on Apple's simulator, and 1 for apps that draw their whole screen on the GPU: Flutter, Compose Multiplatform, games, SpriteKit/GLKit/OpenGLES; --scale 1 opts out); taps, ui-tree, screenshots and recordings stay in the device's points",
+        help="the screen scale the app sees (default: the device's own, 3 = @3x on an iPhone, e.g. 1206x2622 px on iPhone 17, 2 on an iPad, as on Apple's simulator, and 1 for apps that draw their whole screen on the GPU: Flutter, Compose Multiplatform, games, SpriteKit/GLKit/OpenGLES; --scale 1 opts out); taps, ui-tree, screenshots and recordings stay in the device's points",
         convert=int,
     )
     device_type: str | None = flag(
         None,
         "--device-type",
         metavar="NAME",
-        help='device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max), a model name ("iPhone 16 Pro"), or WxH (393x852); default: iphone-17 (402x874). List: frostline device types',
+        help='device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max, ipad-a16), a model name ("iPhone 16 Pro"), or WxH (393x852); default: iphone-17 (402x874). List: frostline device types',
     )
     runtime: str | None = flag(
         None,

@@ -1,7 +1,7 @@
 package schema
 
 // Screen is the screen of a device type: its size in points held upright, how many pixels a point has at --scale native, and the heights
-// of the status bar and of the home indicator's strip (HomeIndicatorSide: on its side).
+// of the status bar and of the home indicator's strip (HomeIndicatorSide: on its side). Pad: an iPad.
 type Screen struct {
 	ID                string
 	Width, Height     int
@@ -9,7 +9,7 @@ type Screen struct {
 	StatusBar         int
 	HomeIndicator     int
 	HomeIndicatorSide int
-	Default           bool
+	Pad, Default      bool
 }
 
 // ScreenOf finds the device type whose screen a picture of w x h pixels is, upright or on its side, and how many pixels a point has in
@@ -38,21 +38,34 @@ func DefaultScreen() Screen {
 	return Screens[0]
 }
 
+// ScaleOf is how many pixels a point has in a full picture (--scale native) of a screen of w x h points: the device's own number, else the
+// default device's.
+func ScaleOf(w, h int) int {
+	if device, scale, ok := ScreenOf(w, h); ok && scale == 1 {
+		return device.Scale
+	}
+	return DefaultScreen().Scale
+}
+
 // belowStatusBar is how far under the status bar its strip goes.
 const belowStatusBar = 5
 
 // SystemBars are the heights in points of the two strips the system draws on a screen of w x h points: the status bar at the top, and the
 // home indicator at the bottom. They are those of the device type with that screen, else the default's. A phone on its side shows no
-// status bar.
+// status bar, an iPad does.
 func SystemBars(w, h int) (status, home int) {
 	device, scale, ok := ScreenOf(w, h)
 	if !ok || scale != 1 {
 		device = DefaultScreen()
 	}
+	status, home = device.StatusBar+belowStatusBar, device.HomeIndicator
 	if w > h {
-		return 0, device.HomeIndicatorSide
+		home = device.HomeIndicatorSide
+		if !device.Pad {
+			status = 0
+		}
 	}
-	return device.StatusBar + belowStatusBar, device.HomeIndicator
+	return status, home
 }
 
 // MostPoints is the area of the largest screen in points.

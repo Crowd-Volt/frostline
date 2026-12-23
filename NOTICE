@@ -91,5 +91,10 @@ tools/launcher/core/src/axaudit.rs at commit
 7398534a18c2c2dbb6ebda16486d00df643e5f1c (GPL-3.0-or-later). The rules in
 rules.go beside it follow that file's rules.
 
+The capability answers of the iPad (canon/stack/devices/ipad-a16.json) are
+taken from x86sim's cli/lib/devicetype-ipad15,7.json and
+cli/lib/devicetypes-a64.json at commit
+7398534a18c2c2dbb6ebda16486d00df643e5f1c (GPL-3.0-or-later).
+
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.

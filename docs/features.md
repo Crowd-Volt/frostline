@@ -50,11 +50,12 @@ frostline up MyApp --dev
 frostline relaunch --app ./MyApp.app
 ```
 
-**Choose the device.** iPhone 17 is the default. There is no iPad.
+**Choose the device.** iPhone 17 is the default. `ipad-a16` is an iPad: [what it does and does not do](compatibility.md#ipad).
 
 ```sh
 frostline device types
 frostline up MyApp --device-type iphone-17-pro-max
+frostline up MyApp --device-type ipad-a16
 ```
 
 In release 0.2.0 only the default type could save a picture (`look --out`), and the larger ones refused a tap right of x 402 or
@@ -485,5 +486,5 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
+No two apps side by side on the iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
 of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)

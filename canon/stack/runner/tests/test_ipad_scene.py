@@ -66,10 +66,16 @@ class SceneRules(unittest.TestCase):
         self.assertNotRegex(SCENE, r"launch\s*[!=]=\s*2")
         self.assertNotIn("(CVSceneInsets){0,top,lbottom,top}", SCENE)
 
+    def test_the_bars_height_is_given_for_two_sides_on_a_phone_and_four_on_an_ipad(
+        self,
+    ) -> None:
+        self.assertEqual(SCENE.count("o<=(fl_screen_is_pad()?4:2)"), 1)
+
     def test_a_phones_edge_still_needs_its_housing(self) -> None:
         self.assertIn("BOOL housing = !fl_screen_is_pad();", EDGE)
         self.assertIn("if (fields != (housing ? 5 : 1) ||", EDGE)
         self.assertIn("double wantAllowance = housing ? 21 : 15;", EDGE)
+        self.assertEqual(EDGE.count("if (!housing) wantTop = 0;"), 1)
 
 
 if __name__ == "__main__":

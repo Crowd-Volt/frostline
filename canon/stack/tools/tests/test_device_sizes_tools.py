@@ -4,6 +4,7 @@ MCP/serve/dev/report contracts."""
 import argparse
 import json
 import os
+import plistlib
 import struct
 import sys
 import tempfile
@@ -61,7 +62,7 @@ class DeviceProfilesCatalog(unittest.TestCase):
         rows = {}
         for line in section.splitlines():
             cells = [c.strip() for c in line.strip('|').split('|')]
-            if line.startswith('| iPhone'):
+            if line.startswith(('| iPhone', '| iPad')):
                 rows[cells[1].strip('`')] = (cells[0].removesuffix(' (the default)'), cells[0].endswith('(the default)'), cells[2], cells[3])
         want = {}
         for p in DEV.load_profiles(DEVICES):
@@ -334,6 +335,82 @@ class CliAndStatusContracts(unittest.TestCase):
             F._device_type_variant(bad)
         self.assertEqual(cm.exception.kind, 'usage')
         self.assertIn('device types', cm.exception.extra.get('next', ''))
+
+    def test_an_app_for_iphone_only_is_refused_on_an_ipad_and_nowhere_else(self) -> None:
+        pads = [p['id'] for p in DEV.load_profiles(DEVICES) if p.get('idiom') == 'pad']
+        phones = [p['id'] for p in DEV.load_profiles(DEVICES) if p.get('idiom') != 'pad']
+        self.assertTrue(pads)
+        with tempfile.TemporaryDirectory() as td:
+            app = Path(td) / 'My App.app'
+            app.mkdir()
+            for families, refused in (([1], True), (1, True), (['1'], True), ([1, 1], True), ([], False), ([1, 2], False), ([2], False), ('2', False),
+                                      ('1,2', False), ([1.0, 2.0], False), ([6], False), (None, False)):
+                info = {'CFBundleIdentifier': 'org.example.app', **({} if families is None else {'UIDeviceFamily': families})}
+                (app / 'Info.plist').write_bytes(plistlib.dumps(info))
+                for device in [*pads, *phones, None]:
+                    with self.subTest(families=families, device=device):
+                        if refused and device in pads:
+                            with self.assertRaises(F.Fail) as cm:
+                                F._app_for_device(app, device)
+                            self.assertEqual(cm.exception.kind, 'unsupported')
+                            self.assertIn('My App.app is made for iPhone only', str(cm.exception))
+                            self.assertEqual(cm.exception.extra['next'], f"frostline up '{app}' --device-type iphone-17")
+                        else:
+                            F._app_for_device(app, device)
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'UIDeviceFamily': [1]}))
+            for typed, instead in ((['My App', '--device-type', 'iPad Air (5th generation)', '--dev'], "up 'My App' --device-type iphone-17 --dev"),
+                                   (['--device-type=ipad-a16', 'x/My.app'], 'up --device-type iphone-17 x/My.app'),
+                                   (['x/My.app', '--variant', 'devicetype.ipad-a16'], f"up '{app}' --device-type iphone-17")):
+                with self.assertRaises(F.Fail) as cm:   # what was typed, with the device changed
+                    F._app_for_device(app, pads[0], typed)
+                self.assertEqual(cm.exception.extra['next'], 'frostline ' + instead)
+            with self.assertRaises(F.Fail) as cm:   # a relaunch: this iPad has to go first
+                F._app_for_device(app, pads[0], running=True)
+            self.assertEqual(cm.exception.extra['next'], f"frostline down; frostline up '{app}' --device-type iphone-17")
+            with mock.patch.object(F, 'DEVICE', 'pad1'), self.assertRaises(F.Fail) as cm:
+                F._app_for_device(app, pads[0], running=True)
+            self.assertEqual(cm.exception.extra['next'], f"frostline --device pad1 down; frostline --device pad1 up '{app}' --device-type iphone-17")
+            (app / 'Info.plist').write_bytes(b'not a plist')
+            F._app_for_device(app, pads[0])   # the start itself says what is wrong with it
+
+    def test_a_test_run_asks_the_same_of_the_app_under_test(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            for path, families in (('target/Shop.app', [1]), ('expanded/Host.app', [1]), ('expanded/Runner.app', [1, 2])):
+                (Path(td) / path).mkdir(parents=True)
+                (Path(td) / path / 'Info.plist').write_bytes(plistlib.dumps({'UIDeviceFamily': families}))
+            ui = {'hosted': True, 'app_name': 'Runner.app', 'ui_target': {'path': str(Path(td) / 'target/Shop.app')}}
+            for receipt, name in ((ui, 'Shop.app'), ({'hosted': True, 'app_name': 'Host.app'}, 'Host.app')):
+                for a in (argparse.Namespace(device_type='iPad (A16)', variant=''), argparse.Namespace(device_type=None, variant='devicetype.ipad-a16')):
+                    with self.subTest(app=name), self.assertRaises(F.Fail) as cm:
+                        F._app_for_test(a, td, receipt)
+                    self.assertIn(name + ' is made for iPhone only', str(cm.exception))
+                    self.assertEqual(cm.exception.extra['next'], 'the same command with --device-type iphone-17')
+                    self.assertEqual(a.variant, '' if a.device_type else 'devicetype.ipad-a16')   # the start adds the token itself
+                F._app_for_test(argparse.Namespace(device_type=None, variant=''), td, receipt)
+            pad = argparse.Namespace(device_type='ipad-a16', variant='')
+            F._app_for_test(pad, td, {'hosted': True, 'app_name': 'Runner.app'})
+            F._app_for_test(pad, td, {'hosted': False, 'app_name': 'Debug-iphonesimulator'})   # a test bundle without an app
+        test = (Path(F.__file__).resolve().parent / 'frostline_commands/lifecycle.py').read_text()
+        self.assertLess(test.index('host._app_for_test(a, d, receipt)'), test.index('host._launch_up('))
+
+    def test_a_scale_above_the_devices_own_is_refused(self) -> None:
+        for device, scale, fine in (('ipad-a16', 3, False), ('ipad-a16', 2, True), ('ipad-a16', 1, True), ('iphone-17', 3, True), (None, 3, True)):
+            a = argparse.Namespace(device_type=device, variant='', scale=scale)
+            with self.subTest(device=device, scale=scale):
+                if fine:
+                    self.assertEqual(F._device_type_variant(a)['scale'], scale)
+                    continue
+                with self.assertRaises(F.Fail) as cm:
+                    F._device_type_variant(a)
+                self.assertEqual(cm.exception.kind, 'usage')
+                self.assertIn('has a 2x screen; --scale 3 is more than it has', str(cm.exception))
+                self.assertEqual(cm.exception.extra['next'], 'the same command with --scale 2, or without --scale')
+
+    def test_up_asks_whether_the_app_is_for_the_device(self) -> None:   # (relaunch: test_relaunch_app_differs)
+        tools = Path(F.__file__).resolve().parent
+        up = (tools / 'frostline_commands/up_effects.py').read_text()
+        self.assertRegex(up, r'host\._app_for_device\(\s+a\.app, str\(device_type_info\["id"\]\), getattr\(a, "_typed_argv", None\)')
+        self.assertLess(up.index('a.app = hit'), up.index('host._app_for_device('))   # the app the name stands for
 
     def test_up_and_test_parsers_accept_device_type(self):
         p = F.parser()

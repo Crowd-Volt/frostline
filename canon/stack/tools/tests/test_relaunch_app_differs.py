@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import frostline_devices as DEV
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent
@@ -25,7 +26,12 @@ class Fail(Exception):
 
 def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
     tree = ast.parse((HERE.parent / "frostline_core.py").read_text())
-    names = {"_relaunch_stage_locked", "_relaunch_same_app"}
+    names = {
+        "_relaunch_stage_locked",
+        "_relaunch_same_app",
+        "_app_for_device",
+        "_same_up_on_device",
+    }
     body: list[ast.stmt] = [
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names
     ]
@@ -60,6 +66,9 @@ def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
         "_stage_live": stage_live,
         "show_to_tree": lambda s, shown: calls.append(("show", shown)),
         "APPS": Path("/nonexistent"),
+        "DEV": DEV,
+        "DEVICE": None,
+        "_devices_dir": lambda: HERE.parents[1] / "devices",
     }
     exec(
         compile(ast.Module(body=body, type_ignores=[]), "frostline_core.py", "exec"), ns
@@ -105,6 +114,29 @@ class RelaunchAppDiffers(unittest.TestCase):
             caught.exception.extra.get("next"), f"frostline down; frostline up {other}"
         )
         self.assertEqual(self.calls, [])  # nothing staged, nothing shown to the device
+
+    def test_a_build_for_iphone_only_is_refused_on_an_ipad_before_it_is_staged(
+        self,
+    ) -> None:
+        build = self.build("First", "com.example.first")
+        plist = Path(build) / "Info.plist"
+        plist.write_bytes(
+            plistlib.dumps(
+                {**plistlib.loads(plist.read_bytes()), "UIDeviceFamily": [1]}
+            )
+        )
+        self.session["device_type"] = {"id": "ipad-a16"}
+        with self.assertRaises(Fail) as caught:
+            self.relaunch(build)
+        self.assertEqual(caught.exception.kind, "unsupported")
+        self.assertEqual(
+            caught.exception.extra.get("next"),
+            f"frostline down; frostline up {build} --device-type iphone-17",
+        )
+        self.assertEqual(self.calls, [])  # nothing staged, nothing shown to the device
+        self.session["device_type"] = {"id": "iphone-17"}
+        self.relaunch(build)
+        self.assertEqual(self.calls[0], ("stage", build))
 
     def test_a_build_filed_over_the_callers_is_not_taken_for_the_callers_app(
         self,

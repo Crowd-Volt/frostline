@@ -542,10 +542,12 @@ func setOutsideScreenReply(reply *tapLegacyError, outside *domaintap.OutsideScre
 	reply.Screen = []int64{width, height}
 	reply.Message = fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", x, y, width, height)
 	reply.Next = "frostline look   (the frames of what is on screen, in points)"
-	if x >= 0 && x/3 < float64(width) && y >= 0 && y/3 < float64(height) {
-		fixed := fmt.Sprintf("%.0f %.0f", math.RoundToEven(x/3), math.RoundToEven(y/3))
-		reply.Message += ": these look like pixels of a 3x picture; in points they are " + fixed
-		reply.Next = "frostline tap " + fixed + "   (pixels / 3; look gives points)"
+	scale := schema.ScaleOf(int(width), int(height))
+	k := float64(scale)
+	if x >= 0 && x/k < float64(width) && y >= 0 && y/k < float64(height) {
+		fixed := fmt.Sprintf("%.0f %.0f", math.RoundToEven(x/k), math.RoundToEven(y/k))
+		reply.Message += fmt.Sprintf(": these look like pixels of a %dx picture; in points they are %s", scale, fixed)
+		reply.Next = fmt.Sprintf("frostline tap %s   (pixels / %d; look gives points)", fixed, scale)
 	}
 }
 
