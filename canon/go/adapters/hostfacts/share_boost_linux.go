@@ -80,6 +80,7 @@ type ShareBoost struct {
 	done    func(BoostOutcome) // tests: called after each boost ends
 	cancel  context.CancelFunc
 	notes   string // the folder of the boosts' notes (shareBoostNotes)
+	counted countedCPUs
 	roots   burstRoots
 	wg      sync.WaitGroup
 	limit   time.Duration
@@ -355,10 +356,8 @@ type boostLook struct {
 	out     *BoostOutcome
 	hold    *unitBoost
 	release func()
-	others  map[string][]int // the CPUs of each other `--cpus N` device that lives, as of mark (nil: not read yet)
 	device  string
-	mark    uint64 // SessionsChangedSince
-	seen    bool   // a record of the session was read on an earlier look
+	seen    bool // a record of the session was read on an earlier look
 }
 
 // step is one look: the record read, the token asked for once the unit exists, new threads widened. True when the boost is over.
@@ -415,7 +414,7 @@ func (l *boostLook) step(ctx context.Context) (bool, error) {
 		l.hold = beginUnitBoost(l.boost.roots, dir, l.boost.uid, l.boost.note(l.device, out.Session, rec.Unit))
 		out.Weight = l.hold.weighted
 	}
-	l.hold.setWide(l.dedicated(ctx, &rec))
+	l.hold.setWide(l.boost.dedicated(ctx, l.device, &rec))
 	l.hold.widen()
 	return false, nil
 }
@@ -423,53 +422,64 @@ func (l *boostLook) step(ctx context.Context) (bool, error) {
 // dedicated is the CPUs the account's `--cpus N` devices hold now, asked on every look: a `--cpus N` device started during the boost
 // moves this device off its CPUs (repin_device), and the boost must not move it back. When the records cannot be
 // read, the snapshot the device's launch recorded.
-func (l *boostLook) dedicated(ctx context.Context, rec *boostRecord) []int {
-	if l.readOthers(ctx) != nil {
+func (b *ShareBoost) dedicated(ctx context.Context, device string, rec *boostRecord) []int {
+	held, err := b.counted.read(ctx, b.book, device)
+	if err != nil {
 		return parseCPUList(boundedCPUText(rec.Budget.Dedicated))
-	}
-	var held []int
-	for _, cpus := range l.others {
-		held = append(held, cpus...)
 	}
 	return held
 }
 
-// readOthers brings l.others up to date. The first look reads every record of the account, which keeps one for each device name it
-// ever used; the later ones only those that changed since (MEASURED on a box with many old devices: reading them all on every look
-// was 2.1 of the 23 CPU seconds of a start). A record that could not be read is asked for again on the next look.
-func (l *boostLook) readOthers(ctx context.Context) error {
-	changed, now := l.boost.book.SessionsChangedSince(l.mark) // before the reads: a change during them is read again
-	if l.others == nil {
-		docs, err := l.boost.book.Sessions(ctx)
-		if err != nil {
-			return fmt.Errorf("read the account's records: %w", err)
-		}
-		l.others = map[string][]int{}
-		for key, raw := range docs {
-			l.other(key, raw)
-		}
-		l.mark = now
-		return nil
-	}
-	for _, key := range changed {
-		raw, _, err := l.boost.book.SessionDoc(ctx, key)
-		if err != nil {
-			return fmt.Errorf("read a changed record: %w", err)
-		}
-		l.other(key, raw)
-	}
-	l.mark = now
-	return nil
+// countedCPUs are the CPUs of each `--cpus N` device of the account that is not over, kept for the core's life: an account keeps a
+// record of every device name it ever used, so all of them are read once, for the first boost, and after that only those that
+// changed (MEASURED on a box with many old devices: reading them all on every look was 2.1 of the 23 CPU seconds of a start). A record
+// that is over holds nothing until it changes. One whose device died without a word is not over, and holds its CPUs, until somebody
+// settles it (a down, or the next core's service.Reconcile), which is a change.
+type countedCPUs struct {
+	by   map[string][]int // nil: not read yet
+	mark uint64           // SessionsChangedSince
+	mu   sync.Mutex       // held while the records are read, at most for the time of the boost that reads
 }
 
-// other files what the record raw of the device key says it holds.
-func (l *boostLook) other(key string, raw []byte) {
-	delete(l.others, key)
-	var rec boostRecord
-	if key == l.device || json.Unmarshal(raw, &rec) != nil || rec.gone() || rec.Budget.Mode != "count" {
-		return
+// read brings the list up to date and answers the CPUs of every device but one. A record that could not be read is asked for again
+// on the next look.
+func (c *countedCPUs) read(ctx context.Context, book BoostBook, but string) (held []int, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed, now := book.SessionsChangedSince(c.mark) // before the reads: a change during them is read again
+	if c.by == nil {
+		docs, err := book.Sessions(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read the account's records: %w", err)
+		}
+		c.by, changed = map[string][]int{}, nil
+		for key, raw := range docs {
+			c.file(key, raw)
+		}
 	}
-	l.others[key] = rec.CPUs
+	for _, key := range changed {
+		raw, _, err := book.SessionDoc(ctx, key)
+		if err != nil {
+			return nil, fmt.Errorf("read a changed record: %w", err)
+		}
+		c.file(key, raw)
+	}
+	c.mark = now
+	for key, cpus := range c.by {
+		if key != but {
+			held = append(held, cpus...)
+		}
+	}
+	return held, nil
+}
+
+// file notes what the record raw of the device key says it holds.
+func (c *countedCPUs) file(key string, raw []byte) {
+	delete(c.by, key)
+	var rec boostRecord
+	if json.Unmarshal(raw, &rec) == nil && !rec.gone() && rec.Budget.Mode == "count" {
+		c.by[key] = rec.CPUs
+	}
 }
 
 // note is a new note for a boost of device's session on unit, or nil when the notes folder cannot be had (the boost then holds

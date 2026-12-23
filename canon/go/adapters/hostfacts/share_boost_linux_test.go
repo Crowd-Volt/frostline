@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -603,32 +604,84 @@ func (b *boostBook) refusing(err error) {
 	b.refuse = err
 }
 
-// An account keeps a record of every device name it ever used: a boost reads them all once, and from then on only what changed.
+// An account keeps a record of every device name it ever used: the first boost of a core reads them all once, every look and every
+// boost after that only what changed.
 func TestShareBoostReadsTheOldRecordsOnce(t *testing.T) {
 	f := newBoostFixture(t)
-	for i := range 1000 {
+	const old = 300
+	for i := range old {
 		f.book.other(fmt.Sprint("old", i), []byte(`{"id":"s0","state":"ended","cpus":[1],"cpu_budget":{"mode":"count"}}`))
 	}
-	f.book.set("launching", "share", "")
-	f.boost.Begin("d1")
+	oldReads := func() (all, single int) {
+		for i := range old {
+			var one int
+			_, all, one = f.book.readOf(fmt.Sprint("old", i))
+			single += one
+		}
+		return all, single
+	}
 	looks := func(n int) {
 		t.Helper()
 		from, _, _ := f.book.readOf("")
 		until(t, "more looks", func() bool { own, _, _ := f.book.readOf(""); return own >= from+n })
 	}
-	until(t, "the device on every host CPU", func() bool { return f.affinity(t) == f.host })
-	looks(10)
-	if _, all, one := f.book.readOf("old7"); all != 1 || one != 0 {
-		t.Fatalf("after many looks every record was read %d times and an old one %d times on its own", all, one)
+	for boost := range 2 {
+		f.book.set("launching", "share", "")
+		f.boost.Begin("d1")
+		until(t, "the device on every host CPU", func() bool { return f.affinity(t) == f.host })
+		looks(20)
+		if all, single := oldReads(); all != 1 || single != 0 {
+			t.Fatalf("boost %d: all records were read %d times and old ones %d times on their own", boost, all, single)
+		}
+		f.book.set("ready", "share", "")
+		f.outcome(t)
 	}
+	f.book.set("launching", "share", "")
+	f.boost.Begin("d1")
+	until(t, "the device on every host CPU", func() bool { return f.affinity(t) == f.host })
 	f.book.other("old7", []byte(fmt.Sprintf(`{"id":"s7","state":"launching","cpus":[%d],"cpu_budget":{"mode":"count"}}`, f.second)))
 	want := f.host
 	want.Clear(f.second)
 	until(t, "the device off the CPU an old device name was started on", func() bool { return f.affinity(t) == want })
-	looks(10)
-	if _, all, one := f.book.readOf("old7"); all != 1 || one != 1 {
-		t.Fatalf("after one change every record was read %d times and the changed one %d times", all, one)
+	looks(20)
+	f.book.set("ready", "share", "")
+	f.outcome(t)
+	if all, single := oldReads(); all != 1 || single != 1 {
+		t.Fatalf("after one change in three boosts all records were read %d times and old ones %d times on their own", all, single)
 	}
+}
+
+// Only `--cpus N` devices keep the others off their CPUs, and none keeps itself off.
+func TestShareBoostCountsOnlyDedicatedCPUs(t *testing.T) {
+	book := &boostBook{}
+	for device, rec := range map[string]string{
+		"count":  `{"state":"ready","cpus":[1],"cpu_budget":{"mode":"count"}}`,
+		"itself": `{"state":"launching","cpus":[2],"cpu_budget":{"mode":"count"}}`,
+		"share":  `{"state":"ready","cpus":[3],"cpu_budget":{"mode":"share"}}`,
+		"auto":   `{"state":"ready","cpus":[4]}`,
+		"over":   `{"state":"ended","cpus":[5],"cpu_budget":{"mode":"count"}}`,
+	} {
+		book.other(device, []byte(rec))
+	}
+	var counted countedCPUs
+	for range 2 {
+		if held, err := counted.read(t.Context(), book, "itself"); err != nil || !slices.Equal(held, []int{1}) {
+			t.Fatalf("the other devices hold %v (%v), want CPU 1", held, err)
+		}
+	}
+}
+
+// A device that died without a word keeps its CPUs until its record is settled: only a record that is over is passed by.
+func TestShareBoostKeepsTheCPUsOfADeviceThatDied(t *testing.T) {
+	f := newBoostFixture(t)
+	f.book.other("dead", []byte(fmt.Sprintf(`{"id":"s9","state":"ready","pid":1,"cpus":[%d],"cpu_budget":{"mode":"count"}}`, f.second)))
+	f.book.set("launching", "share", "")
+	f.boost.Begin("d1")
+	want := f.host
+	want.Clear(f.second)
+	until(t, "the device off the dead device's CPU", func() bool { return f.affinity(t) == want })
+	f.book.other("dead", []byte(fmt.Sprintf(`{"id":"s9","state":"failed","orphaned":true,"cpus":[%d],"cpu_budget":{"mode":"count"}}`, f.second)))
+	until(t, "the device on every host CPU once the record is settled", func() bool { return f.affinity(t) == f.host })
 	f.book.set("ready", "share", "")
 	f.outcome(t)
 }
