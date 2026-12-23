@@ -558,19 +558,42 @@ class TheLavapipeRoute(unittest.TestCase):
         )
         self.assertIn(BO.DRIVER_TEST, body)
 
-    def test_the_srgb_patch_names_its_proof_and_the_program_has_every_case(self) -> None:
+    def test_the_srgb_patch_names_its_proof_and_the_program_has_every_case(
+        self,
+    ) -> None:
         body = BO.series_patches(REPO / BO.lavapipe_lock()["patches"])[2][1].decode()
         self.assertEqual(
-            sorted(line.split()[-1] for line in body.splitlines() if line.startswith("+++ ")),
-            ["b/src/gallium/auxiliary/gallivm/lp_bld_format_soa.c", "b/src/gallium/drivers/llvmpipe/lp_screen.c"],
+            sorted(
+                line.split()[-1]
+                for line in body.splitlines()
+                if line.startswith("+++ ")
+            ),
+            [
+                "b/src/gallium/auxiliary/gallivm/lp_bld_format_soa.c",
+                "b/src/gallium/drivers/llvmpipe/lp_screen.c",
+            ],
         )
         self.assertIn(BO.SRGB_TEST, body)
         here = REPO / BO.SRGB_TEST
         program = (here / "srgb_storage_test.c").read_text()
-        self.assertEqual(sorted(re.findall(r'^#include "(\S+)\.h"', program, re.M)), sorted(made for made, _, _ in BO.SRGB_SHADERS))
-        self.assertEqual({source for _, source, _ in BO.SRGB_SHADERS}, {p.name for p in here.iterdir() if p.suffix != ".c"})
+        self.assertEqual(
+            sorted(re.findall(r'^#include "(\S+)\.h"', program, re.M)),
+            sorted(made for made, _, _ in BO.SRGB_SHADERS),
+        )
+        self.assertEqual(
+            {source for _, source, _ in BO.SRGB_SHADERS},
+            {p.name for p in here.iterdir() if p.suffix != ".c"},
+        )
         self.assertEqual(len(BO.SRGB_CASES), 8)
-        for word in {w for case in BO.SRGB_CASES for w in (case.split()[0], case.split(" ", 1)[1].split(" by a ")[0], case.rsplit(" ", 1)[1])}:
+        for word in {
+            w
+            for case in BO.SRGB_CASES
+            for w in (
+                case.split()[0],
+                case.split(" ", 1)[1].split(" by a ")[0],
+                case.rsplit(" ", 1)[1],
+            )
+        }:
             self.assertIn(f'"{word}"', program)
 
     def test_a_driver_that_stores_srgb_wrong_is_refused(self) -> None:
@@ -580,18 +603,34 @@ class TheLavapipeRoute(unittest.TestCase):
         def prove(program: str) -> list[str]:
             (self.top / "logs").mkdir(exist_ok=True)
             (self.top / "program").write_text("#!/bin/sh\n" + program + "\n")
-            for path, body in ((w / "tools/usr/bin/glslangValidator", 'echo 1 > "$2"'), (tc_bin / "clang", f'cp {self.top}/program "$2"')):
+            for path, body in (
+                (w / "tools/usr/bin/glslangValidator", 'echo 1 > "$2"'),
+                (tc_bin / "clang", f'cp {self.top}/program "$2"'),
+            ):
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\n' + body + "\n")
+                path.write_text(
+                    '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\n' + body + "\n"
+                )
                 path.chmod(0o755)
             (self.top / "program").chmod(0o755)
-            return BO.prove_srgb(self.top, w, tc_bin, Path("/d.so"), {"PATH": "/usr/bin:/bin"})
+            return BO.prove_srgb(
+                self.top, w, tc_bin, Path("/d.so"), {"PATH": "/usr/bin:/bin"}
+            )
 
         self.assertEqual(prove(f"echo '{right}'"), right.splitlines())
-        for wrong in (f"echo '{right}'; exit 1", "true", f"echo '{right}' | head -7", f"echo '{right}' | sed '3s/right/wrong, 128 for 188/'", "kill -SEGV $$"):
+        for wrong in (
+            f"echo '{right}'; exit 1",
+            "true",
+            f"echo '{right}' | head -7",
+            f"echo '{right}' | sed '3s/right/wrong, 128 for 188/'",
+            "kill -SEGV $$",
+        ):
             with self.assertRaisesRegex(BO.Refused, "does not store sRGB images"):
                 prove(wrong)
-        with mock.patch.object(BO, "DRIVER_SECONDS", 0.5), self.assertRaisesRegex(BO.Refused, "hangs"):
+        with (
+            mock.patch.object(BO, "DRIVER_SECONDS", 0.5),
+            self.assertRaisesRegex(BO.Refused, "hangs"),
+        ):
             prove("exec sleep 5")
 
     def test_every_case_and_shader_of_the_driver_test_is_used(self) -> None:
