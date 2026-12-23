@@ -63,6 +63,11 @@ STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|prediction)\.(on|off)'
 # ios27 R1c: runtime.<setup key> = the opt-in runtime `frostline up --runtime` admitted (prepare_installed binds it)
 RUNTIME_TOKEN = r'runtime\.(ios-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?-[0-9A-Za-z]{3,12}-arm64)'
+# devicetype.<id>, lang.<language>, locale.<locale>, tz.<zone with . for />: what `up --device-type`, --language, --locale and --timezone write
+DEVICE_TYPE_TOKEN = r'devicetype\.[a-z0-9][a-z0-9-]{1,40}'
+LANGUAGE_TOKEN = r'lang\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}'
+LOCALE_TOKEN = r'locale\.[A-Za-z]{2,3}(_[A-Za-z0-9]{2,8}){0,3}'
+TIMEZONE_TOKEN = r'tz\.[A-Za-z0-9_-]{1,32}(\.[A-Za-z0-9_-]{1,32}){0,2}'
 ADDITION_TREES = (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
                   ('additions_xct', 'additions-xct'))
 # the other trees setup derives from a runtime -> the runner's flag for each. The default runtime has them all; an opt-in one has those
@@ -89,7 +94,8 @@ def check_variant(variant):
               or STATUS_BAR_TIME.fullmatch(tok) is not None
               or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
               or re.fullmatch(DEVICE_SETTING_TOKEN, tok) is not None   # lab 2 C188
-              or re.fullmatch(r'logs\.[a-z0-9_]+', tok) is not None
+              or any(re.fullmatch(form, tok) for form in (DEVICE_TYPE_TOKEN, LANGUAGE_TOKEN, LOCALE_TOKEN, TIMEZONE_TOKEN))
+              or re.fullmatch(r'(debug)?logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
               or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
               or re.fullmatch(r'screenscale\.[123]', tok) is not None   # lab 3 v126
@@ -698,7 +704,7 @@ def main():
     tokens -= set(sss)
     # device-sizes step 1: devicetype.<id> = the device profile (frostline up --device-type ID); unset = DEVICE_TYPE_DEFAULT
     dts = [t for t in tokens if t.startswith('devicetype.')]
-    assert len(dts) <= 1 and all(re.fullmatch(r'devicetype\.[a-z0-9][a-z0-9-]{1,40}', t) for t in dts), args.variant
+    assert len(dts) <= 1 and all(re.fullmatch(DEVICE_TYPE_TOKEN, t) for t in dts), args.variant
     device_profile = device_profile_path(dts[0][len('devicetype.'):] if dts else DEVICE_TYPE_DEFAULT)
     tokens -= set(dts)
     # lab 4 t92: lang.<language> / locale.<locale> = the device language and region format (frostline up/test --language/--locale);
@@ -706,8 +712,8 @@ def main():
     langs = [t for t in tokens if t.startswith('lang.')]
     locs_fmt = [t for t in tokens if t.startswith('locale.')]
     assert len(langs) <= 1 and len(locs_fmt) <= 1, args.variant
-    assert all(re.fullmatch(r'lang\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}', t) for t in langs), args.variant
-    assert all(re.fullmatch(r'locale\.[A-Za-z]{2,3}(_[A-Za-z0-9]{2,8}){0,3}', t) for t in locs_fmt), args.variant
+    assert all(re.fullmatch(LANGUAGE_TOKEN, t) for t in langs), args.variant
+    assert all(re.fullmatch(LOCALE_TOKEN, t) for t in locs_fmt), args.variant
     device_language = langs[0][len('lang.'):] if langs else None
     device_locale = locs_fmt[0][len('locale.'):] if locs_fmt else None
     device_locale_force = bool(langs or locs_fmt)
@@ -720,7 +726,7 @@ def main():
     # lab 5 r11: tz.<zone with . for /> = the device time zone (frostline up --timezone; run.py --device-timezone). No token:
     # the device has no zone files and is on UTC, as before.
     tzs = [t for t in tokens if t.startswith('tz.')]
-    assert len(tzs) <= 1 and all(re.fullmatch(r'tz\.[A-Za-z0-9_-]{1,32}(\.[A-Za-z0-9_-]{1,32}){0,2}', t) for t in tzs), args.variant
+    assert len(tzs) <= 1 and all(re.fullmatch(TIMEZONE_TOKEN, t) for t in tzs), args.variant
     device_timezone = tzs[0][len('tz.'):].replace('.', '/') if tzs else None
     tokens -= set(tzs)
     uis = [t for t in tokens if t in ('uislight', 'uisdark')]

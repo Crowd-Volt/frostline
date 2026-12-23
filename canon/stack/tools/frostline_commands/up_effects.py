@@ -382,6 +382,8 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
             given, replayed = host.H.up_recipe(
                 a, host.H.launch_settings(hit, host.CFG).get("recipe")
             )
+    if not getattr(a, "standby", False):  # a spare phone's words are our own
+        host.variant_refused(a.variant, a.target if replayed.get("variant") else None)
     plan.apply_defaults(a)  # after the recipe: caller > recipe > default
     readiness = plan.readiness(a.timeout, getattr(a, "ui_timeout", None))
     budget = readiness.seconds
