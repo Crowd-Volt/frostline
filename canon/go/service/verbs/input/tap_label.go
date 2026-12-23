@@ -85,6 +85,8 @@ const (
 	labelTransition = 1.0 / 3
 	// restPoll is the longest wait for a next frame between two looks at a target the app says is moving.
 	restPoll = 50 * time.Millisecond
+	// labelComing is the longest a tap looks on for a name that is not there while the screen still moves, in app seconds.
+	labelComing = 1.0
 	// A match no touch reaches is looked at again for this long, at least, in app seconds.
 	coveredWait = 2.0
 	coveredPoll = 500 * time.Millisecond
@@ -267,6 +269,12 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
+	moving := false
+	if len(found.Hits) == 0 && wait == 0 {
+		if view, moving, err = r.stillComing(ctx, &found, view); err != nil {
+			return Reply{}, err
+		}
+	}
 	if len(found.Hits) == 0 && r.scroll > 0 {
 		if found, view, err = r.look(ctx, 0, r.scroll); err != nil {
 			return Reply{}, err
@@ -276,7 +284,11 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 		r.report = found.Report
 	}
 	if len(found.Hits) == 0 {
-		return Reply{}, seekFailure(r.verbs.finder.NoMatch(r.label, &found))
+		failed := seekFailure(r.verbs.finder.NoMatch(r.label, &found))
+		if moving {
+			failed.message += " (the screen was still moving)"
+		}
+		return Reply{}, failed
 	}
 	r.found = found
 	pool := r.candidates(ctx, obs, view, found.Hits, r.keep)
@@ -299,6 +311,29 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	}
 	r.o.request.Call.Stages.Lap("seek")
 	return r.settleAndTap(ctx, view, r.pick(view, pool))
+}
+
+// stillComing looks again for a name that is not on a screen that still moves. A page that slides in comes after the page before it, and a
+// tap with an expected text does not wait for the last input to settle (service/tails.go, overtakes), so its look can come in the middle
+// of the slide (MEASURED 2026-12-23: 20 of 60 such taps ended with not-found). The look that began after the screen's last change decides,
+// or the last one within labelComing: in the middle of a slide the page that leaves is in the tree too, and can have the same name. A
+// screen at rest is not looked at again. found is the last look's, and moving says that the name is not there and the screen still moved.
+func (r *labelRun) stillComing(ctx context.Context, found *service.Found, view *labelView) (_ *labelView, moving bool, err error) {
+	end := r.verbs.now().Add(time.Duration(labelComing * float64(r.o.scale()) * float64(time.Second)))
+	for ctx.Err() == nil {
+		age, told := r.obs.LastChangeAge(ctx)
+		moving = told && age.Seconds() < labelQuiet || r.animationPending(ctx)
+		if !moving && (!told || age >= r.verbs.now().Sub(view.at)) || !r.verbs.now().Before(end) {
+			break
+		}
+		if moving {
+			r.verbs.poll(ctx, r.obs, restPoll)
+		}
+		if *found, view, err = r.look(ctx, 0, 0); err != nil {
+			return view, false, err
+		}
+	}
+	return view, moving && len(found.Hits) == 0, nil
 }
 
 // clearOfKeyboard keeps the matches the keyboard does not cover. When it covers them all, the content above it is scrolled up (twice

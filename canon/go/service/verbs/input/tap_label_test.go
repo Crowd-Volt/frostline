@@ -39,6 +39,10 @@ type labelScreens struct { //nolint:govet // read order
 	reads  int
 	// still is how long ago the display last changed; negative: it cannot be told, and the wait for the target's tiles runs.
 	still time.Duration
+	// stillBy, when set, is how long ago it last changed, by how often the label was looked for.
+	stillBy func(looks int) time.Duration
+	// takes, when set, is the time a search for the label takes.
+	takes func()
 	// app, when set, is the app's own tree of every read.
 	app ports.AppTree
 	// cut, when set, is what every read left out.
@@ -109,6 +113,9 @@ func (l *labelScreens) Search(ctx context.Context, _ uint32) (ports.Screen, erro
 }
 
 func (l *labelScreens) LastChangeAge(context.Context) (time.Duration, bool) {
+	if l.stillBy != nil {
+		l.still = l.stillBy(len(l.seeks))
+	}
 	return l.still, l.still >= 0
 }
 func (l *labelScreens) AnimationPending(context.Context) bool { return l.pending }
@@ -172,6 +179,9 @@ func (l *labelScreens) Frame(context.Context) (ports.Pixels, error) {
 func (l *labelScreens) Seek(_ context.Context, _ *service.Request, _ ports.Observer, q service.SeekQuery) (service.Found, *service.Failure) {
 	l.seeks = append(l.seeks, q)
 	screen := l.screen()
+	if l.takes != nil {
+		l.takes()
+	}
 	return service.Found{Screen: screen, Hits: observe.MatchWithSubstring(screen.Nodes, q.Label, q.Contains), Drawn: map[observe.NodeID]bool{}}, nil
 }
 
@@ -256,6 +266,70 @@ func TestTapLabelWithNoMatchSaysWhatIsVisible(t *testing.T) {
 	has(t, got, `"visible":["General","About"]`)
 	if got.outcome.Code != 7 || len(b.sent) != 0 {
 		t.Fatalf("outcome %+v, plans %d", got.outcome, len(b.sent))
+	}
+}
+
+// A tap with an expected text does not wait for the last input to settle, so its first look can come in the middle of a slide, when the
+// page that comes is not in the tree yet: it looks again while the screen moves, and once more when the screen changed after the look had
+// begun. The look at the end decides: the page that leaves may have had the name too. On a screen at rest a name that is not there is
+// refused at once, and on one that never rests after a second.
+func TestTapLabelLooksAgainForANameWhileTheScreenMoves(t *testing.T) {
+	list, page := []observe.Node{button(1, "Row 5", 100, 500)}, []observe.Node{button(2, "Back", 40, 80)}
+	leaving := []observe.Node{button(1, "Back", 300, 80)}
+	const moving, atRest = 10 * time.Millisecond, time.Hour
+	always := func(age time.Duration) func(int) time.Duration { return func(int) time.Duration { return age } }
+	restsAfter := func(n int) func(int) time.Duration {
+		return func(looks int) time.Duration {
+			if looks < n {
+				return moving
+			}
+			return atRest
+		}
+	}
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		argv    []string
+		stillBy func(looks int) time.Duration
+		pending bool
+		takes   time.Duration
+		reads   [][]observe.Node
+		looks   [2]int // the least and the most
+		says    string
+	}{
+		"the slide ends": {argv: []string{"tap", "Back", "--expect-visible", "Row 6"}, stillBy: restsAfter(3),
+			reads: [][]observe.Node{list, list, page}, looks: [2]int{3, 3}, says: `"tap":[40,80]`},
+		"the page that leaves has the name too": {argv: []string{"tap", "Back"}, stillBy: restsAfter(4),
+			reads: [][]observe.Node{list, leaving, leaving, page}, looks: [2]int{4, 4}, says: `"tap":[40,80]`},
+		"only the page that leaves has it": {argv: []string{"tap", "Back"}, stillBy: restsAfter(3),
+			reads: [][]observe.Node{list, leaving, list}, looks: [2]int{3, 3}, says: `"message":"no visible node labelled 'Back'","next"`},
+		"it changed while the look ran": {argv: []string{"tap", "Back"}, stillBy: func(looks int) time.Duration {
+			if looks == 1 {
+				return 200 * time.Millisecond // at rest by now, after a change in the middle of the look
+			}
+			return atRest
+		}, takes: 700 * time.Millisecond, reads: [][]observe.Node{list, page}, looks: [2]int{2, 2}, says: `"tap":[40,80]`},
+		"an animation that shows no new picture": {argv: []string{"tap", "Back"}, stillBy: always(atRest), pending: true,
+			reads: [][]observe.Node{list, list, page}, looks: [2]int{15, 22}, says: `"tap":[40,80]`},
+		"a screen at rest": {argv: []string{"tap", "Back"}, stillBy: always(atRest),
+			reads: [][]observe.Node{list}, looks: [2]int{1, 1}, says: `"message":"no visible node labelled 'Back'","next"`},
+		"at rest, and a look takes long": {argv: []string{"tap", "Back"}, stillBy: always(atRest), takes: 700 * time.Millisecond,
+			reads: [][]observe.Node{list}, looks: [2]int{1, 1}, says: `"message":"no visible node labelled 'Back'","next"`},
+		"it cannot be told": {argv: []string{"tap", "Back"}, stillBy: always(-1), takes: 700 * time.Millisecond,
+			reads: [][]observe.Node{list}, looks: [2]int{1, 1}, says: `"message":"no visible node labelled 'Back'","next"`},
+		"it moves for ever": {argv: []string{"tap", "Back"}, stillBy: always(moving),
+			reads: [][]observe.Node{list}, looks: [2]int{15, 22}, says: `"message":"no visible node labelled 'Back' (the screen was still moving)","next"`},
+		"the caller said how long": {argv: []string{"tap", "Back", "--wait", "0.1"}, stillBy: always(moving),
+			reads: [][]observe.Node{list}, looks: [2]int{1, 1}, says: `"message":"no visible node labelled 'Back'","next"`},
+	} {
+		b, l := labelBox(t)
+		l.byRead, l.stillBy, l.pending, l.takes = tc.reads, tc.stillBy, tc.pending, func() { b.verbs.Advance(tc.takes) }
+		l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes(), Held: time.Second}, 2: {Hit: yes(), Rest: yes(), Held: time.Second}}
+		got, taps := b.run("a", tc.argv...), 0
+		if strings.HasPrefix(tc.says, `"tap"`) {
+			taps = 1
+		}
+		if len(b.sent) != taps || len(l.seeks) < tc.looks[0] || len(l.seeks) > tc.looks[1] || !strings.Contains(got.raw, tc.says) {
+			t.Errorf("%s: %d taps after %d looks, want %d after %v and %s: %s", name, len(b.sent), len(l.seeks), taps, tc.looks, tc.says, got.raw)
+		}
 	}
 }
 
