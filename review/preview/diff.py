@@ -108,22 +108,38 @@ def reworded(a: list[dict], b: list[dict]) -> tuple[list[str], list[str], list[s
     """What became of a screen's text, as a person would say it: (“58.0.9” is now “59.0.2”, …), (“Help”, …) that went and (“Copy”, …) that
     came. A text that both screens have is not said, wherever it stands and whatever its role. One text follows another when its row has
     the same role and stands at the same height; of two such, the nearer one."""
+    all_a, all_b = Counter(texts(a)), Counter(texts(b))
     for keys in (('role', 'label', 'value'), ('label', 'value')):
         a, b = only_in(a, b, *keys), only_in(b, a, *keys)
-    word = lambda t: '“%s”' % clip(t, 40) if t else 'empty'   # noqa: E731
-    now, before, after = [], [], b
-    for old in a:
-        x, y = old.get('at') or (None, None)
-        near = [n for n in after if y is not None and n['role'] == old['role'] and (n.get('at') or (None, None))[1] == y]
-        if not near:
-            before.append(old)
-            continue
-        new = min(near, key=lambda n: abs((n['at'][0] or 0) - (x or 0)))
-        after.remove(new)
-        now.append('%s: %s is now %s' % (word(old['label']), word(old.get('value')), word(new.get('value'))) if new['label'] == old['label']
-                   else '%s is now %s' % (word(old['label']), word(new['label'])))
-    gone, came = [dict.fromkeys(map(word, texts(rows))) for rows in (before, after)]
-    return list(dict.fromkeys(now)), [t for t in gone if t not in came], [t for t in came if t not in gone]
+
+    def word(t: str | None, start: int = 0) -> str:
+        return '“%s”' % clip(('…' if start else '') + t[start:], 40) if t else 'empty'
+
+    def became(old: str | None, new: str | None) -> str:   # two long texts from shortly before the place where they part
+        start = max(0, len(commonprefix([old or '', new or ''])) - 12) if max(len(old or ''), len(new or '')) > 40 else 0
+        return '%s is now %s' % (word(old, start), word(new, start))
+
+    def apart(i: int, j: int) -> int | None:   # how far along the line, None when not on one line or not of one role
+        (x, y), (u, v) = a[i].get('at') or (None, None), b[j].get('at') or (None, None)
+        return abs((u or 0) - (x or 0)) if y is not None and y == v and a[i]['role'] == b[j]['role'] else None
+    pairs: dict[int, int] = {}
+    taken: set[int] = set()   # the nearest two first
+    for _, i, j in sorted((far, i, j) for i in range(len(a)) for j in range(len(b)) if (far := apart(i, j)) is not None):
+        if i not in pairs and j not in taken:
+            pairs[i] = j
+            taken.add(j)
+    now = [(word(a[i]['label']) + ': ' + became(a[i].get('value'), b[j].get('value'))) if a[i]['label'] == b[j]['label'] else became(a[i]['label'], b[j]['label'])
+           for i, j in sorted(pairs.items())]
+    old, new = Counter(texts([r for i, r in enumerate(a) if i not in pairs])), Counter(texts([r for j, r in enumerate(b) if j not in taken]))
+    fewer, more = all_a - all_b, all_b - all_a   # of the whole screens: a text that is there as often as before has not gone
+    gone, came = [t for t in old - new if t in fewer], [t for t in new - old if t in more]
+    for t in list(gone):   # a long text that moved and changed after its first 40 letters
+        alike = next((c for c in came if word(c) == word(t)), None)
+        if alike is not None:
+            now.append(became(t, alike))
+            gone.remove(t)
+            came.remove(alike)
+    return list(dict.fromkeys(now)), list(dict.fromkeys(map(word, gone))), list(dict.fromkeys(map(word, came)))
 
 
 def tree_diff(a: list[dict], b: list[dict]) -> list[str]:

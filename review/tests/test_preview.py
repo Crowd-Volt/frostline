@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -319,7 +320,6 @@ class Devices(unittest.TestCase):
         self.assertEqual(page.count('what changed in the screen’s text'), 3)   # each device has a tree of its own
 
     def test_each_picture_on_the_page_is_a_file_beside_it(self) -> None:
-        import re
         _, _, page = self.run_diff(*self.pair('iPhone 17', {'a': LOGIN, 'b': WELCOME}, {'a': LOGIN, 'b': FEED}), *self.pair('iPad', {'a': LOGIN}, {'a': LOGIN, 'b': FEED}))
         named = re.findall('src="([^"]+)"', page)
         self.assertEqual(len(named), len(set(named)))
@@ -363,7 +363,6 @@ class Devices(unittest.TestCase):
         self.assertIn('are not counted; the page names them', md)
 
     def test_devices_that_do_not_fit_beside_each_other_go_on_in_a_new_row(self) -> None:
-        import re
         two = [self.pair(name, {'a': LOGIN}, {'a': FEED}) for name in ('iPhone 17', 'iPhone Air', 'iPad')]
         _, _, page = self.run_diff(*two[0], *two[2])
         self.assertEqual(page.count('<div class="devices"'), 1)          # an iPhone and an iPad, before and after: one row
@@ -434,6 +433,20 @@ def png(lines: list) -> bytes:
     raw = b''.join(b'\0' + bytes(v for v in line for _ in range(3)) for line in lines)
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b''))
+
+
+class HeadOfThePage(unittest.TestCase):
+    """what changed, a line for each screen, at most TOP_MOST of them, and no line for one that did not"""
+
+    def test_it_names_the_changed_screens_and_how_many_more_there_are(self) -> None:
+        old = {'s%d' % i: [CLOCK, row('Old %d' % i, 300)] for i in range(D.TOP_MOST + 1)}
+        new = {'s%d' % i: [CLOCK, row('New %d' % i, 300)] for i in range(D.TOP_MOST + 1)}
+        with tempfile.TemporaryDirectory() as tmp:
+            sides = [str(bundle(Path(tmp) / side, {'login': LOGIN, **states})) for side, states in (('b', old), ('h', new))]
+            self.assertEqual(D.main(['--base', sides[0], '--head', sides[1], '--out', tmp + '/out']), 0)   # one device
+            page = (Path(tmp) / 'out/index.html').read_text()
+        lines = re.findall('<li>(.*?)</li>', re.findall('<ul class="what">(.*?)</ul>', page)[0])
+        self.assertEqual(lines, ['<b>S%d</b>: “Old %d” is now “New %d”' % (i, i, i) for i in range(D.TOP_MOST)] + ['and 1 more, below'])
 
 
 class InWords(unittest.TestCase):
