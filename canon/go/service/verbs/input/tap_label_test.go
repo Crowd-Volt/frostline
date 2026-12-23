@@ -579,6 +579,22 @@ func TestTapLabelWaitsWhileTheAppTakesNoTouches(t *testing.T) {
 	}
 }
 
+// What the app said of one target is not told of another: the label can turn up on the system's alert, which the app is not asked about.
+func TestTapLabelTellsNothingOfATargetTheAppWasNotAskedAbout(t *testing.T) {
+	dropped := false
+	b, l := labelBox(t)
+	hosted := button(2, "Allow", 100, 500)
+	hosted.Synthetic = "system-alert"
+	l.byRead = [][]observe.Node{{button(1, "Allow", 100, 500)}, {hosted}}
+	l.still, l.pending, l.elsewhere = -1, true, &[4]float64{300, 200, 20, 20}
+	l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &dropped, Off: true}}
+	got := b.run("a", "tap", "Allow")
+	has(t, got, `"tap":[100,500]`)
+	if got.reply["touches_off"] != nil {
+		t.Fatalf("the word about one target is told of another: %s", got.raw)
+	}
+}
+
 // A second tap where the last one went watches the pixels whatever the app says: what the first tap started may not have begun, and
 // the control still stands there at rest.
 func TestTapLabelWatchesThePixelsWhereTheLastTapWent(t *testing.T) {

@@ -501,6 +501,8 @@ const (
 // (ports.Hit.Rest), so nothing is rendered for the question. The node must have been at rest for labelFresh, so a move the app
 // makes itself, without an animation, shows. Where the device's last tap went, the app's word is not taken (tappedLast).
 func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays {
+	r.off = false // it was said of an earlier look, which may have had another target
+
 	if w.up[node].Synthetic != "" || r.tappedLast(ctx, &w.raw[node]) { // a hosted view's or the system alert's: not in the app's own tree
 		return restUnknown
 	}
@@ -508,7 +510,6 @@ func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays 
 	h := w.hit[id] // the look has just asked the same question to pick the node
 	ask := w.restTaken || h.Rest == nil
 	w.restTaken = true
-	r.off = false
 	for range 2 {
 		var err error
 		if ask {

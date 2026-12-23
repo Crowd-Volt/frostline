@@ -31,7 +31,7 @@ class HitRest(unittest.TestCase):
 
     def test_a_node_where_the_app_takes_no_touch_is_not_at_rest(self):
         """An alert's buttons stand in place at once and take a touch after 0.41 s. One that was sent before was lost without a word."""
-        self.assertRegex(SRC, r'BOOL off = rest == 1 && hit_touches_off\(v\);\s*if \(off\) \{ rest = 0; node\[@"off"\] = @YES; \} else \[node removeObjectForKey:@"off"\];')
+        self.assertRegex(SRC, r'off = rest == 1 && hit_touches_off\([^;]*\); \} @catch [^}]*\}\s*if \(off\) \{ rest = 0; node\[@"off"\] = @YES; \} else \[node removeObjectForKey:@"off"\];')
         asks = SRC[SRC.index('static BOOL hit_touches_off('):SRC.index('/* 1 at rest, 0 moving, -1 cannot be told */')]
         for name in ('_isUserInteractionEnabled', 'isIgnoringInteractionEvents', '_allowsUserInteraction'):
             self.assertIn(f'@"{name}"', asks)

@@ -1517,7 +1517,8 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
             uint64_t places = 0;
             int rest = hit_at_rest(o, v, node, &places);
-            BOOL off = rest == 1 && hit_touches_off(v);
+            BOOL off = NO;
+            @try { off = rest == 1 && hit_touches_off(v); } @catch (NSException *x) { (void)x; }
             if (off) { rest = 0; node[@"off"] = @YES; } else [node removeObjectForKey:@"off"];
             if (rest >= 0) node[@"rest"] = rest == 1 ? @YES : @NO;   /* a JSON boolean: the core refuses a number */
             NSNumber *was = node[@"rest_places"], *since = node[@"rest_since"];
