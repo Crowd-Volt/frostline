@@ -671,6 +671,40 @@ func TestShareBoostCountsOnlyDedicatedCPUs(t *testing.T) {
 	}
 }
 
+// A first reading that fails is no reading: the store names only what changed since the core began, so a record from before that
+// would never be asked for again.
+func TestShareBoostReadsAllRecordsAgainWhenTheFirstReadingFailed(t *testing.T) {
+	book := &boostBook{refuse: errors.New("database is locked"), others: map[string][]byte{
+		"before": []byte(`{"state":"ready","cpus":[1],"cpu_budget":{"mode":"count"}}`),
+	}}
+	if changed, _ := book.SessionsChangedSince(0); len(changed) != 0 {
+		t.Fatalf("the store names %v as changed, want nothing", changed)
+	}
+	var counted countedCPUs
+	for look := range 2 {
+		if held, err := counted.read(t.Context(), book, "d1"); err == nil {
+			t.Fatalf("look %d: the records cannot be read, and the answer is %v", look, held)
+		}
+	}
+	book.refusing(nil)
+	if held, err := counted.read(t.Context(), book, "d1"); err != nil || !slices.Equal(held, []int{1}) {
+		t.Fatalf("the other devices hold %v (%v), want CPU 1", held, err)
+	}
+}
+
+// While the records cannot be read, the CPUs its own launch wrote down as taken are the ones a device stays off.
+func TestShareBoostGoesByItsLaunchWhenTheRecordsCannotBeRead(t *testing.T) {
+	f := newBoostFixture(t)
+	f.book.refusing(errors.New("database is locked"))
+	f.book.set("launching", "share", fmt.Sprint(f.second))
+	f.boost.Begin("d1")
+	want := f.host
+	want.Clear(f.second)
+	until(t, "the device off the CPU its launch wrote down", func() bool { return f.affinity(t) == want })
+	f.book.set("ready", "share", fmt.Sprint(f.second))
+	f.outcome(t)
+}
+
 // A device that died without a word keeps its CPUs until its record is settled: only a record that is over is passed by.
 func TestShareBoostKeepsTheCPUsOfADeviceThatDied(t *testing.T) {
 	f := newBoostFixture(t)

@@ -328,13 +328,13 @@ func TestSessionsChangedSince(t *testing.T) {
 	put("b", "2")
 	want("two puts", "a", "b")
 	want("nothing since")
-	if wrote, _, err := store.MergeSession(t.Context(), "b", []byte(`{"id":"2","unit":"u"}`), []string{"unit"}, nil); err != nil || !wrote {
+	if wrote, _, err := store.MergeSession(t.Context(), "a", []byte(`{"id":"1","unit":"u"}`), []string{"unit"}, nil); err != nil || !wrote {
 		t.Fatalf("merge: %v %v", wrote, err)
 	}
-	if wrote, _, err := store.MergeSession(t.Context(), "a", []byte(`{"id":"other","unit":"u"}`), []string{"unit"}, nil); err != nil || wrote {
+	if wrote, _, err := store.MergeSession(t.Context(), "b", []byte(`{"id":"other","unit":"u"}`), []string{"unit"}, nil); err != nil || wrote {
 		t.Fatalf("a merge of another session: %v %v", wrote, err)
 	}
-	want("a merge that wrote and one that did not", "b")
+	want("a merge that wrote and one that did not, not the last one told before", "a")
 	if err := store.SwapSessions(t.Context(), "a", "b", "1", "2"); err != nil {
 		t.Fatal(err)
 	}
