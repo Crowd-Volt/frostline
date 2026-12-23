@@ -259,6 +259,22 @@ class Files(unittest.TestCase):
 class Scrub(unittest.TestCase):
     """the real scrub gate, with a word list made up here: a file carrying a word is refused, and the refusal never shows
     the word (the workflow's log is public)"""
+    def test_the_notes_may_name_the_repository_under_the_name_the_list_gives_them(self) -> None:
+        """the private list allows OWNER/NAME file by file: every release's notes name it, in the action's line and in links"""
+        with tempfile.TemporaryDirectory() as d:
+            words = Path(d) / 'words.json'
+            words.write_text(json.dumps({'kinds': {'test': 'zorblaxquent'}, 'scope': [''], 'allow': [
+                {'literal': 'zorblaxquent/fruit', 'paths': ['RELEASE-NOTES.md']}]}))
+            for notes, title, ok in ((b'uses: zorblaxquent/fruit@v1.2.3\n', 'Fruit 1.2.3', True), (b'by zorblaxquent\n', 'Fruit 1.2.3', False),
+                                     (b'notes\n', 'zorblaxquent/fruit 1.2.3', False)):
+                work = Path(tempfile.mkdtemp(dir=d))
+                with self.subTest(notes=notes, title=title), patch('sys.stdout'):
+                    if ok:
+                        C.scrub([], notes, title, words, work)
+                    else:
+                        with self.assertRaisesRegex(C.Refused, 'the scrub gate refused release-text.tar'):
+                            C.scrub([], notes, title, words, work)
+
     def test_the_gate_refuses_a_word_without_naming_it(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

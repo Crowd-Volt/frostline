@@ -29,6 +29,7 @@ RELEASE_KEY_REL = 'canon/ci/release-key.pub'
 SUMS = 'SHA256SUMS'
 SIGNATURE = 'SHA256SUMS.sig'
 RECEIPT = 'PROOF-RECEIPT.json'
+NOTES_NAME = 'RELEASE-NOTES.md'   # the name under which the private list lets the notes name this repository; NOTES.md is not it
 UNSUMMED = (SUMS, SIGNATURE, RECEIPT)   # the release files SHA256SUMS cannot list: itself, its signature, the receipt of it
 GIT = '/usr/bin/git'
 GH = '/usr/bin/gh'
@@ -569,7 +570,7 @@ def scrub(paths: list[Path], notes: bytes, title: str, words: Path, work: Path) 
     read_regular(words)   # a regular file, not a FIFO that would hang the gate
     extra = work / 'release-text.tar'
     with tarfile.open(extra, 'w') as t:
-        for name, data in (('NOTES.md', notes), ('TITLE.txt', title.encode())):
+        for name, data in ((NOTES_NAME, notes), ('TITLE.txt', title.encode())):
             info = tarfile.TarInfo('./' + name)
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
