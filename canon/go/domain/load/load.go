@@ -39,6 +39,9 @@ const (
 	KneeDemandPerVCPU = 1.37
 	// KneePSISome is box PSI cpu some avg10 (percent) at the knee: over it, admission waits.
 	KneePSISome = 83.0
+	// BusyFull is the busy share of the box's CPUs from which its CPU pressure means that they are taken (Host.Pressure). Every
+	// reading above with the pressure over its knee was 0.97 busy or more; a fifth of the CPUs idle is room for one device.
+	BusyFull = 0.8
 	// MemReserveFloor and MemReserveFrac set the memory kept free: MemReserveFloor plus MemReserveFrac of RAM (MemReserve).
 	// MEASURED (lab, 31 GiB, the shared cache building beside 8 uncached devices, MemAvailable sampled every 2 s): the last
 	// normal sample was at 7.07 GiB; the sampler then stalled 10 s after 5.82 GiB and 15 s after 4.60 GiB, and devices failed
@@ -137,18 +140,41 @@ type UnitSample struct {
 	WaitAvg10    float64 `json:"cpu_wait_some_avg10"`
 }
 
-// Host is the box over the window.
+// Host is the box over the window. Busy is the share in use of the CPUs that the box may use: of all it shows, of the set it may run
+// on, or, in a container with a CPU limit, of that limit when it is the larger share (such a container shows the CPUs of the machine
+// below it).
+// DevicesCPUSome is the CPU pressure of the account's devices alone, all of them together.
 type Host struct {
-	VCPUs         int     `json:"vcpus"`
-	WindowS       float64 `json:"window_s"`
-	Busy          float64 `json:"busy"`
-	CPUSome       float64 `json:"psi_cpu_some_avg10"`
-	CPUFull       float64 `json:"psi_cpu_full_avg10"`
-	MemSome       float64 `json:"psi_memory_some_avg10"`
-	MemFull       float64 `json:"psi_memory_full_avg10"`
-	MemTotal      int64   `json:"mem_total_bytes"`
-	MemAvailable  int64   `json:"mem_available_bytes"`
-	PSIUnreadable bool    `json:"-"`
+	VCPUs          int     `json:"vcpus"`
+	WindowS        float64 `json:"window_s"`
+	Busy           float64 `json:"busy"`
+	CPUSome        float64 `json:"psi_cpu_some_avg10"`
+	DevicesCPUSome float64 `json:"devices_psi_cpu_some_avg10"`
+	CPUFull        float64 `json:"psi_cpu_full_avg10"`
+	MemSome        float64 `json:"psi_memory_some_avg10"`
+	MemFull        float64 `json:"psi_memory_full_avg10"`
+	MemTotal       int64   `json:"mem_total_bytes"`
+	MemAvailable   int64   `json:"mem_available_bytes"`
+	PSIUnreadable  bool    `json:"-"`
+	// DevicesUnread: the account's devices have a cgroup and its pressure could not be read, so nobody can tell whose wait it is.
+	DevicesUnread bool `json:"-"`
+}
+
+// Pressure is the CPU pressure a new device is judged by. The kernel counts a task that its own cgroup's CPU limit holds back as
+// one that waits for a CPU, so a build under a CPUQuota puts the box's pressure over any knee while most CPUs are idle. With a part
+// of them idle (BusyFull) only the devices' own pressure counts: that one is high when a limit holds the devices themselves (a
+// CPUQuota on their slice), and then one more would wait like the others. With no window the busy share is not known, and the box's
+// pressure counts, as it does when the devices' own could not be read.
+func (h *Host) Pressure() float64 {
+	if h.WindowS > 0 && h.Busy < BusyFull && !h.DevicesUnread {
+		return min(h.CPUSome, h.DevicesCPUSome)
+	}
+	return h.CPUSome
+}
+
+// PressureOpen says that the box's pressure is over its knee and that only a window can tell whether it counts (Pressure).
+func (h *Host) PressureOpen() bool {
+	return h.WindowS == 0 && h.CPUSome >= KneePSISome && h.DevicesCPUSome < KneePSISome && !h.DevicesUnread
 }
 
 // Sample is one reading of the host and its units.
@@ -173,7 +199,8 @@ type Device struct {
 
 // Readout is what doctor shows: counts, the measured demand against the knee, the live guards and the memory floor.
 // Pausable is the part of the background reserve, and PausableAnon the memory, of the runtime's own background device (the
-// shared-cache build or its pass): the work a foreground up pauses (Admit's preempt).
+// shared-cache build or its pass): the work a foreground up pauses (Admit's preempt). CPUPressure is the pressure that counts
+// (Host.Pressure).
 type Readout struct {
 	Devices        []Device `json:"devices"`
 	Guards         []Guard  `json:"guards"`
@@ -186,6 +213,7 @@ type Readout struct {
 	DemandCores    float64  `json:"demand_cores"`
 	MeasuredCores  float64  `json:"measured_cores"`
 	KneeCores      float64  `json:"knee_cores"`
+	CPUPressure    float64  `json:"cpu_pressure"`
 	MemReserve     int64    `json:"mem_reserve_bytes"`
 	BgReserve      int64    `json:"background_reserve_bytes"`
 	Pausable       int64    `json:"pausable_reserve_bytes,omitempty"`
@@ -210,9 +238,10 @@ func Assess(s *Sample) Readout {
 	r.DemandCores = round2(r.DemandCores)
 	r.MeasuredCores = round2(r.MeasuredCores)
 	r.KneeCores = round2(KneeDemandPerVCPU * float64(s.Host.VCPUs))
+	r.CPUPressure = round2(s.Host.Pressure())
 	r.Guards = []Guard{
 		guard("demand cores", r.DemandCores, r.KneeCores, false),
-		guard("psi cpu some avg10", s.Host.CPUSome, KneePSISome, true),
+		guard("psi cpu some avg10", s.Host.Pressure(), KneePSISome, true),
 	}
 	r.UnderKnee = true
 	for _, g := range r.Guards {

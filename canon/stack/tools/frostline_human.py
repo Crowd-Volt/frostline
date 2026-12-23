@@ -185,6 +185,7 @@ def app_info(path):
 
 
 RECIPE_GATED: bool = False
+FILED_BUILD: str = ''   # the build the core filed for this launch (app_build, lifecycle.serve): what stage_app copies, or nothing
 RECIPE_READ_ONLY: bool = False   # a script's or an agent's up replays the person's recipe and never replaces it (SEC-2758 O4): the
 #                                  core's launch request says so (recipe_read_only, lifecycle.serve)
 
