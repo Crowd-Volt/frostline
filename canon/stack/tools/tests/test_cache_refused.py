@@ -1,0 +1,275 @@
+"""A shared cache no ordinary launch can take (MEASURED 12-23, a machine right after its kit was changed): the build was made for the view of a
+phone that was once started with `noservices`, `status`, `doctor` and `wait --for cache-ready` said ready, and each of eight phones ran without
+it. Nobody asked for the right one: two failures from before the machine's change of layout still counted."""
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from test_wait import F
+
+WANTED, PUBLISHED = "b" * 64, "c" * 64
+LEFT = "ValueError('cccccccccccc: cached image left the view: /System/Library/CoreServices/RawCamera.bundle/RawCamera')"
+REFUSED = {
+    "state": "not-admitted",
+    "key": WANTED,
+    "reason": "CacheAbsent('/state/protected/dyld/bbbb')",
+    "carry": {"state": "refused", "reason": LEFT},
+}
+
+
+class Machine(unittest.TestCase):
+    """an installed kit with a published cache PUBLISHED and launches whose own records say what they got"""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(
+            dir=os.environ["FROSTLINE_STATE"]
+        )  # the guarded reader opens files below the state only
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.settings = self.root / "Preferences.app"
+        self.settings.mkdir()
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.spawned: list[tuple[str, str]] = []
+        self.apart: str | None = None
+        p = mock.patch.multiple(
+            F,
+            INSTALLED=True,
+            CFG=mock.Mock(home=self.root / "kits/4.12.0-new", protected=self.root),
+            BG_RECORD=self.root / "bgcache.json",
+            BG_WANT=self.root / "bgcache.want",
+            BG_STARTING=self.root / "bgcache.starting",
+            BG_LOCK=self.root / "bgcache.lock",
+            AGENT_ROOT=self.root,
+            stored_sessions=lambda *_: self.sessions,
+            own_app_run=lambda s: self.root / s["id"],
+            _admitted_shared_cache=lambda: PUBLISHED,
+            _uncached_views=dict,
+            _cache_tools_problem=lambda: None,
+            _cache_apart=lambda: self.apart,
+            _cache_no_room=lambda: None,
+            _runtime_settings_app=lambda: self.settings,
+            _cache_spawn=lambda app, variant, why, **_: (
+                self.spawned.append((variant, why)) or {"state": "building"}
+            ),
+        )
+        p.start()
+        self.addCleanup(p.stop)
+        self.publish(PUBLISHED, 100)
+
+    def publish(self, key: str, at: float) -> None:
+        receipt = self.root / "dyld" / key / "receipt.json"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text("{}")
+        os.utime(receipt, (at, at))
+
+    def launch(
+        self,
+        name: str,
+        at: float,
+        cache: dict[str, Any],
+        *,
+        view: int = 1482,
+        **more: object,
+    ) -> dict[str, Any]:
+        s = {
+            "id": name,
+            "device": name,
+            "t_up": at,
+            "supervisor_cli": str(Path(F.CLI_FILE).resolve()),
+            **more,
+        }
+        (self.root / name).mkdir(exist_ok=True)
+        (self.root / name / "result.json").write_text(
+            json.dumps({"dyld_cache": cache, "resource_view": {"ls_bundle_dirs": view}})
+        )
+        self.sessions[name] = s
+        return s
+
+
+class TheStateSaysIt(Machine):
+    def test_a_published_cache_the_last_launch_could_not_take_is_not_ready(
+        self,
+    ) -> None:
+        self.launch("one", 200, REFUSED)
+        sc = F._shared_cache_state()
+        self.assertFalse(F._cache_ready(sc))
+        self.assertEqual(
+            sc["refused"], {"device": "one", "at": 200, "key": WANTED, "reason": LEFT}
+        )
+        self.assertIn("launches run without it", sc["note"])
+        self.assertIn("RawCamera", sc["note"])
+        row = F._doctor_shared_cache() or {}
+        self.assertEqual((row["check_status"], row["reason"]), ("warn", LEFT))
+        self.assertIn(
+            "_warm-wait", row["next"]
+        )  # doctor's command for a build that is missing
+
+    def test_it_is_ready_again_when_a_launch_takes_it_or_its_own_is_published(
+        self,
+    ) -> None:
+        self.launch("one", 200, REFUSED)
+        self.launch("two", 300, {"state": "admitted", "key": PUBLISHED})
+        self.assertTrue(F._cache_ready(F._shared_cache_state()))
+        self.launch("three", 400, REFUSED)
+        self.assertFalse(F._cache_ready(F._shared_cache_state()))
+        self.publish(WANTED, 350)  # there when it started, and refused all the same
+        self.assertFalse(F._cache_ready(F._shared_cache_state()))
+        self.publish(WANTED, 500)
+        self.assertTrue(F._cache_ready(F._shared_cache_state()))
+
+    def test_a_phone_that_waited_as_a_standby_is_judged_by_its_start(self) -> None:
+        self.publish(WANTED, 300)
+        self.launch("waited", 200, REFUSED, standby={"claimed_at": 400})
+        self.assertTrue(F._cache_ready(F._shared_cache_state()))
+
+    def test_the_fix_of_a_failed_build_is_the_one_it_recorded(self) -> None:
+        self.launch("one", 200, REFUSED)
+        F._bg_write(
+            {
+                "state": "failed",
+                "result": {"message": "m", "next": "frostline gc --yes"},
+            }
+        )
+        self.assertEqual(F._shared_cache_state()["next"], "frostline gc --yes")
+        F._bg_write({"state": "done"})
+        self.assertEqual(F._shared_cache_state()["next"], F.CACHE_RETRY)
+
+    def test_launches_that_say_nothing_about_an_ordinary_one(self) -> None:
+        self.launch("noservices", 200, REFUSED, view=0)
+        self.launch("test", 201, REFUSED, xct="/x/config.json")
+        self.launch(
+            "old-kit",
+            202,
+            REFUSED,
+            supervisor_cli="/opt/frostline-kits/old/stack/tools/frostline.py",
+        )
+        self.launch("build", 203, REFUSED, device=F.BG_DEVICE)
+        self.launch(
+            "busy", 204, dict(REFUSED, reason="CacheBusy('another cache operation')")
+        )
+        self.launch("starting", 205, {})
+        (self.root / "gone").mkdir()
+        self.sessions["gone"] = dict(
+            self.sessions["starting"], id="gone", t_up=206
+        )  # no record of its own yet
+        self.assertTrue(F._cache_ready(F._shared_cache_state()))
+
+    def test_warm_wait_builds_instead_of_answering_done(self) -> None:
+        self.launch("one", 200, REFUSED)
+
+        done = threading.Timer(1.5, self.publish, (WANTED, 300))
+
+        def build(app: str, variant: str, why: str, **_: object) -> dict[str, Any]:
+            self.spawned.append((variant, why))
+            if not done.is_alive():
+                done.start()
+            return {"state": "building"}
+
+        with (
+            mock.patch.object(F, "_cache_spawn", build),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            out = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=20))
+        self.assertTrue(out["ok"])
+        self.assertTrue((self.root / "dyld" / WANTED / "receipt.json").exists())
+        self.assertEqual([variant for variant, _ in self.spawned], [""])
+
+
+class TheRightOneIsBuilt(Machine):
+    def record(self, **more: object) -> None:
+        F._bg_write(
+            {
+                "app": str(self.settings),
+                "variant": "noservices",
+                "state": "done",
+                **more,
+            }
+        )
+
+    def tries(self) -> dict[str, int]:
+        return F._bg_record().get("tries") or {}
+
+    def test_the_build_after_an_install_is_the_ordinary_phones(self) -> None:
+        self.record()
+        F._cache_kick_app(str(self.settings))
+        self.assertEqual([variant for variant, _ in self.spawned], [""])
+
+    def test_failures_of_another_kit_or_layout_do_not_count(self) -> None:
+        here = {"kit": "4.12.0-new", "apart": False}
+        for where in (
+            None,
+            dict(here, kit="canon-4.38.48-old"),
+            dict(here, apart=True),
+        ):
+            with self.subTest(where):
+                self.record(
+                    tries={WANTED: 2}, **({"tries_where": where} if where else {})
+                )
+                self.spawned.clear()
+                out = F._cache_lazy(
+                    self.launch("one", 200, REFUSED, variant="sb941"), None
+                )
+                self.assertEqual(
+                    (out["state"], [v for v, _ in self.spawned]),
+                    ("building", ["sb941"]),
+                )
+
+    def test_after_two_failures_here_it_says_so_instead_of_building(self) -> None:
+        self.record(
+            tries={WANTED: 2}, tries_where={"kit": "4.12.0-new", "apart": False}
+        )
+        out = F._cache_lazy(self.launch("one", 200, REFUSED), None)
+        self.assertEqual((out["state"], self.spawned), ("uncached", []))
+        self.assertIn("RawCamera", out["note"])
+        self.assertIn("frostline setup", out["next"])
+
+    def test_a_build_no_launch_can_take_is_made_twice_and_not_for_ever(self) -> None:
+        for n in range(4):
+            built = {"dyld_cache": {"state": "admitted", "key": WANTED}}
+            self.record(
+                result=built,
+                finished=100 + 10 * n,
+                **{
+                    k: F._bg_record()[k]
+                    for k in ("tries", "tries_where")
+                    if k in F._bg_record()
+                },
+            )
+            F._cache_lazy(self.launch("one", 105 + 10 * n, REFUSED), None)
+        self.assertEqual(
+            (len(self.spawned), self.tries()), (1, {WANTED: 2})
+        )  # the first of the two was the one it was refused at
+
+    def test_a_launch_from_before_the_build_is_no_word_against_it(self) -> None:
+        self.record(
+            result={"dyld_cache": {"state": "admitted", "key": WANTED}}, finished=300
+        )
+        F._cache_lazy(self.launch("one", 200, REFUSED), None)
+        waited = self.launch("waited", 200, REFUSED, standby={"claimed_at": 400})
+        F._cache_lazy(waited, None)
+        self.assertEqual(self.tries(), {})
+
+    def test_a_launch_that_took_the_cache_ends_the_count(self) -> None:
+        self.record(
+            tries={WANTED: 1, "k2": 2},
+            tries_where={"kit": "4.12.0-new", "apart": False},
+        )
+        self.assertIsNone(
+            F._cache_lazy(
+                self.launch("one", 200, {"state": "admitted", "key": WANTED}), None
+            )
+        )
+        self.assertEqual(self.tries(), {"k2": 2})
+
+
+if __name__ == "__main__":
+    unittest.main()

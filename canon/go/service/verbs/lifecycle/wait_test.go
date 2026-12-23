@@ -326,6 +326,25 @@ func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 	}
 }
 
+// MEASURED 12-23: a cache was published that no launch could take, and the wait answered ready. It starts the build the launches
+// asked for, once, and when that changes nothing it says why instead of "no build".
+func TestWaitForCacheReadyDoesNotTakeARefusedCacheForOne(t *testing.T) {
+	t.Parallel()
+	steps := map[string]map[string]json.RawMessage{"background": {
+		"background": json.RawMessage(`{"job":null,"running":false,"queued":false}`),
+		"shared_cache": json.RawMessage(`{"background":"done","admitted_key":"k1","refused":{"device":"one","reason":"left the view"},` +
+			`"note":"the last launch could not take it: left the view","next":"frostline setup   (retry)"}`),
+		"ready": json.RawMessage(`false`), "devices_up": json.RawMessage(`1`)}}
+	jobs := &buildJobs{exited: ended()}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	r.h.Jobs = jobs
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "the last launch could not take it: left the view" ||
+		obj["next"] != "frostline setup   (retry)" || len(jobs.jobs) != 1 {
+		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
+	}
+}
+
 // buildJobs is a job launcher whose cache build does what the test says when it starts.
 type buildJobs struct {
 	onStart func()

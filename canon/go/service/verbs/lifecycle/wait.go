@@ -695,7 +695,11 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 				if r.startBuild(ctx, rep) {
 					return rep
 				}
-				message, why = "no shared-cache build is running or queued", "no-build"
+				if _, refused := sc["refused"]; refused { // built and published, and no launch takes it: the note says why
+					why = "cache-refused"
+				} else {
+					message, why = "no shared-cache build is running or queued", "no-build"
+				}
 			}
 			if message == "" {
 				message = "shared-cache build failed"

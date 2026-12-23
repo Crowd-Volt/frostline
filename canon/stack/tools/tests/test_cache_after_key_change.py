@@ -3,6 +3,7 @@ launches take turns on a team box instead of running past the launch bound toget
 
 import argparse
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -78,8 +79,11 @@ class UpStartsTheBuild(unittest.TestCase):
         (self.root / "bgcache.json").write_text(json.dumps({"app": str(own)}))
         F._cache_lazy({}, None)
         self.assertEqual(self.spawned[0][0], str(own))
-        (self.root / "bgcache.json").write_text(json.dumps({"tries": {KEY: 2}}))
-        self.assertIsNone(F._cache_lazy({}, None))
+        here = {"kit": Path(os.path.realpath(str(F.CFG.home))).name, "apart": False}
+        (self.root / "bgcache.json").write_text(
+            json.dumps({"tries": {KEY: 2}, "tries_where": here})
+        )
+        self.assertEqual((F._cache_lazy({}, None) or {})["state"], "uncached")
         self.assertEqual(len(self.spawned), 1)
 
     def test_no_runtime_no_build(self) -> None:

@@ -468,7 +468,7 @@ class CacheFailure(unittest.TestCase):
         self.assertTrue(result['ok'])
         record = F._bg_record()
         self.assertEqual(record['state'], 'done')
-        self.assertEqual(record['tries'], {'k1': 1})
+        self.assertNotIn('k1', record.get('tries') or {})   # it worked: no try
         (call,) = launched.call_args_list
         self.assertEqual(call.args[0][-5:-2], ['down', '--session', session_id])
         self.assertLess(record['seconds'], 5)
