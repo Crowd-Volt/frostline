@@ -1774,15 +1774,18 @@ def prewarm(a, ui, layer):
             slow += f"{', twice' if last else ''}; {_machine_was()}"
             if not last:   # MEASURED 12-23: such an update took 8 min 49 s, and into a pipe nobody was told why
                 ui.say(f'  {slow}. Starting it once more')
-        out['up'] = {'ok': bool(first.get('ok')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
+        out['up'] = {'ok': bool(first.get('ok') or first.get('proved_by')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
         out['first_frame_s'] = first.get('first_frame_s')
         out['custody'] = first.get('custody')
         out['view'] = first.get('view')
         out['screenshot'] = first.get('screenshot')
         out['seconds'] = round(time.monotonic() - t, 1)
         out['shared_cache'] = r.get('shared_cache')
-        if first.get('ok'):
-            stg.ok('Settings reached its first screen in %s%s' % (_ht(out['first_frame_s'] or out['seconds']), ', on the second try' if slow else ''))
+        if first.get('ok') or first.get('proved_by'):
+            if first.get('ok'):
+                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['first_frame_s'] or out['seconds']), ', on the second try' if slow else ''))
+            else:
+                stg.ok(f"your own phone started first ({first['proved_by']}), and it shows its first screen")
             if (out.get('shared_cache') or {}).get('state') == 'building':
                 ui.detail('the shared cache builds in the background (about 3 min); apps launch meanwhile, a little slower')
             marker, core, _ = _prewarm_core()

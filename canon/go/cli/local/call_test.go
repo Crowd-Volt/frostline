@@ -268,7 +268,7 @@ func TestAnInstallThatDidNotFinish(t *testing.T) {
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-time.Hour)
+	old := time.Now().Add(-3 * time.Minute)
 	if err := os.Chtimes(lock, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -291,6 +291,9 @@ func TestTheSwitchLockIsTheInstallers(t *testing.T) {
 	}
 	if !bytes.Contains(installer, []byte("install -o root -g root -m 0644 /dev/null "+local.SwitchLock+"'")) {
 		t.Errorf("install.sh does not make %s", local.SwitchLock)
+	}
+	if looks := local.DefaultClient().Switch; looks != local.SwitchLock {
+		t.Errorf("the front looks for a switch at %q, want %s", looks, local.SwitchLock)
 	}
 }
 

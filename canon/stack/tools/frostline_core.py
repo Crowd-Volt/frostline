@@ -13845,6 +13845,20 @@ def _prewarm_up(me: list[str], *argv: object, **kw: Any) -> dict[str, Any]:  # n
         return {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
 
 
+def _phone_of_this_kit(limit_s: float) -> str | None:
+    """The device of a phone that showed its first picture on this kit, or None. An `up` that waited for an update gets in before the update's own
+    first start, which then finds the machine taken: the person's phone is the check of the new kit then. Waits for one that is starting."""
+    cli, end = str(Path(CLI_FILE).resolve()), time.monotonic() + limit_s
+    while True:
+        phones = [s for k, s in live_sessions() if _session_device(k) not in (None, BG_DEVICE, LS_DEVICE) and s.get('supervisor_cli') == cli
+                  and not _free_standby(s)]
+        if done := next((s for s in phones if s.get('state') == 'ready' and s.get('ui') is not False), None):
+            return str(done.get('device'))
+        if not phones or time.monotonic() >= end:
+            return None
+        time.sleep(1)
+
+
 def cmd_prewarm(a):
     """canon4.12 (lab 4 L4-0060, B16): do every first-on-state job before a user's first `up`. One ordinary launch per app
     to its first screen, then down: on a new state root that is the base-layer fingerprint and custody record, the runtime
@@ -13883,6 +13897,9 @@ def cmd_prewarm(a):
                              env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
                                       **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
+            own = None
+            if up.get('error') == 'busy' and (own := _phone_of_this_kit(wait)) is None and attempt == 1:
+                continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))
             shot = None
@@ -13901,6 +13918,7 @@ def cmd_prewarm(a):
                               # its kind: setup tells the machine's reasons, and somebody's `frostline down`, from the kit's
                               'error': None if up.get('ok') else 'stopped' if up.get('stopped_by') else up.get('error'),
                               'down_ok': down},
+                             **({'proved_by': own} if own else {}),
                              **({'limit_s': up.get('limit_s') or wait, 'began': up.get('stage') in ERR.IOS_BEGAN} if up.get('error') == 'timeout' else {}),
                              # a launch refused before iOS: what that means, what to run
                              **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], 'next': up.get('next')} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))

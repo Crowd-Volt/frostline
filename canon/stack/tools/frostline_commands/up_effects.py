@@ -33,7 +33,7 @@ def _warming(session: dict[str, Any]) -> bool:
     return str(session.get("id")).startswith(ADD_WARM_UP)
 
 
-OWN_FIRST_START_S = 180  # MEASURED 12-23: 60 to 90 s, order recording included; an uncached one on 4 CPUs up to 140 s
+OWN_FIRST_START_S = 300  # MEASURED 12-23: 60 to 90 s, order recording included; 179 s before it when the kit brings a new view of iOS
 
 
 def share_the_box(host: Host, fd: int) -> float:

@@ -58,7 +58,7 @@ const SwitchLock = "/etc/frostline/core-switch.lock"
 const (
 	switchWait  = 2 * time.Minute // MEASURED 12-23: the core is held for 8 to 15 s of an update
 	switchLook  = 500 * time.Millisecond
-	switchStale = 10 * time.Minute // a lock this old belongs to an install that did not finish
+	switchStale = 2 * time.Minute // a lock this old belongs to an install that did not finish
 )
 
 // ErrSwitching is a call that no core could answer because another kit is going in.

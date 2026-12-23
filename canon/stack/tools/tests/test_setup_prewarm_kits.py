@@ -72,7 +72,7 @@ class PrewarmKits(unittest.TestCase):
         done = [subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '') for answer in answers]
         with (mock.patch.object(FS.subprocess, 'run', side_effect=done) as run,
               mock.patch.object(FS.os, 'getloadavg', return_value=(0.0, load, 0.0)), mock.patch.object(FS.os, 'cpu_count', return_value=8)):
-            FS.prewarm(SimpleNamespace(no_prewarm=False), ui, layer)
+            self.answer = FS.prewarm(SimpleNamespace(no_prewarm=False), ui, layer)
         self.assertEqual(run.call_count, len(answers))
         return json.loads(self.marker.read_text()), str(stage.__enter__.return_value.mock_calls)
 
@@ -89,6 +89,15 @@ class PrewarmKits(unittest.TestCase):
                 self.assertIn('why it was', said)
         after, said = self.first_start({'ok': False, 'error': 'busy', 'message': 'A session is live'})
         self.assertIn('another session is running', said)
+
+    def test_a_persons_phone_that_was_first_checks_the_kit(self) -> None:
+        """An `up` that waited for the update gets in before setup's own first start: the update ended without a word on the new kit"""
+        self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
+        self.marker.write_text(json.dumps({'kits': ['r5'], 'failed': {'kit': 'r7', 'why': 'x'}}))
+        after, said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': 'busy', 'message': 'm', 'proved_by': 'mine'}]})
+        self.assertEqual((after['kits'], after.get('failed')), (['r7', 'r5'], None))
+        self.assertIn('your own phone started first (mine), and it shows its first screen', said)
+        self.assertTrue(self.answer['up']['ok'])   # setup's last line says "first launch checked"
 
     def test_a_new_first_start_forgets_what_the_one_before_it_left(self) -> None:
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
