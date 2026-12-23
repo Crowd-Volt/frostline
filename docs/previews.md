@@ -9,6 +9,7 @@ changed screen, and the steps that broke.
 - [Native apps](#native-apps)
 - [iPhone and iPad beside each other](#iphone-and-ipad-beside-each-other)
 - [An app with a backend](#an-app-with-a-backend)
+- [Keep the base's screens](#keep-the-bases-screens)
 - [Inputs and outputs](#inputs-and-outputs)
 - [What counts as a change](#what-counts-as-a-change)
 - [Fork pull requests and the comment](#fork-pull-requests-and-the-comment)
@@ -139,6 +140,38 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 - **`before-flow`** runs before each run of a flow: the base's, the head's, a second try of either, and each device's. Without it, what the base's
   run did (a notification it read, a post it sent) is still there when the head runs, and shows as a change.
 
+## Keep the base's screens
+
+Each push to a pull request records the same base again. When the app shows the same data every time, that is not needed:
+
+```yaml
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          keep-base: true
+          # ... the app and the flows, as above
+```
+
+The first run records the base and keeps it in the actions cache. The pull request's next runs take it, start the base's app no
+more, and the page says so: "The base did not run in this job. An earlier run of this pull request recorded its screens on
+2026-12-23 at 14:05 UTC, at commit 5bbe02eae8f1, ..."
+
+- **Only for data that stays the same.** A live server's answers change, a kept base does not: the page would show changes your pull
+  request did not make. A screen that shows today's date in a picture or a calendar ages too.
+- **With `forward` or `before-flow`, give the data a name** instead of `true`. The action cannot see what your server answers, and
+  the server is often the pull request's own. A hash of its files does it: `keep-base: ${{ hashFiles('head/mock-server/**') }}`.
+  With only `true` the base is recorded each time.
+- **What must be the same:** the base's commit, every file of the app, the flow and the flows it can run, the device and the other words
+  `frostline up` gets, the kit with its iOS, `forward`, `before-flow`, the time zone and the preview's own scripts. Otherwise the base is
+  recorded anew. A native app built again from the same commit is seldom the same to the byte: keep its build by commit too.
+- **What is kept:** for each device, the pictures of the states, their accessibility trees and a record of the flow: the same files as
+  in the bundles' artifact. No variable of the runner is in it, and a flow that reads one is not kept. Anyone who can read the
+  repository can open a pull request and read a cache, so show no private data in a preview.
+- **Who can write one:** only a job started by `pull_request`. GitHub keeps what such a job saves to that one pull request:
+  ["It cannot be restored by the base branch or other pull requests targeting that base branch"](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+  A pull request from a fork can write its own base and no other's.
+- A kept base that is missing, damaged or of a broken run is never used, and the job goes on as without it. GitHub removes a cache that nobody
+  used for 7 days.
+
 ## Inputs and outputs
 
 | Input | Default | What it does |
@@ -150,6 +183,7 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 | `device-types` | iPhone 17 | the devices to run on, by comma or line: `iphone-17, ipad-a16`. [More](#iphone-and-ipad-beside-each-other) |
 | `forward` | | ports of servers on this runner that the app reaches at its own `localhost`: `3000`, or `3000,4000` |
 | `before-flow` | | a bash command run before each run of a flow, to put the backend back to one known state |
+| `keep-base` | `false` | `true`, or a name for the data: keep the base's screens for the pull request's next runs. [More](#keep-the-bases-screens) |
 | `ignore` | | regular expressions, one per line, for more text the app changes by itself |
 | `comment` | `true` | post and update one summary comment (only on a pull request from this repository's own branch) |
 | `fail-on-broken` | `true` | fail the job when the head's flow breaks |

@@ -17,6 +17,9 @@
 # a command run before each run of a flow, to put the app's backend back to one known state.
 # FL_DEVICE_TYPES names the devices (iphone-17, ipad-a16): each side's app runs its flow on each of them, one after the other, and the
 # page shows them beside each other. Default: one device, the kit's own default type.
+# FL_KEPT_DIR (keep-base) holds bases that earlier runs of this pull request recorded: one is taken when all that decides what it shows
+# is the same (kept_base.py), and a base recorded here is put there, with the step output kept-key for the cache. FL_KEPT_DATA is the
+# job's own name for the data the app shows.
 set -uo pipefail
 . "${BASH_SOURCE[0]%/*}/md.sh"
 HERE=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
@@ -178,9 +181,10 @@ warmed() {
   took[cache_wait]=$(since "$t")
 }
 on_device() {   # INDEX of types: its own device and up's words for it, `on` for a sentence and `k`, which names its files and times
-  up_type=() on='' k=$s device=$first_device
+  up_type=() on='' k=$s device=$first_device up_words=(--status-bar-941)   # one clock on every picture (9:41, full bars)
   (( ${#types[@]} )) || return 0
   up_type=(--device-type "${types[$1]}")
+  up_words+=("${up_type[@]}")
   (( $1 == 0 )) || device=$first_device-$1
   (( ${#types[@]} > 1 )) || return 0
   on=" on ${types[$1]}"
@@ -207,7 +211,6 @@ side() {   # base|head: make the app, then capture its flow on each device and p
   app=${app%/}
   [[ -d $app && $app == *.app ]] || fail "The $s app must be a simulator .app folder: $app"
   title=$(app_title "$app")   # the head's comes last
-  frostline app add "$app" --name "preview-$s" --no-warm > "$work/add-$s.json" || fail "frostline app add refused the $s app ($app)."
   flow=$([[ $s == base ]] && echo "${FL_BASE_FLOW:-}" || echo "${FL_HEAD_FLOW:-}")
   if [[ -z $flow ]]; then
     flow="$work/smoke-$s.yaml"
@@ -217,16 +220,76 @@ side() {   # base|head: make the app, then capture its flow on each device and p
   # a run that broke goes once more: the first launch on a new runner does one-time work, and a flow's first wait can run
   # out during it (MEASURED 12-21: the base's first flow took 110 s and its 60 s wait for the first screen broke). The page
   # says when a side needed its second run.
-  warmed
-  local i on k up_type
+  local i on k up_type up_words added='' kept_name lost
   for (( i = 0; i < (${#types[@]} ? ${#types[@]} : 1); i++ )); do
     on_device "$i"
+    if take_kept; then continue; fi
+    if [[ -z $added ]]; then
+      frostline app add "$app" --name "preview-$s" --no-warm > "$work/add-$s.json" || fail "frostline app add refused the $s app ($app)."
+      warmed
+      added=1
+    fi
     run_flow
+    keep_it
   done
   took[$s]=$(since "$t")
 }
+# the kept base: these never stop the job. Without a kept bundle that is right in every part, the base is recorded as without them
+kept=() kept_new=
+kept_base() { timeout 300 python3 -I "$HERE/kept_base.py" "$@" 2> "$work/kept.err"; }
+kept_why() { tail -1 "$work/kept.err" 2> /dev/null | tr '\r\n' '  ' | cut -c1-200; }
+take_kept() {   # side()'s and on_device()'s words: true when the base's bundle on this device came from an earlier run
+  local at t2 rc f forwards=()
+  kept_name=
+  [[ $s == base && -n ${FL_KEPT_DIR:-} ]] || return 1
+  t2=$(now)
+  for f in "${forward[@]}"; do forwards+=(--forward "$f"); done
+  if ! kept_name=$(FROSTLINE_DEVICE=$device kept_base name --revision "$rev" --app "$app" --flow "$flow" "${forwards[@]}" "--data=${FL_KEPT_DATA:-}" -- "${up_words[@]}"); then
+    kept_name=
+    echo "::notice::keep-base: the base$on is recorded in this job and not kept: $(kept_why)"
+    return 1
+  fi
+  at=$(kept_base take "$FL_KEPT_DIR" "$kept_name" --revision "$rev" --into "$FL_OUT/bundles/$k")
+  rc=$?
+  if (( rc != 0 )); then
+    rm -rf -- "$FL_OUT/bundles/$k"
+    if (( rc == 1 )); then
+      echo "keep-base: no kept base$on for these inputs; it is recorded now"
+    else
+      notes+=(--note "The kept base$on could not be used ($(kept_why)), so the base ran in this job.")
+      echo "::warning::keep-base: the kept base$on could not be used ($(kept_why)); it is recorded now"
+    fi
+    return 1
+  fi
+  at="${at:0:10} at ${at:11:5} UTC"
+  notes+=(--note "The base did not run in this job$on. An earlier run of this pull request recorded its screens on $at, at commit ${rev:0:12}, with the same app, flow, device and Frostline.")
+  echo "::notice::keep-base: the base$on did not run in this job; its screens were recorded on $at"
+  kept+=("$kept_name")
+  bundles+=(--base "$FL_OUT/bundles/$k")
+  took[kept_$k]=$(since "$t2")
+}
+keep_it() {   # the base run_flow just recorded, for the next run
+  [[ -n $kept_name ]] || return 0
+  if [[ -n $lost ]]; then
+    echo "::notice::keep-base: the base$on is not kept: the app lost this runner's servers during its flow"
+  elif kept_base keep "$FL_KEPT_DIR" "$kept_name" "$FL_OUT/bundles/$k"; then
+    kept+=("$kept_name") kept_new=1
+  else
+    echo "::notice::keep-base: the base$on is not kept: $(kept_why)"
+  fi
+}
+seal_kept() {   # once every device's base is there: what the cache keeps, under a key of this run's own
+  local end
+  [[ -n $kept_new ]] || return 0
+  if end=$(kept_base seal "$FL_KEPT_DIR" "${kept[@]}"); then
+    out kept-key "${FL_KEPT_KEY:-}$end-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}"
+  else
+    echo "::notice::keep-base: the base is not kept: $(kept_why)"
+  fi
+}
 run_flow() {   # one side on one device: side()'s words, and on_device()'s
   local try t2 rc refused bid
+  lost=
   for try in 1 2; do
     if [[ -n ${FL_BEFORE_FLOW:-} ]]; then
       t2=$(now)
@@ -234,8 +297,7 @@ run_flow() {   # one side on one device: side()'s words, and on_device()'s
       took[before_$k]=$(since "$t2")
     fi
     t2=$(now)
-    # one clock on every picture (9:41, full bars): a time that differs between before and after is no change of the app
-    if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" --status-bar-941 "${up_type[@]}" > "$work/up-$k.json"; then
+    if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" "${up_words[@]}" > "$work/up-$k.json"; then
       refused=$(grep -o '"message":"[^"]*"' "$work/up-$k.json" | head -1 | cut -d'"' -f4)
       (( try == 2 )) || fail "frostline up for the $s app$on failed: $refused"
       # the first run's bundle is still there: its page shows the step that broke
@@ -257,6 +319,7 @@ run_flow() {   # one side on one device: side()'s words, and on_device()'s
       fail "review/pack.py could not make the $s bundle$on (its error is above; the flow needs a takeScreenshot step)."
     if [[ -n $forward_pid ]] && ! kill -0 "$forward_pid" 2> /dev/null; then
       notes+=(--note "The app lost this runner's servers during the $s flow$on: $(tail -1 "$work/forward.log" | cut -c1-200).")
+      lost=1
       echo "::warning::the app lost this runner's servers during the $s flow$on: $(tail -1 "$work/forward.log" | cut -c1-200)"
     fi
     forward_down
@@ -291,6 +354,7 @@ fi
 
 warm
 side base
+seal_kept
 side head
 
 t=$(now)
@@ -310,8 +374,8 @@ python3 -I -c 'import json, sys
 t = json.load(open(sys.argv[1]))
 on = sys.argv[2:]   # with several devices, each one its own rows
 each = lambda side, what: [("%s: %s, %s" % (side.capitalize(), what, d), "%s_%s-%s_s" % (what, side, d)) for d in on]
-rows = [("Install", "install_s"), ("First launch on the runner", "warm_s"), ("Waiting for the shared cache", "cache_wait_s"), ("Base: rn push", "rn_push_base_s"), ("Base: up", "up_base_s"), ("Base: flow", "flow_base_s"),
-        *[r for pair in zip(each("base", "up"), each("base", "flow")) for r in pair],
+rows = [("Install", "install_s"), ("First launch on the runner", "warm_s"), ("Waiting for the shared cache", "cache_wait_s"), ("Base: rn push", "rn_push_base_s"), ("Base: kept", "kept_base_s"), ("Base: up", "up_base_s"), ("Base: flow", "flow_base_s"),
+        *[r for three in zip(each("base", "kept"), each("base", "up"), each("base", "flow")) for r in three],
         ("Base, all", "base_s"), ("Head: rn push", "rn_push_head_s"), ("Head: up", "up_head_s"), ("Head: flow", "flow_head_s"),
         *[r for pair in zip(each("head", "up"), each("head", "flow")) for r in pair],
         ("Head, all", "head_s"), ("Diff", "diff_s")]
