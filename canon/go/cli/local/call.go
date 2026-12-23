@@ -91,7 +91,9 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 		select {
 		case <-ctx.Done():
 		case _, interrupted = <-interrupts:
-			cancel()
+			if interrupted { // a closed channel is no Ctrl-C
+				cancel()
+			}
 		}
 	}()
 	var socket net.Conn
