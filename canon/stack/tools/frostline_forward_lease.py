@@ -366,14 +366,25 @@ class CloudGuard(Firewall):
     """A table of its own that refuses every device the metadata addresses, at once: a TCP connection is reset, a datagram fails in the
     sender's own call. Port 53 stays open: on Google's, Oracle's and Azure's machines the DNS server has the same address.
     One pair of rules for each account's device slice, by its cgroup (a device cannot leave it), so the account's own programs are not
-    touched. A slice goes with its last device and comes back as another cgroup: the rules follow at each device's start and on every tick.
-    A device that starts outside the slice has a pair for its own cgroup, which the table itself remembers until that cgroup is gone."""
+    touched. A slice may be stopped and come back as another cgroup: the rules follow at each device's start and on every tick.
+    A device that starts outside the slice has a pair for its own cgroup, which the table itself remembers until that cgroup is gone.
+    The table goes with the last device: an older kit, or none, would not know it and leave it there."""
 
     @staticmethod
-    def groups(starting: str | None = None, held: dict[int, str] | None = None) -> dict[int, str]:
-        """{id: path below the cgroup root} of the device slices there are, of the one a device starts in, and of those HELD that still are"""
-        paths = set(glob.glob(DEVICE_SLICES)) | ({CG_ROOT + device_group(starting)} if starting else set())
-        still = {i: p for i, p in (held or {}).items() if FWD.cgroup_id(CG_ROOT + '/' + p) == i}
+    def inhabited(group: str) -> bool:
+        """whether a process lives in the cgroup or below it: a slice stays, empty, after its last unit has ended. Yes when nobody can say."""
+        try:
+            with open(group + '/cgroup.events') as f:
+                return 'populated 0' not in f.read().splitlines()
+        except OSError:
+            return True
+
+    @classmethod
+    def groups(cls, starting: str | None = None, held: dict[int, str] | None = None) -> dict[int, str]:
+        """{id: path below the cgroup root} of the device slices with somebody in them, of the one a device starts in, and of those HELD that
+        still are"""
+        paths = {p for p in glob.glob(DEVICE_SLICES) if cls.inhabited(p)} | ({CG_ROOT + device_group(starting)} if starting else set())
+        still = {i: p for i, p in (held or {}).items() if FWD.cgroup_id(CG_ROOT + '/' + p) == i and cls.inhabited(CG_ROOT + '/' + p)}
         return still | {i: os.path.relpath(p, CG_ROOT) for p in paths if (i := FWD.cgroup_id(p)) is not None}
 
     @staticmethod
@@ -407,8 +418,9 @@ class CloudGuard(Firewall):
         return sum(r.get('chain') == 'refuse' for r in rows) == 3, rules
 
     def hold(self, starting: str | None = None) -> bool:
-        """Every device slice there is, and the one a device is about to start in, is refused the addresses. -> whether the kernel's table was
-        changed. A slice that ends between the look and the rules fails the whole transaction: looked at again, twice."""
+        """Every device slice there is, and the one a device is about to start in, is refused the addresses; without a device there is no
+        table. -> whether the kernel's table was changed. A slice that ends between the look and the rules fails the whole transaction: looked
+        at again, twice."""
         fd = self._locked()
         try:
             for left in (2, 1, 0):
@@ -419,7 +431,10 @@ class CloudGuard(Firewall):
                 if (whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script))) or (there is None and not groups):
                     return False
                 try:
-                    self.run(['-f', '-'], script)
+                    if groups:
+                        self.run(['-f', '-'], script)
+                    else:
+                        self.run(['delete', 'table', 'inet', CLOUD_TABLE])
                     return True
                 except Refused:
                     if not left:

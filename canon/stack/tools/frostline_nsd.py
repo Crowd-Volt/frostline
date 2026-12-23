@@ -3764,6 +3764,15 @@ def tick(workers: dict[int, int], force: bool = False) -> None:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
 
 
+def leave(*_signal_args: object) -> NoReturn:
+    """The service is stopped or restarted, perhaps for another kit or none: one last look, so that a table no device needs any more does
+    not outlive the kit that knows it. With a device up it stays."""
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # nft runs as a child of this process
+    refuse_cloud()
+    wall_localhost()
+    sys.exit(0)
+
+
 def serve(path: str | None = None, root_path: str | None = None) -> int:
     check_root_path(
         KIT
@@ -3789,7 +3798,7 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
 
     guard_forwards()  # before the first request and before reap(): nft runs as a child of this process here
     signal.signal(signal.SIGCHLD, reap)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, leave)
     print(f"frostline-nsd: serving kit {KIT}", flush=True)
     next_tick = time.monotonic()  # the first tick is at once
     next_short = next_tick + FAST_S
