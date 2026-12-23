@@ -5507,7 +5507,8 @@ def _record_dead_app(s, update, known_pid=None):
     if evt != last:
         if 'read_error' in evt:
             print(f"frostline: the app (pid {pid}) exit log was not read: {evt['read_error']}", file=sys.stderr)
-        update(app_exit=evt)
+        # not when a relaunch has begun since the session was read: it ends this app, and the next one's session does not say so
+        update(expect={'relaunch_t0': current.get('relaunch_t0')}, app_exit=evt)
     return pid
 
 
@@ -5693,8 +5694,8 @@ def _supervise_step(sid, event):
         return 0
     stop_file = STATE / ('stop-' + sid)
 
-    def update(**kw):
-        supervisor_merge(sid, s, kw)
+    def update(expect=None, **kw):
+        supervisor_merge(sid, s, kw, expect)
     if event == 'app-exit' or event.startswith('app-exit:'):
         known = int(event.split(':', 1)[1]) if ':' in event else None
         if not (stop_file.exists() or s.get('state') != 'ready' or time.time() >= (s.get('bound_end') or float('inf'))):
@@ -5746,8 +5747,8 @@ def _supervise_resume(sid, fd, digest):
     run = Path(s['run'])
     stop_file = STATE / ('stop-' + sid)
 
-    def update(**kw):
-        supervisor_merge(sid, s, kw)
+    def update(expect=None, **kw):
+        supervisor_merge(sid, s, kw, expect)
     proc = FR.AdoptedChild(int(s['runsh_pid']))
     if rec.get('event') == 'stay':
         print('frostline-resident: supervisor back in Python: %s' % rec.get('why'), flush=True)

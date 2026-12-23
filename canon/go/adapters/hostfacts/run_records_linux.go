@@ -250,39 +250,57 @@ const maxClientPIDBytes = 32
 // places inside this session's launch. It reads two small files and /proc, and never the accessibility tree. ok is false while the
 // app runs and when the evidence is missing or unreadable: not proof that it is alive, but never a refusal.
 func ReadAppExit(ctx context.Context, session *ControlSession) (exit AppExit, ok bool) {
+	exit, state := readAppExit(ctx, session)
+	return exit, state == appGone
+}
+
+// appState is what the evidence says of the app on the screen.
+type appState int
+
+const (
+	appUnknown appState = iota // the evidence is missing or unreadable: an empty receipt, or frames/ that a relaunch moved just now
+	appRuns
+	appGone
+)
+
+// readAppExit is ReadAppExit that also tells an app that runs from one nobody can name.
+func readAppExit(ctx context.Context, session *ControlSession) (AppExit, appState) {
 	dir, err := OpenFrames(ctx, session.Endpoint.Root, session.Endpoint.UID, session)
 	if err != nil {
-		return AppExit{}, false
+		return AppExit{}, appUnknown
 	}
 	defer func() { _ = dir.Close() }()
 	snapshot, err := dir.ReadFile(ctx, "client-pid.txt", maxClientPIDBytes)
 	if err != nil {
-		return AppExit{}, false
+		return AppExit{}, appUnknown
 	}
 	text, err := io.ReadAll(snapshot.Reader())
 	if err != nil {
-		return AppExit{}, false
+		return AppExit{}, appUnknown
 	}
 	pid, err := strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
 	if err != nil || pid <= 1 {
-		return AppExit{}, false
+		return AppExit{}, appUnknown
 	}
 	record := recordOf(session.AppExit, pid)
 	stat, err := os.ReadFile("/proc/" + strconv.FormatInt(pid, 10) + "/stat")
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if record.verified {
-			return AppExit{PID: pid, Record: record.raw}, true
+			return AppExit{PID: pid, Record: record.raw}, appGone
 		}
-		return AppExit{}, false
+		return AppExit{}, appUnknown
 	case err != nil:
-		return AppExit{}, false
+		return AppExit{}, appUnknown
 	}
 	state, _, found := statFields(stat)
-	if !found || state != "Z" && state != "X" || !belowSession(session, pid) {
-		return AppExit{}, false
+	switch {
+	case found && state != "Z" && state != "X":
+		return AppExit{}, appRuns
+	case !found || !belowSession(session, pid):
+		return AppExit{}, appUnknown
 	}
-	return AppExit{PID: pid, Record: record.raw}, true
+	return AppExit{PID: pid, Record: record.raw}, appGone
 }
 
 // exitRecord is the supervisor's account of an exit, kept when it names the process in question.
