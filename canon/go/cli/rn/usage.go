@@ -6,8 +6,10 @@ import "frostline/cli/argparse"
 var UsagePage = argparse.Page{
 	Summary: "React Native Metro for a device, and JavaScript into a release build",
 	Body: "up runs a React Native or Expo development build on a device against the Metro that runs on this machine. " +
-		"Frostline starts no Metro and no backend: start them first, then run this where they run (your laptop, after " +
-		"frostline login). It carries Metro and each --forward port to the device and returns once the app is ready. " +
+		"Start Metro and your backends first, then run this where they run (your laptop, after frostline login). In an Expo " +
+		"project, up without APP needs no build and no Metro of yours: it fetches Expo Go from Expo, starts the project's " +
+		"Metro and opens the project, or names the native packages that Expo Go does not have. up carries Metro and each " +
+		"--forward port to the device and returns once the app is ready. " +
 		"push puts the project's JavaScript and images into a release build a Mac made once (Release, arm64 simulator), " +
 		"with no Mac: it exports here, compiles Hermes bytecode, and adds the app, or writes it to --out. It refuses " +
 		"when the project's native code changed since that build.",
@@ -22,7 +24,7 @@ var UsagePage = argparse.Page{
 	},
 	Sections: []argparse.Section{
 		{Title: "Commands", Rows: []argparse.Row{
-			{Label: "up", Text: "launch the app against Metro and leave it running"},
+			{Label: "up", Text: "launch the app against Metro and leave it running; no APP in an Expo project: Expo Go"},
 			{Label: "down", Text: "stop it and its forwards"},
 			{Label: "status", Text: "what is running, and the last failed launch's run folder"},
 			{Label: "reload", Text: "reload the JavaScript bundle"},
@@ -49,6 +51,6 @@ var UsagePage = argparse.Page{
 		}},
 	},
 	Examples: []string{"frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home",
-		"frostline rn push MyRelease --shell MyApp.app", "frostline rn push --shell MyApp.app --out build/MyApp.app"},
+		"frostline rn push MyRelease --shell MyApp.app", "frostline rn push --shell MyApp.app --out build/MyApp.app", "frostline rn up   (in an Expo project)"},
 	SeeAlso: []string{"frostline net status", "frostline help team"},
 }

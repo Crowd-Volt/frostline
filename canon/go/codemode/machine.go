@@ -21,8 +21,9 @@ const (
 // carries the extension declares it here, beside the catalog's own caller tools.
 const (
 	rnToolDescription = "Run a React Native or Expo dev build on your device against the Metro on THIS machine (where you run the agent): " +
-		`rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"}). Start Metro and your backends first; ` +
-		"each forward port is a backend on this machine's 127.0.0.1 that the app calls, at the address net({action: \"status\"}) " +
+		`rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"}). Start Metro and your backends first. ` +
+		"In an Expo project with no build of its own, run `frostline rn up` in a shell there: this tool starts no program of the project. " +
+		"Each forward port is a backend on this machine's 127.0.0.1 that the app calls, at the address net({action: \"status\"}) " +
 		"gives. It returns once the app is ready and keeps the forwards until rn({action: \"down\"}) or this session ends, which also ends the forwards you started. " +
 		"rn({action: \"devmenu\"}) opens the app's dev menu (Metro's d). " +
 		"A script cannot do this: d.rn.* only says so."
