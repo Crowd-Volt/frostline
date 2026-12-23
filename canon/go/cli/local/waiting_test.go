@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,7 +35,8 @@ func TestTheWaitForTheCoreIsSaid(t *testing.T) {
 		t.Fatalf("terminal: %q\nwant %q", short.String(), want)
 	}
 	var long strings.Builder
-	w = &coreWait{begun: t0, w: &long, tty: true, booted: true}
+	w = &coreWait{begun: t0, w: &long, tty: true}
+	w.booted.Store(true)
 	w.look(at(23000))
 	w.done(at(23000))
 	if want := "\r\x1b[K  ⠙ Waiting for Frostline, the machine was just switched on · 23 s\r\x1b[K" +
@@ -42,7 +44,8 @@ func TestTheWaitForTheCoreIsSaid(t *testing.T) {
 		t.Fatalf("after a boot: %q\nwant %q", long.String(), want)
 	}
 	var plain strings.Builder
-	w = &coreWait{begun: t0, w: &plain, booted: true}
+	w = &coreWait{begun: t0, w: &plain}
+	w.booted.Store(true)
 	for _, ms := range []int{1000, 14900, 15000, 24900, 25000} {
 		w.look(at(ms))
 	}
@@ -75,11 +78,20 @@ func (s *screen) String() string {
 // command stays silent.
 func TestAnUpThatWaitsForTheCoreSaysSo(t *testing.T) {
 	t.Parallel()
+	boot, none := func(context.Context) bool { return true }, func(context.Context) bool { return false }
 	for name, tc := range map[string]struct {
-		env  map[string]string
-		verb wire.VerbName
-		said bool
-	}{"up": {nil, "up", true}, "another command": {nil, "look", false}, "no progress": {map[string]string{"FROSTLINE_NO_PROGRESS": "1"}, "up", false}} {
+		env    map[string]string
+		after  func(context.Context) bool
+		verb   wire.VerbName
+		line   string
+		absent string
+	}{
+		"up":              {nil, none, "up", "Waiting for Frostline · 1 s", bootReason},
+		"after a boot":    {nil, boot, "up", "Waiting for Frostline, " + bootReason + " · 1 s", ""},
+		"nobody to ask":   {nil, nil, "up", "Waiting for Frostline · 1 s", bootReason},
+		"another command": {nil, boot, "look", "", ""},
+		"no progress":     {map[string]string{"FROSTLINE_NO_PROGRESS": "1"}, boot, "up", "", ""},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			socket := filepath.Join(t.TempDir(), "core.sock")
@@ -98,11 +110,17 @@ func TestAnUpThatWaitsForTheCoreSaysSo(t *testing.T) {
 			seen := &screen{}
 			call := &wire.Call{V: wire.Version, ID: "a", Verb: tc.verb, Cwd: "/", Args: []byte("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman, TTY: wire.TTY{Stderr: true}, Env: tc.env}
 			go answerLate(listener, waitShown+3*waitDraw)
-			if _, err = (Client{Socket: socket}).Call(t.Context(), call, nil, Streams{Stdout: seen, Stderr: seen}, nil, nil); err != nil {
+			if _, err = (Client{Socket: socket, AfterBoot: tc.after}).Call(t.Context(), call, nil, Streams{Stdout: seen, Stderr: seen}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			waited, _, core := strings.Cut(seen.String(), "\r\x1b[Kfrom the core\n")
-			if tc.said != (core && strings.Contains(waited, "Waiting for Frostline")) || !tc.said && seen.String() != "from the core\n" {
+			if tc.line == "" {
+				if seen.String() != "from the core\n" {
+					t.Fatalf("on the screen: %q", seen.String())
+				}
+				return
+			}
+			if !core || !strings.Contains(waited, tc.line) || tc.absent != "" && strings.Contains(waited, tc.absent) {
 				t.Fatalf("on the screen: %q", seen.String())
 			}
 		})
@@ -149,5 +167,30 @@ func TestTheWaitEndsWithTheCall(t *testing.T) {
 	}}
 	if _, err := client.Call(t.Context(), call, nil, Streams{Stderr: seen}, nil, nil); err == nil || !strings.HasSuffix(seen.String(), " s\r\x1b[K") {
 		t.Fatalf("%v, on the screen: %q", err, seen.String())
+	}
+}
+
+// The boot is given as the reason only when it is known: a young machine, and a core that systemd has not seen ready yet.
+func TestTheBootIsTheReasonOnlyForTheFirstStart(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for name, tc := range map[string]struct {
+		systemd string
+		up      time.Duration
+		want    bool
+	}{
+		"first start":            {"echo 0", time.Minute, true},
+		"was ready before":       {"echo 41250000", time.Minute, false},
+		"the machine is up long": {"echo 0", justBooted, false},
+		"the kernel is silent":   {"echo 0", 0, false},
+		"systemd is silent":      {"exit 1", time.Minute, false},
+	} {
+		script := "#!/bin/sh\n[ \"$*\" = \"--user show --value --property=ActiveEnterTimestampMonotonic frostline-core.service\" ] || exit 1\n" + tc.systemd + "\n"
+		if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o700); err != nil { //nolint:gosec // a program to run
+			t.Fatal(err)
+		}
+		if got := firstStart(t.Context(), tc.up); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }

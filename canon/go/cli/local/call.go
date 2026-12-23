@@ -38,16 +38,23 @@ type ArtifactSink func(context.Context, wire.Artifact, *os.File) error
 // CoreSocketUnit is the user unit that holds the core's socket: connecting to it starts the core.
 const CoreSocketUnit = "frostline-core.socket"
 
+// CoreUnit is the user unit of the core itself.
+const CoreUnit = "frostline-core.service"
+
 // Client connects once per invocation, with no retries after a request is sent.
 type Client struct {
 	// Wake starts the core's socket unit when nothing answers on Socket (the user manager is up but the unit is not, or the
 	// socket is gone). It is tried once per call, before the request is sent.
-	Wake   func(ctx context.Context) error
-	Socket string
+	Wake func(ctx context.Context) error
+	// AfterBoot tells an `up` that waits if a boot is the reason: it gives the reason only then.
+	AfterBoot func(ctx context.Context) bool
+	Socket    string
 }
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
-func DefaultClient() Client { return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket} }
+func DefaultClient() Client {
+	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, AfterBoot: AfterBoot}
+}
 
 // CoreSocketPath is the account's core socket: $XDG_RUNTIME_DIR/frostline/core.sock (the runtime directory of the account's
 // session manager when the variable is unset).
@@ -69,7 +76,7 @@ func StartCoreSocket(ctx context.Context) error {
 func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	heard := sayWaiting(ctx, call, streams.Stderr)
+	heard := c.sayWaiting(ctx, call, streams.Stderr)
 	defer heard()
 	var dialer net.Dialer
 	socket, err := dialer.DialContext(ctx, "unix", c.Socket)

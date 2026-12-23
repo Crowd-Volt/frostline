@@ -42,7 +42,7 @@ func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launch
 }
 
 // busy keeps the line alive over the steps before the launch has a record to read (its slot, its supervisor): after a machine was
-// off they read a cold disk for many seconds, and the caller saw nothing (12-23, 500 operations a second: 32 s). The returned
+// off they read a cold disk for many seconds, and the caller saw nothing (12-23, after a boot: 23 to 32 s). The returned
 // func ends it and clears the line; a second call does nothing.
 func (p *launchProgress) busy(ctx context.Context, now func() time.Time) (stop func()) {
 	if p == nil {
