@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 06:00:00 +0000
+Subject: [PATCH] fix(iridium): an undefined pointer in a phi is null
+
+A loop that steps a pointer and has two ways out (`while (left > 0 && x > stop[1].at) { ++stop; --left; }`) gets an undef input for the
+pointer from structurizecfg, on the way that does not use it. Iridium takes null there, as address 0, and refused every other
+constant, so the function was left out of its library. An undef is address 0 now, too. A global is refused as before.
+---
+ src/iridium/air.cpp                                |  7 +--
+ test/pointer-phi-loop/README.md                    |  7 +++
+ test/pointer-phi-loop/pointer-phi-loop.cpp         | 51 +++++++++++++-----
+ .../shadersrc/pointer-phi-loop-refused.ll          | 63 ++++++++++++++++++++++
+ .../pointer-phi-loop/shadersrc/pointer-phi-loop.ll | 32 ++++++++++-
+ 5 files changed, 143 insertions(+), 17 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 24f416a..274ea5d 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -7147,8 +7147,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					for (unsigned k = 0; k < DynamicLLVM::LLVMCountIncoming(inst); ++k) {
+ 						auto v = DynamicLLVM::LLVMGetIncomingValue(inst, k);
+ 						// lab 3 v80 (L3-0400): a null input is the byte pointer at address 0 (made once in the entry block, below);
+-						// any other constant pointer (a global) is still refused
+-						if (DynamicLLVM::LLVMIsConstant(v) && !DynamicLLVM::LLVMIsNull(v)) throw ImpossibleResultID("pointer phi over a constant pointer");
++						// any other constant pointer (a global) is still refused. Indium 0107: structurizecfg gives a loop's pointer an undef
++						// input on the way out that does not use it (`while (left > 0 && x > stop[1].at) { ++stop; --left; }`): address 0 too
++						if (DynamicLLVM::LLVMIsConstant(v) && !DynamicLLVM::LLVMIsNull(v) && !DynamicLLVM::LLVMIsUndef(v)) throw ImpossibleResultID("pointer phi over a constant pointer");
+ 						if (DynamicLLVM::LLVMIsAInstruction(v) && DynamicLLVM::LLVMGetInstructionOpcode(v) == LLVMPHI) continue;
+ 						pointerPhiInputs.insert(v);
+ 					}
+@@ -7167,7 +7168,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		pointerPhiCasts[v] = loaded;
+ 	}
+ 	for (auto v: pointerPhiInputs) {
+-		if (DynamicLLVM::LLVMIsConstant(v) && DynamicLLVM::LLVMIsNull(v)) {   // lab 3 v80 (L3-0400): null = address 0
++		if (DynamicLLVM::LLVMIsConstant(v) && (DynamicLLVM::LLVMIsNull(v) || DynamicLLVM::LLVMIsUndef(v))) {   // lab 3 v80 (L3-0400): null = address 0
+ 			auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
+ 			auto null = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, bytePointerType, { builder.declareConstantScalar<uint64_t>(0) });
+ 			builder.setResultType(null, bytePointerType);
+diff --git a/test/pointer-phi-loop/README.md b/test/pointer-phi-loop/README.md
+index eecbba3..b484282 100644
+--- a/test/pointer-phi-loop/README.md
++++ b/test/pointer-phi-loop/README.md
+@@ -9,6 +9,13 @@ translated, and the operand is filled in at the end of the function, like any ot
+ `pointer_walk`: thread t sums `in[4t .. 4t + n - 1]` with `n = (t & 3) + 1` (a run-time trip count, so the loop stays a
+ loop). Before: left out. After: translates, spirv-val clean, and every thread's sum is right on lavapipe.
+ 
++`pointer_search`: the search a gradient makes for its stop, `while (left > 0 && x > p[1]) { ++p; --left; }`. The loop has two ways
++out, and structurizecfg gives the pointer an undef input on one of them, which Iridium refused like any constant but null
++("pointer phi over a constant pointer"). It is address 0 now, like null: no path reads through it.
++
++`pointer-phi-loop-refused.ll`: what must not become address 0. A load and a store that really go through an undef pointer, and a
++loop's pointer that starts at a global, stay out of the library.
++
+ ## Provenance of the module
+ 
+ No Metal compiler was used. `shadersrc/pointer-phi-loop.ll` is hand-written AIR.
+diff --git a/test/pointer-phi-loop/pointer-phi-loop.cpp b/test/pointer-phi-loop/pointer-phi-loop.cpp
+index 8c5806f..84d9a3f 100644
+--- a/test/pointer-phi-loop/pointer-phi-loop.cpp
++++ b/test/pointer-phi-loop/pointer-phi-loop.cpp
+@@ -3,9 +3,12 @@
+ // Runs pointer_walk in pointer-phi-loop.metallib (shadersrc/pointer-phi-loop.ll, hand-written AIR): a device pointer stepped
+ // round a loop of a run-time length, so its phi takes the stepped pointer over the back edge. Before, Iridium left the
+ // kernel out ("pointer phi over a back edge"). Thread t sums in[4t .. 4t + n - 1] with n = (t & 3) + 1.
++// pointer_search walks a pointer along eight stops until the next one is past the thread's number, (t & 3) + 3 steps at most.
++// Its loop has two ways out, and the kernel was left out for the undef that one of them has for the pointer.
+ // Prints SKIP and exits 0 without a Vulkan device.
+ 
+ #include "pointer-phi-loop.h"
++#include "pointer-phi-loop-refused.h"
+ 
+ #include <indium/indium.hpp>
+ 
+@@ -34,15 +37,16 @@ int main() {
+ 		});
+ 		auto queue = device->newCommandQueue();
+ 		auto library = device->newLibrary(pointer_phi_loop_metallib, pointer_phi_loop_metallib_len);
+-		auto function = library ? library->newFunction("pointer_walk") : nullptr;
+-		auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
+-		if (!pipeline) {
+-			std::printf("FAIL pointer_walk: left out of the library\n");
+-			++failures;
+-		} else {
+-			constexpr size_t threads = 64;
+-			std::vector<float> in(threads * 4), poison(threads, -12345.0f);
+-			for (size_t k = 0; k < in.size(); ++k) in[k] = float(k % 97) + 0.25f;
++		constexpr size_t threads = 64;
++		auto run = [&](const char* name, const std::vector<float>& in, auto expected) {
++			auto function = library ? library->newFunction(name) : nullptr;
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			if (!pipeline) {
++				std::printf("FAIL %s: left out of the library\n", name);
++				++failures;
++				return;
++			}
++			std::vector<float> poison(threads, -12345.0f);
+ 			auto inBuffer = device->newBuffer(in.data(), in.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
+ 			auto out = device->newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
+ 			auto commandBuffer = queue->commandBuffer();
+@@ -58,15 +62,36 @@ int main() {
+ 			std::memcpy(got.data(), out->contents(), got.size() * sizeof(float));
+ 			bool ok = true;
+ 			for (size_t t = 0; t < threads; ++t) {
+-				float want = 0;
+-				for (size_t j = 0; j < (t & 3) + 1; ++j) want += in[t * 4 + j];
++				float want = expected(in, t);
+ 				if (got[t] != want) {
+-					if (ok) std::printf("  pointer_walk: thread %zu: got %g, expected %g\n", t, got[t], want);
++					if (ok) std::printf("  %s: thread %zu: got %g, expected %g\n", name, t, got[t], want);
+ 					ok = false;
+ 				}
+ 			}
+-			std::printf("%s pointer_walk\n", ok ? "PASS" : "FAIL");
++			std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
+ 			failures += !ok;
++		};
++		std::vector<float> values(threads * 4), stops { 0.5f, 3.5f, 9.5f, 20.5f, 31.5f, 40.5f, 55.5f, 60.5f };
++		for (size_t k = 0; k < values.size(); ++k) values[k] = float(k % 97) + 0.25f;
++		run("pointer_walk", values, [](const std::vector<float>& in, size_t t) {
++			float want = 0;
++			for (size_t j = 0; j < (t & 3) + 1; ++j) want += in[t * 4 + j];
++			return want;
++		});
++		unsigned found = 0, ranOut = 0;   // the two ways out of the loop: some threads have to take each
++		run("pointer_search", stops, [&](const std::vector<float>& in, size_t t) {
++			size_t at = 0, left = (t & 3) + 3;
++			for (; left && float(t) > in[at + 1]; --left) ++at;
++			++(left ? found : ranOut);
++			return in[at];
++		});
++		std::printf("%s pointer_search left its loop both ways (%u found, %u at the end)\n", found && ranOut ? "PASS" : "FAIL", found, ranOut);
++		failures += !(found && ranOut);
++		auto refused = device->newLibrary(pointer_phi_loop_refused_metallib, pointer_phi_loop_refused_metallib_len);
++		for (const char* name : { "undefined_load", "undefined_store", "global_walk" }) {
++			bool out = !refused || !refused->newFunction(name);
++			std::printf("%s %s stays out of the library\n", out ? "PASS" : "FAIL", name);
++			failures += !out;
+ 		}
+ 		keepPollingDevice = false;
+ 		device->wakeupEventLoop();
+diff --git a/test/pointer-phi-loop/shadersrc/pointer-phi-loop-refused.ll b/test/pointer-phi-loop/shadersrc/pointer-phi-loop-refused.ll
+new file mode 100644
+index 0000000..70103cd
+--- /dev/null
++++ b/test/pointer-phi-loop/shadersrc/pointer-phi-loop-refused.ll
+@@ -0,0 +1,63 @@
++; Hand-written AIR: pointers that must not become address 0. An undef that a load or a store really goes through, and a loop's pointer
++; that starts at a global of the shader. Both functions stay out of the library.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++@table = internal unnamed_addr addrspace(2) constant [8 x float] [float 1.0, float 2.0, float 3.0, float 4.0, float 5.0, float 6.0, float 7.0, float 8.0], align 4
++
++define void @undefined_load(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %v = load volatile float, ptr addrspace(1) undef, align 4
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %v, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++define void @undefined_store(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %x = uitofp i32 %tid to float
++  store volatile float %x, ptr addrspace(1) undef, align 4
++  ret void
++}
++
++define void @global_walk(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %x = uitofp i32 %tid to float
++  %low = and i32 %tid, 3
++  %n = add i32 %low, 3
++  br label %loop
++loop:
++  %left = phi i32 [ %n, %entry ], [ %leftn, %step ]
++  %p = phi ptr addrspace(2) [ @table, %entry ], [ %pn, %step ]
++  %v = load float, ptr addrspace(2) %p, align 4
++  %past = fcmp ogt float %x, %v
++  br i1 %past, label %step, label %found
++step:
++  %pn = getelementptr inbounds float, ptr addrspace(2) %p, i64 1
++  %leftn = add i32 %left, -1
++  %more = icmp sgt i32 %leftn, 0
++  br i1 %more, label %loop, label %found
++found:
++  %stop = phi ptr addrspace(2) [ %p, %loop ], [ %pn, %step ]
++  %w = load float, ptr addrspace(2) %stop, align 4
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %w, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++!air.kernel = !{!0, !1, !2}
++!air.version = !{!20}
++!air.language_version = !{!21}
++
++!0 = !{ptr @undefined_load, !10, !11}
++!1 = !{ptr @undefined_store, !10, !11}
++!2 = !{ptr @global_walk, !10, !11}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
+diff --git a/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll b/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
+index c8d5f65..cec1d18 100644
+--- a/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
++++ b/test/pointer-phi-loop/shadersrc/pointer-phi-loop.ll
+@@ -29,11 +29,41 @@ exit:
+   ret void
+ }
+ 
+-!air.kernel = !{!0}
++; The search a gradient makes for its stop: `while (left > 0 && x > p[1]) { ++p; --left; }`, then the stop is read. The loop has two
++; ways out, and structurizecfg gives the pointer an undef input on one of them.
++define void @pointer_search(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %x = uitofp i32 %tid to float
++  %low = and i32 %tid, 3
++  %n = add i32 %low, 3
++  br label %loop
++loop:
++  %left = phi i32 [ %n, %entry ], [ %leftn, %step ]
++  %p = phi ptr addrspace(1) [ %in, %entry ], [ %pn, %step ]
++  %ahead = getelementptr inbounds float, ptr addrspace(1) %p, i64 1
++  %v = load float, ptr addrspace(1) %ahead, align 4
++  %past = fcmp ogt float %x, %v
++  br i1 %past, label %step, label %found
++step:
++  %pn = getelementptr inbounds float, ptr addrspace(1) %p, i64 1
++  %leftn = add i32 %left, -1
++  %more = icmp sgt i32 %leftn, 0
++  br i1 %more, label %loop, label %found
++found:
++  %stop = phi ptr addrspace(1) [ %p, %loop ], [ %pn, %step ]
++  %w = load float, ptr addrspace(1) %stop, align 4
++  %i = zext i32 %tid to i64
++  %slot = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %w, ptr addrspace(1) %slot, align 4
++  ret void
++}
++
++!air.kernel = !{!0, !1}
+ !air.version = !{!20}
+ !air.language_version = !{!21}
+ 
+ !0 = !{ptr @pointer_walk, !10, !11}
++!1 = !{ptr @pointer_search, !10, !11}
+ !10 = !{}
+ !11 = !{!12, !13, !14}
+ !12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
+--
+2.43.0

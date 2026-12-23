@@ -82,6 +82,18 @@ class KernelValues(unittest.TestCase):
         _, out = self.run_kernel('index_by_a_comparison', len(rows), 1, pack('3f4x', rows), bytes(16 * len(rows)))
         self.assertEqual(unpack('3f4x', out), [(b, a, 9.0) if z > 0.5 else (a, 9.0, b) for a, b, z in rows])
 
+    def test_a_gradient_finds_its_stop_with_a_stepped_pointer(self):
+        stops = [((8, 0, 16, 1), 0), ((0, 16, 8, 1), 8), ((32, 0, 0, 1), 16), ((0, 32, 64, 1), 32), ((16, 16, 0, 1), 48), ((64, 0, 32, 1), 64)]
+
+        def color(x):   # exact in 32 bits: every distance between two stops is a power of two
+            at, left = 0, len(stops) - 2
+            while left > 0 and x > stops[at + 1][1]:
+                at, left = at + 1, left - 1
+            (a, low), (b, high) = stops[at], stops[at + 1]
+            return tuple(p + (q - p) * (x - low) / (high - low) for p, q in zip(a, b, strict=True))
+        *_, out = self.run_kernel('gradient', 65, 8, pack('4ff12x', [(*c, at) for c, at in stops]), pack('i', [(len(stops),)]), bytes(16 * 65))
+        self.assertEqual(unpack('4f', out), [color(x) for x in range(65)])
+
     def test_a_matrix_is_stored_by_columns(self):
         columns, v, s = ((1, 2, 3), (4, 5, 6), (7, 8, 10)), (2, -1, 0.5), 4
         data = b''.join(struct.pack('<3f4x', *c) for c in columns) + struct.pack('<3f4x', *v) + struct.pack('<f12x', s)

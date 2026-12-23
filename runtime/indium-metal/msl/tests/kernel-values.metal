@@ -70,6 +70,21 @@ struct Turn {
     float s;
 };
 
+struct Stop {
+    float4 color;
+    float at;
+};
+
+// A gradient looks for its colours with a pointer that it steps. The loop has two ways out: the next stop is far enough, or no stop is left.
+kernel void gradient(constant Stop *stops [[buffer(0)]], constant int &count [[buffer(1)]], device float4 *out [[buffer(2)]],
+                     uint i [[thread_position_in_grid]]) {
+    float x = float(i);
+    constant Stop *stop = stops;
+    int left = count - 2;
+    while (left > 0 && x > stop[1].at) { ++stop; --left; }
+    out[i] = mix(stop[0].color, stop[1].color, saturate((x - stop[0].at) / (stop[1].at - stop[0].at)));
+}
+
 kernel void matrices(const device Turn *in [[buffer(0)]], device packed_float3 *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
     out[2 * i] = in[i].m * in[i].v * in[i].s;
     out[2 * i + 1] = in[i].v * in[i].m;
