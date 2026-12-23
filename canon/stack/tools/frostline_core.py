@@ -2714,7 +2714,9 @@ def readahead_start(a):
         # active density r2 review (#1180): one stop path per trace, not per process. The pid alone was reused by a later `up` in the
         # same process or after pid reuse, so its cleanup could clear a pending abort of an older, still polling tracer (or share the
         # marker with it); the token keeps every trace's STOP and STOP.abort its own.
-        stop = ra / ('.trace-%d-%s.stop' % (os.getpid(), os.urandom(6).hex()))
+        # The background pass names the path itself (one launch, one name): it can kill this `up` before a record names the tracer.
+        given = os.environ.get('FROSTLINE_READAHEAD_TRACE_STOP') if not fg else None
+        stop = Path(given) if given else ra / ('.trace-%d-%s.stop' % (os.getpid(), os.urandom(6).hex()))
         _trace_stop_sweep(ra)
         seeds = [str(p) for p in (ra / (v1 + '.marshal'), ra / (order + '.order.marshal')) if p.exists()]
         subprocess.Popen([sys.executable, '-B', '-I', str(READAHEAD_TOOL), 'trace', str(ra / (order + '.order.marshal')), str(stop)] + seeds,
@@ -14483,6 +14485,22 @@ def _fg_quiet(since):
     return ago >= REORDER_QUIET_S, last, ('settle', f'a quiet host: a foreground session changed {ago:.0f} s ago, it needs {REORDER_QUIET_S} s')
 
 
+class _ForegroundSince:
+    """is_set() once a foreground session has started, changed or ended since T, or a standby was claimed; no answer from the session store is
+    never a quiet host. Once set it stays set: what gave way is recorded again. Shaped as the `cancel` of _bg_launch, which asks every 2 s"""
+    def __init__(self, t: float) -> None:
+        self.t, self.seen = t, False
+
+    def is_set(self) -> bool:
+        if not self.seen:
+            try:
+                self.seen = any(x.get('device') != BG_DEVICE and not _free_standby(x) and self.t - 1 <= max(
+                    _session_touched(x), (x.get('standby') or {}).get('claimed_at') or 0) for x in stored_sessions().values())
+            except SS.SessionStoreError:
+                self.seen = True
+        return self.seen
+
+
 def _wait_fg_quiet(deadline):
     try:
         while time.time() < deadline:
@@ -14630,9 +14648,10 @@ def _bg_record_one(me, env, rp, old, path, variant, gen_seeds, deadline, recheck
             return {'app': str(path), 'ok': True, 'current': why, 'attempt': attempt}
         t = time.time()
         row = _prewarm_order(me, env, path, argparse.Namespace(variant=variant or None, timeout=400), ['--cpus', _bg_cpus()],
-                             extra_seeds=gen_seeds)
+                             extra_seeds=gen_seeds, taken=(taken := _ForegroundSince(t)))
         row['attempt'] = attempt
-        if not _kbd_foreground_since(t):   # any foreground session record written since the recording started (started, ended or live)
+        # any foreground session record written since the recording started (started, ended or live), or the recording gave way
+        if not taken.is_set() and not _kbd_foreground_since(t):
             break
         # L4-0122: put the previous record back (before: unlinked, and the pass skipped apps without a record, so the
         # app had no record until the user ran prewarm; MEASURED turn 29: Ice Cubes, KickDebug)
@@ -14899,11 +14918,31 @@ def _prewarm_lsd_store(app_run, limit=240.0):
     return {'source': 'seed', 'waited_s': round(time.time() - t0, 1), 'saved': done.is_file()}
 
 
-def _readahead_tracers(records=None):
+def _trace_end(stop: Path, within: float = 20.0) -> None:
+    """end the first-touch tracer that polls STOP, without a record, and wait until it is gone. A launch killed before its session record named
+    the tracer leaves nobody who aborts it: it polled on to TRACE_DEADLINE (240 s), every later recording waited for it, and then it wrote its
+    record over the one the pass had put back. One past first UI writes its record seconds later in the same way"""
+    abort = Path(str(stop) + '.abort')
+    with contextlib.suppress(OSError):
+        abort.touch()
+    end = time.monotonic() + within
+    while (pids := _readahead_tracers(stop=stop)) and time.monotonic() < end + 5:
+        if time.monotonic() >= end:   # it is past its last look at STOP.abort and writes for longer than this
+            for pid in pids:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+        time.sleep(0.1)
+    for x in (stop, abort):
+        with contextlib.suppress(OSError):
+            x.unlink()
+
+
+def _readahead_tracers(records=None, stop: 'Path | None' = None):
     """canon4.12 r7: pids of this user's running first-touch tracers (exact argv match on readahead.py trace).
     lab 4 L4-0143: with RECORDS (order-record paths), only the tracers writing one of them (argv[3], the record a tracer writes).
     Every tracer was waited on, so an `add` under load waited for the background pass's recording of another app (MEASURED lab 4
-    turn 44: the order step 10.3 s after its own tracer had exited; the build stream's 29.8 s at load 5.6)."""
+    turn 44: the order step 10.3 s after its own tracer had exited; the build stream's 29.8 s at load 5.6).
+    With STOP, only the tracer that polls that path (argv[4])."""
     want = {str(r).encode() for r in records} if records else None
     out = []
     for d in os.listdir('/proc'):
@@ -14914,13 +14953,14 @@ def _readahead_tracers(records=None):
                 continue
             if str(READAHEAD_TOOL).encode() in argv and b'trace' in argv:
                 i = argv.index(b'trace')
-                if want is None or (len(argv) > i + 1 and argv[i + 1] in want):
+                if (want is None or (len(argv) > i + 1 and argv[i + 1] in want)) and (stop is None or str(stop).encode() in argv[i + 2:i + 3]):
                     out.append(int(d))
     return out
 
 
 ORDER_UNCOVERED_MAX = 0.25   # lab 4 L4-0117: see _prewarm_order
 ORDER_FOREIGN_WAIT_S = 30.0   # lab 4 L4-0143: see _prewarm_order.settle
+ORDER_TAKEN = 'somebody started a phone: the recording gave way'
 
 
 ORDER_BUDGET_S = 20.0     # lab 4 L4-0140
@@ -14979,10 +15019,14 @@ def _order_provisional(path, a, why):
     return row
 
 
-def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
+def _prewarm_order(me, env, path, a, budget=(), extra_seeds=(), taken: '_ForegroundSince | None' = None):
     """lab 4 L4-0081: one recording launch for the first-touch order. The files the earlier launches recorded are evicted
     from the page cache first (posix_fadvise DONTNEED: clean, unmapped pages of files this user can read; no root), so
-    the tracer sees them become resident in the order this launch first touches them, as after a cache drop."""
+    the tracer sees them become resident in the order this launch first touches them, as after a cache drop.
+    TAKEN (the background pass, a _ForegroundSince): somebody started a phone. Asked before each eviction and each launch, and while the
+    launch runs. The pass asked for a quiet host only once, before all of this, and settle() alone can wait 30 s for the tracer of a phone
+    that just started; the `up` of that phone had found no recording to stop. MEASURED lab 4, 12-23: the second recording began on top of
+    a relaunch, which took 4.8 s instead of 1.2."""
     ra = readahead_dir()
     t = time.time()
     row = {'app': str(path), 'attempt': 'first-touch-order', 'ok': False}
@@ -15010,16 +15054,24 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
     def once(tag):
         t1 = time.time()
         oname = 'prewarm-order%s-%s-%d' % (tag, hashlib.sha256(str(path).encode()).hexdigest()[:8], int(t1))
-        p = _run_up(me, '--ephemeral', '--name', oname,
-                    '--app', str(path), '--timeout', str(a.timeout), '--ui-timeout', str(a.timeout), '--minutes', '10',
-                    *(['--variant', a.variant] if a.variant else []), *budget,
-                    capture_output=True, timeout=a.timeout + 120, env=dict(env, FROSTLINE_READAHEAD_TRACE='1'))
+        words = ['--ephemeral', '--name', oname, '--app', str(path), '--timeout', str(a.timeout), '--ui-timeout', str(a.timeout),
+                 '--minutes', '10', *(['--variant', a.variant] if a.variant else []), *budget]
+        traced, stop = dict(env, FROSTLINE_READAHEAD_TRACE='1'), ra / f'.trace-{oname}.stop'
+        if taken is None:
+            p = _run_up(me, *words, capture_output=True, timeout=a.timeout + 120, env=traced)
+            said, erred = p.stdout, p.stderr
+        else:
+            traced['FROSTLINE_READAHEAD_TRACE_STOP'] = str(stop)
+            said, erred, _, _ = _bg_launch([*me, *_UP_STEP], traced, a.timeout + 120, stdin=_up_request(*words), cancel=taken)
         try:
-            up = json.loads(p.stdout.strip().splitlines()[-1])
+            up = json.loads(said.strip().splitlines()[-1])
         except (ValueError, IndexError):
-            up = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+            up = {'ok': False, 'message': (erred or said)[-300:]}
         stats = None
         for _ in range(60):   # the tracer writes TAIL s after first UI
+            if taken is not None and taken.is_set():
+                up = {'ok': False, 'message': ORDER_TAKEN}
+                break
             try:
                 with open(ra / (order + '.order.marshal'), 'rb') as f:
                     rec = marshal.load(f)
@@ -15029,10 +15081,19 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
             except (OSError, EOFError, ValueError, TypeError, AttributeError):
                 pass
             time.sleep(0.5)
+        if taken is not None and stats is None:   # it gave way, or no record came: nothing of this launch writes one after this
+            _trace_end(stop)   # before the `down`: it takes most of a CPU, and somebody's phone starts now
         d = subprocess.run(down_own(me, oname, 'prewarm: its own order launch'), capture_output=True, text=True, env=env, timeout=180)
+        if taken is not None and stats is None:
+            with contextlib.suppress(OSError):
+                stop.unlink()   # the supervisor makes it at first UI, after the tracer went too
+            with contextlib.suppress(OSError):
+                (RUNS / oname).rmdir()   # only an empty one, of an `up` killed before it began (as up_effects.begin)
         return up, stats, d
 
     seeds = settle()
+    if taken is not None and taken.is_set():
+        return dict(row, message=ORDER_TAKEN)
     # the order record is overwritten by the launch below: keep its file list for the coverage check
     snap = ra / ('.seed-%d.order.marshal' % os.getpid())
     cov_seeds = list(seeds)
@@ -15059,9 +15120,12 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
             again = None
         if again and again.get('uncovered_frac', 0) > ORDER_UNCOVERED_MAX:
             seeds = settle()
-            ev = subprocess.run([sys.executable, '-B', '-I', str(READAHEAD_TOOL), 'evict'] + seeds, capture_output=True, text=True, timeout=300)
-            up, stats, d = once('-again')
-            again['repeated'] = True
+            if taken is not None and taken.is_set():   # a record made of files found warm is none: the pass records once more when it is quiet
+                up, stats = dict[str, Any](ok=False, message=ORDER_TAKEN), None
+            else:
+                ev = subprocess.run([sys.executable, '-B', '-I', str(READAHEAD_TOOL), 'evict'] + seeds, capture_output=True, text=True, timeout=300)
+                up, stats, d = once('-again')
+                again['repeated'] = True
     try:
         snap.unlink()
     except OSError:

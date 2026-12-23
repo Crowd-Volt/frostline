@@ -670,6 +670,12 @@ def app_gone(s, alive=None, scrub=None):
         exit_ = app_exit(s, pid, scrub)
     else:
         return None
+    return app_ended(pid, exit_)
+
+
+def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') -> dict:
+    """how app process PID ended, from its evidence EXIT_ (app_exit): {why, what, next, pid, app_exit}. One wording for status, run show,
+    doctor and a relaunch whose app ended at its start (WHEN)."""
     how = exit_.get('exit_signal')
     if 'exit_status' in exit_:
         how = 'exit status %d' % exit_['exit_status']
@@ -678,9 +684,9 @@ def app_gone(s, alive=None, scrub=None):
     if exit_.get('killed_by') == 'render-watchdog':   # SEC-2571 N2: the watchdog's line is in the app's log too; keep its abort
         also = '; ' + aborted_text(exit_['abort_reason'], also=True) if aborted else ''
         return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_,
-                'what': f"the app (pid {pid}) exited while the session stayed up{detail}: {watchdog_text(exit_['watchdog'])}{also}",
+                'what': f"the app (pid {pid}) exited {when}{detail}: {watchdog_text(exit_['watchdog'])}{also}",
                 'next': WATCHDOG_NEXT}
-    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up%s%s' % (pid, detail, aborted),
+    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited %s%s%s' % (pid, when, detail, aborted),
             'app_exit': exit_,
             'next': 'frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), '
                     'then frostline relaunch'}
