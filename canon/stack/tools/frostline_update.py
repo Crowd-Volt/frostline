@@ -1023,7 +1023,7 @@ def _get_sh(home: str | Path, option: str, env: dict[str, str]) -> list[str]:
     script = Path(os.path.realpath(home), GET)
     if not script.is_file():
         raise UpdateError(f'this kit has no {GET}: name a kit with --from', next=OWN_KIT)
-    p = subprocess.run(['bash', str(script), option], stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, env=os.environ | env)
+    p = subprocess.run(['bash', str(script), option], stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, env={**os.environ, **env})
     answer = p.stdout.strip()
     if p.returncode or not answer:
         why = answer.removeprefix('no ').removesuffix(': nothing was installed') or 'the newest release could not be fetched (see above)'
@@ -1031,24 +1031,35 @@ def _get_sh(home: str | Path, option: str, env: dict[str, str]) -> list[str]:
     return answer.split(' ', 3)
 
 
-def newest_release(home: str | Path, interactive: bool, work: Path) -> tuple[Path, str] | None:
+def newest_release(home: str | Path, interactive: bool, work: Path, yes: bool) -> tuple[Path, str] | None:
     """`frostline update` alone: the newest release's kit, checked by get.sh, in WORK, and its sha256; None when this box has that version.
-    A kit that is no release (a contributor's) and one newer than the newest release stay: the person has them on purpose."""
+    A kit that is no release (a contributor's) and one newer than the newest release stay: the person has them on purpose. The kit is the whole
+    machine's and many of our answers name this command as the next step, so a person decides it: at a terminal once, else with --yes."""
     have = (kit_release(home) or '').removeprefix('canon ')
     if not have:
         raise UpdateError(f'the active kit is not a release ({_kit_label(home)}), so it is not replaced unasked',
                           next=OWN_KIT)
-    _, new, tag, size = _get_sh(home, '--look', {})
+    folder = {'FROSTLINE_DIR': str(work)}   # never ~/frostline: the look would make it, and judge who can write there
+    _, new, tag, size = _get_sh(home, '--look', folder)
     if new == have:
         return None
     if version_parts(new) < version_parts(have):
         raise UpdateError(f'the active kit ({have}) is newer than the newest release ({new}); nothing was changed',
-                          next='frostline update --rollback   (goes back to the kit before)')
+                          next='frostline update --list   (the kits on this box)')
+    comes = f"{f'release {tag}' if tag != '-' else 'a release'}, kit {new} (this box has {have}{f', {int(size) / 1e6:.0f} MB to download' if int(size) else ''})"
+    if not yes:
+        whole = 'It changes the kit of the whole machine, for every account on it, and every device has to be down.'
+        if not (interactive and sys.stderr.isatty()):
+            raise UpdateError(f'there is {comes}. {whole} Nothing was changed: a person decides this',
+                              next='frostline update --yes   (a person decides this)')
+        print(f'frostline update: there is {comes}. {whole}\n  Go ahead? [y/N] ', end='', file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
+            raise UpdateError('nothing was changed', next='frostline update   (asks again)')
+    else:
+        print(f'frostline update: {comes}', file=sys.stderr, flush=True)
     refuse_devices_up(home, interactive, 'frostline update')   # before the download, not after it
-    megabytes = f', {int(size) / 1e6:.0f} MB to download' if int(size) else ''
-    print(f"frostline update: {tag if tag != '-' else 'the release'} comes, kit {new}; you have {have}{megabytes}", file=sys.stderr, flush=True)
     pinned = {} if tag == '-' else {'FROSTLINE_VERSION': tag}   # the release that was looked at, when another one comes out meanwhile
-    _, sha256, kit = _get_sh(home, '--fetch', {'FROSTLINE_DIR': str(work), **pinned})
+    _, sha256, kit = _get_sh(home, '--fetch', folder | pinned)
     return Path(kit), sha256
 
 
@@ -1065,7 +1076,7 @@ def installed_update(a, home):
     if a.list:
         return {'ok': True, 'cmd': 'list', 'route': 'installed', 'active': str(home), 'active_kit': _kit_label(home),
                 'prev': str(prev) if prev.is_dir() else None, 'prev_kit': _kit_label(prev) if prev.is_dir() else None}
-    if a.rollback and a.src:
+    if a.rollback and a.src is not None:
         raise UpdateError('--rollback and --from are mutually exclusive')
     prev, versioned = previous_kit(home)
     if a.rollback:
@@ -1096,13 +1107,15 @@ def installed_update(a, home):
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
                 'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
-    if a.sha256 and not a.src:
+    if a.src is not None and not a.src:   # an empty variable in a script means a kit, never the newest release
+        raise UpdateError('--from names no kit', next=OWN_KIT)
+    if a.sha256 is not None and a.src is None:
         raise UpdateError('--sha256 is the sum of the kit that --from names', next=OWN_KIT)
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))   # 0700, this account's: root reads it through sudo
     try:
-        if a.src:
+        if a.src is not None:
             archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
-        elif found := newest_release(home, interactive, work):
+        elif found := newest_release(home, interactive, work, getattr(a, 'yes', False)):
             archive, archive_sha = found
         else:
             return {'ok': True, 'cmd': 'update', 'route': 'installed', 'unchanged': True, 'newest': True, 'to': _kit_label(home),
@@ -1187,6 +1200,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
     ap = argparse.ArgumentParser(prog='frostline update', description='Move to the newest release, or to a kit you name, and roll back.')
     ap.add_argument('--from', dest='src', help='a kit you name instead of the newest release: a path or an https URL')
     ap.add_argument('--sha256', help='the tarball sha256 (REQUIRED for a URL; checks a path too when given)')
+    ap.add_argument('--yes', action='store_true', help='move to the newest release without the question (needed off a terminal; a person decides this)')
     if include_lab_validation:
         ap.add_argument('--lab-validation', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--rollback', action='store_true', help='move back to the previous kit')

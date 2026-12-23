@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -321,6 +322,21 @@ PY""")
         got = self.run_get('--fetch')
         self.assertEqual((got.returncode, got.stdout),
                          (1, 'no frostline-kit-canon9.9.9.tar does not match SHA256SUMS: nothing was installed\n'))
+
+    def test_a_download_that_stands_still_ends_with_a_sentence(self):
+        """curl waits for ever by default. The real curl ended after 12 s with these options and 6 s in the place of the 60 (12-23)"""
+        real = shutil.which('curl')
+        args = self.root / 'curl.args'
+        for stuck in ('SHA256SUMS', 'frostline-kit-canon9.9.9.tar'):
+            self.write_stub('curl', f'echo "$*" >> {args}; case "$*" in *{self.rel.as_uri()}/{stuck}) exit 28 ;; esac; exec {real} "$@"')
+            got = self.run_get()
+            self.assert_nothing_ran(got)
+            self.assertIn(f'/{stuck}: nothing came for a minute. Check the network, then run this again', got.stderr)
+            got = self.run_get('--fetch')
+            self.assertRegex(got.stdout, rf'^no could not download \S+/{stuck}: nothing came for a minute')
+        text = GET.read_text()
+        self.assertIn('--connect-timeout 30 --speed-limit 1 --speed-time 60 --proto', text)
+        self.assertEqual(len(re.findall(r'"\$\{get\[@\]\}"', text)), 2, 'a download beside load(), which says when nothing came')
 
     def other_key(self):
         key = self.root / 'other.pem'

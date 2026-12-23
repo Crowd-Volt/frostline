@@ -177,14 +177,14 @@ func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
 	switch {
 	case err != nil:
 		row = map[string]any{"name": "release", "status": "warn", "saw": "kit metadata unreadable, so not known to be a release: " + err.Error(),
-			"fix": "install the kit again (frostline update)"}
+			"fix": "install the kit again (frostline update --from KIT.tar --sha256 HEX, or the install line)"}
 	case mark.NotARelease != nil:
 		res["not_a_release"] = *mark.NotARelease
 		row = map[string]any{"name": "release", "status": "warn", "saw": "NOT A RELEASE: " + *mark.NotARelease,
 			"fix": "a contributor's kit: install a release kit for release work"}
 	case mark.Unmarked:
 		row = map[string]any{"name": "release", "status": "warn", "saw": "the kit has no release mark in its content (stack/KIT-RELEASE.json): " +
-			"made before it, so its release rests on KIT-VERSION.json alone", "fix": "update to a newer kit (frostline update)"}
+			"made before it, so its release rests on KIT-VERSION.json alone", "fix": "update to a newer kit (frostline update; a person decides this)"}
 	case mark.ReleaseClaim != "":
 		res["release_claim"] = mark.ReleaseClaim
 		row = map[string]any{"name": "release", "status": "ok", "saw": mark.Release + ": " + render.ClaimShown(mark.ReleaseClaim), "fix": nil}

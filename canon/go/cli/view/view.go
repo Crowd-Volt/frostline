@@ -167,7 +167,7 @@ func Stop(ctx context.Context, e *Env) error {
 // other options.
 func Run(ctx context.Context, o *Options, e *Env) (Link, error) {
 	if _, err := os.Stat(e.live()); err != nil {
-		return Link{}, &Refusal{Message: "this kit has no browser view (" + e.live() + ")", Next: "frostline update"}
+		return Link{}, &Refusal{Message: "this kit has no browser view (" + e.live() + ")", Next: "frostline update   (a person decides this)"}
 	}
 	scene := !o.NoScene
 	if scene {

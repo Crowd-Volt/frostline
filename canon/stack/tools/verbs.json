@@ -18336,6 +18336,20 @@
      "reach": "none"
     },
     {
+     "name": "yes",
+     "flags": ["--yes"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "move to the newest release without the question (needed off a terminal; a person decides this)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "rollback",
      "flags": ["--rollback"],
      "action": "storetrue",
@@ -18515,7 +18529,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}
     ],
     "mutex": []
    },

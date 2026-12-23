@@ -523,7 +523,7 @@ def _record(
         raise host.Fail(
             "unsupported",
             str(e),
-            next="frostline update   (record --native needs a kit with the native recorder, #678)",
+            next="frostline update   (record --native needs a kit with the native recorder, #678; a person decides this)",
         ) from e
     finally:
         host.signal.signal(host.signal.SIGTERM, old)

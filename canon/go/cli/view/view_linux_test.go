@@ -433,7 +433,7 @@ func TestAKitWithoutTheViewOrItsCanvasKitIsRefused(t *testing.T) {
 		t.Fatalf("no CanvasKit: %v", err)
 	}
 	e.Kit = t.TempDir()
-	if _, err := Run(ctx, &Options{NoScene: true}, e); !errors.As(err, &refusal) || refusal.Next != "frostline update" {
+	if _, err := Run(ctx, &Options{NoScene: true}, e); !errors.As(err, &refusal) || refusal.Next != "frostline update   (a person decides this)" {
 		t.Fatalf("no live.py: %v", err)
 	}
 	if units.starts != 0 {

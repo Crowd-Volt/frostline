@@ -326,7 +326,7 @@ frostline logs --native --tail 40                      # app stderr
 
 ## 6. Updating & Troubleshooting
 
-To move to the newest release, run `frostline down --all` in each account that uses Frostline, then `frostline update`. It says which version comes, downloads it, checks it against the release key, and upgrades in place; `frostline update --rollback` goes back. An update while a device is still up is refused and names the device. Apps and their data are kept. Up to 0.3.0, `frostline update` asks for `--from`: run the install line again there (`curl -fsSL https://frostline.sh | bash`).
+To move to the newest release, run `frostline down --all` in each account that uses Frostline, then `frostline update`. It says which version comes and asks once (off a terminal it needs `--yes`), downloads it, checks it against the release key, and upgrades in place; `frostline update --rollback` goes back. An update while a device is still up is refused and names the device. Apps and their data are kept. Up to 0.3.0, `frostline update` asks for `--from`: run the install line again there (`curl -fsSL https://frostline.sh | bash`).
 
 To move to a kit you choose, update from your admin account without `sudo`. `HEX` is the kit's sha256 from the new release's
 `SHA256SUMS` on the release page, never a hash of the file you downloaded: that would only compare the file with itself.

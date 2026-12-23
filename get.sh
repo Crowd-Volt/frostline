@@ -56,7 +56,7 @@ main() {
   if [ -z "$from" ]; then
     if [ -z "$version" ]; then
       # the whole answer is read: a grep that stops at its first match closes the pipe, and curl calls that a failed write
-      version=$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      version=$(curl -fsSL --connect-timeout 30 --max-time 60 --proto '=https' --proto-redir '=https' --tlsv1.2 \
         "https://api.github.com/repos/$REPO/releases?per_page=5" | grep -o '"tag_name": *"[^"]*"' | sed -n '1s/.*"\([^"]*\)"$/\1/p') || true
       [ -n "$version" ] || die "could not find a release of $REPO (set FROSTLINE_VERSION to a tag)"
     fi
@@ -64,13 +64,22 @@ main() {
     from=https://github.com/$REPO/releases/download/$version
   fi
   from=${from%/}
-  # https only (also on a redirect); file:// for a folder on this machine
-  local get=(curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2)
+  # https only (also on a redirect); file:// for a folder on this machine. One that stands still for a minute ends (curl's 28)
+  local get=(curl -fL --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' --tlsv1.2)
   case $from in
     https://*) ;;
     file://*) get=(curl -fL --proto '=file') ;;
     *) die "FROSTLINE_RELEASE_URL must start with https:// or file://: $from" ;;
   esac
+
+  # load FILE OUT OPTIONS...: one file of the release
+  load() {
+    local rc=0 name=$1 out=$2
+    shift 2
+    "${get[@]}" "$@" -o "$out" "$from/$name" || rc=$?
+    [ "$rc" != 28 ] || die "could not download $from/$name: nothing came for a minute. Check the network, then run this again"
+    return "$rc"
+  }
 
   # the folder keeps the downloads for a second run; it must be this account's own, since root runs what is checked in it
   local dir=${FROSTLINE_DIR:-$HOME/frostline}
@@ -97,8 +106,8 @@ main() {
   chmod 0700 "$tmp"
   trap "rm -rf -- '$tmp'" EXIT   # expanded now: the trap runs after main, when tmp is out of scope
   [ -n "$only" ] || say "Release: ${version:-$from}"
-  "${get[@]}" -sS -o "$tmp/SHA256SUMS" "$from/SHA256SUMS" || die "could not download $from/SHA256SUMS"
-  "${get[@]}" -sS -o "$tmp/SHA256SUMS.sig" "$from/SHA256SUMS.sig" ||
+  load SHA256SUMS "$tmp/SHA256SUMS" -sS || die "could not download $from/SHA256SUMS"
+  load SHA256SUMS.sig "$tmp/SHA256SUMS.sig" -sS ||
     die "could not download $from/SHA256SUMS.sig: releases before the release key have none"
   printf '%s\n' "$RELEASE_KEY" > "$tmp/release-key.pub"
   openssl dgst -sha256 -verify "$tmp/release-key.pub" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" > /dev/null 2>&1 ||
@@ -165,7 +174,7 @@ main() {
     fi
     say "Downloading $file"
     rm -f -- "$file.part"
-    "${get[@]}" --progress-bar -o "$file.part" "$from/$file" || die "could not download $from/$file"
+    load "$file" "$file.part" --progress-bar || die "could not download $from/$file"
     mv -f -- "$file.part" "$file"
     matches "$file" "$file" || die "$file does not match SHA256SUMS: nothing was installed"
   done

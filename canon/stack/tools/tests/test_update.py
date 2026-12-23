@@ -679,14 +679,17 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             )
         )
 
-    def bare(self, version: str, have: str | None) -> tuple[object, str]:
-        self.release(version, have)
+    def said(self, **kw: object) -> tuple[object, str]:
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
             try:
-                return self.update(), said.getvalue()
+                return self.update(**kw), said.getvalue()
             except FU.UpdateError as e:
                 return e, said.getvalue()
+
+    def bare(self, version: str, have: str | None) -> tuple[object, str]:
+        self.release(version, have)
+        return self.said(yes=True)
 
     def test_update_alone_installs_the_newest_release(self) -> None:
         log = self.answer(0)
@@ -695,7 +698,7 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertRegex(
             said,
-            r"^frostline update: the release comes, kit 4\.38\.50; you have 4\.38\.49, \d+ MB to download\n",
+            r"^frostline update: a release, kit 4\.38\.50 \(this box has 4\.38\.49, \d+ MB to download\)\n",
         )
         self.assertEqual(len(self.handed), 1)
         self.assertEqual(self.handed[0][:3], ["sh", "-c", FU.PINNED_RUN])
@@ -703,6 +706,88 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.assertEqual(
             len(log.read_text().splitlines()), 2
         )  # before, and after the download
+
+    def test_update_alone_changes_nothing_off_a_terminal_without_yes(self) -> None:
+        """many of our answers name `frostline update` as the next step, and an agent that follows one moves the machine for everybody"""
+        log = self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        out, said = self.said()
+        assert isinstance(out, FU.UpdateError), out
+        self.assertRegex(
+            str(out),
+            r"^there is a release, kit 4\.38\.50 \(this box has 4\.38\.49, \d+ MB to download\)\. It changes the kit of the whole machine, "
+            r"for every account on it, and every device has to be down\. Nothing was changed: a person decides this$",
+        )
+        self.assertEqual(out.next, "frostline update --yes   (a person decides this)")
+        self.assertEqual((said, self.handed, log.exists()), ("", [], False))
+        self.release("4.38.49", "4.38.49")  # nothing to decide
+        out, _ = self.said()
+        assert isinstance(out, dict), out
+        self.assertTrue(out["unchanged"])
+
+    def test_update_alone_asks_once_at_a_terminal(self) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+
+        class Terminal(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        for typed, goes in (("\n", 0), ("no\n", 0), ("", 0), ("y\n", 1)):
+            screen = Terminal()
+            with (
+                unittest.mock.patch.object(sys, "stdin", Terminal(typed)),
+                contextlib.redirect_stderr(screen),
+                contextlib.suppress(FU.UpdateError),
+            ):
+                self.update()
+            self.assertEqual(screen.getvalue().count("Go ahead? [y/N]"), 1)
+            self.assertIn("this box has 4.38.49", screen.getvalue())
+            self.assertIn("every device has to be down", screen.getvalue())
+            self.assertEqual(len(self.handed), goes, repr(typed))
+
+    def test_the_release_that_was_looked_at_is_the_one_fetched_and_only_into_the_work_folder(
+        self,
+    ) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        asked: list[tuple[str, dict[str, str]]] = []
+        kit = self.guardless_target()
+
+        def get_sh(_home: object, option: str, env: dict[str, str]) -> list[str]:
+            asked.append((option, env))
+            return (
+                ["release", "4.38.50", "v0.3.1", "1000000"]
+                if option == "--look"
+                else ["kit", self.kit_sha, kit]
+            )
+
+        with unittest.mock.patch.object(FU, "_get_sh", get_sh):
+            _, said = self.said(yes=True)
+        self.assertIn("release v0.3.1, kit 4.38.50", said)
+        (look, first), (fetch, second) = asked
+        work = first["FROSTLINE_DIR"]
+        self.assertTrue(work.startswith("/var/tmp/frostline-update-"), work)
+        self.assertEqual((look, first), ("--look", {"FROSTLINE_DIR": work}))
+        self.assertEqual(
+            (fetch, second),
+            ("--fetch", {"FROSTLINE_DIR": work, "FROSTLINE_VERSION": "v0.3.1"}),
+        )
+        # and with the real get.sh nothing appears in the home folder
+        home = self.top / "somebody"
+        home.mkdir()
+        with unittest.mock.patch.dict(os.environ, HOME=str(home)):
+            self.said(yes=True)
+        self.assertEqual(len(self.handed), 2)
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_an_empty_kit_name_is_no_wish_for_the_newest_release(self) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        for kw in ({"src": ""}, {"src": "", "sha256": ""}, {"sha256": ""}):
+            out, _ = self.said(yes=True, **kw)
+            self.assertIsInstance(out, FU.UpdateError)
+        self.assertEqual(self.handed, [])
 
     def test_update_alone_on_the_newest_release_does_nothing(self) -> None:
         log = self.answer(0)
@@ -725,8 +810,9 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             (None, "the active kit is not a release"),
         ):
             out, said = self.bare("4.38.50", have)
-            self.assertIsInstance(out, FU.UpdateError)
+            assert isinstance(out, FU.UpdateError), out
             self.assertIn(why, str(out))
+            self.assertNotIn("rollback", str(out.next))  # agents follow it
             self.assertEqual(said, "")  # no download began
         self.assertEqual((self.handed, log.exists()), ([], False))
         # and were the first question answered wrongly: get.sh asks the installed frostline itself before it fetches
@@ -735,7 +821,7 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             unittest.mock.patch.object(FU, "kit_release", lambda _: "canon 4.38.49"),
             self.assertRaisesRegex(FU.UpdateError, r"\(4\.38\.51\) is newer than"),
         ):
-            self.update()
+            self.update(yes=True)
         self.assertEqual(self.handed, [])
 
     def test_update_alone_downloads_nothing_while_a_device_is_up(self) -> None:

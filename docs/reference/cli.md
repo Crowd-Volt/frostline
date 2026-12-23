@@ -2433,6 +2433,8 @@ Usage
 Flags
   --from SRC              a kit you name instead of the newest release: a path or an https URL
   --sha256 SHA256         the tarball sha256 (REQUIRED for a URL; checks a path too when given)
+  --yes                   move to the newest release without the question (needed off a terminal;
+                          a person decides this)
   --rollback              move back to the previous kit
   --list                  the kits on this box and which is active
   --no-derive             switch without re-deriving (for a byte-identical kit)

@@ -252,7 +252,7 @@ func frameUsage(a service.Args) *service.Failure {
 func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, *service.Failure) {
 	if off := fc.dev.Unavailable(ctx); off != nil {
 		if off.CoreLacks {
-			return nil, fail("unsupported", off.Why).With("code", encode("core-lacks-d251")).With("next", encode("frostline update"))
+			return nil, fail("unsupported", off.Why).With("code", encode("core-lacks-d251")).With("next", encode("frostline update (a person decides this)"))
 		}
 		return nil, fail("unsupported", "frame stepping is not available here: "+off.Why).With("next", encode(off.Next))
 	}
