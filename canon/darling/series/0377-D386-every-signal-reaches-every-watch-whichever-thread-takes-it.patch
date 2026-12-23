@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: The Frostline authors <authors@frostline.invalid>
-Date: Wed, 23 Dec 2026 13:12:19 +0000
+Date: Wed, 23 Dec 2026 14:28:05 +0000
 Subject: [PATCH] fix(libkqueue): every signal reaches every watch,
  whichever thread takes it (D386)
 
@@ -8,13 +8,15 @@ What: the emulation tells libkqueue of every signal the process takes, in its ha
 and reads the signalfd only for a signal that no thread takes. Two watches on one signal both get it, data is the number of
 signals, a watch no longer blocks the signal in the thread that registered it, and SIGCHLD is seen with its default action. As on
 XNU a signal sent to one thread (pthread_kill, a fault) is not reported. A kevent call whose wakeup was nobody's event waits out
-its time instead of returning 0 early. A fork child has none of the parent's watches or their descriptors (D390).
+its time instead of returning 0 early, without turning meanwhile. A fork child has none of the parent's watches or their descriptors (D390).
 
 Why: every signal has a handler of the emulation, so any thread that does not block it takes it, and a signalfd shows only what is
 still pending. A watch saw the signals it found before such a thread did: 69 of 100 in a program with eight idle threads. It also
 took signals from the program: a handler set for a watched signal ran for 55 of 100.
 
-Known gaps: XNU tells a watch when the signal is sent, this does when it is taken. A signal that every thread blocks is gone once
+Known gaps: while the only thread that takes a signal is inside a handler, or while threads are being made, every thread blocks it for a
+moment; the watch then reads it, and the program's handler does not run for it. A watched SIGCHLD that the program ignores is not told; on
+XNU it is. XNU tells a watch when the signal is sent, this does when it is taken. A signal that every thread blocks is gone once
 a watch has read it; XNU leaves it pending. A watched SIGCHLD with its default action has a handler here, so it ends a poll or a
 select with EINTR; on XNU it does not.
 
@@ -25,11 +27,11 @@ Origin: written for this tree.
  src/external/libkqueue/src/common/kevent.c    |  52 ++++
  src/external/libkqueue/src/common/kqueue.c    |   1 +
  src/external/libkqueue/src/common/private.h   |   1 +
- src/external/libkqueue/src/linux/signal.c     | 277 ++++++++++++++----
+ src/external/libkqueue/src/linux/signal.c     | 285 ++++++++++++++----
  .../src/linux_premigration/signal/sigexc.c    |  15 +
  .../xnu_syscall/bsd/impl/signal/sigaction.c   |  28 ++
  .../src/xnu_syscall/bsd/impl/signal/sigwait.c |   8 +-
- 7 files changed, 317 insertions(+), 65 deletions(-)
+ 7 files changed, 325 insertions(+), 65 deletions(-)
 
 diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
 index 00bca91..126dc78 100644
@@ -140,10 +142,10 @@ index b5970b7..63fa19b 100644
  
  /*
 diff --git a/src/external/libkqueue/src/linux/signal.c b/src/external/libkqueue/src/linux/signal.c
-index 36a9819..3507502 100644
+index 36a9819..8566f9e 100644
 --- a/src/external/libkqueue/src/linux/signal.c
 +++ b/src/external/libkqueue/src/linux/signal.c
-@@ -43,8 +43,65 @@ struct signalfd_siginfo
+@@ -43,8 +43,70 @@ struct signalfd_siginfo
  };
  #endif
  
@@ -163,8 +165,13 @@ index 36a9819..3507502 100644
 + * before the watch looked, and the watch saw nothing. So the handler tells the watches (signal_note, called through
 + * __fl_signal_note): a count and an eventfd for each signal, made at its first watch and kept. A signal that every thread blocks
 + * stays pending and runs no handler: the signalfd shows that one, and the watch that reads it counts it for all of them (it is
-+ * gone then; XNU leaves it pending). A signal the guest handles or leaves to its default action is read only when no thread will
-+ * take it (signal_is_ours), so that a watch does not keep it from the guest's handler.
++ * gone then; XNU leaves it pending). A signal the guest handles or leaves to its default action is read only when no thread takes
++ * it at that moment (signal_is_ours). Mostly that leaves it to the guest's handler. Not always: a thread that is being made blocks
++ * every signal, and so does one that is inside a handler; when no other takes the signal, the watch gets it and the handler does not.
++ *
++ * The signalfd is edge-triggered too. It shows a waiting thread the signals sent to that thread alone, and signals another thread
++ * is about to take; neither is ours to read, and level-triggered they woke the wait again and again until somebody took them. The
++ * price: a signal that is not ours when it comes, and that every thread blocks later, is told at the next signal of that number.
 + *
 + * Each watch has its own duplicate of both descriptors (an epoll set takes one file under one number once) and remembers the
 + * count it has reported: data is the number of signals since then, as on XNU. The caller's signal mask is left alone.
@@ -209,7 +216,7 @@ index 36a9819..3507502 100644
  static void
  signalfd_reset_report(int fd, ssize_t n, int err)
  {
-@@ -73,103 +130,196 @@ signalfd_reset_report(int fd, ssize_t n, int err)
+@@ -73,103 +135,199 @@ signalfd_reset_report(int fd, ssize_t n, int err)
      (void)write(2, buf, (size_t)len);
  }
  
@@ -311,9 +318,12 @@ index 36a9819..3507502 100644
 +signal_take(const struct signal_source *s, int signum)
 +{
 +    struct pollfd p = { .fd = s->pending - 1, .events = POLLIN };
++    int i;
 +
-+    if (poll(&p, 1, 0) == 1 && signal_is_ours(signum) && signalfd_reset(s->pending - 1))
-+        signal_note(signum);
++    /* one can be pending for this thread and one for the process: both, for only a new signal wakes the watch again */
++    for (i = 0; i < 2 && poll(&p, 1, 0) == 1 && signal_is_ours(signum); i++)
++        if (signalfd_reset(s->pending - 1))
++            signal_note(signum);
  }
  
 -static int
@@ -428,7 +438,7 @@ index 36a9819..3507502 100644
 +    told = signal_watch_fd(epfd, kn, s->told - 1, EPOLLIN | EPOLLET);
 +    if (told < 0)
 +        return (-1);
-+    signal_watch(kn)->pending = signal_watch_fd(epfd, kn, s->pending - 1, EPOLLIN);
++    signal_watch(kn)->pending = signal_watch_fd(epfd, kn, s->pending - 1, EPOLLIN | EPOLLET);
 +    if (signal_watch(kn)->pending < 0) {
 +        epoll_ctl(epfd, EPOLL_CTL_DEL, told, NULL);
 +        (void) __close_for_kqueue(told);
@@ -441,11 +451,11 @@ index 36a9819..3507502 100644
  evfilt_signal_copyout(struct kevent64_s *dst, struct knote *src, void *x UNUSED)
  {
 -    int sigfd;
--
--    sigfd = src->kdata.kn_signalfd;
 +    const int signum = signum_bsd_to_linux((int)src->kev.ident) & 31;
 +    uint64_t count;
  
+-    sigfd = src->kdata.kn_signalfd;
+-
 -    signalfd_reset(sigfd);
 +    signal_take(&sources[signum], signum);
 +    count = __atomic_load_n(&sources[signum].count, __ATOMIC_SEQ_CST);
@@ -462,7 +472,7 @@ index 36a9819..3507502 100644
  
      return (0);
  }
-@@ -179,7 +329,7 @@ evfilt_signal_knote_create(struct filter *filt, struct knote *kn)
+@@ -179,7 +337,7 @@ evfilt_signal_knote_create(struct filter *filt, struct knote *kn)
  {
      int fd;
  
@@ -471,7 +481,7 @@ index 36a9819..3507502 100644
      /* D330: fd 0 is a signalfd too (the app closed stdin). Taken as a failure, it stayed open in the epoll set pointing
         at the knote, which the failed EV_ADD then freed: the next signal copied out freed memory. */
      if (fd >= 0) {
-@@ -211,19 +361,18 @@ evfilt_signal_knote_delete(struct filter *filt, struct knote *kn)
+@@ -211,19 +369,18 @@ evfilt_signal_knote_delete(struct filter *filt, struct knote *kn)
      if (kn->kdata.kn_signalfd == -1)
          return (0);
  
@@ -495,7 +505,7 @@ index 36a9819..3507502 100644
      return (0);
  }
  
-@@ -237,7 +386,9 @@ evfilt_signal_knote_enable(struct filter *filt, struct knote *kn)
+@@ -237,7 +394,9 @@ evfilt_signal_knote_enable(struct filter *filt, struct knote *kn)
      dbg_printf("enabling ident %u", (unsigned int) kn->kev.ident);
      if (kn->kdata.kn_signalfd >= 0)
          return (0);

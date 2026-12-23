@@ -307,8 +307,10 @@ static void signalfd_on_fd_zero(void)
 }
 
 /* D386 */
+static _Atomic int up;
 static void *idle(void *arg)
 {
+    up++;
     for (;;)
         pause();
     return arg;
@@ -317,8 +319,11 @@ static void *idle(void *arg)
 static void threads(int n)
 {
     pthread_t t;
+    int want = up + n;
     while (n--)
         pthread_create(&t, NULL, idle, NULL);
+    while (up < want) /* a thread that is being made blocks every signal, and then the watch takes it */
+        usleep(200);
 }
 
 static void signal_mask(int how, int sig)
@@ -374,6 +379,44 @@ static void blocked_everywhere(void)
     }
 }
 
+static double processor_time(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+/* a signal to the waiting thread alone, which blocks it; another thread takes it, so it is not the watch's to read. The wait rests. */
+static void waits_at_rest(void)
+{
+    struct kevent64_s out[4];
+    struct timespec half = { 0, 500 * 1000 * 1000 };
+    threads(1);
+    signal_mask(SIG_BLOCK, SIGUSR1);
+    CHECK(change(SIGUSR1, EV_ADD, 0) == 0);
+    pthread_kill(pthread_self(), SIGUSR1);
+    double before = processor_time();
+    CHECK(kevent64_impl(kq, NULL, 0, out, 4, 0, &half) == 0);
+    double used = processor_time() - before;
+    if (used > 0.1)
+        printf("  %.2f s of processor time in a wait of 0.5 s\n", used);
+    CHECK(used <= 0.1);
+    kill(getpid(), SIGUSR1); /* and one for the process still arrives, through the other thread */
+    CHECK(count(SIGUSR1) == 1);
+}
+
+/* every thread blocks it: one sent to the waiting thread hides one sent to the process, which is told all the same */
+static void one_behind_another(void)
+{
+    signal_mask(SIG_BLOCK, SIGUSR1);
+    threads(1);
+    CHECK(change(SIGUSR1, EV_ADD, 0) == 0);
+    pthread_kill(pthread_self(), SIGUSR1);
+    kill(getpid(), SIGUSR1);
+    CHECK(count(SIGUSR1) == 1);
+    CHECK(count(SIGUSR1) == 0);
+}
+
 static void handler_runs_too(void)
 {
     threads(4);
@@ -422,6 +465,8 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "a signal that another thread takes reaches the watch", taken_by_another_thread },
     { "two watches on one signal both get every signal", two_watches },
     { "a signal that every thread blocks reaches the watch", blocked_everywhere },
+    { "a signal for the waiting thread alone does not keep it busy", waits_at_rest },
+    { "a signal for the process behind one for the thread arrives", one_behind_another },
     { "the guest's handler runs as well as the watch", handler_runs_too },
     { "a fork child has watches of its own", fork_child },
 };

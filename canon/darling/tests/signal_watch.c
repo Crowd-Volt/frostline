@@ -15,9 +15,10 @@
 #include <stdlib.h>
 #include <sys/event.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
-static _Atomic int seen[5], handled, waited;
+static _Atomic int seen[5], handled, waited, up;
 static int failed;
 
 static void on_signal(int signum)
@@ -28,6 +29,7 @@ static void on_signal(int signum)
 
 static void *idle(void *arg)
 {
+    up++;
     for (;;)
         pause();
     return arg;
@@ -126,6 +128,7 @@ int main(int argc, char **argv)
     pthread_sigmask(SIG_BLOCK, &hup, NULL);     /* here and in the threads made from here on: only sigwait takes it */
     for (int i = 0; i < 8; i++)
         pthread_create(&thread, NULL, idle, NULL);
+    until(&up, 8);   /* a thread that is being made blocks every signal */
 
     signal(SIGUSR1, SIG_IGN);
     dispatch_source_t first = watch(SIGUSR1, serial, 0);
@@ -209,6 +212,23 @@ int main(int argc, char **argv)
     }
     int n = kevent(kq, NULL, 0, &event, 1, &second);
     row("a kqueue, three signals before the wait, the count", 3, n == 1 ? (int)event.data : -1);
+
+    /* a signal for the waiting thread alone, which blocks it while others take it: no event, and the wait rests */
+    sigset_t info;
+    sigemptyset(&info);
+    sigaddset(&info, SIGINFO);
+    signal(SIGINFO, on_signal);
+    pthread_sigmask(SIG_BLOCK, &info, NULL);
+    EV_SET(&change, SIGINFO, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+    kq = kqueue();
+    kevent(kq, &change, 1, NULL, 0, NULL);
+    pthread_kill(pthread_self(), SIGINFO);
+    uint64_t used = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    n = kevent(kq, NULL, 0, &event, 1, &second);
+    used = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - used) / 1000000;
+    row("a signal for the waiting thread alone, the events", 0, n);
+    printf("     %llu ms of processor time in a wait of 1 s\n", used);
+    row("... and the wait rests (less than 200 ms of processor time)", 1, used < 200);
 
     row("a process that watches the signal it dies of: SIGSEGV", SIGSEGV, ends_by(SIGSEGV));
     row("a process that watches the signal it dies of: SIGABRT", SIGABRT, ends_by(SIGABRT));
