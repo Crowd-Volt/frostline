@@ -1,7 +1,6 @@
 """a killed native recorder (inbox/tooling/FROM-root-killed-recorder-raw-leak.md): the switch does not outlive its recorder, gc reclaims the
 scratch folder it left, status and doctor count it, and `record --stop` returns the video already encoded.
 Run: python3 -m unittest canon/stack/tools/tests/test_native_orphans.py"""
-import argparse
 import os
 import signal
 import subprocess
@@ -9,9 +8,9 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from typing import Any
 from unittest import mock
 
+from _run_gc import run_gc
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -22,14 +21,6 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_human  # noqa: E402
 import frostline_record as REC  # noqa: E402
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    import frostline_core as F
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 def dead_pid():

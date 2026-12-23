@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-import frostline_core as F
 import frostline_gc as GC
 import frostline_human
+from _run_gc import F, run_gc
 from frostline_commands.specs import GcArgs
-from test_native_orphans import dead_pid, run_gc
+from test_native_orphans import dead_pid
 
 HOUR, DAY = 3600.0, 86400.0
 
@@ -130,6 +130,12 @@ class TheLineRemovesTheList(unittest.TestCase):
             ]
             alone = "--snapshots" in typed or (kind == "saves" and not caches)
             self.assertEqual(len(commands), 1 if alone else 2, said)
+            meant = re.findall(r"--yes(?: --snapshots)?   \((.*?)(?:\)|:)", said)
+            for words in meant:  # it takes everything above it, not one of the things
+                self.assertRegex(words, "^removes (exactly this list$|this list and )")
+            self.assertEqual(len(meant), len(commands), said)
+            fate = "can go" if "--snapshots" in typed else "stay, frostline gc "
+            self.assertRegex(said, f"old snapshots of saved data: [0-9]+ {fate}")
             for command in commands:
                 self.assertLessEqual(set(typed), set(command), "as it was typed")
                 with self.state(kind) as state:

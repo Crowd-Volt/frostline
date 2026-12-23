@@ -269,14 +269,9 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
                 "nothing old enough: frostline gc --dry-run --older-than 24 --keep 5 looks further"
             )
         old_saves = a.snapshots and snaps["stale_count"]
-        if (stale or snaps["stages"] or old_saves) and not pl["remove"]:
+        others = stale or snaps["stages"] or orphans["count"] or old_saves
+        if others and not pl["remove"]:
             out["next"] = this_list
-        if orphans["count"] and not pl["remove"]:
-            out["next"] = (
-                "{}   (removes the {:.1f} GB of raw frames a killed native take left in {})".format(
-                    yes, orphans["gb"], host.R / "tmp"
-                )
-            )
     if caches:
         if before:
             caches = dict(caches, note=GC.BEFORE_NOTE)
