@@ -136,7 +136,6 @@ class Tools(unittest.TestCase):
         built = []
         with mock.patch.object(TOOLS, 'go_gate', return_value=Gate()), \
                 mock.patch.object(TOOLS, 'node_bin', return_value=Path('/node/bin')), \
-                mock.patch.object(TOOLS, 'worker', return_value=Path('/goru')), \
                 mock.patch.object(TOOLS.shutil, 'which', return_value='/usr/bin/bwrap'), \
                 mock.patch.object(TOOLS.platform, 'system', return_value='Linux'), \
                 mock.patch.object(TOOLS, 'msl', side_effect=lambda cache, env: built.append(cache) or Path('/msl')), \
@@ -144,6 +143,18 @@ class Tools(unittest.TestCase):
                 mock.patch.object(TOOLS, 'chrome_shell', side_effect=lambda cache, host: built.append(('chrome', cache, host)) or cache / 'chrome'), \
                 mock.patch.object(TOOLS, 'canvaskit', side_effect=lambda cache, env: built.append(('canvaskit', cache)) or cache / 'ck'):
             return TOOLS.provide({'PATH': '/bin'}, suites), built
+
+    def test_every_tool_is_one_that_a_test_of_the_suites_reads(self):
+        """until 2026-12-23 every Python part built the Code Mode worker, 23 s, and only Go tests ask for it"""
+        env, _built = self.provided(PC.SUITES)
+        given = {name for name in env if name.startswith('FROSTLINE_')} - {TOOLS.PROVIDED}
+        self.assertIn('FROSTLINE_TEST_NILAWAY', given)
+        for suite in PC.SUITES:
+            for path in PC.suite_tests_dir(suite).glob('*.py'):
+                if path != Path(__file__).resolve():
+                    text = path.read_text(errors='replace')
+                    given = {name for name in given if name not in text}
+        self.assertEqual(given, set(), 'built in every Python part, and read by no test there')
 
     def test_the_msl_tools_come_with_a_run_of_the_msl_suite_only(self):
         env, built = self.provided([TOOLS.CI_SUITE])
