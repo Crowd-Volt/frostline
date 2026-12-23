@@ -3,8 +3,8 @@
 A normal start loads LinuxUIObserver.dylib into the app. The app under a UI test and an app's extension do not get it (two observers would
 answer the same questions about the screen); other libraries stand in for it there. A piece that was only added to the observer is
 missing there, and nobody sees it: for months every `Task.sleep` returned at once under a UI test. So the link steps of
-runtime/app-runner/run.py are read here and compared with the tables below. A new piece of the observer goes into APP_CODE_PIECES in
-run.py, or into the tables with the reason why the others do without it."""
+runtime/app-runner/run.py are read here and compared with the tables below. A new piece of the observer goes into a list in run.py
+(APP_CODE_PIECES, APP_SCREEN_PIECES), or into the tables with the reason why the others do without it."""
 
 import ast
 import unittest
@@ -128,7 +128,9 @@ def linked(text: str) -> dict[str, set[str]]:
         for n in ast.walk(e):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
                 if n.func.id == "app_code_objects":
-                    out |= {k.value for k in named["APP_CODE_PIECES"][0][1].keys}
+                    for x in ast.walk(n.args[3]):  # APP_CODE_PIECES | APP_SCREEN_PIECES
+                        if isinstance(x, ast.Name):
+                            out |= {k.value for k in named[x.id][0][1].keys}
                 elif n.func.id == "compile_glass_observers":
                     out |= names_in[n.func.id]
             elif (
