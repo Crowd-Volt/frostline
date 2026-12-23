@@ -1,0 +1,487 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 23 Dec 2026 03:53:12 +0000
+Subject: [PATCH] feat(indium): kernels write and read sRGB textures
+
+Metal lets a kernel write an sRGB texture; Vulkan has no sRGB storage images, and creating the texture failed ("format or
+usage unsupported"). The image is now made with a UNORM view beside its own. The shader applies the transfer function where a
+specialisation constant, set at every dispatch, says that the texture argument is sRGB (one bit each, the first 32). Kernels
+only: a render pipeline is made before its textures are known.
+
+Test: test/storage-texture-forms: the bytes of BGRA8 and RGBA8 sRGB within 1 of the sRGB curve, alpha linear, RGBA8 as is.
+---
+ include/iridium/iridium.hpp                   |  1 +
+ .../indium/command-encoder.private.hpp        |  5 +-
+ .../compute-command-encoder.private.hpp       |  1 +
+ .../indium/compute-pipeline.private.hpp       |  2 +-
+ private-include/indium/texture.private.hpp    | 13 +++++
+ src/indium/compute-command-encoder.cpp        | 13 ++++-
+ src/indium/compute-pipeline.cpp               |  6 ++-
+ src/indium/texture.cpp                        | 40 +++++++++++++++-
+ src/iridium/air.cpp                           | 48 +++++++++++++++++++
+ .../shadersrc/storage-texture-forms.ll        | 20 +++++++-
+ .../storage-texture-forms.cpp                 | 24 +++++++++-
+ 11 files changed, 164 insertions(+), 9 deletions(-)
+
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index 49b7665..51d0560 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -33,6 +33,7 @@ namespace Iridium {
+ 	};
+ 	// lab 3 v139 (Iridium 0063): entries in a bindless texture array (slot 0 = nil); Indium's registry hands out 1..N-1
+ 	constexpr size_t textureHeapSize = 256;
++	constexpr uint32_t srgbStorageSpecializationID = 1000;   // a kernel's sRGB storage textures, one bit for each texture argument
+ 	constexpr size_t storageTextureLevels = 15;   // BindingType::TextureLevels: every level of a 16384 texture
+ 
+ 	enum class TextureAccessType {
+diff --git a/private-include/indium/command-encoder.private.hpp b/private-include/indium/command-encoder.private.hpp
+index 2977a27..38c0ebd 100644
+--- a/private-include/indium/command-encoder.private.hpp
++++ b/private-include/indium/command-encoder.private.hpp
+@@ -270,7 +270,8 @@ namespace Indium {
+ 					}
+ 
+ 					auto& info = imageInfos.emplace_front();
+-					info.imageView = privateTexture ? privateTexture->sampledImageView() : VK_NULL_HANDLE;
++					bool sampled = bindingInfo.textureAccessType == TextureAccessType::Sample;
++					info.imageView = !privateTexture ? VK_NULL_HANDLE : sampled ? privateTexture->sampledImageView() : privateTexture->storageImageView();
+ 					info.imageLayout = privateTexture ? privateTexture->imageLayout() : VK_IMAGE_LAYOUT_GENERAL;
+ 
+ 					auto& descSet = writeDescSet.emplace_back();
+@@ -326,7 +327,7 @@ namespace Indium {
+ 							view = nullptr;
+ 						}
+ 						auto& info = imageInfos.emplace_front();
+-						info.imageView = view ? view->imageView() : VK_NULL_HANDLE;
++						info.imageView = view ? view->storageImageView() : VK_NULL_HANDLE;
+ 						info.imageLayout = view ? view->imageLayout() : VK_IMAGE_LAYOUT_GENERAL;
+ 						auto& descSet = writeDescSet.emplace_back();
+ 						descSet.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+diff --git a/private-include/indium/compute-command-encoder.private.hpp b/private-include/indium/compute-command-encoder.private.hpp
+index 847e744..1fc9411 100644
+--- a/private-include/indium/compute-command-encoder.private.hpp
++++ b/private-include/indium/compute-command-encoder.private.hpp
+@@ -28,6 +28,7 @@ namespace Indium {
+ 		std::map<size_t, size_t> _threadgroupMemoryLengths;
+ 
+ 		void updateBindings();
++		uint32_t srgbStorageTextures() const;   // which bound textures need srgbStorageSpecializationID
+ 		void dispatchBlock(Size threadgroupsPerGrid, Size threadsPerThreadgroup, const ComputeGridBlock& block);
+ 
+ 	public:
+diff --git a/private-include/indium/compute-pipeline.private.hpp b/private-include/indium/compute-pipeline.private.hpp
+index c467f32..58f25c9 100644
+--- a/private-include/indium/compute-pipeline.private.hpp
++++ b/private-include/indium/compute-pipeline.private.hpp
+@@ -33,7 +33,7 @@ namespace Indium {
+ 		// when dispatching the work.
+ 		// lab 3 v69: threadgroupMemoryLengths (index -> bytes, from the encoder) size the function's threadgroup arguments
+ 		// block: see ComputeGridBlock
+-		VkPipeline createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths = {}, const ComputeGridBlock& block = {});
++		VkPipeline createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths = {}, const ComputeGridBlock& block = {}, uint32_t srgbStorageTextures = 0);
+ 
+ 		const FunctionInfo& functionInfo() const;
+ 
+diff --git a/private-include/indium/texture.private.hpp b/private-include/indium/texture.private.hpp
+index 1640f1b..caccec0 100644
+--- a/private-include/indium/texture.private.hpp
++++ b/private-include/indium/texture.private.hpp
+@@ -62,6 +62,13 @@ namespace Indium {
+ 		 */
+ 		virtual VkImageView sampledImageView() { return imageView(); }
+ 
++		/**
++		 * The view to bind as a storage image: `imageView()`, or for an sRGB texture its UNORM twin (Vulkan has no sRGB
++		 * storage images; the kernel applies the transfer function, see Iridium::srgbStorageSpecializationID).
++		 */
++		virtual VkImageView storageImageView() { return imageView(); }
++		virtual bool srgbStorage() const { return false; }
++
+ 		virtual size_t vulkanArrayLength() const;
+ 
+ 		// TODO: figure out how to allow simultaneous reads and properly synchronize them with writes.
+@@ -110,6 +117,7 @@ namespace Indium {
+ 		std::shared_ptr<PrivateTexture> _original;
+ 		VkImageView _imageView;
+ 		VkImageView _sampledImageView = VK_NULL_HANDLE;
++		VkImageView _storageImageView = VK_NULL_HANDLE;   // set for an sRGB texture that shaders write
+ 		PixelFormat _pixelFormat;
+ 		TextureType _textureType;
+ 		VkImageAspectFlags _imageAspect;
+@@ -144,6 +152,8 @@ namespace Indium {
+ 
+ 		virtual VkImageView imageView() override;
+ 		virtual VkImageView sampledImageView() override;
++		virtual VkImageView storageImageView() override { return _storageImageView ? _storageImageView : _imageView; }
++		virtual bool srgbStorage() const override { return _storageImageView != VK_NULL_HANDLE; }
+ 		virtual VkImage image() override;
+ 		virtual std::shared_ptr<Device> device() override;
+ 		virtual VkImageLayout imageLayout() override;
+@@ -170,6 +180,7 @@ namespace Indium {
+ 		VkImage _image;
+ 		VkImageView _imageView;
+ 		VkImageView _sampledImageView = VK_NULL_HANDLE;
++		VkImageView _storageImageView = VK_NULL_HANDLE;   // set for an sRGB texture that shaders write
+ 		VkDeviceMemory _memory = VK_NULL_HANDLE;
+ 		StorageMode _storageMode;
+ 		MemoryPool::Allocation _allocation;
+@@ -209,6 +220,8 @@ namespace Indium {
+ 
+ 		virtual VkImageView imageView() override;
+ 		virtual VkImageView sampledImageView() override;
++		virtual VkImageView storageImageView() override { return _storageImageView ? _storageImageView : _imageView; }
++		virtual bool srgbStorage() const override { return _storageImageView != VK_NULL_HANDLE; }
+ 		virtual VkImage image() override;
+ 		virtual VkImageLayout imageLayout() override;
+ 		virtual size_t vulkanArrayLength() const override;
+diff --git a/src/indium/compute-command-encoder.cpp b/src/indium/compute-command-encoder.cpp
+index 55936c5..643eafb 100644
+--- a/src/indium/compute-command-encoder.cpp
++++ b/src/indium/compute-command-encoder.cpp
+@@ -86,6 +86,15 @@ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(Size threadgroup
+ 	dispatchBlock(threadgroupsPerGrid, threadsPerThreadgroup, {});
+ };
+ 
++uint32_t Indium::PrivateComputeCommandEncoder::srgbStorageTextures() const {
++	uint32_t mask = 0;
++	for (size_t i = 0; i < _functionResources.textures.size() && i < 32; ++i) {
++		auto texture = std::dynamic_pointer_cast<PrivateTexture>(_functionResources.textures[i]);
++		if (texture && texture->srgbStorage()) mask |= 1u << i;
++	}
++	return mask;
++};
++
+ void Indium::PrivateComputeCommandEncoder::dispatchBlock(Size threadgroupsPerGrid, Size threadsPerThreadgroup, const ComputeGridBlock& block) {
+ 	// lab 3 v80 (L3-0404): no compute pipeline (none set, or set to nil after it failed to build) = the dispatch is skipped,
+ 	// as the render encoder's draws already are
+@@ -94,7 +103,7 @@ void Indium::PrivateComputeCommandEncoder::dispatchBlock(Size threadgroupsPerGri
+ 	}
+ 	auto buf = _privateCommandBuffer.lock();
+ 
+-	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths, block);
++	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths, block, srgbStorageTextures());
+ 	if (pipeline == VK_NULL_HANDLE) {
+ 		return;   // L3-0350: not created (logged there)
+ 	}
+@@ -116,7 +125,7 @@ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(const std::share
+ 		return;
+ 	}
+ 	auto buf = _privateCommandBuffer.lock();
+-	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths);
++	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths, {}, srgbStorageTextures());
+ 	if (pipeline == VK_NULL_HANDLE) {
+ 		return;
+ 	}
+diff --git a/src/indium/compute-pipeline.cpp b/src/indium/compute-pipeline.cpp
+index 838cb0f..5a869b6 100644
+--- a/src/indium/compute-pipeline.cpp
++++ b/src/indium/compute-pipeline.cpp
+@@ -3,6 +3,7 @@
+ #include <indium/device.private.hpp>
+ #include <stdexcept>
+ #include <indium/dynamic-vk.hpp>
++#include <iridium/iridium.hpp>
+ 
+ Indium::ComputePipelineState::~ComputePipelineState() {};
+ 
+@@ -53,7 +54,7 @@ Indium::PrivateComputePipelineState::~PrivateComputePipelineState() {
+ 	}
+ };
+ 
+-VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths, const ComputeGridBlock& block) {
++VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths, const ComputeGridBlock& block, uint32_t srgbStorageTextures) {
+ 	// TODO: optimize this by using pipeline caches.
+ 	//       also, we can store the most recent pipeline and, if the number of threads per threadgroup stays the same,
+ 	//       we can just return that instead (wrapped in a reference counting object).
+@@ -99,6 +100,9 @@ VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerTh
+ 		}
+ 	}
+ 
++	threadsPerThreadgroupData.push_back(srgbStorageTextures);
++	constantIDs.push_back(Iridium::srgbStorageSpecializationID);
++
+ 	std::vector<VkSpecializationMapEntry> mapEntries(threadsPerThreadgroupData.size());
+ 
+ 	for (size_t i = 0; i < mapEntries.size(); ++i) {
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 49278c9..79dc569 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -95,6 +95,27 @@ namespace {
+ 	}
+ };
+ 
++namespace {
++	VkFormat linearTwin(VkFormat format) {
++		switch (format) {
++			case VK_FORMAT_R8_SRGB: return VK_FORMAT_R8_UNORM;
++			case VK_FORMAT_R8G8_SRGB: return VK_FORMAT_R8G8_UNORM;
++			case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
++			case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
++			default: return VK_FORMAT_UNDEFINED;
++		}
++	}
++
++	VkImageView createStorageImageView(VkDevice device, VkImageViewCreateInfo info) {
++		info.format = linearTwin(info.format);
++		VkImageView view = VK_NULL_HANDLE;
++		if (Indium::DynamicVK::vkCreateImageView(device, &info, nullptr, &view) != VK_SUCCESS) {
++			throw std::runtime_error("Failed to create a storage view of an sRGB texture");
++		}
++		return view;
++	}
++};
++
+ Indium::TextureView::TextureView(std::shared_ptr<PrivateTexture> original, PixelFormat pixelFormat, TextureType textureType, VkImageAspectFlags imageAspect, TextureSwizzleChannels swizzle, const Range<size_t>& levels, const Range<size_t>& layers):
+ 	PrivateTexture(std::dynamic_pointer_cast<PrivateDevice>(original->device())),
+ 	_original(original),
+@@ -151,6 +172,9 @@ Indium::TextureView::TextureView(std::shared_ptr<PrivateTexture> original, Pixel
+ 	}
+ 
+ 	_sampledImageView = createSampledImageView(std::dynamic_pointer_cast<PrivateDevice>(_original->device())->device(), info);
++	if (_original->srgbStorage() && linearTwin(info.format) != VK_FORMAT_UNDEFINED) {
++		_storageImageView = createStorageImageView(std::dynamic_pointer_cast<PrivateDevice>(_original->device())->device(), info);
++	}
+ };
+ 
+ Indium::TextureView::~TextureView() {
+@@ -158,6 +182,9 @@ Indium::TextureView::~TextureView() {
+ 	if (_sampledImageView) {
+ 		DynamicVK::vkDestroyImageView(device, _sampledImageView, nullptr);
+ 	}
++	if (_storageImageView) {
++		DynamicVK::vkDestroyImageView(device, _storageImageView, nullptr);
++	}
+ 	DynamicVK::vkDestroyImageView(device, _imageView, nullptr);
+ };
+ 
+@@ -490,6 +517,11 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 			info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+ 		}
+ 	}
++	// an sRGB texture that shaders write: the image keeps its format, its storage view is the UNORM twin (storageImageView)
++	bool srgbStorage = !import && (info.usage & VK_IMAGE_USAGE_STORAGE_BIT) && linearTwin(info.format) != VK_FORMAT_UNDEFINED && !(features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
++	if (srgbStorage) {
++		info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
++	}
+ 	info.sharingMode = VK_SHARING_MODE_EXCLUSIVE; // TODO: check if this should be "concurrent" instead. i think we're good, though.
+ 	info.queueFamilyIndexCount = 0;
+ 	info.pQueueFamilyIndices = nullptr;
+@@ -531,7 +563,7 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		}
+ 	} else {
+ 		VkImageFormatProperties properties {};
+-		auto status = DynamicVK::vkGetPhysicalDeviceImageFormatProperties(_device->physicalDevice(), info.format,
++		auto status = DynamicVK::vkGetPhysicalDeviceImageFormatProperties(_device->physicalDevice(), srgbStorage ? linearTwin(info.format) : info.format,
+ 			info.imageType, info.tiling, info.usage, info.flags, &properties);
+ 		if (status != VK_SUCCESS || !(properties.sampleCounts & info.samples)) {
+ 			throw std::runtime_error("Texture format, usage or sample count is unsupported by the device");
+@@ -672,6 +704,9 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 	}
+ 
+ 	_sampledImageView = createSampledImageView(_device->device(), info2);
++	if (srgbStorage) {
++		_storageImageView = createStorageImageView(_device->device(), info2);
++	}
+ };
+ 
+ // Imports the DMA-BUF as the dedicated memory of `_image` (VK_KHR_external_memory_fd,
+@@ -736,6 +771,9 @@ Indium::ConcreteTexture::~ConcreteTexture() {
+ 	if (_sampledImageView) {
+ 		DynamicVK::vkDestroyImageView(_device->device(), _sampledImageView, nullptr);
+ 	}
++	if (_storageImageView) {
++		DynamicVK::vkDestroyImageView(_device->device(), _storageImageView, nullptr);
++	}
+ 	DynamicVK::vkDestroyImageView(_device->device(), _imageView, nullptr);
+ 	DynamicVK::vkDestroyImage(_device->device(), _image, nullptr);
+ 	if (_allocation.memory != VK_NULL_HANDLE) {
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 096ad20..36b9b8e 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -4327,6 +4327,50 @@ static Iridium::SPIRV::ResultID convertTexel(Iridium::SPIRV::Builder& builder, I
+ 	return builder.encodeBitcast(toType, value);
+ }
+ 
++// Metal lets a kernel write (and read_write) an sRGB texture; no Vulkan driver has an sRGB storage image. Indium binds a UNORM
++// view of it and says which texture arguments are sRGB in a specialisation constant (one bit each, set for every dispatch);
++// the shader applies the transfer function where the bit is set. Kernels only: their pipelines are made at dispatch.
++static thread_local std::unordered_map<LLVMValueRef, size_t> g_storageIndices;
++
++static Iridium::SPIRV::ResultID srgbStorageTexel(Iridium::SPIRV::Builder& builder, Iridium::FunctionType stage, LLVMValueRef texture, Iridium::SPIRV::ResultID texel, Iridium::SPIRV::ResultID texelType, bool encode) {
++	using namespace Iridium;
++	using namespace Iridium::SPIRV;
++	auto index = g_storageIndices.find(texture);
++	auto vector = *builder.reverseLookupType(texelType);
++	auto f32 = vector.targetType;
++	auto component = *builder.reverseLookupType(f32);
++	if (stage != FunctionType::Kernel || index == g_storageIndices.end() || index->second >= 32 || component.backingType != Type::BackingType::FloatingPoint || component.size != 4) return texel;
++	auto u32 = builder.declareType(Type(Type::IntegerTag {}, 32, false));
++	auto boolean = builder.declareType(Type(Type::BooleanTag {}));
++	auto op = [&](Opcode code, ResultID type, std::vector<uint32_t> operands) { auto id = builder.encodeOp(code, type, operands); builder.setResultType(id, type); return id; };
++	auto constant = [&](double v) { return floatConstantOfType(builder, f32, v); };
++	auto mask = builder.declareConstantScalar<uint32_t>(0, Iridium::srgbStorageSpecializationID);
++	auto isSRGB = op(Opcode::INotEqual, boolean, { op(Opcode::BitwiseAnd, u32, { mask, integerConstantOfType(builder, u32, int64_t(1) << index->second) }), integerConstantOfType(builder, u32, 0) });
++	std::vector<uint32_t> out;
++	for (uint32_t k = 0; k < 4; ++k) {
++		auto v = builder.encodeCompositeExtract(f32, texel, { k });
++		builder.setResultType(v, f32);
++		if (k == 3) { out.push_back(v); break; }   // alpha is linear
++		auto x = builder.encodeFClamp(f32, v, constant(0), constant(1));
++		builder.setResultType(x, f32);
++		ResultID low, high;
++		if (encode) {
++			low = op(Opcode::FMul, f32, { x, constant(12.92) });
++			auto p = builder.encodePow(f32, x, constant(1.0 / 2.4));
++			builder.setResultType(p, f32);
++			high = op(Opcode::FAdd, f32, { op(Opcode::FMul, f32, { p, constant(1.055) }), constant(-0.055) });
++		} else {
++			low = op(Opcode::FMul, f32, { x, constant(1.0 / 12.92) });
++			auto p = builder.encodePow(f32, op(Opcode::FMul, f32, { op(Opcode::FAdd, f32, { x, constant(0.055) }), constant(1.0 / 1.055) }), constant(2.4));
++			builder.setResultType(p, f32);
++			high = p;
++		}
++		auto isLow = op(Opcode::FOrdLessThanEqual, boolean, { x, constant(encode ? 0.0031308 : 0.04045) });
++		out.push_back(op(Opcode::Select, f32, { isSRGB, op(Opcode::Select, f32, { isLow, low, high }), v }));
++	}
++	return op(Opcode::CompositeConstruct, texelType, out);
++}
++
+ // A storage image is one level of a texture. A shader that chooses the level it writes, or asks for the size of one (MEASURED: a
+ // blur's downsample kernel, `target.write(c, p, lods.y)` after `target.get_width(lods.y)`), gets the texture's levels as an array
+ // of storage images in a binding of its own (BindingType::TextureLevels, one view per level); level 0 stays the plain binding.
+@@ -4525,6 +4569,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 				throw ImpossibleResultID("texture write of a texel type the texture does not hold");
+ 			}
+ 		}
++		texel = srgbStorageTexel(builder, stage, DynamicLLVM::LLVMGetOperand(inst, 0), texel, texelType, true);
+ 		builder.encodeOpWithoutResult(Opcode::ImageWrite, { image, coordinates, texel });
+ 		return true;
+ 	}
+@@ -4832,6 +4877,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 			builder.requireCapability(Capability::StorageImageReadWithoutFormat);
+ 		}
+ 		value = builder.encodeOp(storage ? Opcode::ImageRead : Opcode::ImageFetch, texelType, arguments);
++		if (storage) value = srgbStorageTexel(builder, stage, DynamicLLVM::LLVMGetOperand(inst, 0), value, texelType, false);
+ 	}
+ 
+ 	finish(convertTexel(builder, value, texelType, valueTypeID));
+@@ -5254,6 +5300,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	//DynamicLLVM::LLVMDisposeMessage(tmp);
+ 
+ 	auto& funcInfo = outputInfo.functionInfos[_name];
++	g_storageIndices.clear();
+ 	g_storageLevels.clear();
+ 
+ 	// lab 3 v69: threadgroup element views and the static threadgroup length, for this function only
+@@ -6378,6 +6425,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 			++internalBindingIndex;
+ 
++			if (accessType != TextureAccessType::Sample) g_storageIndices[DynamicLLVM::LLVMGetParam(_function, i)] = funcInfo.bindings.back().index;
+ 			// a writable texture whose level is chosen in the shader: an array of its levels beside it (storageLevelImage)
+ 			if (accessType != TextureAccessType::Sample && usesTextureLevel(DynamicLLVM::LLVMGetParam(_function, i))) {
+ 				SPIRV::Type levelsInst(SPIRV::Type::ArrayTag {}, imageType, Iridium::storageTextureLevels, 0, 1);
+diff --git a/test/storage-texture-forms/shadersrc/storage-texture-forms.ll b/test/storage-texture-forms/shadersrc/storage-texture-forms.ll
+index ab50976..60dc4ea 100644
+--- a/test/storage-texture-forms/shadersrc/storage-texture-forms.ll
++++ b/test/storage-texture-forms/shadersrc/storage-texture-forms.ll
+@@ -90,6 +90,20 @@ end:
+   ret void
+ }
+ 
++; dst.write((id / 7, id / 14, 1, id / 7), (id, 0)): the linear colour, into a texture whose format may be sRGB
++define void @linear_ramp(ptr addrspace(1) nocapture writeonly %dst, i32 %id) local_unnamed_addr #0 {
++entry:
++  %c = insertelement <2 x i32> zeroinitializer, i32 %id, i64 0
++  %f = uitofp i32 %id to float
++  %r = fdiv float %f, 7.000000e+00
++  %g = fdiv float %f, 1.400000e+01
++  %t0 = insertelement <4 x float> <float 0.000000e+00, float 0.000000e+00, float 1.000000e+00, float 0.000000e+00>, float %r, i64 0
++  %t1 = insertelement <4 x float> %t0, float %g, i64 1
++  %t = insertelement <4 x float> %t1, float %r, i64 3
++  call void @air.write_texture_2d.v4f32(ptr addrspace(1) %dst, <2 x i32> %c, <4 x float> %t, i32 0, i32 2)
++  ret void
++}
++
+ declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)
+ declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
+ declare i32 @air.get_width_texture_2d(ptr addrspace(1), i32)
+@@ -102,7 +116,7 @@ attributes #0 = { nounwind }
+ !llvm.module.flags = !{!0}
+ !air.version = !{!1}
+ !air.language_version = !{!2}
+-!air.kernel = !{!10, !11, !12, !13}
++!air.kernel = !{!10, !11, !12, !13, !14}
+ 
+ !0 = !{i32 1, !"wchar_size", i32 4}
+ !1 = !{i32 2, i32 5, i32 0}
+@@ -129,3 +143,7 @@ attributes #0 = { nounwind }
+ !43 = !{i32 2, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
+ !44 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
+ 
++!14 = !{ptr @linear_ramp, !3, !50}
++!50 = !{!51, !52}
++!51 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<float, write>", !"air.arg_name", !"dst"}
++!52 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
+diff --git a/test/storage-texture-forms/storage-texture-forms.cpp b/test/storage-texture-forms/storage-texture-forms.cpp
+index c5b8f22..e9a39d6 100644
+--- a/test/storage-texture-forms/storage-texture-forms.cpp
++++ b/test/storage-texture-forms/storage-texture-forms.cpp
+@@ -2,7 +2,7 @@
+ //
+ // Runs the kernels of storage-texture-forms.ll on the default device and compares every result with the value computed here:
+ // a level the kernel chooses (its size and its texels, the other levels untouched), the null texture itself, arguments the
+-// program left out, and a choice between two textures.
++// program left out, a choice between two textures, and a linear colour written to an sRGB texture and to a UNORM one.
+ // Prints SKIP and exits 0 without a Vulkan device.
+ 
+ #include "storage-texture-forms.h"
+@@ -10,6 +10,7 @@
+ #include <indium/indium.hpp>
+ 
+ #include <atomic>
++#include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+ #include <functional>
+@@ -37,6 +38,8 @@ void check(const std::string& what, const std::function<bool()>& body) {
+ 
+ constexpr size_t count = 8;
+ 
++double srgb(double x) { return x <= 0.0031308 ? 12.92 * x : 1.055 * std::pow(x, 1 / 2.4) - 0.055; }
++
+ }
+ 
+ int main() {
+@@ -140,6 +143,25 @@ int main() {
+ 				}
+ 				return ok;
+ 			});
++
++			const struct { const char* name; Indium::PixelFormat format; bool encoded, blueFirst; } formats[] = {
++				{ "BGRA8 sRGB", Indium::PixelFormat::BGRA8Unorm_sRGB, true, true }, { "RGBA8 sRGB", Indium::PixelFormat::RGBA8Unorm_sRGB, true, false },
++				{ "RGBA8", Indium::PixelFormat::RGBA8Unorm, false, false } };
++			for (const auto& f: formats) check(std::string("a linear colour written to a ") + f.name + " texture", [&] {
++				auto dst = texture(f.format);
++				dispatch("linear_ramp", [&](Indium::ComputeCommandEncoder* e) { e->setTexture(dst, 0); });
++				uint8_t back[count * 4] = {};
++				dst->getBytes(region(count, 1), 0, back, sizeof(back));
++				bool ok = true;
++				for (size_t i = 0; i < count; ++i) {
++					double r = i / 7.0, g = i / 14.0, a = r;   // alpha is never encoded
++					double want[4] = { f.encoded ? srgb(r) : r, f.encoded ? srgb(g) : g, 1, a };
++					if (f.blueFirst) std::swap(want[0], want[2]);
++					for (size_t k = 0; k < 4; ++k)
++						if (std::abs(back[4 * i + k] - want[k] * 255) > 1) { std::printf("  texel %zu byte %zu: %u, expected %.1f\n", i, k, back[4 * i + k], want[k] * 255); ok = false; }
++				}
++				return ok;
++			});
+ 		}
+ 		polling = false;
+ 		device->wakeupEventLoop();
+-- 
+2.43.0
+
