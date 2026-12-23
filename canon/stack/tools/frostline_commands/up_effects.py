@@ -705,11 +705,21 @@ def reserve_launch(
     )
 
 
-def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
-    """whose localhost the app has, as a variant token, so that the session's record says it whoever decided it. A launch in a device's place
-    (`_stands_in`: the core's; `_was`: the record of the one that ended, which a flow starts again) has that device's, and is no word of
-    anybody's about the app."""
-    app = getattr(a, "app", None)
+class Localhost(NamedTuple):
+    own: bool  # whether the launch gets one of its own
+    said: list[str]  # what was said about this launch, as variant tokens
+    note: (
+        Path | None
+    )  # the app's localhost_note, None for a launch that says nothing about the app
+
+
+def whose_localhost(
+    a: argparse.Namespace, host: Host, app: str | None = None
+) -> Localhost:
+    """whose localhost a launch gets, of APP (else a.app); changes nothing. A launch in a device's place (`_stands_in`: the core's; `_was`: the
+    record of the one that ended, which a flow starts again) has that device's, and is no word of anybody's about the app. Nor is a phone made
+    ready (`standby`): no app runs in it before somebody takes it, and that launch is compared with it (_warm_mismatch)."""
+    app = app or getattr(a, "app", None)
     was: dict[str, Any] | None = getattr(a, "_was", None)
     said = [
         t
@@ -720,28 +730,45 @@ def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
         said.append("ownlocalhost")
     if getattr(a, "machine_localhost", False):
         said.append("machinelocalhost")
-    stands_in = getattr(a, "_stands_in", False) or (
-        was is not None
-        and host.readahead_key((was.get("app") or {}).get("source"))
-        == host.readahead_key(app)
+    no_word = (
+        getattr(a, "_stands_in", False)
+        or getattr(a, "standby", False)
+        or (
+            was is not None
+            and host.readahead_key((was.get("app") or {}).get("source"))
+            == host.readahead_key(app)
+        )
     )
-    ours = getattr(a, "_by_frostline", False)
-    note = localhost_note(host, app) if app and not stands_in else None
-    own = FC.own_localhost(said + (a.variant or "").split("+"))
-    if not own and not (ours and note and os.path.lexists(note)):
-        if note and not ours and not host.H.RECIPE_READ_ONLY:
-            with contextlib.suppress(OSError):  # it stays: a wall too many
-                note.unlink()
-        return said
-    if not os.access(FL.NFT, os.X_OK):
+    note = localhost_note(host, app) if app and not no_word else None
+    own = FC.own_localhost(said + (a.variant or "").split("+")) or bool(
+        getattr(a, "_by_frostline", False) and note and os.path.lexists(note)
+    )
+    return Localhost(own, said, note)
+
+
+def keep_localhost(a: argparse.Namespace, host: Host, its: Localhost) -> None:
+    """notes what the person who asked for this launch said, for the ones that Frostline makes of the app by itself. Those note nothing: their
+    wall can be the account's file alone, and would outlive it."""
+    if its.note is None or getattr(a, "_by_frostline", False):
+        return
+    if its.own:
+        note_own_localhost(its.note)
+    elif not host.H.RECIPE_READ_ONLY:
+        with contextlib.suppress(OSError):  # it stays: a wall too many
+            its.note.unlink()
+
+
+def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
+    """whose localhost the app has, as a variant token, so that the session's record says it whoever decided it"""
+    its = whose_localhost(a, host)
+    if its.own and not os.access(FL.NFT, os.X_OK):
         raise host.Fail(
             "unsupported",
             "A localhost of its own needs nftables, which this machine does not have. The app was not started.",
             next="sudo apt install nftables",
         )
-    if note:
-        note_own_localhost(note)
-    return ["ownlocalhost"]
+    keep_localhost(a, host, its)
+    return ["ownlocalhost"] if its.own else its.said
 
 
 def localhost_note(host: Host, app: str) -> Path:

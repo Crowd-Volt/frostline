@@ -200,6 +200,7 @@ class Box:
             stop_run=lambda s, proc: box.stopped.append(s.get("id")),
             _pool_memory=lambda adding=0.0: (True, {}),
             _pool_should_yield=lambda s: False,
+            _claimed_localhost=lambda a, app: None,  # test_up_own_localhost
         )  # v198
         (self.root / "core.json").write_text("{}")
         (self.root / "runner").mkdir(exist_ok=True)
@@ -259,6 +260,22 @@ class Claim(unittest.TestCase):
         self.assertEqual(e.exception.kind, "no-session")
         self.assertEqual(box.writes, [])  # never flipped to launching
         self.assertNotIn("claimed_at", box.session["standby"])
+
+    def test_a_claim_says_whose_localhost_the_app_has_before_it_is_asked_for(
+        self,
+    ) -> None:
+        box, said = Box(self), []
+
+        def note(a: object, app: str) -> None:
+            said.append((app, box.session["state"]))
+
+        self.claim_ready(box, _claimed_localhost=note)
+        self.assertEqual(said, [(str(box.app), "standby")])
+        box = Box(self)
+        box.decisions["app"] = dict(PROF, metal=True)
+        with self.assertRaises(Fail):  # a plain launch follows, and says it
+            box.ns(_claimed_localhost=note)["_up_warm"](warm_args())
+        self.assertEqual(len(said), 1)
 
     def test_f1_a_request_that_cannot_be_written_resets_the_session(self) -> None:
         box = Box(self)
@@ -385,8 +402,8 @@ class Claim(unittest.TestCase):
             box.session.update(state="launching")
             ns["_up_warm"](warm_args())
 
-    def claim_ready(self, box: Box) -> tuple[Record, Record]:
-        ns = box.ns()
+    def claim_ready(self, box: Box, **fakes: object) -> tuple[Record, Record]:
+        ns = box.ns(**fakes)
         real_write = ns["control_write"]
 
         def write_then_ready(fd: int, name: str, body: Record) -> None:

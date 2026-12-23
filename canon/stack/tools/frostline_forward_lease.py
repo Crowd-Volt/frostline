@@ -505,8 +505,9 @@ class LocalWall(Firewall):
         number = f'ct mark and {(1 << 32) - 1 - LOCAL_NUMBERS:#x} == {LOCAL_MARK:#x}'
         # Only the rest of a TCP connection passes unjudged. A SYN and a datagram never do, whatever the record says: a device can leave a record
         # of a call to itself, and a server of the machine that starts there later would be reached through it.
-        # The number stands in the record, which all datagrams of one socket share: a device's is never emptied, not for a moment either, or
-        # what another of its threads sends just then arrives as nobody's.
+        # The number stands in the record, which all datagrams of one socket share: no rule empties a device's when it sends, not for a moment
+        # either, or what another of its threads sends just then arrives as nobody's. A program of the machine that has the same port at the same
+        # time (SO_REUSEADDR) and sends to the same server does empty it, and some of the device's datagrams pass then.
         goes_on = ('meta l4proto { icmp, ipv6-icmp } accept', 'ct state != new tcp flags & (fin | syn | rst | ack) != syn accept')
         answer = 'meta l4proto != tcp ct direction reply'
         out = [f'add map {t} phones {{ type cgroupsv2 : mark; }}',

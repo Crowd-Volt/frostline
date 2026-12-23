@@ -25,7 +25,6 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-import frostline_config as FC  # noqa: E402
 import frostline_sessions as SS  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from warm_pool_fixture import load  # noqa: E402
@@ -233,7 +232,6 @@ class Box:
             FC=SimpleNamespace(
                 _etc=lambda name: None,
                 team_box=lambda unreadable=True: box.team,
-                own_localhost=FC.own_localhost,
             ),
             _arbiter_status=lambda: box.arbiter,
             read_session=lambda: box.read(),
@@ -262,6 +260,7 @@ class Box:
             H=SimpleNamespace(launch_settings=lambda app: {}),
             _capacity_why=lambda b, held: None,
             _resolve_caller_app=lambda a, name: str(self.app),
+            _claim_localhost=lambda a, s: None,  # test_up_own_localhost's subject
         )
         fakes.update(over)
         ns = _load(**fakes)
@@ -879,6 +878,7 @@ class Refill(unittest.TestCase):
         self,
     ) -> None:
         out = self.request(idle=5.0)
+        self.box.put(dict(self.session, variant="device+ownlocalhost"), alive=False)
         booted = []
 
         class Parser:
@@ -898,6 +898,8 @@ class Refill(unittest.TestCase):
             ("65", "5.0"),
         )
         self.assertEqual(booted[0]._pool["token"], out["requested"])
+        # whose localhost it has: test_up_own_localhost
+        self.assertEqual(booted[0]._was["variant"], "device+ownlocalhost")
         self.assertFalse((self.box.state / "pool-refill.json").exists())
         out = self.request()
         self.box.mem = (False, {"why": "memory: low"})

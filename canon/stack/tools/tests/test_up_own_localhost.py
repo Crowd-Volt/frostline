@@ -104,7 +104,7 @@ class OwnLocalhost(unittest.TestCase):
             with self.assertRaisesRegex(NoStart, "needs nftables"):
                 self.variant()
 
-    def launch(self, app: str | None = "A", **given: bool) -> str:
+    def launch(self, app: str | None = "A", **given: object) -> str:
         """the variant of `up APP`; ours=True: a launch that Frostline makes by itself; script=True: one of a script or an agent"""
         ours, script = given.pop("ours", False), given.pop("script", False)
         a = argparse.Namespace(variant=None, app=app, **given)
@@ -155,6 +155,88 @@ class OwnLocalhost(unittest.TestCase):
             self.launch(_stands_in=True, own_localhost=True), "ownlocalhost"
         )
         self.assertEqual(self.launch(ours=True), "", "and none is made")
+
+    def test_a_launch_of_our_own_is_no_word_about_the_app(self) -> None:
+        """With the account's file each launch has a wall, ours too. When the file is gone, the next one of ours is open again."""
+        self.ask()
+        self.assertEqual(self.launch(ours=True), "ownlocalhost")
+        shutil.rmtree(self.home / ".config")
+        self.assertEqual(self.launch(ours=True), "")
+
+    def test_a_phone_made_ready_has_what_the_ended_one_had(self) -> None:
+        """A `down` leaves one behind that starts at once. No app runs in it before somebody takes it, so it says nothing about the app."""
+        for word, want in (
+            ("ownlocalhost", "ownlocalhost"),
+            ("machinelocalhost", "machinelocalhost"),
+            ("device", ""),
+        ):
+            was: dict[str, object] = {"variant": word, "app": {"source": "A"}}
+            for ours in (True, False):
+                with self.subTest(word=word, ours=ours):
+                    self.launch(own_localhost=True)
+                    self.assertEqual(self.ready(was, ours), want)
+                    self.assertEqual(self.launch(ours=True), "ownlocalhost", "it stays")
+                    self.launch()
+                    self.assertEqual(self.ready(was, ours), want)
+                    self.assertEqual(self.launch(ours=True), "", "and none is made")
+        self.ask()
+        self.assertEqual(self.ready({"variant": "device"}, ours=True), "ownlocalhost")
+
+    def ready(self, was: dict[str, object], ours: bool) -> str:
+        """the variant of the phone that is made ready after the one with the record WAS"""
+        return self.launch(
+            "/its/own/copy/of/A.app", ours=ours, standby=True, **{"_was": was}
+        )
+
+    def claim(
+        self, ready: str, app: str = "A", by_name: bool = False, **given: object
+    ) -> tuple[str, bool]:
+        """(whose localhost the device has that `up APP` gets where a phone with the variant READY stands, whether it took that one).
+        The steps of a claim are test_warm_pool_auto's and test_warm_pool_r2's: here it is only the localhost."""
+        ours = given.pop("ours", False)
+        a = argparse.Namespace(app=app, variant=None, _by_frostline=ours, **given)
+        if by_name:  # a claim comes before the launch looks its app up
+            a.app, a.target = None, "the app " + app
+        with (
+            mock.patch.object(core.CFG, "protected", self.home / "protected"),
+            mock.patch.object(core, "readahead_key", lambda app: app),
+            mock.patch.object(core, "_resolve_caller_app", lambda _a, name: name[-1]),
+        ):
+            if core._claim_localhost(a, {"variant": ready}) is None:
+                core._claimed_localhost(a, app)
+                return ready, True
+        return self.launch(app, ours=ours, **given), False
+
+    def test_whoever_takes_a_ready_phone_has_what_a_start_would_give(self) -> None:
+        walled, open_ = "standby+ownlocalhost", "standby+device"
+        self.assertEqual(self.claim(open_), (open_, True))
+        self.assertEqual(self.claim(walled), ("", False), "nobody asked for a wall")
+        self.launch(own_localhost=True)  # and then `down`, which makes one ready
+        self.assertEqual(
+            self.claim(open_, ours=True), ("ownlocalhost", False), "a flow's launchApp"
+        )
+        self.assertEqual(self.claim(walled, ours=True), (walled, True))
+        self.assertEqual(self.claim(open_, "B", ours=True), (open_, True))
+        self.assertEqual(self.launch(ours=True), "ownlocalhost", "the note stays")
+        self.assertEqual(self.claim(open_), (open_, True), "the person's latest word")
+        self.assertEqual(self.launch(ours=True), "")
+        self.ask()
+        self.assertEqual(self.claim(open_), ("ownlocalhost", False))
+        self.launch(machine_localhost=True)
+        self.assertEqual(self.claim(walled), (walled, True))
+        shutil.rmtree(self.home / ".config")
+        self.assertEqual(self.launch(ours=True), "ownlocalhost", "said by the claim")
+
+    def test_a_claim_by_the_apps_name_is_one_of_that_app(self) -> None:
+        self.launch(own_localhost=True)
+        self.assertEqual(
+            self.claim("standby+device", ours=True, by_name=True),
+            ("ownlocalhost", False),
+        )
+        self.assertEqual(
+            self.claim("standby+device", by_name=True), ("standby+device", True)
+        )
+        self.assertEqual(self.launch(ours=True), "", "the person's latest word")
 
     def test_a_script_takes_no_wall_away_that_a_person_asked_for(self) -> None:
         self.launch(own_localhost=True)
@@ -286,9 +368,8 @@ class OwnLocalhost(unittest.TestCase):
             "ours": lambda: self.launch(ours=True),
             "flow": lambda: self.flow(ended, app),
             "account": lambda: self.launch(ours=True, app=None),
-            "no app": lambda: (
-                "ownlocalhost"
-            ),  # APP is never started before a claim, which only a plain up makes (STANDBY_REFUSED)
+            # no app runs in it before a launch takes it, and that one asks
+            "no app": lambda: self.claim("standby+device", app, ours=True)[0],
         }
         self.launch(own_localhost=True)
         for way in sorted(set(self.STARTS.values())):

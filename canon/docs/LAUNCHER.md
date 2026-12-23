@@ -223,6 +223,8 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
     `app add`. Such a launch gives an app no more than the last launch did that somebody asked for: a wall is noted with the app
     (`localhost_note` in `up_effects.py`, below the state's `protected`), and `app add APP --own-localhost` says it for an app that nobody has
     started yet.
+  - **The phone that a `down` leaves ready** (the warm pool) has the localhost of the one that ended, decided before anybody's app runs in it. An
+    `up` takes it only when it has what that `up` would give (`_claim_localhost`); else it is ended and a device starts as if there were none.
   - **The person reads it where they look:** the table remembers, once a port, what a device was refused although a program listens there.
     `localhost.asked` gives that list and `frostline logs` says it, with the command that opens the port.
   - **`up --machine-localhost`** is the way out for one launch where the account asks for all. Code mode refuses it to scripts; anybody at a shell
@@ -235,7 +237,9 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   - **What stays open:** a container at its own address, other machines on the private network, and a proxy that takes the machine's connections by
     routing (TPROXY) instead of by translation. Shutting those needs a network namespace for each device (a veth pair, NAT, and a new place
     for Metro, the forwards and the DNS relay). And one port at a time: when a program of the machine asked a server in the device by UDP, the device
-    can go on answering at that program's port as long as it never pauses, also when another program has the port by then.
+    can go on answering at that program's port as long as it never pauses, also when another program has the port by then. And while a program
+    of the machine shares its UDP port with the device (`SO_REUSEADDR`, in practice Bonjour's 5353) and sends from it to the same server, some of
+    the device's datagrams reach that server too.
 
   **Also refused: the addresses where a cloud answers any process of a machine as that machine** (AWS, Azure, Google, Oracle,
   Alibaba; IPv4 and IPv6; `CLOUD_V4` and `CLOUD_V6` in `frostline_forward_lease.py`). The namespace service holds an nftables table of its own,

@@ -18,7 +18,6 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
-import frostline_config as FC  # noqa: E402
 import test_warm_pool_auto as T  # noqa: E402
 
 Record = dict[str, Any]
@@ -407,20 +406,19 @@ class P1TrustAndTimeZone(unittest.TestCase):
         self.tz[0] = "Asia/Kathmandu"
         self.assertIn("time zone", self.ns["_warm_mismatch"](T.up_args(), self.s) or "")
 
-    def test_an_account_that_asks_for_a_localhost_of_its_own_since_falls_back(
-        self,
-    ) -> None:
-        with unittest.mock.patch.object(FC, "account_own_localhost", return_value=True):
-            self.assertIn(
-                "own-localhost setting changed",
-                self.ns["_warm_mismatch"](T.up_args(), self.s) or "",
-            )
-            s = self.box.standby(self.ns)
-            self.assertIsNone(self.ns["_warm_mismatch"](T.up_args(), s))
-        self.assertIn(
-            "own-localhost setting changed",
-            self.ns["_warm_mismatch"](T.up_args(), s) or "",
+    def test_a_standby_with_another_localhost_falls_back(self) -> None:
+        asked = []
+
+        def other(a: object, s: object) -> str:
+            asked.append((a, s))
+            return "the standby has a localhost of its own"
+
+        ns, a = self.box.ns(_claim_localhost=other), T.up_args()
+        s = self.box.standby(ns)
+        self.assertEqual(
+            ns["_warm_mismatch"](a, s), "the standby has a localhost of its own"
         )
+        self.assertEqual(asked, [(a, s)])
 
     def test_unchanged_matches(self) -> None:
         self.assertIsNone(self.ns["_warm_mismatch"](T.up_args(), self.s))
@@ -510,6 +508,7 @@ class ClaimFakes:
             RELAUNCH_MIN_REMAINING_S=60,
             own_app_run=lambda s: box.root,
             metal_refused=lambda d, variant, target: None,
+            _claimed_localhost=lambda a, app: None,  # test_up_own_localhost
             stage_app=lambda app: (
                 str(staged),
                 "dig",

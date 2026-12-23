@@ -17,8 +17,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import frostline_config as FC
-
 Record = dict[str, Any]
 
 
@@ -618,6 +616,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             else fl.DEFAULT_UI_TIMEOUT,
         )  # v198 (P2-9)
         sb = dict(cur.get("standby") or {}, **claim)
+        fl._claimed_localhost(a, app)
         # lab 3 v194 (F1): before the session flips, so a missing folder leaves the standby free. fix b: an expiry is final
         # even while its record still reads free (its write buffered over a core restart)
         cfd, _ctl = fl.control_dir(own)
@@ -958,7 +957,6 @@ def _warm_env_settings(fl: ModuleType) -> Record:
         "env_keys": sorted(env),
         "trust": fl._warm_trust_digest(),
         "tz": fl.host_timezone(),
-        "own_localhost": FC.own_localhost(()),
     }
 
 
@@ -1005,8 +1003,8 @@ def _warm_mismatch(
         return "the time zone differs from the standby's ({}, now {})".format(
             have.get("tz") or "UTC", want["tz"] or "UTC"
         )
-    if have.get("own_localhost", False) != want["own_localhost"]:
-        return "the account's own-localhost setting changed since the standby booted"
+    if other := fl._claim_localhost(a, s):
+        return other
     if (
         "given" not in sb
     ):  # lab 3 v198 (REVIEW-1266 P2-5): what the standby itself was booted with
@@ -1409,6 +1407,8 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
             ns._member_app_snapshot = str(
                 Path(req["app"]).resolve()
             )  # lab 3 v198 (P2-7): the session's staged copy, checked above
+            # the device's localhost is its ended session's (up_effects.whose_localhost), as for a flow that starts it again
+            ns._was = fl.read_session()
             ns._pool = {
                 "token": req["token"],
                 "refilled_at": time.time(),

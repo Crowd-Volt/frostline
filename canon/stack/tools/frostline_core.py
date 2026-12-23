@@ -4513,7 +4513,8 @@ def _warm_cli():
         DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
         _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
-        _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
+        _claim_bound_check=_claim_bound_check, _claim_localhost=_claim_localhost, _claimed_localhost=_claimed_localhost,
+        _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
         _launch_module=_launch_module, _learned_all=_learned_all, _learned_forget=_learned_forget, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
         _pool_cancel_request=_pool_cancel_request,
@@ -4571,6 +4572,29 @@ def _launch_up(a):
 
     a._by_frostline = True
     return up_effects.execute(a, CommandHost(globals(), entry_file=CLI_FILE))
+
+
+def _claim_localhost(a, s):
+    """why the ready phone of record S cannot serve the launch A, as to whose localhost it has, or None. It has what it was started with, which
+    is not always what the account's file says now, nor what this app was given (a launch of our own)."""
+    from frostline_commands import up_effects
+
+    host, app = CommandHost(globals(), entry_file=CLI_FILE), getattr(a, 'app', None)
+    if app is None and getattr(a, '_by_frostline', False) and getattr(a, 'target', None):
+        app = _resolve_caller_app(a, a.target)
+    own = up_effects.whose_localhost(a, host, app).own
+    if own == ('ownlocalhost' in (s.get('variant') or '').split('+')):
+        return None
+    return 'this launch has a localhost of its own, the standby has the machine\'s' if own else \
+        'the standby has a localhost of its own, this launch has the machine\'s'
+
+
+def _claimed_localhost(a, app):
+    """A launch that takes a ready phone says as much about APP as one that starts its own."""
+    from frostline_commands import up_effects
+
+    host = CommandHost(globals(), entry_file=CLI_FILE)
+    up_effects.keep_localhost(a, host, up_effects.whose_localhost(a, host, app))
 
 
 def up_poll_verdict(s, sid, supervisor_running):
