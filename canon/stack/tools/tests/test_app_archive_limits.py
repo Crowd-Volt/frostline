@@ -91,13 +91,26 @@ class TheRuntimeOfTheCall(unittest.TestCase):
         from types import SimpleNamespace
 
         key = "ios-99.0-99Z99-arm64"
-        for variant, want in (("lean+runtime." + key, key), ("lean", None), (None, None)):
-            self.assertEqual(F._session_runtime({"variant": variant}), want)
-        self.assertIsNone(F._session_runtime(None))
-        up, relaunch = SimpleNamespace(runtime=key), SimpleNamespace()
-        with patch.object(F.H, "resolve_app", return_value="x") as resolve:
-            for args, want in (((up, "settings"), key), ((relaunch, "settings", key), key), ((relaunch, "settings"), None)):
-                F._resolve_caller_app(*args)
+        up, default = SimpleNamespace(runtime=key), SimpleNamespace(runtime=None)
+        relaunch = SimpleNamespace(app="settings")  # its verb takes no --runtime
+        on = {"state": "ready", "variant": "lean+runtime." + key}
+        for args, session, alive, want in (
+            (up, {}, False, key),
+            (default, on, True, None),  # a plain up is for the default runtime, whatever the device runs
+            (relaunch, on, True, key),
+            (relaunch, {"state": "ready", "variant": "lean"}, True, None),
+            (relaunch, {"state": "ready"}, True, None),
+            (relaunch, on | {"state": "ended"}, True, None),
+            (relaunch, on, False, None),
+            (relaunch, None, False, None),
+        ):
+            with (
+                self.subTest(args=args, session=session, alive=alive),
+                patch.object(F, "read_session", return_value=session),
+                patch.object(F, "supervisor_alive", return_value=alive),
+                patch.object(F.H, "resolve_app", return_value="x") as resolve,
+            ):
+                F._resolve_caller_app(args, "settings")
                 self.assertEqual(resolve.call_args.kwargs, {"runtime": want})
         for route in ("up", "relaunch"):
             up._core_registry_app = route

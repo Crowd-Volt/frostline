@@ -153,9 +153,10 @@ func TestAnAppOfALaterIOSRunsOnlyThere(t *testing.T) {
 		if (boot.spec != nil) != tc.boot {
 			t.Fatalf("%s: booted %v: %s", tc.args, boot.spec != nil, out.String())
 		}
-		if !tc.boot && !(strings.Contains(out.String(), "New needs "+later) && strings.Contains(out.String(), "it is too new") &&
-			strings.Contains(out.String(), "a lower target")) {
-			t.Fatalf("%s: %s", tc.args, out.String())
+		for _, said := range []string{"New needs " + later, "it is too new", "a lower target"} {
+			if !tc.boot && !strings.Contains(out.String(), said) {
+				t.Fatalf("%s: no %q in %s", tc.args, said, out.String())
+			}
 		}
 	}
 }
@@ -179,7 +180,7 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 				store.same = map[string]*ports.AppAdded{"Probe": {Path: "/state/apps/Probe.app"}}
 			}
 			h := &addHarness{store: store}
-			c, _ := folderCall(t, 4<<20)
+			c, _ := folderCall(t, 1<<20)
 			filed, failed := h.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &tc.spec, "/x/Probe.app", "")
 			if (failed != nil) != tc.refused || (filed == nil) != tc.refused {
 				t.Fatalf("%+v %+v", filed, failed)

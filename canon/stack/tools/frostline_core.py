@@ -4505,14 +4505,19 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
-def _session_runtime(session):
-    """The setup key of the runtime this device runs (its variant token runtime.KEY), None for the default one."""
-    return next((w[8:] for w in ((session or {}).get('variant') or '').split('+') if w.startswith('runtime.')), None)
+def _asked_runtime(a):
+    """The setup key of the iOS runtime this call's app is for, None for the default one: `up --runtime`; for a call that takes no
+    --runtime (relaunch, a flow) the one the running device has, its variant token runtime.KEY."""
+    if hasattr(a, 'runtime'):
+        return a.runtime
+    s = read_session() or {}
+    if s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+        return None
+    return next((w[8:] for w in (s.get('variant') or '').split('+') if w.startswith('runtime.')), None)
 
 
-def _resolve_caller_app(a, name, runtime=None):
-    """NAME as this caller's app. The runtime's own apps (settings) are those of `up --runtime`, or of RUNTIME: the device that runs."""
-    runtime = runtime or getattr(a, 'runtime', None)
+def _resolve_caller_app(a, name):
+    runtime = _asked_runtime(a)   # whose Settings app `settings` is
     if route := getattr(a, '_core_registry_app', None):
         if name == getattr(a, '_member_app_snapshot', None):
             return name
@@ -10603,7 +10608,7 @@ def _relaunch_stage_locked(s, a):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
-    app = _resolve_caller_app(a, a.app, _session_runtime(s)) or a.app
+    app = _resolve_caller_app(a, a.app) or a.app
     from frostline_appstage import require_build
     require_build(app, H.FILED_BUILD, Fail)   # before anything is read of it: another app there is not the caller's (the lock is held)
     if not (Path(app) / 'Info.plist').is_file():
@@ -13480,7 +13485,7 @@ def flow_selection(a):
     app = getattr(a, 'app', None)
     selected = None
     if app:
-        path = _resolve_caller_app(a, app, _session_runtime(cur) if live else None)
+        path = _resolve_caller_app(a, app)
         if not path:
             raise Fail('usage', 'YAML --app is missing, ambiguous or unsupported; use an added app name or an authorized .app path')
         info = H.app_info(path)

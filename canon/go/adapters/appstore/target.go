@@ -171,8 +171,8 @@ func runtimeVersion(state, key string) string {
 		} `json:"generation"`
 	}
 	var machine struct {
-		derived
 		Runtimes map[string]derived `json:"runtimes"`
+		derived
 	}
 	if json.Unmarshal(data, &machine) != nil {
 		return ""
@@ -223,9 +223,6 @@ func (s Store) checkTarget(app string, info *lifecycle.AppInfo, key string) *por
 // CheckRuns is checkTarget for an app that is filed already: one that `up --runtime` brought in may need that runtime.
 func (s Store) CheckRuns(rel, runtime string) *ports.AppError {
 	path := filepath.Join(s.apps(), rel+".app")
-	info, err := checkBuild(path)
-	if err != nil {
-		return nil // the launch says what is wrong with it
-	}
+	info, _ := checkBuild(path) //nolint:errcheck // a build that cannot be read is nil here, which refuses nothing: the launch says what is wrong with it
 	return s.checkTarget(path, info, runtime)
 }
