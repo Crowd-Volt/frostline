@@ -340,7 +340,14 @@ static int keeps_the_file(void *arg)
 static void other_file(void)
 {
     char detail[120];
-    int file = open("/dev/null", O_RDWR), kq[4] = { kqueue(), kqueue(), -1, -1 };
+    /* the folder that a core's build runs its probes in has no /dev of its own, only the machine's */
+    int file = open(access("/dev/null", F_OK) ? "/Volumes/SystemRoot/dev/null" : "/dev/null", O_RDWR);
+    if (file < 0) {
+        snprintf(detail, sizeof(detail), "not tried, no null device to open: %s", strerror(errno));
+        row("a file dup2() put on a kqueue's number, and its copy, in the child", false, detail);
+        return;
+    }
+    int kq[4] = { kqueue(), kqueue(), -1, -1 };
     kq[2] = dup(kq[1]);
     dup2(file, kq[0]);
     kq[3] = dup(kq[0]);
