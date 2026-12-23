@@ -135,6 +135,32 @@ class Restore(unittest.TestCase):
             3,
         )
 
+    def test_a_restored_file_keeps_its_date(self) -> None:
+        saved = self.store / "home/Documents/note.txt"
+        os.utime(saved, (1_700_000_000, 1_700_000_001))
+        self.restore()
+        self.assertEqual(
+            int((self.users / "Documents/note.txt").stat().st_mtime), 1_700_000_001
+        )
+
+    def test_files_side_by_side_do_not_open_the_whole_path_again(self) -> None:
+        icons = self.store / "home/Library/Caches/a/b/c/d/icons"
+        icons.mkdir(parents=True)
+        for i in range(200):
+            (icons / f"{i}.isdata").write_bytes(b"icon")
+        opened: list[Any] = []
+        real_open = os.open
+
+        def counted(path: Any, *args: Any, **kwargs: Any) -> int:
+            opened.append(path)
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(runner.os, "open", counted):
+            out = self.restore()
+        self.assertEqual((out["restore"], out["files"]), ("restored", 203))
+        self.assertLess(len(opened), 300, "one for each file, and the folders once")
+        self.assertEqual(opened.count("icons"), 1)
+
     def test_a_link_inside_the_home_is_followed_within_it(self) -> None:
         group = self.users / "Containers/Shared/AppGroup/U1"
         group.mkdir(parents=True)
