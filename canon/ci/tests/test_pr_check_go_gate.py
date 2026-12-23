@@ -302,6 +302,14 @@ class Room(Tree):
         for argv in (['--tests'], ['--lint'], ['--suite', 's'], ['--suite=s'], ['--changed'], ['--affected']):
             self.assertEqual(self.budget(argv=argv), PC.MEM_MAX, argv)
 
+    def test_a_part_that_runs_suites_has_a_machine_of_its_own_to_use(self):
+        for argv in (['--part', 'python-1'], ['--part=msl'], ['--local', '--part', f'python-{PC.PYTHON_PARTS}']):
+            self.assertEqual(self.budget(argv=argv), PC.PART_MEM_MAX, argv)
+        self.assertEqual(self.budget(argv=['--part', 'lint']), PC.MEM_MAX)
+        self.assertEqual(self.budget(argv=['--part', 'go-race-1']), PC.OVERLAP_MEM_MAX)
+        self.assertEqual(PC.scratch_default(PC.PART_MEM_MAX), PC.SCRATCH_MAX)   # nothing it writes grew
+        self.assertGreater(PC.size_arg(PC.PART_MEM_MAX), PC.size_arg(PC.MEM_MAX))
+
     def test_the_side_modules_lint_alone_keeps_the_ordinary_budget(self):
         self.assertEqual(self.budget(paths=('canon/valtools/labctl/app.go',)), PC.MEM_MAX)
         self.assertEqual(self.budget(paths=('canon/valtools/labctl/app.go', 'canon/go/x.go')), PC.OVERLAP_MEM_MAX)

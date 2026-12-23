@@ -1919,7 +1919,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 # One machine took 27 minutes for all of it (MEASURED 2026-12-22, run 51080738285: lint 162 s, the Go gate 1004 s, the Python suites 383 s),
 # so .github/workflows/pr-check.yml runs each part as a job of its own: `--part NAME`. Between them the parts run what `--lint` and
 # `--tests` run, each step in exactly one part; tests/test_pr_check_parts.py holds them, and the workflow's jobs, to that.
-RACE_PARTS = 4
+RACE_PARTS = 5
 PYTHON_PARTS = 3
 # A suite whose tools take minutes to build (the Metal compiler's: canon/ci/test_tools.py msl) has a part of its own, so no other part builds them.
 OWN_PART = {'msl': 'runtime/indium-metal/msl'}
@@ -2449,6 +2449,9 @@ def go_check(env, *, do_lint, do_tests, part=None, ran=None):
 # Figures: canon/valtools/release-driver/budget/OVERLAP.md.
 GATE_LANES = {'FROSTLINE_GO_GATE_PARALLEL': '0'}
 GATE_MEM_MAX = '5500M'
+# A part that runs suites (PARTS) has a machine of its own, GitHub's with 16 GB. MEASURED 2026-12-23: under MEM_MAX, which five checks
+# share a box by, memory held python-1's jobs back for 130, 184 and 189 s in three runs while CPUs were free.
+PART_MEM_MAX = '6G'
 OVERLAP_MEM_MAX = '7G'
 OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
 OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
@@ -2464,8 +2467,11 @@ def go_tools():
 
 
 def budget_default(argv, env):
-    """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: MEM_MAX without the Go gate;
-    OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full check with it."""
+    """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: PART_MEM_MAX for a part that runs suites; else
+    MEM_MAX without the Go gate; OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full
+    check with it."""
+    if PARTS.get(asked_part(argv), ('',))[0] in SUITE_PARTS:
+        return PART_MEM_MAX
     full = asked_part(argv).startswith('go') or not any(
         a.split('=', 1)[0] in ('--lint', '--tests', '--suite', '--only', '--changed', '--affected', '--record-impact', '--part') for a in argv)
     plan = go_plan(env, do_lint=True, do_tests=True) if full and (REPO / 'canon/go/tools/check.py').is_file() else None

@@ -180,6 +180,30 @@ class PythonParts(unittest.TestCase):
         hands = self.deal({'canon/ci': ['test_workflows', 'test_pr_check_parts']})
         self.assertEqual(sorted(stem for mine, _ in hands for stems in mine.values() for stem in stems), ['test_pr_check_parts', 'test_workflows'])
 
+    def test_the_pieces_of_a_cut_file_fit_in_memory_beside_each_other(self):
+        """A piece without a record of its own counts as its whole file. Until 2026-12-23 seven pieces of test_edge.py counted 1.1 GB each,
+        so they ran one after another, and a job that waits long enough for memory lets nothing else start: python-1 took 359 s."""
+        room = PC.size_arg(PC.PART_MEM_MAX) * PC.TEST_MEM_SHARE
+        seconds, memory = (PC._read_durations(PC.DURATIONS_FILE, key) for key in ('suites', 'mem'))
+        cut = 0
+        for suite, files in seconds.items():
+            run = mock.Mock(mem=memory.get(suite, {}))
+            for name, secs in files.items():
+                k = min(PC.MAX_PARTS, int(-(-secs // PC.SPLIT_S)))
+                if k > 1 and not name.startswith('script '):
+                    cut += 1
+                    self.assertLess(sum(PC.job_mem(run, [f'{name}@{i}/{k}']) for i in range(k)), room, f'{suite}/{name}')
+        self.assertGreater(cut, 5)
+
+
+class Runs(unittest.TestCase):
+    def test_a_commit_on_main_keeps_its_run_and_a_pull_request_keeps_its_last(self):
+        """2026-12-23: 23 of the 42 runs of main in six hours were cancelled by the merge after them, and their commits stayed unchecked."""
+        block = re.search(r'^concurrency:\n((?:  .*\n)+)', WORKFLOW.read_text(), re.M)[1]
+        said = dict(re.findall(r'^  ([\w-]+): (.*)$', block, re.M))
+        self.assertEqual(said, {'group': "pr-check-${{ github.event_name == 'push' && github.sha || github.ref }}",
+                                'cancel-in-progress': "${{ github.event_name != 'push' }}"})
+
 
 class Verdict(unittest.TestCase):
     def needs(self):
