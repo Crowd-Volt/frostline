@@ -26,17 +26,22 @@ class OwnScreen(unittest.TestCase):
         own = function("static int fl_own_screen(")
         guard = own.index("if (fl_ships_script || atomic_load(&fl_deferred_shown)) return 0;")
         self.assertIn('pathForResource:@"main" ofType:@"jsbundle"', own[:guard])
-        self.assertLess(guard, own.index("fl_stack_view("))
+        self.assertLess(guard, own.index("fl_stack_shown("))
 
     def test_a_root_view_or_an_empty_screen_starts_the_two_seconds_again(self) -> None:
         own = function("static int fl_own_screen(")
         self.assertIn(
-            "if (fl_stack_view(key, 0, &views) || !fl_labelled(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;",
+            "if (fl_stack_shown() || !fl_labelled(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;",
             own,
         )
         self.assertIn("now - fl_own_screen_s >= FL_OWN_SCREEN_S", own)
         self.assertIn("#define FL_OWN_SCREEN_S 2\n", UI)
         self.assertIn("dispatch_after(", own)  # a still app has no run-loop pass of its own then
+
+    def test_every_window_the_app_shows_is_looked_through(self) -> None:
+        shown = function("static int fl_stack_shown(")
+        self.assertIn("if (!w.hidden && fl_stack_view(w, 0, &budget)) return 1;", shown)
+        self.assertNotIn("isKeyWindow", shown)
 
     def test_a_walk_that_ran_out_counts_as_a_root_view(self) -> None:
         self.assertIn(

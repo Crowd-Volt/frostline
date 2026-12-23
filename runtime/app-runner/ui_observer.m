@@ -1117,10 +1117,10 @@ static unsigned fl_labelled(UIView *v, CGRect screen, unsigned depth, unsigned *
 static double fl_deferred_last_walk;
 /* An app that registers one of those classes can still show a screen of its own (MEASURED, a public app that opens other people's
  * projects, 4 starts: its home screen, which asks for no script, stood after 15 s; ui-ready came 45 s later and `up` answered after
- * 85-91 s). What the wait is for is a
- * root VIEW of that stack, which such an app puts into its window before its script is there: with none in the key window's tree,
- * something labelled on the screen and both so for FL_OWN_SCREEN_S, the app's own screen is what there is to see. An app that ships
- * its script keeps the whole wait: its launch picture stands before its root view does. */
+ * 85-91 s). What the wait is for is a root VIEW of that stack, which such an app puts into a window before its script is there: with
+ * none in any window it shows (the key window may be another one), something labelled on the screen and both so for FL_OWN_SCREEN_S,
+ * the app's own screen is what there is to see. An app that ships its script keeps the whole wait: its launch picture stands before
+ * its root view does. */
 #define FL_OWN_SCREEN_S 2
 static double fl_own_screen_s;        /* since when the app shows a screen of its own (0 = it does not) */
 static int fl_ships_script = -1;      /* -1 unknown, 0 no, 1 yes */
@@ -1144,14 +1144,22 @@ static int fl_stack_view(UIView *v, unsigned depth, unsigned *budget) {   /* 1 =
     for (UIView *c in v.subviews) if (fl_stack_view(c, depth + 1, budget)) return 1;
     return 0;
 }
+static int fl_stack_shown(void) {   /* 1 = a window the app shows holds such a root view */
+    unsigned budget = 4000;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]] || (sc.activationState != UISceneActivationStateForegroundActive && sc.activationState != UISceneActivationStateForegroundInactive)) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) if (!w.hidden && fl_stack_view(w, 0, &budget)) return 1;
+    }
+    return 0;
+}
 static int fl_own_screen(UIWindow *key, UIView *root) {
     if (fl_ships_script < 0) fl_ships_script = [[NSBundle mainBundle] pathForResource:@"main" ofType:@"jsbundle"] != nil;
     if (fl_ships_script || atomic_load(&fl_deferred_shown)) return 0;
     double now = fl_now_s();
     if (now - fl_deferred_last_walk >= 0.15) {
         fl_deferred_last_walk = now;
-        unsigned views = 4000, labels = 4000;
-        if (fl_stack_view(key, 0, &views) || !fl_labelled(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;
+        unsigned labels = 4000;
+        if (fl_stack_shown() || !fl_labelled(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;
         else if (!fl_own_screen_s) {
             fl_own_screen_s = now;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, FL_OWN_SCREEN_S * NSEC_PER_SEC + 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* wakes the run loop to look again */
