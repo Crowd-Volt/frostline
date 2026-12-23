@@ -59,15 +59,22 @@ class PinsUnreadable(Exception):
         self.next = f'write {path} as a list of run names, ["RUN", "RUN"], or delete it when no run is to be kept, then retry'
 
 
+def _run_name(said: str) -> str:
+    """the name of the run that a pin says, by its name or by its folder"""
+    return Path(said.strip()).name
+
+
 def pins(state_dir: str | os.PathLike, env: Mapping[str, str] | None = None) -> set[str]:
     """the names of the runs to keep. A gc-pins.json that is not there names none; one that cannot be read raises PinsUnreadable, as
     it may name the run that would go."""
     source: Mapping[str, str] = os.environ if env is None else env
-    out = {*ALWAYS_PINNED, *(x.strip() for x in (source.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())}
+    out = {*ALWAYS_PINNED, *(_run_name(x) for x in (source.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())}
     path = Path(state_dir) / 'gc-pins.json'
     try:
+        if path.exists() and not (path.is_file() or path.is_dir()):   # a pipe would hold up whoever reads it
+            raise PinsUnreadable(path, 'it is no plain file')
         obj = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         if isinstance(e, FileNotFoundError) and not path.is_symlink():
             return out
         raise PinsUnreadable(path, getattr(e, 'strerror', None) or str(e)) from e
@@ -80,7 +87,7 @@ def pins(state_dir: str | os.PathLike, env: Mapping[str, str] | None = None) -> 
     for x in obj:
         if isinstance(x, bool) or not isinstance(x, (str, int)):
             raise PinsUnreadable(path, f'{json.dumps(x)[:80]} is no run name')
-    return out | {str(x) for x in obj}
+    return out | {_run_name(str(x)) for x in obj}
 
 
 def is_pinned(path, names):

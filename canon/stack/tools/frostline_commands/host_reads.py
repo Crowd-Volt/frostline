@@ -121,7 +121,8 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     try:
         names = GC.pins(host.R)
     except GC.PinsUnreadable as e:
-        raise host.Fail("error", str(e), next=e.next) from e
+        # the installer reads `unreadable`
+        raise host.Fail("error", str(e), next=e.next, unreadable="gc-pins.json") from e
     st = os.statvfs(host.R if host.R.exists() else "/")
     free = st.f_bavail * st.f_frsize / 1e9
     floor = 50.0 if not host.INSTALLED else FC.min_free_gb(host.CFG)

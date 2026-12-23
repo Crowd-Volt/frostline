@@ -103,7 +103,8 @@ class PinsFile(Box):
         'null': (b'null', 'it is no list of run names'), 'one name': (b'"agent-old1"', 'it is no list of run names'),
         'another key': (b'{"pin": ["agent-old1"]}', 'it has no list under "pins"'),
         'one name under the key': (b'{"pins": "agent-old1"}', 'it is no list of run names'),
-        'no names': (b'[{"name": "agent-old1"}]', '{"name": "agent-old1"} is no run name'), 'yes': (b'[true]', 'true is no run name')}
+        'no names': (b'[{"name": "agent-old1"}]', '{"name": "agent-old1"} is no run name'), 'yes': (b'[true]', 'true is no run name'),
+        'brackets without end': (b'[' * 200_000, 'maximum recursion depth exceeded')}
 
     def setUp(self) -> None:
         super().setUp()
@@ -120,6 +121,7 @@ class PinsFile(Box):
             self.assertEqual(refused.exception.kind, 'error')
             self.assertIn(f'{self.file} names the runs to keep and cannot be read ({why}', refused.exception.message)
             self.assertIn(str(self.file), refused.exception.extra['next'])
+            self.assertEqual(refused.exception.extra['unreadable'], self.file.name)
         auto = F.auto_gc(force=True)
         self.assertFalse(auto['ran'])
         self.assertIn(str(self.file), auto['error'])
@@ -142,6 +144,21 @@ class PinsFile(Box):
         self.file.rmdir()
         self.file.symlink_to(self.root / 'on-a-disk-that-is-away.json')
         self.nothing_goes('No such file')
+
+    def test_a_pipe_or_a_device_in_its_place_holds_nobody_up(self) -> None:
+        os.mkfifo(self.file)
+        self.nothing_goes('it is no plain file')
+        self.file.unlink()
+        self.file.symlink_to('/dev/zero')
+        self.nothing_goes('it is no plain file')
+
+    def test_a_run_is_named_by_its_folder_too(self) -> None:
+        for said in (str(self.runs / 'agent-old1'), 'runs/agent-old1', 'agent-old1/', ' agent-old1 '):
+            self.file.write_text(json.dumps([said]))
+            self.assertEqual(GC.pins(self.root, {}), {BASELINE, 'agent-old1'}, said)
+            self.assertEqual(GC.pins(self.root / 'none', {'FROSTLINE_GC_PIN': f'x,{said}'}), {BASELINE, 'agent-old1', 'x'}, said)
+        out = run_gc(F.parser().parse_args(['gc', '--yes', '--keep', '0']))
+        self.assertEqual((out['removed'], (self.runs / 'agent-old1').is_dir()), (3, True))
 
     def test_no_file_and_an_empty_list_pin_nothing(self) -> None:
         for text in (None, '[]', '{"pins": []}', '{}', '{"pins": null}'):
