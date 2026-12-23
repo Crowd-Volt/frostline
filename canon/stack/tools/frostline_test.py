@@ -817,6 +817,11 @@ def test_note(cfg: Mapping[str, Any], run: int, twice: bool = False) -> str:
     return said
 
 
+def run_of(session: Mapping[str, Any] | None, iname: str) -> str | None:
+    """the folder of the run a test started; none when somebody's `down` and `up` put another phone there meanwhile: its calls are its own"""
+    return session.get('run') if session and session.get('id') == iname else None
+
+
 def remarks(cfg: Mapping[str, Any], run: int, twice: bool, run_dirs: list[str | None]) -> dict[str, Any]:
     """the summary's note, and what others did to the phone meanwhile (the first 500), from the folders of the runs it is made of"""
     others = [x for d in run_dirs for x in done_by_others(d)]

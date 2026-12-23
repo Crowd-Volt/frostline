@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -108,5 +109,30 @@ func TestAChannelReturnedAtTheVeryEndIsThereWhenRunAnswers(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%d channels when Run answered, want 1", n)
 		}
+	}
+}
+
+// What a process returns as it ends can arrive after receive has stopped: collect reads the socket once more.
+func TestCollectTakesWhatArrivedAfterReceiveStopped(t *testing.T) {
+	r := &Runner{Channels: ctrlchan.New("", nil)}
+	rs, err := r.returnSocket(&exec.Cmd{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(rs.read) // receive has stopped
+	channel, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(channel[1]) }() // the phone's end: while it is open, the channel stays
+	err = syscall.Sendmsg(int(rs.step.Fd()), []byte(`{"pid":1,"ino":7}`), syscall.UnixRights(channel[0]), nil, 0)
+	_ = syscall.Close(channel[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.started()
+	r.collect(rs)
+	if n := r.Channels.Len(); n != 1 {
+		t.Fatalf("%d channels after collect, want 1", n)
 	}
 }

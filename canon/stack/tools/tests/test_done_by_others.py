@@ -190,12 +190,18 @@ class DoneByOthers(unittest.TestCase):
             ft.remarks({}, 3, False, []), {"done_by_others": [], "note": ""}
         )
 
+    def test_a_phone_started_by_others_meanwhile_is_not_the_tests_own(self) -> None:
+        mine = {"id": "test-1", "run": "/runs/a", "state": "ended"}
+        self.assertEqual(ft.run_of(mine, "test-1"), "/runs/a")
+        self.assertIsNone(ft.run_of({"id": "up-2", "run": "/runs/b"}, "test-1"))
+        self.assertIsNone(ft.run_of(None, "test-1"))
+
     def test_the_command_hands_over_all_that_the_remarks_need(self) -> None:
         """read, not run: the test command needs a phone"""
         text = ast.unparse(
             ast.parse((TOOLS / "frostline_commands/lifecycle.py").read_text())
         )
-        self.assertIn("run_dirs.append((host.read_session() or {}).get('run'))", text)
+        self.assertIn("run_dirs.append(ft.run_of(host.read_session(), iname))", text)
         self.assertIn(
             "**ft.remarks(cfg, summary['run'], summary['started_twice'], run_dirs)",
             text,

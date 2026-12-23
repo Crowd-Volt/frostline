@@ -1380,7 +1380,7 @@ def _cmd_test(
                 pixels.poll()
                 host.time.sleep(1)
             pixels.poll()
-            run_dirs.append((host.read_session() or {}).get("run"))
+            run_dirs.append(ft.run_of(host.read_session(), iname))
             blocked = None
 
             def launch_failed(iname: str, app_run: Path | None) -> bool:
