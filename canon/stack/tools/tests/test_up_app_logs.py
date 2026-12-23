@@ -6,7 +6,9 @@ Run: cd canon/stack/tools && python3 -m unittest tests.test_up_app_logs"""
 import argparse
 import importlib.util
 import os
+import plistlib
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -102,36 +104,52 @@ class AppLogs(unittest.TestCase):
         ):
             self.already("lean", True)
 
-    def refused(self, variant: str, *typed: str) -> Fail:
-        """what `frostline --device d1 up TYPED` answers while the app is up"""
-        a = argparse.Namespace(
-            target=typed[0], app_logs="--app-logs" in typed, no_wait=False
+    def refused(self, variant: str, bundle_id: str, *typed: str) -> Fail:
+        """what `frostline --device d1 up TYPED` answers while com.example.demo is up; the core hands the app over as a path"""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        app = Path(folder.name) / "Any.app"
+        app.mkdir()
+        (app / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": bundle_id})
         )
-        a._typed_argv = list(typed)
+        a = argparse.Namespace(
+            target=None,
+            app=str(app),
+            app_logs="--app-logs" in typed,
+            no_wait=False,
+            _typed_argv=list(typed),
+        )
+        host = self.host(variant)
+        host.H.app_info = H.app_info
         intent = up_effects.LaunchIntent(
             None, None, None, float("inf"), 0, None, {}, {}
         )
         with self.assertRaises(Fail) as got:
-            up_effects.reserve_launch(a, self.host(variant), intent)
+            up_effects.reserve_launch(a, host, intent)
         return got.exception
 
     def test_at_the_command_line_the_refusal_names_the_one_command(self) -> None:
-        no = self.refused("lean", "Demo", "--minutes", "9", "--app-logs")
+        no = self.refused(
+            "lean", "com.example.demo", "My Demo", "--minutes", "9", "--app-logs"
+        )
         self.assertEqual(
             no.message,
             "Demo is up on device d1 without its log lines, and only a launch turns them on. End it and start it with --app-logs.",
         )
         self.assertEqual(
             no.fields["next"],
-            "frostline --device d1 down && frostline --device d1 up Demo --minutes 9 --app-logs",
+            "frostline --device d1 down && frostline --device d1 up 'My Demo' --minutes 9 --app-logs",
         )
-        for variant, typed in (
-            ("lean", ("Demo",)),  # nothing about log lines was asked
-            ("lean+applogs", ("Demo", "--app-logs")),  # it has them
-            ("lean", ("Other", "--app-logs")),  # another app holds the device
+        for variant, bundle_id, typed in (
+            ("lean", "com.example.demo", ("Demo",)),  # no log lines were asked for
+            ("lean+applogs", "com.example.demo", ("Demo", "--app-logs")),  # it has them
+            ("lean", "com.example.other", ("Other", "--app-logs")),  # another app's
         ):
             with self.subTest(variant=variant, typed=typed):
-                self.assertNotIn("log lines", self.refused(variant, *typed).message)
+                no = self.refused(variant, bundle_id, *typed)
+                self.assertNotIn("log lines", no.message)
+                self.assertEqual(no.fields["next"], "frostline --device d1 down")
 
 
 if __name__ == "__main__":

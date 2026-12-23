@@ -186,21 +186,6 @@ def _label_lock(label: str | None, host: Host) -> Generator[int | None]:
         os.close(fd)
 
 
-def _same_app(a: argparse.Namespace, host: Host, session: dict[str, Any]) -> bool:
-    """the app this call names is the one that runs"""
-    app = session.get("app") or {}
-    path = host._resolve_caller_app(a, a.target) if a.target else None
-    requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
-    if requested:
-        return bool(requested == app.get("bundle_id"))
-    running = host._holder(host.DEVICE, session)["app"]
-    names = (running, app.get("display"), app.get("bundle_id"))
-    return bool(
-        a.target
-        and any(name and host.H.norm(a.target) == host.H.norm(name) for name in names)
-    )
-
-
 def _wants_log_lines(a: argparse.Namespace, session: dict[str, Any]) -> bool:
     """--app-logs is asked of an app that runs without it: only a launch turns the log lines on"""
     return getattr(a, "app_logs", False) and "applogs" not in (
@@ -218,8 +203,20 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         and not session["standby"].get("claimed_at")
     ):
         return None
+    app = session.get("app") or {}
     running = host._holder(host.DEVICE, session)["app"]
-    if not _same_app(a, host, session):
+    target = a.target
+    path = host._resolve_caller_app(a, target) if target else None
+    requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
+    if requested:
+        same_app = requested == app.get("bundle_id")
+    else:
+        names = (running, app.get("display"), app.get("bundle_id"))
+        same_app = bool(
+            target
+            and any(name and host.H.norm(target) == host.H.norm(name) for name in names)
+        )
+    if not same_app:
         raise host.Fail(
             "busy", f"{running} is already running on this device.", running_app=running
         )
@@ -533,7 +530,9 @@ def reserve_launch(
         nxt = host._next_down(h)
         if not host.DEVICE:
             nxt = host.busy_next()
-        if _wants_log_lines(a, s) and _same_app(a, host, s):
+        app = host.H.app_info(a.app) if getattr(a, "app", None) else None
+        up_now = (s.get("app") or {}).get("bundle_id")
+        if _wants_log_lines(a, s) and app and app["bundle_id"] == up_now:
             where = f" on device {host.DEVICE}" if host.DEVICE else ""
             raise host.Fail(
                 "busy",
