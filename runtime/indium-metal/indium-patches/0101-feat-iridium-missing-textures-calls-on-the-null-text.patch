@@ -1,0 +1,429 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 23 Dec 2026 03:53:12 +0000
+Subject: [PATCH] feat(iridium): missing textures: calls on the null texture,
+ choices between textures, is_null_texture of an argument
+
+Three forms a Metal compiler leaves when one function serves shaders with and without a texture were refused, and the
+function was left out of its library:
+- a texture call on air.get_null_texture_<dim>() itself: zero, and is_null_texture is true;
+- a phi or select between texture arguments without a null texture among them ("pointer phi over a constant pointer"):
+  0065's rewrite to an index now takes it when every use is a texture call, and an undef input, which structurizecfg
+  gives the paths that do not use the value, counts as no texture;
+- air.is_null_texture_<dim> of an argument: an unbound texture is a null descriptor, whose size is zero.
+
+Test: test/storage-texture-forms (hand-written AIR).
+---
+ src/iridium/air.cpp                           |  81 ++++++++++-
+ .../shadersrc/storage-texture-forms.ll        | 101 ++++++++++++++
+ .../storage-texture-forms.cpp                 | 128 ++++++++++++++++++
+ 3 files changed, 303 insertions(+), 7 deletions(-)
+ create mode 100644 test/storage-texture-forms/shadersrc/storage-texture-forms.ll
+ create mode 100644 test/storage-texture-forms/storage-texture-forms.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index e6be4f8..384c4e6 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -316,7 +316,7 @@ static unsigned lowerTexturePointerLoads(LLVMValueRef function) {
+ // becomes index == 0. Only groups whose leaves are texture arguments and null textures, with at least one null texture, and whose
+ // other users are air.* calls taking the value as their first operand only, are rewritten; anything else is left (refused by
+ // name as before). Kill switch FROSTLINE_IRIDIUM_TEXTURE_PHI=0.
+-static unsigned lowerNullTextureChoices(LLVMValueRef function) {
++static unsigned lowerTextureChoices(LLVMValueRef function) {
+ 	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_TEXTURE_PHI"); return !(v && !strcmp(v, "0")); }();
+ 	if (!on || !function) return 0;
+ 	auto calleeName = [](LLVMValueRef call) -> std::string_view {
+@@ -326,6 +326,8 @@ static unsigned lowerNullTextureChoices(LLVMValueRef function) {
+ 		return name ? std::string_view(name, len) : std::string_view();
+ 	};
+ 	auto isNullTexture = [&](LLVMValueRef v) { return calleeName(v).rfind("air.get_null_texture_", 0) == 0; };
++	// structurizecfg gives a phi undef on the paths that do not use it: index 0, like the null texture
++	auto isNone = [&](LLVMValueRef v) { return isNullTexture(v) || DynamicLLVM::LLVMIsUndef(v); };
+ 	auto isTexturePointer = [](LLVMValueRef v) {
+ 		auto t = DynamicLLVM::LLVMTypeOf(v);
+ 		return DynamicLLVM::LLVMGetTypeKind(t) == LLVMPointerTypeKind && DynamicLLVM::LLVMGetPointerAddressSpace(t) == 1;
+@@ -339,6 +341,40 @@ static unsigned lowerNullTextureChoices(LLVMValueRef function) {
+ 		}
+ 		return in;
+ 	};
++	// a texture call on the null texture itself (MEASURED: a light's gobo that one entry point does not have, passed to a
++	// function shared with those that do): zero, and air.is_null_texture is true
++	unsigned direct = 0;
++	{
++		std::vector<LLVMValueRef> onNull;
++		for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++			for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++				auto name = calleeName(inst);
++				if (name.rfind("air.", 0) != 0 || name.find("_texture") == std::string_view::npos || name.rfind("air.get_null_texture_", 0) == 0) continue;
++				if (DynamicLLVM::LLVMGetNumOperands(inst) > 1 && isNullTexture(DynamicLLVM::LLVMGetOperand(inst, 0))) onNull.push_back(inst);
++			}
++		for (auto call: onNull) {
++			auto type = DynamicLLVM::LLVMTypeOf(call);
++			if (calleeName(call).rfind("air.is_null_texture", 0) == 0) {
++				DynamicLLVM::LLVMReplaceAllUsesWith(call, DynamicLLVM::LLVMConstInt(type, 1, false));
++			} else if (DynamicLLVM::LLVMGetTypeKind(type) == LLVMStructTypeKind) {
++				std::vector<LLVMValueRef> extracts; bool plain = true;
++				for (auto use = DynamicLLVM::LLVMGetFirstUse(call); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++					auto e = DynamicLLVM::LLVMGetUser(use);
++					if (!DynamicLLVM::LLVMIsAInstruction(e) || DynamicLLVM::LLVMGetInstructionOpcode(e) != LLVMExtractValue) { plain = false; break; }
++					extracts.push_back(e);
++				}
++				if (!plain) continue;
++				for (auto e: extracts) {
++					DynamicLLVM::LLVMReplaceAllUsesWith(e, DynamicLLVM::LLVMConstNull(DynamicLLVM::LLVMTypeOf(e)));
++					DynamicLLVM::LLVMInstructionEraseFromParent(e);
++				}
++			} else if (DynamicLLVM::LLVMGetTypeKind(type) != LLVMVoidTypeKind) {
++				DynamicLLVM::LLVMReplaceAllUsesWith(call, DynamicLLVM::LLVMConstNull(type));
++			}
++			DynamicLLVM::LLVMInstructionEraseFromParent(call);
++			++direct;
++		}
++	}
+ 	// candidates: pointer phis/selects in address space 1 whose inputs are arguments, null textures or other candidates
+ 	std::set<LLVMValueRef> cands;
+ 	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
+@@ -351,11 +387,11 @@ static unsigned lowerNullTextureChoices(LLVMValueRef function) {
+ 		for (auto it = cands.begin(); it != cands.end(); ) {
+ 			bool ok = true;
+ 			for (auto v: choiceInputs(*it))
+-				if (!(isNullTexture(v) || DynamicLLVM::LLVMGetValueKind(v) == LLVMArgumentValueKind || cands.count(v))) ok = false;
++				if (!(isNone(v) || DynamicLLVM::LLVMGetValueKind(v) == LLVMArgumentValueKind || cands.count(v))) ok = false;
+ 			if (!ok) { it = cands.erase(it); changed = true; } else ++it;
+ 		}
+ 	}
+-	if (cands.empty()) return 0;
++	if (cands.empty()) return direct;
+ 	// group the candidates (connected through each other), check leaves and users per group
+ 	std::map<LLVMValueRef, int> group; int groups = 0;
+ 	for (auto c: cands) {
+@@ -369,7 +405,7 @@ static unsigned lowerNullTextureChoices(LLVMValueRef function) {
+ 		}
+ 		++groups;
+ 	}
+-	unsigned rewritten = 0;
++	unsigned rewritten = direct;
+ 	auto context = DynamicLLVM::LLVMGetTypeContext(DynamicLLVM::LLVMTypeOf(function));
+ 	auto i32 = DynamicLLVM::LLVMInt32TypeInContext(context);
+ 	for (int g = 0; g < groups; ++g) {
+@@ -401,12 +437,14 @@ static unsigned lowerNullTextureChoices(LLVMValueRef function) {
+ 			}
+ 			if (!ok) break;
+ 		}
+-		if (!ok || !hasNull || leaves.empty()) continue;
++		// without a null texture the arguments could be buffers: every use must be a texture call
++		bool textures = !calls.empty() && std::all_of(calls.begin(), calls.end(), [&](LLVMValueRef c) { return calleeName(c).find("_texture_") != std::string_view::npos; });
++		if (!ok || !(hasNull || textures) || leaves.empty()) continue;
+ 		// the index of each member: same shape, 0 for a null texture, k for leaves[k - 1]
+ 		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
+ 		std::map<LLVMValueRef, LLVMValueRef> index;
+ 		auto leafIndex = [&](LLVMValueRef v) -> LLVMValueRef {
+-			if (isNullTexture(v)) return DynamicLLVM::LLVMConstInt(i32, 0, false);
++			if (isNone(v)) return DynamicLLVM::LLVMConstInt(i32, 0, false);
+ 			auto it = std::find(leaves.begin(), leaves.end(), v);
+ 			if (it != leaves.end()) return DynamicLLVM::LLVMConstInt(i32, (unsigned long long)(it - leaves.begin() + 1), false);
+ 			return index.at(v);
+@@ -497,6 +535,21 @@ static unsigned lowerNullTextureChoices(LLVMValueRef function) {
+ 	return rewritten;
+ }
+ 
++// lowerTextureChoices, then the null textures nobody uses any more go
++static unsigned lowerNullTextureChoices(LLVMValueRef function) {
++	unsigned n = lowerTextureChoices(function);
++	std::vector<LLVMValueRef> unused;
++	for (auto bb = function ? DynamicLLVM::LLVMGetFirstBasicBlock(function) : nullptr; bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			if (!DynamicLLVM::LLVMIsACallInst(inst) || DynamicLLVM::LLVMGetFirstUse(inst)) continue;
++			size_t len = 0;
++			const char* name = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(inst), &len);
++			if (name && std::string_view(name, len).rfind("air.get_null_texture_", 0) == 0) unused.push_back(inst);
++		}
++	for (auto inst: unused) DynamicLLVM::LLVMInstructionEraseFromParent(inst);
++	return n;
++}
++
+ // lab 3 v82 (Iridium 0049): llvm.memcpy of a constant length into a local object (an alloca, directly or through a constant i8
+ // GEP) from any pointer: one typed load from the source at each copied scalar leaf's byte offset, stored into that leaf
+ // (MEASURED: Bevy's PBR fragment copies 24 bytes of its View constant buffer into a local { float, float, float, [12 x i8] }).
+@@ -4310,6 +4363,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	// lab 3 v79: air.get_num_mip_levels_texture_<dim>(texture): OpImageQueryLevels (RealityKit's fsRealityPbr)
+ 	bool levels = name.rfind("air.get_num_mip_levels_texture_", 0) == 0;
+ 	// webgl lane: air.get_num_samples_texture_2d_ms(texture) / _depth_2d_ms: OpImageQuerySamples
++	bool isNull = name.rfind("air.is_null_texture_", 0) == 0;
+ 	bool samples = name == "air.get_num_samples_texture_2d_ms" || name == "air.get_num_samples_depth_2d_ms" ||
+ 		name == "air.get_num_samples_texture_2d_ms_array";
+ 	// lab 3 v52: gather. The one call shape measured (Rive's library in Habo, LLVM 19 disassembly):
+@@ -4324,7 +4378,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	bool gatherDepth = name.substr(0, 25) == "air.gather_depth_2d.v4f32";
+ 	bool gather = name.substr(0, 26) == "air.gather_texture_2d.v4f1" || name.substr(0, 26) == "air.gather_texture_2d.v4f3" ||
+ 		name.substr(0, 26) == "air.gather_texture_2d.v4i3" || name.substr(0, 26) == "air.gather_texture_2d.v4i1" || gatherDepth;
+-	if (!sample && !read && !write && !width && !height && !depthSize && !arraySize && !gather && !levels && !samples) {
++	if (!sample && !read && !write && !width && !height && !depthSize && !arraySize && !gather && !levels && !samples && !isNull) {
+ 		return false;
+ 	}
+ 
+@@ -4430,6 +4484,19 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		return true;
+ 	}
+ 
++	if (isNull) {
++		// is an argument's texture nil? An unbound one is a null descriptor, whose size is zero (VK_EXT_robustness2)
++		builder.requireCapability(Capability::ImageQuery);
++		unsigned sizeDims = (imageType.imageDimensionality == Dim::eCube ? 2 : dims) + (arrayed ? 1 : 0);
++		auto sizeType = sizeDims == 1 ? int32Type : builder.declareType(Type(Type::VectorTag {}, sizeDims, int32Type));
++		auto sizes = storage || multisampled ? builder.encodeOp(Opcode::ImageQuerySize, sizeType, { image })
++			: builder.encodeOp(Opcode::ImageQuerySizeLod, sizeType, { image, builder.declareConstantScalar<int32_t>(0) });
++		builder.setResultType(sizes, sizeType);
++		auto across = sizeDims == 1 ? sizes : builder.encodeCompositeExtract(int32Type, sizes, { 0u });
++		resID = builder.encodeOp(Opcode::IEqual, builder.declareType(Type(Type::BooleanTag {})), { across, builder.declareConstantScalar<int32_t>(0) });
++		return true;
++	}
++
+ 	if (samples) {
+ 		if (!multisampled) throw ImpossibleResultID("sample count of a texture that is not multisampled");
+ 		builder.requireCapability(Capability::ImageQuery);
+diff --git a/test/storage-texture-forms/shadersrc/storage-texture-forms.ll b/test/storage-texture-forms/shadersrc/storage-texture-forms.ll
+new file mode 100644
+index 0000000..dfee7a7
+--- /dev/null
++++ b/test/storage-texture-forms/shadersrc/storage-texture-forms.ll
+@@ -0,0 +1,101 @@
++; Hand-written AIR (no Apple compiler or binary): what kernels do with missing textures. storage-texture-forms.cpp
++; runs every kernel and compares each result with the value computed there.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx13.0.0"
++
++; the null texture itself: out[2 id] = its red + 7, out[2 id + 1] = is_null_texture
++define void @null_texture(ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %t = call ptr addrspace(1) @air.get_null_texture_2d()
++  %c = insertelement <2 x i32> zeroinitializer, i32 %id, i64 0
++  %r = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) null, <2 x i32> %c, <2 x i32> zeroinitializer, i32 0, i32 0)
++  %v = extractvalue { <4 x float>, i8 } %r, 0
++  %x = extractelement <4 x float> %v, i64 0
++  %y = fadd float %x, 7.000000e+00
++  %yi = fptoui float %y to i32
++  %null = call i1 @air.is_null_texture_2d(ptr addrspace(1) %t)
++  %ni = zext i1 %null to i32
++  %b = shl i32 %id, 1
++  %b1 = or i32 %b, 1
++  %i0 = zext i32 %b to i64
++  %i1 = zext i32 %b1 to i64
++  %p0 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %i0
++  %p1 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %i1
++  store i32 %yi, ptr addrspace(1) %p0, align 4
++  store i32 %ni, ptr addrspace(1) %p1, align 4
++  ret void
++}
++
++; out[id] = is_null_texture(first) | is_null_texture(second) << 1: arguments the program bound or left out
++define void @null_arguments(ptr addrspace(1) nocapture readonly %first, ptr addrspace(1) nocapture readonly %second, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %a = call i1 @air.is_null_texture_2d(ptr addrspace(1) %first)
++  %b = call i1 @air.is_null_texture_2d(ptr addrspace(1) %second)
++  %ai = zext i1 %a to i32
++  %bi = zext i1 %b to i32
++  %bs = shl i32 %bi, 1
++  %both = or i32 %ai, %bs
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %both, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; out[id] = (id odd ? first : second).read((id, 0)).r * 1000, with an input that is not used on its path
++define void @chosen_texture(ptr addrspace(1) nocapture readonly %first, ptr addrspace(1) nocapture readonly %second, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %idx
++  %past = icmp ugt i32 %id, 1000
++  br i1 %past, label %join, label %choose
++choose:
++  %bit = and i32 %id, 1
++  %odd = icmp ne i32 %bit, 0
++  %t = select i1 %odd, ptr addrspace(1) %first, ptr addrspace(1) %second
++  br label %join
++join:
++  %u = phi ptr addrspace(1) [ undef, %entry ], [ %t, %choose ]
++  br i1 %past, label %end, label %read
++read:
++  %c = insertelement <2 x i32> zeroinitializer, i32 %id, i64 0
++  %r = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %u, ptr addrspace(2) null, <2 x i32> %c, <2 x i32> zeroinitializer, i32 0, i32 0)
++  %v = extractvalue { <4 x float>, i8 } %r, 0
++  %x = extractelement <4 x float> %v, i64 0
++  %m = fmul float %x, 1.000000e+03
++  %mi = fptoui float %m to i32
++  store i32 %mi, ptr addrspace(1) %p, align 4
++  br label %end
++end:
++  ret void
++}
++
++declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
++declare ptr addrspace(1) @air.get_null_texture_2d()
++declare i1 @air.is_null_texture_2d(ptr addrspace(1))
++
++attributes #0 = { nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!11, !12, !13}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 5, i32 0}
++!2 = !{!"Metal", i32 3, i32 0, i32 0}
++!3 = !{}
++
++
++!11 = !{ptr @null_texture, !3, !30}
++!30 = !{!31, !32}
++!31 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!32 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++
++!12 = !{ptr @null_arguments, !3, !40}
++!13 = !{ptr @chosen_texture, !3, !40}
++!40 = !{!41, !42, !43, !44}
++!41 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read", !"air.arg_type_name", !"texture2d<float, read>", !"air.arg_name", !"first"}
++!42 = !{i32 1, !"air.texture", !"air.location_index", i32 1, i32 1, !"air.read", !"air.arg_type_name", !"texture2d<float, read>", !"air.arg_name", !"second"}
++!43 = !{i32 2, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!44 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++
+diff --git a/test/storage-texture-forms/storage-texture-forms.cpp b/test/storage-texture-forms/storage-texture-forms.cpp
+new file mode 100644
+index 0000000..80072c3
+--- /dev/null
++++ b/test/storage-texture-forms/storage-texture-forms.cpp
+@@ -0,0 +1,128 @@
++// Copyright (C) 2026 Frostline
++//
++// Runs the kernels of storage-texture-forms.ll on the default device and compares every result with the value computed here:
++// the null texture itself, arguments the
++// program left out, and a choice between two textures.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "storage-texture-forms.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <functional>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++
++void report(bool ok, const std::string& what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++void check(const std::string& what, const std::function<bool()>& body) {
++	try {
++		report(body(), what);
++	} catch (const std::exception& e) {
++		report(false, what + ": " + e.what());
++	}
++}
++
++constexpr size_t count = 8;
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	if (Indium::copyAllDevices().empty()) {
++		std::printf("SKIP no device\n");
++		Indium::finit();
++		return 0;
++	}
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> polling { true };
++		std::thread poll([&]() { while (polling) device->pollEvents(100000000); });
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(storage_texture_forms_metallib, storage_texture_forms_metallib_len);
++		report(library != nullptr, "the library loads");
++
++		auto dispatch = [&](const char* kernel, const std::function<void(Indium::ComputeCommandEncoder*)>& bind) {
++			auto pipeline = device->newComputePipelineState(library->newFunction(kernel));
++			if (!pipeline) throw std::runtime_error(std::string(kernel) + " did not load");
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			bind(encoder.get());
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { count, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++		};
++		auto texture = [&](Indium::PixelFormat format) {
++			Indium::TextureDescriptor d {};
++			d.textureType = Indium::TextureType::e2D;
++			d.pixelFormat = format;
++			d.width = count;
++			d.height = 1;
++			d.usage = Indium::TextureUsage::ShaderRead | Indium::TextureUsage::ShaderWrite;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			return device->newTexture(d);
++		};
++		auto words = [&](size_t n) { std::vector<uint32_t> v(n, 0xA5A5A5A5u); return device->newBuffer(v.data(), n * 4, Indium::ResourceOptions::StorageModeShared); };
++		auto region = [](size_t w, size_t h) { return Indium::Region { { 0, 0, 0 }, { w, h, 1 } }; };
++
++		if (library) {
++			check("the null texture reads as zero and says that it is null", [&] {
++				auto out = words(2 * count);
++				dispatch("null_texture", [&](Indium::ComputeCommandEncoder* e) { e->setBuffer(out, 0, 0); });
++				auto got = static_cast<const uint32_t*>(out->contents());
++				bool ok = true;
++				for (size_t i = 0; i < count; ++i) ok = ok && got[2 * i] == 7 && got[2 * i + 1] == 1;
++				return ok;
++			});
++
++			for (uint32_t missing = 0; missing < 4; ++missing) check("is_null_texture of two arguments, left out: " + std::to_string(missing), [&] {
++				auto out = words(count);
++				auto t = texture(Indium::PixelFormat::RGBA8Unorm);
++				dispatch("null_arguments", [&](Indium::ComputeCommandEncoder* e) {
++					if (!(missing & 1)) e->setTexture(t, 0);
++					if (!(missing & 2)) e->setTexture(t, 1);
++					e->setBuffer(out, 0, 0);
++				});
++				uint32_t got = *static_cast<const uint32_t*>(out->contents());
++				if (got != missing) std::printf("  got %u, expected %u\n", got, missing);
++				return got == missing;
++			});
++
++			check("a choice between two textures", [&] {
++				float a[count * 4] = {}, b[count * 4] = {};
++				for (size_t i = 0; i < count; ++i) { a[4 * i] = 1.0f + i; b[4 * i] = 101.0f + i; }
++				auto first = texture(Indium::PixelFormat::RGBA32Float), second = texture(Indium::PixelFormat::RGBA32Float);
++				first->replaceRegion(region(count, 1), 0, a, sizeof(a));
++				second->replaceRegion(region(count, 1), 0, b, sizeof(b));
++				auto out = words(count);
++				dispatch("chosen_texture", [&](Indium::ComputeCommandEncoder* e) { e->setTexture(first, 0); e->setTexture(second, 1); e->setBuffer(out, 0, 0); });
++				bool ok = true;
++				for (size_t i = 0; i < count; ++i) {
++					uint32_t got = static_cast<const uint32_t*>(out->contents())[i], want = static_cast<uint32_t>((i & 1 ? 1 + i : 101 + i) * 1000);
++					if (got != want) { std::printf("  %zu: %u, expected %u\n", i, got, want); ok = false; }
++				}
++				return ok;
++			});
++		}
++		polling = false;
++		device->wakeupEventLoop();
++		poll.join();
++	}
++	Indium::finit();
++	std::printf("%u failures\n", failures);
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+
