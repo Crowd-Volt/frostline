@@ -41,11 +41,16 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if s, ok := host.(interface{ ServeWarning() string }); ok { // a host that reads where this account's serve listens
 		serveWarning = s.ServeWarning
 	}
+	var cutInstall func() (saw, fix string)
+	if i, ok := host.(interface{ CutInstall() (saw, fix string) }); ok { // a host that reads the installer's mark
+		cutInstall = i.CutInstall
+	}
 	return &Reads{
 		Price:        price,
 		Load:         sample,
 		LoadNow:      now,
 		ServeWarning: serveWarning,
+		CutInstall:   cutInstall,
 		atStart:      atStart,
 		AppSeen:      seen,
 		Sessions:     host.Sessions,

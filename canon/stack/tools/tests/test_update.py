@@ -698,38 +698,47 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         # root's own copy of the kit archive is what installs
         self.assertTrue(self.handed[1][4].endswith("/kit.tar"))
 
-    def test_a_rollback_after_an_update_that_never_switched_keeps_the_kit(self) -> None:
-        """MEASURED 12-23: the update was killed before the link moved, and --rollback went to the kit before the active one"""
+    def test_a_rollback_after_an_install_that_was_cut_off(self) -> None:
+        """MEASURED 12-23: an update was killed before the link moved, and --rollback went to the kit before the active one. A rollback that
+        was cut after its switch went the other way the second time."""
         self.answer(0)
-        top = self.home.parent
-        lock = top / "core-switch.lock"
-        active = os.path.realpath(self.home)
-        before = os.path.realpath(str(self.home) + "-kits/prev")
-        name = "frostline-switch-7-"
-        at_work = top / (name + os.path.basename(active))
+        kits = Path(str(self.home) + "-kits")
+        active = os.path.basename(os.path.realpath(self.home))
+        before = os.path.basename(os.path.realpath(kits / "prev"))
+        gone, at_work = kits.parent / "gone", kits.parent / "at-work"
         at_work.mkdir()
-        for leads_to, target in (
-            # broke off, and the kit it began with is active
-            (top / "gone" / at_work.name, active),
-            # broke off after the link moved, whatever the units say: back to the kit it began with
-            (top / "gone" / (name + os.path.basename(before)), before),
+        for start, to, by, runs, goes, words in (
+            # an update from the active kit that never switched: the active kit stays
+            (active, "other", "other", gone, active, "before it switched"),
+            # an update that switched: back to the kit it began with, as ever
+            (before, active, active, gone, before, ""),
+            # a rollback that switched already: the second one finishes it
+            (before, active, before, gone, active, "finished it"),
+            # a rollback that never switched
+            (active, before, active, gone, before, ""),
+            # the same kit once more
+            (active, active, active, gone, before, ""),
             # an installer is at work: it refuses by its own lock
-            (at_work, before),
-            # a link of another kind
-            (top / "gone", before),
-            # nothing broke off
-            (None, before),
+            (active, "other", "other", at_work, before, ""),
+            # another kit is active since then
+            ("other", "another", "another", gone, before, ""),
+            # nothing was cut off
+            (None, "", "", gone, before, ""),
         ):
-            lock.unlink(missing_ok=True)
-            if leads_to:
-                lock.symlink_to(leads_to)
+            (kits / FU.UNFINISHED).unlink(missing_ok=True)
+            if start:
+                mark = {"from": start, "to": to, "by": by, "runs": str(runs)}
+                (kits / FU.UNFINISHED).write_text(json.dumps(mark))
             self.handed.clear()
-            with unittest.mock.patch.object(FU, "SWITCH_LOCK", str(lock)):
-                out = self.update(rollback=True)
+            out = self.update(rollback=True)
             handed = self.handed[0]
-            self.assertEqual(handed[handed.index("--kit") + 1], target)
-            self.assertEqual("broke off" in str(out["note"]), target == active)
-            self.assertEqual("broke off" in FU.words(out)[0], target == active)
+            case = (start, to, by, str(runs))
+            self.assertEqual(
+                handed[handed.index("--kit") + 1], str(kits.resolve() / goes), case
+            )
+            self.assertIn(words, str(out["note"]), case)
+            self.assertEqual("broke off" in str(out["note"]), bool(words), case)
+            self.assertEqual("broke off" in FU.words(out)[0], bool(words), case)
 
     def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
         self,

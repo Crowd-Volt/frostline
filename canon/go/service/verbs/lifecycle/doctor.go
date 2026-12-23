@@ -49,6 +49,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addLoad(ctx, res)
 	h.addPool(res, c.Env)
 	h.addRelease(ctx, res)
+	h.addCutInstall(res)
 	h.addServe(res)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
@@ -194,6 +195,23 @@ func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
 	checks, _ := res["checks"].([]any)
 	res["checks"] = append(checks, row)
 	if row["status"] == "warn" && res["status"] == "ok" {
+		res["status"] = "warn"
+	}
+}
+
+// addCutInstall warns when the last install did not finish (an agent's time limit, a power cut, a step that failed): the kit may be in and its
+// phones start all the same, while its self-test, its views or the removal of older caches never ran.
+func (h *Doctor) addCutInstall(res map[string]any) {
+	if h.CutInstall == nil {
+		return
+	}
+	saw, fix := h.CutInstall()
+	if saw == "" {
+		return
+	}
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, map[string]any{"name": "last install", "status": "warn", "saw": saw, "fix": fix})
+	if res["status"] == "ok" {
 		res["status"] = "warn"
 	}
 }

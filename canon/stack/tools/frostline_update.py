@@ -975,18 +975,31 @@ def previous_kit(home: str | Path) -> tuple[Path, bool]:
     return Path(str(home) + '.prev'), False
 
 
-SWITCH_LOCK = '/etc/frostline/core-switch.lock'   # install.sh CORE_HOLD_SH: a link that leads nowhere once its installer is gone
+UNFINISHED = '.unfinished'   # install.sh CORE_HOLD_SH writes it into PREFIX-kits: {from, to, by: kit folders, runs: a folder in /run}
 
 
-def broke_off_before_the_switch(home: str | Path) -> bool:
-    """an update was killed (a power cut, `kill -9`) while it held the core, and the active kit is still the one it began with"""
-    if os.path.exists(SWITCH_LOCK):
-        return False
+def unfinished_install(home: str | Path) -> dict[str, str] | None:
+    """The install that was cut off here between the stop of the core and its end (a power cut, `kill -9`): {from, to, by}, `by` the kit
+    whose installer it was. None when the last one came to its end, when one is at work, or when another kit is active than those two."""
     try:
-        began = re.fullmatch(r'frostline-switch-[0-9]+-(.+)', os.path.basename(os.readlink(SWITCH_LOCK)))
-    except OSError:
-        return False
-    return began is not None and began[1] == os.path.basename(os.path.realpath(home))
+        mark = json.loads((Path(str(home) + '-kits') / UNFINISHED).read_text())
+        said = {k: str(mark[k]) for k in ('from', 'to', 'by', 'runs')}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if os.path.isdir(said.pop('runs')) or os.path.basename(os.path.realpath(home)) not in (said['from'], said['to']):
+        return None
+    return said
+
+
+def rollback_to(home: str | Path, prev: Path) -> tuple[Path, str]:
+    """(the kit `--rollback` goes to, why it is another than PREFIX-kits/prev): after a cut the active and the previous kit alone do not say it"""
+    cut, kits = unfinished_install(home), Path(str(home) + '-kits')
+    if cut and cut['from'] != cut['to']:
+        if cut['by'] == cut['from'] and (kits / cut['to']).is_dir():   # a rollback: MEASURED 12-23, the second one went the other way
+            return kits / cut['to'], 'finished' if os.path.realpath(home) == str(kits / cut['to']) else ''
+        if cut['by'] != cut['from'] and os.path.basename(os.path.realpath(home)) == cut['from']:
+            return Path(os.path.realpath(home)), 'stays'   # MEASURED 12-23: it went to the kit before the active one, two back from the update
+    return Path(os.path.realpath(prev)), ''
 
 
 def killed_copies_go(folder: str = '/var/tmp') -> None:
@@ -1064,10 +1077,12 @@ def installed_update(a, home):
             raise UpdateError('this install keeps its previous kit as %s.prev (an unversioned kit); install a kit once to move to versioned kits' % home)
         # REVIEW-1430 F4: the active kit's installer re-activates the previous kit's directory (no unpack): it flips PREFIX, prunes
         # what nothing uses and restarts the core. Running devices keep their kit.
-        target, note = os.path.realpath(prev), None
-        if broke_off_before_the_switch(home):   # MEASURED 12-23: --rollback went to the kit before the active one, two back from the update
-            note = f'the last update broke off before it switched, so {frm} stays; frostline update --rollback once more goes to {to}'
-            target, to = os.path.realpath(home), frm
+        goes_to, why = rollback_to(home, prev)
+        target, note = str(goes_to), None
+        if why:
+            note = (f'the last update broke off before it switched, so {frm} stays; frostline update --rollback once more goes to {to}' if why == 'stays'
+                    else f'the last rollback broke off after it switched, so this one finished it; frostline update --rollback once more goes to {to}')
+            to = _kit_label(target)
         argv = ['bash', os.path.join(os.path.realpath(home), 'install/install.sh'), '--yes', '--kit', target, '--keep-prev',
                 '--prefix', str(home), '--user', _account()]
         if getattr(a, 'no_warm', False):

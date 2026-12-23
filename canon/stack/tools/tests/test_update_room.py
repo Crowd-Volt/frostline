@@ -411,6 +411,8 @@ class Installer(unittest.TestCase):
                 if link:
                     (top / "active").symlink_to(top / "kits" / link)
                 lock.touch()
+                mark = top / "kits/.unfinished"
+                mark.write_text("mine\n")
                 asked = top / "asked"
                 asked.write_text("")
                 was = f"{d}/active" if legacy else f"{d}/kits/old" if link else ""
@@ -420,6 +422,13 @@ class Installer(unittest.TestCase):
                 self.assertEqual(lock.exists(), not goes, case)
                 started = asked.read_text() == "start frostline-core.socket\n"
                 self.assertEqual(started, goes, case)
+                # the mark of this install goes with it, and one that was there before is there again
+                self.assertEqual(mark.exists(), not goes, case)
+                if goes:
+                    lock.touch()
+                    head = f"CORE_HELD={held} LEGACY={legacy} old_kit={was} MARK_BEFORE=earlier\n"
+                    bash(head + script)
+                    self.assertEqual(mark.read_text(), "earlier\n", case)
         # it counts from the hold until the units of the new kit are in
         held_at = INSTALL.index('CORE_HELD=1; fi\ndoit "Hold the Frostline core')
         self.assertIn(
