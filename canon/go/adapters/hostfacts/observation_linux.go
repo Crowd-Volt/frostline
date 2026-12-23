@@ -91,7 +91,18 @@ func (s *ObservationSession) checkHost(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("recheck host observation session: %w", err)
 	}
-	if current != s.session {
+	if current == s.session {
+		return nil
+	}
+	// The supervisor writes how an app ended when it has found out, and that can be after `relaunch` has put the next app in its
+	// place and said ready (MEASURED 2026-12-23: in the same second, and the tap that was reading the screen ended with
+	// "the device session changed"). Only the exit of the app on the screen changes what is read here.
+	rest := current
+	rest.AppExit = s.session.AppExit
+	if rest != s.session {
+		return ctrl.ErrStale
+	}
+	if _, gone := ReadAppExit(ctx, &current); gone {
 		return ctrl.ErrStale
 	}
 	return nil
