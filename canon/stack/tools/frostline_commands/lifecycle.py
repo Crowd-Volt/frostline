@@ -967,6 +967,7 @@ def _relaunch(
         "t0": t0,
         "relaunch_s": round(home - t0, 2),
         "phases": phase,
+        "from_pid": old,  # _record_dead_app: how this one ended is no news
         "pid": new,
         "clear_state": out["clear_state"],
         "replaced": out["replaced"],
