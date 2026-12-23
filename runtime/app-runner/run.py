@@ -6011,8 +6011,9 @@ def launch_parser(config):
     ap.add_argument('--app-receipt-sha256', default=APP_RECEIPT, help='lab 2 wave 1 (P75): the app input receipt digest; default '
                     'the baseline product of the lab. A generic receipt (kind frostline-generic-simulator-app-input, written by '
                     '`frostline up --app`) names any simulator .app by its Info.plist bundle id and executable.')
-    ap.add_argument('--runtime-composition', type=Path, required=True)
-    ap.add_argument('--runtime-receipt', required=True)
+    ap.add_argument('--runtime-composition', type=Path, help='the composed runtime. Left out for a runtime that brings its own library '
+                    'cache, and only for one: it runs from its sealed layer (--runtime-base-layer)')
+    ap.add_argument('--runtime-receipt', help='with --runtime-composition: sha256 of DIR/receipt.json')
     ap.add_argument('--runtime-additions', type=Path)
     ap.add_argument('--runtime-additions-receipt')
     ap.add_argument('--runtime-base-layer', type=Path, help='lab 2 wave 1b (P77): a sealed read-only base layer of the genuine 23F77 '
@@ -6665,6 +6666,37 @@ def asked_since_pause(asked_at, last_pass, now):
     fork that is handed out rested for longer than PARK_QUIET_S), so its runner does not park at that moment"""
     return now if now - last_pass > PAUSED_S else asked_at
 _RESUME_SEEN = {}   # #1212 review 2: the resume record as far as it was read, for the failure path
+
+
+def own_cache_row(args, SRC):
+    """The descriptor's row of the library cache that this launch's runtime brings itself, by the build its sealed layer names; None
+    for a runtime whose libraries are files. Asked only when no composed runtime was given."""
+    if args.runtime_base_layer is None:
+        return None
+    receipt = args.runtime_base_layer / 'receipt.json'
+    assert sha(receipt) == args.runtime_base_layer_receipt, 'base layer receipt differs from its launch pin'
+    pins = load('runtime_pins', SRC / 'ui-runtime-inputs/runtime_pins.py')
+    return pins.OWN_CACHES.get(json.loads(receipt.read_text())['runtime_build'])
+
+
+def sealed_runtime(args):
+    """The runtime of a launch whose libraries exist only in the runtime's own cache: nothing is composed, the sealed layer is the whole
+    runtime and its inventory names every file of it. The layer itself is verified where every launch verifies it (base_layer.py)."""
+    layer = args.runtime_base_layer.resolve(strict=True)
+    inventory = json.loads((layer / 'receipt.json').read_text())['inventory_sha256']
+    return {'receipt_sha256': args.runtime_base_layer_receipt, 'manifest_sha256': inventory, 'tree': str(layer),
+            'runtime_root': str(layer / 'RuntimeRoot'), 'manifest': {}, 'composition_directory': None}
+
+
+def cached_frameworks(own_cache, cache, row, names):
+    """{name: input} of the frameworks DisplayHost opens, for a runtime that has them in its own cache only: the path is the install
+    name, which dyld answers from the cache, and the identity is the image's UUID, which the build's row must name."""
+    inputs = {}
+    for name in names:
+        install = '/System/Library/%s/%s.framework/%s' % ('Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks', name, name)
+        uuid = row['images'].get(install)
+        inputs[name] = {'path': own_cache.image(cache, install, uuid), 'uuid': uuid, 'cache': cache['uuid']}
+    return inputs
 
 
 class IntegrityRevoke:
@@ -8053,8 +8085,14 @@ def _generations(S):
             'files_max': uis_files_max, 'bytes_per_file_max': uis_file_bytes_max}
         record['uis_initialization']['outputs'] = guest_digests(guest_root(prefix), Path(prefix) / 'frames', 'uis-', uis_file_bytes_max,
                                                                 uis_files_max)
-        for framework in record['uis_initialization']['framework_inputs'].values():
-            assert sha(framework['path']) == framework['sha256']
+        inputs = record['uis_initialization']['framework_inputs']
+        if args.runtime_composition is None:   # the cache is read again: the file that was mapped still says what it said
+            row = own_cache_row(args, SRC)
+            own_cache = load('runtime_own_cache', SRC / 'ui-runtime-inputs/own_cache.py')
+            assert inputs == cached_frameworks(own_cache, own_cache.admit(base_layer['root'], row), row, inputs), 'the library cache changed'
+        else:
+            for framework in inputs.values():
+                assert sha(framework['path']) == framework['sha256']
     if record.get('resource_view') and args.textinputui_input is None:
         record['resource_view'] = view_record_after(record['resource_view'], resource_view.after, run, args.full_record)
     if record.get('runtime_additions'):
@@ -8068,9 +8106,10 @@ def _generations(S):
     for a in build['artifacts'].values():
         assert sha(a['path']) == a['sha256']
     assert sha(args.core_record) == args.core_sha256
-    command('runtime-after', [os.sys.executable, '-B', '-I', INFRA / 'ui-runtime-inputs/inputs.py',
-                             'verify', '--directory', args.runtime_composition, '--receipt', args.runtime_receipt,
-                             '--out', run / 'runtime-after.json'])
+    if args.runtime_composition is not None:   # a runtime that is not composed is its layer, checked above
+        command('runtime-after', [os.sys.executable, '-B', '-I', INFRA / 'ui-runtime-inputs/inputs.py',
+                                 'verify', '--directory', args.runtime_composition, '--receipt', args.runtime_receipt,
+                                 '--out', run / 'runtime-after.json'])
     record['status'] = 'diagnostic-complete-ui-unpassed'
 
 
@@ -8230,6 +8269,11 @@ def main(config=DEFAULT_CONFIG):
         ap.error('runtime base layer directory and receipt are required together')
     if args.runtime_base_layer is not None and args.font_input is None:
         ap.error('the runtime base layer requires the font resource view')
+    if (args.runtime_composition is None) != (args.runtime_receipt is None):
+        ap.error('composed runtime directory and receipt are required together')
+    own_row = own_cache_row(args, SRC) if args.runtime_composition is None else None
+    if args.runtime_composition is None and own_row is None:
+        ap.error('--runtime-composition and --runtime-receipt are required: only a runtime that brings its own library cache runs without')
     if (args.language is None) != (args.locale is None):
         ap.error('language and locale are required together')
     dns_args = (args.dns_sd_build, args.dns_sd_sha256, args.dns_sd_serve, args.dns_sd_serve_sha256)
@@ -8609,7 +8653,7 @@ def main(config=DEFAULT_CONFIG):
             overlay_paths = overlay.validate_images(args.dev_overlay_snapshot, overlay_doc, artifact_flags, macho)
             record['dev_overlay'] = overlay_doc
         try:   # canon4.33 goal 3: parallel cold-cache prefetch of the trees preparation walks (FROSTLINE_COLD_PREFETCH=0 = off)
-            roots = [(args.runtime_composition, False)]
+            roots = [(args.runtime_composition, False)] if args.runtime_composition is not None else []   # else: early_layer_cache's own
             if args.runtime_additions is not None:
                 roots.append((args.runtime_additions, True))
             roots.append((args.app_directory, False))
@@ -8679,7 +8723,11 @@ def main(config=DEFAULT_CONFIG):
                 verified = json.loads(out.read_text())
                 if verified.get('pass') is True and verified.get('receipt_sha256') == args.runtime_receipt:
                     record['steps'][-1]['verdict_recorded'] = _VERDICTS.tree_record('runtime-before', binding, directory, before, out.read_bytes())
-        runtime = u.selected_runtime(args, h, run, command)
+        if own_row is None:
+            runtime = u.selected_runtime(args, h, run, command)
+        else:
+            runtime = sealed_runtime(args)
+            integrity['runtime_tree'] = 'sealed:' + runtime['manifest_sha256']
         if _VERDICTS is not None:
             command = runtime_command
         record['runtime'] = {'receipt_sha256': runtime['receipt_sha256'], 'runtime_root': runtime['runtime_root']}
@@ -8903,6 +8951,11 @@ def main(config=DEFAULT_CONFIG):
             else:
                 base_layer = base_layer_module.verify(args.runtime_base_layer, args.runtime_base_layer_receipt)
             record['runtime_base_layer'] = {k: v for k, v in base_layer.items() if k != 'entries'}
+        own_cache = runtime_cache = None
+        if own_row is not None:   # its libraries are in no file: a launch without this cache stops here, with the reason
+            own_cache = load('runtime_own_cache', SRC / 'ui-runtime-inputs/own_cache.py')
+            record['own_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/own_cache.py')
+            runtime_cache = own_cache.admit(base_layer['root'], own_row)
         preparation_stage('base-authenticated')
         if args.font_input is not None:
             resource_view = load('resource_view', SRC / 'ui-runtime-inputs/resource_view.py')
@@ -9604,15 +9657,18 @@ def main(config=DEFAULT_CONFIG):
                 })
             if args.hid_delivery_transport_refusal:
                 framework_pins['BackBoardServices'] = '3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab'
-            framework_inputs = {}
+            framework_inputs, host = {}, '/Volumes/SystemRoot'   # where a process of the device sees a file of this machine
+            if runtime_cache is not None:
+                host = ''   # an install name: dyld answers it from the cache
+                framework_inputs, framework_pins = cached_frameworks(own_cache, runtime_cache, own_row, framework_pins), {}
             for name, digest in framework_pins.items():
                 directory = 'Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks'
                 path = Path(runtime['runtime_root']) / 'System/Library' / directory / (name + '.framework') / name
                 assert path.is_file() and sha(path) == digest, name + ' differs from the pinned UIS input'
                 framework_inputs[name] = {'path': str(path), 'sha256': digest, 'bytes': path.stat().st_size}
             env.update(LINUX_DISPLAY_UIS_INITIALIZATION='1',
-                       LINUX_DISPLAY_UIS_BOARD_SERVICES='/Volumes/SystemRoot' + framework_inputs['BoardServices']['path'],
-                       LINUX_DISPLAY_UIS_UIKIT_SERVICES='/Volumes/SystemRoot' + framework_inputs['UIKitServices']['path'])
+                       LINUX_DISPLAY_UIS_BOARD_SERVICES=host + framework_inputs['BoardServices']['path'],
+                       LINUX_DISPLAY_UIS_UIKIT_SERVICES=host + framework_inputs['UIKitServices']['path'])
             if args.frontboard_host_scene:
                 env['LINUX_DISPLAY_FRONTBOARD_HOST_SCENE'] = '1'
                 # lab 3 v75 (L3-0387): the initialization context names the host's legacy scene (defaultSceneToken), as
@@ -9622,7 +9678,7 @@ def main(config=DEFAULT_CONFIG):
                 record['default_scene_token'] = env.get('LINUX_DISPLAY_DEFAULT_SCENE_TOKEN', '1') != '0'
                 for name, key in {'BaseBoard': 'BASEBOARD', 'FrontBoardServices': 'FRONTBOARDSERVICES',
                                   'QuartzCore': 'QUARTZCORE', 'UIKitCore': 'UIKITCORE'}.items():
-                    env['LINUX_DISPLAY_FB_' + key] = '/Volumes/SystemRoot' + framework_inputs[name]['path']
+                    env['LINUX_DISPLAY_FB_' + key] = host + framework_inputs[name]['path']
                 if args.genuine_ca_server:
                     env['LINUX_DISPLAY_GENUINE_CA'] = '1'
                     if args.screen_scale != 1:   # lab 3 v126: DisplayHost's virtual display is WN x HN (screen_geometry.h)
@@ -9650,7 +9706,7 @@ def main(config=DEFAULT_CONFIG):
                         'actual_input': False, 'ui_credit': False}
                 if args.hid_delivery_transport_refusal:
                     env['LINUX_DISPLAY_HID_DELIVERY_REFUSAL'] = '1'
-                    env['LINUX_DISPLAY_HID_BACKBOARDSERVICES'] = '/Volumes/SystemRoot' + framework_inputs['BackBoardServices']['path']
+                    env['LINUX_DISPLAY_HID_BACKBOARDSERVICES'] = host + framework_inputs['BackBoardServices']['path']
                     record['hid_delivery_transport_refusal'] = {'requested': True, 'hid_delivery_implemented': False,
                         'service': 'BKHIDEventDeliveryManager', 'mach_name': 'com.apple.backboard.hid-services.xpc',
                         'domain': 'org.ios-linux-lab.owned-hid-delivery-refusal',
@@ -9877,7 +9933,18 @@ def main(config=DEFAULT_CONFIG):
         dyld_cache_leases = []
         dyld_cache_pending = None
         # Explicit disable dominates carry/generation switches, including direct runner callers.
-        if args.dyld_cache_root is not None and fl_switch('FROSTLINE_DYLD_CACHE', 'on') != 'off':
+        if runtime_cache is not None:   # every process maps this one: the app, the daemons, and DisplayHost with room for its hooks
+            directory = '/Volumes/SystemRoot' + runtime_cache['directory']
+            pins = load('dh_cache_pins', SRC / 'ui-runtime-inputs/dh_cache_pins.py')
+            record['dh_cache_pins_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dh_cache_pins.py')
+            env.update(LINUX_CHILD_DYLD_CACHE_DIR=directory, LINUX_DAEMON_DYLD_CACHE='1', DYLD_SHARED_CACHE_DIR=directory,
+                       DYLD_SHARED_REGION='private', LINUX_DISPLAYHOST_DYLD_CACHE='required',
+                       LINUX_DISPLAYHOST_ISLANDS=pins.own_islands(runtime_cache['directory']))
+            record['dyld_cache'] = {'state': 'admitted', 'own': True, 'key': runtime_cache['uuid'], 'directory': runtime_cache['directory'],
+                                    'files': runtime_cache['files'], 'images': len(runtime_cache['images']), 'daemons': True}
+            record['displayhost_cache'] = {'ok': True, 'state': 'mapped', 'islands': env['LINUX_DISPLAYHOST_ISLANDS']}
+            preparation_stage('dyld-cache-admitted')
+        elif args.dyld_cache_root is not None and fl_switch('FROSTLINE_DYLD_CACHE', 'on') != 'off':
             dyld_cache = load('runtime_dyld_cache', SRC / 'ui-runtime-inputs/dyld_cache.py')
             record['dyld_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dyld_cache.py')
             # lab 3 v75 (L3-0385): dyld_cache reads its switches from os.environ; on the installed route they come as

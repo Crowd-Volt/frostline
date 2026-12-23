@@ -99,6 +99,15 @@
     "mode": "required",
     "note": "the runtime's libraries exist only in the cache it brings; every launch maps it, none starts without it.",
     "uuid": "c54ad6fa9ff23edb9c8a53a82682d342",
+    "images": {
+      "/System/Library/Frameworks/QuartzCore.framework/QuartzCore": "67ded336d4103abe88226985e6c5d9cd",
+      "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices": "367a7d00b32c341d96807bb12cb2aa5f",
+      "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard": "184af5d2a99a32faad43793215d92717",
+      "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices": "857fd6b7ffac38c7af26b23564da6bf1",
+      "/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices": "62a4fa66c3e3337f8788dcc2c3f1cfb0",
+      "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore": "dcd2fe69e81131f4a724f7f1a047154c",
+      "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices": "37cfe7d9125e38ed80eed51d90587dad"
+    },
     "root_relative": "System/Library/Caches/com.apple.dyld",
     "builder": "update_dyld_sim_shared_cache",
     "builder_sim": "update_dyld_sim_shared_cache.sim",
