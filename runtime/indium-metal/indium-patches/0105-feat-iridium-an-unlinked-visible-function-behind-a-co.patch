@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 04:30:00 +0000
+Subject: [PATCH] feat(iridium): an unlinked visible function behind a function constant that is off
+
+A fragment that calls an `extern [[visible]]` function behind a function constant was refused when the constant switches the
+call off and the pipeline therefore links nothing. Metal compiles such a pipeline: the branch is dead.
+
+A module that still calls an unlinked visible function has its constants followed through the globals the static
+initialisers write (gvn, sccp), and its dead branches removed, before the usual passes. Every other module takes the same
+passes as before, so its SPIR-V is unchanged. A call that stays reachable is refused as before.
+---
+ src/iridium/air.cpp                                | 16 +++++-
+ test/linked-functions/README.md                    |  2 +
+ test/linked-functions/linked-functions.cpp         | 19 ++++++-
+ .../shadersrc/linked-functions-optional.ll         | 64 ++++++++++++++++++++++
+ 4 files changed, 99 insertions(+), 2 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index b2dc952..1b6423d 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1710,6 +1710,18 @@ static void foldFunctionIDs(LLVMValueRef function) {
+ 	}
+ }
+ 
++// Indium 0105 (Frostline): whether the module still calls an `extern [[visible]]` function that no pipeline linked. Newer
++// RenderBox versions call custom_blend.MTL_VISIBLE_FN_REF in every colour fragment, behind a bit of their uint4 function
++// constant _shader_state; a pipeline whose state has the bit clear links nothing, because Metal never reaches the call. The
++// bit travels through globals the static initialisers write, which the passes below do not follow, so the call stayed and
++// the fragment was refused (every icon iconservicesagent drew was a grey box). Such a module, and only such a module, has its
++// constants followed and its dead branches removed first; a call that is still reachable is refused as before.
++static bool callsUnlinkedFunction(LLVMModuleRef module) {
++	for (auto& [declaration, referred]: visibleReferences(module))
++		if (DynamicLLVM::LLVMIsDeclaration(declaration) && DynamicLLVM::LLVMGetFirstUse(declaration)) return true;
++	return false;
++}
++
+ Iridium::AIR::Function::Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants,
+ 	const std::vector<VisibleFunctionSource>* visible, const std::vector<LinkedFunction>* linked):
+ 	_name(name),
+@@ -1793,7 +1805,9 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// function, and simplifycfg forms switches from if-chains too (a table dispatch's). 0022 kept the switches of a module with
+ 	// more than 32 cases, because Iridium's CFG analysis was set-based then and ImageIO's tables took minutes; since 0026 it
+ 	// works from a dominator tree, and RenderBox's fragments (96 to 220 cases a module) translate in milliseconds.
+-	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef,
++	auto passError = callsUnlinkedFunction(moduleRef) ? DynamicLLVM::LLVMRunPasses(moduleRef,   // Indium 0105
++		"always-inline,function(sroa,mem2reg,gvn<no-pre;no-load-pre>,sccp,simplifycfg,adce)", nullptr, passOptions) : nullptr;
++	if (!passError) passError = DynamicLLVM::LLVMRunPasses(moduleRef,
+ 		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,structurizecfg)", nullptr, passOptions);
+ 	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+diff --git a/test/linked-functions/README.md b/test/linked-functions/README.md
+index 0520f4c..d20caa5 100644
+--- a/test/linked-functions/README.md
++++ b/test/linked-functions/README.md
+@@ -11,6 +11,8 @@ The program checks, through Indium's `Library` API:
+ - nothing linked: the library leaves `call_linked` out and `linkedFunctionReferences` names `shade`;
+ - `mul_add` of the second library linked as `shade`: every thread writes `x * 3 + t`;
+ - a stitched `shade` = `plus(twice(x), t)`, after a node that returns nothing: `2x + t`;
++- `call_optional`, which calls `tint` only behind a bit of a `uint4` function constant (the form of newer RenderBox fragments,
++  Indium 0105): with the bit clear and nothing linked every thread writes `2x`; with the bit set it is left out;
+ - a stitched graph whose node is given too few arguments is refused.
+ 
+ Both linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
+diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
+index c82f73a..e425b61 100644
+--- a/test/linked-functions/linked-functions.cpp
++++ b/test/linked-functions/linked-functions.cpp
+@@ -6,11 +6,14 @@
+ //   - with nothing linked, the library leaves call_linked out, and names `shade` as the function it needs;
+ //   - linked to the library function mul_add under the name `shade` (MTLFunctionDescriptor.specializedName): x * 3 + t;
+ //   - linked to a stitched `shade` (MTLFunctionStitchingGraph): plus(twice(x), t) after a node that returns nothing: 2x + t;
++//   - call_optional, which calls `tint` only when a bit of a uint4 function constant is set: translated with nothing linked when
++//     the bit is clear (the branch is dead), left out when it is set (Indium 0105);
+ //   - a stitched graph whose node is given the wrong number of arguments is refused.
+ // Prints SKIP and exits 0 without a Vulkan device.
+ 
+ #include "linked-functions.h"
+ #include "linked-functions-effects.h"
++#include "linked-functions-optional.h"
+ 
+ #include <indium/indium.hpp>
+ #include <iridium/iridium.hpp>
+@@ -108,7 +111,8 @@ int main() {
+ 		auto queue = device->newCommandQueue();
+ 		auto library = device->newLibrary(linked_functions_metallib, linked_functions_metallib_len);
+ 		auto effects = device->newLibrary(linked_functions_effects_metallib, linked_functions_effects_metallib_len);
+-		if (!library || !effects) {
++		auto optional = device->newLibrary(linked_functions_optional_metallib, linked_functions_optional_metallib_len);
++		if (!library || !effects || !optional) {
+ 			std::printf("FAIL a library does not load\n");
+ 			++failures;
+ 		} else {
+@@ -135,6 +139,19 @@ int main() {
+ 			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { stitched }), "stitched function",
+ 				[](float x, float t) { return x * 2.0f + t; });
+ 
++			auto state = [](uint32_t y) {
++				const uint32_t words[4] = { 1, y, 0, 0 };
++				Indium::FunctionConstantValue c;
++				c.index = 0;
++				c.bytes.assign(reinterpret_cast<const char*>(words), reinterpret_cast<const char*>(words) + sizeof words);
++				return std::vector<Indium::FunctionConstantValue> { c };
++			};
++			failures += !run(*device, *queue, optional->newFunction("call_optional", state(3), {}), "optional call switched off, nothing linked",
++				[](float x, float) { return x * 2.0f; });
++			bool kept = !optional->newFunction("call_optional", state(4), {});
++			std::printf("%s optional call switched on, nothing linked: left out\n", kept ? "PASS" : "FAIL");
++			failures += !kept;
++
+ 			auto bad = stitched;
+ 			bad.nodes[1].arguments = { 0 };   // plus takes two
+ 			bool refused = !library->newFunction("call_linked", {}, { bad });
+diff --git a/test/linked-functions/shadersrc/linked-functions-optional.ll b/test/linked-functions/shadersrc/linked-functions-optional.ll
+new file mode 100644
+index 0000000..70abb9f
+--- /dev/null
++++ b/test/linked-functions/shadersrc/linked-functions-optional.ll
+@@ -0,0 +1,64 @@
++; Hand-written AIR (no Metal compiler): a kernel that calls an `extern [[visible]]` function behind a function constant, the
++; form of newer RenderBox fragments (Indium 0105):
++;   constant uint4 _state [[function_constant(0)]];   constant uint flags = _state.y;   (a global a static initialiser writes)
++;   [[visible]] extern float tint(float x, texture2d<float> t);
++;   kernel void call_optional(...) { out[tid] = (flags & 4) ? tint(in[tid], texture2d<float>()) : in[tid] * 2; }
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++@_state.MTL_FC_INIT_0_Dv4_j = internal unnamed_addr addrspace(2) externally_initialized constant <4 x i32> undef, section "air.fc_initializer", align 16
++@flags = internal unnamed_addr addrspace(2) global i32 0, align 4
++
++define internal void @_GLOBAL__sub_I_linked() section "air.static_init" {
++  %s = load <4 x i32>, ptr addrspace(2) @_state.MTL_FC_INIT_0_Dv4_j, align 16
++  %y = extractelement <4 x i32> %s, i64 1
++  store i32 %y, ptr addrspace(2) @flags, align 4
++  ret void
++}
++
++define void @call_optional(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %i = zext i32 %tid to i64
++  %pin = getelementptr inbounds float, ptr addrspace(1) %in, i64 %i
++  %x = load float, ptr addrspace(1) %pin, align 4
++  %f = load i32, ptr addrspace(2) @flags, align 4
++  %bit = and i32 %f, 4
++  %off = icmp eq i32 %bit, 0
++  br i1 %off, label %plain, label %tinted
++
++tinted:
++  %none = tail call ptr addrspace(1) @air.get_null_texture_2d()
++  %c = call float @tint.MTL_VISIBLE_FN_REF(float %x, ptr addrspace(1) %none)
++  br label %done
++
++plain:
++  %d = fmul float %x, 2.000000e+00
++  br label %done
++
++done:
++  %r = phi float [ %c, %tinted ], [ %d, %plain ]
++  %pout = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %pout, align 4
++  ret void
++}
++
++declare ptr addrspace(1) @air.get_null_texture_2d()
++declare float @tint.MTL_VISIBLE_FN_REF(float, ptr addrspace(1)) section "air.externally_defined"
++@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_GLOBAL__sub_I_linked, ptr null }]
++
++!air.kernel = !{!1}
++!air.function_constants = !{!40}
++!air.version = !{!20}
++!air.language_version = !{!21}
++!air.visible_function_references = !{!31}
++
++!1 = !{ptr @call_optional, !10, !11}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
++!31 = !{!"air.visible_function_reference", ptr @tint.MTL_VISIBLE_FN_REF, !"tint"}
++!40 = !{ptr addrspace(2) @_state.MTL_FC_INIT_0_Dv4_j, !"uint4", !"_state", i32 0, i1 true}
+-- 
+2.43.0
+
