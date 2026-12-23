@@ -4,6 +4,11 @@ Every number here was measured, and each says on what. Kits change fast: a numbe
 on. Release 0.1.0 is build 4.38.47, 0.2.0 is 4.38.48, and 0.3.0 is 4.38.49.
 How close the screens come to a Mac is on [compatibility.md](compatibility.md).
 
+**Two clocks for a start.** What a person waits runs from the command until the app is on screen and ready. The launch's own clock
+(`boot.first_frame` in the JSON of `up`) starts later, after the kit took the call and prepared the app. On a slow disk just after a
+reboot that is several seconds. Compare only the first with another tool. A row taken on the second says so. For the two rows
+"New device to the app's UI" nobody wrote down which clock it was.
+
 ## Density on Frostline 0.1.0
 
 Measured 2026-12-18 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB, $0.281 an hour at list
@@ -153,8 +158,8 @@ One 8-vCPU, 32 GiB arm64 VM, our sample app (ParityLab), [the bench](../canon/ci
 | Measure | Result | Source |
 |---|---|---|
 | Devices running a UI flow at once, every flow run passing | 8 on kit 4.38.35, which admitted one device per vCPU; kits 4.38.37 to 4.38.42 admitted 1.5 per vCPU (12 here), MEASURED on 4.38.36 in the next table. Since 4.38.43 a box admits by CPU and memory instead ([capacity](../canon/docs/ALPHA-KNOWN-ISSUES.md#devices-and-sessions)) | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):20 |
-| Warm launch to first frame, median of 5 | 6.21 s and 6.16 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):21 |
-| First frame with 8 devices started at once | 14.0 s and 14.3 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):23 |
+| Warm launch to first frame, median of 5, on the launch's own clock (a person waited longer, see the top) | 6.21 s and 6.16 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):21 |
+| First frame with 8 devices started at once, on the launch's own clock | 14.0 s and 14.3 s | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):23 |
 | Memory per device, idle and running the flow | 574 and 551 MiB idle; 705 and 685 MiB running | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):24-25 |
 | CPU per device running the flow | 0.741 and 0.738 cores | [DENSITY-4.38.35.md](../canon/docs/numbers/DENSITY-4.38.35.md):28 |
 | The same flow on 8 vCPUs with 16 GiB, then 8 GiB (kit 4.38.36, one run each) | 16 GiB: 8 devices by default using 6.2 GiB, 16 with the limit raised; 8 GiB: 3 by default, 6 raised | [HARDWARE-4.38.36.md](../canon/docs/numbers/HARDWARE-4.38.36.md) |

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Frostline public bench: first frame (cold and warm), a density ladder with a small flow, and cost per working
+# Frostline public bench: how long a start takes (cold and warm), a density ladder with a small flow, and cost per working
 # phone-hour at a price you give. Drives only the documented `frostline` CLI and reads /proc. README.md says what each
 # number means. Needs bash 4+, jq, awk and a Frostline box (arm64 Linux) with no devices of yours up.
 set -euo pipefail
@@ -18,7 +18,7 @@ usage: bench.sh --app APP --price-per-hour PRICE [options]
   --price-per-hour P     what one hour of this box costs you (list price, on-demand, or your own); required
   --currency C           label for the price (default USD)
   --flow FILE            the flow each device repeats in the ladder (default: flow.yaml next to this script)
-  --warm-runs N          warm first-frame samples (default 5)
+  --warm-runs N          warm starts to time (default 5)
   --ladder LIST          device counts to try, ascending, comma-separated (default 1,2,4,6,8,12,16)
   --baseline-seconds S   how long the box is read before each rung starts its devices (default 10)
   --idle-seconds S       how long each rung sits idle before it is measured (default 60)
@@ -28,8 +28,8 @@ usage: bench.sh --app APP --price-per-hour PRICE [options]
   --settle-seconds S     wait this long after downs before a baseline, and after ups before the idle window (default 20)
   --background-wait S    before each measured step, wait up to this long for the kit's background work to end (default 900)
   --minutes M            session length passed to `frostline up` (default 30)
-  --skip-cold            leave out the cold first frame (it is only cold on the first run after a reboot or app add)
-  --skip-ladder          first frame only
+  --skip-cold            leave out the cold start (it is only cold on the first run after a reboot or app add)
+  --skip-ladder          the starts only
   --out DIR              where bench.json, table.txt and the raw replies go (default ./bench-UTCSTAMP)
   --compare A B          print how far each number moved between two bench.json records
   --tolerance PCT        --compare: a number holds when it moved at most this many percent (default 10)
@@ -281,6 +281,12 @@ else
 fi
 log "app $APP_NAME"
 
+# Two clocks for a start. The wait: from the command to its end, on this script's own clock. The launch's own: boot.first_frame of the
+# reply. That one starts later, after Frostline took the call and prepared the app, by seconds on a slow disk, so it is no time to compare
+# with another tool's.
+WAIT_HOW="seconds from the command to its end (this script's clock): what a person waits until the app is on screen and ready"
+LAUNCH_HOW="the launch's own clock, which starts after Frostline took the call and prepared the app, up to the first app frame on screen. A person waits longer"
+
 # up_once DEVICE NAME: up APP on DEVICE; prints "first_frame_s wall_s ok field" and keeps the reply. field is the reply
 # field the first frame came from (boot.first_frame; up_s when a kit has no boot record; none, and first_frame_s null). The caller adds DEVICE
 # to STARTED_DEVICES first, in its own shell, so an interrupted run still downs it.
@@ -296,25 +302,30 @@ up_once() {
 
 # -------------------------------------------------------------------------------------------------------- first frame
 COLD_JSON=null
+COLD_START=null
 BG_COLD=null
 if [ "$SKIP_COLD" = 0 ]; then
   BG_COLD=$(bg_idle bg-cold)
   settle cold
-  log "cold first frame ($COLD_CONDITION)"
+  log "cold start ($COLD_CONDITION)"
   STARTED_DEVICES+=(bench-1)
   up_once bench-1 cold-up >"$OUT/cold-up.txt"
   read -r ff wall ok field <"$OUT/cold-up.txt"
   [ "$ok" = true ] || die "the cold up failed: see $OUT/raw/cold-up.json"
   [ "$field" != none ] || die "the cold up's reply has no first frame (boot.first_frame or up_s): see $OUT/raw/cold-up.json"
-  COLD_JSON=$(jq -n --argjson v "$ff" --argjson w "$wall" --arg c "$COLD_CONDITION" --arg field "$field" \
-    '{value: $v, unit: "s", label: "MEASURED", n: 1, wall_s: $w, condition: $c, field: $field,
-      drift: "unknown: one sample. Rerun after a reboot and compare the two records (--compare)",
-      how: "boot.first_frame of `frostline up --json`: seconds from the up call to the first app frame on screen"}')
+  # one_sample SECONDS HOW: a number of one start
+  one_sample() {
+    jq -n --argjson v "$1" --arg how "$2" --argjson w "$wall" --arg c "$COLD_CONDITION" \
+      '{value: $v, unit: "s", label: "MEASURED", n: 1, wall_s: $w, condition: $c,
+        drift: "unknown: one sample. Rerun after a reboot and compare the two records (--compare)", how: $how}'
+  }
+  COLD_START=$(one_sample "$wall" "\`frostline up\`: $WAIT_HOW")
+  COLD_JSON=$(one_sample "$ff" "boot.first_frame of \`frostline up --json\`: $LAUNCH_HOW" | jq --arg field "$field" '.field = $field')
   down_dev bench-1 cold-down
 fi
 
-log "warm first frame x$WARM_RUNS"
-: >"$OUT/warm.txt"; : >"$OUT/warm-fields.txt"; : >"$OUT/warm-bg.jsonl"
+log "warm start x$WARM_RUNS"
+: >"$OUT/warm.txt"; : >"$OUT/warm-wall.txt"; : >"$OUT/warm-fields.txt"; : >"$OUT/warm-bg.jsonl"
 for i in $(seq 1 "$WARM_RUNS"); do
   # before every warm up: the first launch of a new build (--skip-cold) starts a load-order pass between two samples
   bg_idle "bg-warm-$i" >>"$OUT/warm-bg.jsonl"
@@ -324,18 +335,23 @@ for i in $(seq 1 "$WARM_RUNS"); do
   read -r ff wall ok field <"$OUT/warm-up.txt"
   [ "$ok" = true ] || die "warm up $i failed: see $OUT/raw/warm-up-$i.json"
   [ "$field" != none ] || die "warm up $i's reply has no first frame (boot.first_frame or up_s): see $OUT/raw/warm-up-$i.json"
-  echo "$ff" >>"$OUT/warm.txt"; echo "$field" >>"$OUT/warm-fields.txt"
+  echo "$ff" >>"$OUT/warm.txt"; echo "$wall" >>"$OUT/warm-wall.txt"; echo "$field" >>"$OUT/warm-fields.txt"
   down_dev bench-1 "warm-down-$i"
 done
-W=$(num_stats <"$OUT/warm.txt")
 BG_WARM=$(jq -sc '{idle: (map(.idle) | all), waits: length, waited_s: (map(.waited_s // 0) | add), error: (map(.error) | map(select(. != null)) | first),
                    job: (map(.job) | map(select(. != null)) | first)}' "$OUT/warm-bg.jsonl")
-WARM_JSON=$(jq -n --argjson s "$W" --arg fields "$(sort -u "$OUT/warm-fields.txt" | paste -sd, -)" \
-  '{value: $s.median, unit: "s", label: "MEASURED", n: $s.n, min: $s.min, max: $s.max, field: $fields,
-  drift: (if $s.n < 2 then "unknown: one sample. Use --warm-runs 3 or more"
-          else {spread_pct: (if $s.median > 0 then (($s.max - $s.min) / $s.median * 1000 | round / 10) else null end),
-                note: "max minus min over the samples, as a percent of the median"} end),
-  how: "median boot.first_frame over N ups of the same app, each after a down of the last (the box has it in cache)"}')
+# median_of FILE HOW: a number of all warm starts
+median_of() {
+  jq -n --argjson s "$(num_stats <"$1")" --arg how "$2" \
+    '{value: $s.median, unit: "s", label: "MEASURED", n: $s.n, min: $s.min, max: $s.max,
+    drift: (if $s.n < 2 then "unknown: one sample. Use --warm-runs 3 or more"
+            else {spread_pct: (if $s.median > 0 then (($s.max - $s.min) / $s.median * 1000 | round / 10) else null end),
+                  note: "max minus min over the samples, as a percent of the median"} end), how: $how}'
+}
+OF_WARM="over N ups of the same app, each after a down of the last (the box has it in cache)"
+WARM_START=$(median_of "$OUT/warm-wall.txt" "median $OF_WARM: $WAIT_HOW")
+WARM_JSON=$(median_of "$OUT/warm.txt" "median boot.first_frame $OF_WARM: $LAUNCH_HOW" |
+  jq --arg fields "$(sort -u "$OUT/warm-fields.txt" | paste -sd, -)" '.field = $fields')
 
 # ------------------------------------------------------------------------------------------------------------- ladder
 # flow_loop RUNG DEVICE SECONDS FILE: repeat the flow until SECONDS pass; one summary line per run into FILE
@@ -383,14 +399,14 @@ if [ "$SKIP_LADDER" = 0 ]; then
     CHILDREN=("${pids[@]}")
     for p in "${pids[@]}"; do wait "$p" || true; done
     CHILDREN=()
-    up_ok=0 first_bad=; : >"$OUT/rung-$n-ff.txt"
+    up_ok=0 first_bad=; : >"$OUT/rung-$n-ff.txt"; : >"$OUT/rung-$n-wall.txt"
     for i in $(seq 1 "$n"); do
       read -r ff wall ok field <"$OUT/rung-$n-up-$i.txt" || ok=false
       if [ "$ok" = true ]; then
-        up_ok=$((up_ok + 1)); [ "$field" = none ] || echo "$ff" >>"$OUT/rung-$n-ff.txt"
+        up_ok=$((up_ok + 1)); echo "$wall" >>"$OUT/rung-$n-wall.txt"; [ "$field" = none ] || echo "$ff" >>"$OUT/rung-$n-ff.txt"
       else first_bad=${first_bad:-$i}; fi
     done
-    FF=$(num_stats <"$OUT/rung-$n-ff.txt")
+    FF=$(num_stats <"$OUT/rung-$n-ff.txt") WAITED=$(num_stats <"$OUT/rung-$n-wall.txt")
 
     IDLE=null ACTIVE=null RSS=null DCPU=null pass=false why= refusal=null
     if [ "$up_ok" -lt "$n" ]; then
@@ -429,14 +445,14 @@ if [ "$SKIP_LADDER" = 0 ]; then
     for i in $(seq 1 "$n"); do down_dev "bench-$i" "rung-$n-down-$i"; done
 
     RUNG=$(jq -n --argjson n "$n" --argjson up_ok "$up_ok" --argjson base "$BASE" --argjson idle "$IDLE" --argjson active "$ACTIVE" \
-      --argjson ff "$FF" --argjson rss "$RSS" --argjson dcpu "$DCPU" --argjson bg "$BG" --argjson p95b "$P95_MS" --arg why "$why" --argjson refusal "$refusal" --slurpfile flows <(cat "$OUT/rung-$n-flows.jsonl" 2>/dev/null) '
+      --argjson ff "$FF" --argjson waited "$WAITED" --argjson rss "$RSS" --argjson dcpu "$DCPU" --argjson bg "$BG" --argjson p95b "$P95_MS" --arg why "$why" --argjson refusal "$refusal" --slurpfile flows <(cat "$OUT/rung-$n-flows.jsonl" 2>/dev/null) '
       def kib2mib: . / 1024 | . * 10 | round / 10;
       ($flows | map(.step_ms) | add // [] | sort) as $ms
       | ($ms | length) as $k
       | (if $k > 0 then $ms[([($k * 0.95 | ceil) - 1, 0] | max)] else null end) as $p95
       | ($flows | length) as $runs
       | ([$flows[] | select(.ok)] | length) as $okruns
-      | {devices: $n, up_ok: $up_ok, first_frame_s: $ff, frame_stats_rss_mb: $rss, device_process_cpu_pct: $dcpu, background: $bg,
+      | {devices: $n, up_ok: $up_ok, start_s: $waited, first_frame_s: $ff, frame_stats_rss_mb: $rss, device_process_cpu_pct: $dcpu, background: $bg,
          baseline: $base, idle: $idle, active: $active,
          flow: {runs: $runs, passed_runs: $okruns, steps: $k, step_ms_p50: (if $k > 0 then $ms[($k / 2 | floor)] else null end),
                 step_ms_p95: $p95, devices_with_runs: ($flows | map(.device) | unique | length)},
@@ -473,6 +489,7 @@ fi
 # ------------------------------------------------------------------------------------------------------------ results
 FINISHED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 jq -n --slurpfile ladder "$LADDER_FILE" --argjson cold "$COLD_JSON" --argjson warm "$WARM_JSON" \
+  --argjson cold_start "$COLD_START" --argjson warm_start "$WARM_START" --arg wait_how "$WAIT_HOW" --arg launch_how "$LAUNCH_HOW" \
   --arg started "$STARTED" --arg finished "$FINISHED" --arg kit "$KIT" --arg arch "$ARCH" --arg kernel "$KERNEL" \
   --arg os "$OS" --arg cpu "$CPU_MODEL" --argjson nproc "$NPROC" --argjson mem "$MEM_TOTAL_MIB" \
   --arg app "$APP_NAME" --arg flow "$(basename "$FLOW")" --argjson price "$PRICE" --arg cur "$CURRENCY" \
@@ -496,13 +513,17 @@ jq -n --slurpfile ladder "$LADDER_FILE" --argjson cold "$COLD_JSON" --argjson wa
               settle_seconds: $settle_s, background_wait_seconds: $bg_wait_s},
      background: {before_cold: $bg_cold, before_warm: $bg_warm,
                   note: "the kit background work (shared-cache build, load-order pass) waited for before each step; idle false = it ran into the step"},
-     labels: {MEASURED: "read from this run: a reply of the frostline CLI or /proc, or a median/difference of such readings",
+     labels: {MEASURED: "read from this run: the clock of this script, a reply of the frostline CLI or /proc, or a median/difference of such readings",
               INFERRED: "computed from measured numbers plus an input or an assumption named in how"},
-     results: ({first_frame_warm_s: $warm} + (if $cold != null then {first_frame_cold_s: $cold} else {} end)),
+     results: ({start_warm_s: $warm_start} + (if $cold != null then {start_cold_s: $cold_start} else {} end)
+       + {first_frame_warm_s: $warm} + (if $cold != null then {first_frame_cold_s: $cold} else {} end)),
      ladder: $ladder,
      ladder_stopped: (if $stop == "" then (if $skip_ladder == 1 then "skipped" else "every rung passed" end) else $stop end),
      ladder_stop_kind: (if $stop_kind == "" then null else $stop_kind end)}
-  | if $skip_ladder == 1 then . else
+  # over_starts STATS HOW: the start of the ups at the top passing rung, on one of the two clocks
+  | def over_starts($s; $how): {value: ($s.median // null), unit: "s", label: "MEASURED", n: ($s.n // 0), min: ($s.min // null), max: ($s.max // null),
+      drift: {spread_pct: (if ($s.median // 0) > 0 then (($s.max - $s.min) / $s.median * 100 | r1) else null end)}, how: $how};
+  if $skip_ladder == 1 then . else
     .results += {
       working_phones: {value: ($best.devices // 0), unit: "devices", label: "MEASURED",
         drift: (if $stop_kind == "flow" then {note: "rung granularity: the true count is at least this and below \($failed.devices)", below: $failed.devices}
@@ -515,10 +536,8 @@ jq -n --slurpfile ladder "$LADDER_FILE" --argjson cold "$COLD_JSON" --argjson wa
                 elif $stop_kind == "window" then {note: "rung \($failed.devices) had no usable flow results (a window too short or no step times): the box limit is not measured"}
                 else {note: "every rung passed; the box may hold more (extend --ladder)"} end),
         how: "the most devices that all came up and repeated the flow for the window with every run passing and p95 step time within the bound"},
-      first_frame_under_load_s: {value: ($best.first_frame_s.median // null), unit: "s", label: "MEASURED", n: ($best.first_frame_s.n // 0),
-        min: ($best.first_frame_s.min // null), max: ($best.first_frame_s.max // null),
-        drift: {spread_pct: (if ($best.first_frame_s.median // 0) > 0 then (($best.first_frame_s.max - $best.first_frame_s.min) / $best.first_frame_s.median * 100 | r1) else null end)},
-        how: "median boot.first_frame of the ups at the top passing rung, all started at once"},
+      start_under_load_s: over_starts($best.start_s; "median of the ups at the top passing rung, all started at once: \($wait_how)"),
+      first_frame_under_load_s: over_starts($best.first_frame_s; "median boot.first_frame of the ups at the top passing rung, all started at once: \($launch_how)"),
       idle_mib_per_device: {value: ($big.idle_mib_per_device // null), unit: "MiB", label: "MEASURED", at_devices: ($big.devices // null),
         drift: {per_rung: ($idlerungs | map({devices, value: .idle_mib_per_device})), note: "how the value moves with the device count"},
         how: "drop in MemAvailable (lowest sample in the idle window against the lowest before the rung started), divided by the device count, at the top passing rung (else the biggest rung measured)"},

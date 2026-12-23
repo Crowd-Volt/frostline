@@ -32,6 +32,9 @@ The density numbers the README and docs/install.md quote. Kit 4.38.35 (kit id `0
 Run A's fifth warm sample (10.5 s) came right after the kit's background pass downed its own device. The bench now waits
 for the box to settle after each background wait; run B had that.
 
+The three first-frame rows come from the launch's own clock (`boot.first_frame`). It starts after the kit took the call and prepared the
+app, so a person waited longer than these say. The bench reports that wait since then, as `start_*`.
+
 ## Not measured here
 
 - Box shapes other than 8 vCPUs and 32 GiB.
