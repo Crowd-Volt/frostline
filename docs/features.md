@@ -230,6 +230,7 @@ only while it draws with Metal.
 | You want to | Command |
 |---|---|
 | switch light and dark | `frostline device appearance dark` |
+| set the text size, more contrast or less motion | `frostline device accessibility --text-size accessibility-extra-large` |
 | rotate | `frostline device rotate landscape-left` (the app turns only if it supports it) |
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |

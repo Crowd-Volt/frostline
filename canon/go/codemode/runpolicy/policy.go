@@ -98,7 +98,7 @@ func verbScopes() map[string][]string {
 		"device posture", "record", "status", "device list", "device types", "logs", "report", "doctor", "device claim",
 		"state list", "state save", "state restore", "state rm", "look", "wait", "expect", "test flow", "net", "net status",
 		"autopsy", "run", "device open-url", "device clipboard", "device push", "device privacy", "device location",
-		"device keyboard", "device media", "device shake", "device pause", "device resume", "device home", "device foreground",
+		"device keyboard", "device accessibility", "device media", "device shake", "device pause", "device resume", "device home", "device foreground",
 		"device lock", "device unlock", "device ask", "device appearance"} {
 		table[verb] = drive
 	}

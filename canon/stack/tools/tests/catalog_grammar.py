@@ -154,6 +154,11 @@ REACHES = {
         "remove": "none",
     },
     "device keyboard": {"change": "none", "id": "none"},
+    "device accessibility": {
+        "text_size": "none",
+        "contrast": "none",
+        "reduce_motion": "none",
+    },
     "device media": {"change": "none", "files": "none"},
     "device home": {"seconds": "none"},
     "device hold": {"owner": "none"},

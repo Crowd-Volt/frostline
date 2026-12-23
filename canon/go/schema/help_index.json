@@ -50,6 +50,7 @@
     "device lock": "lock the device",
     "device unlock": "unlock the device",
     "device keyboard": "use another app's keyboard",
+    "device accessibility": "text size, contrast, less motion",
     "device location": "set a location or a route",
     "device media": "add photos, videos or contacts",
     "device posture": "fold or unfold a foldable device",

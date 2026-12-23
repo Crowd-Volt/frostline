@@ -359,6 +359,11 @@ def build_parser(
             "device keyboard",
             "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them",
         )
+        CU.catalog_parser(
+            group,
+            "device accessibility",
+            "set the text size, the contrast and the motion",
+        )
         CU.catalog_parser(group, "device media", "add photos, videos and contacts")
         group.add_parser(
             "shake",
