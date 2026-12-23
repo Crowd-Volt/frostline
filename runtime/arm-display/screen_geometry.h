@@ -183,6 +183,26 @@ static inline int fl_panel_hosted_level(double level) {
 static inline int fl_host_on_unrotated_panel(int rotated, int above_overlay_pass, double level) {
     return rotated && !above_overlay_pass && fl_panel_hosted_level(level);
 }
+/* Which window an input plan goes to. ASKED is the number the sender kept for the app's window. The app may have another one by now (it
+ * was started again, or replaced its window), and an event with a number nobody has is lost without a word while its sender hears
+ * "done". IDS are the windows the picture on the screen was made of, LEVELS their UIWindowLevels, the lowest first, and PIDS whose they
+ * are (0 = not known, -1 = the window is gone: an app without a window leaves its last picture there).
+ * The asked one while it is the app's; else the app's lowest one, which is what a sender looks up; else the asked one while it is on
+ * the screen at all or nothing is known (N = 0). 0 = the app has no window there, so nothing can take the input. A window from the
+ * status bar's level up takes nobody's place: the status bar is ours and lives in the app's process, also when the app has no window
+ * left (MEASURED), and the keyboard is above it. */
+#define FL_STATUS_BAR_LEVEL 1000.0
+static inline uint32_t fl_input_window(uint32_t asked, long app, const uint32_t *ids, const int *pids, const double *levels, unsigned n) {
+    uint32_t own = 0;
+    int there = 0;
+    for (unsigned k = 0; k < n; ++k) {
+        int mine = app > 0 && pids[k] == app;
+        if (ids[k] == asked && mine) return asked;
+        there |= ids[k] == asked && pids[k] >= 0;
+        if (mine && !own && levels[k] < FL_STATUS_BAR_LEVEL) own = ids[k];
+    }
+    return own ? own : there || !n ? asked : 0;
+}
 /* #2606: the orientation a hosted context is drawn at, for the AX hosted conversions (genuine_ca_output.m, ax_systemwide.m): a
  * context inside the rotated scene layer is turned by the composition's interface orientation; one on the unrotated panel (the
  * keyboard window) and every context of an unrotated composition are not (1). */

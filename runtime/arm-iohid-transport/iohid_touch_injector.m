@@ -180,6 +180,15 @@ static int context_on_unrotated_panel(uint32_t context) {
     if(!looked){looked=1;*(void **)&on=dlsym(RTLD_DEFAULT,"cv_gca_context_on_unrotated_panel");}
     return on?on(context):0;
 }
+/* The window a plan for CONTEXT goes to now (genuine_ca_output.m cv_gca_input_window, found as above): CONTEXT itself, the window the
+ * app of PID has instead of it, or 0 when that app has none on the screen. Injector thread. */
+static uint32_t input_window(uint32_t context, long pid) {
+    static uint32_t (*now)(uint32_t, long);static int looked;
+    if(!looked){looked=1;*(void **)&now=dlsym(RTLD_DEFAULT,"cv_gca_input_window");}
+    return now?now(context,pid):context;
+}
+/* run_plan's answer when no window can take the plan: nothing was sent, so the next plan needs no pause after it */
+enum { PLAN_NO_WINDOW = -1 };
 
 /* lab 2 C107: the window server's hit-test security analysis on every touch path, as backboardd attaches it
  * (BKSHIDEventDigitizerPathAttributes.securityAnalysis, built from CA's kCAWindowServerHitTestSecurityAnalysis* result). iOS 26's
@@ -918,6 +927,20 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
                plan_index, lease_error ?: ESTALE);
         return lease_error ?: ESTALE;
     }
+    if (i != &routed) {   /* a routed plan has its window from the hit test above */
+        static uint32_t down_window;   /* a finger that is down stays with the window it went down in, as on a phone */
+        double x, y; int key_only = 0, down = plan_anchor(plan, &x, &y, &key_only) && !key_only;
+        uint32_t window = touches && !down && down_window ? down_window : input_window(context, (long)audit.val[5]);
+        if (down) down_window = window;
+        if (!window) {
+            record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"no-window\",\"context_id\":%u}", plan_index, context);
+            return PLAN_NO_WINDOW;
+        }
+        if (window != context) {
+            record(i, "{\"event\":\"frostline-plan-window\",\"plan\":%d,\"asked\":%u,\"context_id\":%u}", plan_index, context, window);
+            context = window;
+        }
+    }
     mach_timebase_info_data_t timebase = {0};
     mach_timebase_info(&timebase);
     double initial_seconds = 0;
@@ -1168,6 +1191,7 @@ static void *run(void *context) {
             continue;
         }
         int error = run_plan(i, index, plan);
+        if (error == PLAN_NO_WINDOW) { write_result(index, "no-window", ENXIO); continue; }
         write_result(index, error ? "abort" : "done", error);
         if (error) usleep(500000);   /* e.g. a lease mid-renewal: back off, keep serving plans */
     }

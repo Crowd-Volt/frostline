@@ -1146,6 +1146,7 @@ static unsigned long long cvAxHitN,cvAxCtxN;
 #define CV_AXCTX_MAGIC 0x43484146u   /* "FAHC" */
 static uint32_t cvHostedBuilt[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBuiltN;static int cvHostedBuiltOrient=1;
 static uint32_t cvHostedBound[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBoundN;static int cvHostedBoundOrient=1;
+static double cvHostedBuiltLevel[CVGCAOwnedPortraitMaxLayers],cvHostedBoundLevel[CVGCAOwnedPortraitMaxLayers];
 static int cv_gca_context_orientation(uint32_t context,int *orientation);   /* defined with cvPanelBound */
 /* SEC-2618 F1: the whole request or answer within CV_AXHIT_DEADLINE_MS, else the client is closed. The server is one thread for
  * every client: a blocking recv on a client that sent part of a request (or a send to one that never reads its answers) held it,
@@ -1650,6 +1651,7 @@ static void cvPanelPublishBuilt(void) {
     pthread_mutex_lock(&cvPanelLock);
     memcpy(cvPanelBound,cvPanelBuilt,sizeof(cvPanelBound));cvPanelBoundN=cvPanelBuiltN;
     memcpy(cvHostedBound,cvHostedBuilt,sizeof(cvHostedBound));cvHostedBoundN=cvHostedBuiltN;cvHostedBoundOrient=cvHostedBuiltOrient;
+    memcpy(cvHostedBoundLevel,cvHostedBuiltLevel,sizeof(cvHostedBoundLevel));
     pthread_mutex_unlock(&cvPanelLock);
 }
 static int cv_gca_context_on_unrotated_panel_locked(uint32_t context) {
@@ -1663,6 +1665,22 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
     int on=cv_gca_context_on_unrotated_panel_locked(context);
     pthread_mutex_unlock(&cvPanelLock);
     return on;
+}
+/* The window an input plan for ASKED goes to now, for the injector (its one thread): fl_input_window over what the bound tree hosts.
+ * PID is the app that holds the input lease; 0 = it has no window on the screen. */
+__attribute__((visibility("default"))) uint32_t cv_gca_input_window(uint32_t asked,long pid);
+uint32_t cv_gca_input_window(uint32_t asked,long pid) {
+    static void *(*byId)(uint32_t);static void (*rel)(void *);static int (*ctxPid)(void *);static int looked;
+    if(!cvHitImage)return asked;
+    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
+        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");}
+    if(!byId||!rel||!ctxPid)return asked;
+    uint32_t ids[CVGCAOwnedPortraitMaxLayers];int pids[CVGCAOwnedPortraitMaxLayers];double levels[CVGCAOwnedPortraitMaxLayers];NSUInteger n;
+    pthread_mutex_lock(&cvPanelLock);
+    n=cvHostedBoundN;memcpy(ids,cvHostedBound,sizeof(ids));memcpy(levels,cvHostedBoundLevel,sizeof(levels));
+    pthread_mutex_unlock(&cvPanelLock);
+    for(NSUInteger k=0;k<n;k++){void *c=byId(ids[k]);pids[k]=c?ctxPid(c):-1;if(c)rel(c);}
+    return fl_input_window(asked,pid,ids,pids,levels,(unsigned)n);
 }
 static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     int rc=ENOENT;*orientation=1;
@@ -1985,6 +2003,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         for(int pass=0;pass<2;pass++)
         for(NSUInteger k=0;k<count;k++) {
             if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
+            cvHostedBuiltLevel[cvHostedBuiltN]=levels[order[k]];
             CALayer *dest=container;cvHostedBuilt[cvHostedBuiltN++]=ids[order[k]];
             if(fl_host_on_unrotated_panel(container!=root,pass==1,levels[order[k]])) {
                 dest=root;cvPanelBuilt[cvPanelBuiltN++]=ids[order[k]];}

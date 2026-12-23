@@ -1679,6 +1679,9 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
                 raise Fail('device-failed', 'the injector result for plan %d has no usable status' % n, plan=n)
             prune_mailbox(fr, 'plan', n, ident)
             if value.get('status') == 'done' or attempt == 2 or not retry:
+                if value.get('status') == 'no-window':   # iohid_touch_injector.m: nothing on the screen could take it
+                    raise Fail('device-failed', 'nothing took the input: the app has no window on the screen now', plan=n,
+                               next='frostline look   (what is on the screen); frostline status')
                 return n, value
         finally:
             if sensitive:
