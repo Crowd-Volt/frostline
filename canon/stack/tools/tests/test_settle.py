@@ -36,7 +36,7 @@ def tiles(**changed):
 class Watch(unittest.TestCase):
     def run_watch(self, frames, quiet=0.25, base=None, loops=True, step=0.05, early_regions=False):
         """frames: a function of app time -> tiles; returns (result, time)"""
-        w = F.ScreenWatch(base, quiet, loops, early_regions=early_regions)
+        w = F.ScreenWatch(base, quiet, loops, early_regions=early_regions, size=(402, 874))
         t = 0.0
         while t < 20:
             r = w.feed(t, frames(t))
@@ -85,7 +85,7 @@ class Watch(unittest.TestCase):
 
     def test_wait_stable_reports_a_wide_repeating_animation(self):
         # Masked DJ 21:04:45: feed shimmer filled 56.9% of the content even after the or_after budget.
-        moving = F.tiles_in([0, 164, 402, 448])
+        moving = F.tiles_in([0, 164, 402, 448], size=(402, 874))
         frames = lambda t: [int(t * 20) % 3 if i in moving else 0 for i in range(NT)]
         r, t, _ = self.run_watch(frames, quiet=3, early_regions=True)
         self.assertTrue(r['still'])
@@ -96,7 +96,7 @@ class Watch(unittest.TestCase):
 
     def test_slow_caret_loop_returns_before_a_long_stability_window(self):
         r, t, _ = self.run_watch(lambda t: tiles(t10=int(t / 0.5) % 2), quiet=6, early_regions=True)
-        self.assertEqual(r['animating'], F._tiles_rect([10]))
+        self.assertEqual(r['animating'], F._tiles_rect([10], size=(402, 874)))
         self.assertLess(t, 4)
         self.assertTrue(r['regional'])
 

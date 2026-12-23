@@ -758,6 +758,8 @@ def frame_bytes(s, *, timeout=None):
 # interface orientation: screenshots are upright, ui-tree/find frames and centres are interface points, and tap/swipe/pinch/
 # multitouch coordinates are interface points, mapped here onto the display the injector takes. Internals (tap-label, OCR, ink)
 # keep display points. Orientation 1 (every portrait app) is the identity. FROSTLINE_INTERFACE_COORDS=0 = display points, as before.
+# Each of them has to be told the screen's size (screen_size): with an iPhone 17's as a default, a call that forgot it lost what lies
+# right of 402 or below 874 points on every other device.
 def scene_orientation(s):
     if os.environ.get('FROSTLINE_INTERFACE_COORDS', '1') == '0':
         return 1
@@ -769,14 +771,14 @@ def scene_orientation(s):
     return v if v in (1, 2, 3, 4) else 1
 
 
-def interface_size(o, size=None):
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+def interface_size(o, size):
+    sw, sh = size
     return (sh, sw) if o in (3, 4) else (sw, sh)
 
 
-def to_display(o, x, y, size=None):
+def to_display(o, x, y, size):
     """an interface point onto the portrait display (the compositor turns LandscapeRight's top to the display's right edge)"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     if o == 3:
         return sw - y, x
     if o == 4:
@@ -786,8 +788,8 @@ def to_display(o, x, y, size=None):
     return x, y
 
 
-def to_interface(o, x, y, size=None):
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+def to_interface(o, x, y, size):
+    sw, sh = size
     if o == 3:
         return y, sw - x
     if o == 4:
@@ -797,10 +799,10 @@ def to_interface(o, x, y, size=None):
     return x, y
 
 
-def rect_to_interface(o, f, size=None):
+def rect_to_interface(o, f, size):
     if o == 1 or not f or len(f) < 4:
         return f
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     x, y, w, h = f[:4]
     if o == 3:
         return [y, sw - x - w, h, w]
@@ -809,7 +811,7 @@ def rect_to_interface(o, f, size=None):
     return [sw - x - w, sh - y - h, w, h]
 
 
-def nodes_to_interface(o, nodes, size=None):
+def nodes_to_interface(o, nodes, size):
     if o == 1:
         return nodes
     out = []
@@ -1471,13 +1473,13 @@ def plan_swipe(x0, y0, x1, y1, ms, ease=None, kick=True):
     return out
 
 
-def plan_multitouch(paths, frame_ms=16, size=None):
+def plan_multitouch(paths, frame_ms=16, *, size):
     """lab 2 glass phase N: fingers = [[(t_ms, x, y), ...], ...] (each finger: its samples in time order; down at its first
     sample, up at its last). Frames every frame_ms from the first down to the last up, positions linearly interpolated; every
     finger in contact is in every frame (moved or stationary), as a device reports it."""
     if not paths or len(paths) > 5:
         raise Fail('usage', 'multitouch: 1..5 fingers')
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     for f in paths:
         if len(f) < 2 or any(f[i + 1][0] < f[i][0] for i in range(len(f) - 1)):
             raise Fail('usage', 'multitouch: each finger needs >= 2 samples in time order')
@@ -1523,7 +1525,7 @@ SWIPE_MAX_MS = 60000   # lab 3 v122: one swipe plan at 8 ms moves (7500 moves) f
 PLAN_MAX_STEPS = 8192   # the injector's CV_PLAN_MAX_STEPS (lab 3 v122: was 512, which forced a 6.5 s drag to 27 ms frames)
 
 
-def plan_multitouch_fit(paths, frame_ms=16, size=None):
+def plan_multitouch_fit(paths, frame_ms=16, *, size):
     """lab 4 L4-0155: plan_multitouch within the injector's PLAN_MAX_STEPS steps. Stationary stretches are merged (holds of any length
     fit); a gesture that still moves too long for its frame_ms is resampled at a coarser frame_ms (reported), not refused."""
     import math
@@ -1536,7 +1538,7 @@ def plan_multitouch_fit(paths, frame_ms=16, size=None):
     raise Fail('usage', 'multitouch: the gesture needs more than %d injector steps even at frame_ms %d; split it' % (PLAN_MAX_STEPS, fm))
 
 
-def plan_pinch(x, y, scale, ms, d0=None, angle=0.0, size=None):
+def plan_pinch(x, y, scale, ms, d0=None, angle=0.0, *, size):
     """two fingers on a line through (x, y) at angle (degrees), separation d0 -> d0 * scale over ms (scale > 1 spreads = zoom in)"""
     import math
     d0 = d0 or (60.0 if scale >= 1 else 160.0)
@@ -6911,11 +6913,11 @@ def resolve_ref(s, ref):
 
     r = get_tree(s, False)
     nodes = r.get('nodes', [])
-    o = scene_orientation(s)
+    o, size = scene_orientation(s), screen_size(s)
     if o != 1:
-        nodes = nodes_to_interface(o, nodes)
+        nodes = nodes_to_interface(o, nodes, size=size)
     scope = doc.get('scope')
-    live = LK.rows_of(nodes, *interface_size(o), only=scope if scope in LK.ONLY_ROLES else 'all')
+    live = LK.rows_of(nodes, *interface_size(o, size=size), only=scope if scope in LK.ONLY_ROLES else 'all')
     now = next((x for x in live if x['base'] == base), None)
 
     why = None
@@ -6937,7 +6939,7 @@ def resolve_ref(s, ref):
             saved['c'][0], saved['c'][1])
     if why:
         new_gen = next_rows_generation(doc)
-        fresh_rows = LK.rows_of(nodes, *interface_size(o), gen=new_gen)
+        fresh_rows = LK.rows_of(nodes, *interface_size(o, size=size), gen=new_gen)
         _save_rows(s, fresh_rows, new_gen, scope='full', active=True)
         extra = {'gen': new_gen, 'rows': [LK.public_row(x) for x in fresh_rows[:60]],
                  'next': 'the rows above are the screen now; use their refs'}
@@ -9217,9 +9219,9 @@ def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
     return out
 
 
-def _tiles_rect(idx, start_row=STATUS_ROWS, size=None) -> list[int]:
+def _tiles_rect(idx, start_row=STATUS_ROWS, *, size) -> list[int]:
     """the bounding rectangle [x, y, w, h] (points) of a set of tile indexes"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
     xs, ys = [i % TILE_COLS for i in idx], [i // TILE_COLS for i in idx]
@@ -9233,7 +9235,8 @@ class ScreenWatch:
     """watch the screen until it has changed and is still again (or only a small loop keeps moving). Pure bookkeeping over
     (time, tiles) samples, so tests drive it with a fake frame source and clock."""
 
-    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS, size=None):
+    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS, *,
+                 size):
         # watch: the tile indexes that count (None: all). lab 5 r9: wait --still --region / --ignore
         self.base, self.quiet, self.loops, self.watch, self.share = base, quiet_s, loops, watch, loop_share
         self.early_regions = early_regions
@@ -9327,9 +9330,9 @@ class ScreenWatch:
         return None
 
 
-def tiles_in(rect, start_row=STATUS_ROWS, size=None):
+def tiles_in(rect, start_row=STATUS_ROWS, *, size):
     """the tile indexes a rectangle [x, y, w, h] (points) touches"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     x, y, w, h = rect
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
@@ -9830,8 +9833,9 @@ class Settle:
         import frostline_surprise as S
 
         config = self.surprise_config
-        before = LK.rows_of(self.nodes, *interface_size(self.orientation))
-        full_after = LK.rows_of(self.after_nodes, *interface_size(orientation))
+        size = screen_size(self.s)
+        before = LK.rows_of(self.nodes, *interface_size(self.orientation, size=size))
+        full_after = LK.rows_of(self.after_nodes, *interface_size(orientation, size=size))
         if orientation != self.orientation or max(len(before), len(full_after)) >= LK.MAX_ROWS:
             return None
         app = self.s.get('app') or {}
@@ -9896,10 +9900,10 @@ _PIXEL_RE = re.compile(r'^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?),
                        r'(?:~(\d+))?(?:@(\d+(?:\.\d+)?)%?)?\s*$')
 
 
-def pixel_spec(text, size=None):
+def pixel_spec(text, size):
     """lab 5 r7: a pixel condition, `X,Y=RRGGBB` (the point is that colour) or `X,Y,W,H=RRGGBB@P` (at least P % of the
     region is), in display points; `~T` = per-channel tolerance (default 24), `!=` = is NOT that colour / fewer than P %."""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     m = _PIXEL_RE.match(str(text))
     if not m:
         raise Fail('usage', 'a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for "not"): got %r' % text,
@@ -10197,11 +10201,11 @@ def _root_of(nodes, n):
     return cur.get('i')
 
 
-def occluders(nodes, size=None):
+def occluders(nodes, size):
     """canon4.24: [(rect, window index, why)] that cover content below them: the keyboard (any visible keyboard view, in any
     window), and opaque full-width views of a window above another one (a sheet window, an overlay). Synthetic system-alert
     nodes are already the topmost targets and occlude nothing here (DisplayHost draws the alert; its buttons are matched)."""
-    _, sh = size or (SCREEN_W, SCREEN_H)
+    _, sh = size
     out = []
     roots = [x.get('i') for x in nodes if x.get('p', -1) in (-1, None) and not x.get('synthetic')]
     order = {r: k for k, r in enumerate(roots)}
@@ -10413,7 +10417,7 @@ def nav_blank(nodes: list[dict[str, Any]]) -> bool:
 
 
 
-def back_edge(o, size=None):
+def back_edge(o, size):
     iw, ih = interface_size(o, size=size)
     edge = [2, ih / 2, min(276, iw * .7), ih / 2]
     return edge, (*to_display(o, *edge[:2], size=size), *to_display(o, *edge[2:], size=size))
@@ -11126,9 +11130,9 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
     return steps
 
 
-def flow_point(spec, state=None, size=None):
+def flow_point(spec, state=None, *, size):
     """Maestro point: "x,y" in points or "x%,y%" of the screen"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     parts = [p.strip() for p in str(spec).split(',')]
     if len(parts) != 2:
         raise StepFailed('point %s is not "x,y" or "x%%,y%%"' % flow_diagnostic(state or {}, spec))
@@ -11609,7 +11613,8 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
     presses anyway. -> (element, nodes, seconds waited or None)"""
     if sel.get('allowOccluded') is True:
         return nd, nodes, None
-    why = _covered(nodes, nd, occluders(nodes))
+    size = screen_size(s)
+    why = _covered(nodes, nd, occluders(nodes, size=size))
     if not why:
         return nd, nodes, None
     t0 = time.time()
@@ -11621,7 +11626,7 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
         hits = _enabled_hits(s, flow_matches(nodes, sel), sel, nodes)
         cur = hits[k] if k < len(hits) else None
         if cur is not None:
-            why = _covered(nodes, cur, occluders(nodes)) or None
+            why = _covered(nodes, cur, occluders(nodes, size=size)) or None
             if not why:
                 return cur, nodes, round(time.time() - t0, 2)
         if time.time() >= deadline:
@@ -13284,8 +13289,9 @@ class _FlowRun:
                 return
             s = live_session(need_ready=False)
             r = get_tree(s, False)
-            o = scene_orientation(s)
-            rows = LK.rows_of(nodes_to_interface(o, r.get('nodes', [])), *interface_size(o))
+            o, size = scene_orientation(s), screen_size(s)
+            w, h = interface_size(o, size=size)
+            rows = LK.rows_of(nodes_to_interface(o, r.get('nodes', []), size=size), w, h)
             raw = frame_bytes(s)
             if not raw:
                 raise Fail('internal', 'no frame')
@@ -13293,7 +13299,6 @@ class _FlowRun:
             obs.mkdir(exist_ok=True)
             name = '%03d' % int(st['n'])
             (obs / (name + '.png')).write_bytes(png_bytes(raw))
-            w, h = interface_size(o)
             (obs / (name + '.json')).write_text(json.dumps({'n': st['n'], 'cmd': st['cmd'], 'w': w, 'h': h, 'scale': 1,
                                                             'rows': [{k: v for k, v in LK.public_row(x).items() if k != 'ref'} for x in rows]}))
             row['observed'] = name
