@@ -165,7 +165,7 @@ frostline --version
 - Full install logs are written to `/var/log/frostline-install.log`.
 - **Install time depends on the disk more than the CPU**: [install timings](numbers.md#install), and [on older kits, by disk](numbers.md#install-on-older-kits).
 - The optional packages (`clang-19`/`llvm-19`, `ffmpeg`, `build-essential`) install beside the first launch, and the installer waits for them before its self-test. `tesseract` is optional and not installed: without it `frostline doctor` warns `missing: tesseract (ocr, tap --text)`, and text reading from pixels (`ocr`, `tap --text`) is off; `sudo apt-get install -y tesseract-ocr` turns it on.
-- Without an app of your own, two built-in apps launch: `frostline up settings` and `frostline up safari --variant webkit` (without the variant Safari opens, but no page loads in it). Other iOS apps (Contacts, Photos and so on) are not in the runtime and answer not-found.
+- Without an app of your own, two built-in apps launch: `frostline up settings` and `frostline up safari`. Other iOS apps (Contacts, Photos and so on) are not in the runtime and answer not-found.
 - You can launch apps immediately after installation. Launches are faster once the background shared cache finishes building (`frostline wait --for cache-ready`).
 
 ### One file system

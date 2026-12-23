@@ -749,7 +749,7 @@ func TestOpenURLChecksWaitBeforeItOpensAnything(t *testing.T) {
 func TestOpenURLAWebLinkStaysInASafariWebKitAndReloadsWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	device := appDevice()
-	device.session = ports.URLSession{ID: "s1", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}}
+	device.session = ports.URLSession{ID: "s1", BundleID: safariBundle, WebPages: true, Schemes: []string{}}
 	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
 	device.png = shot(t)
 	rig := newRig(device)
@@ -762,11 +762,34 @@ func TestOpenURLAWebLinkStaysInASafariWebKitAndReloadsWithoutWaiting(t *testing.
 	}
 }
 
+// A Safari that cannot load a page (`up safari --variant nowebkit`, or one that an older Frostline started) is started anew for a link.
+func TestOpenURLAWebLinkStartsASafariThatLoadsNoPagesAnew(t *testing.T) {
+	t.Parallel()
+	blank := appDevice()
+	blank.session = ports.URLSession{ID: "s1", BundleID: safariBundle, Schemes: []string{}}
+	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, WebPages: true, Schemes: []string{}},
+		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
+	rig := newRig(blank)
+	rig.second, rig.browser.next = safari, "s2"
+	got := rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`)
+	if !got.flag("ok") || !slices.Equal(rig.browser.switched, []string{"s1"}) || len(blank.asked) != 0 || !slices.Equal(safari.asked, []string{"open-url https://example.test/page"}) {
+		t.Fatalf("answer %s (switched %v, before %v, after %v)", got.stdout, rig.browser.switched, blank.asked, safari.asked)
+	}
+	// another app that has a web view is no browser: the link goes to Safari
+	toy := appDevice()
+	toy.session.WebPages = true
+	rig = newRig(toy)
+	rig.second, rig.browser.next = safari, "s2"
+	if got = rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`); !got.flag("ok") || len(rig.browser.switched) != 1 {
+		t.Fatalf("an app with a web view: %s (switched %v)", got.stdout, rig.browser.switched)
+	}
+}
+
 func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 	t.Parallel()
 	toy := appDevice()
 	toy.session.Lineage = []string{"s0"} // a relaunch's launch: it took s0's place
-	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}},
+	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, WebPages: true, Schemes: []string{}},
 		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
 	rig := newRig(toy)
 	rig.second, rig.browser.next = safari, "s2"

@@ -1931,7 +1931,12 @@ def app_services_need(app_directory):
     return None
 
 
-def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
+# what an app links that loads web pages. Safari's own program names MobileSafariUI alone, and only that one names WebKit: without it
+# `up safari` started a browser in which no page ever loaded.
+WEB_PAGES = (b'/WebKit.framework/', b'/MobileSafariUI.framework/')
+
+
+def app_links_webkit(app_directory, needles=WEB_PAGES):
     """lab 3 v32 WebKit on canon: the app's main executable, or a framework/dylib it embeds, links WebKit.framework (its
     LC_LOAD_DYLIB-family load commands; the arm64 slice of a fat file). Returns the first such image, or None.
     canon4.20: needles = other framework paths to look for (SafariServices / AuthenticationServices for the view services)."""
@@ -1939,7 +1944,7 @@ def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
     return app_bundle_links(apps[0], needles) if apps else None
 
 
-def app_bundle_links(app, needles=(b'/WebKit.framework/',)):
+def app_bundle_links(app, needles=WEB_PAGES):
     """lab 3 v74 L3-0383: app_links_webkit for one .app bundle path (a UI test's app under test is not an input directory)."""
     import plistlib, struct
     app = Path(app)
