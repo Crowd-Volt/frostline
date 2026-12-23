@@ -143,6 +143,24 @@ class OwnCopy(unittest.TestCase):
         self.assertEqual(said.kind, "busy")
         self.assertIn("another build while its app was copied", str(said))
 
+    def test_two_launches_can_copy_one_slot_at_once(self) -> None:
+        self.file(MINE)
+        slot, digest, *_ = F.stage_live(self.app)
+        F.H.OWN_COPY = str(slot), digest
+        copy2 = shutil.copy2
+        others: list[bool] = []
+
+        def beside(src: str, dst: str) -> str:
+            if not others:  # the second fork of that device is given it now
+                others.append(F._hold_copy(slot, digest))
+            copy2(src, dst)
+            return dst
+
+        with patch.object(F, "DEVICE", "d2"), patch.object(shutil, "copy2", beside):
+            d = F.stage_app(self.app)[0]
+        self.assertEqual(others, [True])
+        self.assertNotEqual(Path(d), slot)
+
     def test_a_slot_that_is_swapped_once_its_receipt_was_read_starts_nothing(
         self,
     ) -> None:

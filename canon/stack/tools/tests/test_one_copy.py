@@ -277,6 +277,188 @@ class OneCopy(unittest.TestCase):
             self.assertEqual(F.prune_staged(BID)["staged_removed"], 0)
         self.assertTrue(whole(mine))
 
+    def test_a_core_that_answers_late_costs_no_launch_its_copy(self) -> None:
+        """the launch is given the copy while the cleanup waits for the answer, which knows nothing of it yet"""
+
+        def ends(app: Path, say: Connection) -> None:
+            say.send(F.stage_app(app)[0])
+
+        def goes_on(app: Path, say: Connection) -> None:
+            ends(app, say)
+            say.recv()
+
+        def without_the_lock(app: Path, say: Connection) -> None:
+            real = fcntl.flock
+
+            def kept(fd: int, how: int) -> None:
+                if how & fcntl.LOCK_SH:  # by an app that has its own folder locked
+                    raise BlockingIOError
+                real(fd, how)
+
+            with mock.patch.object(F.fcntl, "flock", kept):
+                ends(app, say)
+
+        for launch in (ends, goes_on, without_the_lock):
+            with self.subTest(launch.__name__):
+                app = self.build(launch.__name__)
+                mine = Path(F.stage_app(app)[0])
+                for mark in "ab":
+                    F.stage_app(self.build(launch.__name__ + mark))
+                self.let_go()
+                there = mine.stat().st_ino
+                waits: list[float] = []
+                asked = 0
+
+                def answer(
+                    app: Path = app,
+                    launch: Callable = launch,
+                    mine: Path = mine,
+                    waits: list[float] = waits,
+                ) -> set[str]:
+                    nonlocal asked
+                    asked += 1
+                    if asked == 2:
+                        began = time.monotonic()
+                        pid, told = self.child(lambda say: launch(app, say))
+                        self.assertEqual(Path(told.recv()), mine)
+                        waits.append(time.monotonic() - began)
+                        if launch is not goes_on:
+                            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+                    return set()
+
+                with mock.patch.object(F, "_session_app_dirs", answer):
+                    out = F.prune_staged(BID)
+                self.assertEqual((asked, out["errors"]), (2, 0))
+                self.assertTrue(whole(mine))
+                self.assertEqual(mine.stat().st_ino, there, "not a new one")
+                if launch is not without_the_lock:
+                    self.assertLess(waits[0], 1.5, "the launch waited for the core")
+                for d in self.apps.iterdir():
+                    shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_launch_that_ends_while_the_core_answers_keeps_its_copy(self) -> None:
+        """it was given the copy before the cleanup came, and has its session only after the core has looked"""
+        mine = Path(F.stage_app(self.build("mine"))[0])
+        for mark in "ab":
+            F.stage_app(self.build(mark))
+        asked: list[int] = []
+
+        def answer() -> set[str]:
+            asked.append(1)
+            if len(asked) > 1:
+                self.let_go()
+            return set()
+
+        for d in [d for d in F._HELD if d != str(mine)]:
+            os.close(F._HELD.pop(d))
+        with mock.patch.object(F, "_session_app_dirs", answer):
+            self.assertEqual(F.prune_staged(BID)["staged_removed"], 0)
+        self.assertTrue(whole(mine))
+
+    def test_a_copy_is_locked_while_it_is_removed(self) -> None:
+        """so that the cleanup of another launch leaves it alone"""
+        d = Path(F.stage_app(self.build("mine"))[0])
+        self.let_go()
+        real, seen = F._force_rmtree, []
+
+        def remove(p: Path) -> None:
+            seen.append(F._sweep_unfinished())
+            self.assertTrue(p.exists())
+            real(p)
+
+        with mock.patch.object(F, "_force_rmtree", remove):
+            self.assertIsNotNone(F._take_copy(d, lambda: False))
+        self.assertEqual((seen, self.names()), ([0], []))
+
+    def test_a_launch_without_the_lock_is_known_until_its_session_is_there(
+        self,
+    ) -> None:
+        d = Path(F.stage_app(self.build("mine"))[0])
+        self.let_go()
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        F._mark_given(fd, locked=False)
+        F._mark_given(fd)  # and one with the lock after it
+        os.close(fd)
+        self.assertIsNone(F._take_copy(d, lambda: False))
+        self.assertTrue(whole(d))
+        now = time.time_ns()
+        with mock.patch.object(F.time, "time_ns", lambda: now + 2 * F._GIVEN_AHEAD):
+            self.assertIsNotNone(F._take_copy(d, lambda: False))
+        self.assertFalse(d.exists())
+
+    def test_a_copy_that_was_just_used_counts_as_new(self) -> None:
+        old = self.build("old")
+        F.stage_app(old)
+        for mark in "ab":
+            F.stage_app(self.build(mark))
+        d = Path(F.stage_app(old)[0])  # back to the build of before
+        self.let_go()
+        self.assertEqual(F.prune_staged(BID)["staged_removed"], 1)
+        self.assertTrue(whole(d))
+
+    def test_the_cleanup_puts_back_what_it_moved_by_mistake(self) -> None:
+        """between its last look and the rename: the copy was swapped for another, or given to a launch that does not wait for the lock"""
+        real = os.rename
+
+        def swapped(d: Path) -> None:
+            real(d, self.root / "old")
+            shutil.copytree(self.root / "old", d, symlinks=True)
+
+        def given(d: Path) -> None:
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+            F._mark_given(fd, locked=False)
+            os.close(fd)
+
+        for meanwhile in (swapped, given):
+            with self.subTest(meanwhile.__name__):
+                mine = Path(F.stage_app(self.build(meanwhile.__name__))[0])
+                for mark in "ab":
+                    F.stage_app(self.build(meanwhile.__name__ + mark))
+                self.let_go()
+                there: list[int] = []
+
+                def rename(
+                    a: Path,
+                    b: Path,
+                    mine: Path = mine,
+                    meanwhile: Callable = meanwhile,
+                    there: list[int] = there,
+                ) -> None:
+                    if a == mine and not there:
+                        meanwhile(mine)
+                        there.append(mine.stat().st_ino)
+                    real(a, b)
+
+                with mock.patch.object(F.os, "rename", rename):
+                    out = F.prune_staged(BID)
+                self.assertEqual((out["staged_removed"], out["errors"]), (0, 0))
+                self.assertTrue(whole(mine))
+                self.assertEqual([mine.stat().st_ino], there)
+                self.assertFalse([n for n in self.names() if n.startswith(".")])
+                for d in self.apps.iterdir():
+                    shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_state_folder_can_have_two_names(self) -> None:
+        d = Path(F.stage_app(self.build("mine"))[0])
+        for mark in "ab":
+            F.stage_app(self.build(mark))
+        self.let_go()
+        link = self.root / "link"
+        link.symlink_to(self.apps)
+        for of_the_phone, of_the_cleanup in ((link, self.apps), (self.apps, link)):
+            phone = {"id": "s", "app": {"dir": str(of_the_phone / d.name)}}
+            with (
+                mock.patch.object(F, "_session_app_dirs", SESSION_APP_DIRS),
+                mock.patch.object(
+                    F, "_sessions_reserving", lambda p=phone: [("d1", p)]
+                ),
+                mock.patch.object(F, "APPS", of_the_cleanup),
+            ):
+                self.assertEqual(F.prune_staged(BID)["staged_removed"], 0)
+            with mock.patch.object(F, "APPS", of_the_cleanup):
+                F.prune_staged(BID, also_keep=[of_the_phone / d.name])
+            self.assertTrue(whole(d))
+
     def test_a_copy_that_the_cleanup_took_is_made_again(self) -> None:
         made = F._stage_app
         for how, take in {
@@ -383,11 +565,14 @@ class OneCopy(unittest.TestCase):
         d = Path(F.stage_app(app)[0])
         self.let_go()
         fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX)
         t = time.monotonic()
         self.assertEqual(Path(F.stage_app(app)[0]), d)
         self.assertLess(time.monotonic() - t, 10)
+        os.close(fd)  # the phone of that app goes down, this launch has no session yet
+        self.let_go()
+        self.assertIsNone(F._take_copy(d, lambda: False))
+        self.assertTrue(whole(d))
 
     # ---- what ended launches left
 
