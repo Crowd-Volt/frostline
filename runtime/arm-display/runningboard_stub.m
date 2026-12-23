@@ -1281,12 +1281,13 @@ __attribute__((visibility("default"))) int cv_quiet_service_start(mach_port_t (*
         xpc_connection_set_event_handler(quiet_listener, ^(xpc_object_t event) {
             if (xpc_get_type(event) != XPC_TYPE_CONNECTION) return;
             xpc_connection_t peer = (xpc_connection_t)event;
-            [quiet_peers addObject:peer];
+            static unsigned long peers;
+            [quiet_peers addObject:peer]; peers++;
             xpc_connection_set_target_queue(peer, queue);
             xpc_connection_set_event_handler(peer, ^(xpc_object_t message) {
                 if (message == XPC_ERROR_CONNECTION_INVALID) [quiet_peers removeObjectIdenticalTo:peer];
             });
-            RB_LOG("quiet peer pid=%d open=%lu\n", rb_peer_pid(peer), (unsigned long)quiet_peers.count);
+            if (rb_should_log(peers)) RB_LOG("quiet peer n=%lu pid=%d open=%lu\n", peers, rb_peer_pid(peer), (unsigned long)quiet_peers.count);
             xpc_connection_resume(peer);
         });
         xpc_connection_resume(quiet_listener);
