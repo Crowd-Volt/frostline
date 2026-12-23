@@ -143,6 +143,8 @@ class ParkState(unittest.TestCase):
         self.assertIn('add device to --variant', mod.runner_park_ready(app, {}))
         self.assertIn('omit norelaunch', mod.runner_park_ready(no_relaunch, active))
         self.assertIn('XCTest', mod.runner_park_ready(dict(app, xct=True), active))
+        every = mod.runner_park_ready(dict(app, xct=True, launch_secrets={'env': {'K': 'v'}}), {})
+        self.assertEqual([part.split()[0] for part in every.split('; ')], ['XCTest', 'idle', 'launch'])
         with patch.object(mod, '_park_threads_idle', return_value=None) as threads_idle:
             self.assertIsNone(mod.runner_park_ready(app, active, grace=True))
             threads_idle.assert_called_once_with(app)
@@ -369,9 +371,9 @@ class ParkState(unittest.TestCase):
     def test_no_class_a_runner_can_hand_over_holds_process_resources(self) -> None:
         """PARK-PICKLE guard, whatever variant built the state: an object of run.py's or a module it loads goes over by its
         attributes, so a class that keeps a lock, a connection or a thread primitive defines its own data-only __getstate__ and
-        __setstate__. The page and the frame-step worker never cross: their lane refuses the park (live time page)."""
+        __setstate__. The frame-step worker never crosses: its page is busy while a take runs."""
         import ast
-        never_parked = {('run.py', 'TimePage'), ('run.py', 'FrameStep'),
+        never_parked = {('run.py', 'FrameStep'),
                         ('base_layer_cache.py', '_Pacer')}   # the last lives in a custody walk's forked workers only
         held = ('Lock', 'RLock', 'Condition', 'Event', 'Semaphore', 'BoundedSemaphore', 'connect', 'socket', 'open')
         missing = []
@@ -908,6 +910,184 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
                                 os.kill(k, 9)
                             except OSError:
                                 pass
+
+
+
+PARKED_PAGE = r"""
+import argparse, fcntl, importlib.util, io, json, os, socket, struct, subprocess, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+T = Path(os.environ['T_DIR'])
+spec = importlib.util.spec_from_file_location('frostline_provider_runner', os.environ['T_RUNPY'])
+m = sys.modules['frostline_provider_runner'] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+ctl, path = T / 'control', T / 'pages/device'
+if '--resume-fd' in sys.argv:
+    state, rec = m.runner_resume_state()
+    page, record = state['time_page'], state['S']['record']
+    m._ARCHIVE_IDS.update(state['archive_ids'])
+    page.unmapped_settled = lambda: []   # no device here: every process follows the clock
+    before = page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
+    page.poll(ctl, record, io.BytesIO(), lambda: None)
+    other = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked = False
+    except BlockingIOError:
+        locked = True
+    page.ctl_put(None, page.CTL_SAMPLE_BOUND, 7)   # through the new mapping, into the file every process maps
+    out = {'event': rec['event'], 'warden': [page.warden.pid, page.warden.poll()], 'locked': locked, 'n': page.n, 'state': page.state,
+           'forward': page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)) >= before,
+           'step_word': struct.unpack_from('<I', (T / 'pages/device.step').read_bytes(), page.CTL_SAMPLE_BOUND)[0],
+           'private': not any(os.get_inheritable(fd) for fd in page.park_fds()), 'one_list': record['time_scale']['segments'] is page.segments,
+           'segments': len(page.segments), 'helpers': page.LAUNCH_HELPERS, 'archives': list(m._ARCHIVE_IDS.values()),
+           'freezes': [[str(p), t.saved_take] for p, t in page.freeze_frames], 'busy': page.park_busy()}
+    page.close()
+    out['warden_after'] = page.warden.poll()
+    (T / 'resume.json').write_text(json.dumps(out))
+    os._exit(0)
+for d in (ctl, T / 'pages', T / 'frames'):
+    d.mkdir(mode=0o700)
+for name in ('device', 'device.step'):
+    (T / 'pages' / name).touch(0o600)
+page = m.TimePage(path, 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME), core_supports_live_time=True)
+page.open_step_control()
+page.start_warden(ctl)
+page.LAUNCH_HELPERS[7] = '70'
+page.freeze_frames = [(T / 'frames', SimpleNamespace(saved_take=9))]
+m._ARCHIVE_IDS[('/p', 'Users/runner.g1')] = (1, 2)
+m.TIME_PAGE['page'] = page
+record = {'time_scale': {'segments': page.segments}}
+page.poll(ctl, record, io.BytesIO(), lambda: None)
+mine, peer = socket.socketpair()
+kids = [subprocess.Popen(['sleep', '60'], pass_fds=[peer.fileno()]) for _ in range(3)]   # the channel's other end lives with them
+(T / 'pids.json').write_text(json.dumps({'warden': page.warden.pid, 'kids': [k.pid for k in kids]}))
+S = {'record': record, 'run': T, 'control': str(ctl), 'prefix': str(T), 'args': argparse.Namespace(seconds=60), 'save': lambda: None}
+L = {'start': time.monotonic(), 'device': kids[0], 'proc': SimpleNamespace(pid=kids[1].pid, ticks=0, gen=1),
+     'kept_server': SimpleNamespace(proc=kids[2], argv=['x'], exec_dir='/x', prefix='/p')}
+L['device'].channel = mine
+print(m._runner_park(S, L, m._resident_module(), []))
+"""
+
+
+class ParkedTimePage(unittest.TestCase):
+    """the live time page of a parked runner: the helper holds its files, the runner that comes back is its writer again"""
+    def setUp(self) -> None:
+        from unittest import mock
+        self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(TOOLS.parents[1])}))
+
+    def parked(self) -> tuple[subprocess.Popen, Path, dict]:
+        from test_resident_worker import COMM, comm, wait_for, worker_binary
+        binary = worker_binary()
+        if binary is None:
+            self.skipTest('no Go toolchain')
+        t = Path(scratch_dir(prefix='fl-park-page-'))
+        tools = t / 'home/stack/tools'
+        tools.mkdir(parents=True)
+        for src in (binary, Path(str(binary) + '.sha256'), TOOLS / 'frostline_resident.py'):
+            shutil.copy2(src, tools / src.name)
+        (t / 'runner.py').write_text(PARKED_PAGE)
+        env = dict(os.environ, T_DIR=str(t), T_RUNPY=str(REPO / 'runtime/app-runner/run.py'), FROSTLINE_HOME=str(t / 'home'))
+        with open(t / 'out', 'w') as out:   # a file: the stand-in's children would hold a pipe open
+            p = subprocess.Popen([sys.executable, '-B', str(t / 'runner.py')], env=env, stdout=out, stderr=out)
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        if not wait_for(lambda: comm(p.pid) == COMM or p.poll() is not None, 60) or p.poll() is not None:
+            self.fail((t / 'out').read_text())
+        pids = json.loads((t / 'pids.json').read_text())
+        self.addCleanup(lambda: [os.kill(k, 9) for k in pids['kids'] if Path(f'/proc/{k}').exists()])
+        return p, t, pids
+
+    def test_a_clock_request_brings_the_runner_back_as_the_pages_writer(self) -> None:
+        p, t, pids = self.parked()
+        (t / 'control/.r.tmp').write_text('{"n": 4, "id": "a"}')
+        os.rename(t / 'control/.r.tmp', t / 'control/frostline-time-scale-a.req')
+        self.assertEqual(p.wait(timeout=PARK_HANG_GUARD), 0, (t / 'out').read_text())
+        got = json.loads((t / 'resume.json').read_text())
+        self.assertEqual(got, {'event': 'time-page', 'warden': [pids['warden'], None], 'locked': True, 'n': 4, 'state': 'live', 'forward': True,
+                               'step_word': 7, 'private': True, 'one_list': True, 'segments': 2, 'helpers': {'7': '70'}, 'archives': [[1, 2]],
+                               'freezes': [[str(t / 'frames'), 9]], 'busy': True, 'warden_after': 0})
+        self.assertTrue(json.loads((t / 'control/frostline-time-scale-a.json').read_text())['ok'])
+
+    def test_the_resumed_run_has_its_page_its_archives_and_its_count_again(self) -> None:
+        from unittest import mock
+        m, page = runner(), object()
+        t = Path(scratch_dir(prefix='fl-park-resume-'))
+        S = {'record': {'runner_park': {'parks': 3, 'cache_saves': 1}}, 'args': mock.Mock(), 'run': t, 'prefix': '/p', 'launch_secrets': None,
+             'LIMITS': [], 'control': t, 'h': None}
+        seen = {}
+        with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), mock.patch.object(m, '_runner_end', lambda S: None), \
+                mock.patch.object(m, 'end_on_term'), mock.patch.object(m, 'guest_server_patch'), \
+                mock.patch.object(m, '_generations', lambda S: seen.update(m.TIME_PAGE, ids=dict(m._ARCHIVE_IDS))):
+            m.runner_resume_main({'S': S, 'verdicts': None, 'time_page': page, 'archive_ids': {('/p', 'frames.g1'): (1, 2)}}, {'event': 'caches'})
+        self.assertEqual(seen, {'page': page, 'ids': {('/p', 'frames.g1'): (1, 2)}})
+        note = json.loads((t / 'runner-park.json').read_text())
+        self.assertEqual({k: note[k] for k in ('parks', 'cache_saves', 'resumed', 'parked')}, {'parks': 3, 'cache_saves': 2, 'resumed': 'caches', 'parked': False})
+
+    def test_a_killed_helper_lets_the_warden_go(self) -> None:
+        import fcntl
+
+        from test_resident_worker import wait_for
+        p, t, pids = self.parked()
+        with open(t / 'pages/device') as page:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(page, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertTrue(Path(f'/proc/{pids["warden"]}').exists())
+            p.kill()
+            p.wait()
+
+            def gone() -> bool:
+                try:
+                    return Path(f'/proc/{pids["warden"]}/stat').read_text().rsplit(')', 1)[1].split()[0] == 'Z'
+                except OSError:
+                    return True
+            self.assertTrue(wait_for(gone, 20), 'the owner lock went with the helper, so the warden did its work and ended')
+            fcntl.flock(page, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_every_attribute_of_the_page_is_handed_over_or_made_again(self) -> None:
+        m = runner()
+        t = Path(scratch_dir(prefix='fl-park-attr-'))
+        t.chmod(0o700)
+        for name in ('p', 'p.step'):
+            (t / name).touch(0o600)
+        page = m.TimePage(t / 'p', 1, 1, 1)
+        self.addCleanup(page.close)
+        page.open_step_control()
+        page.start_warden(t)
+        (t / 'frostline-time-scale-b.req').write_text('{"n": 0}')
+        page.poll(t, {}, io.BytesIO(), lambda: None)
+        page.unmapped(pids=[])
+        keeps, remakes = set(page.PARK_KEEPS), set(page.PARK_REMAKES)
+        self.assertEqual(set(vars(page)) - keeps - remakes, set(), 'a new attribute: hand it over (PARK_KEEPS) or make it again (PARK_REMAKES)')
+        self.assertEqual(keeps & remakes, set())
+        self.assertEqual([k for k in keeps | remakes if not hasattr(page, k)], [], 'a name no page has')
+
+    def test_a_page_somebody_uses_keeps_its_runner(self) -> None:
+        from unittest import mock
+        m = runner()
+        t = Path(scratch_dir(prefix='fl-park-busy-'))
+        t.chmod(0o700)
+        (t / 'p').touch(0o600)
+        page = m.TimePage(t / 'p', 1, 1, 1)
+        self.addCleanup(page.close)
+        self.assertFalse(page.park_busy())
+        quiet = m.PARK_QUIET_S + 1
+        for change in ({'take': object()}, {'state': 'held'}, {'state': 'unknown'}, {'page_slice': page.slice}, {'fd': None},
+                       {'touched_at': time.monotonic()}):
+            with mock.patch.dict(vars(page), change):
+                self.assertTrue(page.park_busy(), change)
+        with mock.patch.dict(vars(page), touched_at=time.monotonic() - quiet):
+            self.assertFalse(page.park_busy())
+        S = {'args': SimpleNamespace(relaunch_requests=True, no_park=False), 'prefix': str(t)}
+        L = {'kept_server': object(), 'device': object(), 'policy_checked': True, 'snapshots': [1, 2, 3, 4], 'generation': 1,
+             'proc': SimpleNamespace(pidfd=3, returncode=None), 'asked_at': time.monotonic() - quiet}
+        with mock.patch.dict(m.TIME_PAGE, page=page), mock.patch.object(m, '_park_threads_idle', return_value=None):
+            self.assertIsNone(m.runner_park_ready(S, L))
+            self.assertEqual(m.runner_park_ready(S, L, grace=True), 'busy', 'a minute at most, and often a relaunch in it')
+            self.assertEqual(m.runner_park_ready(S, dict(L, asked_at=time.monotonic())), 'busy', 'just started or relaunched')
+            page.take = object()
+            self.assertEqual(m.runner_park_ready(S, L), 'busy')
+            page.take = None
+        self.assertEqual([m.asked_since_pause(10.0, last, 400.0) for last in (395.0, 399.9, 20.0)], [10.0, 10.0, 400.0], 'a pause ends as a request')
 
 
 if __name__ == '__main__':

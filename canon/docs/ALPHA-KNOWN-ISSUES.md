@@ -296,13 +296,13 @@ spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `ke
 
 - **The device runtime stays Python:** the runner that starts and keeps each device, setup, the shared caches and the
   namespace service. It uses close to no CPU between calls. No date: it moves only if it ever costs speed or density.
-- **Idle devices do not park by default.** The runner can hand over in place (same process) to a small Go worker once a
-  device's app is up and no call is in flight, and come back to Python for the next relaunch or the end. No device started
-  the default way gets there today, so its runner stays, with about 54 MiB of private memory (measured on 12 idle devices):
-  - parking needs the device host, which starts only with `--dev` or for an app that needs the extra system services;
-  - a device with the device host keeps a live time page for frame stepping, and that keeps the runner in Python too.
+- **An idle device's runner parks when the device has the device host.** That is so with `--dev`, and for an app that needs the
+  extra system services. Once nobody has started, relaunched or frozen its app for five minutes, the runner hands over in
+  place (same process) to a small Go worker, and comes back to Python for the next relaunch, the next `frame freeze`, a change in
+  the map caches it keeps, or the end. Coming back takes 0.3 s; `look`, `tap` and the other calls do not need it. A device
+  without the device host keeps its runner, with about 54 MiB of private memory (measured on 12 idle devices).
 
-  `frostline status` names why a runner stays (`runner_park.stays`). A runner also never parks for a `frostline test xctest`
+  `frostline status` names every reason why a runner stays (`runner_park.stays`). A runner also never parks for a `frostline test xctest`
   run, a device started with `--variant norelaunch` or `nodevice` or with launch secrets, or a dev overlay. Two switches turn
   parking off: `--variant nopark` for one device (Code Mode: `d.up(app, {park: false})`;
   relaunch requests stay on; the app's saved launch settings still replay beside it, and it is never saved with them;

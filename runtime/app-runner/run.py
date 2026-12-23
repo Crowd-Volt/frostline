@@ -3168,6 +3168,7 @@ DEVICE_CACHE_MAX_DEPTH = 24          # cache trees are shallow; do not descend p
 DEVICE_CACHE_MAX_SECONDS = 5.0       # wall seconds per merge call; whatever is left syncs on the next save
 DEVICE_CACHE_QUOTA = 1 << 30         # bytes a device's own cache (STATE side) holds at most, every key together (~150 MB real)
 DEVICE_CACHE_ENTRY = 4096            # what one file or directory costs at least: empty entries are not free (inodes, blocks)
+PARKED_CACHE_LOOK_S = (15.0, 300.0)  # when a parked runner's worker first looks for a change to save: doubled by every save it woke for
 
 
 def _stat_at(dir_fd, name):
@@ -4004,6 +4005,40 @@ class TimePage:
             self.saved_bytes -= take.saved_take
         self.freeze_frames = []
 
+    # A parked runner (runner_park) comes back as a new Python process in the same PID: the page's files, its owner lock and its
+    # warden stay, its Python side goes over as data. An attribute is on one of these lists (test_runner_park_state).
+    PARK_KEEPS = ('core_supports_live_time', 'path', 'n', 'slice', 'hm', 'am', 'hr', 'ar', 'seq', 'held', 'page_slice', 'armed_at',
+                  'touched_at', 'state', 'live_n', 'state_why', 'note_dir', 'lock_fd', 'fd', 'ctl_fd', 'take_wake', 'ctl_path',
+                  'warden', 'saved_bytes', 'freeze_frames', 'screens', 'segments', 'stall_s', 'stall_at')
+    PARK_REMAKES = ('lock', 'ctl_mm', 'ctl_base', '_libc', 'take', 'mapped', 'verified', 'pending', 'other_users')   # the last four: each look's own
+
+    def __getstate__(self):
+        return dict({k: getattr(self, k) for k in self.PARK_KEEPS}, launch_helpers=dict(self.LAUNCH_HELPERS),
+                    freeze_frames=[(path, take.saved_take) for path, take in self.freeze_frames])
+
+    def __setstate__(self, state):
+        self.LAUNCH_HELPERS.update(state.pop('launch_helpers'))
+        vars(self).update(state, lock=threading.RLock(), ctl_mm=None, ctl_base=0, _libc=None,
+                          freeze_frames=[(path, argparse.Namespace(saved_take=n)) for path, n in state['freeze_frames']])
+        for fd in self.park_fds():
+            os.set_inheritable(fd, False)
+        if self.ctl_fd is not None:
+            self._map_step_control()
+        try:   # nobody else writes the page: it reads as it was left. If not, poll() puts the clock back to live time, verified
+            self._verify(self.seq, (0, 0), (self.n, self.hm, self.am, self.hr, self.ar))
+        except OSError as error:
+            self._set_state('unknown', str(error))
+
+    def park_fds(self):
+        """the files that keep the page alive: the owner lock (its loss wakes the warden), the page, the control page, the take's signal"""
+        return [fd for fd in (self.lock_fd, self.fd, self.ctl_fd, self.take_wake) if fd is not None]
+
+    def park_busy(self):
+        """whether this page needs its runner now: a take, a clock that is held or not known or not back at rest slices, or a request
+        less than PARK_QUIET_S ago"""
+        return (self.take is not None or self.fd is None or self.state != 'live' or self.n == 1 and self.page_slice != self.REST_NS
+                or time.monotonic() - self.touched_at < PARK_QUIET_S)
+
     def take_ready(self):
         """called by a take's thread once its reply is set: poll() has something to write"""
         with self.lock:
@@ -4116,7 +4151,6 @@ class TimePage:
         it, glass_hint.m in the app and in hosted view services, which get FROSTLINE_TIME_PAGE from libsystem_kernel's execve).
         It sits in the time page's directory (the runner's, outside every guest write root), so no guest can write, truncate or
         replace it, and this process may map it: its size changes only here. The runner's half of the futex words."""
-        import mmap
         with self.lock:
             directory = self._directory()
             try:
@@ -4132,14 +4166,19 @@ class TimePage:
                 if os.pwrite(fd, page, 0) != len(page):
                     raise OSError('short write initializing the frame-step control page')
                 os.fchmod(fd, 0o444)
-                self.ctl_mm = mmap.mmap(fd, self.CTL_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+                self.ctl_fd = fd   # review of #1284 (finding 2): kept (close-on-exec) for the warden, and for a runner that parks
+                self._map_step_control()
             except BaseException:   # review of #1224 (non-blocking): a page that failed to initialise holds nothing
+                self.ctl_fd = None
                 os.close(fd)
                 raise
-            self.ctl_fd = fd   # review of #1284 (finding 2): kept (close-on-exec) for the warden alone
             self.ctl_path = self.path.parent / (self.path.name + '.step')
-            self.ctl_base = ctypes.addressof(ctypes.c_char.from_buffer(self.ctl_mm))
             return self.ctl_path
+
+    def _map_step_control(self):
+        import mmap
+        self.ctl_mm = mmap.mmap(self.ctl_fd, self.CTL_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        self.ctl_base = ctypes.addressof(ctypes.c_char.from_buffer(self.ctl_mm))
 
     def _owned(self, owner):
         if owner is not None and getattr(owner, 'abandoned', False):
@@ -4654,6 +4693,7 @@ class TimePage:
                 os.rename(req, taken)
             except OSError:
                 continue
+            self.touched_at = time.monotonic()   # refused or not, somebody uses the clock (park_busy)
             try:
                 body = json.loads(taken.read_text() or '{}')
                 if not isinstance(body, dict):
@@ -6585,12 +6625,22 @@ _PARK_S_KEYS = ('INFRA', 'SRC', 'LIMITS', 'additions', 'app', 'app_copy', 'args'
                 'prefix_id')   # SEC-2525 L2: a resumed runner refuses a swapped prefix too
 _PARK_L_KEYS = ('generation', 'start', 'snapshots', 'servers', 'prev_request', 'gen_start', 'policy_offset', 'policy_checked',
                 'killed_app', 'gen_hang', 'gen_apps', 'dev_app', 'dev_exe', 'dev_registered', 'live_receipts', 'gen_reg_key',
-                'dyld_cache_pending', 'server_dir', 'device_generation_offset')
+                'dyld_cache_pending', 'server_dir', 'device_generation_offset', 'asked_at')
 _PARK_ALLOWED = {('builtins', n) for n in ('set', 'frozenset', 'bytearray', 'complex', 'slice', 'range')} | {
     ('pathlib', 'PosixPath'), ('pathlib', 'PurePosixPath'), ('pathlib._local', 'PosixPath'), ('argparse', 'Namespace'),
     ('collections', 'OrderedDict'), ('collections', 'defaultdict'), ('_codecs', 'encode'), ('copyreg', '_reconstructor'),
     ('builtins', 'object')}
 RUNNER_PARK = {'tried': None, 'why': None, 'latched': None}
+# A runner parks once nobody has started, relaunched or frozen its app for this long. Coming back takes it 0.3 s (MEASURED lab, 12-23,
+# Python and its code), which somebody who works on the app would pay at every relaunch.
+PARK_QUIET_S = 300.0
+PAUSED_S = 15.0   # the runner's loop passes at least every 5 s; a longer gap is a pause of the whole device
+
+
+def asked_since_pause(asked_at, last_pass, now):
+    """when somebody last asked for this app: a device that was paused and runs again has just been taken up by somebody (a prepared
+    fork that is handed out rested for longer than PARK_QUIET_S), so its runner does not park at that moment"""
+    return now if now - last_pass > PAUSED_S else asked_at
 _RESUME_SEEN = {}   # #1212 review 2: the resume record as far as it was read, for the failure path
 
 
@@ -6756,18 +6806,20 @@ def runner_park_ready(S, L, grace=False):
         return 'parking off (variant nopark)'
     if (box := getattr(_resident_module(), 'park_box_off', lambda: 'parking off (admin: no park helper)')()) is not None:
         return box   # the box admin's /etc/frostline/park, as nsd copied it into this namespace at the core's start
-    if S.get('xct'):
-        return 'XCTest sessions keep the Python runner'
-    if not args.relaunch_requests:
-        return 'idle parking requires relaunch requests (omit norelaunch from --variant)'
-    if L.get('kept_server') is None or L.get('device') is None:
-        return 'idle parking requires DeviceHost (add device to --variant)'
-    if TIME_PAGE.get('page') is not None:   # frame-step lane: the page's only writer (the runner's descriptor, O_CLOEXEC) and its
-        return 'live time page'               # switch and take service live in this process; an exec in place would orphan them
-    if ls.get('env') or ls.get('args') or ls.get('redact'):
-        return 'launch secrets'
+    stays = [why for why, holds in (   # every one that holds: with only the first named, taking it away showed the next (12-23)
+        ('XCTest sessions keep the Python runner', S.get('xct')),
+        ('idle parking requires relaunch requests (omit norelaunch from --variant)', not args.relaunch_requests),
+        ('idle parking requires DeviceHost (add device to --variant)', L.get('kept_server') is None or L.get('device') is None),
+        ('launch secrets', ls.get('env') or ls.get('args') or ls.get('redact'))) if holds]
+    if stays:
+        return '; '.join(stays)
+    page = TIME_PAGE.get('page')   # its only writer and its switch and take service live in this process
+    if page is not None and (grace or page.park_busy()):   # GRACE: a minute at most, and often a relaunch in it
+        return 'busy'
     if grace:
         return _park_threads_idle(S)
+    if time.monotonic() - L.get('asked_at', float('-inf')) < PARK_QUIET_S:
+        return 'busy'
     if L.get('relaunch') is not None or not L.get('policy_checked') or len(L.get('snapshots') or ()) < 4:
         return 'busy'
     if L['generation'] > 1 and not L.get('gen_hang') and not (Path(S['prefix']) / 'frames/client-pid.txt').exists():
@@ -6848,6 +6900,8 @@ def park_lock_fds(S):
     """(the locks this runner holds, a refusal naming any outside _PARK_LOCKS: one held by accident would stall others all park)"""
     named = {fd for k in _PARK_LOCKS for fd in (S.get(k) if isinstance(S.get(k), list) else [S.get(k)]) if fd is not None}
     named |= {f.fileno() for f in globals().get('_STABLE_LIVE_LOCKS', ())}   # .sr-live-<key>: release_stale_stable reads it free
+    if (page := TIME_PAGE.get('page')) is not None:
+        named.add(page.lock_fd)   # the page's owner lock: the warden takes the runner for dead without it
     held = held_lock_fds()
     other = [os.path.realpath('/proc/self/fd/%d' % fd) for fd in held if fd not in named]   # never raises
     return held, 'a lock outside the park set: %s' % ', '.join(other) if other else None
@@ -6860,8 +6914,10 @@ def _runner_park(S, L, fr, sleepers, grace=None):
         return why
     with contextlib.suppress(OSError):   # this process's verdicts are written; the store goes over as data, reopened on use
         _VERDICTS is not None and _VERDICTS.flush()
-    device, kept, proc = L['device'], L['kept_server'], L['proc']
-    state = {'sleepers': sleepers,'S': {k: S.get(k) for k in _PARK_S_KEYS}, 'L': {k: L.get(k) for k in _PARK_L_KEYS},
+    device, kept, proc, page = L['device'], L['kept_server'], L['proc'], TIME_PAGE.get('page')
+    if grace is None and S.get('geo_dir') is not None:   # as the loop does every 15 s; `down` ends a parked runner without a save
+        record['geo_cache_end'] = geo_caches(S['users'], S['geo_dir'], seed=False)
+    state = {'sleepers': sleepers, 'time_page': page, 'archive_ids': dict(_ARCHIVE_IDS), 'S': {k: S.get(k) for k in _PARK_S_KEYS}, 'L': {k: L.get(k) for k in _PARK_L_KEYS},
              'loaded': {n: (p, d) for n, (p, d, _) in _LOADED.items()}, 'verdicts': _VERDICTS,
              'gen': {'pid': proc.pid, 'ticks': proc.ticks, 'gen': proc.gen},
              'device': {'pid': device.pid, 'fd': device.channel.fileno(), 'pidfd': park_pidfd(device)},
@@ -6889,7 +6945,7 @@ def _runner_park(S, L, fr, sleepers, grace=None):
     except OSError as error:
         return 'state file: %r' % (error,)
     S['save']()   # result.json is current when the worker takes over (it only refreshes the live shader counters)
-    kept_fds = S['park_fds']
+    kept_fds = S['park_fds'] + (page.park_fds() if page is not None else [])
     for fd in kept_fds:
         os.set_inheritable(fd, True)
     os.set_inheritable(device.channel.fileno(), True)
@@ -6898,6 +6954,11 @@ def _runner_park(S, L, fr, sleepers, grace=None):
            'generation_pid': proc.pid, 'control': str(control), 'run_dir': str(run),
            'deadline_monotonic': L['start'] + args.seconds if grace is None else min(grace, L['start'] + args.seconds),
            'teardown_wakes': grace is not None,
+           'time_page': page is not None,   # its requests wake the runner
+           'caches': None if grace is not None or S.get('geo_dir') is None else {
+               'home': str(S['users']), 'folders': [str(rel) for rel in DEVICE_CACHES.values()],
+               'look_s': PARKED_CACHE_LOOK_S[0], 'look_monotonic': time.monotonic() + min(
+                   PARKED_CACHE_LOOK_S[0] * 2 ** int((record.get('runner_park') or {}).get('cache_saves', 0)), PARKED_CACHE_LOOK_S[1])},
            'wake_monotonic': min((e['wake_monotonic'] for e in sleepers), default=0),
            'keep_fds': fr.inherited_fds(),
            'shader': {'frames': str(Path(prefix) / 'frames'), 'stderr': str(Path(run) / 'stderr.log'),
@@ -7082,12 +7143,17 @@ def runner_resume_main(state, rec):
     for fd in S.get('park_fds') or ():   # adopted as they are: never opened and locked again (that would be a second lock)
         os.set_inheritable(fd, False)
     _VERDICTS = state['verdicts']
+    _ARCHIVE_IDS.update(state.get('archive_ids') or {})   # without them no home archived before the park is ever pruned
+    if state.get('time_page') is not None:
+        TIME_PAGE['page'] = state['time_page']
     record, args, run, prefix = S['record'], S['args'], S['run'], S['prefix']
     secrets_ = S.get('launch_secrets') or {'env': {}, 'args': None, 'redact': []}
     _, shader_inputs_changed, _, save = record_writer(record, args, run, secrets_, lambda: prefix)
     S.update(save=save, shader_inputs_changed=shader_inputs_changed, command=_resume_command(S, save), pending=[], _resume=state)
     if state.get('sleepers') and hasattr(S.get('base_layer_cache'), 'rearm'):   # r3: every way back re-arms them
         S['base_layer_cache'].rearm(state['sleepers'])
+    if rec.get('event') == 'caches':
+        record['runner_park']['cache_saves'] = int(record['runner_park'].get('cache_saves', 0)) + 1
     runner_park_note(S, parked=False, resumed=rec.get('event'), stays='go worker failed: %s' % rec.get('why') if rec.get('event') == 'stay' else None)
     if rec.get('event') == 'stay':
         sys.stderr.write('frostline-resident: runner back in Python: %s\n' % rec.get('why'))
@@ -7459,6 +7525,7 @@ def _generations(S):
                 prev_request = relaunch['request'] if relaunch else None
                 relaunch = None
                 gen_start, gen_apps = time.monotonic(), {'apps': [], 'stages': []}
+                asked_at = gen_start   # when somebody last started or relaunched the app (runner_park_ready)
                 policy_offset, policy_checked = err.tell(), bootstrap is None   # lab 3 v161 (#1023 review A)
                 if integrity['revoked']:   # lab 4 L4-0048: no generation starts on a revoked input
                     raise RuntimeError('launch input integrity revoked: ' + integrity['revoked'])
@@ -7570,6 +7637,7 @@ def _generations(S):
             else:   # go-device-worker r2: the generation the parked worker watched
                 L = R['L']
                 prev_request, relaunch, gen_start, gen_apps = L['prev_request'], None, L['gen_start'], L['gen_apps']
+                asked_at = L.get('asked_at', gen_start)
                 policy_offset, policy_checked, killed_app, gen_hang = L['policy_offset'], L['policy_checked'], L['killed_app'], L['gen_hang']
                 proc = DEVICE_CHANNEL.DeviceGeneration.adopt(device.channel, device.pid, R['gen']['gen'], R['gen']['pid'], R['gen']['ticks'])
                 DEVICE_CURRENT[0] = proc
@@ -7602,7 +7670,9 @@ def _generations(S):
                  signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
              geo_saved = time.monotonic()
              gen_pi = pid_identity(SRC) if args.software_display else None   # SEC-2571 N2: loaded once per watch
+             last_pass = time.monotonic()
              while proc.poll() is None and time.monotonic() - start < args.seconds:
+                asked_at, last_pass = asked_since_pause(asked_at, last_pass, time.monotonic()), time.monotonic()
                 if _ctl_watch is not None:
                     _ctl_watch.drain()
                 # SEC-2571 N2: the apps this generation ran and their stages, as the kernel places them; recorded at once
@@ -7626,6 +7696,7 @@ def _generations(S):
                     break
                 if args.relaunch_requests and relaunch is None:
                     relaunch = relaunch_take(control)
+                    asked_at = time.monotonic() if relaunch else asked_at
                     if relaunch and (relaunch.get('body') or {}).get('app_only') and device is not None:   # lab 4 L4-0141
                         state, rc_new = app_only_start(prefix, relaunch, dev_app or str(app.resolve()), dev_exe, record,
                                                       proc.pid, SRC)
