@@ -9,6 +9,7 @@ import os
 import plistlib
 import shutil
 import sys
+import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -149,6 +150,7 @@ class OwnCopy(unittest.TestCase):
         F.H.OWN_COPY = str(slot), digest
         copy2 = shutil.copy2
         others: list[bool] = []
+        time.sleep(0.02)  # the mark is in another tick of the file system's clock
 
         def beside(src: str, dst: str) -> str:
             if not others:  # the second fork of that device is given it now
