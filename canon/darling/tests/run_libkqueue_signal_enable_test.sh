@@ -480,11 +480,11 @@ static void held_and_blocked(const int *hold_ms, int rounds, void (*before)(void
         int fds = open_fds();
         CHECK(change(SIGUSR1, EV_ADD, 0) == 0);
         pthread_create(&t, NULL, takes_it, NULL);
-        if (before)
-            before();
         for (int i = 1; i <= rounds; i++) {
             while (held_thread->held < i)
                 usleep(100);
+            if (before && i == 1)
+                before(); /* not earlier: the naps above are sleeps of this thread too, and more of them on a busy machine */
             struct timespec sent, told;
             clock_gettime(CLOCK_MONOTONIC, &sent);
             kill(getpid(), SIGUSR1);
@@ -565,13 +565,6 @@ static void blocked_without_a_timer(void)
     held_and_blocked((const int[2]) { 300, 300 }, 2, no_timer, at_once);
 }
 
-static void handler_runs_too(void);
-static void handler_without_a_timer(void)
-{
-    timer_refused = 1;
-    handler_runs_too();
-}
-
 /* held for a second: the watch does not look 200 times. How often the waiting thread went to sleep tells. */
 static long slept(void)
 {
@@ -583,10 +576,10 @@ static long slept_before;
 static void remember_sleeps(void) { slept_before = slept(); }
 static void few_looks(int round)
 {
-    long times = slept() - slept_before;
-    if (times > 60)
-        printf("  round %d: the waiting thread woke %ld times in a second\n", round, times);
-    CHECK(times <= 60);
+    long times = slept() - slept_before, most = 10 + (long)told_after_ms / 50; /* 30 for a second; it looks 14 times then, 10 times in each further one */
+    if (times > most)
+        printf("  round %d: the waiting thread woke %ld times in %.0f ms\n", round, times, told_after_ms);
+    CHECK(times <= most);
 }
 static void held_for_long(void)
 {
@@ -748,7 +741,6 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "a signal that a thread blocks before it takes it arrives", blocked_a_moment_later },
     { "the same with no descriptor left arrives too", blocked_without_a_descriptor },
     { "the same with no descriptor for the timer is told at once", blocked_without_a_timer },
-    { "without a timer the guest's handler runs too", handler_without_a_timer },
     { "a thread held for a second does not keep the wait busy", held_for_long },
     { "after a long hold the watch looks soon again", held_long_then_short },
     { "a second signal is looked for soon, however long the first is waited for", second_signal },

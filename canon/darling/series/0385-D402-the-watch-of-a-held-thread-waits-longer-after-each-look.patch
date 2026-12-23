@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: The Frostline authors <authors@frostline.invalid>
-Date: Wed, 23 Dec 2026 17:19:26 +0000
+Date: Wed, 23 Dec 2026 17:41:38 +0000
 Subject: [PATCH] fix(libkqueue): the watch of a held thread waits longer after
  each look (D402)
 
 What: when a thread that may take a watched signal does not take it, the watch (D386) looks again after 5 ms, then after 10, 20, 40 and 80,
 and from then on every 100 ms, until the signal is taken or is the watch's. A look that finds nothing starts at 5 ms again, and
-so does a new signal: only a look that the timer asked for makes the next one later. When the process has no descriptor left for the
-timer, the watch gives the thread about 2 ms to take the signal and then takes it itself, as it does when it has none to look at the
-threads. Not longer: the kqueue is locked then, and every other event of it waits too.
+so does a new signal: only a look that the timer asked for makes the next one later. When there is no timer to be had, the
+watch takes the signal itself, at once, as it does when it has no descriptor to look at the threads. It does not wait there: the kqueue is
+locked then, and every other event of it would wait too.
 The second look when a watch is made is gone: adding a signalfd that is pending wakes the watch by itself.
 
 Why: D386 looked every 5 ms for as long as the thread stayed away. A thread that a debugger holds stays away for minutes, and the watch
@@ -20,11 +20,11 @@ sent while the first is still pending is one with it on Linux, as on XNU, and wa
 Evidence: canon/darling/tests/run_libkqueue_signal_enable_test.sh ("a thread held for a second does not keep the wait busy", "after a
 long hold the watch looks soon again", "a second signal is looked for soon", "the same with no descriptor left arrives too"), and the pull request.
 ---
- src/external/libkqueue/src/linux/signal.c | 67 ++++++++++++++++-------
- 1 file changed, 48 insertions(+), 19 deletions(-)
+ src/external/libkqueue/src/linux/signal.c | 51 ++++++++++++++---------
+ 1 file changed, 32 insertions(+), 19 deletions(-)
 
 diff --git a/src/external/libkqueue/src/linux/signal.c b/src/external/libkqueue/src/linux/signal.c
-index 82907af..717e9ba 100644
+index 82907af..69c4dd1 100644
 --- a/src/external/libkqueue/src/linux/signal.c
 +++ b/src/external/libkqueue/src/linux/signal.c
 @@ -67,7 +67,8 @@ extern ssize_t write(int, const void *, size_t);
@@ -68,30 +68,7 @@ index 82907af..717e9ba 100644
          got = signalfd_reset(s->pending - 1);
          if (got > 0)
              signal_note(signum);
-@@ -251,6 +257,22 @@ signal_take(const struct signal_source *s, int signum)
-     return (whose == SIGNAL_TAKEN);
- }
- 
-+/* no descriptor left to look again later. The kqueue is locked and its other events wait, so: about 2 ms for the thread to take the signal,
-+ * as it does unless something holds it, and then the signal is the watch's, as when nobody can look at the threads. */
-+static void
-+signal_take_soon(const struct signal_source *s, int signum)
-+{
-+    const struct { int64_t s, ns; } moment = { 0, 100 * 1000 };
-+    int i, again = 1;
-+
-+    for (i = 0; i < 15 && again; i++) {
-+        (void)raw(__NR_nanosleep, &moment, 0, 0);
-+        again = signal_take(s, signum, 0);
-+    }
-+    if (again)
-+        (void)signal_take(s, signum, 1);
-+}
-+
- /* in a fork child: it has no watches, and the parent's descriptors are closed with the rest (D390, _close_owned_4libkqueue()) */
- void
- darling_signal_sources_atfork(void)
-@@ -314,23 +336,26 @@ signal_watch_fd(int epfd, void *ptr, int fd, uint32_t events)
+@@ -314,23 +320,26 @@ signal_watch_fd(int epfd, void *ptr, int fd, uint32_t events)
      return (fd);
  }
  
@@ -126,7 +103,7 @@ index 82907af..717e9ba 100644
  }
  
  static int
-@@ -339,13 +364,13 @@ signal_watch_open(struct knote *kn, int is_new)
+@@ -339,13 +348,13 @@ signal_watch_open(struct knote *kn, int is_new)
      const int epfd = kn->kn_epollfd;
      const int signum = signum_bsd_to_linux((int)kn->kev.ident) & 31;
      struct signal_source *s = signal_source_get((int)kn->kev.ident, signum);
@@ -143,7 +120,7 @@ index 82907af..717e9ba 100644
      if (is_new)
          signal_watch(kn)->seen = __atomic_load_n(&s->count, __ATOMIC_SEQ_CST);
      /* edge-triggered: every write wakes every watch, and nobody has to read */
-@@ -358,8 +383,6 @@ signal_watch_open(struct knote *kn, int is_new)
+@@ -358,8 +367,6 @@ signal_watch_open(struct knote *kn, int is_new)
          (void) __close_for_kqueue(told);
          return (-1);
      }
@@ -152,7 +129,7 @@ index 82907af..717e9ba 100644
      return (told);
  }
  
-@@ -369,8 +392,14 @@ evfilt_signal_copyout(struct kevent64_s *dst, struct knote *src, void *x UNUSED)
+@@ -369,8 +376,14 @@ evfilt_signal_copyout(struct kevent64_s *dst, struct knote *src, void *x UNUSED)
      const int signum = signum_bsd_to_linux((int)src->kev.ident) & 31;
      uint64_t count;
  
@@ -162,8 +139,8 @@ index 82907af..717e9ba 100644
 +    if (signal_watch(src)->again && raw(__NR_read, signal_watch(src)->again - 1, &count, sizeof(count)) != sizeof(count))
 +        signal_watch(src)->after_ms = 0;
 +    if (signal_take(&sources[signum], signum, 0)) {
-+        if (!signal_look_again(src))
-+            signal_take_soon(&sources[signum], signum);
++        if (!signal_look_again(src)) /* the signal is the watch's then, as when nobody can look at the threads */
++            (void)signal_take(&sources[signum], signum, 1);
 +    } else
 +        signal_watch(src)->after_ms = 0;
      count = __atomic_load_n(&sources[signum].count, __ATOMIC_SEQ_CST);
