@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -76,12 +75,40 @@ func switching(lock string) (time.Time, bool) {
 	return info.ModTime(), true
 }
 
+// unfinished reports a lock that no running installer can hold.
+func (c Client) unfinished(since time.Time) bool {
+	return time.Since(since) > switchStale || c.Booted != nil && since.Before(c.Booted())
+}
+
+// dial connects to the core, or to the next one while another kit goes in. An installer takes the lock first and stops the core a moment
+// later: a call that looked at the lock only when nothing answers could still reach that core, and was cut off there (MEASURED 12-23: one
+// of ten).
+func (c Client) dial(ctx context.Context, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
+	if since, held := switching(c.Switch); held && !c.unfinished(since) {
+		return c.afterSwitch(ctx, since, said, interrupts)
+	}
+	var dialer net.Dialer
+	socket, err := dialer.DialContext(ctx, "unix", c.Socket)
+	if err != nil && c.Wake != nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
+		if wakeErr := c.Wake(ctx); wakeErr == nil {
+			socket, err = dialer.DialContext(ctx, "unix", c.Socket)
+		}
+	}
+	if err == nil {
+		return socket, nil
+	}
+	if since, held := switching(c.Switch); held {
+		return c.afterSwitch(ctx, since, said, interrupts)
+	}
+	return nil, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
+}
+
 // afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
 func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
-	unfinished := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the installer again (it resumes)",
+	stuck := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the installer again (it resumes)",
 		since.Local().Format("15:04"), ErrSwitching)
-	if time.Since(since) > switchStale || c.Booted != nil && since.Before(c.Booted()) {
-		return nil, unfinished
+	if c.unfinished(since) {
+		return nil, stuck
 	}
 	if said != nil {
 		_, _ = fmt.Fprintln(said, "frostline: Frostline is updating, the new kit is going in; this goes on by itself after it, usually within 20 s")
@@ -120,7 +147,7 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 		}
 		return nil, ErrInterrupted
 	case err != nil || socket == nil:
-		return nil, unfinished
+		return nil, stuck
 	default:
 		return socket, nil
 	}
@@ -134,15 +161,11 @@ func DefaultClient() Client {
 // booted is when the kernel started, the zero time when it does not say. In a container that is the host's start: a lock from before the
 // container's own is told by switchStale alone.
 func booted() time.Time {
-	b, _ := os.ReadFile("/proc/stat") //nolint:errcheck // no answer is the zero time
-	for line := range strings.Lines(string(b)) {
-		if at, ok := strings.CutPrefix(line, "btime "); ok {
-			if s, err := strconv.ParseInt(strings.TrimSpace(at), 10, 64); err == nil {
-				return time.Unix(s, 0)
-			}
-		}
+	up := machineUp()
+	if up <= 0 {
+		return time.Time{}
 	}
-	return time.Time{}
+	return time.Now().Add(-up)
 }
 
 // CoreSocketPath is the account's core socket: $XDG_RUNTIME_DIR/frostline/core.sock (the runtime directory of the account's
@@ -166,23 +189,9 @@ func StartCoreSocket(ctx context.Context) error {
 func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	var dialer net.Dialer
-	socket, err := dialer.DialContext(ctx, "unix", c.Socket)
-	if err != nil && c.Wake != nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
-		if wakeErr := c.Wake(ctx); wakeErr == nil {
-			socket, err = dialer.DialContext(ctx, "unix", c.Socket)
-		}
-	}
-	if err != nil && c.Switch != "" {
-		if since, held := switching(c.Switch); held {
-			socket, err = c.afterSwitch(ctx, since, streams.Stderr, interrupts)
-		}
-	}
-	if errors.Is(err, ErrSwitching) || errors.Is(err, ErrInterrupted) {
-		return wire.Exit{}, err
-	}
+	socket, err := c.dial(ctx, streams.Stderr, interrupts)
 	if err != nil {
-		return wire.Exit{}, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
+		return wire.Exit{}, err
 	}
 	unix, ok := socket.(*net.UnixConn)
 	if !ok {
@@ -220,10 +229,21 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 		if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			return wire.Exit{}, fmt.Errorf("send Frostline call: %w", err)
 		}
-		return receive(ctx, conn, streams, artifacts)
+		return c.whole(receive(ctx, conn, streams, artifacts))
 	}
 	go pumpInput(done, streams.Stdin, send, conn)
-	return receive(ctx, conn, streams, artifacts)
+	return c.whole(receive(ctx, conn, streams, artifacts))
+}
+
+// errCut is a connection that ended before the call's exit frame.
+var errCut = errors.New("call ended before exit")
+
+// whole names the reason when an installer stopped the core under a call that ran.
+func (c Client) whole(exit wire.Exit, err error) (wire.Exit, error) {
+	if _, held := switching(c.Switch); held && errors.Is(err, errCut) {
+		return exit, fmt.Errorf("an update of Frostline cut this command off in the middle. Look at what it did already, then run it again: it waits for the new kit (%w)", err)
+	}
+	return exit, err
 }
 
 func watchInterrupts(done <-chan struct{}, interrupts <-chan os.Signal, send func(wire.Frame, ...*os.File) error, conn *wire.Conn, cancel context.CancelCauseFunc) {
@@ -284,7 +304,7 @@ func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts Ar
 			if cause := context.Cause(ctx); cause != nil {
 				return wire.Exit{}, cause
 			}
-			return wire.Exit{}, fmt.Errorf("call ended before exit: %w", err)
+			return wire.Exit{}, fmt.Errorf("%w: %w", errCut, err)
 		}
 		switch value := frame.(type) {
 		case wire.Accepted:

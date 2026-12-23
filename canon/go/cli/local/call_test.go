@@ -242,6 +242,76 @@ func TestACallMeetsASwitch(t *testing.T) {
 	}
 }
 
+// TestACallDoesNotReachTheCoreThatIsStopped is a call in the moment between the installer's lock and the end of the old core: that core
+// still listens, and would cut the call off.
+func TestACallDoesNotReachTheCoreThatIsStopped(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	folder := t.TempDir()
+	socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := listenTestSocket(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		if reached, acceptErr := old.Accept(); acceptErr == nil {
+			_ = reached.Close()
+			done <- errors.New("the call reached the core that is being stopped")
+			return
+		}
+		next, listenErr := listenTestSocket(ctx, socket)
+		if listenErr == nil {
+			defer func() { _ = next.Close() }()
+			listenErr = os.Remove(lock)
+		}
+		if listenErr != nil {
+			done <- listenErr
+			return
+		}
+		done <- answerOnce(next)
+	}()
+	time.AfterFunc(700*time.Millisecond, func() { _ = old.Close() })
+	reply, err := local.Client{Socket: socket, Switch: lock}.Call(ctx, tapCall(), nil, local.Streams{Stderr: io.Discard}, nil, nil)
+	if serverErr := <-done; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+	if err != nil || reply.Code != 0 {
+		t.Errorf("exit=%d, err=%v", reply.Code, err)
+	}
+}
+
+// TestAnUpdateCutsACallOff is a call that ran when the installer stopped the core: the person hears why, and a cut call without an update
+// keeps its own words.
+func TestAnUpdateCutsACallOff(t *testing.T) {
+	for name, update := range map[string]bool{"an update": true, "no update": false} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
+			listener, err := listenTestSocket(t.Context(), socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = listener.Close() }()
+			go func() {
+				if reached, acceptErr := listener.Accept(); acceptErr == nil {
+					if update {
+						_ = os.WriteFile(lock, nil, 0o600) //nolint:errcheck // the assertion below notices
+					}
+					_ = reached.Close()
+				}
+			}()
+			_, err = local.Client{Socket: socket, Switch: lock}.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: io.Discard}, nil, nil)
+			if err == nil || strings.Contains(err.Error(), "an update of Frostline cut this command off") != update {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
 // TestAnInterruptEndsTheWaitForTheNewCore is a person's Ctrl-C while an installer holds the core down: nothing was sent, so the first
 // one is enough. The front catches the signal (cmd/frostline), so nothing else would end the command.
 func TestAnInterruptEndsTheWaitForTheNewCore(t *testing.T) {

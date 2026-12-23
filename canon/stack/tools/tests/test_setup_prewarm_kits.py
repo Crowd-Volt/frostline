@@ -11,6 +11,7 @@ from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_errors as ERR  # noqa: E402
 import frostline_setup as FS  # noqa: E402
 
 
@@ -60,17 +61,22 @@ class PrewarmKits(unittest.TestCase):
         os.environ['FROSTLINE_SETUP_PREWARM_PER_KIT'] = '0'
         self.assertEqual(FS._prewarm_kits(), (None, []))
 
-    def first_start(self, *answers: dict[str, Any], load: float = 0.0) -> tuple[dict[str, Any], str]:
-        """setup's first start with these ANSWERS from `frostline prewarm`, all of them asked for -> (the marker after it, what the
-        person reads)"""
+    def first_start(self, *answers: dict[str, Any], load: float = 0.0, meanwhile: str = '') -> tuple[dict[str, Any], str]:
+        """setup's first start with these ANSWERS from `frostline prewarm`, all of them asked for, each after it wrote MEANWHILE on its
+        error output -> (the marker after it, what the person reads)"""
         layer = Path(self.tmp.name, 'layer')
         app = layer / 'RuntimeRoot/Applications' / FS.PROBES[0]
         app.mkdir(parents=True, exist_ok=True)
         (app / 'Info.plist').touch()
         stage = mock.MagicMock()
         ui = SimpleNamespace(stage=lambda *_, **__: stage, detail=lambda *_: None, say=stage.__enter__.return_value.say)
-        done = [subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '') for answer in answers]
-        with (mock.patch.object(FS.subprocess, 'run', side_effect=done) as run,
+        done = iter(answers)
+
+        def prewarm(_argv: list[str], *, stderr: int, **_how: object) -> subprocess.CompletedProcess[str]:
+            os.write(stderr, meanwhile.encode())
+            return subprocess.CompletedProcess([], 0, json.dumps(next(done)) + '\n')
+
+        with (mock.patch.object(FS.subprocess, 'run', side_effect=prewarm) as run,
               mock.patch.object(FS.os, 'getloadavg', return_value=(0.0, load, 0.0)), mock.patch.object(FS.os, 'cpu_count', return_value=8)):
             self.answer = FS.prewarm(SimpleNamespace(no_prewarm=False), ui, layer)
         self.assertEqual(run.call_count, len(answers))
@@ -94,9 +100,13 @@ class PrewarmKits(unittest.TestCase):
         """An `up` that waited for the update gets in before setup's own first start: the update ended without a word on the new kit"""
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
         self.marker.write_text(json.dumps({'kits': ['r5'], 'failed': {'kit': 'r7', 'why': 'x'}}))
-        after, said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': 'busy', 'message': 'm', 'proved_by': 'mine'}]})
+        waits = ERR.OWN_PHONE_FIRST % 'mine' + ', waiting for its first screen'
+        after, said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': 'busy', 'message': 'm', 'proved_by': 'mine'}]},
+                                       meanwhile='a warning of its own\n' + waits + '\n')
+        self.assertIn(f"say('  {waits}')", said)   # while it waits: that can take minutes
+        self.assertNotIn('a warning of its own', said)
         self.assertEqual((after['kits'], after.get('failed')), (['r7', 'r5'], None))
-        self.assertIn('your own phone started first (mine), and it shows its first screen', said)
+        self.assertIn('your own phone (mine) started first, and it shows its first screen', said)
         self.assertTrue(self.answer['up']['ok'])   # setup's last line says "first launch checked"
 
     def test_a_new_first_start_forgets_what_the_one_before_it_left(self) -> None:

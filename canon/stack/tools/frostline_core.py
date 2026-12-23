@@ -13847,15 +13847,19 @@ def _prewarm_up(me: list[str], *argv: object, **kw: Any) -> dict[str, Any]:  # n
 
 def _phone_of_this_kit(limit_s: float) -> str | None:
     """The device of a phone that showed its first picture on this kit, or None. An `up` that waited for an update gets in before the update's own
-    first start, which then finds the machine taken: the person's phone is the check of the new kit then. Waits for one that is starting."""
-    cli, end = str(Path(CLI_FILE).resolve()), time.monotonic() + limit_s
+    first start, which then finds the machine taken: the person's phone is the check of the new kit then. Waits for one that is starting, and
+    says so once; one whose app ended before it drew anything (ready, ui False) proves nothing any more."""
+    cli, end, said = str(Path(CLI_FILE).resolve()), time.monotonic() + limit_s, False
     while True:
         phones = [s for k, s in live_sessions() if _session_device(k) not in (None, BG_DEVICE, LS_DEVICE) and s.get('supervisor_cli') == cli
-                  and not _free_standby(s)]
-        if done := next((s for s in phones if s.get('state') == 'ready' and s.get('ui') is not False), None):
+                  and not _free_standby(s) and s.get('ui') is not False]
+        if done := next((s for s in phones if s.get('state') == 'ready'), None):
             return str(done.get('device'))
         if not phones or time.monotonic() >= end:
             return None
+        if not said:
+            print(ERR.OWN_PHONE_FIRST % phones[0].get('device') + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
+            said = True
         time.sleep(1)
 
 
@@ -13898,7 +13902,7 @@ def cmd_prewarm(a):
                                       **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
             own = None
-            if up.get('error') == 'busy' and (own := _phone_of_this_kit(wait)) is None and attempt == 1:
+            if up.get('error') == 'busy' and attempt == 1 and (own := _phone_of_this_kit(wait)) is None:
                 continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))

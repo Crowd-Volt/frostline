@@ -8,6 +8,7 @@ status 1: RuntimeError('runtime-before failed') ...); your apps may still work".
 """
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -164,26 +165,37 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
             mock.patch.object(core.time, "sleep") as slept,
         ):
             ready = {**phone, "state": "ready", "ui": True}
-            looks[:] = [[("mine", phone)], [("mine", ready)]]
-            self.assertEqual(self.row(busy)["proved_by"], "mine")
-            slept.assert_called_once()
-            # a phone that ended without a picture, one of another kit, the background's own: setup starts one itself
+            looks[:] = [[("mine", phone)], [("mine", phone)], [("mine", ready)]]
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(self.row(busy)["proved_by"], "mine")
+            self.assertEqual(slept.call_count, 2)
+            self.assertEqual(
+                said.getvalue().count("your own phone (mine) started first"), 1
+            )
+            slept.reset_mock()
+            # a phone that ended without a picture, or whose app did and that stays, one of another kit, the background's own: setup
+            # starts one itself, at once
             for others in (
                 [],
                 [("mine", {**ready, "supervisor_cli": "/opt/other/frostline.py"})],
                 [(core.BG_DEVICE, {**ready, "device": core.BG_DEVICE})],
                 [("mine", {**ready, "standby": {"pool": True}})],
+                [("mine", {**ready, "ui": False})],
             ):
                 looks[:] = [others]
                 row = self.rows([busy, {"ok": True}])[0]
                 self.assertEqual((row["ok"], row["attempt"]), (True, 2))
                 self.assertNotIn("proved_by", row)
-            # its app ended before it drew anything: no proof
-            looks[:] = [[("mine", {**ready, "ui": False})]]
-            with mock.patch.object(
-                core.time, "monotonic", side_effect=range(0, 9999, 40)
+            slept.assert_not_called()
+            # one that never comes to a picture: waited for once, not again beside setup's own start
+            looks[:] = [[("mine", phone)]]
+            clock = iter(range(0, 9999, 40))
+            with (
+                mock.patch.object(core.time, "monotonic", side_effect=clock),
+                contextlib.redirect_stderr(io.StringIO()),
             ):
                 self.assertNotIn("proved_by", self.rows([busy, busy])[0])
+            self.assertLess(next(clock), 60 + 4 * 40)
 
     def test_a_refused_launch_row_carries_the_words_and_next(self) -> None:
         answer = {
