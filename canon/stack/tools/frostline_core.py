@@ -2916,10 +2916,10 @@ def _too_new_here(app: str | Path) -> str | None:
         info = plistlib.loads((Path(app) / 'Info.plist').read_bytes())
         here = json.loads((R / 'machine.json').read_text())['generation']['runtime_version']
         needs = str(info.get('MinimumOSVersion') or '0')
-        newer = [int(x) for x in needs.split('.')] > [int(x) for x in here.split('.')]
+        newer, than = (([int(x) for x in v.split('.')] + [0, 0])[:3] for v in (needs, here))   # a part that is left out is a zero
     except (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.InvalidFileException):
         return None   # nothing to compare: the start itself says what is wrong
-    return needs if newer else None
+    return needs if newer > than else None
 
 
 def _is_added_app(app):
