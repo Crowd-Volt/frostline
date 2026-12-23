@@ -54,14 +54,19 @@ type Client struct {
 	Booted func() time.Time
 	// AfterBoot tells an `up` that waits if a boot is the reason: it gives the reason only then.
 	AfterBoot func(ctx context.Context) bool
-	Socket    string
+	// Runs is whether the account's own core runs (nil: not asked). It is asked only under a lock that stops another account's core.
+	Runs   func(ctx context.Context) bool
+	Socket string
 	// Switch is the lock an installer holds the core down with while it puts another kit in ("" is none): a call that meets it waits
 	// for the new core (afterSwitch), as the kit is in after some seconds.
 	Switch string
+	// Account is whose client this is (0: not said, and every lock counts).
+	Account int
 }
 
 // SwitchLock is where install.sh holds every core of the box down for a switch (canon/stack/kit/install.sh CORE_HOLD_SH). It stays when
-// an install failed after the point of no return.
+// an install failed after the point of no return. It belongs to the account whose core the installer stops: the cores of the other accounts
+// of the box run on, and only one that does not run cannot start under it. An older installer's lock is root's and does not say.
 const SwitchLock = "/etc/frostline/core-switch.lock"
 
 const (
@@ -73,13 +78,30 @@ const (
 // ErrSwitching is a call that no core could answer because another kit is going in.
 var ErrSwitching = errors.New("another kit is going in")
 
-// switching is since when an installer holds the cores down, and whether one does.
-func switching(lock string) (time.Time, bool) {
+// switching is since when the lock is there, whose core its installer stops (0: it does not say), and whether there is one.
+func switching(lock string) (since time.Time, account int, there bool) {
 	info, err := os.Stat(lock)
 	if err != nil {
+		return time.Time{}, 0, false
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); ok {
+		account = int(owner.Uid)
+	}
+	return info.ModTime(), account, true
+}
+
+// another reports a lock that stops the core of another account.
+func (c Client) another(account int) bool {
+	return account != 0 && c.Account != 0 && account != c.Account
+}
+
+// held is whether a call has to wait for an installer: it is at work, and stops this account's core or keeps it from starting.
+func (c Client) held(ctx context.Context) (time.Time, bool) {
+	since, account, there := switching(c.Switch)
+	if !there || c.unfinished(since) || c.another(account) && c.Runs != nil && c.Runs(ctx) {
 		return time.Time{}, false
 	}
-	return info.ModTime(), true
+	return since, true
 }
 
 // unfinished reports a lock that no running installer can hold.
@@ -91,7 +113,7 @@ func (c Client) unfinished(since time.Time) bool {
 // later: a call that looked at the lock only when nothing answers could still reach that core, and was cut off there (MEASURED 12-23: one
 // of ten).
 func (c Client) dial(ctx context.Context, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
-	if since, held := switching(c.Switch); held && !c.unfinished(since) {
+	if since, held := c.held(ctx); held {
 		return c.afterSwitch(ctx, since, said, interrupts)
 	}
 	var dialer net.Dialer
@@ -104,7 +126,7 @@ func (c Client) dial(ctx context.Context, said io.Writer, interrupts <-chan os.S
 	if err == nil {
 		return socket, nil
 	}
-	if since, held := switching(c.Switch); held {
+	if since, _, there := switching(c.Switch); there {
 		return c.afterSwitch(ctx, since, said, interrupts)
 	}
 	return nil, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
@@ -135,7 +157,7 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 	}()
 	var socket net.Conn
 	err := sampler.Until(ctx, sampler.Retry, switchLook, func(ctx context.Context) (bool, error) {
-		if _, held := switching(c.Switch); held {
+		if _, held := c.held(ctx); held {
 			return false, nil
 		}
 		var dialer net.Dialer
@@ -162,7 +184,15 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
 func DefaultClient() Client {
-	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted, AfterBoot: AfterBoot}
+	return Client{
+		Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted, AfterBoot: AfterBoot,
+		Account: os.Getuid(), Runs: coreRuns,
+	}
+}
+
+// coreRuns asks systemd whether the account's core runs.
+func coreRuns(ctx context.Context) bool {
+	return exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", CoreUnit).Run() == nil //nolint:gosec // a fixed command
 }
 
 // booted is when the kernel started, the zero time when it does not say. In a container that is the host's start: a lock from before the
@@ -251,19 +281,29 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 		if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			return wire.Exit{}, fmt.Errorf("send Frostline call: %w", err)
 		}
-		return c.whole(receive(ctx, conn, streams, artifacts, heard))
+		exit, lost := receive(ctx, conn, streams, artifacts, heard)
+		return c.whole(exit, lost, streams.Stderr)
 	}
 	go pumpInput(done, streams.Stdin, send, conn)
-	return c.whole(receive(ctx, conn, streams, artifacts, heard))
+	exit, err := receive(ctx, conn, streams, artifacts, heard)
+	return c.whole(exit, err, streams.Stderr)
 }
 
 // errCut is a connection that ended before the call's exit frame.
 var errCut = errors.New("call ended before exit")
 
-// whole names the reason when an installer stopped the core under a call that ran.
-func (c Client) whole(exit wire.Exit, err error) (wire.Exit, error) {
-	if _, held := switching(c.Switch); held && errors.Is(err, errCut) {
+// whole names the reason when an installer stopped the core under a call that ran: the call was cut off, or it ended in time but with the
+// words of the step that was stopped with the core (MEASURED 12-23: "The boot.launch step failed: exit 137").
+func (c Client) whole(exit wire.Exit, err error, said io.Writer) (wire.Exit, error) {
+	since, account, there := switching(c.Switch)
+	if !there || c.unfinished(since) || c.another(account) {
+		return exit, err
+	}
+	if errors.Is(err, errCut) {
 		return exit, fmt.Errorf("an update of Frostline cut this command off in the middle. Look at what it did already, then run it again: it waits for the new kit (%w)", err)
+	}
+	if err == nil && exit.Code != 0 && said != nil {
+		_, _ = fmt.Fprintln(said, "frostline: an update of Frostline began while this command ran, and probably ended it. Look at what it did already, then run it again: it waits for the new kit")
 	}
 	return exit, err
 }

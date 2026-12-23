@@ -385,7 +385,7 @@ class CoreService(unittest.TestCase):
         # /etc/frostline (root's: the lock and the admin's switches) exists before the lock is made
         self.assertLess(
             hold.index("install -d -o root -g root -m 0755 /etc/frostline"),
-            hold.index(f"install -o root -g root -m 0644 /dev/null {LOCK}"),
+            hold.index(f'install -o "$1" -g root -m 0644 /dev/null {LOCK}'),
         )
         # the lock first, then stopped, socket included, whether it was running or not (no is-active condition)
         stop = shell_function("hold_core")
@@ -1452,7 +1452,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "ACCOUNT_UID": str(os.getuid() if uid is None else uid),
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
-                    "CORE_HOLD_SH": f"touch {lock}",
+                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $1"',
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
                 },
                 stdin=subprocess.DEVNULL,
@@ -1475,6 +1475,8 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(job.wait(timeout=10), -15)  # SIGTERM, by its pidfd
         self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
         self.assertNotIn("start frostline-core.socket", ctl)
+        # the front asks the lock whose core is stopped (canon/go/cli/local Client.held)
+        self.assertIn(f"the lock is of {os.getuid()}\n", out)
 
     def test_the_cores_detached_cache_job_left_in_its_unit_is_ended(self) -> None:
         """12-23: `_cache-build` waits up to 30 minutes for a quiet machine to record what is left; nothing of a switch waits for it"""

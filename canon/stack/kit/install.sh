@@ -2475,7 +2475,7 @@ fi
 # the next install (fail closed). /etc/frostline holds only this lock and the admin's switches (run, ksm, probe-origins).
 CORE_HOLD_SH='set -e
 install -d -o root -g root -m 0755 /etc/frostline
-install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
+install -o "$1" -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
 # 12-14 (canary lab 9, 4.38.38): a warm start's bgcache up then down had the core start `_cache-kick --retention`, a detached job in the
 # core's own unit (KillMode=process), and the switch stopped the core 0.7 s later: "Unit process 10681 (python3) remains running after
 # unit stopped", the restart refused on that leftover and the switch lock stayed, so the core was down until a reboot. The kit that
@@ -2537,7 +2537,7 @@ core_jobs_settle() {   # 0 once the stopped core's unit holds no process (its ow
 hold_core() {
   local held=0
   [ ! -e /etc/frostline/core-switch.lock ] || held=1   # an earlier install that did not finish: its kit may be half-switched
-  sh -c "$CORE_HOLD_SH" || return 1
+  sh -c "$CORE_HOLD_SH" _ "$ACCOUNT_UID" || return 1
   user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true
   core_jobs_settle && return 0
   if [ "$held" = 1 ]; then core_unit_left held || true; else core_unit_left || true; fi   # what is left, and its recovery
