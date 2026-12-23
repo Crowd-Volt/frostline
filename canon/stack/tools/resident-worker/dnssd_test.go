@@ -54,3 +54,20 @@ func TestTheDaemonIsToldOfNewDNSServers(t *testing.T) {
 	put("nameserver 192.0.2.3\n")
 	until("up\ntold nameserver 192.0.2.7\ntold nameserver 192.0.2.2\ntold nameserver 192.0.2.3\n")
 }
+
+func TestAHalfWrittenResolverFileIsNotTakenYet(t *testing.T) {
+	for _, c := range []struct {
+		looks []string // what each look at the file finds
+		want  bool
+	}{
+		{[]string{"old"}, false},
+		{[]string{"half", "whole"}, false},
+		{[]string{"whole", "whole"}, true},
+	} {
+		n := 0
+		now, settled := newText(func() string { n++; return c.looks[n-1] }, "old")
+		if settled != c.want || now != c.looks[0] || n != len(c.looks) {
+			t.Errorf("%q: %q, %v after %d looks", c.looks, now, settled, n)
+		}
+	}
+}

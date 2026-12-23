@@ -2324,6 +2324,22 @@ class TreePlaces(unittest.TestCase):
         N.follow_resolver()
         self.assertEqual(copy.read_text(), "# no servers\n")
 
+    def test_a_tick_is_due_for_the_resolver_file_alone(self) -> None:
+        """A machine without nftables, with nothing else to look after: new DNS servers reach its devices too."""
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(N, "forwards_guarded", return_value=False),
+            mock.patch.object(N.ARB, "limits_due", return_value=False),
+            mock.patch.object(N.ARB, "pressure_due", return_value=False),
+            mock.patch.object(N.ARB, "BUILD_LEASE", os.path.join(d, "lease")),
+            mock.patch.object(N.ARB, "TEAM_SYNC_DUE", os.path.join(d, "sync")),
+        ):
+            self.resolver("nameserver 192.0.2.1\n")
+            N.follow_resolver(starting=True)
+            self.assertFalse(N.tick_due())
+            Path(N.RESOLVER).write_text("nameserver 192.0.2.2\n")
+            self.assertTrue(N.tick_due())
+
     def test_a_copy_that_cannot_be_renewed_stays_and_leaves_nothing(self) -> None:
         copy = self.resolver("one")
         N.follow_resolver(starting=True)

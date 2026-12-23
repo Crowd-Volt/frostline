@@ -22,7 +22,7 @@ const (
 
 // followResolver sends the daemon a SIGHUP each time the resolver file says something new: mDNSResponder reads it at its start and then
 // only when told to. last is the SHA-256 of what serve.py found there just before it started the daemon ("" for no file), so a change since
-// is told too. A file that is gone for a moment, or that a program is writing anew in its place (two reads differ), changes nothing yet.
+// is told too. A file that is gone for a moment changes nothing yet.
 func followResolver(child int, path, last string, every time.Duration) {
 	sum := func() string {
 		text, err := os.ReadFile(path)
@@ -33,16 +33,22 @@ func followResolver(child int, path, last string, every time.Duration) {
 		return hex.EncodeToString(s[:])
 	}
 	for ; ; time.Sleep(every) {
-		now := sum()
-		if now == last {
-			continue
-		}
-		time.Sleep(resolverSettles)
-		if now == sum() {
+		if now, settled := newText(sum, last); settled {
 			last = now
 			_ = syscall.Kill(child, syscall.SIGHUP)
 		}
 	}
+}
+
+// newText looks whether the file says something else than last. A file that a program is writing anew in its place (two looks differ) does
+// not say it yet.
+func newText(sum func() string, last string) (string, bool) {
+	now := sum()
+	if now == last {
+		return last, false
+	}
+	time.Sleep(resolverSettles)
+	return now, now == sum()
 }
 
 func dnssdMain(args []string) int {
