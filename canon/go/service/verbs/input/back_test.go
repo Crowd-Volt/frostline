@@ -220,6 +220,40 @@ func TestABackThatDoesNotNavigateSaysWhetherTheScreenChanged(t *testing.T) {
 	}
 }
 
+// 12-23 (MEASURED, an app whose pages have no text at all): the edge swipe went back, and the answer said "did not navigate back (its
+// back controls, title and labels are the same)", about two screens without any. The pixels alone do not prove it either way, so the
+// step still fails, but the message leaves it open and asks for a picture before the next step back.
+func TestABackBetweenPagesWithNothingToReadSaysThatItDoesNotKnow(t *testing.T) {
+	blank := func() []locator.Node {
+		clock := named("9:41", 60, 30, false)
+		clock.StatusBar = true
+		return []locator.Node{clock, named("", 201, 437, false)}
+	}
+	const unknown, denied = `whether the app went back is not known`, `did not navigate back`
+	for name, tc := range map[string]struct { //nolint:govet // table order
+		screens    [][]locator.Node
+		repaint    int
+		want, isnt string
+	}{
+		"nothing to read before or after": {[][]locator.Node{blank(), blank()}, 40, unknown, denied},
+		"the same labels are read twice":  {[][]locator.Node{generalScreen(), generalScreen()}, 40, denied, unknown},
+		"nothing to read, nothing moved":  {[][]locator.Node{blank(), blank()}, 0, `nothing to go back to`, unknown},
+	} {
+		b := newBox(t)
+		b.app = &appScreen{screens: tc.screens, repaint: tc.repaint}
+		got := b.run("one", "key", "back")
+		if got.outcome.Code != 15 || len(b.sent) != 1 || strings.Contains(string(got.raw), tc.isnt) {
+			t.Fatalf("%s: %+v, %d plans, %s", name, got.outcome, len(b.sent), got.raw)
+		}
+		has(t, got, tc.want)
+	}
+	b := newBox(t) // a page with nothing to read that goes back to one with labels is proved as before
+	b.app = &appScreen{screens: [][]locator.Node{blank(), generalScreen()}, repaint: 40}
+	if got := b.run("one", "key", "back"); got.outcome.Code != 0 {
+		t.Fatalf("back to a page with labels: %+v %s", got.outcome, got.raw)
+	}
+}
+
 func TestARepeatedBackNeverStepsBackAgain(t *testing.T) {
 	b := newBox(t)
 	b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), generalScreen()}}

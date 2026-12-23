@@ -68,6 +68,7 @@ const (
 const (
 	notNavigatedNext = "frostline look   (where you are), then tap the screen's own close/back control (tap NAME)"
 	nothingBackNext  = "frostline look   (what is on this screen)"
+	backBlankNext    = "frostline look --out PATH   (a picture: see which page it is before you go back again)"
 	backTimeoutNext  = "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
 	backCoveredNext  = "frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down"
 	// backForceNext is the CLI's way past a false "occluded"; Code Mode's d.key has no such option, so its callers never see it.
@@ -343,6 +344,8 @@ type stepBack struct { //nolint:govet // read order
 	was   locator.NavSnapshot
 	tiles []uint32
 	share float64
+	// blank is a last look that had nothing to compare, before the input and now: a change of page can not be seen then.
+	blank bool
 	// millisecond is one app millisecond on the host.
 	millisecond time.Duration
 }
@@ -387,6 +390,7 @@ func (s *stepBack) look(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("read the screen after back: %w", err)
 	}
 	now := locator.NavOf(screen.Locator)
+	s.blank = s.was.Blank() && now.Blank()
 	return locator.NavChanged(&s.was, &now, 0), nil
 }
 
@@ -582,7 +586,7 @@ func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	call.Stages.Add("back_wait", time.Since(mark))
 	reply.Share = number(math.RoundToEven(step.share*1000) / 1000)
 	if by == "" {
-		failed := didNotNavigate(reply, step.share, aim.how)
+		failed := didNotNavigate(reply, step.share, aim.how, step.blank)
 		if covered != nil { // the hit test was right after all
 			failed.message += "; the hit test had said " + coverName(covered.by) + " covers the back control"
 		}
@@ -606,10 +610,13 @@ func seconds(took time.Duration) json.Number {
 }
 
 // didNotNavigate is the failure of a step that left the app on the same screen: changed pixels, nothing to go back to, or
-// nothing at all.
-func didNotNavigate(reply *backReply, share float64, how string) *backFailure {
+// nothing at all. With blank the pixels are the only witness, so the message leaves open whether the app went back.
+func didNotNavigate(reply *backReply, share float64, how string, blank bool) *backFailure {
 	out := &backFailure{reply: reply, sent: true, known: true, kind: "not-navigated", class: service.ClassNotNavigated}
 	switch {
+	case share >= backChangeShare && blank:
+		out.screenChanged, out.next = true, backBlankNext
+		out.message = "the screen changed, but whether the app went back is not known: no title, label or list could be read on it, before or after"
 	case share >= backChangeShare:
 		out.screenChanged, out.next = true, notNavigatedNext
 		out.message = "the screen changed but did not navigate back (its back controls, title and labels are the same)"
