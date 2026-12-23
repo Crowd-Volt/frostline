@@ -181,6 +181,15 @@ class PythonParts(unittest.TestCase):
         self.assertEqual(sorted(stem for mine, _ in hands for stems in mine.values() for stem in stems), ['test_pr_check_parts', 'test_workflows'])
 
 
+class Runs(unittest.TestCase):
+    def test_a_commit_on_main_keeps_its_run_and_a_pull_request_keeps_its_last(self):
+        """2026-12-23: 23 of the 42 runs of main in six hours were cancelled by the merge after them, and their commits stayed unchecked."""
+        block = re.search(r'^concurrency:\n((?:  .*\n)+)', WORKFLOW.read_text(), re.M)[1]
+        said = dict(re.findall(r'^  ([\w-]+): (.*)$', block, re.M))
+        self.assertEqual(said, {'group': "pr-check-${{ github.event_name == 'push' && github.sha || github.ref }}",
+                                'cancel-in-progress': "${{ github.event_name != 'push' }}"})
+
+
 class Verdict(unittest.TestCase):
     def needs(self):
         got = {name: {'result': 'success', 'outputs': {}} for name in PC.PARTS}

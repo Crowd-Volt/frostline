@@ -829,7 +829,8 @@
    "test_resident_worker_go.ResidentWorkerGoTests": 36.1
   },
   "review": {
-   "test_edge.EdgeTests": 208.1,
+   "test_edge.EdgeGoTests": 197.4,
+   "test_edge.EdgeTests": 10.7,
    "test_live.BrowserToolTests": 1.9,
    "test_live.CanvasKitPinTests": 0.1,
    "test_live.CanvasKitPinsTests": 0.0,

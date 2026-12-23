@@ -1,12 +1,14 @@
 """edge (review/edge) is a Go module of its own: its vet and unit tests run with the review suite."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
 import http.client
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -26,20 +28,78 @@ LIVE = Path(__file__).resolve().parents[1] / 'live' / 'live.py'
 GOCACHE = os.environ.get('GOCACHE') or str(Path(pwd.getpwuid(os.getuid()).pw_dir) / '.cache/go-build')
 GO_ENV = {'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local', 'GOWORK': 'off', 'GOCACHE': GOCACHE}
 
+# The Go tests run one after another and take about 200 s of a pull request's check, so they are dealt to three tests that can run beside
+# each other. These are the seconds of the long ones, to deal them evenly; a test that is not here is dealt like any other.
+SHARES = 3
+LONG = {'TestSceneFeedLossAndOrder': 40, 'TestWhatScrollsIsMoved': 25, 'TestAForgedReceiptHurtsItsOwnPageOnly': 18,
+        'TestAPageNeverShowsAMixOfTwoScreens': 14, 'TestABusyDeviceLeavesTheOthersTheirShare': 14,
+        'TestSceneFeedRestartsWhenThePageFallsFarBehind': 9, 'TestReduceSlotsWedge': 6, 'TestPagesWhosePathWentDoNotLockTheirLinkOut': 4,
+        'TestARevokeEndsEveryConnectionOfThePage': 4, 'TestWebPCodeLengths': 4}
+
+
+def go(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(['go', *args], cwd=SRC, env={**os.environ, **GO_ENV}, capture_output=True, text=True, timeout=600)
+
+
+def share_out(names, n):
+    """-> N lists that hold each of NAMES once: the longest first, each to the list with the least so far."""
+    shares, load = [[] for _ in range(n)], [0.0] * n
+    for name in sorted(names, key=lambda x: (-LONG.get(x, 0.3), x)):
+        k = load.index(min(load))
+        shares[k].append(name)
+        load[k] += LONG.get(name, 0.3)
+    return shares
+
+
+@unittest.skipUnless(shutil.which('go'), 'edge is built with Go')
+class EdgeGoTests(unittest.TestCase):
+    def test_gofmt_and_vet(self):
+        unformatted = subprocess.run(['gofmt', '-l', '.'], cwd=SRC, capture_output=True, text=True, timeout=60)
+        self.assertEqual(unformatted.stdout.strip(), '', 'run gofmt -w in review/edge')
+        vet = go('vet', './...')
+        self.assertEqual(vet.returncode, 0, vet.stderr[-2000:])
+
+    def names(self):
+        """every Go test there is. The first to ask compiles them for the race detector; the others wait and find that in Go's cache"""
+        fd = os.open(SRC, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            listed = go('test', '-race', '-list', '.', './...')
+        finally:
+            os.close(fd)
+        self.assertEqual(listed.returncode, 0, (listed.stdout + listed.stderr)[-4000:])
+        return re.findall(r'^(?:Test|Fuzz|Example)\w*$', listed.stdout, re.M)
+
+    def share(self, k):
+        mine = share_out(self.names(), SHARES)[k]
+        test = go('test', '-race', '-count=1', '-v', '-run', '^(%s)$' % '|'.join(mine), './...')
+        self.assertEqual(test.returncode, 0, (test.stdout + test.stderr)[-4000:])
+        self.assertEqual(sorted(set(re.findall(r'^--- (?:PASS|SKIP): (\w+) ', test.stdout, re.M))), sorted(mine))
+
+    def test_the_go_tests_share_1(self):
+        self.share(0)
+
+    def test_the_go_tests_share_2(self):
+        self.share(1)
+
+    def test_the_go_tests_share_3(self):
+        self.share(2)
+
+    def test_every_go_test_is_in_one_share_and_every_share_has_a_test(self):
+        names = ['Test%d' % i for i in range(80)] + list(LONG)
+        shares = share_out(names, SHARES)
+        self.assertEqual(sorted(x for s in shares for x in s), sorted(names))
+        self.assertLess(max(sum(LONG.get(x, 0.3) for x in s) for s in shares), 60)
+        written = {n for f in SRC.rglob('*_test.go') for n in re.findall(r'^func (Test\w+)\(', f.read_text(), re.M)}
+        self.assertEqual(sorted(set(LONG) - written), [], 'a line of LONG names no test')
+        self.assertEqual({m for m in dir(self) if m.startswith('test_the_go_tests_share_')},
+                         {'test_the_go_tests_share_%d' % (k + 1) for k in range(SHARES)})
+
 
 @unittest.skipUnless(shutil.which('go'), 'edge is built with Go')
 class EdgeTests(unittest.TestCase):
     def go(self, *args: str) -> subprocess.CompletedProcess:
-        env = {**os.environ, **GO_ENV}
-        return subprocess.run(['go', *args], cwd=SRC, env=env, capture_output=True, text=True, timeout=600)
-
-    def test_gofmt_vet_and_unit_tests_pass(self):
-        unformatted = subprocess.run(['gofmt', '-l', '.'], cwd=SRC, capture_output=True, text=True, timeout=60)
-        self.assertEqual(unformatted.stdout.strip(), '', 'run gofmt -w in review/edge')
-        vet = self.go('vet', './...')
-        self.assertEqual(vet.returncode, 0, vet.stderr[-2000:])
-        test = self.go('test', '-race', '-count=1', './...')
-        self.assertEqual(test.returncode, 0, (test.stdout + test.stderr)[-4000:])
+        return go(*args)
 
     def test_in_front_of_live_py_it_needs_no_allow_host_and_no_page_sees_the_mark(self):
         tmp = Path(tempfile.mkdtemp())

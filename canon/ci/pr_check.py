@@ -1919,8 +1919,8 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 # One machine took 27 minutes for all of it (MEASURED 2026-12-22, run 51080738285: lint 162 s, the Go gate 1004 s, the Python suites 383 s),
 # so .github/workflows/pr-check.yml runs each part as a job of its own: `--part NAME`. Between them the parts run what `--lint` and
 # `--tests` run, each step in exactly one part; tests/test_pr_check_parts.py holds them, and the workflow's jobs, to that.
-RACE_PARTS = 4
-PYTHON_PARTS = 3
+RACE_PARTS = 5
+PYTHON_PARTS = 4
 # A suite whose tools take minutes to build (the Metal compiler's: canon/ci/test_tools.py msl) has a part of its own, so no other part builds them.
 OWN_PART = {'msl': 'runtime/indium-metal/msl'}
 SUITE_PARTS = ('python', *OWN_PART)   # the kinds of part that run suites
