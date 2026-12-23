@@ -15021,7 +15021,7 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=(), taken: '_Foregro
         oname = 'prewarm-order%s-%s-%d' % (tag, hashlib.sha256(str(path).encode()).hexdigest()[:8], int(t1))
         words = ['--ephemeral', '--name', oname, '--app', str(path), '--timeout', str(a.timeout), '--ui-timeout', str(a.timeout),
                  '--minutes', '10', *(['--variant', a.variant] if a.variant else []), *budget]
-        traced, stop = dict(env, FROSTLINE_READAHEAD_TRACE='1'), ra / ('.trace-%s.stop' % oname)
+        traced, stop = dict(env, FROSTLINE_READAHEAD_TRACE='1'), ra / f'.trace-{oname}.stop'
         if taken is None:
             p = _run_up(me, *words, capture_output=True, timeout=a.timeout + 120, env=traced)
             said, erred = p.stdout, p.stderr
