@@ -569,6 +569,9 @@ def _past(host: Host, end: float | None) -> bool:
 
 BUDGET_MSG = "the relaunch did not finish within the caller's time limit"
 ABANDONED_NEXT = "frostline relaunch   (or frostline down)"
+EXIT_RECEIPT_S = (
+    1.0  # the launcher writes how the app ended right after its process is gone
+)
 
 
 def _settled_fail(
@@ -576,7 +579,7 @@ def _settled_fail(
 ) -> Never:
     """settle the record, then fail with words that match what the settle left (REVIEW-1586 S5)"""
     outcome = _settle_shielded(host, run)
-    if outcome == "abandoned":
+    if outcome == "abandoned" and "next" not in out:
         raise host.Fail(
             kind,
             msg
@@ -610,6 +613,23 @@ def _restarted(host: Host, fr: Path, gen: int, within: float) -> bool:
             return False
         host.time.sleep(0.05)
     return True
+
+
+def _ended_at_start(host: Host, s: dict, pid: int, within: float) -> dict:
+    """how the app this relaunch started ended, in the words `status` has for an app that is gone. Waits for its exit receipt, and no
+    longer than until the next app is there: that one's first lines are read from then on"""
+    import frostline_runs as runs
+
+    seen = {key: value for key, value in s.items() if key != "app_exit"}
+    scrub = host.app_exit_scrubber(s)
+    until = host.time.time() + within
+    while True:
+        exit_ = runs.app_exit(seen, pid, scrub)
+        known = "exit_signal" in exit_ or "exit_status" in exit_
+        next_is_there = host.app_pid(s) not in (None, pid)
+        if known or next_is_there or host.time.time() >= until:
+            return runs.app_ended(pid, exit_, when="at its start")
+        host.time.sleep(0.05)
 
 
 SAME_SETUP = "nothing the device's services were set up from has changed"
@@ -734,20 +754,27 @@ def _relaunch(
     def fail(kind: str, msg: str) -> Never:
         _settled_fail(host, run, kind, msg, phase, out)
 
+    at_generation = gen
+
     def device_restarted() -> bool:
-        """whether the runner started the whole device again although only the app was to be replaced: then the reply says so,
-        and the new device's input plan starts at 1"""
-        nonlocal alone
-        if not alone or host._generation(fr) == gen:
+        """whether the runner started the device again since the last call: its channels count from 1 again, also when it does so
+        a second time because the app ended at its start (the reads of that app had moved the count on, and the next `look`
+        wrote a number the new app never reads). When only the app was to be replaced the reply says so"""
+        nonlocal alone, at_generation
+        now = host._generation(fr)
+        if now == at_generation:
             return False
-        alone = False
-        out.update(generation=host._generation(fr), replaced="services", why=NOT_ALONE)
+        at_generation = now
+        out["generation"] = now
         for name in RELAUNCH_COUNTERS:
             with contextlib.suppress(OSError):
                 host.counter_path(s, name).unlink()
-        host.write_session(
-            dict(cur, services_setup=None), fields=(app_only.SESSION_FIELD,)
-        )
+        if alone:
+            alone = False
+            out.update(replaced="services", why=NOT_ALONE)
+            host.write_session(
+                dict(cur, services_setup=None), fields=(app_only.SESSION_FIELD,)
+            )
         return True
 
     def services_are_from(build: dict[str, str] | str) -> None:
@@ -848,16 +875,25 @@ def _relaunch(
         else:
             watch.poll()
         if device_restarted() or not host.app_pid(s):
-            if phase.get("auto_retry_home"):
-                fail("gone", "the relaunched app exited twice")
+            ended = _ended_at_start(host, s, new, _left(host, end, EXIT_RECEIPT_S))
+            before, out["app_exit"] = out.get("app_exit"), ended["app_exit"]
+            if before:  # the runner starts it a second time, not a third
+                out.pop("app_ended", None)
+                out["next"] = ended["next"]
+                fail("gone", f"{ended['what']}, and so did the start before it")
             if alone and not _restarted(host, fr, gen, _left(host, end, 2)):
-                fail("gone", "the relaunched app exited")
+                out["next"] = ended["next"]
+                fail("gone", ended["what"])
             nxt = host._new_app(
                 s, new, _left(host, end, 90)
             )  # P70 auto-retry of an early death
             device_restarted()
             if nxt is None:
-                fail("gone", "the relaunched app exited")
+                out["next"] = ended["next"]
+                fail("gone", ended["what"])
+            out["app_ended"] = (
+                f"{ended['what']}; the device started it again, and this is that second start"
+            )
             phase["auto_retry_home"] = round(host.time.time() - t0, 2)
             new = out["pid"] = nxt
             watch = (
@@ -900,7 +936,8 @@ def _relaunch(
             until="first-ui",
         )
         services_are_from(build)
-        return dict(done, replaced=out["replaced"], why=out["why"])
+        keep = ("replaced", "why", "app_ended", "app_exit")
+        return dict(done, **{key: out[key] for key in keep if key in out})
     home = watch.ready()
     ctx = None
     ctx_end = host.time.time() + _left(
@@ -938,6 +975,8 @@ def _relaunch(
         if watch.tree and (not watch.pixel or watch.tree <= watch.pixel)
         else "pixel",
     }
+    if "app_ended" in out:
+        rec["app_ended"] = out["app_ended"]
     rec.update(
         {key: phase[key] for key in ("ready_wait_ms", "ready_reason") if key in phase}
     )
@@ -961,6 +1000,7 @@ def _relaunch(
         ok=True,
         from_pid=old,
         context=ctx,
+        **({"app_exit": out["app_exit"]} if "app_exit" in out else {}),
         **extra,
         kind="native relaunch (the app's process alone; the device's services kept)"
         if alone
