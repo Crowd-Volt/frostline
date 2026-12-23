@@ -138,6 +138,19 @@ func (c Client) held(ctx context.Context, call *wire.Call) (time.Time, bool) {
 	return since, true
 }
 
+// sinceCutUpdate names the way out beside a core that does not answer, when an installer was killed here (a power cut, `kill -9`): it leaves its
+// lock as a link that leads nowhere. MEASURED 12-23: killed in the two seconds between the new kit's root service and its units, no core
+// starts any more until the update is taken back or made again.
+func (c Client) sinceCutUpdate(err error) error {
+	if _, link := os.Lstat(c.Switch); err == nil || link != nil {
+		return err
+	}
+	if _, to := os.Stat(c.Switch); !errors.Is(to, os.ErrNotExist) {
+		return err
+	}
+	return fmt.Errorf("%w. An update of Frostline was cut off on this machine: if this comes again, run frostline update --rollback, then start again", err)
+}
+
 // unfinished reports a lock that no running installer can hold.
 func (c Client) unfinished(since time.Time) bool {
 	return time.Since(since) > switchStale || c.Booted != nil && since.Before(c.Booted())
@@ -163,7 +176,7 @@ func (c Client) dial(ctx context.Context, call *wire.Call, said io.Writer, inter
 	if since, _, there := switching(c.Switch); there {
 		return c.afterSwitch(ctx, call, since, said, interrupts)
 	}
-	return nil, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
+	return nil, c.sinceCutUpdate(fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit))
 }
 
 // afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
@@ -333,6 +346,9 @@ var errCut = errors.New("call ended before exit")
 // words of the step that was stopped with the core (MEASURED 12-23: "The boot.launch step failed: exit 137").
 func (c Client) whole(exit wire.Exit, err error, said io.Writer) (wire.Exit, error) {
 	since, account, there := switching(c.Switch)
+	if !there && errors.Is(err, errCut) {
+		return exit, c.sinceCutUpdate(err)
+	}
 	if !there || c.unfinished(since) || c.another(account) {
 		return exit, err
 	}

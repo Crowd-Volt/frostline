@@ -569,6 +569,43 @@ func TestAnUpdateCutsACallOff(t *testing.T) {
 	}
 }
 
+// TestAKilledUpdateNamesTheWayBack is a core that does not answer, or ends under a call, on a machine where an installer was killed.
+func TestAKilledUpdateNamesTheWayBack(t *testing.T) {
+	for name, c := range map[string]struct{ killed, answers bool }{
+		"no core, and an update was killed":    {killed: true},
+		"a core that ends, after such a kill":  {killed: true, answers: true},
+		"no core, and nothing was killed":      {},
+		"a core that ends, and nothing before": {answers: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := socketFolder(t)
+			socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
+			if c.killed {
+				if err := os.Symlink(filepath.Join(folder, "frostline-switch-7-kit"), lock); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.answers {
+				listener, err := listenTestSocket(t.Context(), socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = listener.Close() }()
+				go func() {
+					if reached, acceptErr := listener.Accept(); acceptErr == nil {
+						_ = reached.Close()
+					}
+				}()
+			}
+			client := local.Client{Socket: socket, Switch: lock, Account: os.Getuid()}
+			_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{}, nil, nil)
+			if err == nil || strings.Contains(err.Error(), "run frostline update --rollback") != c.killed {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
 // TestACallThatFailsUnderAnUpdateSaysSo is a call that got its answer from a core that is being stopped, in the words of the step that was
 // stopped with it. A good answer, and a failure without an update or beside another account's, stand alone.
 func TestACallThatFailsUnderAnUpdateSaysSo(t *testing.T) {

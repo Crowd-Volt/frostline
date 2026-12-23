@@ -702,32 +702,29 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         """MEASURED 12-23: the update was killed before the link moved, and --rollback went to the kit before the active one"""
         self.answer(0)
         top = self.home.parent
-        lock, unit = top / "core-switch.lock", top / "frostline-core.service"
-        active, gone = os.path.realpath(self.home), top / "gone"
+        lock = top / "core-switch.lock"
+        active = os.path.realpath(self.home)
         before = os.path.realpath(str(self.home) + "-kits/prev")
-        for leads_to, kit, target in (
-            (gone, active, active),  # broke off, and the units are the active kit's
-            (
-                gone,
-                before,
-                before,
-            ),  # broke off after the link moved: back to the one before
-            (
-                top,
-                active,
-                before,
-            ),  # an installer is at work: it refuses by its own lock
-            (None, active, before),  # nothing broke off
+        name = "frostline-switch-7-"
+        at_work = top / (name + os.path.basename(active))
+        at_work.mkdir()
+        for leads_to, target in (
+            # broke off, and the kit it began with is active
+            (top / "gone" / at_work.name, active),
+            # broke off after the link moved, whatever the units say: back to the kit it began with
+            (top / "gone" / (name + os.path.basename(before)), before),
+            # an installer is at work: it refuses by its own lock
+            (at_work, before),
+            # a link of another kind
+            (top / "gone", before),
+            # nothing broke off
+            (None, before),
         ):
             lock.unlink(missing_ok=True)
             if leads_to:
                 lock.symlink_to(leads_to)
-            unit.write_text(f"[Service]\nExecStart={kit}/stack/tools/launch.py core\n")
             self.handed.clear()
-            with (
-                unittest.mock.patch.object(FU, "SWITCH_LOCK", str(lock)),
-                unittest.mock.patch.object(FU, "CORE_UNIT", str(unit)),
-            ):
+            with unittest.mock.patch.object(FU, "SWITCH_LOCK", str(lock)):
                 out = self.update(rollback=True)
             handed = self.handed[0]
             self.assertEqual(handed[handed.index("--kit") + 1], target)

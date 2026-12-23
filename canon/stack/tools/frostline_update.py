@@ -976,17 +976,17 @@ def previous_kit(home: str | Path) -> tuple[Path, bool]:
 
 
 SWITCH_LOCK = '/etc/frostline/core-switch.lock'   # install.sh CORE_HOLD_SH: a link that leads nowhere once its installer is gone
-CORE_UNIT = '/etc/systemd/user/frostline-core.service'   # it names the kit's own folder
 
 
 def broke_off_before_the_switch(home: str | Path) -> bool:
-    """an update was killed (a power cut, `kill -9`) while it held the core, and the active kit is still the one the core's unit names"""
-    if not os.path.islink(SWITCH_LOCK) or os.path.exists(SWITCH_LOCK):
+    """an update was killed (a power cut, `kill -9`) while it held the core, and the active kit is still the one it began with"""
+    if os.path.exists(SWITCH_LOCK):
         return False
     try:
-        return f'={os.path.realpath(home)}/' in Path(CORE_UNIT).read_text()
+        began = re.fullmatch(r'frostline-switch-[0-9]+-(.+)', os.path.basename(os.readlink(SWITCH_LOCK)))
     except OSError:
         return False
+    return began is not None and began[1] == os.path.basename(os.path.realpath(home))
 
 
 def killed_copies_go(folder: str = '/var/tmp') -> None:

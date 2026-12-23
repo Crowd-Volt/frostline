@@ -2485,17 +2485,18 @@ fi
 # the lock only after the new units are written. The lock counts only while its installer lives: it is a link to a folder in /run that
 # belongs to a unit which ends with this process, however that ends (a kill, a power cut). MEASURED 12-23: a plain file stayed then, and no
 # phone started any more, after a reboot either. Both kits are whole at every moment (KIT_SWITCH_PY on_disk), and until the units are
-# written they name the old one, so the old core comes back. A link that leads nowhere tells `update --rollback` that an update broke off.
+# written they name the old one, so the old core comes back. A link that leads nowhere tells `update --rollback` that an update broke off, and
+# its name from which kit: with that one active still, nothing was switched. (Not told by the units: they may name the new kit already.)
 # An active kit without that code (0.2.0) has a core that does not follow the link either: there the unit takes its link away at its end.
 # A plain file is an older installer's: it stays until an install finishes.
 # /etc/frostline holds only this lock and the admin's switches (run, ksm, probe-origins).
 CORE_HOLD_SH='set -e
-lock=/etc/frostline/core-switch.lock; mine=frostline-switch-$1; goes=
+lock=/etc/frostline/core-switch.lock; unit=frostline-switch-$1; mine=$unit-$(basename "$(readlink -f "$2")"); goes=
 grep -qs "def broke_off_before_the_switch" "$2/stack/tools/frostline_update.py" ||
   goes="ExecStopPost=/usr/bin/find $lock -maxdepth 0 -lname /run/$mine -delete"
 install -d -o root -g root -m 0755 /etc/frostline
 [ -L "$lock" ] || [ ! -e "$lock" ] || exit 0
-systemd-run --quiet --collect --service-type=exec --unit="$mine" -p RuntimeDirectory="$mine" ${goes:+-p "$goes"} \
+systemd-run --quiet --collect --service-type=exec --unit="$unit" -p RuntimeDirectory="$mine" ${goes:+-p "$goes"} \
   tail -s 0.2 --pid="$1" -f /dev/null
 chown "$3" "/run/$mine"
 ln -sfT "/run/$mine" "$lock.new" && mv -fT "$lock.new" "$lock"'

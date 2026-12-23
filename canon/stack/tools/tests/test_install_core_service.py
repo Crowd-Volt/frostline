@@ -438,6 +438,10 @@ class CoreService(unittest.TestCase):
                 subprocess.run(hold, env=env, check=True, timeout=20)
                 self.assertTrue(lock.is_symlink() and lock.exists())
                 folder = lock.readlink()
+                # its name says from which kit, for `update --rollback`
+                self.assertEqual(
+                    folder.name, f"frostline-switch-{installer.pid}-{active.name}"
+                )
                 installer.kill()
                 installer.wait()
                 end = time.monotonic() + 20
