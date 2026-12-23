@@ -125,8 +125,12 @@ func TestANewBuildStartsFromThePreviousBuild(t *testing.T) {
 func TestAnUncachedDeviceIsPricedFromTheCachedFigures(t *testing.T) {
 	cached := Figures{ActiveCores: 0.50, ActiveN: 20, AnonBytes: 680 << 20, AnonN: 20}
 	p := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{Cached: &cached})
-	if p.Source != FromCached || p.UnitCores != 0.68 || !near(float64(p.AnonBytes), 680<<20*UncachedAnon, 1<<20) {
+	if p.Source != FromCached || p.UnitCores != 0.68 || !near(float64(p.AnonBytes), (680<<20*UncachedAnon*20+UncachedAnonPrior*2)/22, 1<<20) {
 		t.Fatalf("%+v", p)
+	}
+	once := Figures{ActiveCores: 0.50, ActiveN: 1, AnonBytes: 300 << 20, AnonN: 1} // one look at 300 MiB does not make it a light app
+	if r := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{Cached: &once}); r.AnonBytes>>20 != 2155 {
+		t.Fatalf("after one look with the shared cache: %d MiB", r.AnonBytes>>20)
 	}
 	q := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{})
 	if q.Source != FromPrior || q.AnonBytes != roundMiB(UncachedAnonPrior) || q.UnitCores != round2(UnitPrior*UncachedCPU) {

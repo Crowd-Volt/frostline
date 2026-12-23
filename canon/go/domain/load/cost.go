@@ -146,7 +146,7 @@ func base(key Key, b Basis) (cores, anon, wCores, wAnon float64, src Source) {
 	case key.Uncached && b.Cached != nil && b.Cached.ActiveN > 0:
 		cores, src = b.Cached.ActiveCores*UncachedCPU, FromCached
 		if b.Cached.AnonN > 0 {
-			anon = b.Cached.AnonBytes * UncachedAnon
+			anon = blend(b.Cached.AnonBytes*UncachedAnon, b.Cached.anonWeight(), UncachedAnonPrior, PriorWeight)
 		}
 	case b.Previous != nil && b.Previous.ActiveN > 0:
 		cores, src = b.Previous.ActiveCores, FromPreviousBuild
