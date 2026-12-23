@@ -9170,7 +9170,7 @@ FLOW_TAP_QUIET_MS, FLOW_FIRST_CHANGE_S, FLOW_ANIMATION_QUIET_MS, FLOW_TAP_HOLD_M
 SETTLE_PIXEL_HZ = 15       # r7: a pixel settle asks DisplayHost for this many frames a second, up to twice that as a quiet window ends (0.25 s sees >= 3)
 SETTLE_FRAME_TIMEOUT_S = 0.5   # r7: one requested frame may take this long; 4 misses in a row and the settle falls back to the activity signal
 REGIONAL_SHARE = 0.5      # an unproven loop must stay in one rectangle no larger than half the content
-LOOP_HOLD_S = 1.0          # ... and must have been the only thing moving this long
+LOOP_HOLD_S = 2.0          # ... and must have been the only thing moving this long: longer than a tab bar's glass or a switch moves once (1.5 s)
 SETTLE_ACTIONS = ('tap', 'swipe', 'key', 'type', 'gesture')
 ROW_ACTIONS = SETTLE_ACTIONS
 
@@ -9241,7 +9241,7 @@ class ScreenWatch:
         self.size = size
         self.motion_times = collections.deque()
         self.last, self.changed_at, self.t0 = base, {}, None
-        self.changed, self.changes, self.loop_set = False, 0, None
+        self.changed, self.changes, self.loop_set, self.first_move = False, 0, None, None
         self.seen, self.gaps, self.key, self.t = {}, [], None, 0.0
 
     def moving(self, window_s=1.0):
@@ -9300,6 +9300,8 @@ class ScreenWatch:
             if moved:
                 self.motion_times.append(t)
         if moved:
+            if self.first_move is None:
+                self.first_move = t
             self.changes += 1
             for i in moved:
                 self.changed_at[i] = t
@@ -9322,7 +9324,7 @@ class ScreenWatch:
         self.loop_set = region
         hold = max(self.quiet, LOOP_HOLD_S)
         outside = [at for i, at in self.changed_at.items() if i not in region]
-        if t - max(outside + [self.t0]) >= hold:
+        if t - max(outside + [self.t0 if self.first_move is None else self.first_move]) >= hold:   # the time before the first movement is not a loop's
             return {'still': True, 'animating': _tiles_rect(region, self.start_row, size=self.size)}
         return None
 
@@ -9415,7 +9417,7 @@ def _watch_screen_pixels(s: dict[str, Any], quiet_s: float, limit_s: float, base
             frames_read += 1
         if full_frame and raw is None:
             # A gap cannot count toward a continuous hold.
-            w.t0 = None
+            w.t0 = w.first_move = None
             w.changed_at.clear()
         pending_now = False
         if verify:
