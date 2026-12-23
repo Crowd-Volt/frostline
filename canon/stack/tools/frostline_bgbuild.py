@@ -2,6 +2,8 @@
 kernel's memory kill of the build's launch unit, and a launch that can be ended. The service's side is frostline_buildlease.py."""
 
 import contextlib
+import json
+import os
 import subprocess
 import sys
 import threading
@@ -169,6 +171,47 @@ def oom_text(kill: dict[str, Any]) -> str:
     return (
         f"the shared-cache build was killed by the kernel: it ran out of memory (its launch unit was limited to {gib(kill.get('limit'))}, it reached "
         f"{gib(kill.get('peak'))}). Fix: frostline setup   (another try), or stop other devices first and free memory"
+    )
+
+
+TWO_FILE_SYSTEMS = (
+    "the iOS runtime and this account's launch views are on two file systems"
+)
+ONE_FILE_SYSTEM = (
+    "put the shared store and the account's state folder on one file system"
+    ' (docs/install.md, "One file system"), then frostline wait --for cache-ready'
+)
+
+
+def file_system(device: int, mountinfo: str = "/proc/self/mountinfo") -> str:
+    """The type of the file system with this st_dev, as the kernel names it ("ext4"); its number when no mount shows it."""
+    number = f"{os.major(device)}:{os.minor(device)}"
+    with contextlib.suppress(OSError), open(mountinfo) as rows:
+        for row in rows:
+            fields = row.split()
+            if fields[2] == number:
+                return fields[fields.index("-") + 1]
+    return f"device {number}"
+
+
+def apart(machine: Path, protected: Path) -> str | None:
+    """Why a shared cache built here would never be used, or None. dyld_sim takes a cached image only when the image's own file is on
+    the file system dyld_sim is on; a view holds dyld_sim itself and links the rest from the runtime. So with the runtime on one file
+    system and the views on another every build ends in `generated cache does not match the view`, after a whole launch, and the next
+    one does too (issue #3). None as well when it cannot be told: the build then says what it finds."""
+    try:
+        base = json.loads(machine.read_text())["runtime_base"]["path"]
+        runtime = os.stat(base).st_dev
+        views = os.stat(
+            protected / "views" if (protected / "views").is_dir() else protected
+        ).st_dev
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if runtime == views:
+        return None
+    return (
+        f"{TWO_FILE_SYSTEMS} ({base} on {file_system(runtime)}, {protected / 'views'} on {file_system(views)}):"
+        " dyld uses a cached image only from the file system it is on itself, so no shared cache can be used"
     )
 
 

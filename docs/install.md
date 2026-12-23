@@ -168,6 +168,20 @@ frostline --version
 - Without an app of your own, two built-in apps launch: `frostline up settings` and `frostline up safari`. Other iOS apps (Contacts, Photos and so on) are not in the runtime and answer not-found.
 - You can launch apps immediately after installation. Launches are faster once the background shared cache finishes building (`frostline wait --for cache-ready`).
 
+### One file system
+
+Keep the shared store (`/var/lib/frostline-store`, `/var/lib/frostline-store.a`) and your account's state folder
+(`~/.local/state/frostline`) on **one file system**. iOS takes a framework from the shared cache only when the framework's own
+file is on the same file system as iOS's loader. The loader is in your state folder, the frameworks are in the store. On two
+file systems every device runs without the shared cache: slower starts, and about four times the memory (measured on one lab:
+2.3 GB a device without it, 0.6 GB with it). `frostline doctor` says so in its shared cache row, and no build is started.
+
+To see where they are: `df /var/lib/frostline-store ~/.local/state/frostline` must name one file system.
+
+In a container whose own disk cannot carry the store (issue
+[#3](https://github.com/crowd-volt/frostline/issues/3): the store then goes on a tmpfs), put the two folders of your state that
+the cache needs on that same tmpfs: [DEV-BOX.md](../canon/docs/DEV-BOX.md), "A container".
+
 ### Bring your own runtime
 
 `--import-from PATH` sets the runtime up from a copy you got from Apple. Every kit takes it. The **import-only kit**
