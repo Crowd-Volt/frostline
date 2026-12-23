@@ -118,6 +118,7 @@ const Subcommands = "up, down, status, reload, devmenu, push, stamp"
 // Run answers `frostline rn ARGS` and returns the exit code. A usage mistake is returned as an error wrapping ErrUsage with
 // nothing printed: the front prints it in its own style.
 func Run(ctx context.Context, e *Env, args []string) (int, error) {
+	given := args
 	for len(args) > 0 && globalFlag(args[0]) {
 		args = args[1:]
 	}
@@ -125,6 +126,13 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: "+Subcommands, ErrUsage)
 	}
 	verb, rest := args[0], args[1:]
+	asked := func(word string) bool { return slices.Contains(given, word) }
+	if e.forPeople() && verb != StepAdapter && !asked("--json") && !asked("--keeper") { // a keeper answers the rn up that started it
+		shown := *e
+		people := &peopleOutput{out: e.IO.Stdout, notes: e.IO.Stderr, up: verb == "up"}
+		shown.IO.Stdout, e = people, &shown
+		defer people.flush()
+	}
 	switch verb {
 	case "up":
 		return e.runUp(ctx, rest)

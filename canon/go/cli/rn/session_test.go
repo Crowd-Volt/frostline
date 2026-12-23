@@ -113,7 +113,7 @@ func fakeFront(args []string) int {
 			appAskWait, _ = time.ParseDuration(os.Getenv("RN_FAKE_ASK_WAIT"))
 			startsNowWait = appAskWait
 		}
-		env := &Env{IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
+		env := &Env{JSON: true, IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
 			CLI: CLI{Argv: []string{os.Args[0]}, Env: os.Environ()}}
 		code, err := Run(context.Background(), env, args[1:])
 		if err != nil {
@@ -246,7 +246,7 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 		environ = append(environ, "RN_FAKE_PROBE=1")
 	}
 	return &fakeBox{dir: dir, metro: metro, backend: backend, metroTCP: metroPort, backTCP: backPort,
-		env: &Env{Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
+		env: &Env{JSON: true, Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
 			CLI: CLI{Argv: []string{os.Args[0], "--device", "d1"}, Env: environ}}}
 }
 
