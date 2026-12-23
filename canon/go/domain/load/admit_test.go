@@ -51,10 +51,19 @@ func TestAdmitWaitsForCPUPastTheKnee(t *testing.T) {
 // box raises it, so it may only delay a start. Own demand over the knee stays cpu whatever the pressure.
 func TestBoxPressureAloneIsPressureNotCPU(t *testing.T) {
 	s := box(1, 0.8)
-	s.Host.CPUSome = KneePSISome
+	s.Host.CPUSome, s.Host.WindowS, s.Host.Busy = KneePSISome, 1, 0.97
 	d := Admit(&s, want(0.8))
-	if d.Admit || d.Reason != ReasonPressure || !strings.Contains(d.Why, "psi cpu some") {
-		t.Fatalf("PSI at the knee, own demand low: want pressure naming psi, got %+v", d)
+	if d.Admit || d.Reason != ReasonPressure || !strings.Contains(d.Why, "psi cpu some avg10 83.00 (knee 83.00)") || !strings.Contains(d.Why, "97% of it in use") {
+		t.Fatalf("PSI at the knee, own demand low: want pressure naming psi and the busy share, got %+v", d)
+	}
+	s.Host.Busy, s.Host.DevicesCPUSome = 0.4, 1.5 // a CPU limit on something else: the CPUs are there
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("PSI at the knee beside idle CPUs: want admit, got %+v", d)
+	}
+	s.Host.CPUSome, s.Host.DevicesCPUSome = 95, 91 // a CPU limit on the devices: one more waits like the others
+	if d := Admit(&s, want(0.8)); d.Reason != ReasonPressure || !strings.Contains(d.Why, "your devices wait for CPU, though only 40% of the box's is in use") ||
+		!strings.Contains(d.Why, "91.00") {
+		t.Fatalf("the devices' own PSI over the knee: want pressure that says so, got %+v", d)
 	}
 	s = box(13, 0.8) // 13 x 0.8 + 0.8 asked = 11.2 cores, over the knee of 10.96
 	s.Host.CPUSome = KneePSISome

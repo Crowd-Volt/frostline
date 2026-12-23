@@ -122,7 +122,7 @@ func Admit(s *Sample, w *Want) Decision {
 		d.Reason, d.Why = ReasonCPU, fmt.Sprintf("the running devices ask %.2f cores and this one about %.2f, over the knee of %.2f",
 			asked, w.Predicted.DemandCores, r.KneeCores)
 	case !r.UnderKnee: // the demand guard is the case above: what is over here is the box's pressure, not this account
-		d.Reason, d.Why = ReasonPressure, "the box's CPU is under pressure from any of its processes: "+overGuards(r.Guards)
+		d.Reason, d.Why = ReasonPressure, pressed(&s.Host)+": "+overGuards(r.Guards)
 	}
 	d.Admit = d.Reason == ""
 	if d.Admit && preempt != "" {
@@ -133,6 +133,17 @@ func Admit(s *Sample, w *Want) Decision {
 			gibs(w.Predicted.AnonBytes))
 	}
 	return d
+}
+
+// pressed says whose CPU pressure holds the device and how busy the box's CPUs were, when a window measured it.
+func pressed(h *Host) string {
+	switch {
+	case h.WindowS > 0 && h.Busy < BusyFull:
+		return fmt.Sprintf("your devices wait for CPU, though only %.0f%% of the box's is in use (a CPU limit on them?)", 100*h.Busy)
+	case h.WindowS > 0:
+		return fmt.Sprintf("the box's CPU is under pressure from any of its processes, %.0f%% of it in use", 100*h.Busy)
+	}
+	return "the box's CPU is under pressure from any of its processes"
 }
 
 func overGuards(gs []Guard) string {

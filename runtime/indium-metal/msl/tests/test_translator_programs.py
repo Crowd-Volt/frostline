@@ -11,6 +11,8 @@
 
 spirv-val reads every module they make: a driver may draw a module that is not valid as if nothing were wrong.
 
+constant-list.cpp is ours, not the translator's: a list of function constants that is used again for the next variant (fl_constant_list.h).
+
 And the net under the loops (0103): loop-refusal.cpp takes the passes away that keep a loop whole, and the loop must be refused then."""
 import importlib.util
 import os
@@ -70,6 +72,14 @@ class TranslatorPrograms(unittest.TestCase):
                 for command in ([program, name, module], ['spirv-val', '--target-env', 'vulkan1.3', module]):
                     done = subprocess.run(command, capture_output=True, text=True, timeout=60)
                     self.assertEqual(done.returncode, 0, (done.stdout + done.stderr)[-2000:])
+
+    def test_constants_that_are_set_again_have_their_new_value(self) -> None:
+        library, _, _ = FLMSLC.compile_msl((HERE / 'constant-list.metal').read_text(), keep=str(self.dir / 'compile'))
+        (self.dir / 'constants.metallib').write_bytes(library)
+        program = self.compile('constant-list', HERE / 'constant-list.cpp', f'-L{self.tools}', f'-Wl,-rpath,{self.tools}', '-lindium', '-liridium', '-lpthread')
+        done = subprocess.run([program, self.dir / 'constants.metallib'], capture_output=True, text=True, timeout=120)
+        lines = done.stdout.splitlines()
+        self.assertEqual((done.returncode, [line for line in lines if not line.endswith(': right')], len(lines)), (0, [], 18), done.stdout + done.stderr[-2000:])
 
     def test_a_loop_that_a_pass_leaves_repeating_on_a_constant_is_refused(self) -> None:
         library, _, _ = FLMSLC.compile_msl((HERE / 'kernel-values.metal').read_text(), keep=str(self.dir / 'compile'))

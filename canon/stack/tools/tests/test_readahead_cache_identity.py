@@ -262,6 +262,58 @@ ra.main()
         r = self.rec()
         self.assertEqual(ra.freshness(r, str(self.root), K1)['stale'], 'cache')
 
+    def by_its_other_name(self, *names: str) -> str:
+        """a record as a person's own start writes it: the state folder has two names in a launch's namespace (a bind mount there, a
+        link here), and the recorder writes the one the check does not ask for"""
+        account = Path(self.t.name) / 'account'
+        account.symlink_to(self.t.name)
+        return self.rec(*(account / 'dyld' / name for name in names))
+
+    def test_a_record_by_the_folders_other_name_is_current(self) -> None:
+        # lab 4 12-23: it was "names no shared cache" at every check, so every second start recorded again: 37 CPU s, and nothing read ahead
+        f = ra.freshness(self.by_its_other_name(K1 + '/' + ra.CACHE_BASE, K1 + '/' + ra.CACHE_BASE + '.01'), str(self.root), K1)
+        self.assertEqual((f['stale'], f['cache']), (None, None))
+        self.assertEqual(f['generations'], {K1[:12]: 2 << 20})
+
+    def test_another_generation_by_the_folders_other_name_is_stale(self) -> None:
+        f = ra.freshness(self.by_its_other_name(K0 + '/' + ra.CACHE_BASE), str(self.root), K1)
+        self.assertEqual(f['stale'], 'generation')
+        self.assertIn(f'names another shared cache file ({K0[:12]})', f['cache'])
+        self.assertEqual(ra.freshness(str(Path(self.t.name) / 'r.order.marshal'), str(self.root), 'none')['stale'], 'cache')
+
+    def test_a_rebuilt_cache_by_the_folders_other_name_is_stale(self) -> None:
+        r = self.by_its_other_name(K1 + '/' + ra.CACHE_BASE, K1 + '/' + ra.CACHE_BASE + '.01')
+        main = self.root / K1 / ra.CACHE_BASE
+        main.with_name('x').write_bytes(b'e' * 4096)
+        os.replace(main.with_name('x'), main)
+        self.assertEqual(ra.freshness(r, str(self.root), K1)['stale'], 'cache')
+
+    def test_a_cache_of_another_account_is_not_this_one(self) -> None:
+        other = Path(self.t.name) / 'other/dyld' / K1
+        other.mkdir(parents=True)
+        (other / ra.CACHE_BASE).write_bytes(b'c' * 4096)
+        r = self.rec(other / ra.CACHE_BASE)
+        self.assertIn('names no shared cache', ra.freshness(r, str(self.root), K1)['cache'])
+        account = Path(self.t.name) / 'account'
+        account.symlink_to(self.t.name)
+        both = self.rec(other / ra.CACHE_BASE, account / 'dyld' / K1 / ra.CACHE_BASE)   # each folder is asked for itself
+        self.assertEqual(ra.freshness(both, str(self.root), K1)['generations'], {K1[:12]: 1 << 20})
+        r = self.rec(other / ra.CACHE_BASE)
+        (other / ra.CACHE_BASE).unlink()   # and a folder that is gone is nobody's
+        other.rmdir()
+        other.parent.rmdir()
+        self.assertIn('names no shared cache', ra.freshness(r, str(self.root), K1)['cache'])
+
+    def test_a_replay_leaves_another_generation_out_by_either_name(self) -> None:
+        for names in ([self.root / K0 / ra.CACHE_BASE, self.root / K1 / ra.CACHE_BASE], None):
+            if names is None:
+                self.by_its_other_name(K0 + '/' + ra.CACHE_BASE, K1 + '/' + ra.CACHE_BASE)
+            else:
+                self.rec(*names)
+            with mock.patch.object(ra, '_warm_sample', return_value=None):
+                got = ra.replay_order(self.t.name, 'r', 'r', str(self.root / K1))
+            self.assertEqual((got['mode'], got['other_generation_bytes'], got['skipped_files']), ('order', 1 << 20, 0))
+
     def test_provisional_record_is_stale(self):
         r = self.rec(self.root / K1 / ra.CACHE_BASE, self.root / K1 / (ra.CACHE_BASE + '.01'))
         d = marshal.loads(Path(r).read_bytes())

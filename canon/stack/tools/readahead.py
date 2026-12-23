@@ -765,26 +765,44 @@ def cache_identity(dyld_root, key):
     return (path, _dev_id(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _inside(path: str, root: str, known: dict[str, bool]) -> str | None:
+    """the part of PATH below the folder ROOT ('KEY/file'), None when PATH is not in it. The account's state folder has two names in a
+    launch's namespace, /var/lib/frostline and its own place in the home folder, and a recorder writes either of them (_stable_paths
+    prefers the second): a folder of ROOT's name counts when it is ROOT itself. KNOWN keeps the answer for each folder."""
+    if path.startswith(root + '/'):
+        return path[len(root) + 1:]
+    head, name, rest = path.partition('/' + os.path.basename(root) + '/')
+    if not name:
+        return None
+    folder = head + name
+    if folder not in known:
+        try:
+            known[folder] = os.path.samefile(folder, root)
+        except OSError:
+            known[folder] = False
+    return rest if known[folder] else None
+
+
 def freshness(record, dyld_root, key):
     """lab 4 L4-0133: (see the module notes) stale = 'generation' when the record names shared-cache files of other generations
     and none of KEY's; 'files' when less than FRESH_IDENT_MIN of its bytes are in files whose identity still matches (an app or
     kit update in place, a rebuilt generation under the same key); None = current. A fresh record keeps ~0.95 (lab 4 t35: the
     per-launch files it names are gone after `down`)."""
     t0 = time.monotonic()
-    root = os.path.realpath(dyld_root).rstrip('/') + '/'
+    root = os.path.realpath(dyld_root).rstrip('/')
     total = ok = cache_bytes = 0
-    gens, ident, caches = {}, {}, set()
+    gens, ident, caches, known = {}, {}, set(), {}
     for e in _load_any(record):
         if len(e) != 7:
             continue
         n = sum(length for _, length in e[6])
         total += n
-        if e[1].startswith(root):
-            g = e[1][len(root):].split('/', 1)[0]
+        if (inside := _inside(e[1], root, known)) is not None:
+            g = inside.split('/', 1)[0]
             gens[g] = gens.get(g, 0) + n
             cache_bytes += n
             if os.path.basename(e[1]) == CACHE_BASE:   # L4-0140: the cache file it was recorded against, with its identity
-                caches.add((e[1],) + tuple(e[2:6]))
+                caches.add((os.path.join(root, inside),) + tuple(e[2:6]))
         cur = ident.get(e[1], ident)   # one stat per file (a record has ~3 entries per file, one per time bucket)
         if cur is ident:
             try:
@@ -1467,10 +1485,11 @@ def replay_order(directory, key, v1key, gen_dir=None):
     # time buckets keep first-touch order; inside a bucket, file and offset order (fewer seeks)
     order = sorted(order, key=lambda e: (e[0] // BUCKET_MS, e[1], e[6][0][0] if e[6] else 0))
     jobs = []
-    gen_root = os.path.dirname(gen_dir.rstrip('/')) + '/' if gen_dir else None
-    gen_dir = gen_dir.rstrip('/') + '/' if gen_dir else None
+    gen_root, gen = os.path.split(gen_dir.rstrip('/')) if gen_dir else (None, None)
+    known = {}
     for tt, path, dev, inode, size, mtime_ns, ranges in order:
-        if gen_root and path.startswith(gen_root) and not path.startswith(gen_dir):   # L4-0133: another generation's cache
+        inside = _inside(path, gen_root, known) if gen_root else None
+        if inside is not None and inside.split('/', 1)[0] != gen:   # L4-0133: another generation's cache
             other_gen += sum(length for _, length in ranges)
             continue
         for start, length in ranges:
