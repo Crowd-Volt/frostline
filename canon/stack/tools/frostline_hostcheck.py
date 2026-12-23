@@ -647,13 +647,13 @@ def run(cfg, read_session=None):
     except OSError:
         free = 0
     ready = (state / 'machine.json').is_file()
-    need_free = 10 if ready else 40
+    import frostline_config as FC
+    need_free = FC.LAUNCH_FLOOR_GB if ready else 40
     out.append(_check('disk', 'ok' if free >= need_free else 'fail', '%.0f GB free in %s' % (free, state),
                       None if free >= need_free else 'free up space: %s (setup needs about 30 GB at its peak, launches about 5 GB)' %
                       ('sudo journalctl --vacuum-size=200M; frostline down' if ready else 'df -h %s' % state)))
     # tooling lane (audit row 12): free space against the floor launches refuse below (the check above is setup's need)
     try:
-        import frostline_config as FC
         import frostline_gc as GC
         floor = FC.min_free_gb(cfg) if cfg.installed else 50.0
         st, saw, fix = GC.floor_check(free, floor)

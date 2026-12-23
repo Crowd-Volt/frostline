@@ -1003,11 +1003,55 @@ def install_line(rows):
     return ('sudo apt-get update && sudo apt-get install -y ' + ' '.join(pk)) if pk else None
 
 
+BEFORE_NOTE = 'also the shared cache of the kit before this one: after a rollback, the first phone starts without it'
+
+
+def unused_caches(installed: bool, free_gb: float, free_to: float | None, remove: bool) -> tuple[dict, bool]:
+    """(the namespace service's answer about the account's published shared caches, whether the kit before's is among them): those no
+    installed kit uses, and with free_to (GB) the kit before's too when the first alone do not reach it."""
+    if not installed:
+        return {}, False
+    import frostline_store
+
+    if free_to and free_gb < free_to:
+        first = frostline_store.ask_to_prune(True) or {}
+        more = frostline_store.ask_to_prune(True, active_only=True) or {}
+        if free_gb + float(first.get('gb') or 0) < free_to and float(more.get('gb') or 0) > float(first.get('gb') or 0):
+            return (frostline_store.ask_to_prune(False, active_only=True) or {} if remove else more), True
+    return frostline_store.ask_to_prune(not remove) or {}, False
+
+
+def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.PathLike, launch_r: str | os.PathLike | list,
+            protected: list, pin_names: set) -> tuple[str, str]:
+    """(what of Frostline's can go, by name and size, largest first; the command that does it) for a machine under its launch floor.
+    Only what is made again or belongs to ended sessions: shared caches, run and launch records. The command must work there, so it
+    asks for no launch and no room."""
+    to = int(floor_gb) + 2   # one launch's records and app data do not bring it back under the floor
+    try:
+        caches, before = unused_caches(installed, free_gb, to, remove=False)
+    except Exception:  # noqa: BLE001 - a refusal is still said when the list cannot be made
+        caches, before = {}, False
+    cache_gb = float(caches.get('gb') or 0)
+    pl = plan(runs, launch_r, protected, pin_names, need_bytes=max(0.0, to - free_gb - cache_gb) * 1e9, budget_s=3.0)
+    records = sum(x['bytes'] or 0 for x in pl['remove']) / 1e9
+    what = [(cache_gb, 'the shared cache of the kit before this one' if before else 'shared caches no kit uses'),
+            (records, '%d run and launch records of ended sessions' % len(pl['remove']))]
+    can = ['%.1f GB %s' % row for row in sorted(what, reverse=True) if row[0] >= 0.05]
+    if not can:
+        return 'Nothing of Frostline\'s can go without a loss: the rest of the disk is yours.', 'free %.1f GB, then retry' % (to - free_gb)
+    short = to - free_gb - cache_gb - records
+    said = 'Can go: %s.' % ', '.join(can)
+    if short > 0:
+        said += ' That is %.1f GB less than a launch wants: the rest of the disk is yours to free.' % short
+    return said, 'frostline gc --yes --free-to %d   (--dry-run in place of --yes lists it first), then retry' % to
+
+
 def floor_check(free_gb, floor_gb, margin_gb=5.0):
     """(status, saw, fix) for doctor: free space against the launch floor"""
     saw = '%.0f GB free; launches refuse below %.0f GB' % (free_gb, floor_gb)
     if free_gb < floor_gb:
-        return 'fail', saw, 'frostline gc --dry-run   (what can go and how much it frees), then frostline gc --yes'
+        to = '--free-to %d' % (int(floor_gb) + 2)
+        return 'fail', saw, f'frostline gc --dry-run {to}   (what can go and how much it frees), then frostline gc --yes {to}'
     if free_gb < floor_gb + margin_gb:
         return 'warn', saw + ' (%.1f GB of room: one recording or install can cross it)' % (free_gb - floor_gb), \
             'frostline gc --dry-run   (what can go and how much it frees)'

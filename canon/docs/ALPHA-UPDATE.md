@@ -24,6 +24,10 @@ if your sudo does.
    free warm-pool standbys are ended first. The refusal names each device and account and the command that stops them:
    run it as each account named, then update (or `--rollback`) again. An older target kit's installer may have no such check, so this one
    comes first.
+   It refuses, too, when the disk has too little room: what every launch asks to find free (10 GB), the kit, and a shared cache
+   when none of this kit is there (3.3 GB), about 15 GB in all. The kits before the active one and their caches go first when
+   that is enough; else the refusal names both numbers and the command that frees what Frostline keeps. A rollback is never
+   refused for room.
 2. Stages the new kit in `/opt/frostline-kits` and points `/opt/frostline` at it. The installer stops
    the background cache worker and runtime prefetch for the switch. Running devices keep their kit after the one-time
    migration to versioned installs. Setup reuses the sealed iOS runtime from the shared store and keeps each account's apps and app data in `~/.local/state/frostline`.
@@ -32,7 +36,9 @@ if your sudo does.
    shared cache (`frostline wait --for cache-ready` waits for it). `--warm` makes `update` wait for the warm-up, up to
    900 seconds (`FROSTLINE_UPDATE_WARM_S` changes that); `--no-warm` skips setup's first launch. There is no separate
    team path: on a team box the installer moves every member's core to the new kit the same way.
-4. Prints the old and new kit (release and kit hash) and the time taken.
+4. Prints the old and new kit (release and kit hash) and the time taken: words on a terminal, one JSON object with `--json`
+   or off a terminal. When the installer's self-test fails after the switch, the new kit stays active, the failed checks are
+   named, and the last line is the way back (`frostline update --rollback`).
 
 `--rollback` swaps the active and previous kit, then re-runs setup. Like an update, it waits for the shared cache only
 with `--warm`. A second `--rollback` goes forward again.
@@ -47,6 +53,10 @@ something else: it replaces the laptop's program with the build that the box ser
 Each kit has its own runtime views (about 1.7 GB of own files each, per account). Setup and `update` keep the views an installed
 kit (the active one, its rollback targets) can use, the one the next view build reuses and any view in use or used in the
 last hour, and remove the rest.
+
+A shared cache (3.3 GB) is made or taken over only when the disk still holds what every launch asks to find free (10 GB); else
+launches run without it, and `frostline doctor` says so. `frostline gc --yes --free-to GB` removes the caches no installed kit
+uses, then the previous kit's, then the oldest records of ended sessions, until that much is free.
 
 ## Rules
 

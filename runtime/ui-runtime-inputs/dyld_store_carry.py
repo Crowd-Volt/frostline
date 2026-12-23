@@ -22,7 +22,8 @@ import shutil
 import time
 from pathlib import Path
 
-COPY_FLOOR_BYTES = 4 << 30   # a carry that copies leaves at least this much of the file system free
+FLOOR_ENV = 'FROSTLINE_MIN_FREE_GB'   # the room this launch asked to find free, in GB (launch.py, from frostline_config.min_free_gb)
+NO_ROOM = 'no room for the shared cache'   # how a refusal for room begins (frostline_bgbuild names the way out by it)
 CARRY_WAIT_S = 180.0   # how long a launch waits for another launch's carry of its key (run.py's switch FROSTLINE_DYLD_CARRY_WAIT_S;
 # 0 = none); past it the launch runs uncached, as before. MEASURED copy-carries: 29.9 s alone (lab 5), 42-106 s three at once (lab 4);
 # a waiter returns as soon as the key publishes, so the limit only bounds a stuck carry (root, 12-07)
@@ -172,17 +173,31 @@ def links_across(src_dir, dst_dir):
     return False
 
 
-def copy_room(src_dir, dst_dir, host_names, floor=None):
-    """The bytes a copy of src_dir needs; ValueError when it would leave the file system under the floor free (it would fill the
-    box; a refused carry only launches uncached)."""
-    floor = COPY_FLOOR_BYTES if floor is None else floor
-    src_dir = Path(src_dir)
-    need = sum(f.stat().st_size for f in src_dir.iterdir() if f.is_file()) + sum((src_dir / 'host' / n).stat().st_size for n in host_names)
-    vfs = os.statvfs(dst_dir)
+def floor_bytes():
+    """The room every launch asks to find free, in bytes. A cache made here must leave it: one that does not is the last thing this
+    machine does, since every later launch is refused (MEASURED 12-23: an update with 13 GB free copied a cache of 3 GB, kept 4 GB
+    free as this module's own rule asked, and no phone started any more). It has no number of its own: a runner started by hand,
+    without the launch's, keeps none."""
+    try:
+        return max(0, int(float(os.environ.get(FLOOR_ENV) or 0) * 1e9))
+    except (ValueError, OverflowError):
+        return 0
+
+
+def leaves_room(folder, need):
+    """ValueError when `need` more bytes in `folder` would leave its file system under the floor (the launch then runs uncached)."""
+    vfs, floor = os.statvfs(folder), floor_bytes()
     free = vfs.f_bavail * vfs.f_frsize
     if free - need < floor:
-        raise ValueError('no room to copy the cache across the store mount: %d MB needed, %d MB free, %d MB kept free'
-                         % (need >> 20, free >> 20, floor >> 20))
+        raise ValueError('%s: it takes %.1f GB, %.1f GB are free, and every launch asks to find %g GB free'
+                         % (NO_ROOM, need / 1e9, free / 1e9, floor / 1e9))
+
+
+def copy_room(src_dir, dst_dir, host_names):
+    """The bytes a copy of src_dir needs; ValueError when there is no room for it (leaves_room)."""
+    src_dir = Path(src_dir)
+    need = sum(f.stat().st_size for f in src_dir.iterdir() if f.is_file()) + sum((src_dir / 'host' / n).stat().st_size for n in host_names)
+    leaves_room(dst_dir, need)
     return need
 
 

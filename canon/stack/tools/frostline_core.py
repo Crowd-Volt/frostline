@@ -2541,6 +2541,15 @@ def _state_free_gb():
     return avail.f_bavail * avail.f_frsize / 1e9
 
 
+def _way_out(free_gb: float, need: float) -> tuple[str, str]:
+    """what of Frostline's can go on a full disk, and the command that does it (frostline_gc.way_out)"""
+    import frostline_gc as GC
+    try:
+        return GC.way_out(INSTALLED, free_gb, need, RUNS, GC.launch_roots(R), GC.held_records(stored_sessions()), GC.pins(R))
+    except Exception:   # noqa: BLE001 - the refusal itself never fails
+        return 'Launches need free space for their working copy.', NEXT_BY_KIND['disk']
+
+
 def preflight():
     free_gb = _state_free_gb()
     need = FC.min_free_gb(CFG)
@@ -2548,7 +2557,8 @@ def preflight():
         auto_gc(budget_s=5.0)
         free_gb = _state_free_gb()
     if free_gb < need or (not INSTALLED and os.statvfs('/').f_bavail * os.statvfs('/').f_frsize / 1e9 < 50):
-        raise Fail('disk', '%s has %.1f GB free (< %.0f; FROSTLINE_MIN_FREE_GB)' % (R, free_gb, need))
+        why, way = _way_out(free_gb, need)
+        raise Fail('disk', '%s has %.1f GB free; a launch asks to find %g GB free' % (R, free_gb, need), why=why, next=way)
     # lab 4 L4-0097: a device shares the host with other devices by design; the solo path still refuses any live launch,
     # and the host LAUNCH.lock (shared by devices, exclusive for the solo session) keeps solo runs alone
     bg = _bg_processes() if not DEVICE else set()   # canon4.15: the background shared-cache build shares the host by design
@@ -2607,7 +2617,7 @@ def selftest_checks():
     def disk():
         free = shutil.disk_usage(R).free / 1e9
         need = FC.min_free_gb(CFG) if INSTALLED else 20   # the floor a launch is refused at (1 GB on a runtime image host, SETUP.md)
-        return {'ok': free >= need, 'free_gb': round(free, 1), 'path': str(R), 'need_gb': need}
+        return {'ok': free >= need, 'free_gb': round(free, 1), 'path': str(R), 'need_gb': need, 'detail': '%.1f GB free; launches refuse below %g GB' % (free, need)}
 
     import shutil
     def resources():   # canon4.11 H13: what this box gives a launch (CPUs, memory backstop, disk)
@@ -6327,6 +6337,22 @@ def _cache_apart() -> str | None:
     return _bb().apart(R / 'machine.json', CFG.protected) if INSTALLED and not _cache_tools_problem() else None   # tools first: a runtime image has none
 
 
+def _cache_no_room() -> str | None:
+    """why no shared cache is made on this disk now (frostline_bgbuild.no_room), or None. A build that runs holds the room it needs."""
+    if not INSTALLED or _cache_tools_problem() or _bg_building() or _bg_starting():
+        return None
+    return _bb().no_room(CFG.protected, FC.min_free_gb(CFG))
+
+
+def _cache_impossible() -> tuple[str, str] | None:
+    """(why no shared cache can be made here now, what to do about it), or None"""
+    if two := _cache_apart():
+        return two, _bb().ONE_FILE_SYSTEM
+    if full := _cache_no_room():
+        return full, _bb().make_room(FC.min_free_gb(CFG))
+    return None
+
+
 def _cache_failure(rec):
     result = rec.get('result') or {}
     reason = (result.get('message') or (result.get('dyld_cache') or {}).get('reason')
@@ -6399,8 +6425,8 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
             return None   # this kit's cache is admitted: whatever the last record says (another kit's, or a build that failed after it published its key)
         if rec.get('state') == 'done' or ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted':
             return None
-        if two := _cache_apart():
-            reason, fix = two, _bb().ONE_FILE_SYSTEM
+        if no := _cache_impossible():
+            reason, fix = no
         elif rec.get('state') == 'failed':
             reason, fix = _cache_failure(rec), _cache_fix(rec)
         elif _bg_building() or BG_WANT.exists() or _bg_starting():
@@ -6504,9 +6530,9 @@ def _shared_cache_state(s=None):
         if out['background'] == 'failed':   # the build published its key, then failed: launches are cached, its passes did not run
             out.update(reason=_cache_failure(rec), next=_cache_fix(rec))
             out['note'] = 'the shared cache is admitted, but its build failed (%s): its load-order and keyboard passes did not run' % out['reason']
-    elif two := _cache_apart():
-        out.update(background='failed', uncached=True, reason=two, note=f'launches run without the shared cache (slower, and about four times the memory): {two}',
-                   next=_bb().ONE_FILE_SYSTEM)
+    elif no := _cache_impossible():
+        out.update(background='failed', uncached=True, reason=no[0], note=f'launches run without the shared cache (slower, and about four times the memory): {no[0]}',
+                   next=no[1])
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
         missing = _cache_tools_problem() if result.get('up_ok') and not result.get('dyld_cache') and not result.get('message') else None
@@ -6540,8 +6566,8 @@ def _doctor_shared_cache() -> dict | None:
         note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted; {NO_CACHE_NO_WEBGL}.'
         return dict(sc, note=note, next='frostline status', check_status='warn')
     missing = _cache_tools_problem()
-    # two file systems: devices run, only without the cache, and no install mends it. As a failure it would end every install here at its self-test
-    failed = sc.get('background') in ('failed', 'interrupted') and not _cache_apart()
+    # two file systems, or no room: devices run, only without the cache, and no install mends it. As a failure it would end every install here at its self-test
+    failed = sc.get('background') in ('failed', 'interrupted') and not _cache_impossible()
     reason = sc.get('reason') or missing or 'no shared cache has been built and admitted for this kit'
     fix = sc.get('next')
     if fix is None or fix == CACHE_RETRY:
@@ -13695,7 +13721,7 @@ def cmd_prewarm(a):
             # canon4.12 (lab 4 L4-0067): prewarm also builds the simulator shared cache when none matches (the runner does it in
             # the prefix before the provider starts, so this launch's first UI includes the one-time 2.5-4 min build)
             # canon4.12 r7: only an installed layout can admit the cache (lab route: tmpfs view, generation always refused)
-            gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now' and not _cache_apart()
+            gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now' and not _cache_impossible()
             wait = a.timeout + (900 if gen else 0)
             p = _run_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
                         '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
@@ -13936,8 +13962,8 @@ def _cache_spawn(app, variant, why, reorder_only=False, ls_only=False, _after_re
     canon4.24 (lab 3 v52): a build asked for while an order-record/LaunchServices pass holds the lock is queued (BG_WANT); the
     pass gives the lock up at its next quiet-host wait and starts the build (it used to wait up to 30 min, and launches ran
     uncached meanwhile)."""
-    if not reorder_only and not ls_only and (two := _cache_apart()):   # no launch of minutes for a cache no launch can use
-        return {'state': 'unavailable', 'uncached': True, 'note': two, 'next': _bb().ONE_FILE_SYSTEM}
+    if not reorder_only and not ls_only and (no := _cache_impossible()):   # no launch of minutes for a cache no launch can use, or that fills the disk
+        return {'state': 'unavailable', 'uncached': True, 'note': no[0], 'next': no[1]}
     if not _after_release and _bg_busy():
         if not reorder_only and not ls_only and not _bg_building():   # canon4.25: by the holder, not bgcache.json's state
             _bg_want_write(app, variant, why)
@@ -14001,8 +14027,8 @@ def cmd_warm_wait(a):
     problem = 'the shared cache is disabled (FROSTLINE_DYLD_CACHE=off)' if _cache_disabled() else _cache_tools_problem()
     if problem:
         return {'ok': False, 'state': 'failed', 'message': problem}
-    if two := _cache_apart():
-        return {'ok': False, 'state': 'failed', 'message': two, 'next': _bb().ONE_FILE_SYSTEM}
+    if no := _cache_impossible():
+        return {'ok': False, 'state': 'failed', 'message': no[0], 'next': no[1]}
     if not (app := _runtime_settings_app()):
         return {'ok': False, 'state': 'failed', 'message': 'no derived runtime'}
     since = a.since or t0

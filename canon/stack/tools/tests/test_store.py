@@ -489,6 +489,35 @@ class Prune(unittest.TestCase):
         self.record({self.kid: {"key": ADMITTED, "keys": [ADMITTED, OLD]}})
         self.assertEqual(self.prune()["removed"], [SPARE])
 
+    def test_active_only_takes_the_kit_befores_cache_too(self) -> None:
+        # a machine short of room: `gc --free-to`, an update that needs the room, a rollback onto a full disk
+        before = self.kit.parent / "old"
+        before.mkdir()
+        (before / "KIT-MANIFEST.sha256").write_text("old kit\n")
+        (self.kit.parent / "prev").symlink_to(before)
+        (self.d / "frostline").symlink_to(self.kit)
+        old = "manifest:" + hashlib.sha256(b"old kit\n").hexdigest()
+        self.record({self.kid: {"key": ADMITTED}, old: {"key": OLD}})
+
+        def removed(active_only: bool) -> list[str]:
+            with (
+                mock.patch.object(S, "kit_dir", lambda: before / "stack"),
+                mock.patch.object(S, "refresh_namespace", lambda uid: None),
+            ):
+                out = S.prune_published(
+                    self.store,
+                    states={self.uid: self.state},
+                    prefix=str(self.d / "frostline"),
+                    kits=str(self.kit.parent),
+                    dry_run=not active_only,
+                    active_only=active_only,
+                )
+            return out["accounts"][0]["removed"]
+
+        self.assertEqual(removed(False), [SPARE])
+        self.assertEqual(removed(True), [OLD, SPARE])
+        self.assertEqual(self.left(), [ADMITTED])
+
     def test_a_dry_run_lists_and_changes_nothing(self) -> None:
         self.record({self.kid: {"key": ADMITTED}})
         self.assertEqual(self.prune(dry_run=True)["removed"], [OLD, SPARE])
@@ -627,10 +656,12 @@ class Prune(unittest.TestCase):
         (self.d / f"store.a/{other}/protected/dyld").mkdir(parents=True)
         real = S.prune_account
 
-        def account(store: Path, uid: int, *rest: object) -> dict[str, object]:
+        def account(
+            store: Path, uid: int, *rest: object, **more: object
+        ) -> dict[str, object]:
             if uid == other:
                 raise RecursionError("maximum recursion depth exceeded")
-            return real(store, uid, *rest)
+            return real(store, uid, *rest, **more)
 
         with (
             mock.patch.object(S, "prune_account", account),

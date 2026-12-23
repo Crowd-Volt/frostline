@@ -232,7 +232,7 @@
     "gc --yes": "remove what is listed",
     "gc --snapshots": "with --yes: also remove stale snapshots",
     "gc --older-than": "only records older than this many hours (default 72)",
-    "gc --free-to": "also remove the oldest until this many GB are free",
+    "gc --free-to": "also remove the previous kit's shared cache and the oldest records until this many GB are free",
     "run --wait": "queue behind a running script up to this many seconds",
     "autopsy --run": "a run name, a run folder or last (default)",
     "gesture kind": "pinch, drag, rotate or multitouch",

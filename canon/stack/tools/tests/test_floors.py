@@ -116,12 +116,12 @@ class Floors(unittest.TestCase):
 
     def test_only_a_first_install_with_no_prewarm_is_a_single_use_machine(self) -> None:
         # it turns page-order records off (/etc/frostline/readahead); an update with --no-prewarm (`update --no-warm`) must not
-        start = INSTALL.index('if runtime_here "$STATE"; then\n  # an update asks')
+        start = INSTALL.index('need_gb=0 why_gb=""')
         block = INSTALL[start : INSTALL.index('; fi\n', INSTALL.index('else need_gb=$FLOOR_DISK_GB', start)) + 5]
 
         def single_use(runtime: bool, prewarm: int) -> str:
             head = (f'runtime_here(){{ return {0 if runtime else 1}; }}\n'
-                    f'SINGLE_USE=0 PREWARM={prewarm} LAUNCH_FLOOR_GB=10 FLOOR_DISK_GB=45 FLOOR_DISK_NO_PREWARM_GB=36 KIT=/nonexistent\n')
+                    f'SINGLE_USE=0 PREWARM={prewarm} FLOOR_DISK_GB=45 FLOOR_DISK_NO_PREWARM_GB=36 KIT_DIR=0 KIT=/nonexistent\n')
             done = subprocess.run(['bash', '-c', head + block + 'echo $SINGLE_USE'], capture_output=True, text=True, check=True)
             return done.stdout.split()[-1]
 
@@ -136,31 +136,29 @@ class UpdateFloor(unittest.TestCase):
     """12-06, team box: 15 GB free, a 0.25 GB kit and an unchanged cache key were refused at a flat 20 GB, then `--force` left the
     upgrade half applied because the Self-test (doctor's own 20 GB) failed before the members' sync and the prunes."""
 
-    @staticmethod
-    def block() -> str:
-        start = INSTALL.index('if runtime_here "$STATE"; then\n  # an update asks for what it adds')
-        return INSTALL[start : INSTALL.index('else need_gb=$FLOOR_DISK_GB', start)] + 'fi\n'
-
-    def need(self, kit_bytes: int) -> int:
-        with tempfile.TemporaryDirectory() as top:
-            kit = Path(top, 'kit.tar')
-            with kit.open('wb') as f:
-                f.truncate(kit_bytes)
-            head = 'runtime_here(){ return 0; }\nLAUNCH_FLOOR_GB=' + str(shell_number('LAUNCH_FLOOR_GB')) + '\nKIT=' + str(kit) + ' STATE=/x\n'
-            done = subprocess.run(['bash', '-c', head + self.block() + 'echo $need_gb'], capture_output=True, text=True, check=True)
-        return int(done.stdout.split()[-1])
-
-    def test_an_update_asks_for_the_launch_floor_plus_what_the_kit_adds(self) -> None:
-        self.assertEqual(self.need(245 * 1000 * 1000), shell_number('LAUNCH_FLOOR_GB') + 2)   # the 4.38.31 kit: 12 GB, not 20
-        self.assertLess(self.need(245 * 1000 * 1000), 15)   # the team box had 15 GB free
-        self.assertEqual(self.need(3 * 1024 ** 3), shell_number('LAUNCH_FLOOR_GB') + 7)   # a kit three times the size asks for more
-
-    def test_the_launch_floor_is_the_one_the_core_refuses_launches_at(self) -> None:
+    def test_the_floor_is_written_in_one_place(self) -> None:
+        """12-23: a shared cache kept 4 GB free by its own rule and every launch asked for 10, so an update with 13 GB free was the
+        last thing the machine did. Installer, takeover, build, launch and doctor read frostline_config.LAUNCH_FLOOR_GB."""
         import frostline_config as C
-        cfg = SimpleNamespace(installed=True)
-        with mock.patch.dict('os.environ', {}, clear=False), mock.patch.object(C, 'image_profile', return_value=False):
+        import frostline_store
+        cfg = SimpleNamespace(installed=True, state='/nonexistent')
+        with mock.patch.dict('os.environ', {}, clear=False), mock.patch.object(C, 'image_profile', return_value=False), \
+                mock.patch.object(C, 'LAUNCH_FLOOR_GB', 7.0):
             os.environ.pop('FROSTLINE_MIN_FREE_GB', None)
-            self.assertEqual(C.min_free_gb(cfg), shell_number('LAUNCH_FLOOR_GB'))
+            self.assertEqual(C.min_free_gb(cfg), 7.0)
+            self.assertEqual(frostline_store.launch_floor(Path('/nonexistent')), 7 * 10 ** 9)   # what install.sh asks (room)
+        self.assertNotIn('LAUNCH_FLOOR', INSTALL)
+        root = TOOLS.parents[2]
+        launch = (root / 'canon/stack/runner/launch.py').read_text()
+        self.assertIn("os.environ['FROSTLINE_MIN_FREE_GB'] = '%g' % FC.min_free_gb(pcfg)", launch)
+        self.assertLess(launch.index("os.environ['FROSTLINE_MIN_FREE_GB'] ="), launch.index('for k in sorted(runner_switches('))
+        sys.path.insert(0, str(TOOLS.parent / 'runner'))
+        import launch as L
+        self.assertIn('FROSTLINE_MIN_FREE_GB', L.runner_switches(root / 'runtime/app-runner/run.py'))   # so it reaches the cache's code
+        carry = (root / 'runtime/ui-runtime-inputs/dyld_store_carry.py').read_text()
+        self.assertIn("FLOOR_ENV = 'FROSTLINE_MIN_FREE_GB'", carry)
+        self.assertNotRegex(carry + (root / 'runtime/ui-runtime-inputs/dyld_cache.py').read_text(), r'(?m)^\w*FLOOR\w* = [\d(]')
+        self.assertIn('need_free = FC.LAUNCH_FLOOR_GB if ready', (TOOLS / 'frostline_hostcheck.py').read_text())
 
     def test_doctors_disk_check_asks_the_launch_floor_so_the_self_test_agrees_with_the_installer(self) -> None:
         core = (TOOLS / 'frostline_core.py').read_text()
@@ -183,17 +181,16 @@ class UpdateFloor(unittest.TestCase):
         self.assertNotIn('\n  doit "Self-test"', INSTALL)
         for step in ('MEMBERS_MOVE=1', 'prune_retired_kits "$(( KEEP_PREV', 'prune_shared_caches "$(readlink -f -- "$PREFIX")"'):
             self.assertLess(at, INSTALL.index(step), step)
-        end = INSTALL.index('[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1')
+        end = INSTALL.index('[ "${SELFTEST_FAILED:-0}" = 0 ] || { selftest_end; exit 4; }')
         self.assertLess(INSTALL.index('prune_shared_caches "$(readlink -f -- "$PREFIX")"'), end)
         self.assertLess(end, INSTALL.index('Frostline is installed', end))
-        self.assertIn('DOIT_NEXT="$selftest_next" \\\n    doit_soft "Self-test"', INSTALL)
         self.assertNotIn('sudo frostline update --rollback', INSTALL)   # update refuses sudo
         self.assertNotIn('the upgrade is applied in full', INSTALL)
 
 
 class SelfTestGate(unittest.TestCase):
     """REV-2217: with the Self-test soft, a direct install (no --keep-prev) of a failing kit moved every member onto it and pruned
-    the previous kit. A failed Self-test still ends the install with exit 1, and before that moves no running member, makes no new
+    the previous kit. A failed Self-test still ends the install with an error (exit 4), and before that moves no running member, makes no new
     team box and keeps the previous kit."""
 
     @staticmethod
@@ -229,8 +226,9 @@ class SelfTestGate(unittest.TestCase):
 
     def test_the_rollback_is_offered_only_to_a_kit_with_per_user_cores(self) -> None:
         # REV-2315 N1: a box moved from the 4.38 service-user layout (now, or on an earlier run) must not roll back to that kit
-        start = INSTALL.index('  selftest_next="frostline doctor names')
-        block = INSTALL[start : INSTALL.index('  DOIT_NEXT="$selftest_next"', start)] + 'echo "$selftest_next"\n'
+        end = re.search(r'^selftest_end\(\) \{.*?^\}\n', INSTALL, re.S | re.M)
+        assert end
+        block = 'R= G= D= N= B= BADM=x LOG=/log WORK=/nonexistent\n' + end.group(0) + 'selftest_end\n'
         with tempfile.TemporaryDirectory() as top:
             tools = Path(top, 'prev/stack/tools')
             tools.mkdir(parents=True)
@@ -238,22 +236,22 @@ class SelfTestGate(unittest.TestCase):
             tools.joinpath('frostline_nsd.py').write_text('')
             new = self.run_block(block, f'KITS={top} OLD_LAYOUT=0\n')
             moving = self.run_block(block, f'KITS={top} OLD_LAYOUT=1\n')
-        self.assertIn('the previous kit is kept;', new.stdout, new.stderr)
-        self.assertIn('or go back with: frostline update --rollback', new.stdout)
+        self.assertTrue(new.stdout.endswith('Go back: frostline update --rollback\n'), (new.stdout, new.stderr))   # the last line
         for done in (old, moving):
             self.assertNotIn('rollback', done.stdout, done.stderr)
-            self.assertIn('do not roll back: the previous kit predates per-user cores', done.stdout)
+        self.assertIn('Do not roll back: the previous kit predates per-user cores', moving.stdout)
 
     def test_a_failed_self_test_keeps_the_previous_kit_and_fails_the_install(self) -> None:
         start = INSTALL.index('if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then\n  prune_retired_kits')
-        block = INSTALL[start : INSTALL.index('[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1', start)] + '[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1\n'
+        block = INSTALL[start : INSTALL.index('ELAPSED=', start)]
         with tempfile.TemporaryDirectory() as top:
-            env = f'RUN_SETUP=1 KITS={top} PREFIX={top}\n'
+            env = f'RUN_SETUP=1 KITS={top} PREFIX={top}\nselftest_end(){{ echo "THE WAY BACK"; }}\n'
             cases = {(keep, failed): self.run_block(block, env + f'KEEP_PREV={keep} SELFTEST_FAILED={failed}\n')
                      for keep in (0, 1) for failed in (0, 1)}
         for (keep, failed), done in cases.items():
             self.assertIn(f'PRUNE keep_prev={int(keep or failed)}\n', done.stdout, (keep, failed, done.stderr))
-            self.assertEqual(done.returncode, 1 if failed else 0, (keep, failed, done.stderr))
+            self.assertEqual(done.returncode, 4 if failed else 0, (keep, failed, done.stderr))
+            self.assertEqual(done.stdout.endswith('THE WAY BACK\n'), bool(failed))
 
 
 def install_function(name: str) -> str:

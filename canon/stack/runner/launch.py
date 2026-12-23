@@ -1118,6 +1118,8 @@ def main():
     if (_pp := picker_prewarm_child_env(tokens, os.environ)):   # lab 2 t175: the picker's extension on demand unless pwpicker
         os.environ[_pp.split('=', 1)[0]] = _pp.split('=', 1)[1]
     app_logs_child_env(tokens, os.environ)
+    # what this launch asks to find free on the disk: a shared cache it copies or builds leaves as much (dyld_store_carry.floor_bytes)
+    os.environ['FROSTLINE_MIN_FREE_GB'] = '%g' % FC.min_free_gb(pcfg)
     # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
     flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
               if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]

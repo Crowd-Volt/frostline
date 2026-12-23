@@ -41,6 +41,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -57,8 +58,9 @@ KIT_REQUIRED = ("./bin/frostline", "./stack/tools/frostline.py", "./stack/tools/
 
 
 class UpdateError(Exception):
-    def __init__(self, message, next=None):
+    def __init__(self, message, next=None, said=False):
         super().__init__(message)
+        self.said = said    # the installer's last lines already say it to a person, the way back last: nothing goes under them
         self.next = next    # canon4.35: the command that helps, when it is not the default (frostline update --list)
 
 
@@ -753,16 +755,41 @@ exit "$rc"
 """
 
 
+SELFTEST_FAILED = 4   # install.sh's exit code: the kit is in, its self-test failed, its last lines name the way back
+
+
 def pinned_install_argv(archive: Path, size: int, sha256: str, *args: str) -> list[str]:
     """the root command that installs from root's copy of ARCHIVE (SIZE bytes with SHA256, both taken when it was checked)
     with ARGS: the copy's own install/install.sh runs with --kit set to that copy"""
     return ['sh', '-c', PINNED_RUN, 'frostline-update', str(archive), str(size), sha256, *args]
 
 
-def _root(argv, interactive):
+def _root(argv, interactive, heard: 'list[str] | None' = None):
+    """the root command's exit code; its output goes to stderr. Off a terminal HEARD gets its lines too (installer_said reads them)"""
     command = [SUDO] + ([] if interactive else ['-n']) + argv
     stdin = None if interactive else subprocess.DEVNULL
-    return subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, stdin=stdin).returncode
+    if heard is None or sys.stderr.isatty():
+        return subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, stdin=stdin).returncode
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=stdin, text=True, errors='replace')
+
+    def pass_on():
+        for line in p.stdout or ():
+            heard.append(line.strip())
+            print(line, end='', file=sys.stderr, flush=True)
+    reader = threading.Thread(target=pass_on, daemon=True)
+    reader.start()
+    rc = p.wait()
+    reader.join(5)   # a service the installer started may still hold the pipe: the installer's own lines are here by now
+    if p.stdout and not reader.is_alive():
+        p.stdout.close()
+    return rc
+
+
+def installer_said(heard: 'list[str]') -> 'tuple[str, str]':
+    """(the last failed line, the last next step) an installer printed, so an agent's answer carries them, not `see above` ('' = none)"""
+    bad = [line.split(None, 1)[1] for line in heard if line.startswith(('\u2717 ', 'x '))]
+    step = [line[5:].strip() for line in heard if line.startswith('Next:') and line[5:].strip()]
+    return ' '.join(bad[-1].split()) if bad else '', step[-1] if step else ''
 
 
 def _as_account(home, args, interactive, capture=True):
@@ -1031,10 +1058,18 @@ def installed_update(a, home):
             argv.append('--no-prewarm')
         t1 = time.time()
         refuse_devices_up(home, interactive, 'frostline update')
-        rc = _root(argv, interactive)
+        heard: 'list[str]' = []
+        rc = _root(argv, interactive, heard)
         if rc:
             first_setup_again(home, interactive)
-            raise UpdateError(installer_failed_message(home, prev, frm, prev_before))
+            message, step = installer_failed_message(home, prev, frm, prev_before), 'the installer named it (see above)'
+            why, named = installer_said(heard)
+            if _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
+                step = 'frostline update --rollback'   # the kit was switched: the way back, whatever the installer named
+            elif named:
+                step = named
+            raise UpdateError(message.replace('(see above)', '(%s)' % why.rstrip('.'), 1) if why else message, next=step,
+                              said=rc == SELFTEST_FAILED)
         install_s = round(time.time() - t1, 1)
         warm = _warm_installed(home, t1, a, interactive)
         has_prev = (prev / 'stack/KIT-FILES.json').is_file()
@@ -1083,7 +1118,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
     ap.add_argument('--no-gc', action='store_true', help='keep every cached resource view')
     ap.add_argument('--only-tarball', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('-v', '--verbose', action='store_true', help='show the tarball sha256')
-    ap.add_argument('--json', action='store_true', help='accepted for symmetry with every other verb: the result is always one JSON object on stdout')
+    ap.add_argument('--json', action='store_true', help='one JSON object on stdout (the default when stdout is not a terminal)')
     ap.add_argument('-q', '--quiet', action='store_true')
     a = ap.parse_args(argv)
     try:
@@ -1097,7 +1132,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
                               next='frostline update %s' % ' '.join(public_args) if public_args else 'frostline update --from <tarball>')
         if home is not None and os.geteuid() != 0:
             res = installed_update(a, home)
-            emit(res)
+            emit(res, a.json)
             return 0 if res.get('ok', True) else 1
         if a.lab_validation:
             raise UpdateError('--lab-validation requires a versioned installed rollback')
@@ -1114,17 +1149,54 @@ def main(argv=None, *, include_lab_validation: bool = True):
             res = list_kits(cfg)
             res.update(ok=True, cmd='update', empty=True,
                        next='frostline update --from <tarball> [--sha256 HEX]   (or --rollback / --list)')
-        emit(res)
+        emit(res, a.json)
         return 0 if res.get('ok', True) else 1
     except UpdateError as e:
-        emit({'ok': False, 'cmd': 'update', 'error': 'update-refused', 'message': str(e),
-              'next': getattr(e, 'next', None) or ('frostline update --list' if 'device' not in str(e) else 'frostline down')})
+        if not (e.said and for_a_person(a.json)):
+            emit({'ok': False, 'cmd': 'update', 'error': 'update-refused', 'message': str(e),
+                  'next': getattr(e, 'next', None) or ('frostline update --list' if 'device' not in str(e) else 'frostline down')}, a.json)
         return 1
 
 
-def emit(obj):
+def for_a_person(json_asked: bool) -> bool:
+    """frostline_ui's rule (this file is installed alone, so it cannot ask it): words on a terminal, JSON off one or with --json"""
+    mode = os.environ.get('FROSTLINE_OUTPUT', '')
+    return not json_asked and mode != 'json' and (mode in ('human', 'plain') or sys.stdout.isatty())
+
+
+def words(out: dict) -> 'list[str]':
+    """an answer of this command as a person reads it; [] for one that only a script asks for"""
+    cmd, took = out.get('cmd'), ' in %.0f s' % out['seconds'] if out.get('seconds') else ''
+    after = ['  Next: ' + out['next']] if out.get('next') else []
+    if not out.get('ok', True):
+        return ['frostline update: ' + str(out.get('message') or out.get('error') or 'it failed')] + after
+    if out.get('unchanged'):
+        return ['Already on %s; nothing changed.' % (out.get('to') or 'this kit')]
+    if cmd == 'rollback':
+        lines = ['Went back to %s%s.' % (out.get('to') or out.get('rolled_back_to') or 'the previous kit', took)]
+    elif cmd == 'update' and out.get('to'):
+        lines = ['Updated from %s to %s%s.' % (out.get('from') or 'the previous kit', out['to'], took)] + after
+    elif cmd == 'list' and 'active_kit' in out:
+        lines = ['Active kit:   %s' % (out['active_kit'] or out.get('active'))]
+        lines += ['Previous kit: %s   (frostline update --rollback goes back to it)' % out['prev_kit']] if out.get('prev_kit') else []
+    elif 'kits' in out:
+        lines = ['Active kit:   %s   (%s)' % (out.get('current_release') or out.get('current_version'), out.get('current_home'))]
+        lines += ['Also here:    %s' % kit['name'] for kit in out['kits'] if kit['name'] != out.get('active')] + after
+    else:
+        return []
+    warm = out.get('warm_up') or {}
+    if warm.get('ok') is False:
+        lines.append('The shared cache is not ready: %s   (frostline doctor says more)' % (warm.get('message') or warm.get('state') or 'no answer'))
+    return lines
+
+
+def emit(obj, json_asked=False):
     out = {k: v for k, v in obj.items() if v is not None}
-    print(json.dumps(out, sort_keys=True))
+    lines = words(out) if for_a_person(json_asked) else []
+    if lines:
+        print('\n'.join(lines), file=sys.stdout if out.get('ok', True) else sys.stderr)
+    else:
+        print(json.dumps(out, sort_keys=True))
 
 
 if __name__ == '__main__':

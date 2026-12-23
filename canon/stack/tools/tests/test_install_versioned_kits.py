@@ -381,7 +381,7 @@ class InstallScript(unittest.TestCase):
                 )
         self.assertLess(
             INSTALL.index("  prune_retired_kits 1 "),
-            INSTALL.index('|| bad "disk" "${free_gb} GB free'),
+            INSTALL.index('  bad "disk" "This install needs about $need_gb GB free'),
         )
         self.assertLess(
             INSTALL.index("\nprune_retired_kits() {"),

@@ -9718,7 +9718,8 @@ def main(config=DEFAULT_CONFIG):
             # lab 3 v75 (L3-0385): dyld_cache reads its switches from os.environ; on the installed route they come as
             # FROSTLINE_CHILD_ENV_<NAME> (fl_switch). Only those the caller set (dyld_cache's defaults; test_switch_forward.py)
             for _sw in ('FROSTLINE_DYLD_HEAL', 'FROSTLINE_DYLD_WITHDRAW', 'FROSTLINE_DYLD_CTIME_STRICT', 'FROSTLINE_DYLD_CARRY',
-                        'FROSTLINE_DYLD_CARRY_LINEAGE', 'FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', 'FROSTLINE_ROLLBACK_KIT_PATHS'):
+                        'FROSTLINE_DYLD_CARRY_LINEAGE', 'FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', 'FROSTLINE_ROLLBACK_KIT_PATHS',
+                        'FROSTLINE_MIN_FREE_GB'):
                 if (_v := fl_switch(_sw, None)) is not None:
                     os.environ[_sw] = _v
             cache_view = env.get('DYLD_ROOT_PATH', '')

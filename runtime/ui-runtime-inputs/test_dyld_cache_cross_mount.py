@@ -85,8 +85,8 @@ class CrossMountCarry(unittest.TestCase):
 
     def test_no_room_for_the_copy_refuses_the_carry_and_leaves_nothing(self):
         new = dict(self.gen, view='xct-view')
-        with across(self.directory), mock.patch.object(cache.store_carry, 'COPY_FLOOR_BYTES', 1 << 62):
-            with self.assertRaisesRegex(ValueError, 'no room to copy'):
+        with across(self.directory), mock.patch.dict(os.environ, {cache.store_carry.FLOOR_ENV: '1e9'}):
+            with self.assertRaisesRegex(ValueError, 'no room for the shared cache'):
                 self.carry(new)
         self.assertFalse((self.root / cache.key(new)).exists())
         self.assertEqual([p.name for p in self.root.iterdir() if '.carry-' in p.name], [])
@@ -117,8 +117,8 @@ class CrossMountCarry(unittest.TestCase):
 
     def test_no_room_refuses_a_relocation_from_a_published_donor(self):
         new = dict(self.gen, view='xct-view', base_receipt='resealed')
-        with across(self.directory), mock.patch.object(cache.store_carry, 'COPY_FLOOR_BYTES', 1 << 62):
-            with self.assertRaisesRegex(ValueError, 'no room to copy'):
+        with across(self.directory), mock.patch.dict(os.environ, {cache.store_carry.FLOOR_ENV: '1e9'}):
+            with self.assertRaisesRegex(ValueError, 'no room for the shared cache'):
                 self.carry(new)
         self.assertFalse((self.root / cache.key(new)).exists())
 

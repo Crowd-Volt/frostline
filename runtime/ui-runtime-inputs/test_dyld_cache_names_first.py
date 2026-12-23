@@ -117,7 +117,7 @@ class NamesFirst(unittest.TestCase):
             (prefix / rel).write_bytes(b'host fixture')
         gen = {'generator': cache.GENERATOR, 'host': {n: sha(prefix / rel) for n, rel in zip(cache.HOST, cache.HOST_REL)}}
 
-        def inputs(view, destination):
+        def inputs(view, destination, *_):
             destination.mkdir()
             return {}, [], {}
 
@@ -240,7 +240,7 @@ class RenewsAnOlderCache(unittest.TestCase):
 
     def test_without_room_for_the_copy_nothing_is_taken_over(self):
         # the account's own older cache: a carry of today's generator would link its files and need no room
-        with mock.patch.object(cache.store_carry, 'COPY_FLOOR_BYTES', 1 << 62), self.assertRaisesRegex(ValueError, 'no room'):
+        with mock.patch.dict(os.environ, {cache.store_carry.FLOOR_ENV: '1e9'}), self.assertRaisesRegex(ValueError, 'no room'):
             self.carry(self.new)
         self.assertEqual([p.name for p in self.root.iterdir() if '.carry-' in p.name], [])
 

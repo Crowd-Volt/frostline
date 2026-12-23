@@ -558,7 +558,7 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         for name, fake in (
             ("SUDO", str(sudo)),
             ("_account", lambda: "me"),
-            ("_root", lambda argv, _i: self.handed.append(argv) or 0),
+            ("_root", lambda argv, *_: self.handed.append(argv) or 0),
             ("_warm_installed", lambda *_a: None),
             ("stop_free_standbys", lambda: None),  # the installed front is never asked
         ):
@@ -705,7 +705,7 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             with unittest.mock.patch.object(
                 FU,
                 "_root",
-                lambda argv, _i: self.handed.append(argv) or int(again != argv),
+                lambda argv, *_: self.handed.append(argv) or int(again != argv),
             ):
                 with self.assertRaises(FU.UpdateError):
                     self.update(**kw)

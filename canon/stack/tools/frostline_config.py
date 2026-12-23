@@ -264,12 +264,16 @@ def image_profile(cfg):
         return False
 
 
+LAUNCH_FLOOR_GB = 10.0   # what an installed machine's launch asks to find free. The one place this number is written: install.sh reads it from
+# the kit it installs, and launch.py hands it to the runner, whose shared-cache copies and builds leave it free (dyld_store_carry.floor_bytes)
+
+
 def min_free_gb(cfg):
     if os.environ.get('FROSTLINE_MIN_FREE_GB'):
         return float(os.environ['FROSTLINE_MIN_FREE_GB'])
     if cfg.installed and image_profile(cfg):
         return 1.0
-    return 10.0 if cfg.installed else 50.0
+    return LAUNCH_FLOOR_GB if cfg.installed else 50.0
 
 
 def resources(cfg):
