@@ -26,6 +26,7 @@ type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
 	same       map[string]*ports.AppAdded
+	needs      map[string]string // an app filed as KEY runs only on the runtime with that setup key
 	noShared   *ports.AppError
 	installErr error
 	stageErr   error
@@ -54,6 +55,12 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
 func (s *fakeStore) AddedVia(string) string                  { return "" }
+func (s *fakeStore) CheckRuns(rel, runtime string) *ports.AppError {
+	if needs := s.needs[rel]; needs != "" && needs != runtime {
+		return &ports.AppError{Class: "usage", What: rel + " needs " + needs, Why: "it is too new", Next: "a lower target"}
+	}
+	return nil
+}
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }
