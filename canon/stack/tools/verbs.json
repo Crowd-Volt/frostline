@@ -18315,7 +18315,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "the kit tarball: a path or an https URL",
+     "help": "a kit you name instead of the newest release: a path or an https URL",
      "metavar": null,
      "const": null,
      "io_kind": "in-file",
@@ -18507,7 +18507,7 @@
    ],
    "cli": {
     "prog": "frostline update",
-    "description": "Move to a fixed kit in one command (no reinstall), and roll back.",
+    "description": "Move to the newest release, or to a kit you name, and roll back.",
     "epilog": null,
     "usage": null,
     "formatter": "HelpFormatter",

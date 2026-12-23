@@ -1014,6 +1014,48 @@ def first_setup_again(home, interactive):
            '--user', _account()], interactive)
 
 
+GET = 'install/get.sh'   # the install line's own script, the kit's copy: the release key and the sums are looked at there and nowhere else
+OWN_KIT = 'frostline update --from KIT.tar --sha256 HEX   (a kit you downloaded or built)'
+
+
+def _get_sh(home: str | Path, option: str, env: dict[str, str]) -> list[str]:
+    """what the kit's own get.sh answers to OPTION (--look, --fetch), word by word; what it says on the way goes to stderr as it comes"""
+    script = Path(os.path.realpath(home), GET)
+    if not script.is_file():
+        raise UpdateError(f'this kit has no {GET}: name a kit with --from', next=OWN_KIT)
+    p = subprocess.run(['bash', str(script), option], stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, env=os.environ | env)
+    answer = p.stdout.strip()
+    if p.returncode or not answer:
+        why = answer.removeprefix('no ').removesuffix(': nothing was installed') or 'the newest release could not be fetched (see above)'
+        raise UpdateError(f'{why}; nothing was changed', next=OWN_KIT)
+    return answer.split(' ', 3)
+
+
+def newest_release(home: str | Path, interactive: bool, work: Path) -> tuple[Path, str] | None:
+    """`frostline update` alone: the newest release's kit, checked by get.sh, in WORK, and its sha256; None when this box has that version.
+    A kit that is no release (a contributor's) and one newer than the newest release stay: the person has them on purpose."""
+    have = (kit_release(home) or '').removeprefix('canon ')
+    if not have:
+        raise UpdateError(f'the active kit is not a release ({_kit_label(home)}), so it is not replaced unasked',
+                          next=OWN_KIT)
+    _, new, tag, size = _get_sh(home, '--look', {})
+    if new == have:
+        return None
+    if version_parts(new) < version_parts(have):
+        raise UpdateError(f'the active kit ({have}) is newer than the newest release ({new}); nothing was changed',
+                          next='frostline update --rollback   (goes back to the kit before)')
+    refuse_devices_up(home, interactive, 'frostline update')   # before the download, not after it
+    megabytes = f', {int(size) / 1e6:.0f} MB to download' if int(size) else ''
+    print(f"frostline update: {tag if tag != '-' else 'the release'} comes, kit {new}; you have {have}{megabytes}", file=sys.stderr, flush=True)
+    pinned = {} if tag == '-' else {'FROSTLINE_VERSION': tag}   # the release that was looked at, when another one comes out meanwhile
+    _, sha256, kit = _get_sh(home, '--fetch', {'FROSTLINE_DIR': str(work), **pinned})
+    return Path(kit), sha256
+
+
+def version_parts(version: str) -> list[int]:
+    return [int(part) for part in version.split('.')]
+
+
 def installed_update(a, home):
     t0 = time.time()
     interactive = sys.stdin.isatty()
@@ -1054,11 +1096,17 @@ def installed_update(a, home):
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
                 'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
-    if not a.src:
-        raise UpdateError('frostline update --from <tarball> [--sha256 HEX]   (or --rollback / --list)')
+    if a.sha256 and not a.src:
+        raise UpdateError('--sha256 is the sum of the kit that --from names', next=OWN_KIT)
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))   # 0700, this account's: root reads it through sudo
     try:
-        archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
+        if a.src:
+            archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
+        elif found := newest_release(home, interactive, work):
+            archive, archive_sha = found
+        else:
+            return {'ok': True, 'cmd': 'update', 'route': 'installed', 'unchanged': True, 'newest': True, 'to': _kit_label(home),
+                    'message': 'already on the newest release; nothing changed'}
         archive_size = archive.stat().st_size
         tar_path = unpack_zstd(archive, work)
         kf = validate_kit(tar_path)
@@ -1136,8 +1184,8 @@ def main(argv=None, *, include_lab_validation: bool = True):
         argv = sys.argv[1:]
     if argv and argv[0] == 'update':   # also reachable as `python3 frostline_update.py update ...`
         argv = argv[1:]
-    ap = argparse.ArgumentParser(prog='frostline update', description='Move to a fixed kit in one command (no reinstall), and roll back.')
-    ap.add_argument('--from', dest='src', help='the kit tarball: a path or an https URL')
+    ap = argparse.ArgumentParser(prog='frostline update', description='Move to the newest release, or to a kit you name, and roll back.')
+    ap.add_argument('--from', dest='src', help='a kit you name instead of the newest release: a path or an https URL')
     ap.add_argument('--sha256', help='the tarball sha256 (REQUIRED for a URL; checks a path too when given)')
     if include_lab_validation:
         ap.add_argument('--lab-validation', action='store_true', help=argparse.SUPPRESS)
@@ -1162,7 +1210,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
             public_args = [] if a.lab_validation else argv
             raise UpdateError('run `frostline update` as %s, without sudo: it asks for sudo itself for the steps that need '
                               'root, and runs the rest as you' % admin,
-                              next='frostline update %s' % ' '.join(public_args) if public_args else 'frostline update --from <tarball>')
+                              next=' '.join(['frostline update', *public_args]))
         if home is not None and os.geteuid() != 0:
             res = installed_update(a, home)
             emit(res, a.json)
@@ -1204,7 +1252,7 @@ def words(out: dict[str, Any]) -> list[str]:
     if not out.get('ok', True):
         return ['frostline update: ' + str(out.get('message') or out.get('error') or 'it failed')] + after
     if out.get('unchanged'):
-        return [f"Already on {out.get('to') or 'this kit'}; nothing changed."]
+        return [f"Already on {out.get('to') or 'this kit'}{', the newest release' if out.get('newest') else ''}; nothing changed."]
     if cmd == 'rollback':
         lines = [f"Went back to {out.get('to') or out.get('rolled_back_to') or 'the previous kit'}{took}."]
     elif cmd == 'update' and out.get('to'):

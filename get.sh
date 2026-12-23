@@ -7,7 +7,9 @@
 # the release key below and each file against its own SHA256SUMS line, and runs the checked installer with sudo. The
 # installer then downloads Apple's iOS 26.5 simulator runtime (about 8.5 GB) from Apple and checks every file. Options
 # after `bash -s --` go to the installer, e.g. `| bash -s -- --team`; `--allow-downgrade` (get.sh's own) installs a release
-# older than the installed one. Settings, all optional:
+# older than the installed one. A kit carries this script for `frostline update`, which runs that copy with one of two more options
+# of its own and installs by itself: `--look` says which release would come and downloads nothing of it, `--fetch` downloads and
+# checks its kit. Settings, all optional:
 #   FROSTLINE_VERSION=TAG        a release tag instead of the newest release
 #   FROSTLINE_RELEASE_URL=URL    an https:// (or file://) folder that holds a release's files (a mirror), instead of GitHub
 #   FROSTLINE_DIR=DIR            where the files are kept (default ~/frostline, yours only); a second run reuses them
@@ -31,16 +33,24 @@ main() {
   say() { printf '%s==>%s %s\n' "$bold" "$plain" "$*"; }
   die() { printf 'frostline get.sh: %s\n' "$*" >&2; exit 1; }
 
+  local allow_downgrade=0 only='' arg pass=()
+  for arg in "$@"; do
+    case $arg in
+      --allow-downgrade) allow_downgrade=1 ;;
+      --look | --fetch) only=$arg ;;
+      *) pass+=("$arg") ;;
+    esac
+  done
+  if [ -n "$only" ]; then   # the answer alone goes out: `release ...`, `kit ...`, or `no` and the reason
+    exec 3>&1 1>&2
+    die() { printf 'no %s\n' "$*" >&3; exit 1; }
+  fi
+
   [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = aarch64 ] ||
     die "Frostline runs on arm64 (aarch64) Linux, and this is $(uname -s) $(uname -m). Use an arm64 VM: see docs/install.md"
   local tool
   for tool in curl sha256sum openssl sudo; do command -v "$tool" > /dev/null || die "needs $tool: sudo apt-get install -y $tool"; done
   [ "$(id -u)" != 0 ] || die "run this as the account that will use Frostline, not as root: it asks for sudo itself"
-
-  local allow_downgrade=0 arg pass=()
-  for arg in "$@"; do
-    if [ "$arg" = --allow-downgrade ]; then allow_downgrade=1; else pass+=("$arg"); fi
-  done
 
   local from=${FROSTLINE_RELEASE_URL:-} version=${FROSTLINE_VERSION:-}
   if [ -z "$from" ]; then
@@ -86,7 +96,7 @@ main() {
   tmp=$(mktemp -d -p /tmp)   # sticky /tmp, whatever TMPDIR says
   chmod 0700 "$tmp"
   trap "rm -rf -- '$tmp'" EXIT   # expanded now: the trap runs after main, when tmp is out of scope
-  say "Release: ${version:-$from}"
+  [ -n "$only" ] || say "Release: ${version:-$from}"
   "${get[@]}" -sS -o "$tmp/SHA256SUMS" "$from/SHA256SUMS" || die "could not download $from/SHA256SUMS"
   "${get[@]}" -sS -o "$tmp/SHA256SUMS.sig" "$from/SHA256SUMS.sig" ||
     die "could not download $from/SHA256SUMS.sig: releases before the release key have none"
@@ -107,13 +117,20 @@ main() {
   local new old
   new=$(sed -E 's/^install-[A-Za-z-]*//; s/\.sh$//' <<< "$installer")
   [[ $new =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || die "$installer names no release version (N.N.N): nothing was installed"
+  if [ "$only" = --look ]; then   # one line for frostline_update.py: the version, the release's tag, the kit's bytes (0: not said)
+    local bytes
+    bytes=$("${get[@]}" -sS -I "$from/$kit" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }') || bytes=0
+    printf 'release %s %s %s\n' "$new" "${version:--}" "$bytes" >&3
+    return
+  fi
   old=$(FROSTLINE_OUTPUT=json timeout 30 frostline version 2> /dev/null < /dev/null |
     grep -m1 -oE '"version": *"[0-9][0-9.]*"' | grep -oE '[0-9][0-9.]*') || true
-  if [ -z "$old" ] && command -v frostline > /dev/null; then
+  if [ -z "$old" ] && [ -z "$only" ] && command -v frostline > /dev/null; then
     say "warning: could not read the installed Frostline's version, so this does not check for a downgrade"
   fi
   if [ -n "$old" ] && [ "$new" != "$old" ] && [ "$(printf '%s\n%s\n' "$new" "$old" | sort -V | head -1)" = "$new" ] &&
     [ "$allow_downgrade" = 0 ]; then
+    [ -z "$only" ] || die "the installed Frostline ($old) is newer than the newest release ($new)"
     die "this release ($new) is older than the installed one ($old); to install it anyway, pass --allow-downgrade"
   fi
 
@@ -138,8 +155,9 @@ main() {
   for stale in install-*.sh frostline-kit-*.tar frostline-sample-paritylab-*.tar.gz; do
     [ ! -e "$stale" ] || [ "$stale" = "$installer" ] || [ "$stale" = "$kit" ] || [ "$stale" = "$sample" ] || rm -f -- "$stale"
   done
-  local file
-  for file in "$installer" "$kit" $sample; do
+  local file files=("$installer" "$kit" $sample)
+  [ "$only" != --fetch ] || files=("$kit")   # the installer is in the kit too, and `frostline update` runs that one
+  for file in "${files[@]}"; do
     sums "$file" > /dev/null
     if [ -f "$file" ] && [ ! -L "$file" ] && matches "$file" "$file"; then
       say "$file: already here"
@@ -151,6 +169,11 @@ main() {
     mv -f -- "$file.part" "$file"
     matches "$file" "$file" || die "$file does not match SHA256SUMS: nothing was installed"
   done
+  if [ "$only" = --fetch ]; then
+    say "Checked against SHA256SUMS and its signature"
+    printf 'kit %s %s\n' "$(sums "$kit" | cut -d' ' -f1)" "$PWD/$kit" >&3
+    return
+  fi
   # root runs the private copy, checked again there; the installer checks the kit against its own pin
   cp -- "$installer" "$tmp/$installer"
   matches "$tmp/$installer" "$installer" || die "$installer changed after its check: nothing was installed"

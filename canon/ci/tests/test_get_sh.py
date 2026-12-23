@@ -291,6 +291,42 @@ PY""")
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertNotIn('--allow-downgrade', self.sudo_log.read_text(), "get.sh's own option is not the installer's")
 
+    def test_the_updater_looks_first_then_fetches_the_checked_kit_and_nothing_is_installed(self):
+        """`frostline update` alone runs the kit's copy of this script (frostline_update.newest_release) and reads the one line it answers"""
+        kit = 'frostline-kit-canon9.9.9.tar'
+        work = self.root / 'work'
+        work.mkdir()
+        for have in ('9.9.8', '9.9.9', '9.10.0'):   # a look says what there is, whatever is installed
+            self.write_stub('frostline', f'echo \'{{"cmd":"version","version":"{have}"}}\'')
+            got = self.run_get('--look', env={'FROSTLINE_DIR': str(work)})
+            self.assertEqual((got.returncode, got.stdout), (0, f'release 9.9.9 - {len(self.files[kit])}\n'), got.stderr)
+        self.assertEqual(list(work.iterdir()), [], 'a look downloads nothing')
+        got = self.run_get('--fetch', env={'FROSTLINE_DIR': str(work)})
+        self.assertEqual((got.returncode, got.stdout), (1, 'no the installed Frostline (9.10.0) is newer than the newest release (9.9.9)\n'))
+        self.write_stub('frostline', 'echo \'{"cmd":"version","version":"9.9.8"}\'')
+        got = self.run_get('--fetch', env={'FROSTLINE_DIR': str(work)})
+        self.assertEqual((got.returncode, got.stdout), (0, f'kit {hashlib.sha256(self.files[kit]).hexdigest()} {work / kit}\n'), got.stderr)
+        self.assertEqual({f.name: f.read_bytes() for f in work.iterdir()}, {kit: self.files[kit]})
+        self.assertIn('Checked against SHA256SUMS and its signature', got.stderr)
+        self.assertFalse(self.sudo_log.exists(), 'sudo ran')
+
+    def test_the_updater_reads_why_nothing_came(self):
+        for option in ('--look', '--fetch'):
+            self.sign(self.other_key())
+            got = self.run_get(option)
+            self.assertEqual((got.returncode, got.stdout),
+                             (1, 'no SHA256SUMS is not signed by the Frostline release key: nothing was installed\n'))
+            self.sign()
+        (self.rel / 'frostline-kit-canon9.9.9.tar').write_bytes(b'another kit')
+        got = self.run_get('--fetch')
+        self.assertEqual((got.returncode, got.stdout),
+                         (1, 'no frostline-kit-canon9.9.9.tar does not match SHA256SUMS: nothing was installed\n'))
+
+    def other_key(self):
+        key = self.root / 'other.pem'
+        new_key(key)
+        return key
+
     def test_a_release_without_a_plain_version_installs_nothing(self):
         # a pre-release name would sort after its release (9.9.9 < 9.9.9-rc1) and pass the downgrade check (LOW-B)
         files = {'install-canon9.9.9-rc1.sh': self.files['install-canon9.9.9.sh'],

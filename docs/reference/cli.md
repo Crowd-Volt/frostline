@@ -2425,13 +2425,13 @@ See also
 ```text
 Change or roll back the kit
 
-Move to a fixed kit in one command (no reinstall), and roll back.
+Move to the newest release, or to a kit you name, and roll back.
 
 Usage
   frostline update [flags]
 
 Flags
-  --from SRC              the kit tarball: a path or an https URL
+  --from SRC              a kit you name instead of the newest release: a path or an https URL
   --sha256 SHA256         the tarball sha256 (REQUIRED for a URL; checks a path too when given)
   --rollback              move back to the previous kit
   --list                  the kits on this box and which is active

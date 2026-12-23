@@ -8,10 +8,13 @@ FROSTLINE_HOME/STATE so the update helpers run without the iOS runtime or a live
 """
 
 from _scratch import scratch_dir
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -618,6 +621,135 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         )
         base.update(kw)
         return FU.installed_update(FU.argparse.Namespace(**base), self.home)
+
+    def release(self, version: str, have: str | None) -> None:
+        """a release VERSION on disk, signed by a key of the test, for the get.sh of the active kit, which is release HAVE (None: none)"""
+        key, rel, bin_ = self.top / "key.pem", self.top / "rel", self.top / "bin"
+        for folder in (rel, bin_):
+            folder.mkdir(exist_ok=True)
+        openssl = ["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt"]
+        subprocess.run(
+            [*openssl, "ec_paramgen_curve:P-256", "-out", str(key)],
+            check=True,
+            capture_output=True,
+        )
+        pub = subprocess.run(
+            ["openssl", "pkey", "-in", str(key), "-pubout"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        get = (Path(__file__).resolve().parents[4] / "get.sh").read_text()
+        (self.active / FU.GET).write_text(
+            re.sub(
+                r"^RELEASE_KEY='[^']*'$",
+                f"RELEASE_KEY='{pub}'",
+                get,
+                count=1,
+                flags=re.M,
+            )
+        )
+        kit = Path(self.guardless_target()).read_bytes()
+        self.kit_sha = hashlib.sha256(kit).hexdigest()
+        (rel / f"frostline-kit-canon{version}.tar").write_bytes(kit)
+        (rel / "SHA256SUMS").write_text(
+            f"{'0' * 64}  install-canon{version}.sh\n{self.kit_sha}  frostline-kit-canon{version}.tar\n"
+        )
+        sign = ["openssl", "dgst", "-sha256", "-sign", str(key), "-out"]
+        subprocess.run(
+            [*sign, str(rel / "SHA256SUMS.sig"), str(rel / "SHA256SUMS")],
+            check=True,
+            capture_output=True,
+        )
+        for name, body in (
+            ("uname", '[ "$1" = -m ] && echo aarch64 || echo Linux'),
+            ("sudo", "exit 9"),
+            ("frostline", f'echo \'{{"version": "{have}"}}\''),
+        ):
+            (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
+            (bin_ / name).chmod(0o755)
+        (self.active / "stack/KIT-FILES.json").write_text(
+            json.dumps({"release": have and "canon" + have, "content_sha256": "b" * 64})
+        )
+        self.enterContext(
+            unittest.mock.patch.dict(
+                os.environ,
+                PATH=f"{bin_}:{os.environ['PATH']}",
+                FROSTLINE_RELEASE_URL=rel.as_uri(),
+            )
+        )
+
+    def bare(self, version: str, have: str | None) -> tuple[object, str]:
+        self.release(version, have)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            try:
+                return self.update(), said.getvalue()
+            except FU.UpdateError as e:
+                return e, said.getvalue()
+
+    def test_update_alone_installs_the_newest_release(self) -> None:
+        log = self.answer(0)
+        out, said = self.bare("4.38.50", "4.38.49")
+        assert isinstance(out, dict), out
+        self.assertTrue(out["ok"])
+        self.assertRegex(
+            said,
+            r"^frostline update: the release comes, kit 4\.38\.50; you have 4\.38\.49, \d+ MB to download\n",
+        )
+        self.assertEqual(len(self.handed), 1)
+        self.assertEqual(self.handed[0][:3], ["sh", "-c", FU.PINNED_RUN])
+        self.assertIn(self.kit_sha, self.handed[0])
+        self.assertEqual(
+            len(log.read_text().splitlines()), 2
+        )  # before, and after the download
+
+    def test_update_alone_on_the_newest_release_does_nothing(self) -> None:
+        log = self.answer(0)
+        out, said = self.bare("4.38.49", "4.38.49")
+        assert isinstance(out, dict), out
+        self.assertEqual((said, self.handed, log.exists()), ("", [], False))
+        self.assertEqual(
+            FU.words(out),
+            [
+                "Already on canon 4.38.49 (kit bbbbbbbbbbbb, format ?), the newest release; nothing changed."
+            ],
+        )
+
+    def test_update_alone_leaves_a_kit_that_the_person_has_on_purpose(self) -> None:
+        self.answer(0)
+        for have, why in (
+            ("4.38.51", "the active kit (4.38.51) is newer than the newest release"),
+            ("4.38.100", "is newer than the newest release (4.38.50)"),
+            (None, "the active kit is not a release"),
+        ):
+            out, _ = self.bare("4.38.50", have)
+            self.assertIsInstance(out, FU.UpdateError)
+            self.assertIn(why, str(out))
+        self.assertEqual(self.handed, [])
+
+    def test_update_alone_downloads_nothing_while_a_device_is_up(self) -> None:
+        self.answer(3, self.UP)
+        out, said = self.bare("4.38.50", "4.38.49")
+        self.assertIn("run frostline down --all, then frostline update", str(out))
+        self.assertNotIn("Download", said)
+        self.assertEqual(self.handed, [])
+
+    def test_update_alone_says_why_no_release_came(self) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        (self.top / "rel/SHA256SUMS.sig").write_text("another signature")
+        with self.assertRaisesRegex(
+            FU.UpdateError,
+            "^SHA256SUMS is not signed by the Frostline release key; nothing was changed$",
+        ):
+            self.update()
+        (self.active / FU.GET).unlink()  # a kit from before it had one
+        with self.assertRaisesRegex(FU.UpdateError, "name a kit with --from"):
+            self.update()
+        with self.assertRaisesRegex(FU.UpdateError, "that --from names"):
+            self.update(sha256="0" * 64)
+        self.assertEqual(self.handed, [])
 
     def test_an_update_to_a_guardless_kit_refuses_while_a_device_is_up(self) -> None:
         self.answer(3, self.UP)

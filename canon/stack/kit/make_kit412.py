@@ -724,6 +724,7 @@ for _dest, _src in [('docs/' + n, C / 'docs' / n) for n in SHIPPED_DOCS] + [('do
     put(_dest, _src)
 if (S / 'kit/install.sh').is_file():
     put('install/install.sh', S / 'kit/install.sh', mode=0o755)
+put('install/get.sh', C.parent / 'get.sh', mode=0o755)   # `frostline update` alone asks it for the newest release
 put('install/userns-setup.sh', S / 'kit/userns-setup.sh', mode=0o755)   # tenancy P2: the host side of the launcher
 for unit in ('frostline-nsd.socket', 'frostline-nsd-root.socket', 'frostline-nsd.service'):   # tenancy P2 r2: the namespace service (system units)
     put('install/systemd/' + unit, S / 'kit/systemd' / unit)
