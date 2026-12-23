@@ -348,6 +348,17 @@
    "source": "arm-genuine-ca/genuine_ca_output.m"
   },
   {
+   "id": "card.search-call",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x28cc4c",
+   "bytes": "70980094",
+   "words": [
+    "94009870"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
    "id": "sw-minify.argb8-host",
    "kind": "pointer",
    "image": "QuartzCore",
@@ -1289,7 +1300,8 @@
     "0x10d2a8",
     "0xe7ed8",
     "0x239ac0",
-    "0x1066c8"
+    "0x1066c8",
+    "0x28cc4c"
    ],
    "sizes": [
     16,
@@ -1298,7 +1310,8 @@
     32,
     48,
     16,
-    88
+    88,
+    16
    ],
    "hosts": [
     "QuartzCore"
@@ -1310,7 +1323,8 @@
     "sw_sdf_memo.h",
     "sw_hidden_skip.h",
     "genuine_ca_output.m cvDemandInstall",
-    "sw_vibrant.h"
+    "sw_vibrant.h",
+    "genuine_ca_output.m cvcard_install"
    ]
   },
   {
