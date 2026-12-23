@@ -177,7 +177,7 @@ index 9782402..b006dd2 100644
  			}
  
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index 4d3d121..4b597a6 100644
+index 991e4f3..8426272 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
 @@ -4584,6 +4584,73 @@ static Iridium::SPIRV::ResultID convertTexel(Iridium::SPIRV::Builder& builder, I
