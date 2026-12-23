@@ -2509,7 +2509,10 @@ def phone_gone(pid, argv):
             up = next(int(e[len(mark):]) for e in f.read().split(b"\0") if e.startswith(mark))
     except (ValueError, IndexError, StopIteration):
         return False
-    if not stop.startswith(b"/") or up <= 0 or os.path.lexists(stop):
+    if not stop.startswith(b"/") or up <= 0:
+        return False
+    stop = b"/proc/%d/root" % pid + stop   # as the recorder sees it: the state folder of an account is mounted in its namespace only
+    if not os.path.isdir(os.path.dirname(stop)) or os.path.lexists(stop):
         return False
     born = started(pid)
     try:
