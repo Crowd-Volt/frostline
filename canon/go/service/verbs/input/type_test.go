@@ -103,6 +103,10 @@ type testField struct { //nolint:govet // read order
 	forgot                        []model.PlanID
 	salts                         []int
 	asked                         []string
+	// trees: what every tree read asked for; unnamed: a field without a name or a placeholder, which a read of what the screen
+	// shows leaves out while it is empty.
+	trees   []string
+	unnamed bool
 }
 
 func field(text string, caret ...int) *testField {
@@ -358,8 +362,12 @@ func (f *testField) Tree(_ context.Context, argument string, _ int, _ bool) (por
 		return ports.TypingTree{}, &ports.ReadError{Cause: fmt.Errorf("no tree"), Kind: ports.ReadFailed}
 	}
 	f.dripOne()
+	f.trees = append(f.trees, argument)
 	node := f.node(hash)
 	nodes := []observe.Node{node}
+	if f.unnamed && len(f.text) == 0 && !strings.HasPrefix(argument, "all") {
+		nodes = nil
+	}
 	input := func(id observe.NodeID, view int, text string, focus bool) observe.Node {
 		members := map[string]any{"empty": text == ""}
 		if !f.noFocus {
@@ -992,6 +1000,38 @@ func TestAControlledFieldIsTypedOneAcknowledgedKeyAtATime(t *testing.T) {
 	failed := typeBox(t, h).run("one", "type", "x")
 	has(t, failed, `"ok":false,"error":"verify","reason":"changed"`)
 	holds(t, h, "aqqb", 0)
+}
+
+// Asking for the whole tree makes every table build the rows nobody sees (50 for 11 on the screen, 0.25 s).
+func TestTheWholeTreeIsReadOnlyWhenTheScreenDoesNotShowTheField(t *testing.T) {
+	yes := true
+	other := func(class string, secure bool) []observe.Node {
+		return []observe.Node{{ID: 40, Class: class, Field: true, Visible: &yes, Value: "Password", Label: "Password", Secure: secure}}
+	}
+	for name, c := range map[string]struct {
+		change func(*testField)
+		secure string
+		whole  bool
+	}{
+		"a plain field":                        {func(*testField) {}, "false", false},
+		"a secure field":                       {func(f *testField) { f.secure = true }, "true", false},
+		"a secure field of its class beside":   {func(f *testField) { f.extra = other("UITextField", true) }, "true", false},
+		"a secure field of another class":      {func(f *testField) { f.extra = other("AppSecureField", true) }, "false", false},
+		"an empty field nobody named":          {func(f *testField) { f.unnamed, f.text, f.start, f.end = true, nil, 0, 0 }, "false", true},
+		"the same, secure: the app says so":    {func(f *testField) { f.unnamed, f.secure, f.text, f.start, f.end = true, true, nil, 0, 0 }, "true", false},
+		"an observer that marks no focus":      {func(f *testField) { f.noFocus = true }, "false", true},
+		"a focus that no field is marked with": {func(f *testField) { f.holder = func(*testField) int { return -1 } }, "false", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := field("a")
+			c.change(f)
+			got := typeBox(t, f).run("one", "type", "b", "--no-check", "--no-verify")
+			has(t, got, `"field_secure":`+c.secure)
+			if whole := slices.Contains(f.trees, "all noweb"); whole != c.whole {
+				t.Fatalf("the reads were %q", f.trees)
+			}
+		})
+	}
 }
 
 func TestAHostedFieldWithTwoDevicesUpEchoesEveryCharacter(t *testing.T) {
