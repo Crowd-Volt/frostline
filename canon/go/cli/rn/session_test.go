@@ -216,6 +216,7 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("HOME", state)
+	t.Setenv("GORACE", "atexit_sleep_ms=0") // under the race detector every call of the fake front would end a second later
 	dir := t.TempDir()
 	metro := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
