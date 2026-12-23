@@ -191,6 +191,8 @@ type labelRun struct { //nolint:govet // read order
 	// it through the frames after the look stood still while the look read the tree, so that tree's view of it stands. They cost
 	// a drawn frame, so they are read only on a device whose last tap by label needed pixels (Verbs.byPixels).
 	early earlyTiles
+	// off says that the target stands still and the app takes no touches there, as the app last said it (ports.Hit.Off).
+	off bool
 }
 
 // earlyTiles is one tiles read and the display's presentation count and the time it was taken at.
@@ -506,6 +508,7 @@ func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays 
 	h := w.hit[id] // the look has just asked the same question to pick the node
 	ask := w.restTaken || h.Rest == nil
 	w.restTaken = true
+	r.off = false
 	for range 2 {
 		var err error
 		if ask {
@@ -518,6 +521,7 @@ func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays 
 		case err != nil || h.Rest == nil || h.Hit == nil || !*h.Hit:
 			return restUnknown
 		case !*h.Rest:
+			r.off = h.Off
 			return restMoving
 		}
 		left := time.Duration(labelFresh*float64(time.Second)) - h.Held
@@ -575,6 +579,9 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 		if w, node, err = r.lookAgain(ctx); err != nil {
 			return Reply{}, err
 		}
+	}
+	if r.off { // to the end of the wait: the tap goes out all the same, as at a target that never stands still
+		out.TouchesOff = "the app took no touches there for " + strconv.FormatFloat(labelSettle, 'g', 3, 64) + " s (something is still being shown, or it switched them off): the tap may not count"
 	}
 	r.verbs.byPixels.Store(r.o.request.Call.Device, true)
 	s := r.holdStill(ctx, w, node, began)
