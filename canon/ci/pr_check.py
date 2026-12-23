@@ -2791,7 +2791,40 @@ def fast_go_lint(go_files):
     return 0
 
 
-def fast_check(suites):
+# What cli_quality.py measures, and what its answer hangs on. Only --fast asks it here: the lint part and a full check run it themselves
+# (lint()). Two pull requests were red on GitHub for it alone on 2026-12-23, after a --fast that said PASS.
+CLI_QUALITY = 'canon/ci/cli_quality.py'
+CLI_QUALITY_FILES = (CLI_QUALITY, 'canon/ci/cli_quality_baseline.json', 'pyproject.toml', 'uv.lock')
+FAST_QUALITY_SECONDS = 300
+
+
+def fast_cli_quality(paths):
+    """cli_quality.py (Ruff's rules and format, and ty, against their baseline) when PATHS touch what it measures: 0, 1 when it refuses
+    the change, 2 when it cannot run."""
+    if not any(p in CLI_QUALITY_FILES or p.startswith('canon/stack/tools/') and p.endswith('.py') for p in paths):
+        return 0
+    if not shutil.which('uv'):
+        say('PR-CHECK CANNOT RUN: fast CLI quality: install uv for the locked CLI quality tools.')
+        return 2
+    try:
+        result = subprocess.run([sys.executable, str(REPO / CLI_QUALITY)], cwd=REPO, env=pinned(dict(os.environ)), capture_output=True,
+                                text=True, timeout=FAST_QUALITY_SECONDS)
+    except subprocess.TimeoutExpired:
+        say(f'PR-CHECK CANNOT RUN: fast CLI quality exceeded its {FAST_QUALITY_SECONDS}s budget')
+        return 2
+    except OSError as e:
+        say(f'PR-CHECK CANNOT RUN: fast CLI quality: {e}')
+        return 2
+    if result.returncode == 0:
+        return 0
+    refused = 'CLI quality FAIL' in result.stdout   # any other end is the tools': no network for uv, a crash
+    say('PR-CHECK FAIL fast CLI quality' if refused else f'PR-CHECK CANNOT RUN: fast CLI quality exited {result.returncode}')
+    print(result.stdout + result.stderr, end='', flush=True)
+    return 1 if refused else 2
+
+
+def fast_check(suites, *, quality=False):
+    """The short check of what changed. QUALITY: with the CLI quality baseline (--fast itself; the other callers run lint() too)."""
     start = time.monotonic()
     deadline = start + FAST_SECONDS
     paths = changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE'))
@@ -2891,7 +2924,10 @@ def fast_check(suites):
     go_lint = fast_go_lint(go_files) if go_files else 0
     if go_lint == 2:
         return 2
-    failed = failed or go_lint == 1
+    typed = fast_cli_quality(paths) if quality else 0
+    if typed == 2:
+        return 2
+    failed = failed or go_lint == 1 or typed == 1
     verdict = 'FAIL' if failed else 'INCOMPLETE' if deferred else 'PASS'
     counts = (f'{time.monotonic() - start:.2f}s (Python files={len(present)}, unittest modules completed={completed}/{len(selected)}, '
               f'Go files linted={len(go_files)})')
@@ -4427,7 +4463,8 @@ def main(argv=None):
     MAIN_PIN = pin if re.fullmatch(r'[0-9a-f]{40}', pin) else None
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--fast', action='store_true',
-                    help='compile and lint changed Python, gofmt changed Go, run matching unittest modules and ratchets without a slot; '
+                    help='compile and lint changed Python, gofmt changed Go, check the CLI quality baseline when a CLI file changed, '
+                         'run matching unittest modules and ratchets without a slot; '
                          'returns 124 if selected modules need the full check')
     ap.add_argument('--lint', action='store_true', help='lint only')
     ap.add_argument('--tests', action='store_true', help='tests only')
@@ -4495,7 +4532,7 @@ def main(argv=None):
         if turn is None:
             return 2
         with turn:
-            return fast_check(SUITES)
+            return fast_check(SUITES, quality=True)
     full = not (a.lint or a.suite or a.only or a.changed or a.affected or a._units or a._inventory
                 or a.inventory is not None)
     if full and not (os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') or os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD')):
