@@ -1358,10 +1358,43 @@ def _proc_start_wall(fl: ModuleType, pid: str | int = "self") -> float | None:
         return None
 
 
+def _pool_line_why(fl: ModuleType, waited: float) -> str | None:
+    """one ask for a place in the box's line (kept until the standby's session is written): why a standby waits, None: it starts.
+    As an up, it waits for the box's CPU pressure alone at most PRESSURE_WAIT_S. While somebody holds the device (an up that took
+    it as `--device auto`, or the ended session in its last moment, which is waited out) it asks for no place."""
+    held_fd = fl._pool_lock(fl.LAUNCH_LOCK, 1.0 if waited < 1 else 0)
+    if held_fd is None:
+        return "another launch holds the device"
+    os.close(held_fd)
+    budget = fl.capacity_check(evict=False, hold=True, line=True) or {}
+    held = budget.get("admit")
+    if not held or (held["reason"] == "pressure" and waited >= fl.PRESSURE_WAIT_S):
+        return None
+    return str(held["why"])
+
+
 def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
     """internal `_pool-refill TOKEN` (the core's own step after a down asked for it): boot this device's standby if the
-    request still stands and the host has room. One decision under the host pool lock, so two refills never both take the last
-    slot. The CLI sends what it prints to the device's pool-refill.log (the core keeps no output of it)."""
+    request still stands and the host has room. The CLI sends what it prints to the device's pool-refill.log (the core keeps no
+    output of it).
+
+    A standby stands in the box's line with no lock held: between two asks the device is free, so a person's up or down on it goes
+    first and withdraws the request, which ends the refill at its next ask. It held the device's locks for the whole wait before: the
+    up after a down was refused as busy after 60 s (12-23: 11 of 961 starts of a day were refused as busy, one of them followed to
+    this). The request's age ends the wait (POOL_REQUEST_TTL_S)."""
+    t0, held = time.monotonic(), None
+    while True:
+        out = fl._pool_refill_once(a, time.monotonic() - t0)
+        if not isinstance(out, str):
+            return dict(out, waited_for=held) if held else out
+        held = out
+        time.sleep(fl.ADMIT_ASK_S)
+
+
+def _pool_refill_once(
+    fl: ModuleType, a: argparse.Namespace, waited: float
+) -> Record | str:
+    """one decision under the host pool lock, so two refills never both take the last slot; why, when the standby waits in line"""
     t0 = time.time()
     host_fd = fl._pool_lock(fl.AGENT_ROOT / "devices" / "pool.lock", POOL_LOCK_WAIT_S)
     if host_fd is None:
@@ -1372,17 +1405,26 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
     try:
         dev_fd = fl._pool_lock(fl.STATE / "pool.lock", 0)
         if dev_fd is None:
-            return {
-                "ok": True,
-                "refilled": False,
-                "why": "an up or down holds this device",
-            }
+            why = "an up or down holds this device"
+            if 0 < waited <= POOL_REQUEST_TTL_S:
+                # in line it asks again: an up or a down of this device has withdrawn the request by then, and one that only
+                # looked (a down that names another session) has not
+                return why
+            return {"ok": True, "refilled": False, "why": why}
         try:
             why, req = fl._pool_refill_decision(a.token)
             if why:
                 if req is not None and req.get("token") == a.token:
                     fl._pool_cancel_request()  # a skip withdraws its own request: none outlives its refill (pool.py)
                 return {"ok": True, "refilled": False, "why": why, "device": fl.DEVICE}
+            try:
+                in_line = fl._pool_line_why(waited)
+            except BaseException:
+                # no room at all: the refill ends here, and so does its request
+                fl._pool_cancel_request()
+                raise
+            if in_line:
+                return str(in_line)
             cfg = req["pool"]
             ns = fl.parser().parse_args(
                 [
@@ -1400,11 +1442,13 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
             ns._member_app_snapshot = str(
                 Path(req["app"]).resolve()
             )  # lab 3 v198 (P2-7): the session's staged copy, checked above
+            ns._admitted = True  # its place in line is kept: it asks no more under the device's locks
             ns._pool = {
                 "token": req["token"],
                 "refilled_at": time.time(),
                 "after_session": req.get("after_session"),
                 # lab 3 v198: where a refill's time goes before the up begins (the runner stamps the rest: launch.standby.boot)
+                "in_line_s": round(waited, 2),
                 "boot": {
                     "requested": req.get("t"),
                     "refill_exec": fl._proc_start_wall(),

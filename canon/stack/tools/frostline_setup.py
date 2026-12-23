@@ -30,7 +30,7 @@ Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/fr
 """
 import argparse
 import collections
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 import concurrent.futures
 import contextlib
 import errno
@@ -1724,6 +1724,27 @@ def _machine_was() -> str:
     return f"the machine was {'busy' if load > 0.75 * cpus else 'calm'} (load {load:.1f} on {cpus} CPUs)"   # 0.75: ORDER_LOAD_MAX
 
 
+@contextlib.contextmanager
+def overheard(tell: Callable[[str], None]) -> Generator[tuple[list[str], int]]:
+    """A command's error output while it runs: `tell` hears each line as it comes, the list has them all after the block."""
+    heard: list[str] = []
+    out, into = os.pipe()
+
+    def listen() -> None:
+        with open(out, encoding='utf-8', errors='replace') as lines:
+            for line in lines:
+                heard.append(line)
+                tell(line.rstrip())
+
+    ear = threading.Thread(target=listen, daemon=True)
+    ear.start()
+    try:
+        yield heard, into
+    finally:
+        os.close(into)
+        ear.join(timeout=5)   # a job the command left behind may hold the other end
+
+
 def prewarm(a, ui, layer):
     """First-on-state work (base-layer fingerprint and verify, resource view, DNS-SD build, compile cache) through the
     real launcher, by launching the runtime's Settings app once. The user's first `frostline up` then costs what a
@@ -1770,11 +1791,12 @@ def prewarm(a, ui, layer):
         argv += ['--variant', a.prewarm_variant] if getattr(a, 'prewarm_variant', '') else []
         out['launches'], slow = [], ''
         for last in (False, True):   # a start that ran out of time may be the machine's or the kit's: one more says it more surely
-            p = subprocess.run(argv, capture_output=True, text=True, env=env)
+            with overheard(lambda line: ui.say('  ' + line) if line.startswith('your own phone (') else None) as (heard, into):
+                p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=into, text=True, env=env)
             try:
                 r: dict[str, Any] = json.loads(p.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
-                r = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+                r = {'ok': False, 'message': (''.join(heard) or p.stdout)[-300:]}
             rows = r.get('apps') or []
             first = rows[0] if rows else {}
             out['launches'] += rows
@@ -1783,17 +1805,20 @@ def prewarm(a, ui, layer):
             limit = f"{first.get('limit_s') or 0:.0f} s"
             slow = f'iOS began and showed no home screen in {limit}' if first.get('began') else f'iOS had not begun after {limit}'
             slow += f"{', twice' if last else ''}; {_machine_was()}"
-            stg.extra = '' if last else slow + '; once more'
-        stg.extra = ''
-        out['up'] = {'ok': bool(first.get('ok')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
+            if not last:   # MEASURED 12-23: such an update took 8 min 49 s, and into a pipe nobody was told why
+                ui.say(f'  {slow}. Starting it once more')
+        out['up'] = {'ok': bool(first.get('ok') or first.get('proved_by')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
         out['first_frame_s'] = first.get('first_frame_s')
         out['custody'] = first.get('custody')
         out['view'] = first.get('view')
         out['screenshot'] = first.get('screenshot')
         out['seconds'] = round(time.monotonic() - t, 1)
         out['shared_cache'] = r.get('shared_cache')
-        if first.get('ok'):
-            stg.ok('Settings reached its first screen in %s' % _ht(out['first_frame_s'] or out['seconds']))
+        if first.get('ok') or first.get('proved_by'):
+            if first.get('ok'):
+                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['first_frame_s'] or out['seconds']), ', on the second try' if slow else ''))
+            else:
+                stg.ok(f"your own phone ({first['proved_by']}) started first, and it shows its first screen")
             if (out.get('shared_cache') or {}).get('state') == 'building':
                 ui.detail('the shared cache builds in the background (about 3 min); apps launch meanwhile, a little slower')
             marker, core, _ = _prewarm_core()

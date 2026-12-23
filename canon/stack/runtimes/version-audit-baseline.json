@@ -387,8 +387,8 @@
     "digest": "24811e52d1feaa8d887ce1d7f390aeb633c57f416d9400f1cd306082a4d1e64f"
    },
    "version": {
-    "count": 3,
-    "digest": "eb2460e8d27af0d091462453d40cc1cdefea1628ad56333d618ff9502947e8f1"
+    "count": 4,
+    "digest": "82f6bf65355f2dbd3d5c18aace22f1bc6606303d9f0bbfb5db62bb1ae931c73b"
    }
   },
   "runtime/arm-display/glass/glass_cpu.c": {
@@ -645,6 +645,16 @@
     "digest": "c357bc956b39a7ba715ee01fad681714c947a628012b824ad77da23c2565630d"
    }
   },
+  "runtime/arm-genuine-ca/sw_cut_shadow.h": {
+   "offset": {
+    "count": 1,
+    "digest": "df69c2674cb5805278c3f0b697a4bd963695b0c086662ff4471a4e4b07e8e4d3"
+   },
+   "version": {
+    "count": 1,
+    "digest": "cb4839b47fc2686cb2fd784be2fa7108dbeb40e2df6b4fad9ef371df78d2c70e"
+   }
+  },
   "runtime/arm-genuine-ca/sw_fill18.h": {
    "offset": {
     "count": 2,
@@ -727,8 +737,8 @@
   },
   "runtime/arm-genuine-ca/sw_vibrant.h": {
    "offset": {
-    "count": 27,
-    "digest": "d59c98967c7018df157e694e91bfaa01884c55a10883e9fe7bba4b88763b20d9"
+    "count": 31,
+    "digest": "c0f5a8c571d15c0d3dd730893a71022fd15f6abb97fd2bb9b20b83e3d4644b1f"
    },
    "version": {
     "count": 1,
@@ -1287,8 +1297,8 @@
   },
   "runtime/linux-ui-observer/entry_patch.h": {
    "offset": {
-    "count": 1,
-    "digest": "acb53cd340f3a36e2f056ee17be562045ae17444ccef6e5eb70dda95e5baab09"
+    "count": 2,
+    "digest": "45944040157a8f53918c5be1f0fdf2f1d4e9ce5f89a62859966ff43010ccf3dc"
    }
   },
   "runtime/linux-ui-observer/extension_registry.m": {
@@ -1345,12 +1355,6 @@
    "version": {
     "count": 2,
     "digest": "05d36af983870a9ee59e55cc2a2131d0184de88e4c17f1ce43fcb531b6681e12"
-   }
-  },
-  "runtime/linux-ui-observer/log_objects.m": {
-   "offset": {
-    "count": 1,
-    "digest": "dd8de6feecf9a4bfb072a3fc87a4d446a06ec7a16a2f504febfaf96f78dafd35"
    }
   },
   "runtime/linux-ui-observer/passthrough_gate.m": {

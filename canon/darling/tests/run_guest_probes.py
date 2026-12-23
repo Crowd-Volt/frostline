@@ -54,11 +54,13 @@ PROBES = (
     "kevent_vanish_close",
     "port_destroyed_return",
     "mach_msg2_large_receive",
+    "connect_in_progress",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
-# probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
-SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120}
+# probes that rest past the pumps' and dispatchers' own retirement times, or wait for Linux to repeat a first packet, need longer
+# than the 45 s default
+SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120, "connect_in_progress": 120}
 ROW_LIMIT = 40
 # probes after which darlingserver must be back to (within one of) its descriptor count from before the guest started:
 # every process the probe made has ended and been released (D365: a thread parked in its own thread_terminate)

@@ -17,8 +17,10 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1025,6 +1027,39 @@ func TestATokenHoldsAFewConnectionsOnly(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if n := in(); n != maxOfToken {
 		t.Errorf("one token holds %d connections", n)
+	}
+}
+
+// Many pages of one token ask at the same moment: the last place goes to one of them.
+func TestPagesThatAskAtOnceNeverPassTheTokensLimit(t *testing.T) {
+	for range 300 {
+		s := &server{}
+		pages := make([]*tileLink, maxOfToken)
+		for i := range pages {
+			pages[i] = &tileLink{server: s, ctx: t.Context(), id: strconv.Itoa(i), auth: "Bearer " + token, wake: make(chan struct{}, 1)}
+			s.viewers.Store(pages[i].id, pages[i])
+		}
+		for _, p := range pages[1:] { // one place is left
+			if !p.join(&socket{}, false) {
+				t.Fatal("refused below the limit")
+			}
+		}
+		var in atomic.Int64
+		var asked sync.WaitGroup
+		at := make(chan struct{})
+		for _, p := range pages[:8] {
+			asked.Go(func() {
+				<-at
+				if p.join(&socket{}, false) {
+					in.Add(1)
+				}
+			})
+		}
+		close(at)
+		asked.Wait()
+		if n := in.Load(); n != 1 {
+			t.Fatalf("%d connections took the last place", n)
+		}
 	}
 }
 

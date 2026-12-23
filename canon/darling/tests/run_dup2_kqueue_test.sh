@@ -7,6 +7,7 @@
 #   stand-in <sys/event.h> holding Darwin's numbers; EVFILT_MACHPORT and EVFILT_PROC (darlingserver channels) are left
 #   unimplemented. The fds, the knotes' private dups and the epoll sets are real.
 set -euo pipefail
+here=$(dirname "$(realpath "$0")")
 darling=$(realpath "${1:?usage: run_dup2_kqueue_test.sh DARLING_TREE}")
 src=$darling/src/external/libkqueue
 emu=$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/include
@@ -309,7 +310,7 @@ flags=(-std=gnu11 -O1 -w -include "$tmp/inc/pre.h" -DDARLING=1 -D_GNU_SOURCE -DN
     -I"$tmp/inc" -I"$src/include" -I"$src/src/common")
 objs=()
 for f in common/filter.c common/knote.c common/map.c common/kevent.c common/kqueue.c linux/platform.c linux/read.c \
-        linux/write.c linux/user.c linux/timer.c linux/signal.c linux/vnode.c linux/fs.c darling/listenregistry.c; do
+        linux/write.c linux/sock.c linux/user.c linux/timer.c linux/signal.c linux/vnode.c linux/fs.c darling/listenregistry.c; do
     o=$tmp/$(echo "$f" | tr / _).o
     ${CC:-cc} "${flags[@]}" -c -o "$o" "$src/src/$f"
     objs+=("$o")
@@ -319,8 +320,9 @@ strict=(-std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter)
 ${CC:-cc} "${strict[@]}" -Wno-attributes "${arm64[@]}" -I"$tmp/inc" -c -o "$tmp/dup2.o" \
     "$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c"
 ${CC:-cc} "${strict[@]}" -c -o "$tmp/sys.o" "$tmp/sys.c"
-${CC:-cc} "${strict[@]}" -o "$tmp/unit" "$tmp/unit.c" "$tmp/dup2.o" "$tmp/sys.o"
-${CC:-cc} "${strict[@]}" -I"$tmp/inc" -o "$tmp/probe" "$tmp/probe.c" "$tmp/dup2.o" "$tmp/sys.o" "$tmp/host.o" "${objs[@]}" \
+${CC:-cc} "${strict[@]}" -c -o "$tmp/sockets.o" "$here/socket_state_standins.c"
+${CC:-cc} "${strict[@]}" -o "$tmp/unit" "$tmp/unit.c" "$tmp/dup2.o" "$tmp/sockets.o" "$tmp/sys.o"
+${CC:-cc} "${strict[@]}" -I"$tmp/inc" -o "$tmp/probe" "$tmp/probe.c" "$tmp/dup2.o" "$tmp/sockets.o" "$tmp/sys.o" "$tmp/host.o" "${objs[@]}" \
     -lpthread
 rc=0
 "$tmp/unit" || rc=1
