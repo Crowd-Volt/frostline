@@ -255,6 +255,9 @@ def home_not_ready(budget, ph, cache, state=None):
                   'next_options': ['frostline down   (stop this launch)', 'frostline autopsy   (if it never gets there)']})
 
 
+# `frostline _prewarm` says this on its error output while it waits for a person's phone; setup passes the line on (frostline_setup.overheard)
+OWN_PHONE_FIRST = 'your own phone (%s) started first'
+
 # A runner step that refuses before iOS starts (result.json `steps`): what it means, and what to run (dogfood 12-14: a launch that
 # ended in 2.5 s was reported as "home not ready within 300 s ... Reached: cleanup-done").
 PREP_STEP_WORDS = {'runtime-before': ('the installed iOS runtime does not match its manifest, so every launch is refused before iOS '
