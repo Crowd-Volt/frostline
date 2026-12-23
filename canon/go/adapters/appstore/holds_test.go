@@ -304,6 +304,9 @@ func TestTheSignatureOfABuildIsReadOnce(t *testing.T) {
 	upload(t, s, "first").Release()
 	path := filepath.Join(s.apps(), "Demo.app")
 	first := s.HoldFiled(path)
+	if first == nil {
+		t.Fatal("the first build is not filed")
+	}
 	defer first.Release()
 	sig := s.Signature(first)
 	if err := os.WriteFile(filepath.Join(path, "Demo"), []byte("tsrif"), 0o600); err != nil { // no build of the registry is written into
@@ -314,6 +317,9 @@ func TestTheSignatureOfABuildIsReadOnce(t *testing.T) {
 	}
 	upload(t, s, "second").Release()
 	second := s.HoldFiled(path)
+	if second == nil {
+		t.Fatal("the second build is not filed")
+	}
 	defer second.Release()
 	next := s.Signature(second)
 	if next == "" || next == sig || s.Signature(first) != sig {
