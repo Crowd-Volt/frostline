@@ -1920,13 +1920,14 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 # so .github/workflows/pr-check.yml runs each part as a job of its own: `--part NAME`. Between them the parts run what `--lint` and
 # `--tests` run, each step in exactly one part; tests/test_pr_check_parts.py holds them, and the workflow's jobs, to that.
 RACE_PARTS = 5
-PYTHON_PARTS = 3
+PYTHON_PARTS = 4
 # A suite whose tools take minutes to build (the Metal compiler's: canon/ci/test_tools.py msl) has a part of its own, so no other part builds them.
 OWN_PART = {'msl': 'runtime/indium-metal/msl'}
 SUITE_PARTS = ('python', *OWN_PART)   # the kinds of part that run suites
 PARTS = {   # name -> (kind, this part's number, how many share the kind's work)
     'lint': ('lint', 1, 1),             # --lint, then the fast pre-check that --tests starts with (gofmt, and Ruff outside the lint roots)
-    'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, the jail's own suite, every fuzz target
+    'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, every fuzz target
+    'go-jail': ('go-jail', 1, 1),       # the jail's own suite, when one of its inputs changed (goru_input): with go-rest it took 270 s
     'go-pins': ('go-pins', 1, 1),       # canon/stack/kit/go-pins.sh
     **{f'go-race-{k}': ('go-race', k, RACE_PARTS) for k in range(1, RACE_PARTS + 1)},     # go test -race, dealt by package
     **{f'python-{k}': ('python', k, PYTHON_PARTS) for k in range(1, PYTHON_PARTS + 1)},   # the other suites, dealt by test file
@@ -2332,7 +2333,8 @@ def go_plan(env, *, do_lint, do_tests, part=None):
     goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
     return [sys.executable, str(root / 'tools/check.py'), mode], dict(
         env, FROSTLINE_GO_PINS='1' if pins else '0', FROSTLINE_GORU_TESTS='1' if goru else '0',
-        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **dict(zip((GO_RACE_DIRS, GO_RACE_WHY), go_race_dirs(paths))), **go_test_processes(env), **share)
+        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru), **dict(zip((GO_RACE_DIRS, GO_RACE_WHY), go_race_dirs(paths))),
+        **go_test_processes(env, bool(part) and PARTS[part][0] == 'go-race'), **share)
 
 
 # How many packages, and tests in each, the Go gate's race run takes at once when nothing fixes it: the CPUs shared out among the checks
@@ -2343,16 +2345,21 @@ def go_plan(env, *, do_lint, do_tests, part=None):
 # 1 to 3 failed; -p=2 1513 s with none, then 1770 s with 3. While the other gates run unbounded, no setting of one gate stops it: the
 # box is what starves, so every check takes its share (4 checks on 8 CPUs: 2 each, about the CPUs in race processes, not 32).
 GO_TEST_P_MIN = 2
+# A race part (PARTS) has GitHub's machine of 4 CPUs to itself, where two at a time used half of them. MEASURED 2026-12-23, the longest
+# of the five parts, three runs each: two at a time 275, 283 and 292 s, three 183, 214 and 231 s, four 187, 217 and 245 s.
+RACE_PART_P = 3
 
 
-def go_test_processes(env):
+def go_test_processes(env, race_part=False):
     """-> {'FROSTLINE_GO_TEST_P': N} for the Go gate's race run (check.py: -p=N, TESTS_AT_ONCE tests in all). FROSTLINE_GO_TEST_P=N or
-    FROSTLINE_PR_CHECK_WORKERS=N fixes it; otherwise the CPUs over the checks holding a slot now, from GO_TEST_P_MIN to half the CPUs."""
+    FROSTLINE_PR_CHECK_WORKERS=N fixes it; otherwise the CPUs over the checks holding a slot now, from GO_TEST_P_MIN to half the CPUs
+    (at least RACE_PART_P for a race part with no other check beside it)."""
     asked = env.get('FROSTLINE_GO_TEST_P', '')
     if asked.isdigit() and int(asked) > 0:
         return {'FROSTLINE_GO_TEST_P': asked}
-    cpus = cpu_count()
-    n = fixed_workers(env) or max(GO_TEST_P_MIN, min(cpus // 2, cpus // max(1, active_checks())))
+    cpus, checks = cpu_count(), max(1, active_checks())
+    least = max(GO_TEST_P_MIN, min(cpus, RACE_PART_P)) if race_part and checks == 1 else GO_TEST_P_MIN
+    n = fixed_workers(env) or max(least, min(cpus // 2, cpus // checks))
     return {'FROSTLINE_GO_TEST_P': str(n)}
 
 

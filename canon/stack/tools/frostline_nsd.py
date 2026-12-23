@@ -3247,6 +3247,7 @@ def op_spawn(
             for k, p, *more in parent.get("grant") or ()
         ]
     if kind == "tree":
+        refuse_cloud(peer.cgroup)  # before any code of the device runs
         try:
             follow_resolver(starting=True)
         except OSError as e:  # it starts with the older copy, which a tick renews, or without one with the machine's own file
@@ -3718,6 +3719,40 @@ def guard_forwards() -> None:
         print(f"frostline-nsd: forward guard: {e}", file=sys.stderr, flush=True)
 
 
+CLOUD_WHY = os.path.join(
+    proto.RUN_DIR, "cloud-guard.why"
+)  # why the last call could not: each start and each tick is a process of its own
+
+
+def refuse_cloud(starting: str | None = None) -> None:
+    """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard): made sure of before a device's tree starts in the
+    cgroup `starting`, and on every tick. When it cannot be, the journal says so and why, and the device starts: a machine without
+    nftables, or outside a cloud, runs devices too. A start says it each time, a tick once for each reason."""
+    why = last = ""
+    if not forwards_guarded():
+        why = (
+            f"{FORWARD_NFT} is missing (sudo apt install nftables)" if starting else ""
+        )
+    else:
+        try:
+            import frostline_forward_lease as FL
+
+            FL.CloudGuard().hold(starting)
+        except Exception as e:  # noqa: BLE001  (whatever it is, it stops no device)
+            why = f"{type(e).__name__}: {e}"
+    with contextlib.suppress(OSError), open(CLOUD_WHY) as f:
+        last = f.read()
+    if why != last:
+        with contextlib.suppress(OSError), open(CLOUD_WHY, "w") as f:
+            f.write(why)
+    if why and (starting or why != last):
+        print(
+            f"frostline-nsd: devices are not refused the cloud's metadata addresses: {why}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def require_forward_guard() -> None:
     """a team box makes no namespace (no core, no device) while the device-range guard is not confirmed: one more try, then a
     refusal that says why, so a failed assertion at boot or on a tick, or no nft at all, leaves no member's device reachable by another
@@ -3760,6 +3795,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
     sampling (whose stamp would then never be touched, so every tick would fork)."""
     for name, step in (
         ("forward guard", guard_forwards),
+        ("metadata addresses", refuse_cloud),
         ("resolver file", follow_resolver),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),

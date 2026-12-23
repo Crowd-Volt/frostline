@@ -11,19 +11,21 @@ import (
 	"strings"
 
 	"frostline/codemode/runjson"
+	"frostline/schema"
 )
 
 const (
-	// MaxPresentedPixels bounds the presented frame a look hands the broker: a 402 x 874 point screen.
-	MaxPresentedPixels = 402 * 874
 	// cell is the grid (in points) the changed regions are found on; maxRegions is how many are listed.
 	cell       = 16
 	maxRegions = 8
-	statusBar  = 59
-	// maxPackedBytes bounds the deflated frame (observeverbs.PresentedFrame): a frame deflate cannot shrink grows by its stored
-	// blocks' headers, 5 bytes in 64 KiB.
-	maxPackedBytes = MaxPresentedPixels*4 + 4096
 )
+
+// MaxPresentedPixels bounds the presented frame a look hands the broker: the screen of the largest device type, in points.
+var MaxPresentedPixels = int64(schema.MostPoints())
+
+// maxPackedBytes bounds the deflated frame (observeverbs.PresentedFrame): a frame deflate cannot shrink grows by its stored blocks'
+// headers, 5 bytes in 64 KiB.
+var maxPackedBytes = int(MaxPresentedPixels)*4 + 4096
 
 // Presented is the frame a look presented (frostline_lookdiff.take_presented): the look's session, its size, the action it
 // followed (its JSON, null when none) and its RGBA pixels.
@@ -113,10 +115,7 @@ func Perceive(result runjson.Object, current, last *Presented, diff, auto, allow
 	if same {
 		before = last.Raw
 	}
-	skip := 0
-	if h > w {
-		skip = statusBar
-	}
+	skip, _ := schema.SystemBars(w, h) // the status bar changes by itself
 	var changed any
 	if len(before) > 0 {
 		changed = !bytes.Equal(below(raw, w, skip), below(before, w, skip))

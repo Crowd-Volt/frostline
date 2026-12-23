@@ -135,6 +135,16 @@ class Plan(Tree):
                     _argv, env = self.plan(['canon/go/domain/x.go'], asked)
                 self.assertEqual(env['FROSTLINE_GO_TEST_P'], want, (cpus, checks, asked))
 
+    def test_a_race_part_with_a_machine_to_itself_runs_three_packages_at_a_time(self) -> None:
+        for cpus, checks, want in ((4, 1, '3'), (8, 1, '4'), (2, 1, '2'), (4, 2, '2'), (8, 3, '2')):
+            with mock.patch.object(PC, 'cpu_count', return_value=cpus), mock.patch.object(PC, 'active_checks', return_value=checks), \
+                    mock.patch.object(PC, 'changed_paths', return_value=None):
+                for part, n in (('go-race-1', want), ('go-rest', str(max(2, min(cpus // 2, cpus // checks))))):
+                    _argv, env = PC.go_plan({}, do_lint=False, do_tests=True, part=part)
+                    self.assertEqual(env['FROSTLINE_GO_TEST_P'], n, (cpus, checks, part))
+                _argv, env = PC.go_plan({'FROSTLINE_GO_TEST_P': '5'}, do_lint=False, do_tests=True, part='go-race-1')
+                self.assertEqual(env['FROSTLINE_GO_TEST_P'], '5')
+
     def test_an_unknown_diff_runs_the_gate_and_the_pins(self):
         _argv, env = self.plan(None, {'FROSTLINE_GO_PINS': '0'})
         self.assertEqual(env['FROSTLINE_GO_PINS'], '1')
