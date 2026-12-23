@@ -233,14 +233,14 @@ def release_fields(series, release):
 def kit_darling_tree(digest, series, darling_tree):
     """the kit recipe's darling_tree, from the sealed recipe's fields: its core entry's series DIGEST, the one the seal
     computed from the tree it sealed (both routes: core_public.py parity compares a public build of a release series with
-    it), the drift report between the two routes the seal checked against that digest (DARLING_TREE's route_drift; every
-    seal but a contributor's has one), and for a public core the seal's series claim beside them (SERIES: release_series,
+    it), the report the seal checked against that digest (DARLING_TREE's core_check for a release, route_drift for a lab
+    core, none for a contributor's), and for a public core the seal's series claim beside them (SERIES: release_series,
     series_at; not_a_release for a contributor's). A lab core's holds the digest and the drift report alone, which is how
     release_check.py tells it from a public core's. The caller names each field it reads (labctl's recipeReads)."""
     if not isinstance(digest, dict):
         raise SystemExit('make_kit: the recipe pins no core series digest (sealed before every core recorded one): seal it again')
-    drift = (darling_tree or {}).get('route_drift')
-    return dict(series or {}, series_digest=digest, **({'route_drift': drift} if drift is not None else {}))
+    reports = {key: report for key in ('core_check', 'route_drift') if (report := (darling_tree or {}).get(key)) is not None}
+    return dict(series or {}, series_digest=digest, **reports)
 
 
 def portable_core_record(record):
