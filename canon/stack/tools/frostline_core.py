@@ -4973,6 +4973,42 @@ def _keep_last_picture(s: dict, run: Path) -> str | None:
         return None
 
 
+def _how_app_ended(s: dict, pid: int, app_run: object) -> dict:
+    """how app process PID, which is gone, ended, by its log: the record's app_exit"""
+    import frostline_runs as FRU
+    try:
+        exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid))
+    except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
+        exit_ = {'pid': pid, 'read_error': type(e).__name__}
+    return dict(exit_, verified=True)
+
+
+def _ended_before_picture(s: dict) -> dict:
+    """what the record says of an app that ended before it drew anything: {} when nothing is known of its process, or a step of ours failed"""
+    import frostline_runs as FRU
+    try:
+        pid = int(FRU.read_guest_file(Path(s['frames']) / 'client-pid.txt', 64))
+    except (OSError, ValueError, KeyError):
+        return {}
+    app_run = s.get('app_run') or own_app_run(s)
+    if s.get('runner_error') or pid <= 1 or FRU.phone_died(s, app_run):
+        return {}
+    exit_ = _how_app_ended(s, pid, app_run)
+    if not {'exit_signal', 'exit_status', 'read_error'} & set(exit_):
+        return {}
+    return {'app_exit': exit_, 'reason_ui': FRU.app_ended(pid, exit_, 'before its first picture')['what'], **({'app_run': str(app_run)} if app_run else {})}
+
+
+def _no_picture(s: dict, loader: tuple) -> dict:
+    """what the record says of a start without a first picture; LOADER: the loader's own line and what to do about it"""
+    if not s.get('app_exited_before_ui'):
+        return {'reason_ui': 'no first UI within %d s' % s['ui_timeout']}
+    runner = ['runner', s['runner_error']] if s.get('runner_error') else []
+    if loader[0]:
+        return {'reason_ui': ': '.join(['app exited before first UI', *runner, loader[0]]), 'loader_line': loader[0], 'loader_next': loader[1]}
+    return {'reason_ui': ': '.join(['app exited before first UI', *runner]), **_ended_before_picture(s)}
+
+
 def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None], run: Path, pid: int):
     """The app drew its first picture and ended before its start was finished. The session is kept as one whose app ended before any
     picture, and its record says at once how the app ended: `up` reads it when the state changes."""
@@ -4983,13 +5019,11 @@ def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update
                failure_next='frostline autopsy   (what ended the phone); then frostline up starts a new one')
         stop_run(s, proc)
         return _supervise_end(s, proc, stop_file, update, terminal_state='failed') or 8
-    try:
-        exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid))
-    except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
-        exit_ = {'pid': pid, 'read_error': type(e).__name__}
+    exit_ = _how_app_ended(s, pid, app_run)
     now, boot, picture = time.time(), boot_breakdown(s, None), _keep_last_picture(s, run)
     update(state='ready', ui=False, ready_at=now, app_exited_before_ui=now, **({'last_picture': picture} if picture else {}), ready_confirm_until=None, boot=boot,
-           app_exit=dict(exit_, verified=True), reason_ui=FRU.app_ended(pid, exit_, 'right after its first picture')['what'],
+           **({'app_run': str(app_run)} if app_run else {}),   # with the state: autopsy, asked the moment `up` answers, reads the app's log by it
+           app_exit=exit_, reason_ui=FRU.app_ended(pid, exit_, 'right after its first picture')['what'],
            bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or now) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
     SS.boot_write(run.name, boot)
     return supervise_tail(s, proc, stop_file, update, run, None)
@@ -5197,8 +5231,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         s = read_session() or s
         boot = boot_breakdown(s, None)
         loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else (None, None)   # tooling r8: dyld's own words
-        update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=(('app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + loader[0] if loader[0] else '')) if s.get('app_exited_before_ui') else 'no first UI within %d s' % s['ui_timeout']),
-               **({'loader_line': loader[0], 'loader_next': loader[1]} if loader[0] else {}),
+        update(state='ready', ui=False, ready_at=time.time(), boot=boot, **_no_picture(s, loader),
                bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
         SS.boot_write(run.name, boot)
         ra = readahead_dir() if overlay_source is None else None   # lab 4 L4-0051: stock pages touched up to first UI

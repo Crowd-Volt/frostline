@@ -130,10 +130,35 @@ func TestWaitForReadySaysThatTheAppEndedAtItsStart(t *testing.T) {
 		obj["message"] != "no first UI within 300 s; the app still runs" || !strings.HasPrefix(obj["next"].(string), "frostline look") { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Errorf("%+v %q", o, text)
 	}
+	for how, said := range map[string]map[string]any{"SIGSEGV": {"pid": 41, "exit_signal": "SIGSEGV"}, "exit status 0": {"pid": 41, "exit_status": 0}} {
+		nothing["app_exit"] = said // it ended after the time it had for its first picture
+		if o, obj, text := newWaitRig(t, nothing, nil, nil).run(t, `{"cond":["ready"]}`); o.Code != 8 || obj["why"] != "app-exited" ||
+			obj["message"] != "no first UI within 300 s; the app has ended since ("+how+")" || obj["next"] != "frostline autopsy" {
+			t.Errorf("%s: %+v %q", how, o, text)
+		}
+	}
+	during := record() // a relaunch is under way after the failed start: it is waited for
+	during["state"] = "relaunching"
+	if o, obj, text := newWaitRig(t, during, nil, nil).run(t, `{"cond":["ready"],"timeout":2}`); o.Code != 5 || obj["error"] != "timeout" {
+		t.Errorf("during a relaunch: %+v %q", o, text)
+	}
 	again := record()
 	again["relaunches"] = []any{map[string]any{"from_pid": 41, "pid": 42}}
 	if o, obj, text := newWaitRig(t, again, nil, nil).run(t, `{"cond":["ready"]}`); o.Err != nil || obj["ok"] != true {
 		t.Errorf("after a relaunch: %+v %q", o, text)
+	}
+}
+
+// The record holds the time of the first picture, not a yes: the wait for it ends there, and a wait for more says that it was seen.
+func TestTheFirstPictureIsATimeInTheRecord(t *testing.T) {
+	t.Parallel()
+	record := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "first-ui", "first_ui": 950.5, "supervisor_pid": 7,
+		"t_up": 900.0, "boot_id": "b"}
+	if o, obj, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["first-ui"],"timeout":2}`); o.Err != nil || obj["ok"] != true {
+		t.Errorf("%+v %q", o, text)
+	}
+	if o, _, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["ready"],"timeout":2}`); o.Code != 5 || !strings.Contains(text, "first_ui=True") {
+		t.Errorf("%+v %q", o, text)
 	}
 }
 
