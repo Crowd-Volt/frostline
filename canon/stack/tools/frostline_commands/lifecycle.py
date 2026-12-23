@@ -29,14 +29,14 @@ from .specs import RelaunchArgs as RelaunchArgs
 from .specs import TestArgs as TestArgs
 
 
-def _ls_prep(host: Host, path: str, bundle_id: str | None) -> Result:
+def _ls_prep(host: Host, path: str) -> Result:
     """lab 2 C58, canon4.19 goal 4: the LaunchServices store and this app's registration, in the background, on the background-build
     device (bgcache), queued behind the cache build: it never holds LAUNCH.lock. On by default for an app that needs the services
     (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline _ls-prep APP` first. The path is the app the
     core's own step just filed (nobody types `_warm-app`), so it needs no read check of a member's."""
     if not (host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"):
         return {}
-    need = host._app_needs_services(path, bundle_id)
+    need = host._app_needs_services(path)
     if not need:
         return {}
     kept = host._ls_kept(path)
@@ -53,7 +53,7 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
     host._order_launches(a.app)  # w2-prewarm-order: an add counts as a launch
     if not a.no_warm:
         out["warm"] = _warm_launch(a, host)
-    out.update(_ls_prep(host, a.app, a.bundle_id))
+    out.update(_ls_prep(host, a.app))
     return out
 
 
@@ -256,7 +256,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     ls_cold = bool(
         host.INSTALLED
         and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"
-        and host._app_needs_services(a.app, a.bundle_id)
+        and host._app_needs_services(a.app)
         and not host._ls_any_kept()
     )
     words = [

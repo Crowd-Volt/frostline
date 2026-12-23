@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +36,6 @@ func newTailBox(t *testing.T) *tailBox {
 	b.run = filepath.Join(b.state, "runs", "s1")
 	b.app = filepath.Join(b.state, "frostline-apps", "x1")
 	mustWrite(t, filepath.Join(b.app, "expanded", "Demo.app", "Info.plist"), "<plist/>")
-	mustWrite(t, filepath.Join(b.run, "run", "launch.stdout"), "x\ncanon4.19 launch: services=False auto=True\n")
 	mustWrite(t, filepath.Join(statelayout.DeviceRoot(b.state, "d1"), "pool-epoch"), "3")
 	return b
 }
@@ -71,119 +69,19 @@ func plain(t *testing.T, v any) any {
 	return out
 }
 
-// The learned services are what Python learned on the same run, and the file is written byte for byte as Python writes it (its
-// other rows kept, sorted, indented by one, ASCII only). Python's answers (frostline_core._learn_services_at_down, whose last
-// caller was lab_down.py) are recorded in testdata/stop_learn_golden.jsonl on these fixtures, before L3c deleted it.
-func TestTheLearnedServicesAreWhatPythonLearned(t *testing.T) {
-	golden := learnGolden(t)
-	others := `{"com.other": {"list": [1, 2.0, 1e-05, {"a": null}], "note": "café ✓ 😀", "state": "on", "t": 1765000000.5}}`
-	cases := map[string]struct {
-		edit   func(rec map[string]any)
-		file   string
-		device string
-		alive  bool
-	}{
-		"an app gone without its services is pending":    {edit: func(map[string]any) {}},
-		"a pending app alive at its down keeps them":     {edit: func(r map[string]any) { r["services_learned"] = "pending" }, alive: true, file: others},
-		"a pending app gone again goes off":              {edit: func(r map[string]any) { r["services_learned"] = "pending" }, file: others},
-		"an app that has a row is not pending again":     {edit: func(map[string]any) {}, file: `{"com.demo": {"state": "off"}}`},
-		"an explicit services word teaches nothing":      {edit: func(r map[string]any) { r["variant"] = "x+noservices" }},
-		"an unclaimed standby teaches nothing":           {edit: func(r map[string]any) { r["standby"] = map[string]any{"pid": 1} }},
-		"the background device teaches nothing":          {edit: func(map[string]any) {}, device: "bgcache"},
-		"a launch with its services on teaches nothing":  {edit: func(r map[string]any) { r["run"] = fmt.Sprint(r["run"]) + "-on" }},
-		"a launch that never reached ready teaches none": {edit: func(r map[string]any) { delete(r, "ready_at") }},
-		"a launch whose runner failed teaches nothing":   {edit: func(r map[string]any) { r["runner_error"] = map[string]any{"code": 1} }},
-		"a claimed standby teaches like any launch":      {edit: func(r map[string]any) { r["standby"] = map[string]any{"pid": 1, "claimed_at": 5.0} }},
-		"a dev overlay launch teaches nothing":           {edit: func(r map[string]any) { r["dev_overlay"] = map[string]any{"requested": map[string]any{}} }},
-		"an XCTest launch teaches nothing":               {edit: func(r map[string]any) { r["xct"] = true }},
-		"the LaunchServices device teaches nothing":      {edit: func(map[string]any) {}, device: lsDevice},
-		"a launch without an app teaches nothing":        {edit: func(r map[string]any) { delete(r, "app") }},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			b := newTailBox(t)
-			mustWrite(t, filepath.Join(b.run+"-on", "run", "launch.stdout"), "canon4.19 launch: services=True auto=True\n")
-			learned := filepath.Join(statelayout.AgentRoot(b.state), learnedFile)
-			device := c.device
-			if device == "" {
-				device = "d1"
-			}
-			rec := b.record()
-			c.edit(rec)
-			if c.file != "" {
-				mustWrite(t, learned, c.file)
-			}
-			s, _ := b.stopper(t, "")
-			goRow := s.learnServices(t.Context(), device, rec, c.alive)
-			goFile, err := os.ReadFile(learned) //nolint:gosec // the fixture
-			py, ok := golden[name]
-			if !ok {
-				t.Fatalf("no recorded answer for %q", name)
-			}
-			if !reflect.DeepEqual(plain(t, goRow), py.Row) {
-				t.Errorf("row: go %v, python %v", goRow, py.Row)
-			}
-			if (err == nil) != (py.File != nil) || (py.File != nil && string(goFile) != *py.File) {
-				t.Errorf("file:\ngo (%v):\n%s\npython:\n%v", err, goFile, py.File)
-			}
-		})
-	}
-}
-
-// learnAnswer is what Python's _learn_services_at_down answered on one case: its row, and the learned file after (nil: none).
-type learnAnswer struct {
-	Row  any     `json:"row"`
-	File *string `json:"file"`
-	Case string  `json:"case"`
-}
-
-// learnGolden is Python's recorded answer of each learned-services case, by name.
-func learnGolden(t *testing.T) map[string]learnAnswer {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "stop_learn_golden.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]learnAnswer{}
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		var row learnAnswer
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			t.Fatal(err)
-		}
-		out[row.Case] = row
-	}
-	return out
-}
-
-// A learned-services file that is JSON but not an object is said, and nothing is written over it.
-// An app that exited by itself is learned from; one that an earlier stop of the session ended is not (lab 5 12-17: a second stop
-// within 0.75 s turned the services on for every later launch of the app).
-func TestASecondStopOfASessionLearnsNothing(t *testing.T) {
-	for again, state := range map[bool]any{false: "pending", true: nil} {
-		b := newTailBox(t)
-		s, _ := b.stopper(t, "")
-		out := map[string]any{}
-		s.tail(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{NoRefill: true}, b.record(), tailIn{OK: false, Again: again}, out)
-		row, _ := out["services_learned"].(map[string]any)
-		if row["state"] != state {
-			t.Errorf("again %v: learned %v", again, out["services_learned"])
-		}
-		if _, err := os.Lstat(filepath.Join(statelayout.AgentRoot(b.state), learnedFile)); (err != nil) != again {
-			t.Errorf("again %v: the learned file: %v", again, err)
-		}
-	}
-}
-
-func TestALearnedFileThatIsNotAnObjectIsLeftAlone(t *testing.T) {
+// A stop keeps nothing about an app that had ended by itself. Until 0.3.0 it filed one, and every later start of the app got the
+// optional services and no ready phone, for good, whatever the crash had been.
+func TestAStopKeepsNothingAboutAnAppThatHadEnded(t *testing.T) {
 	b := newTailBox(t)
-	learned := filepath.Join(statelayout.AgentRoot(b.state), learnedFile)
-	mustWrite(t, learned, "[1]")
+	mustWrite(t, filepath.Join(b.run, "run", "launch.stdout"), "canon4.19 launch: services=False auto=False\n")
 	s, _ := b.stopper(t, "")
-	if row := s.learnServices(t.Context(), "d1", b.record(), false); row["error"] != learnedFile+" is not an object" {
-		t.Fatalf("%v", row)
+	out := map[string]any{}
+	s.tail(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{NoRefill: true}, b.record(), tailIn{OK: true}, out)
+	if len(out) != 0 {
+		t.Errorf("the stop's answer says %v", out)
 	}
-	if got, _ := os.ReadFile(learned); string(got) != "[1]" { //nolint:gosec // the fixture
-		t.Errorf("written over: %s", got)
+	if filed, _ := filepath.Glob(filepath.Join(statelayout.AgentRoot(b.state), "*learned*")); len(filed) != 0 {
+		t.Errorf("the stop filed %v", filed)
 	}
 }
 
@@ -526,29 +424,6 @@ func TestTheTracerIsToldToQuitOnlyWithoutAFirstUI(t *testing.T) {
 	}
 }
 
-// Stops that end together in the one core each keep their learned row: the file is never a mix of two writes.
-func TestLearnedRowsOfStopsThatEndTogetherAreAllKept(t *testing.T) {
-	b := newTailBox(t)
-	s, _ := b.stopper(t, "")
-	var wg sync.WaitGroup
-	for i := range 16 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			rec := b.record()
-			rec["app"] = map[string]any{"bundle_id": fmt.Sprintf("com.demo%d", i)}
-			rec["id"] = fmt.Sprintf("s%d", i)
-			s.learnServices(t.Context(), "d1", rec, false)
-		}()
-	}
-	wg.Wait()
-	raw, err := os.ReadFile(filepath.Join(statelayout.AgentRoot(b.state), learnedFile)) //nolint:gosec // the fixture
-	var all map[string]any
-	if err != nil || json.Unmarshal(raw, &all) != nil || len(all) != 16 {
-		t.Fatalf("%d rows, %v: %s", len(all), err, raw)
-	}
-}
-
 // One job runs at a time: a stop's job asked while the last one still runs is not started (it would find the same work); once that
 // one has ended, or did not start, the next stop's is. A core that is stopping (Background answers false) starts none.
 func TestOneJobRunsAtATime(t *testing.T) {
@@ -630,16 +505,5 @@ func TestOneJobRunsAtATime(t *testing.T) {
 	stop()
 	if got := starts.Load(); got != 6 {
 		t.Fatalf("%d starts after the hold, want 6", got)
-	}
-}
-
-// Rows of the file before learnedFile were learned by a stop that took every live app for gone: none of them is read.
-func TestRowsOfTheOlderLearnedFileAreNotRead(t *testing.T) {
-	b := newTailBox(t)
-	mustWrite(t, filepath.Join(statelayout.AgentRoot(b.state), "services-learned.json"), `{"com.demo": {"state": "off"}}`)
-	s, _ := b.stopper(t, "")
-	rows, err := s.learnedAll()
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("the older file's rows were read: %v %v", rows, err)
 	}
 }

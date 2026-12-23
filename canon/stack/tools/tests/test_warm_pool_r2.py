@@ -183,7 +183,6 @@ class Box:
             metal_refused=lambda d, variant, target: None,
             _launch_module=lambda: None,
             _standby_decisions=decisions,
-            _learned_all=lambda: {},
             _webgl_saved=lambda bid: "",
             app_data_store=lambda bid: box.root / "appdata/dev" / bid,
             app_data_holder=lambda *x: None,

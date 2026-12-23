@@ -2526,6 +2526,10 @@ def _bg_release_if_due():
         _bg_thaw()
 
 
+# up to 0.3.0 an app that ended once got the optional services at every later start, by a row in one of these; nothing reads them now
+SERVICES_LEARNED_OLD = ('services-learned.json', 'services-learned-2.json')
+
+
 def auto_gc(budget_s=20.0, force=False):
     """Bounded retention of run and launch records (frostline_gc.auto): leftover view spills, records past 24 h beyond the newest 20, and
     the oldest records past 4 GiB, and the saved data of ended agent sessions and proofs. At most once in 10 minutes, never on a caller's path: a
@@ -2533,6 +2537,9 @@ def auto_gc(budget_s=20.0, force=False):
     launch's preflight only when the state disk is below its floor. Never raises.
     Soak lab 6: 207 launches held 10.4 GiB of records in two hours, and the daily timer only removes records older than 7 days."""
     try:
+        for old in SERVICES_LEARNED_OLD:   # one that cannot go holds no pass back
+            with contextlib.suppress(OSError):
+                (AGENT_ROOT / old).unlink()
         import frostline_gc as GC
         sessions, pins = stored_sessions(), GC.pins(R)
         protected, live, devices = GC.held_records(sessions), [], set()   # as `frostline gc` reads them
@@ -4532,7 +4539,7 @@ def _warm_cli():
         _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
-        _launch_module=_launch_module, _learned_all=_learned_all, _learned_forget=_learned_forget, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
+        _launch_module=_launch_module, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
         _pool_cancel_request=_pool_cancel_request,
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
@@ -6120,30 +6127,6 @@ def stop_run(s, proc, monitor_signalled=False):
         proc.wait(timeout=180)
     except subprocess.TimeoutExpired:
         reap_leftovers(s)
-
-
-SERVICES_LEARNED = AGENT_ROOT / 'services-learned-2.json'   # canon4.19 goal 4; -2: the stop's alive fix (hostfacts learnedFile)
-
-
-def _learned_all():
-    try:
-        return json.loads(SERVICES_LEARNED.read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def _learned_forget(bid):
-    """canon4.27: drop one app's learned row (up --clear-state); returns the row that was there, or None"""
-    row = (d := _learned_all()).pop(bid, None) if bid else None
-    if row is None:
-        return None
-    try:
-        tmp = SERVICES_LEARNED.with_name('services-learned-2.json.%d' % os.getpid())
-        tmp.write_text(json.dumps(d, indent=1, sort_keys=True) + '\n')
-        os.replace(tmp, SERVICES_LEARNED)
-    except OSError:
-        return None
-    return row
 
 
 def _webgl_saved(bid):
@@ -15521,14 +15504,8 @@ def _ls_prep_wait(a, deadline=None):
     app = Path(a.app).resolve()
     if _ls_kept(app):
         return None
-    if 'services' not in tokens:
-        try:
-            import plistlib
-            bid = plistlib.loads((app / 'Info.plist').read_bytes()).get('CFBundleIdentifier')
-        except Exception:   # noqa: BLE001 - an unreadable Info.plist: the launch reports it
-            return None
-        if not _app_needs_services(app, bid):
-            return None
+    if 'services' not in tokens and not _app_needs_services(app):
+        return None
     # canon4.20 r4: the drain `add` spawns takes seconds to write its lsprep session (MEASURED fresh VM r2v1: `up iSH` 1 s after
     # `add` saw no live prep and raced it, 172.6 s). A prep counts as running while this app is still queued and the background
     # job says it is the drain. Behind a build or an order-record pass the app is only queued, and the launch registers it itself: an
@@ -15568,8 +15545,8 @@ def _ls_prep_wait(a, deadline=None):
     return out
 
 
-def _app_needs_services(app, bid=None):
-    """canon4.19: why an added app needs the hosted services (canon4.18's File Provider rule, or learned on), else None"""
+def _app_needs_services(app):
+    """canon4.19: why an added app needs the hosted services (canon4.18's File Provider rule), else None"""
     import plistlib
     for ex in sorted(Path(app).glob('PlugIns/*.appex')):
         try:
@@ -15578,8 +15555,6 @@ def _app_needs_services(app, bid=None):
             continue
         if point == 'com.apple.fileprovider-nonui':
             return 'File Provider extension %s' % ex.name
-    if bid and (_learned_all().get(bid) or {}).get('state') == 'on':
-        return 'learned'
     return None
 
 
