@@ -20,10 +20,12 @@ type Step struct {
 	Shot   string
 	Assert string
 	under  string // the nested key with no value of its own that the lines below it belong to
+	app    string // the app a launchApp names ("" for the flow's own)
 	// line is the index of the item's first line in the file.
 	line     int
 	N        int
 	optional bool
+	keeps    bool // a launchApp that leaves a running app as it is (stopApp: false)
 }
 
 // State is a state the flow declares: a takeScreenshot step, by the id a review bundle gives its checkpoint.
@@ -104,6 +106,8 @@ func (s *Step) inline(value string) {
 		s.Shot = value
 	case "assertVisible":
 		s.Assert = value
+	case "launchApp":
+		s.app = value
 	}
 }
 
@@ -120,6 +124,10 @@ func (s *Step) nested(line string) {
 		s.Shot = value
 	case s.Cmd == "assertVisible" && s.Assert == "" && key == "text":
 		s.Assert = value
+	case s.Cmd == "launchApp" && key == "appId":
+		s.app = value
+	case s.Cmd == "launchApp" && key == "stopApp":
+		s.keeps = value == "false"
 	case s.Cmd == "extendedWaitUntil" && key == "optional":
 		s.optional = value == "true"
 	case s.Cmd == "extendedWaitUntil" && s.Assert == "" && (key == "visible" || (key == "text" && s.under == "visible")):
@@ -280,6 +288,12 @@ func (p *Plan) Cut(n int, dropLaunch bool) (string, bool) {
 		dropped = true
 	}
 	return strings.Join(lines, "\n") + "\n", dropped
+}
+
+// StartsAnew says the flow begins by starting the app bundle anew, whatever runs of it.
+func (p *Plan) StartsAnew(bundle string) bool {
+	first := p.Steps[0]
+	return first.Cmd == "launchApp" && !first.keeps && (first.app == "" || first.app == bundle)
 }
 
 // plainLaunch says the first step is a launchApp with nothing of its own (no clearState, arguments or other app).

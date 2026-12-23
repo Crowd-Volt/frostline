@@ -52,6 +52,9 @@ type UpState struct {
 	// Down stops a device as the caller's own call (DecodeDown makes its words); DecodeTest makes the flow's, DecodeUp an up's.
 	Down                             service.Handler
 	DecodeDown, DecodeTest, DecodeUp service.ArgsDecoder
+	// Relaunch gives a device that is up the build that is filed now (nil: it keeps its own).
+	Relaunch       service.Handler
+	DecodeRelaunch service.ArgsDecoder
 	// Forget drops the pause gate's cached answer for a device (nil: no gate).
 	Forget func(device string)
 	// Now is the clock (nil: time.Now).
@@ -117,14 +120,16 @@ type reached struct {
 	// OtherBuild says that the device does not run the build the run ran on ("not the build of the run: ...").
 	OtherBuild string `json:"other_build,omitempty"`
 	// OwnCopy says that the device runs the run's app from a copy, as another app, or none, is filed under its name now.
-	OwnCopy  string  `json:"own_copy,omitempty"`
-	MS       float64 `json:"ms"`
-	ThawMS   float64 `json:"thaw_ms,omitempty"`
-	CheckMS  float64 `json:"check_ms,omitempty"`
-	UpMS     float64 `json:"up_ms,omitempty"`
-	ReplayMS float64 `json:"replay_ms,omitempty"`
-	Step     int     `json:"step"`
-	Paused   bool    `json:"paused,omitempty"`
+	OwnCopy string `json:"own_copy,omitempty"`
+	// NewerBuild says that the device was up with another build of the app than the one filed now, and which of the two it runs since.
+	NewerBuild string  `json:"newer_build,omitempty"`
+	MS         float64 `json:"ms"`
+	ThawMS     float64 `json:"thaw_ms,omitempty"`
+	CheckMS    float64 `json:"check_ms,omitempty"`
+	UpMS       float64 `json:"up_ms,omitempty"`
+	ReplayMS   float64 `json:"replay_ms,omitempty"`
+	Step       int     `json:"step"`
+	Paused     bool    `json:"paused,omitempty"`
 }
 
 // stateUsage is a refusal of an up --state the caller words wrong.
@@ -600,8 +605,14 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	if f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
+	fresh := !live // the app was started a moment ago
+	if live {
+		if fresh, f = h.takeFiled(ctx, c, plan, state.Step, took); f != nil {
+			return h.refuseLaunch(c, "up", started, f), nil
+		}
+	}
 	upped := u.now()
-	if !live {
+	if fresh {
 		took.UpMS = sinceMS(t0, upped)
 	}
 	if r := h.read(ctx, device); r != nil {
@@ -609,15 +620,17 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 		took.OtherBuild = otherBuild(run, app)
 	}
 	but := "" // a changed app is the first thing to think of when the flow does not get there
-	if took.OtherBuild != "" {
-		but = " (" + took.OtherBuild + ")"
+	for _, note := range []string{took.NewerBuild, took.OtherBuild} {
+		if note != "" {
+			but += " (" + note + ")"
+		}
 	}
 	note := atState{Run: run.ID, State: state.ID, Step: state.Step, Labels: state.Labels, By: runBy(c), Copy: took.Paused}
 	if id := str(answer, "session"); id != "" { // before the flow's launchApp: the device keeps no prepared devices
 		doc, _ := json.Marshal(map[string]any{"id": id, "at_state": note}) //nolint:errchkjson // plain values
 		_, _, _ = u.Sessions.Store.MergeSession(ctx, device, doc, []string{"at_state"}, nil)
 	}
-	if why := u.replay(ctx, c, run, plan, state.Step, !live); why != "" {
+	if why := u.replay(ctx, c, run, plan, state.Step, fresh); why != "" {
 		return h.refuseLaunch(c, "up", started, cliFail("launch-failed", "the replay of flow run "+string(run.ID)+" to "+state.ID+" failed: "+why+but,
 			map[string]any{"device": device, "reached": took, "next": "frostline --device " + device + " look   (the screen it stopped on)"})), nil
 	}

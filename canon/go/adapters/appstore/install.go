@@ -328,8 +328,10 @@ func buildOf(dest string) string {
 	if unix.Stat(dest, &st) != nil {
 		return ""
 	}
-	return fmt.Sprintf("%x-%x", st.Ino, st.Ctim.Nano())
+	return buildName(&st)
 }
+
+func buildName(st *unix.Stat_t) string { return fmt.Sprintf("%x-%x", st.Ino, st.Ctim.Nano()) }
 
 // importTimeout bounds the import of an older kit's files when the core starts.
 const importTimeout = 30 * time.Second
@@ -389,7 +391,9 @@ func isDir(p string) bool {
 
 // lock takes the registry's install lock exclusively (frostline_human.app_install_lock): one file under the registry, the
 // service's own, never group- or world-writable.
-func (s Store) lock() (func(), error) {
+func (s Store) lock() (func(), error) { return s.lockAs(unix.LOCK_EX) }
+
+func (s Store) lockAs(how int) (func(), error) {
 	if err := os.MkdirAll(s.apps(), 0o700); err != nil {
 		return nil, fmt.Errorf("make the registry: %w", err)
 	}
@@ -402,7 +406,7 @@ func (s Store) lock() (func(), error) {
 		_ = unix.Close(fd)
 		return nil, errors.New("invalid app install lock")
 	}
-	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
+	if err := unix.Flock(fd, how); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("take the install lock: %w", err)
 	}

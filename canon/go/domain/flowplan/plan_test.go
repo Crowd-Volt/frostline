@@ -100,6 +100,27 @@ func TestCutDropsOnlyAPlainLeadingLaunch(t *testing.T) {
 	}
 }
 
+func TestAFlowStartsTheAppAnew(t *testing.T) {
+	for commands, want := range map[string]bool{
+		"- launchApp\n":                                    true,
+		"- launchApp:\n    clearState: true\n":             true,
+		"- launchApp: dev.test.mine\n":                     true,
+		"- launchApp:\n    appId: \"dev.test.mine\"\n":     true,
+		"- launchApp: com.apple.Preferences\n":             false,
+		"- launchApp:\n    appId: com.apple.Preferences\n": false,
+		"- launchApp:\n    stopApp: false\n":               false,
+		"- waitForAnimationToEnd\n- launchApp\n":           false,
+	} {
+		p, err := Read("appId: dev.test.mine\n---\n" + commands)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.StartsAnew("dev.test.mine"); got != want {
+			t.Errorf("%q: %v", commands, got)
+		}
+	}
+}
+
 func TestOtherShapesAreRefused(t *testing.T) {
 	for name, text := range map[string]string{
 		"flow style":    "appId: x\n---\n[launchApp, {tapOn: A}]\n",

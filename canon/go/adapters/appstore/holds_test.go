@@ -107,6 +107,93 @@ func TestABuildTwoLaunchesShareStaysUntilBothHaveIt(t *testing.T) {
 	}
 }
 
+// The tree goes under the install lock: a launch step holds that while it copies, and none may take a half deleted tree for a whole app.
+func TestTheLastLaunchWaitsForAStepThatStillCopies(t *testing.T) {
+	s := testStore(t)
+	first := upload(t, s, "first")
+	upload(t, s, "second")
+	kept := aside(first.Build, first.Path)
+	step, err := unix.Open(filepath.Join(s.apps(), ".app-install.lock"), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFD(step)
+	if err = unix.Flock(step, unix.LOCK_SH); err != nil { // as the runtime holds it over its copy
+		t.Fatal(err)
+	}
+	let := make(chan struct{})
+	go func() { first.Release(); close(let) }()
+	select {
+	case <-let:
+		t.Error("it did not wait")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if copied(first) != "first" {
+		t.Errorf("%s went under the copy", kept)
+	}
+	if err = unix.Flock(step, unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	<-let
+	if left := leftovers(t, s); len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+}
+
+// An `up --state` asks what is filed now, and holds it. Somebody who files at that moment is no reason to say that nothing is.
+func TestWhatIsFiledNowIsFoundWhileOthersFile(t *testing.T) {
+	s := testStore(t)
+	builds := make([]ports.StagedApp, 60) // staged before: a test ends in its own goroutine only
+	for i := range builds {
+		entries := goodApp()
+		entries[1].body = fmt.Sprint(i)
+		builds[i] = mustStage(t, s, tarOf(t, entries))
+	}
+	upload(t, s, "first").Release()
+	filed := make(chan error, 1)
+	go func() {
+		for _, st := range builds {
+			added, err := s.Install(st, &ports.AppPlan{Sig: "tree:upload", Via: "upload"})
+			if err != nil {
+				filed <- err
+				return
+			}
+			added.Release()
+		}
+		filed <- nil
+	}()
+	for asked, over := 0, false; !over; asked++ {
+		select {
+		case err := <-filed:
+			if err != nil {
+				t.Fatal(err)
+			}
+			over = true
+		default:
+		}
+		now := s.HoldFiled(filepath.Join(s.apps(), "Demo.app"))
+		if now == nil {
+			t.Errorf("look %d says that nothing is filed", asked)
+			continue
+		}
+		unlock, err := s.lock() // as a launch step
+		if err != nil {
+			t.Fatal(err)
+		}
+		if copied(now) == "" {
+			t.Errorf("look %d: what it holds is in neither place", asked)
+		}
+		unlock()
+		now.Release()
+	}
+	for _, st := range builds {
+		_ = st.Close()
+	}
+	if left := leftovers(t, s); len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+}
+
 // The name can be taken away in two more ways: an `app remove`, and an `app add` of other files.
 func TestARemoveOrAnAddTakesNoBuildFromALaunch(t *testing.T) {
 	s := testStore(t)

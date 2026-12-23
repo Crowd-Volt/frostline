@@ -153,6 +153,9 @@ type AppCopies interface {
 	HoldCopy(ctx context.Context, dir, receipt string) (release func(), ok bool)
 	// HoldFiled is the app filed at a path of the registry now, kept until its Release; nil when there is none.
 	HoldFiled(path string) *AppAdded
+	// Signature is what the app filed at a path is by its files alone, as `app.signature` of a launch names its own; "" when it cannot be
+	// read. It reads the whole app.
+	Signature(path string) string
 }
 
 // AppRecord is what the app registry (STATE/apps) knows about one entry besides its files: who added a shared app, the identity

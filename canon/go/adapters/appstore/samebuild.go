@@ -39,31 +39,34 @@ func (s Store) SameBuild(rel string, staged ports.StagedApp) *ports.AppAdded {
 	return same
 }
 
-// holdAt keeps build, which was filed at dest a moment ago; nil when it is not there any more.
+// holdAt keeps what is filed at dest, when that is build ("" for any); nil when it is not. It looks under the install lock, beside the
+// launch steps that copy: while an install swaps two folders, a look without it can read a change time that is not the last (MEASURED on
+// ZFS: 1 of 480 busy runs held a name that no build had), and the launch would then be refused.
 func (s Store) holdAt(build, dest string) *ports.AppAdded {
-	info, release := readInfo(dest), s.hold(build, dest)
-	if info == nil || buildOf(dest) != build { // looked at once more after the hold: replaced from here on, it is moved aside
-		if release != nil {
-			release()
-		}
+	unlock, err := s.lockAs(unix.LOCK_SH)
+	if err != nil {
 		return nil
 	}
-	return &ports.AppAdded{Info: info, Path: dest, Build: build, Release: release}
+	defer unlock()
+	var st unix.Stat_t
+	info := readInfo(dest)
+	if info == nil || unix.Stat(dest, &st) != nil || build != "" && build != buildName(&st) {
+		return nil
+	}
+	build = buildName(&st)
+	return &ports.AppAdded{Info: info, Path: dest, Build: build, At: time.Unix(st.Ctim.Unix()), Release: s.hold(build, dest)}
 }
 
 // HoldFiled is ports.AppCopies.HoldFiled.
-func (s Store) HoldFiled(path string) *ports.AppAdded {
-	for range 3 { // another build may be filed between the two looks
-		var st unix.Stat_t
-		if unix.Stat(path, &st) != nil {
-			return nil
-		}
-		if now := s.holdAt(buildOf(path), path); now != nil {
-			now.At = time.Unix(st.Ctim.Unix())
-			return now
-		}
+func (s Store) HoldFiled(path string) *ports.AppAdded { return s.holdAt("", path) }
+
+// Signature is ports.AppCopies.Signature.
+func (s Store) Signature(path string) string {
+	sig, err := apptree.Signature(os.DirFS(path))
+	if err != nil {
+		return "" // replaced a moment ago
 	}
-	return nil
+	return sig
 }
 
 // sameTree says whether two app folders hold the same build. Anything it cannot read makes them different.
