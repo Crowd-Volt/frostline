@@ -21,7 +21,7 @@ class NotFinished(unittest.TestCase):
             (0, None, "it has run 1 min 40 s,"),
             (30, None, "it has run 1 min 10 s,"),
             (30, 1080.0, "it has run 50 s,"),
-            (500, None, "it has run 0 s,"),  # a clock that was set back is no negative time
+            (500, None, "it has run 0 s,"),  # never negative
         ):
             said = BB.not_finished(
                 {"started": 1000.0, "frozen_s": frozen}, paused_since, now=1100.0
@@ -73,7 +73,9 @@ class Launch(unittest.TestCase):
 
     def test_a_running_build_says_its_time(self) -> None:
         me = os.getpid()
-        said = self.warning({"kind": "build", "pid": me, "ino": CORE.SS.pidfs_inode(me)})
+        said = self.warning(
+            {"kind": "build", "pid": me, "ino": CORE.SS.pidfs_inode(me)}
+        )
         self.assertRegex(said, r"it has run 2 min [0-2] s, usually 4 to 6 minutes")
         self.assertIn("this start is slow", said)
 
