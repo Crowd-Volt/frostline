@@ -47,8 +47,8 @@ def share_the_box(host: Host, fd: int) -> float:
         return 0.0
     except OSError:
         pass
+    started = time.monotonic()
     if host.own_first_start():
-        started = time.monotonic()
         print(
             "frostline up: Frostline is updating: its own first start of the new kit is running, usually a minute; this one "
             "goes on by itself after it",
@@ -61,11 +61,11 @@ def share_the_box(host: Host, fd: int) -> float:
     if not any(host._session_device(p) is None for p, _ in host.live_sessions()):
         try:
             host._launch_lock(fd, fcntl.LOCK_SH)
-            return 0.0
+            return time.monotonic() - started
         except OSError:
             pass
     host.busy_solo_holds_box()
-    return 0.0
+    return time.monotonic() - started
 
 
 def execute(a: argparse.Namespace, host: Host) -> Result:

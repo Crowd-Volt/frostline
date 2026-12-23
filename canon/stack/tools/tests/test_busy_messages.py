@@ -11,7 +11,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import IO
+from types import SimpleNamespace
+from typing import IO, cast
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -294,6 +295,21 @@ class ADeviceBesideASoloSession(_Box):
         self.assertGreater(waited, 0)
         self.assertIn('Frostline is updating', said.getvalue())
         self.assertIn('goes on by itself', said.getvalue())
+
+    def test_every_second_waited_is_answered(self) -> None:
+        """the first start outlasts its wait and ends a moment later: the seconds of both waits, not 0"""
+        clock, asked = [1000.0], []
+
+        def lock(_fd: int, _mode: int, timeout: float = 30) -> None:
+            asked.append(timeout)
+            clock[0] += 5 if len(asked) == 3 else timeout
+            if len(asked) < 3:
+                raise BlockingIOError
+
+        host = SimpleNamespace(_launch_lock=lock, own_first_start=lambda: {'id': 'prewarm-20261223T040041-0a1b2c'}, live_sessions=list)
+        with mock.patch('time.monotonic', lambda: clock[0]), mock.patch('sys.stderr', io.StringIO()):
+            self.assertEqual(share_the_box(cast(Host, host), 0), OWN_FIRST_START_S + 5)
+        self.assertEqual(asked, [0, OWN_FIRST_START_S, 30])
 
     def test_a_first_start_that_does_not_end_is_named_and_never_ended_by_a_person(self) -> None:
         for name in ('prewarm-20261223T040041-0a1b2c', 'prewarm-order-cde0fb0d-1797278938', 'prewarm-order-again-cde0fb0d-1797278938'):

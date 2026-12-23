@@ -242,6 +242,25 @@ func TestACallMeetsASwitch(t *testing.T) {
 	}
 }
 
+// TestAnInterruptEndsTheWaitForTheNewCore is a person's Ctrl-C while an installer holds the core down: nothing was sent, so the first
+// one is enough. The front catches the signal (cmd/frostline), so nothing else would end the command.
+func TestAnInterruptEndsTheWaitForTheNewCore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	folder := t.TempDir()
+	lock := filepath.Join(folder, "core-switch.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	interrupts := make(chan os.Signal, 1)
+	interrupts <- os.Interrupt
+	client := local.Client{Socket: filepath.Join(folder, "core.sock"), Switch: lock}
+	_, err := client.Call(ctx, tapCall(), nil, local.Streams{Stderr: io.Discard}, interrupts, nil)
+	if !errors.Is(err, local.ErrInterrupted) || ctx.Err() != nil {
+		t.Fatalf("err = %v, want the interrupt, at once", err)
+	}
+}
+
 // TestAnInstallThatDidNotFinish is a call that meets a lock nobody releases: no wait, and the way out.
 func TestAnInstallThatDidNotFinish(t *testing.T) {
 	folder := t.TempDir()

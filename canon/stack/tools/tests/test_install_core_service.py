@@ -1349,9 +1349,23 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             units,
         )
         self.assertIn(
-            "user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }",
+            "user_ctl start frostline-core.service || { core_unit_left failed; return 1; }",
             units,
         )
+
+    def test_the_new_core_is_started_and_never_restarted(self) -> None:
+        """a call that waited for the switch may already be in it: a restart cut that call"""
+        units = shell_function("install_user_units")
+        self.assertNotIn("user_ctl restart frostline-core", units)
+        for before in (
+            "user_ctl daemon-reload",
+            "core_unit_left || {",
+            f"rm -f {LOCK}\n",
+        ):
+            self.assertLess(
+                units.index(before),
+                units.index("user_ctl start frostline-core.service"),
+            )
 
 
 class CoreJobsLeftAtTheHold(unittest.TestCase):
@@ -1690,6 +1704,39 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
             want = publish_rc if rc is None else rc
             self.assertEqual(done.returncode, want, done.stderr)
             return calls.read_text().splitlines()
+
+    def last_words(self, upgrade: int, by_folder: int) -> str:
+        """what the installer says of the kit it leaves: `frostline update --rollback` gives it the previous kit as a folder"""
+        start = pos("newver=$(python3 -I -c ")
+        end = INSTALL.index("; fi\n", start) + len("; fi\n")
+        script = (
+            f"UPGRADE={upgrade} KIT_DIR={by_folder} curver=9.9.9 PREFIX=$1 G= B= D= N= OKM=+\n"
+            + INSTALL[start:end]
+        )
+        with tempfile.TemporaryDirectory() as kit:
+            Path(kit, "stack").mkdir()
+            Path(kit, "stack/KIT-FILES.json").write_text('{"release": "9.9.8"}')
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script, "-", kit],
+                env=CLEAN_ENV,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        return done.stdout
+
+    def test_a_rollback_is_not_called_an_upgrade(self) -> None:
+        self.assertEqual(
+            self.last_words(1, 1),
+            "+ Went back to 9.9.8  (from 9.9.9; your apps and their data are kept)\n",
+        )
+        self.assertEqual(
+            self.last_words(1, 0),
+            "+ Upgraded from 9.9.9 to 9.9.8  (your apps and their data are kept)\n",
+        )
+        self.assertEqual(self.last_words(0, 0), "")
 
     def test_publish_ends_the_installs_own_users_first_and_runs_once(self) -> None:
         self.assertEqual(

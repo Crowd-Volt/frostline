@@ -3153,9 +3153,8 @@ if [ "$CODE_MODE" = 0 ]; then
   doit "Code Mode off (--no-code-mode)" etc_put /etc/frostline run off
 fi
 # ---- 7. the account's units: the core and the daily cleanup -----------------------------------------------------------
-# User units, in /etc/systemd/user (root's, read-only to everyone), enabled in the account's own manager. A restart drains
-# frostline-core (5 s) while systemd keeps the socket, so callers wait instead of being refused; devices are launch units of the
-# account's manager and are not touched. The units' kit path is the resolved kit (never the PREFIX link).
+# User units, in /etc/systemd/user (root's, read-only to everyone), enabled in the account's own manager. The hold stopped the old
+# core; callers wait for the new one instead of being refused; devices are launch units of the account's manager and are not touched. The units' kit path is the resolved kit (never the PREFIX link).
 install_user_units() {
   local kit f units="frostline-core.socket frostline-core.service frostline-gc.service frostline-gc.timer"
   local restart="frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service"   # with a unit file each
@@ -3205,7 +3204,9 @@ WantedBy=default.target
   core_unit_left || { rm -f /etc/frostline/core-switch.lock; user_ctl start frostline-core.socket >/dev/null 2>&1 || true; return 1; }
   rm -f /etc/frostline/core-switch.lock
   user_ctl start frostline-core.socket frostline-gc.timer || { core_unit_left failed; return 1; }
-  user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }
+  # start, never restart: the old core is gone (above), so one that runs by now is the new kit's, and it may already hold a call that
+  # waited for it (cli/local afterSwitch). A restart would cut that call.
+  user_ctl start frostline-core.service || { core_unit_left failed; return 1; }
   # the account's serve (switched on by `frostline connect`, or by `team add`) and its brokers pick up the new kit; one that
   # is off stays off
   [ -z "$restart" ] || user_ctl try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service

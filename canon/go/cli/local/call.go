@@ -73,8 +73,8 @@ func switching(lock string) (time.Time, bool) {
 	return info.ModTime(), true
 }
 
-// afterSwitch waits for the core of the kit that is going in and dials it.
-func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer) (net.Conn, error) {
+// afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
+func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
 	unfinished := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the installer again (it resumes)",
 		since.Local().Format("15:04"), ErrSwitching)
 	if time.Since(since) > switchStale {
@@ -85,6 +85,15 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 	}
 	ctx, cancel := context.WithTimeout(ctx, switchWait)
 	defer cancel()
+	interrupted, ended := false, make(chan struct{})
+	go func() {
+		defer close(ended)
+		select {
+		case <-ctx.Done():
+		case _, interrupted = <-interrupts:
+			cancel()
+		}
+	}()
 	var socket net.Conn
 	err := sampler.Until(ctx, sampler.Retry, switchLook, func(ctx context.Context) (bool, error) {
 		if _, held := switching(c.Switch); held {
@@ -97,10 +106,19 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 		}
 		return err == nil, nil
 	})
-	if err != nil || socket == nil {
+	cancel()
+	<-ended // from here on the interrupts are the call's own (watchInterrupts)
+	switch {
+	case interrupted:
+		if socket != nil {
+			_ = socket.Close()
+		}
+		return nil, ErrInterrupted
+	case err != nil || socket == nil:
 		return nil, unfinished
+	default:
+		return socket, nil
 	}
-	return socket, nil
 }
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
@@ -125,6 +143,7 @@ func StartCoreSocket(ctx context.Context) error {
 
 // Call returns the terminal server frame. The first interrupt requests
 // cancellation and the second disconnects even if the server has stopped reading.
+// While the call waits for another kit to go in, the first one ends it.
 func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -137,10 +156,10 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 	}
 	if err != nil && c.Switch != "" {
 		if since, held := switching(c.Switch); held {
-			socket, err = c.afterSwitch(ctx, since, streams.Stderr)
+			socket, err = c.afterSwitch(ctx, since, streams.Stderr, interrupts)
 		}
 	}
-	if errors.Is(err, ErrSwitching) {
+	if errors.Is(err, ErrSwitching) || errors.Is(err, ErrInterrupted) {
 		return wire.Exit{}, err
 	}
 	if err != nil {
