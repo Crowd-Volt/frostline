@@ -61,17 +61,16 @@ func (s Store) holdAt(build, dest string) *ports.AppAdded {
 func (s Store) HoldFiled(path string) *ports.AppAdded { return s.holdAt("", path) }
 
 // Signature is ports.AppCopies.Signature. Reading a large app takes a quarter of a second, and every up on a device that is up asks: what
-// was read of a build is remembered. A build that is replaced while it is read had its name before, and nobody asks for that one again.
-func (s Store) Signature(path string) string {
-	build := buildOf(path)
-	if sig := s.holds.signature(build); sig != "" {
+// was read of a build is remembered.
+func (s Store) Signature(filed *ports.AppAdded) string {
+	if sig := s.holds.signature(filed.Build); sig != "" {
 		return sig
 	}
-	sig, err := apptree.Signature(os.DirFS(path))
-	if err != nil {
-		return "" // replaced a moment ago
+	sig, err := apptree.Signature(os.DirFS(filed.Path))
+	if err != nil || buildOf(filed.Path) != filed.Build { // replaced while it was read
+		return ""
 	}
-	s.holds.sign(build, sig)
+	s.holds.sign(filed.Build, sig)
 	return sig
 }
 

@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ type fakeStore struct {
 	copies     map[string]string          // the launches' copies: folder to receipt
 	now        map[string]*ports.AppAdded // what is filed at a path
 	sig        string                     // and its signature
+	sigs       map[string]string          // or by path
 	let        []string                   // and those a launch held and let go
 	noShared   *ports.AppError
 	installErr error
@@ -41,6 +43,7 @@ type fakeStore struct {
 	marked     []string
 	entries    int // what Stage tells of a folder before it writes it: 0, nothing
 	held       int // how often HoldFiled held one
+	replaced   int // how often another build is filed while Signature reads
 	closed     bool
 }
 
@@ -67,7 +70,13 @@ func (s *fakeStore) HoldFiled(path string) *ports.AppAdded {
 	}
 	return s.now[path]
 }
-func (s *fakeStore) Signature(string) string { return s.sig }
+func (s *fakeStore) Signature(filed *ports.AppAdded) string {
+	if s.replaced > 0 {
+		s.replaced--
+		return ""
+	}
+	return cmp.Or(s.sigs[filed.Path], s.sig)
+}
 
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]

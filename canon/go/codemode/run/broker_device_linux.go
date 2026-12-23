@@ -468,6 +468,15 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 		if older, isText := reply["newer_build"].(string); op == "up" && isText {
 			out["newer_build"] = clipRunes(older, 800)
 		}
+		if at, isObject := reply["reached"].(map[string]any); op == "up" && isObject {
+			reached := projectScalars(at, []string{"run", "step", "via", "ms", "copy", "paused"})
+			for _, key := range []string{"state", "other_build", "own_copy", "newer_build"} {
+				if said, isText := at[key].(string); isText {
+					reached[key] = clipRunes(said, 800)
+				}
+			}
+			out["reached"] = reached
+		}
 		if op == "down" {
 			for k, v := range teardownReply(reply) {
 				out[k] = v

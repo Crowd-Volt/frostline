@@ -74,7 +74,7 @@ func (h *Up) outdated(rec *atStateRecord) (why, own string) {
 	if there := bundleOf(now.Info); there != app.Bundle {
 		return "", ownCopySaid(&app, there)
 	}
-	if !now.At.After(time.UnixMicro(int64(rec.Up*1e6))) || app.Signature != "" && h.Add.Store.Signature(app.Path) == app.Signature {
+	if !now.At.After(time.UnixMicro(int64(rec.Up*1e6))) || app.Signature != "" && h.Add.Store.Signature(now) == app.Signature {
 		return "", ""
 	}
 	return appName(app.Path) + " was filed again since it was launched", ""
@@ -84,7 +84,7 @@ func (h *Up) outdated(rec *atStateRecord) (why, own string) {
 // that one wants to see it at the state. A flow that starts the app anew anyway gets it, as by `relaunch --app`: taken, the app was just
 // started. Else the device keeps its build, as somebody may be in the middle of something. Never silently (reached.newer_build).
 func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.Plan, step int, took *reached) (taken bool, f *service.Failure) {
-	b := h.compare(ctx, string(c.Device))
+	b := h.compare(ctx, string(c.Device), "")
 	if b == nil {
 		return false, nil
 	}
@@ -93,7 +93,7 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 		return false, nil
 	}
 	if step < 1 || !plan.StartsAnew(b.own.Bundle) || h.State.Relaunch == nil {
-		took.NewerBuild = b.runs + b.again()
+		took.NewerBuild = b.runs + b.again(c)
 		return false, nil
 	}
 	f = h.State.relaunch(startingOwn(ctx, &b.own), c, b.name)
@@ -103,10 +103,10 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 		took.NewerBuild = b.device + " ran build " + shortSignature(b.own.Signature) + " of " + b.name + "; started " + b.filed + ", which is filed now"
 		return true, nil
 	case f.Class == service.ClassUsage && !b.dev: // no device host: its services go down with the app
-		took.NewerBuild = b.runs + "; a device takes a new build while it is up only when it was started with --dev" + b.afterDown()
+		took.NewerBuild = b.runs + "; a device takes a new build while it is up only when it was started with --dev" + b.afterDown(c)
 		return false, nil
 	case f.Class == service.ClassUsage || f.Class == service.ClassUnsupported || f.Public() == "metal-mismatch": // refused as well, before anything was touched
-		took.NewerBuild = b.runs + ", which this device cannot be given (" + f.Message + ")" + b.afterDown()
+		took.NewerBuild = b.runs + ", which this device cannot be given (" + f.Message + ")" + b.afterDown(c)
 		return false, nil
 	}
 	return false, cliFail("launch-failed", "build "+b.filed+" of "+b.name+", which is filed now, did not start on "+b.device+": "+f.Message,

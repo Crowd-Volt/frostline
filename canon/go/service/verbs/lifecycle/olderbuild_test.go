@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"frostline/api/wire"
+	domain "frostline/domain/lifecycle"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/service"
@@ -21,8 +22,10 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		again = runs + "frostline --device mia-1 down, then this up again"
 		busy  = "Runner is already running on device mia-1."
 
-		differ = `{"runs":"` + sigThen + `","filed":"` + sigNow + `","same":false}`
-		same   = `{"runs":"` + sigThen + `","filed":"` + sigThen + `","same":true}`
+		sigThird = "cccccccccccccccc"
+		other    = "mia-1 runs build aaaaaaaaaaaa of Runner, and cccccccccccc is filed as Other now; to start that one: "
+
+		same = `{"runs":"` + sigThen + `","filed":"` + sigThen + `","same":true}`
 	)
 	for name, tc := range map[string]struct {
 		device         string // "mia-1" for ""
@@ -31,8 +34,12 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		state, variant string // of the session
 		refused        string // the class of the refusal, "busy" for ""
 		want           string
+		differs        string // the signature that is filed, sigNow for "", in the field when want is given
+		folder         string // what the folder was filed as, Runner for ""
 		build          string // the answer's or refusal's field, `differ` when want is given, `same`, or none
 		ownPath        string // where the app came from, the registry for ""
+		listed         string // the registry's apps, name=display, "Runner=My Runner" for ""
+		replaced       int    // so often another build is filed while the signature is read
 		byFolder       bool   // the call gave a folder, which was filed at the app's path
 		script         bool   // a script's call: it is answered `already`
 	}{
@@ -40,6 +47,17 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		"by its folder":              {words: `{"target":"/home/mia/build/App.app"}`, byFolder: true, want: again},
 		"by its bundle id":           {words: `{"target":"dev.test.mine"}`, want: again},
 		"by its name in lower case":  {words: `{"target":"runner.app"}`, want: again},
+		"by its display name":        {words: `{"target":"my-runner"}`, want: again},
+		"by its bundle id, shouted":  {words: `{"target":"DEV.TEST.MINE"}`, want: again},
+		"by a part of its name":      {words: `{"target":"runn"}`, want: again},
+		"by its name, spaced":        {words: `{"target":"Run ner"}`, script: true, want: runs + "d.down(), then this up again"},
+		"by a name two apps have":    {words: `{"target":"my runner"}`, listed: "Runner=My Runner,Other=My Runner", script: true, want: runs + "d.down(), then this up again"},
+		"by a name that is gone":     {words: `{"target":"runner"}`, listed: "Shop=Shop", want: again},
+		"its other checkout":         {words: `{"target":"Other"}`, listed: "Runner=My Runner,Other=My Runner", script: true, want: other + "d.down(), then this up again", differs: sigThird},
+		"its other checkout, --dev":  {words: `{"target":"Other"}`, listed: "Runner=My Runner,Other=My Runner", variant: "device", want: other + "frostline --device mia-1 relaunch --app Other", differs: sigThird},
+		"its other checkout, a path": {words: `{"target":"/home/mia/two/Other.app"}`, byFolder: true, folder: "Other", script: true, want: other + "d.down(), then this up again", differs: sigThird},
+		"replaced while it is read":  {replaced: 2, want: again},
+		"replaced again and again":   {replaced: 3},
 		"with --dev":                 {variant: "instantnav+device", want: runs + "frostline --device mia-1 relaunch --app Runner"},
 		"without --device":           {device: soloKey, want: strings.NewReplacer("mia-1 runs", "the device runs", "--device mia-1 ", "").Replace(again)},
 		"a script":                   {script: true, want: runs + "d.down(), then this up again"},
@@ -48,6 +66,8 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		"a script, the same build":   {script: true, sig: sigThen, build: same},
 		"another app has the name":   {filed: "dev.test.other"},
 		"another app was asked for":  {words: `{"target":"Shop"}`},
+		"one that is filed too":      {words: `{"target":"Shop"}`, listed: "Runner=My Runner,Shop=Shop"},
+		"Apple's own app":            {words: `{"target":"settings"}`},
 		"the session has ended":      {state: "ended"},
 		"refused for something else": {refused: "usage"},
 		"no copy is recorded":        {ownPath: "/usr/lib/Preferences.app"},
@@ -60,11 +80,31 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 				return value
 			}
 			store := filedAs(or(tc.filed, mine.Bundle), 200)
-			store.sig = or(tc.sig, sigNow)
+			store.sig, store.replaced = or(tc.sig, sigNow), tc.replaced
 			w, h := buildWorld(t, store)
+			var apps []domain.App
+			for row := range strings.SplitSeq(or(tc.listed, "Runner=My Runner"), ",") {
+				name, display, _ := strings.Cut(row, "=")
+				bundle := map[bool]string{true: mine.Bundle, false: "dev.test." + strings.ToLower(name)}[display == "My Runner"]
+				apps = append(apps, domain.App{Name: name, Display: display, BundleID: &bundle, Path: "/state/apps/" + name + ".app"})
+			}
+			h.Apps = func() ([]domain.App, error) { return apps, nil }
+			if store.now != nil {
+				for _, name := range []string{"Other", "Shop"} {
+					at := *store.now[mine.Path]
+					at.Path = "/state/apps/" + name + ".app"
+					if name == "Shop" {
+						shop := "dev.test.shop"
+						at.Info = &domain.AppInfo{BundleID: &shop}
+					}
+					store.now[at.Path] = &at
+				}
+				store.sigs = map[string]string{"/state/apps/Other.app": sigThird}
+			}
 			key := or(tc.device, "mia-1")
 			app := appOf(mine.Bundle, sigThen)
 			app["dir"], app["receipt_sha256"], app["source"] = mine.Copy, mine.Receipt, or(tc.ownPath, mine.Path)
+			app["display"] = "My Runner"
 			w.put(key, rec("live", map[string]any{"device": key, "app": app, "state": or(tc.state, "ready"), "variant": tc.variant}))
 			h.Runtime = &fake.Runtime{BootFn: func(ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
 				if tc.script {
@@ -76,6 +116,7 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 			if tc.byFolder {
 				own := mine
 				own.Filed = "filed-now"
+				own.Path = "/state/apps/" + cmp.Or(tc.folder, "Runner") + ".app"
 				ctx = startingOwn(ctx, &own)
 			}
 			var out strings.Builder
@@ -106,6 +147,7 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 					t.Fatalf("%+v", reply.Err)
 				}
 			}
+			differ := `{"runs":"` + sigThen + `","filed":"` + cmp.Or(tc.differs, sigNow) + `","same":false}`
 			field := cmp.Or(tc.build, map[bool]string{true: differ}[tc.want != ""])
 			if got := saidBuild(t, &reply); got != field {
 				t.Fatalf("build %s\nwant  %s", got, field)

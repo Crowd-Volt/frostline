@@ -297,22 +297,27 @@ func TestHoldFiledKeepsWhatIsFiledNow(t *testing.T) {
 	}
 }
 
-// Every up on a device that is up asks for the signature of what is filed: a build is read once, and the next one filed there anew.
+// Every up on a device that is up asks for the signature of what is filed: a build is read once, the next one filed there anew, and one
+// that was replaced before it was read has none.
 func TestTheSignatureOfABuildIsReadOnce(t *testing.T) {
 	s := testStore(t)
-	first := upload(t, s, "first")
-	first.Release()
-	sig := s.Signature(first.Path)
-	if err := os.WriteFile(filepath.Join(first.Path, "Demo"), []byte("tsrif"), 0o600); err != nil { // no build of the registry is written into
+	upload(t, s, "first").Release()
+	path := filepath.Join(s.apps(), "Demo.app")
+	first := s.HoldFiled(path)
+	defer first.Release()
+	sig := s.Signature(first)
+	if err := os.WriteFile(filepath.Join(path, "Demo"), []byte("tsrif"), 0o600); err != nil { // no build of the registry is written into
 		t.Fatal(err)
 	}
-	if again := s.Signature(first.Path); sig == "" || again != sig {
+	if again := s.Signature(first); sig == "" || again != sig {
 		t.Fatalf("read %q, then %q", sig, again)
 	}
 	upload(t, s, "second").Release()
-	second := s.Signature(first.Path)
-	if second == "" || second == sig {
-		t.Fatalf("the next build has %q, the one before %q", second, sig)
+	second := s.HoldFiled(path)
+	defer second.Release()
+	next := s.Signature(second)
+	if next == "" || next == sig || s.Signature(first) != sig {
+		t.Fatalf("the next build has %q, the one before %q", next, sig)
 	}
 	for n := range 2 * maxSigned {
 		s.holds.sign(fmt.Sprint("build ", n), "a")
@@ -320,10 +325,10 @@ func TestTheSignatureOfABuildIsReadOnce(t *testing.T) {
 	if kept := len(s.holds.signed); kept > maxSigned {
 		t.Fatalf("%d signatures are kept", kept)
 	}
-	if got := s.Signature(first.Path); got != second {
-		t.Fatalf("read %q anew, not %q", got, second)
+	if got := s.Signature(second); got != next {
+		t.Fatalf("read %q anew, not %q", got, next)
 	}
-	if got := s.Signature(filepath.Join(s.apps(), "None.app")); got != "" {
-		t.Fatalf("nothing is filed there, and it has %q", got)
+	if got := s.Signature(first); got != "" || s.holds.signature(first.Build) != "" {
+		t.Fatalf("another build is filed there, and the one before it has %q", got)
 	}
 }
