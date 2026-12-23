@@ -25,9 +25,12 @@ type savedWebGL struct {
 	rows map[string]bool
 	runs map[string]bool // a run folder's launch: whether it has WebGL; a run not here cannot be read
 	bare string          // the unit of a launch without iOS's shared cache
+	deaf string          // the run folder of a launch whose launcher ignored WebGL
 }
 
 func (s *savedWebGL) LaunchUncached(unit string) bool { return s.bare != "" && unit == s.bare }
+
+func (s *savedWebGL) LaunchIgnoredWebGL(run string) bool { return s.deaf != "" && run == s.deaf }
 
 func (s *savedWebGL) WebGLSetting(id string) (lifecycle.WebGLSetting, bool) {
 	on, found := s.rows[id]
@@ -220,22 +223,35 @@ func TestStatusSaysWebGLIsOffInALaunchWithoutTheSharedCache(t *testing.T) {
 	}
 }
 
-func TestUpSaysWebGLIsOffInALaunchWithoutTheSharedCache(t *testing.T) {
+// `up` says of a launch what `status` says: off and why, when the launch has no WebGL although it was asked for.
+func TestUpSaysWhyWebGLIsOff(t *testing.T) {
 	t.Parallel()
+	record := strings.Replace(learnedRecord, `"run"`, `"unit":"u1","run"`, 1)
 	for name, c := range map[string]struct {
-		phases map[string]any
-		off    bool
+		gl            savedWebGL
+		refused, line string
 	}{
-		"without the cache": {map[string]any{"cache_admitted": false}, true},
-		"with the cache":    {map[string]any{"cache_admitted": true}, false},
-		"not known":         {map[string]any{"cache_admitted": nil}, false},
+		"with WebGL":        {savedWebGL{runs: map[string]bool{"/s/runs/r1": true}}, "", "on, saved"},
+		"without the cache": {savedWebGL{runs: map[string]bool{"/s/runs/r1": true}, bare: "u1"}, "no-shared-cache", "off in this launch: iOS runs without"},
+		"without WebKit":    {savedWebGL{runs: map[string]bool{"/s/runs/r1": false}, deaf: "/s/runs/r1"}, "no-webkit", "off in this launch: this app does not link WebKit"},
+		"not readable":      {savedWebGL{}, "", "on, saved"},
 	} {
-		answer := sayRefusedWebGL(map[string]any{"webgl": map[string]any{"on": true, "by": "set"}, "phases": c.phases})
-		if line := webglLine(answer); strings.Contains(line, "off in this launch: iOS runs without") != c.off || strings.Contains(line, "on, saved") == c.off {
-			t.Errorf("%s: %q", name, line)
+		c.gl.rows = map[string]bool{"com.example.a": true}
+		reads := Reads{WebGL: &c.gl}
+		answer := reads.sayRefusedWebGL(t.Context(), appRecord{doc: record}, "", map[string]any{"ok": true, "webgl": map[string]any{"on": true, "by": "set"}})
+		if line := webglLine(answer); !strings.Contains(line, c.line) {
+			t.Errorf("%s: up says %q", name, line)
+		}
+		body, said := (&Status{Reads: reads}).withWebGL([]byte(`{}`), []byte(record))
+		if c.refused != "" && (!strings.Contains(string(body), `"refused":"`+c.refused+`"`) || strings.Contains(string(body), "next_up") || !strings.HasPrefix(said, c.line)) {
+			t.Errorf("%s: status says %s %q", name, body, said)
+		}
+		if _, gl, _ := reads.webglOf([]byte(record)); gl.Missing() {
+			t.Errorf("%s: a relaunch would start the device again", name)
 		}
 	}
-	if answer := sayRefusedWebGL(map[string]any{"phases": map[string]any{"cache_admitted": false}}); answer["webgl"] != nil {
+	reads := Reads{WebGL: &savedWebGL{runs: map[string]bool{"/s/runs/r1": false}, deaf: "/s/runs/r1"}}
+	if answer := reads.sayRefusedWebGL(t.Context(), appRecord{doc: record}, "", map[string]any{"ok": true}); answer["webgl"] != nil {
 		t.Errorf("an app without WebGL: %v", answer)
 	}
 }

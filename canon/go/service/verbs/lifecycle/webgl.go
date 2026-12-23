@@ -90,19 +90,26 @@ func (r *Reads) webglOf(session []byte) (setting lifecycle.WebGLSetting, device 
 	if on && r.WebGL.LaunchUncached(doc.Unit) {
 		device = device.WithoutCache()
 	}
+	if known && !on && setting.On && r.WebGL.LaunchIgnoredWebGL(doc.Run) {
+		device = device.WithoutWebKit()
+	}
 	return setting, device, true
 }
 
-// sayRefusedWebGL is the answer of an `up` whose launch was started with WebGL and runs without iOS's shared cache: `webgl` says
-// that it is off, not what was saved for the app.
-func sayRefusedWebGL(answer map[string]any) map[string]any {
-	gl, ok := answer["webgl"].(map[string]any)
-	phases, _ := answer["phases"].(map[string]any)
-	if cached, known := phases["cache_admitted"].(bool); !ok || gl["on"] != true || !known || cached {
+// sayRefusedWebGL is the answer of an `up` whose launch was asked for WebGL and has it off all the same: `webgl` and `webgl_note` say
+// what `status` says of it, not what was saved for the app.
+func (r *Reads) sayRefusedWebGL(ctx context.Context, sessions DownSessions, device string, answer map[string]any) map[string]any {
+	if ok, _ := answer["ok"].(bool); !ok || sessions == nil {
 		return answer
 	}
-	answer["webgl"] = map[string]any{"on": false, "by": gl["by"], "refused": lifecycle.WebGLNoSharedCache}
-	answer["webgl_note"] = lifecycle.WebGLOffNoCache + "."
+	raw, found, err := sessions.Get(ctx, cmp.Or(str(answer, "device"), device, soloKey))
+	if err != nil || !found {
+		return answer
+	}
+	if _, gl, has := r.webglOf(raw); has && gl.Refused != "" {
+		answer["webgl"] = map[string]any{"on": false, "by": gl.By, "refused": gl.Refused}
+		answer["webgl_note"] = gl.Why() + "."
+	}
 	return answer
 }
 

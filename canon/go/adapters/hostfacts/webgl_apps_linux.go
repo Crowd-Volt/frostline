@@ -121,6 +121,19 @@ func (a WebGLApps) LaunchWebGL(run string) (on, known bool) {
 	return bytes.HasPrefix(head, []byte(webGLLaunchLine)) || bytes.Contains(head, []byte("\n"+webGLLaunchLine)), true
 }
 
+// webGLIgnoredLine is the launcher's line, on its stderr, for a launch that was asked for WebGL and has no WebKit bridge
+// (launch.py webgl_decision): the app does not link WebKit itself.
+const webGLIgnoredLine = "frostline: variant webgl ignored:"
+
+// LaunchIgnoredWebGL reads the launcher's stderr of the run (run/launch.stderr) by LaunchWebGL's rules.
+func (a WebGLApps) LaunchIgnoredWebGL(run string) bool {
+	if !inRuns(a.State, run) {
+		return false
+	}
+	said, err := readDeviceFile(context.Background(), a.State, a.UID, filepath.Join(run, "run", "launch.stderr"), maxRunRecordBytes)
+	return err == nil && (bytes.HasPrefix(said, []byte(webGLIgnoredLine)) || bytes.Contains(said, []byte("\n"+webGLIgnoredLine)))
+}
+
 // cacheMark begins the runner's word, in the controller's app.stderr, for what became of iOS's shared cache in a launch
 // (runtime/app-runner/run.py, preparation_stage); "admitted" is the one that has it.
 const cacheMark = `"stage": "dyld-cache-`

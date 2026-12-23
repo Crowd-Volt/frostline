@@ -417,7 +417,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
 		}
-		return h.answerUp(c, started, h.withPressure(ctx, answer))
+		return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, tgt.Device, answer)))
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -455,7 +455,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)
 	}
-	return h.answerUp(c, started, h.withPressure(ctx, answer))
+	return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, key, answer)))
 }
 
 // leaveLine ends an `up --queue` launch whose caller went away before the launch was granted its slot, while it staged or waited in
@@ -610,7 +610,7 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 
 // answerUp is `up`'s answer, worded for where the call came from.
 func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
-	return h.answerLaunch(c, "up", started, sayRefusedWebGL(res), func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
+	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
 }
 
 const mcpInstall = "frostline mcp install"
