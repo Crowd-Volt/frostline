@@ -1,5 +1,9 @@
 # Cutting a release from public main
 
+> **Agents, read this before any command on this page.** The GitHub login on the build machine is the maintainer's own.
+> An approval given with it from there proves nothing about a person. No agent ever approves a release run, starts one
+> without the word of the person who owns the release, or changes the rules of the `release` environment.
+
 A release of this repository is built from a commit of its `main` on the box. The box checks it and uploads it as an
 unsigned draft. A GitHub Actions workflow then checks the draft again, signs it and publishes it. No other repository is
 involved, and the box holds no right to sign.
@@ -7,13 +11,31 @@ involved, and the box holds no right to sign.
 | Tool | Where it runs | What it does |
 | --- | --- | --- |
 | `canon/ci/release_cut.py` | the box, as the release user | runs every check; with `--go`, uploads an **unsigned draft** |
-| `canon/ci/release_proof.py` | the box | writes the proof receipt. **For now a stub that refuses.** |
+| `canon/darling/pack_source.py` | the box | packs the source of the Darling core and names it in the kit |
+| `canon/ci/release_proof.py` | the box | puts the results of the checks into one receipt; it runs no check |
 | `.github/workflows/release-sign.yml` → `canon/ci/release_publish.py` | GitHub Actions, `release` environment | checks the draft again from scratch, signs `SHA256SUMS` last, publishes, reads back |
 | `canon/ci/release_checks.py` | both | the shared checks |
 | `canon/ci/release_sign.py` | the workflow | asks Azure Key Vault for the signature; `check` compares the vault key with `release-key.pub` |
 
 The signature is ES256 over the SHA-256 of `SHA256SUMS`, written in DER. Users check it with
 `openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS`.
+
+## Two numbers
+
+A release has two numbers, and they are not the same:
+
+- **The tag**, `vX.Y.Z`, is the version people read: v0.2.0, then v0.3.0.
+- **The kit's number** is in the names of the files: `frostline-kit-canon4.38.48.tar`, `install-canon4.38.48.sh`,
+  `frostline-sample-paritylab-canon4.38.48.tar.gz`. The next kit is 4.38.49, whatever the tag says.
+
+The installer reads its number out of its own file name. An installed Frostline compares it with its own number, and
+refuses a lower one as an older release. The kits before v0.1.0 already had numbers from 4 on. So a kit named after the
+tag, `canon0.3.0`, would be older than the 4.38.48 that everybody has: no one could update to it, and the release could
+not be repaired afterwards.
+
+That is why the kit's number only ever goes up. It is the `release` in `canon/darling/series-at.json` (step 1). Both tools
+read it from the commit, demand it in every file name and every identity file of the kit, and refuse a release whose
+number is not above the highest one published so far.
 
 ## Who runs what
 
@@ -34,12 +56,17 @@ which code, trust anchors or account a tool would use. The tool runs `/usr/bin/g
 `/usr/bin/openssl` and `/usr/bin/python3` with an environment built from an allowlist: `PATH=/usr/bin:/bin`, `HOME`,
 `LANG`, and `GH_TOKEN` when it is set. git runs without system or user config, without fsmonitor and without hooks.
 
-The proof (step 3) installs the kit with `sudo`, so it needs an account that may use sudo. Nothing in the release needs
-root after that.
+**In GitHub: the release environment.** Somebody starts the `release-sign` workflow from `main`. Before the job runs, the
+`release` environment's required reviewer approves it. Only a job in that environment can act as the Azure identity that
+may sign. No tool here asks who started the run or who approved it. Two forms work, and the environment's rule
+`prevent_self_review` must fit the one in use:
 
-**In GitHub: the release environment.** A maintainer starts the `release-sign` workflow from `main`. Before the job
-runs, the `release` environment's required reviewer (the founder) approves it. Only a job in that environment can act as
-the Azure identity that may sign.
+- **One person does both**, in the browser: starts the run and approves it. `prevent_self_review` is `false`.
+- **Another account starts it**, and the reviewer approves it in the browser. `prevent_self_review` can be `true`.
+
+A run started with the login of the build machine counts as started by the owner of that login. With
+`prevent_self_review` set, that person cannot approve it. In either form the approval is the one step that a person has to
+do themselves, in the browser. An approval sent with a login that agents can use is not one.
 
 ## Signing: GitHub OIDC to Azure Key Vault
 
@@ -77,13 +104,13 @@ The subject must equal the `sub` claim of the run's token **byte for byte**, and
 and name are spelt in the claim as GitHub spells them, so confirm the case from a run before relying on the credential. A
 mismatch fails closed: Azure refuses the login and nothing is signed.
 
-The GitHub side, for a repository admin. The `release` environment admits `main` only, and its reviewer cannot be the
-person who started the run:
+The GitHub side, for a repository admin. The `release` environment admits `main` only. Fill in `prevent_self_review` for
+the form in use ("Who runs what"):
 
 ```sh
 repo=<owner>/<repo>
 gh api -X PUT "repos/$repo/environments/release" --input - <<'JSON'
-{"prevent_self_review": true, "reviewers": [{"type": "User", "id": <reviewer-user-id>}],
+{"prevent_self_review": <true or false>, "reviewers": [{"type": "User", "id": <reviewer-user-id>}],
  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
 JSON
 gh api -X POST "repos/$repo/environments/release/deployment-branch-policies" -f name=main -f type=branch
@@ -97,8 +124,9 @@ gh variable set FROSTLINE_RELEASE_VAULT --env release -R "$repo" --body <vault-n
 **Who can sign, then.** These are the only paths to a signature:
 
 - a `release-sign` run on `main` that the reviewer approves;
-- anyone who can change that: a repository admin can change the environment's rules, and a change to the workflow reaches
-  `main` only through a reviewed pull request;
+- anyone who can change that: a repository admin can change the environment's rules or approve for the reviewer, and the
+  login on the build machine is an admin's (see the first lines of this page). A change to the workflow reaches `main` only
+  through a reviewed pull request;
 - an Azure principal that can create role assignments on the vault.
 
 The workflow's job has `id-token: write` and `contents: write`, and nothing else. Its actions are pinned by commit.
@@ -131,58 +159,78 @@ Two locks hold, and both must open:
   workflow both refuse. Opening it is a reviewed pull request that sets it to `None`.
 - **The box lock.** `release_cut.py --go` also refuses unless `FROSTLINE_RELEASE_GO_UNLOCKED=1` is set in the release shell.
 
-Each of these blocks a release. They are not caveats:
+Before the first release, both of these must be done. They are not caveats:
 
-1. **`release_check.py`, ported** (not written yet). The private release path's checks of the kit (its release mark, its core record and the
-   series it was built from) must run on the assets, in both tools, and refuse in the same way.
-2. **The proof receipt.** `release_proof.py` is a stub: it refuses and writes no receipt. The runner it describes must be
-   written and measured on the box first. Without a receipt, `release_cut.py --go` and the workflow both refuse, and so
-   does a receipt for another commit, another `SHA256SUMS` or a failed check. The format:
+1. **The review of these tools.** The code lock stays until the person who owns the release has read them.
+2. **The Azure and GitHub setup above.** The first signing run checks it end to end. If the vault key is not
+   `release-key.pub`, openssl refuses the signature and nothing is uploaded.
 
-   ```json
-   {"format": "frostline-release-proof/1", "commit": "<40 hex>", "sums_sha256": "<64 hex>",
-    "time": "YYYY-MM-DDTHH:MM:SSZ", "result": "pass",
-    "checks": [{"name": "install", "command": ["..."], "rc": 0, "ok": true},
-               {"name": "up-settings", ...}, {"name": "tap", ...}, {"name": "down", ...}]}
-   ```
+## What a release has to pass
 
-   The receipt is `PROOF-RECEIPT.json` in the assets folder. It is uploaded with the draft and published with the
-   release. `SHA256SUMS` cannot list it, because the receipt names the digest of `SHA256SUMS`.
-3. **The input pins** (not written yet). Both tools must refuse unless the kit core's `input_pins` equal the pins this repository holds at the
-   commit being released.
-4. **The Azure and GitHub setup above** (not done yet: root runs it after review). The first signing run checks it end to
-   end. If the vault key is not `release-key.pub`, openssl refuses the signature and nothing is uploaded.
+The tools check the files themselves: the kit's number, its contents, its claim, its core's patches and inputs, its
+source archive, private words, the signature. What they cannot check is that the kit works. That is this table. Each row is
+run by its own script on the machine it needs, on **the files of the release** and not on an earlier build:
+
+| Row | What has to work |
+| --- | --- |
+| `first-install` | the install line on an empty machine |
+| `update-little-room` | an update from the last release with too little room: it says so and changes nothing |
+| `update-much-room` | an update from the last release with room |
+| `update-while-in-use` | the same while somebody starts a device |
+| `rollback` | back to the last release after the update |
+| `settings` | `frostline up settings`, a tap, `frostline down` |
+| `react-native` | a React Native app starts and answers taps |
+| `https-page` | a web page over HTTPS, in many starts |
+| `xctest` | a logic, a hosted and a UI test through `frostline test xctest` |
+| `prebuilt-fit` | every prebuilt part of the kit fits the sources beside it |
+
+`release_proof.py` puts the results into `PROOF-RECEIPT.json` (step 3). It refuses a row that is missing, failed, or ran on
+other files. Without the receipt, `release_cut.py --go` and the workflow both refuse. The receipt is uploaded with the
+draft and published with the release, so its commands name no machine, person or home folder. `SHA256SUMS` cannot list it,
+because the receipt names the digest of `SHA256SUMS`.
+
+The receipt says what somebody ran. It is not proof against somebody who writes a false row.
 
 ## One release, step by step
 
-1. **Claim the version.** Open a pull request that writes the release claim for the commit it releases, then merge it:
+1. **Claim the number.** Open a pull request that writes the kit's next number, and nothing else, then merge it:
 
    ```sh
-   python3 canon/darling/core_public.py series-at --release X.Y.Z --private-commit "$(git rev-parse origin/main)"
+   python3 canon/darling/core_public.py series-at --release 4.38.49 --private-commit "$(git rev-parse origin/main)"
    ```
 
-   The field keeps its old name (`private_commit`). For a public cut it names the public main commit the claim was written
-   on. The kit build reads the claim, and both tools refuse a kit whose claim is not the `series-at.json` of the commit
-   being released.
-2. **Build on the box**, from a clean checkout of that commit, in the capped device slice
+   This is the kit's number, not the tag's version ("Two numbers"). `private_commit` keeps its old name: for a public
+   release it names the commit of `main` the claim was written on. The record pins every core patch and the scripts that
+   build the core. If one of them changes on `main` afterwards, the core build refuses the old claim: write a new one.
+2. **Build on the box**, from a clean checkout of the commit to release, in the capped device slice
    ([canon/docs/DEV-BOX.md](../docs/DEV-BOX.md)). Put `ASSETS` outside the checkout. [BUILDING.md](../../BUILDING.md)
-   lists the inputs.
+   section 5 has the commands for the core and lists the inputs.
 
    ```sh
-   bash canon/stack/kit/build.sh --inputs INPUTS.json --out ASSETS --release X.Y.Z
-   mv ASSETS/frostline-kit-canon4.12.tar ASSETS/frostline-kit-X.Y.Z.tar && mv ASSETS/install.sh ASSETS/install-X.Y.Z.sh
-   python3 canon/stack/kit/pin_kit.py ASSETS/install-X.Y.Z.sh ASSETS/frostline-kit-X.Y.Z.tar
+   # after core_public.py compose, build and record, and before anything in CORE is removed
+   python3 canon/darling/pack_source.py --core CORE --assets ASSETS
+   bash canon/stack/kit/build.sh --inputs INPUTS.json --out ASSETS --release X.Y.Z      # the kit's number
+   mv ASSETS/frostline-kit-canon4.12.tar ASSETS/frostline-kit-canonX.Y.Z.tar
+   mv ASSETS/install.sh ASSETS/install-canonX.Y.Z.sh
+   python3 canon/stack/kit/pin_kit.py ASSETS/install-canonX.Y.Z.sh ASSETS/frostline-kit-canonX.Y.Z.tar
    ```
+
+   The source archive comes first, because the kit names it with its sha256 (`stack/SOURCE-OFFER.json`). `pack_source.py`
+   refuses when the checkout is not the one the core was built from.
 
    `build.sh --release` refuses unless the checkout is clean (nothing changed or untracked). It checks again after the
    seal and after the kit is built. `make_kit412.py` checks the tree itself before it writes the kit's build record
    (`stack/KIT-RELEASE.json`: `build_commit`, `build_tree_clean`), so the environment alone never makes a kit "clean". A
    release kit is an uncompressed `.tar`; do not pass `--zstd`. Then add the sample app
-   (`frostline-sample-paritylab-X.Y.Z.tar.gz`), the Darling source tarball and CanvasKit, and write `SHA256SUMS` over every
-   file in `ASSETS`.
-3. **Prove it on the box.** `python3 canon/ci/release_proof.py --commit SHA --assets ASSETS` installs the kit, runs
-   `frostline up settings`, a tap and `frostline down` in the device slice, and writes `ASSETS/PROOF-RECEIPT.json`.
-   (Not yet: the stub refuses. See "Before a release is unlocked".)
+   (`frostline-sample-paritylab-canonX.Y.Z.tar.gz`) and CanvasKit, and write `SHA256SUMS` over every file in `ASSETS`.
+3. **Prove it.** Run the table ("What a release has to pass") on these files, and write one object for each row into
+   `ROWS.json`, as `release_proof.py --help` describes it. Then:
+
+   ```sh
+   python3 canon/ci/release_proof.py --commit SHA --assets ASSETS --rows ROWS.json
+   ```
+
+   It writes `ASSETS/PROOF-RECEIPT.json`, or says which row does not hold.
 4. **Dry run, then upload the draft**, as the release user, from the clean clone:
 
    ```sh
@@ -206,18 +254,26 @@ Each of these blocks a release. They are not caveats:
      as free;
    - `SHA256SUMS` lists exactly the folder's files (all but itself and the receipt), with their digests, and its own
      sha256 is `--expect-sums`. A `SHA256SUMS.sig` in the folder is refused, and so is anything that is not a regular file;
-   - there is exactly one kit, `frostline-kit-X.Y.Z.tar`, one installer pinned to it, and the sample;
+   - the kit's number, which `series-at.json` at the commit claims, is above every published one ("Two numbers");
+   - there is exactly one kit, `frostline-kit-canonX.Y.Z.tar`, one installer pinned to it, and the sample, all three with
+     that number;
    - the kit holds only regular files, directories and hard links to a file listed before them. Every member is under
      `./`, with one member per path, also after normalising. The kit is unpacked once, and its content digest is
      recomputed from those files and must equal `KIT-FILES.json`'s list and digest, `core.json`'s and `KIT-VERSION.json`'s.
      Its claim and build record are read from the unpacked tree, and must match `series-at.json` at the commit, name the
-     commit, and record a clean tree;
-   - with `--go`, the proof receipt names this commit and this `SHA256SUMS`, and records every check passed;
+     commit, and record a clean tree. All four identity files claim the same number, and none is marked as no release;
+   - the kit's core was built from the commit's own patches, in their order, and from its pinned inputs. Both are read from
+     the commit with git and compared with what the kit records;
+   - the release ships exactly the source archive the kit names, with its sha256 and size. The archive is the source of this
+     core (its commit and patch order), and holds no hash of an Apple file that the core's binaries do not hold;
+   - with `--go`, the proof receipt names this commit and this `SHA256SUMS`, and every row of the table passed on them;
    - the scrub gate finds no word in any file, the receipt, the notes or the title.
 
    With `--go`, it checks the tag again, makes a draft prerelease targeting the commit with every file and the receipt,
    and no signature, and reads the draft back. It prints the digest to give the workflow.
-5. **Sign and publish.** Start the workflow from `main`, then the reviewer approves it in the `release` environment:
+5. **Sign and publish.** This is the step that others see. **No agent approves this run, and none starts it without the word
+   of the person who owns the release.** Start the workflow from `main`, in the browser or with this command. Then the
+   reviewer approves it, in the browser, in the `release` environment:
 
    ```sh
    gh workflow run release-sign.yml -R <owner>/<repo> --ref main -f tag=vX.Y.Z -f sums_sha256=DIGEST
@@ -228,8 +284,7 @@ Each of these blocks a release. They are not caveats:
    - the repository is the pinned one, the tag does not exist, and the release is a draft prerelease;
    - the draft targets a full commit on `main`, and has the release's title and no signature;
    - it downloads every file of the draft into a fresh 0700 folder, and GitHub's digest of each must be the bytes;
-   - every check of step 4 runs again on those files: `SHA256SUMS` against `DIGEST`, the kit's members and content
-     digest, its claim against the commit, and the receipt;
+   - every check of step 4 on the files runs again on them, the kit's number and the receipt included;
    - the scrub runs with the word list from the environment's secret.
 
    Then, signing last:
@@ -254,5 +309,5 @@ Until 12-21 a release went through three steps:
 3. `release_public.sh` copied the signed release to this repository, tagged on an export of that commit.
 
 Now there is one repository, one build on the box, and one signing run in GitHub Actions. The export and the copy step are
-gone, and so is signing on a VM. The lab canary's stages (board, native gates, chain) are not part of these tools yet.
-Until they are, step 3 is where a release is proven, and the PR states what it ran.
+gone, and so is signing on a VM. The lab canary is gone too: the table in "What a release has to pass" is where a release
+is proven.

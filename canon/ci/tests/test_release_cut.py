@@ -104,8 +104,8 @@ class Cut(unittest.TestCase):
     # F3: --go is locked twice, needs --expect-sums, and needs the receipt of these SHA256SUMS
 
     def test_go_is_locked_by_the_code_and_by_the_environment(self) -> None:
-        with patch.object(C, 'LOCKED', 'release_check.py is not ported'):
-            self.refused('release_check.py is not ported')
+        with patch.object(C, 'LOCKED', 'not reviewed yet'):
+            self.refused('not reviewed yet')
         self.assertEqual(self.world.calls, [], 'the lock refuses before anything runs')
         os.environ.pop(R.UNLOCK)
         self.refused('--go is locked')
@@ -270,7 +270,7 @@ class Cut(unittest.TestCase):
         a = self.assets
         for tree, mark, why in ((dict(a.tree, series_at='d' * 40), a.mark, 'series_at'),
                                 (a.tree, dict(a.mark, build_commit='d' * 40), 'build_commit'),
-                                (a.tree, {'release': 'canon1.2.3', 'build_tree_clean': True}, 'build_commit'),
+                                (a.tree, {'release': 'canon4.5.6', 'build_tree_clean': True}, 'build_commit'),
                                 (a.tree, dict(a.mark, build_tree_clean=False), 'build_tree_clean'),
                                 (a.tree, dict(a.mark, build_tree_clean='true'), 'build_tree_clean'),
                                 (a.tree, None, 'has no stack/KIT-RELEASE.json')):
@@ -278,6 +278,89 @@ class Cut(unittest.TestCase):
                 a.write_kit(tree=tree, mark=mark)
                 a.write_sums()
                 self.refused(why)
+
+    def test_a_kit_that_is_not_everywhere_this_release_is_refused(self) -> None:
+        a = self.assets
+        for tree, mark, why in ((a.tree, dict(a.mark, not_a_release='a trial'), 'not a release kit'),
+                                (a.tree, dict(a.mark, release=None), 'does not claim canon4.5.6 in every identity file'),
+                                (a.tree, dict(a.mark, release='canon1.2.3'), 'does not claim canon4.5.6'),
+                                (dict(a.tree, not_a_release='a trial'), a.mark, 'makes no release claim of 4.5.6'),
+                                (dict(a.tree, release='4.5.5'), a.mark, 'makes no release claim of 4.5.6'),
+                                (dict(a.tree, series_release='4.5.5'), a.mark, 'the kit claims 4.5.5')):
+            with self.subTest(why=why, mark=mark):
+                a.write_kit(tree=tree, mark=mark)
+                a.write_sums()
+                self.refused(why)
+
+    # the two numbers: a kit's number only ever goes up, whatever the tag says
+
+    def test_a_kit_number_not_above_the_newest_released_one_is_refused(self) -> None:
+        for released in ('4.5.6', '4.5.7', '4.5.10', '5.0', '10.0.0'):
+            with self.subTest(released=released):
+                self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon%s.tar' % released
+                self.refused('the kit number 4.5.6 is not above %s' % released)
+        self.world.listed[0]['assets'][0]['name'] = 'install-canon4.5.7.sh'   # the installer alone is enough to know it
+        self.refused('is not above 4.5.7')
+        for released in ('4.5.5', '4.5', '4.4.99', '3.99.99'):
+            with self.subTest(released=released):
+                self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon%s.tar' % released
+                self.assertEqual(self.cut(go=False)[0], 0)
+
+    def test_the_public_version_is_no_kit_number(self) -> None:
+        """what this repository's first plan did: a kit labelled with the tag's 0.3.0 sorts below 4.38.48"""
+        self.world.series['release'] = '0.3.0'
+        self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon4.38.48.tar'
+        self.refused('the kit number 0.3.0 is not above 4.38.48')
+
+    def test_the_releases_must_be_readable_and_a_draft_does_not_count(self) -> None:
+        self.world.listed.append({'draft': True, 'assets': [{'name': 'frostline-kit-canon9.9.9.tar'}]})
+        self.assertEqual(self.cut(go=False)[0], 0)
+        self.world.listed = [{'draft': False, 'assets': [{'name': 'SHA256SUMS'}]}]
+        self.refused('names a kit number')
+        self.world.listed = [{'assets': []}]
+        self.refused('no list of releases')
+        self.world.series['release'] = '4.5.6-rc1'
+        self.refused('claims no kit number X.Y.Z')
+
+    # the kit's core and its source
+
+    def test_a_core_of_other_patches_or_inputs_than_the_commit_s_is_refused(self) -> None:
+        self.world.series_files['canon/darling/series/0001-D1-one.patch'] = b'changed after the core was built\n'
+        self.refused('sealed from other core patches')
+        self.world.series_files = dict(F.SERIES, **{'canon/darling/series/0003-D3-three.patch': b'three\n'})
+        self.refused('sealed from other core patches')
+        self.world.series_files = dict(F.SERIES)
+        self.world.commit_files['canon/darling/base.json'] = b'{"base": 2}\n'
+        self.refused('other pinned inputs')
+        self.world.commit_files = dict(F.PINNED)
+        for pins in (None, {}, {'canon/darling/base.json': '0' * 64}):
+            with self.subTest(pins=pins):
+                self.assets.write_kit(extra={'core/core.template.json': F.json.dumps({'darling_tree': {'input_pins': pins}}).encode()})
+                self.assets.write_sums()
+                self.refused('other pinned inputs')
+
+    def test_the_source_archive_must_be_the_one_the_kit_names(self) -> None:
+        a, archive = self.assets, self.dir / F.SOURCE
+
+        def ship(data: bytes, **offer) -> None:
+            archive.write_bytes(data)
+            a.write_kit(extra={'stack/SOURCE-OFFER.json': F.offer_bytes(data, **offer)})
+            a.write_sums()
+        for offer, why in (({'tarball': None}, 'names no source archive'), ({'tarball': '../x'}, 'names no source archive'),
+                           ({'tarball': F.SOURCE.replace('abcdef', '000000')}, 'the kit names frostline-darling-source-000000'),
+                           ({'sha256': '0' * 64}, 'is not the archive the kit names'), ({'bytes': 1}, 'is not the archive the kit names')):
+            with self.subTest(offer=offer):
+                ship(F.source_bytes(), **offer)
+                self.refused(why)
+        for data, why in ((F.source_bytes(commit='1' * 40), 'of another core'), (F.source_bytes(order=['0001-D1-one.patch']), 'of another core'),
+                          (b'not an archive', 'no SOURCE.json that can be read'),
+                          (F.source_bytes(extra=F.APPLE_FILE.encode()), '1 Apple file hashes that no core binary of the kit holds')):
+            with self.subTest(why=why):
+                ship(data)
+                self.refused(why)
+        archive.unlink()
+        a.write_sums()
+        self.refused('ships the source archives none')
 
     def test_a_kit_with_a_forged_digest_or_a_duplicate_member_is_refused(self) -> None:
         members = F.kit_members(self.assets.tree, self.assets.mark)
@@ -289,22 +372,31 @@ class Cut(unittest.TestCase):
         self.assets.write_sums()
         self.refused('not what KIT-FILES.json lists')
 
-    def test_the_kit_label_is_the_release_exactly_and_uncompressed(self) -> None:
-        for name in ('frostline-kit-1.2.3-extra.tar', 'frostline-kit-x1.2.3.tar', 'frostline-kit-1.2.3.tar.zst'):
+    def test_the_kit_label_is_the_kit_number_exactly_and_uncompressed(self) -> None:
+        for name in ('frostline-kit-canon4.5.6-extra.tar', 'frostline-kit-4.5.6.tar', 'frostline-kit-canon4.5.6.tar.zst',
+                     'frostline-kit-canon1.2.3.tar'):
             with self.subTest(name=name):
                 os.rename(next(self.dir.glob('frostline-kit-*')), self.dir / name)
                 self.assets.write_sums()
                 with self.assertRaises(C.Refused):
-                    C.kit_and_installer(self.dir, C.read_sums(self.dir)[0], '1.2.3')
+                    C.kit_and_installer(self.dir, C.read_sums(self.dir)[0], '4.5.6')
+
+    def test_an_installer_of_another_number_is_refused(self) -> None:
+        """the installer reads its number from its own name: pinned to the right kit, it would still say it is an older one"""
+        for name in ('install-1.2.3.sh', 'install-canon4.5.5.sh', 'install-4.5.6.sh'):
+            with self.subTest(name=name):
+                os.rename(next(self.dir.glob('install-*')), self.dir / name)
+                self.assets.write_sums()
+                self.refused('is not install-canon4.5.6.sh')
 
     def test_an_installer_not_pinned_to_the_kit_or_no_sample_is_refused(self) -> None:
-        (self.dir / 'install-1.2.3.sh').write_text('#!/bin/bash\nKIT_PIN_NAME=""\nKIT_PIN_SHA256=""\n')
+        (self.dir / 'install-canon4.5.6.sh').write_text('#!/bin/bash\nKIT_PIN_NAME=""\nKIT_PIN_SHA256=""\n')
         self.assets.write_sums()
         self.refused('is not pinned to')
         self.assets.write_kit()
-        (self.dir / 'frostline-sample-paritylab-1.2.3.tar.gz').unlink()
+        (self.dir / 'frostline-sample-paritylab-canon4.5.6.tar.gz').unlink()
         self.assets.write_sums()
-        self.refused('lists no frostline-sample-paritylab-1.2.3.tar.gz')
+        self.refused('lists no frostline-sample-paritylab-canon4.5.6.tar.gz')
 
     def test_a_tag_is_vxyz(self) -> None:
         self.assertEqual(C.release_of('v1.2.3'), '1.2.3')

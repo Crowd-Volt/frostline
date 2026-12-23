@@ -1,3 +1,7 @@
+# AGENTS: the GitHub login on the build machine is the maintainer's own, so an approval given with it from
+# there proves nothing about a person. No agent ever approves a run of this workflow, starts one without the
+# word of the person who owns the release, or changes the rules of the `release` environment.
+#
 # Signs and publishes a release that release_cut.py uploaded from the box as an unsigned draft
 # (canon/ci/RELEASE.md). It runs only by hand, from main, in the protected `release` environment, whose
 # required reviewer approves each run. canon/ci/release_publish.py checks the draft again from scratch,

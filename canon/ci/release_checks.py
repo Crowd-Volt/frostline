@@ -6,6 +6,7 @@ runs gets an environment built from an allowlist (child_env), never the caller's
 import hashlib
 import io
 import json
+import lzma
 import os
 import posixpath
 import re
@@ -36,16 +37,22 @@ TAG_RE = re.compile(r'v(\d+\.\d+\.\d+)')
 NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 DIGEST_RE = re.compile(r'[0-9a-f]{64}')
 COMMIT_RE = re.compile(r'[0-9a-f]{40}')
-KIT_RE = re.compile(r'frostline-kit-([A-Za-z0-9._-]+)\.tar')   # an uncompressed kit only
+KIT_NUMBER_RE = re.compile(r'\d+\.\d+\.\d+')
+# the names a release's files carry: `canon` and the kit's number, never the tag's version. The installer reads its number
+# out of its own name, and an installed Frostline refuses a lower one (RELEASE.md, "Two numbers")
+KIT_RE = re.compile(r'frostline-kit-canon([0-9.]+)\.tar')   # an uncompressed kit only
+RELEASED_RE = re.compile(r'(?:frostline-kit-|install-)canon(\d+(?:\.\d+)+)\.(?:tar|tar\.zst|sh)')   # a published release's
+SOURCE_RE = re.compile(r'frostline-darling-source-[0-9a-f]{12}\.tar\.xz')
+# the files that say which release a kit is: its mark inside the content digest and the three pin files
+IDENTITY = ('stack/KIT-RELEASE.json', 'stack/KIT-VERSION.json', 'stack/KIT-FILES.json', 'stack/core.json')
+# the core's inputs a kit records by sha256 (core_public.py PINS), read again from the commit being released
+INPUT_PINS = ('canon/darling/base.json', 'runtime/arm-bootstrap/inputs.lock.json')
+SERIES_PATHS = ('canon/darling/series', 'canon/darling/superseded.json', 'canon/stack/core.json')
 GH_NOT_FOUND = 'gh: Not Found (HTTP 404)'   # gh's whole stderr for an explicit 404, and the only answer that means "absent"
 # the files the kit's content digest leaves out (make_kit412.py writes them after it, kit_variant.py PIN_FILES)
 PIN_FILES = ('stack/KIT-FILES.json', 'stack/core.json', 'stack/KIT-VERSION.json', 'KIT-MANIFEST.sha256')
 # --go and the release-sign workflow refuse while this names what is missing. Unlocking is a reviewed change to this line.
-LOCKED = ('release_check.py is not ported and the kit core\'s input_pins are not compared with the commit\'s pins '
-          '(canon/ci/RELEASE.md, "Before a release is unlocked")')
-# the proof receipt (canon/ci/release_proof.py writes it): what ran on the box, against which commit and SHA256SUMS
-RECEIPT_FORMAT = 'frostline-release-proof/1'
-RECEIPT_CHECKS = ('install', 'up-settings', 'tap', 'down')
+LOCKED = 'the release tools wait for their review (canon/ci/RELEASE.md, "Before a release is unlocked")'
 # a release tool never starts with these set: each one changes which code, trust anchors or account a tool uses
 FORBIDDEN_ENV = re.compile(r'LD_.*|PYTHON.*|SSL_.*|OPENSSL_.*|GH_CONFIG_DIR|GH_ENTERPRISE_TOKEN|GH_HOST|GH_REPO|'
                            r'REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|XDG_CONFIG_HOME')
@@ -119,6 +126,41 @@ def release_of(tag: str) -> str:
     if not m:
         raise Refused('not a release tag: %s (vX.Y.Z)' % tag)
     return m[1]
+
+
+def kit_order(kit: str) -> tuple[int, ...]:
+    """a kit number as the installer orders it (`sort -V` of plain dotted numbers)"""
+    return tuple(int(part) for part in kit.split('.'))
+
+
+def newest_kit(repo: str) -> str:
+    """the highest kit number among REPO's published releases, read from the names of their kits and installers. Drafts do not
+    count: this release is one while it is checked. The 100 newest releases are enough, because each must carry a higher
+    number than the one before. An answer without any kit number refuses: 'no release yet' cannot be told from a bad read."""
+    p = run(GH, 'api', 'repos/%s/releases?per_page=100' % repo)
+    if p.returncode:
+        raise Refused('gh cannot list the releases of %s: %s' % (repo, err(p)[-200:]))
+    try:
+        found = {m[1] for release in json.loads(p.stdout) if release['draft'] is False
+                 for asset in release['assets'] if (m := RELEASED_RE.fullmatch(asset['name']))}
+    except (ValueError, KeyError, TypeError):
+        raise Refused('gh gave no list of releases for %s' % repo) from None
+    if not found:
+        raise Refused('no published release of %s names a kit number: the new one cannot be compared' % repo)
+    return max(found, key=kit_order)
+
+
+def kit_number(repo: str, commit: str) -> str:
+    """the kit number COMMIT claims (canon/darling/series-at.json `release`), refused unless it is above every released one: an
+    installed Frostline takes a lower number for an older release and refuses to update to it"""
+    kit = series_at(commit).get('release')
+    if not isinstance(kit, str) or not KIT_NUMBER_RE.fullmatch(kit):
+        raise Refused('series-at.json at %s claims no kit number X.Y.Z: %r' % (commit[:12], kit))
+    newest = newest_kit(repo)
+    if kit_order(kit) <= kit_order(newest):
+        raise Refused('the kit number %s is not above %s, the newest released one: every installed Frostline would refuse it as '
+                      'an older release (canon/ci/RELEASE.md, "Two numbers")' % (kit, newest))
+    return kit
 
 
 def pinned_repo(repo: str) -> None:
@@ -224,8 +266,8 @@ def load(name: str, path: Path):
     return module
 
 
-def kit_and_installer(assets: Path, rows: dict[str, str], release: str) -> str:
-    """the kit's name, once the release ships one kit of RELEASE, one installer pinned to it and the sample of the same label"""
+def kit_and_installer(assets: Path, rows: dict[str, str], number: str) -> str:
+    """the kit's name, once the release ships one kit of NUMBER, its installer pinned to it and the sample of the same label"""
     kits = sorted(n for n in rows if n.startswith('frostline-kit-'))
     installers = sorted(n for n in rows if re.fullmatch(r'install-[A-Za-z0-9._-]+\.sh', n))
     if len(kits) != 1 or len(installers) != 1:
@@ -233,14 +275,16 @@ def kit_and_installer(assets: Path, rows: dict[str, str], release: str) -> str:
     kit = kits[0]
     m = KIT_RE.fullmatch(kit)
     if not m:
-        raise Refused('the kit %s is not frostline-kit-X.Y.Z.tar (a release kit is an uncompressed tar)' % kit)
-    if m[1] != release:
-        raise Refused('the kit %s is not labelled %s' % (kit, release))
+        raise Refused('the kit %s is not frostline-kit-canonX.Y.Z.tar (a release kit is an uncompressed tar)' % kit)
+    if m[1] != number:
+        raise Refused('the kit %s is not labelled canon%s' % (kit, number))
+    if installers[0] != 'install-canon%s.sh' % number:
+        raise Refused('the installer %s is not install-canon%s.sh: it reads its own number from its name' % (installers[0], number))
     pin_kit = load('pin_kit', ROOT / 'canon/stack/kit/pin_kit.py')
     pinned = pin_kit.read_pin(read_regular(assets / installers[0]).decode('utf-8', 'replace'))
     if pinned != (kit, rows[kit]):
         raise Refused('%s is not pinned to %s %s (pin_kit.py)' % (installers[0], kit, rows[kit][:12]))
-    sample = 'frostline-sample-paritylab-%s.tar.gz' % release
+    sample = 'frostline-sample-paritylab-canon%s.tar.gz' % number
     if sample not in rows:
         raise Refused('SHA256SUMS lists no %s: a release ships the sample app beside its kit' % sample)
     return kit
@@ -333,13 +377,108 @@ def kit_claim(tree: Path) -> tuple[dict, dict]:
     return (darling if isinstance(darling, dict) else {}), kit_json(tree, 'stack/KIT-RELEASE.json')
 
 
-def claim_refusal(tree: dict, mark: dict, release: str, series_at: dict, commit: str) -> str | None:
-    """why a kit whose stack/core.json darling_tree is TREE and stack/KIT-RELEASE.json is MARK may not be RELEASE, built from
+def identity_refusal(tree: Path, number: str) -> str | None:
+    """why the unpacked kit TREE does not say everywhere that it is the release canonNUMBER; None when it does. Every IDENTITY
+    file must make the same claim, and none may carry a not_a_release mark. (That KIT-RELEASE.json is the file the seal
+    listed is kit_content's to check.)"""
+    got = {rel: kit_json(tree, rel) for rel in IDENTITY}
+    for rel, record in got.items():
+        if 'not_a_release' in record:
+            return 'the kit is not a release kit (%s: %s)' % (rel, str(record['not_a_release'])[:120])
+    wrong = ['%s %s' % (rel, json.dumps(record.get('release'))) for rel, record in got.items()
+             if record.get('release') != 'canon' + number]
+    if wrong:
+        return 'the kit does not claim canon%s in every identity file (%s)' % (number, ', '.join(wrong))
+    darling = got['stack/core.json'].get('darling_tree')
+    if not isinstance(darling, dict) or 'not_a_release' in darling or darling.get('release') != number:
+        return "the kit's core makes no release claim of %s (stack/core.json darling_tree)" % number
+    return None
+
+
+def commit_file(commit: str, rel: str) -> bytes:
+    p = run(GIT, '-C', str(ROOT), 'show', '%s:%s' % (commit, rel))
+    if p.returncode:
+        raise Refused('%s has no %s' % (commit[:12], rel))
+    return p.stdout
+
+
+def series_digest(commit: str, work: Path) -> dict:
+    """{order, files}: COMMIT's core patches as a seal names them (seal.py tree_series_digest): the order they are applied in and
+    the sha256 of each, read from the commit and not from any record"""
+    p = run(GIT, '-C', str(ROOT), 'archive', '--format=tar', commit, *SERIES_PATHS)
+    if p.returncode:
+        raise Refused('the core patches of %s cannot be read: %s' % (commit[:12], err(p)[-200:]))
+    at = work / 'series-at-commit'
+    at.mkdir(mode=0o700)
+    with tarfile.open(fileobj=io.BytesIO(p.stdout)) as t:
+        t.extractall(at, filter='data')
+    cp = load('release_core_public', ROOT / 'canon/darling/core_public.py')
+    try:
+        seed, added = cp.series_order(at / 'canon/stack/core.json', at / 'canon/darling/series',
+                                      cp.superseded_of(at / 'canon/darling/superseded.json'))
+    except (OSError, ValueError, KeyError, cp.Refused) as e:
+        raise Refused('the core patches of %s cannot be read: %s' % (commit[:12], e)) from None
+    out = {'order': [f.name for f in seed + added], 'files': {f.name: sha256(f) for f in seed + added}}
+    shutil.rmtree(at)
+    return out
+
+
+def core_refusal(tree: Path, commit: str, work: Path) -> str | None:
+    """why the kit's core was not built from COMMIT's inputs, as far as its own records say: the core's patches
+    (stack/core.json darling_tree.series_digest) and the pinned inputs it recorded (core/core.template.json darling_tree
+    input_pins) must be the commit's files. None when they are."""
+    sealed = (kit_json(tree, 'stack/core.json').get('darling_tree') or {}).get('series_digest')
+    if sealed != series_digest(commit, work):
+        return 'the kit was sealed from other core patches than %s has (stack/core.json series_digest)' % commit[:12]
+    pins = (kit_json(tree, 'core/core.template.json').get('darling_tree') or {}).get('input_pins')
+    want = {rel: hashlib.sha256(commit_file(commit, rel)).hexdigest() for rel in INPUT_PINS}
+    if pins != want:
+        return "the kit's core was built from other pinned inputs than %s has (core.template.json input_pins, %s)" % (
+            commit[:12], ' and '.join(INPUT_PINS))
+    return None
+
+
+def source_refusal(tree: Path, assets: Path, rows: dict[str, str]) -> str | None:
+    """why the release does not carry the source of the kit's Darling binaries; None when it does. The kit names one archive
+    (stack/SOURCE-OFFER.json: tarball, sha256, bytes). The release must ship exactly that one, and it may hold only the
+    hashes of Apple files that the kit's own core binaries hold, counted with the runtime manifests the kit carries
+    (kit_variant.check_source)."""
+    offer = kit_json(tree, 'stack/SOURCE-OFFER.json')
+    name = offer.get('tarball')
+    if not isinstance(name, str) or not SOURCE_RE.fullmatch(name):
+        return 'the kit names no source archive (stack/SOURCE-OFFER.json tarball %r): run canon/darling/pack_source.py' % name
+    shipped = sorted(n for n in rows if n.startswith('frostline-darling-source-'))
+    if shipped != [name]:
+        return 'the release ships the source archives %s, the kit names %s' % (', '.join(shipped) or 'none', name)
+    if (rows[name], (assets / name).stat().st_size) != (offer.get('sha256'), offer.get('bytes')):
+        return '%s is not the archive the kit names (sha256 %s, %s bytes)' % (name, str(offer.get('sha256'))[:12], offer.get('bytes'))
+    try:
+        with tarfile.open(assets / name, 'r:xz') as t:
+            member = t.extractfile('./SOURCE.json')
+            source = json.loads(member.read() if member else b'')
+        held = (source['darling_commit'], source['series_order'])
+    except (OSError, EOFError, ValueError, KeyError, TypeError, tarfile.TarError, lzma.LZMAError) as e:
+        return '%s has no SOURCE.json that can be read (%s)' % (name, e)
+    order = kit_json(tree, 'stack/core.json')['darling_tree']['series_digest']['order']
+    if held != (offer.get('darling_head'), order):
+        return "%s is the source of another core than the kit's (its SOURCE.json names another commit or patch order)" % name
+    kv = load('release_kit_variant', ROOT / 'canon/stack/kit/kit_variant.py')
+    manifests = sorted((tree / 'stack/setup/manifests').glob('*.manifest.jsonl.xz'))
+    apple, pins = kv.AppleHashes(manifests), set()
+    for binary in sorted((tree / 'core/artifacts').iterdir()):
+        data = kv.unwrapped(read_regular(binary))
+        pins |= apple.in_data(data) if data is not None else set()
+    problems = kv.check_source(assets / name, manifests, pins)
+    return 'the source archive %s: %s' % (name, '; '.join(problems[:10])) if problems else None
+
+
+def claim_refusal(tree: dict, mark: dict, number: str, series_at: dict, commit: str) -> str | None:
+    """why a kit whose stack/core.json darling_tree is TREE and stack/KIT-RELEASE.json is MARK may not be kit NUMBER, built from
     COMMIT, whose canon/darling/series-at.json is SERIES_AT; None when it may"""
     if tree.get('release_series') is not True:
         return 'the kit carries no release claim (darling_tree release_series true): it was not built from a release series'
-    if tree.get('series_release') != release or series_at.get('release') != release:
-        return 'the kit claims %s and series-at.json %s, not %s' % (tree.get('series_release'), series_at.get('release'), release)
+    if tree.get('series_release') != number or series_at.get('release') != number:
+        return 'the kit claims %s and series-at.json %s, not %s' % (tree.get('series_release'), series_at.get('release'), number)
     if not series_at.get('private_commit') or tree.get('series_private_commit') != series_at.get('private_commit'):
         return "the kit's claim is not the series-at.json of the commit being released"
     if tree.get('series_at') != commit:
@@ -352,11 +491,8 @@ def claim_refusal(tree: dict, mark: dict, release: str, series_at: dict, commit:
 
 
 def series_at(commit: str) -> dict:
-    p = run(GIT, '-C', str(ROOT), 'show', '%s:canon/darling/series-at.json' % commit)
-    if p.returncode:
-        raise Refused('%s has no canon/darling/series-at.json' % commit[:12])
     try:
-        at = json.loads(p.stdout)
+        at = json.loads(commit_file(commit, 'canon/darling/series-at.json'))
     except ValueError:
         raise Refused('%s has a series-at.json that is not JSON' % commit[:12]) from None
     return at if isinstance(at, dict) else {}
@@ -364,14 +500,14 @@ def series_at(commit: str) -> dict:
 
 def receipt_refusal(data: bytes, commit: str, sums_sha256: str) -> str | None:
     """why DATA (a PROOF-RECEIPT.json) does not prove the release of COMMIT whose SHA256SUMS has the digest SUMS_SHA256;
-    None when it does. The format: {"format", "commit", "sums_sha256", "time" (UTC, ISO 8601 with Z), "result": "pass",
-    "checks": [{"name", "command", "rc", "ok"}], one of each RECEIPT_CHECKS in that order, every one rc 0 and ok true}."""
+    None when it does. release_proof.py writes it, says what is in it, and holds the one rule for its rows (rows_refusal)."""
+    proof = load('release_proof_rules', HERE / 'release_proof.py')
     try:
         r = json.loads(data)
     except ValueError:
         return 'the proof receipt is not JSON'
-    if not isinstance(r, dict) or r.get('format') != RECEIPT_FORMAT:
-        return 'the proof receipt is not %s' % RECEIPT_FORMAT
+    if not isinstance(r, dict) or r.get('format') != proof.FORMAT:
+        return 'the proof receipt is not %s' % proof.FORMAT
     if r.get('commit') != commit:
         return 'the proof receipt is for %s, not %s' % (str(r.get('commit'))[:12], commit[:12])
     if r.get('sums_sha256') != sums_sha256:
@@ -381,30 +517,31 @@ def receipt_refusal(data: bytes, commit: str, sums_sha256: str) -> str | None:
     except ValueError:
         return 'the proof receipt has no time (YYYY-MM-DDTHH:MM:SSZ)'
     checks = r.get('checks')
-    if not isinstance(checks, list) or [c.get('name') if isinstance(c, dict) else None for c in checks] != list(RECEIPT_CHECKS):
-        return 'the proof receipt does not record exactly the checks %s' % ', '.join(RECEIPT_CHECKS)
-    failed = [c['name'] for c in checks if c.get('rc') != 0 or c.get('ok') is not True]
-    if failed or r.get('result') != 'pass':
-        return 'the proof receipt records a failure (%s)' % (', '.join(failed) or 'result %s' % r.get('result'))
+    why = proof.rows_refusal(checks, sums_sha256)
+    if why:
+        return 'the proof receipt does not prove this release: %s' % why
+    if r.get('result') != 'pass':
+        return 'the proof receipt records a failure (result %s)' % r.get('result')
     return None
 
 
-def check_assets(assets: Path, release: str, commit: str, expect: str | None, work: Path, receipt: bool) -> tuple[dict, bytes]:
-    """every check of the staged ASSETS, as a release of RELEASE built from COMMIT: SHA256SUMS against the folder and EXPECT,
-    the kit and its installer and sample, the kit's members and content digest, its claim against the commit, and (RECEIPT)
-    the proof receipt. Returns (rows, the SHA256SUMS bytes)."""
+def check_assets(assets: Path, number: str, commit: str, expect: str | None, work: Path, receipt: bool) -> tuple[dict, bytes]:
+    """every check of the staged ASSETS, as a release of kit NUMBER built from COMMIT: SHA256SUMS against the folder and EXPECT,
+    the kit and its installer and sample, the kit's members and content digest, its release claim, its core's inputs against
+    the commit, the source archive it names, and (RECEIPT) the proof receipt. Returns (rows, the SHA256SUMS bytes)."""
     rows, sums = read_sums(assets)
     expected_sums(sums, expect)
-    kit = kit_and_installer(assets, rows, release)
+    kit = kit_and_installer(assets, rows, number)
     tree = unpack_kit(assets / kit, work / 'kit')
     kit_content(tree)
     darling, mark = kit_claim(tree)
-    why = claim_refusal(darling, mark, release, series_at(commit), commit)
+    why = (identity_refusal(tree, number) or claim_refusal(darling, mark, number, series_at(commit), commit)
+           or core_refusal(tree, commit, work) or source_refusal(tree, assets, rows))
     if why:
         raise Refused(why)
     if receipt:
         if not (assets / RECEIPT).exists():
-            raise Refused('there is no %s: run canon/ci/release_proof.py on the box first (canon/ci/RELEASE.md)' % RECEIPT)
+            raise Refused('there is no %s: write it with canon/ci/release_proof.py first (canon/ci/RELEASE.md)' % RECEIPT)
         why = receipt_refusal(read_regular(assets / RECEIPT), commit, hashlib.sha256(sums).hexdigest())
         if why:
             raise Refused(why)

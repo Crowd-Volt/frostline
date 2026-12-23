@@ -106,7 +106,7 @@ class Publish(unittest.TestCase):
         self.refused('the tag v1.2.3 exists')
 
     def test_the_lock_refuses_before_anything_runs(self) -> None:
-        with patch.object(C, 'LOCKED', 'release_check.py is not ported'):
+        with patch.object(C, 'LOCKED', 'not reviewed yet'):
             self.refused('signing is locked')
         self.assertEqual(self.world.calls, [])
 
@@ -142,8 +142,10 @@ class Publish(unittest.TestCase):
         self.draft['files'][C.RECEIPT] = F.receipt_bytes('d' * 40, self.assets.sums)
         self.refused('is for dddd')
         self.draft['files'][C.RECEIPT] = receipt
-        self.world.series = {'release': '1.2.3', 'private_commit': 'b' * 40}
+        self.world.series = {'release': '4.5.6', 'private_commit': 'b' * 40}
         self.refused("not the series-at.json")
+        self.world.listed[0]['assets'][0]['name'] = 'frostline-kit-canon4.5.6.tar'
+        self.refused('is not above 4.5.6')
 
     def test_a_forged_kit_in_the_draft_is_refused(self) -> None:
         members = F.kit_members(self.assets.tree, self.assets.mark)
@@ -158,7 +160,7 @@ class Publish(unittest.TestCase):
         def gh(a):
             p = real(a)
             if a[:2] == ('release', 'download'):
-                kit = Path(a[a.index('-D') + 1]) / 'frostline-sample-paritylab-1.2.3.tar.gz'
+                kit = Path(a[a.index('-D') + 1]) / 'frostline-sample-paritylab-canon4.5.6.tar.gz'
                 kit.write_bytes(b'swapped in transit')
             return p
         self.world.gh = gh

@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import lzma
 import os
 import shutil
 import subprocess
@@ -20,6 +21,18 @@ CLAIM = 'a' * 40
 REPO = 'Owner/frostline'
 RELEASE = '1.2.3'
 TAG = 'v' + RELEASE
+KIT = '4.5.6'       # the kit's own number, never the tag's (RELEASE.md, "Two numbers")
+RELEASED = '4.5.5'  # the newest one already published
+# COMMIT's files the checks read: the pinned inputs and the core's patches
+PINNED = {'canon/darling/base.json': b'{"base": 1}\n', 'runtime/arm-bootstrap/inputs.lock.json': b'{"lock": 1}\n'}
+SERIES = {'canon/darling/series/0001-D1-one.patch': b'one\n', 'canon/darling/series/0002-D2-two.patch': b'two\n',
+          'canon/darling/superseded.json': b'{"superseded": {}}\n',
+          'canon/stack/core.json': b'{"darling_tree": {"series": ["D2: two"]}}\n'}
+DIGEST = {'order': ['0002-D2-two.patch', '0001-D1-one.patch'],
+          'files': {n: hashlib.sha256(SERIES['canon/darling/series/' + n]).hexdigest() for n in ('0001-D1-one.patch', '0002-D2-two.patch')}}
+DARLING_HEAD = 'abcdef012345' + '6' * 28
+SOURCE = 'frostline-darling-source-%s.tar.xz' % DARLING_HEAD[:12]
+APPLE_FILE = hashlib.sha256(b'a file of the runtime').hexdigest()
 NOT_FOUND = b'gh: Not Found (HTTP 404)\n'
 
 
@@ -46,16 +59,22 @@ def info(name: str, data: bytes = b'', kind: bytes = tarfile.REGTYPE, link: str 
 
 def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes] | None = None) -> list[tuple[tarfile.TarInfo, bytes]]:
     """the members of a kit sealed as make_kit412.py seals one: its files, then core.json, KIT-FILES.json and KIT-VERSION.json
-    carrying the content digest of every file but those"""
-    files = {'bin/frostline': b'#!/bin/sh\n', 'stack/runner/launch.py': b'print(1)\n'}
+    carrying the content digest of every file but those, and the release MARK claims"""
+    files = {'bin/frostline': b'#!/bin/sh\n', 'stack/runner/launch.py': b'print(1)\n', 'core/artifacts/mldr': b'mldr\n',
+             'core/core.template.json': json.dumps({'darling_tree': {'input_pins': {
+                 rel: hashlib.sha256(data).hexdigest() for rel, data in PINNED.items()}}}).encode(),
+             'stack/setup/manifests/runtime.manifest.jsonl.xz': lzma.compress(
+                 json.dumps({'path': 'usr/lib/a', 'size': 21, 'sha256': APPLE_FILE}).encode() + b'\n'),
+             'stack/SOURCE-OFFER.json': offer_bytes(source_bytes())}
     if mark is not None:
         files['stack/KIT-RELEASE.json'] = json.dumps(mark).encode()
     files.update(extra or {})
     listed = {rel: hashlib.sha256(data).hexdigest() for rel, data in sorted(files.items())}
     content = hashlib.sha256(json.dumps(listed, sort_keys=True).encode()).hexdigest()
-    files['stack/core.json'] = json.dumps({'darling_tree': tree, 'kit': {'recipe_content_sha256': content}}).encode()
-    files['stack/KIT-FILES.json'] = json.dumps({'content_sha256': content, 'files': listed}).encode()
-    files['stack/KIT-VERSION.json'] = json.dumps({'content_sha256': content}).encode()
+    release = {k: v for k, v in (mark or {}).items() if k in ('release', 'not_a_release')}
+    files['stack/core.json'] = json.dumps(dict(release, darling_tree=tree, kit={'recipe_content_sha256': content})).encode()
+    files['stack/KIT-FILES.json'] = json.dumps(dict(release, content_sha256=content, files=listed)).encode()
+    files['stack/KIT-VERSION.json'] = json.dumps(dict(release, content_sha256=content)).encode()
     out = [info('./', kind=tarfile.DIRTYPE)]
     for d in sorted({str(Path(rel).parent) for rel in files} - {'.'}):
         for i in range(len(Path(d).parts)):
@@ -78,10 +97,25 @@ def kit_bytes(tree: dict, mark: dict | None, extra: dict[str, bytes] | None = No
     return tar_of(kit_members(tree, mark, extra))
 
 
+def source_bytes(commit: str = DARLING_HEAD, order: list[str] | None = None, extra: bytes = b'int x;\n') -> bytes:
+    """a source archive as canon/darling/pack_source.py packs one"""
+    source = json.dumps({'darling_commit': commit, 'series_order': DIGEST['order'] if order is None else order}).encode()
+    return lzma.compress(tar_of([info('./', kind=tarfile.DIRTYPE), info('./SOURCE.json', source), info('./darling/x.c', extra)]))
+
+
+def offer_bytes(archive: bytes, **change) -> bytes:
+    return json.dumps(dict({'tarball': SOURCE, 'sha256': hashlib.sha256(archive).hexdigest(), 'bytes': len(archive),
+                            'darling_head': DARLING_HEAD}, **change)).encode()
+
+
+def rows(sums_sha256: str) -> list[dict]:
+    """one passed row for each check of the table, as the people who ran them write them down"""
+    return [{'name': n, 'command': ['true'], 'rc': 0, 'ok': True, 'sums_sha256': sums_sha256, 'log_sha256': '1' * 64}
+            for n in load('release_proof_fixture', 'release_proof.py').CHECKS]
+
+
 def receipt_bytes(commit: str, sums_sha256: str, /, **change) -> bytes:
-    proof = load('release_proof_fixture', 'release_proof.py')
-    checks = [{'name': n, 'command': ['true'], 'rc': 0, 'ok': True} for n in proof.CHECKS]
-    body = json.loads(proof.receipt(commit, sums_sha256, checks))
+    body = json.loads(load('release_proof_fixture', 'release_proof.py').receipt(commit, sums_sha256, rows(sums_sha256)))
     body.update(change)
     return json.dumps(body).encode()
 
@@ -100,22 +134,25 @@ class Key:
 
 
 class Assets:
-    """a release's assets folder as the box's build writes it: the kit, its pinned installer, the sample, SHA256SUMS and the
-    proof receipt"""
+    """a release's assets folder as the box's build writes it: the kit, its pinned installer, the sample, the source archive,
+    SHA256SUMS and the proof receipt"""
     def __init__(self, d: Path, checks) -> None:
         self.dir, self.C = d, checks
         d.mkdir()
-        self.tree = {'release_series': True, 'series_release': RELEASE, 'series_private_commit': CLAIM, 'series_at': COMMIT}
-        self.mark = {'release': 'canon' + RELEASE, 'build_commit': COMMIT, 'build_tree_clean': True}
+        self.tree = {'release_series': True, 'series_release': KIT, 'release': KIT, 'series_private_commit': CLAIM,
+                     'series_at': COMMIT, 'series_digest': DIGEST}
+        self.mark = {'release': 'canon' + KIT, 'build_commit': COMMIT, 'build_tree_clean': True}
         self.write_kit()
-        (d / ('frostline-sample-paritylab-%s.tar.gz' % RELEASE)).write_bytes(b'sample')
+        (d / ('frostline-sample-paritylab-canon%s.tar.gz' % KIT)).write_bytes(b'sample')
+        (d / SOURCE).write_bytes(source_bytes())
         self.write_sums()
 
-    def write_kit(self, data: bytes | None = None, tree: dict | None = None, mark: dict | None | str = 'default') -> None:
-        kit = self.dir / ('frostline-kit-%s.tar' % RELEASE)
+    def write_kit(self, data: bytes | None = None, tree: dict | None = None, mark: dict | None | str = 'default',
+                  extra: dict[str, bytes] | None = None) -> None:
+        kit = self.dir / ('frostline-kit-canon%s.tar' % KIT)
         kit.write_bytes(data if data is not None else kit_bytes(self.tree if tree is None else tree,
-                                                                self.mark if mark == 'default' else mark))
-        installer = self.dir / ('install-%s.sh' % RELEASE)
+                                                                self.mark if mark == 'default' else mark, extra))
+        installer = self.dir / ('install-canon%s.sh' % KIT)
         installer.write_text('#!/bin/bash\nKIT_PIN_NAME=""\nKIT_PIN_SHA256=""\n')
         with contextlib.redirect_stdout(io.StringIO()):
             load('pin_kit_fixture', '../stack/kit/pin_kit.py').pin(installer, kit)
@@ -139,7 +176,11 @@ class World:
         self.status, self.flags, self.head = b'', b'H canon/ci/release_cut.py\n', COMMIT
         self.config = b'local\tcore.bare\ncommand\tcore.fsmonitor\ncommand\tcore.hookspath\n'
         self.main_key: bytes | None = key.pub.read_bytes()
-        self.series = {'release': RELEASE, 'private_commit': CLAIM}
+        self.series = {'release': KIT, 'private_commit': CLAIM}
+        self.commit_files, self.series_files = dict(PINNED), dict(SERIES)
+        # what GitHub lists as releases beside those held here
+        self.listed = [{'draft': False, 'assets': [{'name': 'frostline-kit-canon%s.tar' % RELEASED}, {'name': 'SHA256SUMS'}]},
+                       {'draft': False, 'assets': [{'name': 'install-canon4.5.4.sh'}]}]
         self.tag_answer = [done(1, err=NOT_FOUND)]   # one answer per call, the last repeats
         self.release_absent = done(1, err=b'release not found\n')
         self.releases: dict[str, dict] = {}
@@ -172,6 +213,10 @@ class World:
             return done(out=self.main_key) if self.main_key is not None else done(128, err=b'no such path')
         if a[0] == 'show' and a[1].endswith(':canon/darling/series-at.json'):
             return done(out=json.dumps(self.series).encode())
+        if a[0] == 'show' and a[1].partition(':')[0] == COMMIT and a[1].partition(':')[2] in self.commit_files:
+            return done(out=self.commit_files[a[1].partition(':')[2]])
+        if a[:3] == ('archive', '--format=tar', COMMIT):
+            return done(out=tar_of([info(rel, data) for rel, data in self.series_files.items()]))
         raise AssertionError(a)
 
     def view_json(self, r: dict) -> bytes:
@@ -185,6 +230,9 @@ class World:
         repo = REPO
         if a[:2] == ('api', 'repos/%s' % repo):
             return done(out=json.dumps(self.repo).encode())
+        if a[:2] == ('api', 'repos/%s/releases?per_page=100' % repo):
+            held = [{'draft': r['isDraft'], 'assets': [{'name': n} for n in r['files']]} for r in self.releases.values()]
+            return done(out=json.dumps(held + self.listed).encode())
         if a[0] == 'api' and a[1].startswith('repos/%s/git/ref/tags/' % repo):
             return self.tag_answer.pop(0) if len(self.tag_answer) > 1 else self.tag_answer[0]
         if a[0] == 'api' and a[1].startswith('repos/%s/git/tags/' % repo):

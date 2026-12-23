@@ -4,7 +4,7 @@
   release_cut.py --repo OWNER/NAME --tag vX.Y.Z --commit SHA --assets DIR --notes FILE --words FILE [--expect-sums DIGEST] [--go]
 
 Run it as the release user (not root), from that user's own clean clone of SHA, with gh signed in as that user
-(canon/ci/RELEASE.md). DIR holds what a release build of SHA wrote on the box: the kit, its one installer pinned to it, the
+(canon/ci/RELEASE.md: no agent starts, approves or publishes a release without the word of the person who owns it). DIR holds what a release build of SHA wrote on the box: the kit, its one installer pinned to it, the
 sample app, the Darling source tarball, CanvasKit, SHA256SUMS listing each of them, and PROOF-RECEIPT.json, the receipt
 release_proof.py wrote of the kit proven on the box. DIR is copied once into a fresh 0700 folder, and every check and the
 upload read that copy alone.
@@ -21,9 +21,11 @@ allowlisted environment; REPO is the pinned repository (its numeric id, not a fo
 sets no fsmonitor, hooks path, http.*, include, alias or URL rewrite; SHA is on main as a fresh fetch has it; the checkout is
 SHA with nothing changed, untracked or ignored, and no file marked skip-worktree or assume-unchanged; its release-key.pub is
 main's; TAG is vX.Y.Z and neither the tag nor a release of it exists (only gh's exact Not Found counts as free);
-SHA256SUMS lists exactly DIR's files, each with its sha256, and its own sha256 is --expect-sums; one installer pinned to the
-kit, and the sample; the kit's members are plain files, directories and hard links under ./, once each, its content digest
-recomputed equals KIT-FILES.json's, and its claim and build record name SHA built clean; the receipt names SHA and this
+the kit's number, which series-at.json at SHA claims, is above every released one; SHA256SUMS lists exactly DIR's files, each
+with its sha256, and its own sha256 is --expect-sums; the kit, its pinned installer and the sample carry that number; the
+kit's members are plain files, directories and hard links under ./, once each, its content digest recomputed equals
+KIT-FILES.json's, its identity files all claim that number, and its claim and build record name SHA built clean; its core was
+built from SHA's patches and pinned inputs; the source archive is the one the kit names; the receipt names SHA and this
 SHA256SUMS and records every check passed; the scrub gate finds no word in any file, the notes or the title.
 
 Exit 0 = checked (and, with --go, uploaded as a draft and read back); 1 = refused (the line says why); 2 = gh failed. The
@@ -128,15 +130,16 @@ def cut(a: argparse.Namespace, work: Path) -> int:
     checkout_is(a.commit)
     C.tag_ref_free(a.repo, a.tag)
     C.no_release(a.repo, a.tag)
+    number = C.kit_number(a.repo, a.commit)
     assets = C.stage(a.assets, work, allow=(C.RECEIPT,))
     notes = work / 'NOTES.md'
     notes.write_bytes(C.read_regular(a.notes))
-    rows, sums = C.check_assets(assets, release, a.commit, a.expect_sums, work, receipt=a.go or (assets / C.RECEIPT).exists())
+    rows, sums = C.check_assets(assets, number, a.commit, a.expect_sums, work, receipt=a.go or (assets / C.RECEIPT).exists())
     extra = [assets / C.RECEIPT] if (assets / C.RECEIPT).exists() else []
     C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, *extra], notes.read_bytes(), title, a.words, work)
     if not a.go:
-        print('RELEASE-CUT DRY RUN %s at %s: every check passed%s; SHA256SUMS %s; --go --expect-sums with that digest '
-              'uploads %d files as an unsigned draft' % (a.tag, a.commit[:12], '' if extra else ' but the proof receipt (none yet)',
+        print('RELEASE-CUT DRY RUN %s, kit %s, at %s: every check passed%s; SHA256SUMS %s; --go --expect-sums with that digest '
+              'uploads %d files as an unsigned draft' % (a.tag, number, a.commit[:12], '' if extra else ' but the proof receipt (none yet)',
                                                          hashlib.sha256(sums).hexdigest(), len(rows) + 1 + len(extra)))
         return 0
     return upload(a.repo, a.tag, a.commit, assets, rows, sums, notes, title)

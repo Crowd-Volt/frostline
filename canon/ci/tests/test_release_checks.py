@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_fixtures as F  # noqa: E402
 
 C = F.load('release_checks', 'release_checks.py')
+PROOF = F.load('release_proof', 'release_proof.py')
 
 
 class Kit(unittest.TestCase):
@@ -120,28 +121,54 @@ class Receipt(unittest.TestCase):
     def test_a_receipt_of_another_commit_or_sums_or_a_failure_is_refused(self) -> None:
         good = json.loads(F.receipt_bytes(F.COMMIT, self.SUMS))
         cases = (({'commit': 'd' * 40}, 'is for dddd'), ({'sums_sha256': 'f' * 64}, 'SHA256SUMS ffff'),
-                 ({'format': 'other/1'}, 'is not frostline-release-proof/1'), ({'time': 'yesterday'}, 'no time'),
-                 ({'checks': good['checks'][:3]}, 'exactly the checks'), ({'checks': good['checks'][::-1]}, 'exactly the checks'),
-                 ({'checks': [dict(c, rc=1) if c['name'] == 'tap' else c for c in good['checks']]}, 'failure (tap)'),
-                 ({'checks': [dict(c, ok='true') if c['name'] == 'down' else c for c in good['checks']]}, 'failure (down)'),
-                 ({'result': 'fail'}, 'result fail'))
+                 ({'format': 'other/1'}, 'is not frostline-release-proof/2'), ({'time': 'yesterday'}, 'no time'),
+                 ({'checks': 'all'}, 'not a list'), ({'result': 'fail'}, 'result fail'))
         for change, why in cases:
             with self.subTest(change=change):
                 self.assertIn(why, C.receipt_refusal(json.dumps(dict(good, **change)).encode(), F.COMMIT, self.SUMS))
         self.assertIn('not JSON', C.receipt_refusal(b'{', F.COMMIT, self.SUMS))
 
-    def test_the_writer_and_the_reader_agree_on_the_format(self) -> None:
-        proof = F.load('release_proof', 'release_proof.py')
-        self.assertEqual((proof.FORMAT, proof.CHECKS), (C.RECEIPT_FORMAT, C.RECEIPT_CHECKS))
-        checks = [{'name': n, 'command': ['x'], 'rc': 0, 'ok': True} for n in proof.CHECKS]
-        self.assertEqual(json.loads(proof.receipt(F.COMMIT, self.SUMS, checks))['result'], 'pass')
-        self.assertEqual(json.loads(proof.receipt(F.COMMIT, self.SUMS, [dict(checks[0], rc=2)] + checks[1:]))['result'], 'fail')
+    def test_every_row_must_have_passed_on_these_files(self) -> None:
+        """the writer and the reader share one rule: a row that is missing, twice, unknown, failed, without a log, or run on
+        other files (an earlier build, a kit packed by hand) writes no receipt and proves nothing in one"""
+        rows = F.rows(self.SUMS)
+        cases = ((rows[1:], 'missing: first-install'), (rows + [rows[0]], 'twice: first-install'),
+                 (rows + [dict(rows[0], name='other')], 'unknown or twice: other'),
+                 ([dict(rows[0], rc=1)] + rows[1:], 'first-install did not pass'),
+                 ([dict(rows[0], rc=False)] + rows[1:], 'first-install did not pass'),
+                 ([dict(rows[0], ok='true')] + rows[1:], 'first-install did not pass'),
+                 ([dict(rows[0], sums_sha256='f' * 64)] + rows[1:], 'first-install ran on other files'),
+                 ([dict(rows[0], log_sha256='')] + rows[1:], 'first-install names no log'),
+                 ([dict(rows[0], command=[])] + rows[1:], 'first-install names no command'),
+                 ([dict(rows[0], machine='x')] + rows[1:], 'does not hold exactly'), ({}, 'not a list'))
+        for changed, why in cases:
+            with self.subTest(why=why):
+                self.assertIn(why, PROOF.rows_refusal(changed, self.SUMS))
+                body = dict(json.loads(F.receipt_bytes(F.COMMIT, self.SUMS)), checks=changed)
+                self.assertIn(why, C.receipt_refusal(json.dumps(body).encode(), F.COMMIT, self.SUMS))
 
-    def test_the_proof_runner_is_a_stub_that_refuses(self) -> None:
-        proof = F.load('release_proof', 'release_proof.py')
+    def test_the_tool_writes_a_receipt_of_passed_rows_and_nothing_otherwise(self) -> None:
         with tempfile.TemporaryDirectory() as d, patch('sys.stdout'):
-            self.assertEqual(proof.main(['--commit', F.COMMIT, '--assets', d]), 1)
-            self.assertEqual(os.listdir(d), [], 'the stub writes no receipt')
+            assets, rows = Path(d) / 'assets', Path(d) / 'rows.json'
+            assets.mkdir()
+            argv = ['--commit', F.COMMIT, '--assets', str(assets), '--rows', str(rows)]
+            rows.write_text('[]')
+            self.assertEqual(PROOF.main(argv), 1, 'no SHA256SUMS')
+            (assets / 'SHA256SUMS').write_bytes(b'x')
+            sums = C.sha256(assets / 'SHA256SUMS')
+            for text, commit in (('{', F.COMMIT), ('[]', F.COMMIT), (json.dumps(F.rows('f' * 64)), F.COMMIT), (json.dumps(F.rows(sums)), 'main')):
+                rows.write_text(text)
+                self.assertEqual(PROOF.main(['--commit', commit, *argv[2:]]), 1)
+                self.assertEqual(os.listdir(assets), ['SHA256SUMS'], 'no receipt is written')
+            rows.write_text(json.dumps(F.rows(sums)[::-1]))
+            self.assertEqual(PROOF.main(argv), 0)
+            self.assertIsNone(C.receipt_refusal((assets / C.RECEIPT).read_bytes(), F.COMMIT, sums))
+
+
+class Inputs(unittest.TestCase):
+    def test_the_input_pins_are_the_ones_a_core_records(self) -> None:
+        core_public = F.load('core_public_pins', '../darling/core_public.py')
+        self.assertEqual(C.INPUT_PINS, core_public.PINS)
 
 
 class Gh(unittest.TestCase):

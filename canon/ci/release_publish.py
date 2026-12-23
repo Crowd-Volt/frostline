@@ -12,8 +12,9 @@ Azure CLI in with the run's OIDC token (canon/ci/RELEASE.md). In order:
      release-key.pub is main's;
   2. the files: every file of the draft is downloaded into a fresh 0700 folder, GitHub's digest of each is the downloaded
      bytes, and release_checks.check_assets runs on them as release_cut.py ran it on the box: SHA256SUMS against the files
-     and DIGEST, the kit, its installer and sample, the kit's members and content digest, its claim and build record
-     against the commit, and the proof receipt against the commit and SHA256SUMS; the title is the release's, and the
+     and DIGEST, the kit, its installer and sample, the kit's members and content digest, its number (above every released
+     one), its claim, build record and core inputs against the commit, the source archive it names, and the proof receipt
+     against the commit and SHA256SUMS; the title is the release's, and the
      scrub gate (the word list FILE) finds no word in any file, the notes or the title;
   3. signing, last: the tag is checked free once more, the vault signs exactly the checked SHA256SUMS bytes, and openssl
      checks the signature against main's release-key.pub. A signature that does not check is a signing failure and is
@@ -152,8 +153,9 @@ def run_checks(a: argparse.Namespace, work: Path) -> int:
     title = 'Frostline %s (alpha)' % release
     if draft.get('name') != title:
         raise Refused('the draft is titled %r, not %r' % (str(draft.get('name'))[:80], title))
+    number = C.kit_number(a.repo, commit)
     assets = download(a.repo, a.tag, draft, work)
-    rows, sums = C.check_assets(assets, release, commit, a.expect_sums, work, receipt=True)
+    rows, sums = C.check_assets(assets, number, commit, a.expect_sums, work, receipt=True)
     C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, assets / C.RECEIPT], str(draft.get('body') or '').encode(),
             title, a.words, work)
     return publish(a.repo, a.tag, commit, assets, rows, sums, a.expect_sums, work)
