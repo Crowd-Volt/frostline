@@ -9,7 +9,8 @@
 # built for the host with a stand-in <sys/event.h> holding Darwin's numbers; EVFILT_MACHPORT and EVFILT_PROC
 # (darlingserver channels) are left unimplemented. The fds, the signals and the epoll sets are real.
 # D386: a signal reaches its watches whichever thread takes it. The emulation's handler for every signal is a host handler
-# here (host.c). A watched signal keeps two descriptors for good, and each watch has two of its own.
+# here (host.c). A watched signal keeps two descriptors for good, and each watch has two of its own,
+# and a third once it had to look again.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 darling=$(realpath "${1:?usage: run_libkqueue_signal_enable_test.sh DARLING_TREE}")
@@ -150,6 +151,9 @@ cat > "$tmp/probe.c" <<'PROBE'
 #include <string.h>
 #include <time.h>
 #include <sys/event.h>
+#include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -172,11 +176,11 @@ static int change(int sig, uint16_t flags, unsigned int kflags)
     return kevent64_impl(kq, &ch, 1, &out, kflags ? 1 : 0, kflags, NULL);
 }
 
-/* events within 50 ms, up to 4: their number if all are for `sig`, else -1 */
-static int count(int sig)
+/* the events of one wait, up to 4: their number if all are for `sig`, else -1. The wait ends with the first event. 3 s are for one that must
+ * come: on a busy machine a thread takes its time to get the signal and to tell */
+static int wait_for(int sig, struct timespec ts)
 {
     struct kevent64_s out[4];
-    struct timespec ts = { 0, 50 * 1000 * 1000 };
     memset(out, 0, sizeof(out));
     int n = kevent64_impl(kq, NULL, 0, out, 4, 0, &ts);
     for (int i = 0; i < n; i++)
@@ -184,6 +188,9 @@ static int count(int sig)
             return -1;
     return n;
 }
+
+static int count(int sig) { return wait_for(sig, (struct timespec){ 3, 0 }); }
+static int none(int sig) { return wait_for(sig, (struct timespec){ 0, 50 * 1000 * 1000 }) == 0; }
 
 /* three waits that do not block: the events they return in all */
 static int immediate_events(void)
@@ -219,7 +226,7 @@ static void repeated_enable(void)
     CHECK(open_fds() == one);
     kill(getpid(), SIGUSR1);
     CHECK(count(SIGUSR1) == 1);
-    CHECK(count(SIGUSR1) == 0);
+    CHECK(none(SIGUSR1));
     CHECK(change(SIGUSR1, EV_DELETE, 0) == 0);
     CHECK(open_fds() == fds + KEPT);
 }
@@ -253,7 +260,7 @@ static void dispatch_rearm(void)
     CHECK(open_fds() == fds + KEPT + WATCH);
     kill(getpid(), SIGUSR1);
     CHECK(count(SIGUSR1) == 1);
-    CHECK(count(SIGUSR1) == 0);
+    CHECK(none(SIGUSR1));
     CHECK(change(SIGUSR1, EV_DELETE, 0) == 0);
     CHECK(open_fds() == fds + KEPT);
     kill(getpid(), SIGUSR1);
@@ -386,6 +393,19 @@ static double processor_time(void)
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+/* takes what is pending for this thread, which blocks it: how many there were */
+static int own_signals(int sig)
+{
+    struct timespec none = { 0, 0 };
+    sigset_t set;
+    int n = 0;
+    sigemptyset(&set);
+    sigaddset(&set, sig);
+    while (sigtimedwait(&set, NULL, &none) == sig)
+        n++;
+    return n;
+}
+
 /* a signal to the waiting thread alone, which blocks it; another thread takes it, so it is not the watch's to read. The wait rests. */
 static void waits_at_rest(void)
 {
@@ -403,6 +423,7 @@ static void waits_at_rest(void)
     CHECK(used <= 0.1);
     kill(getpid(), SIGUSR1); /* and one for the process still arrives, through the other thread */
     CHECK(count(SIGUSR1) == 1);
+    CHECK(own_signals(SIGUSR1) == 1);
 }
 
 /* every thread blocks it: one sent to the waiting thread hides one sent to the process, which is told all the same */
@@ -414,7 +435,78 @@ static void one_behind_another(void)
     pthread_kill(pthread_self(), SIGUSR1);
     kill(getpid(), SIGUSR1);
     CHECK(count(SIGUSR1) == 1);
-    CHECK(count(SIGUSR1) == 0);
+    CHECK(none(SIGUSR1));
+    CHECK(own_signals(SIGUSR1) == 1); /* the thread's own is still the thread's */
+}
+
+/* A signal comes while a thread is about to take it, and that thread blocks it instead. Nobody tells the watch then, and Linux does not
+ * wake it for the next signal of that number either. To have it at will, a second process holds the thread and changes its mask. */
+static struct { _Atomic int thread, held, sent, done; } *held_thread;
+static void *takes_it(void *arg)
+{
+    signal_mask(SIG_UNBLOCK, SIGUSR1);
+    held_thread->thread = syscall(SYS_gettid);
+    for (;;)
+        pause();
+    return arg;
+}
+enum { HOLDS = 5 };
+static void hold(pid_t thread, unsigned long none)
+{
+    int status;
+    CHECK(ptrace(PTRACE_INTERRUPT, thread, 0, 0) == 0);
+    CHECK(waitpid(thread, &status, __WALL) == thread);
+    CHECK(ptrace(PTRACE_SETSIGMASK, thread, 8, &none) == 0);
+}
+static void blocked_a_moment_later(void)
+{
+    int status = 0;
+    unsigned long blocked = 1ul << (SIGUSR1 - 1);
+    held_thread = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        pthread_t t;
+        kqueue_atfork();
+        kq = kqueue_impl();
+        signal_mask(SIG_BLOCK, SIGUSR1);
+        int fds = open_fds();
+        CHECK(change(SIGUSR1, EV_ADD, 0) == 0);
+        pthread_create(&t, NULL, takes_it, NULL);
+        for (int i = 1; i <= HOLDS; i++) {
+            while (held_thread->held < i)
+                usleep(100);
+            kill(getpid(), SIGUSR1);
+            held_thread->sent = i;
+            CHECK(count(SIGUSR1) == 1);
+            held_thread->done = i;
+        }
+        CHECK(change(SIGUSR1, EV_DELETE, 0) == 0);
+        CHECK(open_fds() == fds + KEPT);
+        _exit(failures != 0);
+    }
+    while (held_thread->thread == 0)
+        usleep(100);
+    CHECK(ptrace(PTRACE_SEIZE, held_thread->thread, 0, 0) == 0);
+    for (int i = 1; i <= HOLDS && failures == 0; i++) {
+        hold(held_thread->thread, 0);
+        held_thread->held = i;
+        while (held_thread->sent < i)
+            usleep(20);
+        usleep(i * 10000); /* longer than any one look: the thread may be stopped as long as the machine likes */
+        CHECK(ptrace(PTRACE_SETSIGMASK, held_thread->thread, 8, &blocked) == 0);
+        CHECK(ptrace(PTRACE_CONT, held_thread->thread, 0, 0) == 0);
+        while (held_thread->done < i)
+            usleep(100);
+        if (i == HOLDS)
+            break;
+        hold(held_thread->thread, 0); /* it takes what is left */
+        CHECK(ptrace(PTRACE_CONT, held_thread->thread, 0, 0) == 0);
+        usleep(1000);
+    }
+    if (failures)
+        kill(pid, SIGKILL);
+    CHECK(waitpid(held_thread->thread, &status, __WALL) == held_thread->thread); /* the held thread first, or the process does not end */
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 static void handler_runs_too(void)
@@ -449,7 +541,7 @@ static void fork_child(void)
         _exit(failures != 0);
     }
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    CHECK(count(SIGUSR1) == 0);
+    CHECK(none(SIGUSR1));
     kill(getpid(), SIGUSR1);
     CHECK(count(SIGUSR1) == 1);
 }
@@ -467,6 +559,7 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "a signal that every thread blocks reaches the watch", blocked_everywhere },
     { "a signal for the waiting thread alone does not keep it busy", waits_at_rest },
     { "a signal for the process behind one for the thread arrives", one_behind_another },
+    { "a signal that a thread blocks before it takes it arrives", blocked_a_moment_later },
     { "the guest's handler runs as well as the watch", handler_runs_too },
     { "a fork child has watches of its own", fork_child },
 };
