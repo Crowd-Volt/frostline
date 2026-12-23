@@ -3547,23 +3547,33 @@ def guard_forwards() -> None:
         print(f"frostline-nsd: forward guard: {e}", file=sys.stderr, flush=True)
 
 
+CLOUD_WHY = os.path.join(
+    proto.RUN_DIR, "cloud-guard.why"
+)  # why the last call could not: each start and each tick is a process of its own
+
+
 def refuse_cloud(starting: str | None = None) -> None:
     """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard): made sure of before a device's tree starts in the
     cgroup `starting`, and on every tick. When it cannot be, the journal says so and why, and the device starts: a machine without
-    nftables, or outside a cloud, runs devices too."""
-    import frostline_forward_lease as FL
-
-    why = ""
+    nftables, or outside a cloud, runs devices too. A start says it each time, a tick once for each reason."""
+    why = last = ""
     if not forwards_guarded():
         why = (
             f"{FORWARD_NFT} is missing (sudo apt install nftables)" if starting else ""
         )
     else:
         try:
+            import frostline_forward_lease as FL
+
             FL.CloudGuard().hold(starting)
-        except (FL.Refused, OSError, ValueError) as e:
-            why = str(e) or type(e).__name__
-    if why:
+        except Exception as e:  # noqa: BLE001  (whatever it is, it stops no device)
+            why = f"{type(e).__name__}: {e}"
+    with contextlib.suppress(OSError), open(CLOUD_WHY) as f:
+        last = f.read()
+    if why != last:
+        with contextlib.suppress(OSError), open(CLOUD_WHY, "w") as f:
+            f.write(why)
+    if why and (starting or why != last):
         print(
             f"frostline-nsd: devices are not refused the cloud's metadata addresses: {why}",
             file=sys.stderr,

@@ -82,11 +82,16 @@ class Kernel(unittest.TestCase):
                     refused,
                 ],  # outside the slice: the table remembers the group
                 "flushed": reached,
-                "after_flush": True,  # what a tick does after an nftables reload
+                "a_tick_after_flush": False,
+                "a_tick_finds_a_slice": [True, "refused"],
+                "after_flush": True,  # the next start
                 "repaired": refused,
                 "emptied": "connected",
                 "after_emptied": True,
                 "repaired_again": "refused",
+                "a_foreign_rule": [True, "refused", False],
+                "redirected": "refused",
+                "redirected_without": "connected",
                 "other_list": "connected",
                 "this_list": [True, "refused"],
                 "not_a_device_made": True,
@@ -166,6 +171,8 @@ class Service(unittest.TestCase):
         self, starting: str | None, nft: bool, error: Exception | None = None
     ) -> tuple[str, list[object]]:
         with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(N, "CLOUD_WHY", d + "/why"),
             mock.patch.object(N, "forwards_guarded", return_value=nft),
             mock.patch.object(FL.CloudGuard, "hold", side_effect=error) as hold,
             contextlib.redirect_stderr(io.StringIO()) as err,
@@ -179,15 +186,38 @@ class Service(unittest.TestCase):
             UNIT, True, FL.Refused("forward-firewall", "nft: Operation not permitted")
         )
         self.assertIn(
-            "not refused the cloud's metadata addresses: nft: Operation not permitted",
+            "not refused the cloud's metadata addresses: Refused: nft: Operation not permitted",
             said,
         )
+        for error in (KeyError("match"), TypeError("x"), RuntimeError("y")):
+            self.assertIn(type(error).__name__, self.say(UNIT, True, error)[0])
         said, asked = self.say(UNIT, False)
         self.assertIn("/usr/sbin/nft is missing", said)
         self.assertEqual(asked, [])
         self.assertEqual(
             self.say(None, False), ("", [])
         )  # a tick without nftables says nothing
+
+    def test_a_tick_says_a_reason_once_and_a_start_each_time(self) -> None:
+        said = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(N, "CLOUD_WHY", d + "/why"),
+            mock.patch.object(N, "forwards_guarded", return_value=True),
+            mock.patch.object(FL.CloudGuard, "hold") as hold,
+            contextlib.redirect_stderr(said),
+        ):
+            for error, starting, lines in (
+                (OSError("a"), None, 1),
+                (OSError("a"), None, 1),
+                (OSError("a"), UNIT, 2),
+                (OSError("b"), None, 3),
+                (None, None, 3),
+                (OSError("b"), None, 4),
+            ):
+                hold.side_effect = error
+                N.refuse_cloud(starting)
+                self.assertEqual(len(said.getvalue().splitlines()), lines)
 
     def test_a_tree_is_refused_them_before_it_starts_and_on_every_tick(self) -> None:
         source = Path(N.__file__).read_text()

@@ -386,7 +386,8 @@ class CloudGuard(Firewall):
                f'add rule {t} refuse meta l4proto {{ tcp, udp }} th dport 53 accept',
                f'add rule {t} refuse meta l4proto tcp reject with tcp reset',
                f'add rule {t} refuse reject with icmpx port-unreachable',
-               f'add chain {t} out {{ type filter hook output priority 0; policy accept; }}']
+               # before address translation (-100): the agent of a container service redirects its address to a port of the machine
+               f'add chain {t} out {{ type filter hook output priority -150; policy accept; }}']
         mark = hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]   # another kit's table is another mark: it is replaced
         for i, path in sorted(groups.items()):
             who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} "{path}"'
@@ -398,9 +399,12 @@ class CloudGuard(Firewall):
         if not any((x.get('table') or {}).get('name') == CLOUD_TABLE for x in self._listing(['-j', 'list', 'tables'])):
             return None
         rows = [x['rule'] for x in self._listing(['-j', 'list', 'table', 'inet', CLOUD_TABLE]) if 'rule' in x]
-        # the first expression of a rule of `out` is its cgroup (a cgroup that is gone is listed as a number)
-        return (sum(r.get('chain') == 'refuse' for r in rows) == 3,
-                {r.get('comment') or '': str(r['expr'][0]['match']['right']) for r in rows if r.get('chain') == 'out'})
+        rules = {}
+        for r in rows:
+            if r.get('chain') == 'out':   # its first expression is the cgroup (a number when that is gone); a rule somebody else put here has another
+                match = (r.get('expr') or [{}])[0].get('match') or {}
+                rules[r.get('comment') or ''] = str(match.get('right'))
+        return sum(r.get('chain') == 'refuse' for r in rows) == 3, rules
 
     def hold(self, starting: str | None = None) -> bool:
         """Every device slice there is, and the one a device is about to start in, is refused the addresses. -> whether the kernel's table was
@@ -410,7 +414,7 @@ class CloudGuard(Firewall):
             for left in (2, 1, 0):
                 there = self.there()
                 whole, rules = there or (False, {})
-                groups = self.groups(starting, {int(c.split(':')[2]): p for c, p in rules.items() if c.count(':') == 3})
+                groups = self.groups(starting, {int(m[1]): p for c, p in rules.items() if (m := re.fullmatch(r'cloud:\w+:(\d+):[46]', c))})
                 script = self.table(groups)
                 if (whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script))) or (there is None and not groups):
                     return False

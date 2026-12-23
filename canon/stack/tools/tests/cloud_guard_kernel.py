@@ -99,6 +99,11 @@ with mock.patch.object(FL, "DEVICE_SLICES", "/nonexistent/*"):
     out["a_tick"] = [guard.hold(), all_of()]
     guard.run(["flush", "ruleset"])
     out["flushed"] = all_of()
+    # a tick after an nftables reload: the device slices are found again, this group outside them is not
+    out["a_tick_after_flush"] = guard.hold()
+    with mock.patch.object(FL, "DEVICE_SLICES", FL.CG_ROOT + mine):
+        out["a_tick_finds_a_slice"] = [guard.hold(), all_of()["cloud"]]
+    guard.run(["flush", "ruleset"])
     out["after_flush"] = guard.hold(mine)
     out["repaired"] = all_of()
     # a chain that lost its rules is not taken for whole
@@ -106,6 +111,20 @@ with mock.patch.object(FL, "DEVICE_SLICES", "/nonexistent/*"):
     out["emptied"] = all_of()["cloud"]
     out["after_emptied"] = guard.hold(mine)
     out["repaired_again"] = all_of()["cloud"]
+    # a rule somebody else put into the chain is no reason to fail, and is gone after the next change
+    guard.run(["insert", "rule", "inet", FL.CLOUD_TABLE, "out", "counter"])
+    out["a_foreign_rule"] = [guard.hold(mine), all_of()["cloud"], guard.hold(mine)]
+    # an agent of the machine that redirects its address to one of its ports does not open the way
+    guard.run(
+        ["-f", "-"],
+        "add table ip agent\nadd chain ip agent o { type nat hook output priority -100; }\n"
+        "add rule ip agent o ip daddr 169.254.170.2 tcp dport 80 redirect to :53\n",
+    )
+    out["redirected"] = dial("169.254.170.2", 80)
+    guard.run(["delete", "table", "inet", FL.CLOUD_TABLE])
+    out["redirected_without"] = dial("169.254.170.2", 80)
+    guard.run(["delete", "table", "ip", "agent"])
+    guard.hold(mine)
     # another kit's list of addresses is replaced by this one's
     with mock.patch.object(FL, "CLOUD_V4", ("169.254.170.2",)):
         guard.hold(mine)
