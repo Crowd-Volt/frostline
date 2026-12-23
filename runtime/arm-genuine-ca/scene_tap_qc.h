@@ -206,6 +206,7 @@ typedef struct { uintptr_t obj; uint64_t key; uint8_t hash[16]; uint32_t w, h; u
                  * dug under the change words `words`. seed, moved: a surface's last IOSurface seed and
                  * when it moved; refused: the key of surface pixels refused (no lock, or its format, size or rows), tiled until
                  * they change */
+#define STQ_WAITS 16   /* the levels of a waiting image (stq_level) */
 /* a locked surface as IOSurface reports it: its pixels, rows, the bytes its memory holds, its size, format and planes */
 typedef struct { const uint8_t *base; size_t rb, alloc; uint32_t w, h, fourcc, planes; } stq_surf_px;
 typedef struct {
@@ -217,17 +218,20 @@ typedef struct {
     stq_img *imgs; uint32_t icap, icount; uint32_t epoch;
     /* each RAWIMAGE goes out at once, before the commit that names it: emit returns 0 when it is in the ring */
     int (*emit)(void *, const uint8_t *, size_t); void *emit_ctx;
+    /* whether the ring takes a RAWIMAGE of that many bytes now, beside so many bytes of older images still to come: 0 leaves the
+     * image for the next commit, as a full budget does. NULL: always */
+    int (*room)(void *, size_t, size_t); uint64_t ring_waits;
     size_t img_out, path_out, anim_out, grad_out, filt_out, surf_out; uint32_t surf_locks;   /* bytes this commit (ST_IMAGE_BUDGET, ST_PATH_BUDGET,
                                                                          * ST_ANIM_BUDGET, ST_GRADIENT_BUDGET, ST_FILTER_BUDGET, ST_SURFACE_BUDGET) */
     uint64_t early;             /* nodes tiled at once because their budget was spent (not built: SEC-3271 F2) */
     uint8_t salt[16];           /* per stream epoch: backdrop group ids are keyed with it */
     int retry;                  /* the node being described could not ship something now: describe it again next commit */
     uint32_t nretry;            /* nodes left for the next commit (their context is walked again even if it did not move) */
-    /* images left over, by how many commits in a row their node waited (1..7): the older ones get the budget first. The wait
+    /* images left over, by how many commits in a row their node waited (stq_level): the older ones get the budget first. The wait
      * is the node's (st_node iwait), not the image object's, so a layer whose contents become a new object keeps its place.
      * wbytes: left over by the last commit, wseen: of those, met so far in this one, wnext: left over by this one. A waiter
      * that is gone holds its room for one commit at most: wbytes is rebuilt from wnext every commit. cgen counts commits. */
-    size_t wbytes[8], wseen[8], wnext[8]; uint32_t cgen;
+    size_t wbytes[STQ_WAITS], wseen[STQ_WAITS], wnext[STQ_WAITS]; uint32_t cgen;
     /* layers visited this commit (a layer listed twice is walked once), and the commit's visit budget */
     uintptr_t *vis; uint32_t *vis_gen; uint32_t vis_cap, vis_n, gen; int overflow;
     /* contexts reached through host links during this walk */
@@ -387,30 +391,46 @@ static inline stq_img *stq_img_slot(stq *q, uintptr_t obj) {
     return &q->imgs[j];
 }
 
-/* the node's wait from the last commit: its reserved room is paid back now, whatever its contents are this time */
-static inline unsigned stq_iwait(stq *q, st_node *nd) {
-    unsigned lv = nd && nd->iwgen && nd->iwgen == q->cgen - 1 ? nd->iwait : 0;
-    if (lv) q->wseen[lv] += nd->iwn;
-    if (nd) { nd->iwait = 0; nd->iwgen = 0; nd->iwn = 0; }
-    return lv;
+/* the level of a wait of so many commits: each its own up to 7, then one for each doubling (8 to 15, 16 to 31, ..). An image that
+ * goes out and changes again starts at 0, and by the time it has waited as long as another one had, that one is a level on: with
+ * a slow reader, when what waits needs more than 7 commits, the first images of the walk still cannot hold back the later ones */
+static inline unsigned stq_level(unsigned waited) {
+    unsigned l = waited;
+    if (waited > 7) for (l = 5; waited >>= 1;) l++;
+    return l < STQ_WAITS ? l : STQ_WAITS - 1;
 }
-/* whether n more image bytes fit this commit. The budget keeps room for images that have waited longer than this one and
- * are not met yet, so an image that keeps changing early in the walk can never hold back one later in it for good. When
+/* whether the last commit left images over: they come only as ticks go on, also on a screen that stands still */
+static inline int stq_waits(const stq *q) { for (unsigned l = 0; l < STQ_WAITS; l++) if (q->wnext[l]) return 1; return 0; }
+/* the commits the node has waited up to the last one: its reserved room is paid back now, whatever its contents are this time */
+static inline unsigned stq_iwait(stq *q, st_node *nd) {
+    unsigned waited = nd && nd->iwgen && nd->iwgen == q->cgen - 1 ? nd->iwait : 0;
+    if (waited) q->wseen[stq_level(waited)] += nd->iwn;
+    if (nd) { nd->iwait = 0; nd->iwgen = 0; nd->iwn = 0; }
+    return waited;
+}
+/* whether n more image bytes fit this commit, and the ring (q->room: its slowest reader). Both keep room for images that have
+ * waited longer than this one and are not met yet, so an image that keeps changing early in the walk can never hold back one
+ * later in it for good. The ring also keeps room for those that this walk has met and left over: it does not start empty at the
+ * next commit, as the budget does, so a large image early in the walk would find it filled by the later ones each time. When
  * they do not fit, the node waits one more commit (its wait level goes up) and is described again then. */
-static inline int stq_room(stq *q, st_node *nd, unsigned lv, size_t n) {
-    size_t keep = 0; for (unsigned l = lv + 1; l < 8; l++) keep += q->wbytes[l] > q->wseen[l] ? q->wbytes[l] - q->wseen[l] : 0;
-    if (q->img_out + n + keep <= ST_IMAGE_BUDGET) return 1;
-    unsigned wl = lv < 7 ? lv + 1 : 7; q->wnext[wl] += n; q->retry = 1;   /* this commit's images are full: next commit */
-    if (nd) { nd->iwait = (uint8_t)wl; nd->iwgen = q->cgen; nd->iwn = (uint32_t)n; }
+static inline int stq_room(stq *q, st_node *nd, unsigned waited, size_t n) {
+    size_t keep = 0; for (unsigned l = stq_level(waited) + 1; l < STQ_WAITS; l++) keep += q->wbytes[l] > q->wseen[l] ? q->wbytes[l] - q->wseen[l] : 0;
+    if (q->img_out + n + keep <= ST_IMAGE_BUDGET) {
+        size_t left = 0; for (unsigned l = stq_level(waited + 1) + 1; l < STQ_WAITS; l++) left += q->wnext[l];
+        if (!q->room || q->room(q->emit_ctx, n + 64, keep + left)) return 1;   /* 64: a RAWIMAGE's own words, at most */
+        q->ring_waits++;
+    }
+    waited += waited < 0xffff; q->wnext[stq_level(waited)] += n; q->retry = 1;   /* this commit's images are full: next commit */
+    if (nd) { nd->iwait = (uint16_t)waited; nd->iwgen = q->cgen; nd->iwn = (uint32_t)n; }
     return 0;
 }
 /* pixels (w x h, format f, rows rb apart) -> converted, hashed and queued as a RAWIMAGE, then the slot remembers key.
  * Returns 1 when the slot holds this content's hash, 0 when it is not sent now (the node is tiled; retried when room ran out). */
-static inline int stq_send(stq *q, st_node *nd, stq_img *s, uint64_t key, unsigned lv, const uint8_t *px, size_t rb, uint32_t w,
+static inline int stq_send(stq *q, st_node *nd, stq_img *s, uint64_t key, unsigned waited, const uint8_t *px, size_t rb, uint32_t w,
                            uint32_t h, unsigned f, int alpha_only) {
     size_t cw = f == 9 || alpha_only ? 1 : 4, n = (size_t)w * h * cw;
     if (n + 64 > ST_MAX_MSG) return 0;                               /* never one message: tiled, nothing converted */
-    if (!stq_room(q, nd, lv, n)) return 0;
+    if (!stq_room(q, nd, waited, n)) return 0;
     if (n > q->scratch_cap) { uint8_t *p = (uint8_t *)realloc(q->scratch, n); if (!p) return 0; q->scratch = p; q->scratch_cap = n; }
     unsigned of;
     if (stq_convert(px, rb, w, h, f, alpha_only, q->scratch, &of)) return 0;
@@ -517,12 +537,12 @@ static inline uint64_t stq_image_digest(stq *q, const void *img) {
  * Returns 1 with the CONTENTS bytes written to b, 0 when the image is not read (the caller marks the node unsupported). */
 static inline int stq_image(stq *q, st_node *nd, const void *img, double scale, unsigned gravity, int alpha_only,
                             const float rect[4], const float center[4], st_buf *b, float tint[4], int *a8) {
-    unsigned lv = stq_iwait(q, nd);
+    unsigned waited = stq_iwait(q, nd);
     stq_pix p; if (!stq_pixels(q, img, &p)) return 0;
     stq_img *s = stq_img_slot(q, (uintptr_t)img);
     if (!s) return 0;
     uint64_t key = p.words ^ s->dig ^ (alpha_only ? 0xa5a5u : 0);
-    if ((s->key != key || s->epoch != q->epoch) && !stq_send(q, nd, s, key, lv, p.px, p.rb, p.w, p.h, p.f, alpha_only)) return 0;
+    if ((s->key != key || s->epoch != q->epoch) && !stq_send(q, nd, s, key, waited, p.px, p.rb, p.w, p.h, p.f, alpha_only)) return 0;
     const unsigned f = p.f;
     stq_contents(s, scale, gravity, rect, center, b);
     *a8 = s->format == 1;
@@ -550,7 +570,7 @@ static inline int stq_surf_big(int32_t w, int32_t h) {
 }
 static inline int stq_surface(stq *q, st_node *nd, const void *sf, double scale, unsigned gravity, int alpha_only,
                               const float rect[4], const float center[4], st_buf *b, int *a8) {
-    unsigned lv = stq_iwait(q, nd);
+    unsigned waited = stq_iwait(q, nd);
     if (!q->surf_seed || !q->surf_lock || !q->surf_unlock || stq_ptr(sf, 0) != (uintptr_t)((intptr_t)q->layer_vt + q->pins->surface_vt)) return 0;
     int32_t w = (int32_t)stq_u32(sf, 0x10), h = (int32_t)stq_u32(sf, 0x14);
     uintptr_t ref = stq_ptr(sf, 0x80);
@@ -569,7 +589,7 @@ static inline int stq_surface(stq *q, st_node *nd, const void *sf, double scale,
     else if (q->surf_locks >= ST_SURFACE_LOCKS || q->surf_out + rd > ST_SURFACE_BUDGET) {   /* this commit's locks or reads are */
         q->surf_spent++; q->retry = 1; q->surf_out = ST_SURFACE_BUDGET; return 0;            /* spent: tiled now, not locked (F4) */
     }
-    else if (!stq_room(q, nd, lv, n)) return 0;   /* this commit's images are full: not locked either (F6); next commit */
+    else if (!stq_room(q, nd, waited, n)) return 0;   /* this commit's images are full: not locked either (F6); next commit */
     else {
         q->surf_out += rd; q->surf_locks++;
         uint64_t t0 = stq_cpu_ns();
@@ -581,7 +601,7 @@ static inline int stq_surface(stq *q, st_node *nd, const void *sf, double scale,
         int ok = f && px.base && !px.planes && px.w == (uint32_t)w && px.h == (uint32_t)h && px.rb >= (size_t)w * 4 &&
                  px.rb <= (size_t)w * 4 + 256 && px.alloc >= px.rb * ((size_t)h - 1) + (size_t)w * 4;
         if (!ok) { q->surf_other++; s->refused = key; }
-        if (ok) ok = stq_send(q, nd, s, key, lv, px.base, px.rb, px.w, px.h, f, alpha_only);
+        if (ok) ok = stq_send(q, nd, s, key, waited, px.base, px.rb, px.w, px.h, f, alpha_only);
         q->surf_unlock(ref);
         q->surf_reads++; q->surf_ns += stq_cpu_ns() - t0;
         if (!ok) return 0;

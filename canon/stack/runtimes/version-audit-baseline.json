@@ -615,8 +615,8 @@
   },
   "runtime/arm-genuine-ca/scene_tap.h": {
    "offset": {
-    "count": 19,
-    "digest": "80376c2c15786ae7f82f02630e9a274845cb44cc72d79d5c6ca4c9e6bc035b97"
+    "count": 21,
+    "digest": "7f75b1bc943414c76ec404297e3ac87e83342bd6747b4bf68bb89c1ae7d2a7db"
    }
   },
   "runtime/arm-genuine-ca/scene_tap_qc.h": {

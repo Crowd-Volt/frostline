@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,6 +19,20 @@ type ringWriter struct {
 	f          *os.File
 	epoch, cap uint64
 	head       uint64
+	old        bool // as a tap from before the readers' places, which knows no word after the header
+}
+
+// reach says how far the writer writes now, before it does.
+func (w *ringWriter) reach(t *testing.T, to uint64) {
+	t.Helper()
+	b := make([]byte, 8)
+	if w.old {
+		return
+	}
+	binary.LittleEndian.PutUint64(b, ringMark(w.epoch)<<48|to)
+	if _, err := w.f.WriteAt(b, 40); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newRing(t *testing.T, dir string, capacity, epoch uint64) *ringWriter {
@@ -30,6 +45,7 @@ func newRing(t *testing.T, dir string, capacity, epoch uint64) *ringWriter {
 		t.Fatal(err)
 	}
 	w := &ringWriter{f: f, epoch: epoch, cap: capacity}
+	w.reach(t, 0)
 	w.header(t)
 	t.Cleanup(func() { _ = f.Close() })
 	return w
@@ -51,6 +67,11 @@ func (w *ringWriter) header(t *testing.T) {
 func (w *ringWriter) put(t *testing.T, msg []byte) {
 	t.Helper()
 	off := w.head % w.cap
+	took := 4 + uint64(len(msg))
+	if off+took > w.cap {
+		took += w.cap - off
+	}
+	w.reach(t, w.head+took)
 	if off+4+uint64(len(msg)) > w.cap {
 		if off+4 <= w.cap {
 			_, _ = w.f.WriteAt([]byte{0, 0, 0, 0}, int64(ringHead+off)) //nolint:gosec // a test file
@@ -364,4 +385,49 @@ func TestARingMadeAfterOpenIsReadFromAFreshSnapshot(t *testing.T) {
 	if s.Resyncs() != 0 {
 		t.Fatalf("%d resyncs: a ring's first SNAPSHOT is not a resync", s.Resyncs())
 	}
+}
+
+// The tap makes the ring's file and only then gives it its size, and cuts it when the last lease ends. A reader that looks in
+// between looks again; its feed does not end.
+func TestARingWithoutItsSizeIsLookedAtAgain(t *testing.T) {
+	dir, d := openDir(t)
+	if err := os.WriteFile(filepath.Join(dir, RingFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	waits := func(when string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if f, err := s.Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s: frame %x, %v", when, f, err)
+		}
+	}
+	waits("an empty file")
+	w := newRing(t, dir, 1<<16, 1)
+	waits("a new ring")
+	w.put(t, frame(tagHello, 1))
+	w.put(t, seqFrame(tagSnapshot, 1, 8))
+	if a, b := next(t, s), next(t, s); a[4] != tagHello || b[4] != tagSnapshot {
+		t.Fatalf("tags %#x %#x", a[4], b[4])
+	}
+	w.put(t, seqFrame(tagCommit, 2, 8))
+	if err := w.f.Truncate(ringHead); err != nil {
+		t.Fatal(err)
+	}
+	waits("a ring that has just ended")
+	w = newRing(t, dir, 1<<16, 2)
+	waits("another ring")
+	w.put(t, frame(tagHello, 1))
+	next(t, s)
+	at := w.head
+	w.put(t, seqFrame(tagSnapshot, 2, 800))
+	if err := w.f.Truncate(int64(ringHead + at + 100)); err != nil { //nolint:gosec // a test file
+		t.Fatal(err)
+	}
+	waits("a ring that is cut in the middle of a record")
 }
