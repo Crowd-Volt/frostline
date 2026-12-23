@@ -7,9 +7,8 @@
 #                                                      /etc/frostline/native-build names: record the prebuilt store into DIR for
 #                                                      every variant in kit/variants.txt, one installed pbrec launch each; lab 3 0232:
 #                                                      each --record-xct is one `frostline test xctest --variant pbrec` launch, the
-#                                                      xct.logic / xct.hosted entries of variants.txt; canon's inputs:
-#                                                      inputs/xct-products/icecubes (logic) and
-#                                                      inputs/xct-products/kickstarter:Library-Keychain-iOSTests (hosted))
+#                                                      xct.logic / xct.hosted entries of variants.txt, and --record-ui the
+#                                                      xct.ui entry. xct-fixtures/build.py builds a test of each kind)
 #
 # The tree is the checkout this script sits in (stack/kit/build.sh). FILE is the build's one inputs file (kit_inputs.py,
 # format frostline-kit-inputs-1); nothing else outside the tree is read by default. Inputs (all pinned; the build refuses on

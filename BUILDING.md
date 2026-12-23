@@ -146,7 +146,8 @@ it is not a release. Only official releases pass `--release`.
 recorded once per launch variant on a host with the toolchain and SDK) is a `--bootstrap` kit. Launches on it compile
 their own tool steps the first time. A release kit also carries the recorded store: `build.sh --record-prebuilt` (see the
 head of `canon/stack/kit/build.sh`) writes it with a bootstrap kit installed, and its folder becomes the inputs' `record`.
-`kit_inputs.py` names every other key the inputs file takes.
+`kit_inputs.py` names every other key the inputs file takes. The three test launches
+among the variants need test bundles; `canon/stack/kit/xct-fixtures/build.py` builds small ones of our own on Linux.
 
 `--native-build` names a folder with the pinned Swift 6.3.3 toolchain under `tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64`
 and cctools' `ld` under `tools/build-cctools/ld64/src/ld/ld`: the tools `canon/stack/kit/build_xct_helper.sh` uses. `derive`
