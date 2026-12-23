@@ -70,9 +70,11 @@ What the workflow shows by itself, from the files and the commit:
   | `infra/runtime-verdict10/app-runner/README` | one line that says why its folder is empty |
   | `frostline/PROVIDER-HEAD` | the commit's id |
 
-- the lists by which `frostline setup` lays iOS out (`derive/`, `infra/runtime-transfer/`) are the commit's, with sha256
-  values filled in and nothing else, so no path and no link in them is new;
-- the kit's recipe, `stack/core.json`, names the kit's own three scripts to start, with their digests, and no other file.
+- the lists by which `frostline setup` lays iOS out (`derive/`, `infra/runtime-transfer/`) are the commit's, with a sha256 in
+  each of their holes and nothing else, so no path and no link in them is new. Our own libraries under `derive/` have the
+  sha256 values that the commit's lists hold;
+- the kit's recipe, `stack/core.json`, names the kit's own three scripts to start, with their digests, and no other file. The
+  one download it names is the commit's.
 
 What it takes from the kit's own records, written on the build machine:
 

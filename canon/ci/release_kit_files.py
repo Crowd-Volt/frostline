@@ -4,8 +4,8 @@
   the commit's  a file of the commit, byte for byte, at the place PLACES and RENAMED give it: every script, unit, page and source
   made again    a text the builder writes itself (MADE_AGAIN): made once more from the commit's own builder, and compared
   pinned        other people's files (PINNED): the commit holds their digests
-  filled in     the lists setup lays iOS out by, and their receipts (FILLED): the commit's own texts, with nothing put in but
-                sha256 values, so every path and link in them is the commit's
+  filled in     the lists setup lays iOS out by, and their receipts (FILLED): the commit's own texts with a sha256 in each of
+                their holes, so every path and link in them is the commit's, and every digest of a library of ours
   built         what the build machine compiled, and its records about that (BUILT). Here its word is all there is. A compiled
                 file is looked at by its first four bytes only: it may hold anything, a script too. A record may hold anything
                 as well. The one record that says what is started is the recipe, stack/core.json, and it may point only to
@@ -82,9 +82,11 @@ CANVASKIT, CANVASKIT_PINS = 'stack/canvaskit/', ('canon/stack/kit/fetch_canvaski
 # the commit has each of these with a hole wherever the sha256 of one of Apple's files belongs; derive_inputs.py fills them
 FILLED = ('derive/*/layout.json', 'derive/*/files/receipt.json', 'derive/runtime/receipt.template.json',
           'infra/runtime-transfer/receipt.json', 'infra/runtime-transfer/manifest.jsonl')
-DIGEST = re.compile(rb'@[LU][0-9]+@|[0-9a-f]{64}|[0-9A-F]{64}')
+HOLE = re.compile(rb'@([LU])[0-9]+@')
+FILL = {b'L': re.compile(rb'[0-9a-f]{64}'), b'U': re.compile(rb'[0-9A-F]{64}')}
 # every `path` the kit's recipe names. launch.py starts the first three with python3 and reads or lays out the others
 SCRIPTS = {'runner': 'stack/runner/run.py', 'xct_runner': 'stack/runner/xct-run.py', 'dns_sd_serve': 'frostline/runtime/arm-dnssd/serve.py'}
+UPSTREAM = 'frostline/runtime/arm-dnssd/inputs.json'   # the commit's
 RUNNER = 'frostline/runtime/app-runner/run.py'   # what the two runners start themselves
 RECIPE_PATHS = {**{key: '${HOME}/' + rel for key, rel in SCRIPTS.items()}, 'core': '${STATE}/core/core.json',
                 'rnskia_include': '${HOME}/stack/rnskia/cpp/skia', 'additions': '${STATE}/derived/additions',
@@ -213,23 +215,59 @@ def built(rel: str, data: bytes) -> bool:
     return kind == RECORD and not data.startswith(b'#!')
 
 
+def same_but_for_holes(data: bytes, text: bytes) -> bool:
+    """whether DATA is TEXT with a sha256 in the place of each hole, and nothing else changed: a digest TEXT has itself is fixed"""
+    here = 0
+    for n, part in enumerate(HOLE.split(text)):   # text, the letter of a hole, text, ...
+        if n % 2:
+            found = FILL[part].match(data, here)
+            if not found:
+                return False
+            here = found.end()
+        elif data.startswith(part, here):
+            here += len(part)
+        else:
+            return False
+    return here == len(data)
+
+
 def filled(rel: str, data: bytes, text: bytes) -> bool:
-    """whether DATA, the kit's file REL, is TEXT, the commit's, with sha256 values put in and nothing else. Two things differ in
-    every kit: the size of the receipt that a layout lists, and a script that a kit built from the tree does not ship"""
-    data, text = DIGEST.sub(b'#', data), DIGEST.sub(b'#', text)
+    """whether DATA, the kit's file REL, is TEXT, the commit's, with its holes filled. derive_inputs.py computes three values again, all
+    of the receipt that a layout lists (its size and its sha256, twice): listed_files() holds them to the file. And the builder
+    takes one script out of the receipt template, which a kit built from the tree does not ship"""
     if not rel.endswith('.json'):
-        return data == text
+        return same_but_for_holes(data, text)
     try:
         kit, commit = json.loads(data), json.loads(text)
         for doc in (kit, commit):
+            if 'receipt_sha256' in doc and rel.endswith('/layout.json'):
+                doc['receipt_sha256'] = None
             for row in doc.get('entries', []):
-                if (row.get('p'), row.get('src')) == ('receipt.json', 'kit') and isinstance(row.get('s'), int):
-                    row['s'] = 0
+                if (row.get('p'), row.get('src')) == ('receipt.json', 'kit'):
+                    row['s'] = row['h'] = None
         if rel == 'derive/runtime/receipt.template.json':
             commit['tool']['files_sha256'].pop('runtime/arm-inputs/acquire.py', None)
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
-    return kit == commit
+    return same_but_for_holes(*(json.dumps(doc, sort_keys=True).encode() for doc in (kit, commit)))
+
+
+def listed_files(tree: Path) -> list[str]:
+    """the files under derive/ that are not the ones their layout lists. The commit's layouts hold the digests of our own libraries"""
+    wrong = []
+    for layout in sorted(tree.glob('derive/*/layout.json')):
+        try:
+            doc = json.loads(layout.read_bytes())
+            rows = [(row['p'], row['h'], row['s']) for row in doc.get('entries', []) if row.get('src') == 'kit']
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue   # filled() refuses it
+        for rel, digest, size in rows:
+            name = '%s/files/%s' % (layout.parent.relative_to(tree).as_posix(), rel)
+            data = (tree / name).read_bytes() if (tree / name).is_file() else None
+            if data is None or (hashlib.sha256(data).hexdigest(), len(data)) != (digest, size) or (
+                    rel == 'receipt.json' and doc.get('receipt_sha256') != digest):
+                wrong.append(name)
+    return wrong
 
 
 def astray(tree: Path) -> list[str]:
@@ -241,6 +279,9 @@ def astray(tree: Path) -> list[str]:
     except (OSError, ValueError, AttributeError):
         return [RECIPE]
     wrong = {key for key, value in named.items() if value['path'] != RECIPE_PATHS.get(key)}
+    upstream = tree / UPSTREAM   # `frostline setup` fetches what the recipe names there, and writes it at a path with that commit in it
+    if 'dns_upstream' in recipe and recipe['dns_upstream'] != (json.loads(upstream.read_bytes()).get('upstream') if upstream.is_file() else None):
+        wrong.add('dns_upstream')
     for key, rel in SCRIPTS.items():
         for field, at in (('sha256', rel), ('implementation_sha256', RUNNER)):
             script = tree / at
@@ -261,7 +302,7 @@ def refusal(tree: Path, commit: str, blobs: dict[str, str], read: Callable[[str]
         return 'where the files of the kit come from cannot be read from %s (%s)' % (commit[:12], e)
     if not isinstance(canvaskit, dict):
         return '%s of %s pins no CanvasKit (%s)' % (CANVASKIT_PINS[0], commit[:12], CANVASKIT_PINS[1])
-    wrong, held = astray(tree), {folder: {} for folder in PINNED}
+    wrong, held = astray(tree) + listed_files(tree), {folder: {} for folder in PINNED}
     for path in sorted(p for p in tree.rglob('*') if p.is_file()):
         rel, data = path.relative_to(tree).as_posix(), path.read_bytes()
         folder = next((f for f in PINNED if rel.startswith(f)), None)

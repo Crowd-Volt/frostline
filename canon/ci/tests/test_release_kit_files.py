@@ -115,38 +115,85 @@ class Origins(unittest.TestCase):
                     (Path(d) / K.RECIPE).write_bytes(text)
                 self.assertEqual(K.astray(Path(d)), [K.RECIPE], text)
 
-    def test_the_lists_that_setup_lays_out_are_the_commit_s_with_digests_filled_in(self) -> None:
-        """frostline_derive.py writes each row at the path it names: a `..` or a row below a link would write anywhere"""
+    def test_the_lists_that_setup_lays_out_are_the_commit_s_with_its_holes_filled(self) -> None:
+        """frostline_derive.py writes each row at the path it names: a `..` or a row below a link would write anywhere. A digest
+        that the commit has itself is a pin, of a library of ours: no list may name another one"""
+        def digest(data: bytes) -> str:
+            return hashlib.sha256(data).hexdigest()
+
+        library, home, ours = b'\xcf\xfa\xed\xfe our library', 'derive/additions/', 'resources/usr/lib/ours.dylib'
         rows = [{'p': 'receipt.json', 'k': 'f', 'h': '@L3@', 's': 700, 'src': 'kit'}, {'p': 'usr', 'k': 'd'},
-                {'p': 'usr/a', 'k': 'f', 'h': '@L1@', 's': 5, 'src': 'layer:usr/a'}, {'p': 'usr/b', 'k': 'l', 'target': 'a'}]
-        layout, at = 'derive/font/layout.json', 'canon/stack/derive-spec/font/layout.json'
-        self.commit[at] = json.dumps({'entries': rows, 'receipt_sha256': '@L2@'}, indent=1).encode()
+                {'p': 'usr/a', 'k': 'f', 'h': '@L1@', 's': 5, 'src': 'layer:usr/a'}, {'p': 'usr/b', 'k': 'l', 'target': 'a'},
+                {'p': ours, 'k': 'f', 'h': digest(library), 's': len(library), 'src': 'kit'}]
+        self.commit['canon/stack/derive-spec/additions/layout.json'] = json.dumps({'entries': rows, 'receipt_sha256': '@L2@'}, indent=1).encode()
+        self.commit['canon/stack/derive-spec/additions/files/receipt.json'] = b'{"apple": "@L1@", "ours": "%s"}' % digest(library).encode()
 
-        def text(change=lambda rows: None, **more) -> bytes:
-            kit = json.loads(self.commit[at])
-            change(kit['entries'])
-            kit.update(more)
-            return re.sub(rb'@L([0-9])@', lambda m: m[1] * 64, json.dumps(kit).encode())
+        def kit(change=lambda rows: None, library: bytes = library, receipt: bytes | None = None, **more) -> dict[str, bytes | None]:
+            receipt = receipt or b'{"ours": "%s", "apple": "%s"}' % (digest(library).encode(), b'1' * 64)
+            doc = json.loads(self.commit['canon/stack/derive-spec/additions/layout.json'].replace(b'@L1@', b'1' * 64))
+            doc['entries'][0].update(h=digest(receipt), s=len(receipt))
+            doc['entries'][4].update(h=digest(library), s=len(library))
+            doc['receipt_sha256'] = digest(receipt)
+            change(doc['entries'])
+            doc.update(more)
+            return {home + 'layout.json': json.dumps(doc).encode(), home + 'files/receipt.json': receipt, home + 'files/' + ours: library}
 
-        self.assertIsNone(self.why({layout: text()}))
-        self.assertIsNone(self.why({layout: text(lambda r: r[0].update(s=665))}), 'the size of the filled-in receipt is another one')
+        self.assertIsNone(self.why(kit()))
         for change in (lambda r: r[2].update(p='../../.profile'), lambda r: r[2].update(p='/etc/x'), lambda r: r.append({'p': 'usr/b/c', 'k': 'd'}),
                        lambda r: r[3].update(target='/etc'), lambda r: r[2].update(src='layer:../x'), lambda r: r[2].update(s=6),
-                       lambda r: r[2].update(h='curl other.example'), lambda r: r[0].update(s='700'), lambda r: r.pop()):
-            self.refused(layout, text(change))
-        self.refused(layout, text(more=1))
-        self.refused(layout, b'not json')
-        self.refused('derive/more/layout.json', text())   # a list the commit has not
+                       lambda r: r[2].update(h='curl other.example'), lambda r: r[2].update(h='1' * 40), lambda r: r[2].update(h='A' * 64),
+                       lambda r: r.pop(1)):
+            with self.subTest(list=kit(change)[home + 'layout.json']):
+                self.assertIn(': %slayout.json (' % home, str(self.why(kit(change))))
+        self.assertIn(': %slayout.json (' % home, str(self.why(kit(more=1))))
+        self.refused(home + 'layout.json', b'not json')
+        self.refused('derive/more/layout.json', b'{"entries": []}')   # a list the commit has not
+        # what the builder computes again is the receipt's own size and digest: they have to be those of the file
+        for change in (lambda r: r[0].update(s=1), lambda r: r[0].update(s='700'), lambda r: r[0].update(h='2' * 64)):
+            self.assertIn(': %sfiles/receipt.json (' % home, str(self.why(kit(change))))
+        self.assertIn(': %sfiles/receipt.json (' % home, str(self.why(kit(receipt_sha256='2' * 64))))
+        self.assertIn('%sfiles/receipt.json' % home, str(self.why({**kit(), home + 'files/receipt.json': None})))
+        for place in ('/etc/x', '../../../x', None):
+            self.assertIn(': %sfiles/%s, ' % (home, place), str(self.why(kit(lambda r: r[4].update(p=place)))))
+        # a library of ours with other bytes: with the commit's list, and with a list and a receipt that were changed to fit
+        other = kit(library=library + b' and more')
+        self.assertIn(': %sfiles/%s (' % (home, ours), str(self.why({**kit(), home + 'files/' + ours: other[home + 'files/' + ours]})))
+        self.assertIn(': %sfiles/%s (' % (home, ours), str(self.why({**kit(), home + 'files/' + ours: library[:-1] + b'Y'})), 'of the same size')
+        self.assertIn(': %sfiles/receipt.json, %slayout.json (' % (home, home), str(self.why(other)))
+
+    def test_only_the_receipt_of_the_kit_has_a_free_size_in_a_list(self) -> None:
+        for row in ({'p': 'receipt.json', 'src': 'layer:receipt.json'}, {'p': 'usr/ours.dylib', 'src': 'kit'}):
+            text = json.dumps({'entries': [{**row, 'h': '@L1@', 's': 5}]}).encode()
+            good = text.replace(b'@L1@', b'1' * 64)
+            self.assertTrue(K.filled('derive/font/layout.json', good, text))
+            self.assertFalse(K.filled('derive/font/layout.json', good.replace(b'"s": 5', b'"s": 6'), text), row)
+            for bad in (text, text.replace(b'@L1@', b''), good.replace(b'{"entries"', b'{"receipt_sha256": "", "entries"')):
+                self.assertFalse(K.filled('derive/font/layout.json', bad, text), bad)
+
+    def test_the_other_lists_are_the_commit_s_with_its_holes_filled(self) -> None:
         transfer = 'infra/runtime-transfer/manifest.jsonl'
-        self.commit['canon/stack/derive-spec/runtime-transfer/manifest.jsonl'] = b'{"p":"a","h":"@L1@"}\n{"p":"b","h":"@U2@"}\n'
-        good = b'{"p":"a","h":"%s"}\n{"p":"b","h":"%s"}\n' % (b'1' * 64, b'A' * 64)
+        self.commit['canon/stack/derive-spec/runtime-transfer/manifest.jsonl'] = b'{"p":"a","h":"@L1@"}\n{"p":"b","h":"@U2@"}\n{"h":"%s"}\n' % (b'3' * 64)
+        good = b'{"p":"a","h":"%s"}\n{"p":"b","h":"%s"}\n{"h":"%s"}\n' % (b'1' * 64, b'A' * 64, b'3' * 64)
         self.assertIsNone(self.why({transfer: good}))
-        self.refused(transfer, good + b'{"p":"../c","h":"%s"}\n' % (b'1' * 64))
-        template = 'derive/runtime/receipt.template.json'
-        self.commit['canon/stack/derive-spec/runtime/receipt.template.json'] = json.dumps(
-            {'tool': {'files_sha256': {'runtime/arm-inputs/acquire.py': 'a' * 64, 'runtime/b.py': 'b' * 64}}}).encode()
-        self.assertIsNone(self.why({template: json.dumps({'tool': {'files_sha256': {'runtime/b.py': 'c' * 64}}}).encode()}))
-        self.refused(template, json.dumps({'tool': {'files_sha256': {'runtime/more.py': 'c' * 64}}}).encode())
+        for bad in (good + b'{"p":"../c","h":"%s"}\n' % (b'1' * 64), good.replace(b'3' * 64, b'4' * 64), good.replace(b'A' * 64, b'a' * 64),
+                    good.replace(b'1' * 64, b'1' * 40), good.replace(b'1' * 64, b'1' * 65), good[:-1]):
+            self.refused(transfer, bad)
+        # the builder takes one script out of this template, and only that one
+        template, acquire = 'derive/runtime/receipt.template.json', 'runtime/arm-inputs/acquire.py'
+        scripts = {acquire: 'a' * 64, 'runtime/b.py': 'b' * 64}
+        self.commit['canon/stack/derive-spec/runtime/receipt.template.json'] = json.dumps({'tool': {'files_sha256': scripts}}).encode()
+        self.assertIsNone(self.why({template: json.dumps({'tool': {'files_sha256': {'runtime/b.py': 'b' * 64}}}).encode()}))
+        for named in (scripts, {}, {'runtime/b.py': 'c' * 64}, {'runtime/b.py': 'b' * 64, 'runtime/more.py': 'c' * 64}):
+            self.refused(template, json.dumps({'tool': {'files_sha256': named}}).encode())
+
+    def test_the_recipe_s_download_is_the_one_the_commit_names(self) -> None:
+        """`frostline setup` fetches the address of `dns_upstream` and writes it at a path that holds its commit"""
+        upstream = {'commit': 'a' * 40, 'archive_url': 'https://example.com/a.tar.gz'}
+        self.commit['runtime/arm-dnssd/inputs.json'] = inputs = json.dumps({'schema': 1, 'upstream': upstream}).encode()
+        self.assertIsNone(self.why({K.UPSTREAM: inputs}, {'dns_upstream': upstream}))
+        for other in ({**upstream, 'commit': '../' * 9 + 'x'}, {**upstream, 'archive_url': 'https://other.example/a.tar.gz'}, None):
+            self.assertIn(': %s dns_upstream (' % K.RECIPE, str(self.why({K.UPSTREAM: inputs}, {'dns_upstream': other})))
+        self.assertIn(': %s dns_upstream (' % K.RECIPE, str(self.why(recipe={'dns_upstream': upstream})))
 
     def test_other_people_s_files_have_the_digest_the_commit_pins(self) -> None:
         self.refused('stack/canvaskit/canvaskit.js', SCRIPT)
