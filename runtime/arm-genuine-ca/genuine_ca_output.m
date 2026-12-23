@@ -425,6 +425,27 @@ static void cvDemandInstall(const void *base) {
     if(cvDemand.installed)(void)cvDemandPage(nowNS());   /* the page is open before the first render, not at the second */
 }
 
+/* cvcard-begin (compiled by canon/stack/runner/tests/test_card_search.py) */
+/* QuartzCore looks for a graphics card for every picture an app asks for: snapshotView, and the copy a navigation bar takes of itself at
+ * each push and pop (CAMetalContextCreate calls MTLCreateSystemDefaultDevice). MEASURED (26.5): 3 of the 12 ms the app waits for such a
+ * picture, about 9 ms more for the first one after a start. Metal remembers a card, not that there is none; this does, for the life of
+ * this DisplayHost. A card is never remembered here: QuartzCore asks each time and gets Metal's own answer. */
+static struct { void *(*ask)(void); _Atomic int none; } cvcard;
+static void *cvcard_device(void) {
+    if(atomic_load(&cvcard.none))return NULL;
+    void *card=cvcard.ask();
+    if(!card && !atomic_exchange(&cvcard.none,1))fprintf(stderr,"frostline-card none: not looked for again\n");
+    return card;
+}
+/* cvcard-end */
+DH_CACHE_TEXT("card.search-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x28cc4c, 0x28cc4c, 4);
+DH_CACHE_ISLAND("card.search", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x28cc4c, 16, 0x28cc4c);   /* cvdmg_island */
+static void cvcard_install(const void *base) {
+    *(void **)&cvcard.ask=(void *)((uintptr_t)base+0x2b2e0c);   /* where the pinned call goes: QuartzCore's stub for Metal's function */
+    int error=cvdmg_island(base,0x28cc4c,0x94009870u,(void *)cvcard_device);
+    if(error)fprintf(stderr,"frostline-card refused: %d (looked for at every picture)\n",error);
+}
+
 static int cvdmg_hook(const void *base) {
     uint32_t *site=(void *)((uintptr_t)base+0x239a5c);
     uint32_t expected=0x94000000u|((uint32_t)((0x219084-0x239a5c)>>2)&0x3ffffffu);
@@ -1469,6 +1490,7 @@ static int cvNativeRecording(void) {
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(cvclk.on)cvDemandInstall(_base);
+    cvcard_install(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
     _port=_api.serverPort(NULL);mach_port_type_t type=0;
