@@ -2,6 +2,7 @@ package hostfacts
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +62,7 @@ type tidyBox struct {
 
 func (b *tidyBox) Starting(context.Context) (bool, error) { return b.starting, b.err }
 
+// newTidyBox is a box whose last pass ran an hour ago.
 func newTidyBox(t *testing.T) *tidyBox {
 	t.Helper()
 	b := &tidyBox{now: time.Unix(1_000_000, 0), exited: make(chan struct{})}
@@ -69,7 +71,16 @@ func newTidyBox(t *testing.T) *tidyBox {
 		b.jobs, b.as = append(b.jobs, job), append(b.as, a)
 		return ports.Started{PID: 7, Exited: b.exited}, nil
 	}}
+	b.ran(t, b.now.Add(-time.Hour), false)
 	return b
+}
+
+// ran writes the stamp of a pass that began at the time at, and whether it left work.
+func (b *tidyBox) ran(t *testing.T, at time.Time, more bool) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(b.s.State, retentionStamp), fmt.Appendf(nil, `{"t": %d, "more": %v}`, at.Unix(), more), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // after moves the clock on and lets the core's minute tick pass; it answers how many jobs were started so far.
@@ -147,15 +158,65 @@ func TestARetentionPassThatCannotStartIsAskedForAgain(t *testing.T) {
 
 func TestARetentionPassThatRanAMomentAgoIsNotDue(t *testing.T) {
 	b := newTidyBox(t)
-	if err := os.WriteFile(filepath.Join(b.s.State, retentionStamp), []byte(`{"t": 1000000, "more": false}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	b.ran(t, b.now, false)
 	b.s.AfterUp(t.Context(), ports.RunAs{})
 	if n := b.after(t, 9*time.Minute); n != 0 {
 		t.Fatalf("jobs %v 9 minutes after the last pass", b.jobs)
 	}
 	if n := b.after(t, time.Minute); n != 1 {
 		t.Fatalf("%d passes 10 minutes after the last one", n)
+	}
+}
+
+// MEASURED with a day played second by second: jobs of ten minutes with a start or stop every 40 s, the core ends after each: no pass at all.
+func TestWithoutAPassForADayItWaitsForNoQuietMinute(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		last time.Duration // before now; 0: no pass ever ran
+		want int
+		more bool
+	}{
+		{"none ever", 0, 1, false}, {"a day ago", 24 * time.Hour, 1, false}, {"23 hours ago", 23 * time.Hour, 0, false},
+		{"an hour ago, with work left", time.Hour, 1, true}, {"50 minutes ago, with work left", 50 * time.Minute, 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newTidyBox(t)
+			if b.ran(t, b.now.Add(-c.last), c.more); c.last == 0 {
+				if err := os.Remove(filepath.Join(b.s.State, retentionStamp)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b.starting = true
+			b.s.AfterUp(t.Context(), ports.RunAs{})
+			if n := b.after(t, 10*time.Second); n != c.want {
+				t.Fatalf("%d passes, want %d", n, c.want)
+			}
+		})
+	}
+}
+
+func TestACallerWhoWantsNoRetentionPassTakesBackNobodyElses(t *testing.T) {
+	b := newTidyBox(t)
+	off := ports.RunAs{Env: map[string]string{"FROSTLINE_GC_AUTO": "0"}}
+	b.s.AfterUp(t.Context(), off)
+	if n := b.after(t, time.Hour); n != 0 {
+		t.Fatalf("%d passes for a caller who wants none", n)
+	}
+	b.s.AfterUp(t.Context(), ports.RunAs{Env: map[string]string{"HOME": "/home/u"}})
+	b.now = b.now.Add(30 * time.Second)
+	b.s.AfterUp(t.Context(), off)
+	if n := b.after(t, 30*time.Second); n != 1 || b.as[0].Env["HOME"] != "/home/u" {
+		t.Fatalf("%d passes as %+v, want the first caller's, a minute after its start", n, b.as)
+	}
+}
+
+func TestAStopAsksForTheRetentionPass(t *testing.T) {
+	for _, ok := range []bool{true, false} {
+		b := newTidyBox(t)
+		b.s.tail(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{NoRefill: true}, map[string]any{}, tailIn{OK: ok, Again: true}, map[string]any{})
+		if asked := !b.s.tidy.first.IsZero(); asked != ok {
+			t.Fatalf("a stop that ended clean=%v asked for the pass: %v", ok, asked)
+		}
 	}
 }
 

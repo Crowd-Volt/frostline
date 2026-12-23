@@ -23,6 +23,9 @@ const (
 	// 22,621 reads beside it, more than any other program.
 	tidyPause  = time.Minute      // since the last launch or stop: a phone that has just started is also being used for the first time
 	tidyLatest = 15 * time.Minute // with phones coming and going all the time it runs all the same
+	// Both waits are in memory, and a CI machine's core may live ten minutes at a time. So the last pass's stamp counts too:
+	tidyOverdue     = 24 * time.Hour // since the last pass
+	tidyMoreOverdue = time.Hour      // since one that left work
 )
 
 // tidyAsk is what tidyUp knows of the launches and stops since the last pass: the caller of the latest, when the first and the latest were.
@@ -32,8 +35,11 @@ type tidyAsk struct {
 	mu          sync.Mutex
 }
 
-// askTidy notes that a launch or a stop of as may have left records to clear away.
+// askTidy notes that a launch or a stop of as may have left records to clear away. A caller who wants no pass takes back nobody else's.
 func (s *Stopper) askTidy(as ports.RunAs) {
+	if as.Env["FROSTLINE_GC_AUTO"] == "0" {
+		return
+	}
 	now := s.now()
 	s.tidy.mu.Lock()
 	defer s.tidy.mu.Unlock()
@@ -52,7 +58,7 @@ func (s *Stopper) tidyUp(ctx context.Context) {
 	if first.IsZero() || !retentionDue(s.State, as.Env, now) {
 		return
 	}
-	if now.Sub(first) < tidyLatest {
+	if now.Sub(first) < tidyLatest && !retentionOverdue(s.State, now) {
 		if now.Sub(last) < tidyPause {
 			return
 		}
@@ -74,18 +80,34 @@ func retentionDue(state string, env map[string]string, now time.Time) bool {
 	if env["FROSTLINE_GC_AUTO"] == "0" || os.Getenv("FROSTLINE_GC_AUTO") == "0" {
 		return false
 	}
+	last, more, ran := lastRetention(state)
+	wait := retentionEvery
+	if more {
+		wait = retentionMoreEvery
+	}
+	since := now.Sub(last)
+	return !ran || since < 0 || since >= wait
+}
+
+// retentionOverdue is whether no pass ran for a day, or for an hour after one that left work: then it waits for no quiet minute.
+func retentionOverdue(state string, now time.Time) bool {
+	last, more, ran := lastRetention(state)
+	wait := tidyOverdue
+	if more {
+		wait = tidyMoreOverdue
+	}
+	return !ran || now.Sub(last) >= wait
+}
+
+// lastRetention is when the last pass began and whether it left work, from its stamp; ran is false without a stamp that reads.
+func lastRetention(state string) (last time.Time, more, ran bool) {
 	var stamp struct {
 		T    float64 `json:"t"`
 		More bool    `json:"more"`
 	}
 	b, err := readOwnFile(filepath.Join(state, retentionStamp), uint32(os.Getuid()), retentionStampMax) //nolint:gosec // the core runs as the account
 	if err != nil || json.Unmarshal(b, &stamp) != nil {
-		return true
+		return time.Time{}, false, false
 	}
-	wait := retentionEvery
-	if stamp.More {
-		wait = retentionMoreEvery
-	}
-	since := now.Sub(time.Unix(0, int64(stamp.T*float64(time.Second))))
-	return since < 0 || since >= wait
+	return time.Unix(0, int64(stamp.T*float64(time.Second))), stamp.More, true
 }
