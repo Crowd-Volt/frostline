@@ -41,9 +41,12 @@ store_carry = _ilu.module_from_spec(_sc)   # xct-dyld-cache: a carry across the 
 _sc.loader.exec_module(store_carry)
 
 VERSION = 4
-# what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie): change it whenever
+# what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie, names first): change it whenever
 # generation output semantics change. Admission and prefix-link changes do not invalidate published generations.
-GENERATOR = 'lab4-s10-input-copies+identity-rebind+alias-trie+full-identities-v4-simulator-trie-extent'
+GENERATOR = 'lab4-s10-input-copies+identity-rebind+alias-trie+full-identities-v4-simulator-trie-extent+names-first'
+# A cache of this older generator holds the same bytes as today's but for what _names_first moves: carry() copies it and moves the
+# names there, instead of a build that takes minutes and leaves every phone without a cache meanwhile.
+GENERATOR_BEFORE_NAMES = GENERATOR.removesuffix('+names-first')
 KEEP_GENERATIONS = 3
 BASE = 'dyld_sim_shared_cache_arm64'
 HOST = ('libsystem_kernel.dylib', 'libsystem_platform.dylib', 'libsystem_pthread.dylib')
@@ -466,6 +469,31 @@ def identity_problems(rows, view_root, host_dir, limit=8):
         if len(problems) >= limit:
             break
     return problems, matched, absent
+
+
+# images every view links from the runtime; the last one is often a real file of the view's own
+FILE_SYSTEM_PROBES = ('usr/lib/libobjc.A.dylib', 'usr/lib/libSystem.B.dylib', 'System/Library/Frameworks/Foundation.framework/Foundation')
+
+
+def file_systems_apart(view_root, root):
+    """Why no cache built for this view could be used, or None: dyld_sim takes a cached image only from the file system it is on
+    itself (identity_problems), so an image of the view, or the generation's host-support copies (below root), on another one refuses
+    every generation (issue #3: a runtime on a tmpfs, views on the disk). Asked before a build, which takes minutes to say it.
+    A view without dyld_sim cannot be judged: None, and the build says what it finds."""
+    view_root = Path(view_root)
+    try:
+        dev = os.stat(view_root / 'usr/lib/dyld_sim').st_dev
+    except FileNotFoundError:
+        return None
+    for rel in FILE_SYSTEM_PROBES:
+        try:
+            if os.stat(view_root / rel).st_dev != dev:
+                return 'the iOS runtime and the launch view are on two file systems (%s is not on the one of usr/lib/dyld_sim): put both on one' % rel
+        except FileNotFoundError:
+            continue
+    if os.stat(root).st_dev != dev:
+        return 'the shared-cache folder %s and the launch view are on two file systems: put both on one' % root
+    return None
 
 
 def _identity(p):
@@ -1217,6 +1245,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
     # content, and a changed receipt requires full verification of every image and alias below.
     local_keys = {'view', 'base_receipt'}
     same = {k: v for k, v in gen.items() if k not in local_keys}
+    older = dict(same, generator=GENERATOR_BEFORE_NAMES) if same.get('generator') == GENERATOR else same
     cands = []
     for p in root.iterdir():
         if not (re.fullmatch(r'[0-9a-f]{64}', p.name) and p.is_dir()):
@@ -1228,13 +1257,13 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             r, mtime = json.loads(receipt_path.read_text()), p.stat().st_mtime   # unlocked: a generation can go meanwhile
         except (OSError, ValueError):
             continue
-        g = r.get('generation') or {}
-        if r.get('kind') == 'frostline-derived-dyld-cache' and 'identities' in r and {k: v for k, v in g.items() if k not in local_keys} == same:
-            cands.append((mtime, p, r))
+        g = {k: v for k, v in (r.get('generation') or {}).items() if k not in local_keys}
+        if r.get('kind') == 'frostline-derived-dyld-cache' and 'identities' in r and g in (same, older):
+            cands.append((g == same, mtime, p, r))
     if not cands:
         raise NoDonor('no generation of the same runtime, host libraries, tools and generator')
     reasons = []
-    for _, p, r in sorted(cands, key=lambda c: c[0], reverse=True)[:KEEP_GENERATIONS]:
+    for current, _, p, r in sorted(cands, key=lambda c: c[:2], reverse=True)[:KEEP_GENERATIONS]:
         held = len(leases)
         try:
             lease, instance = store_carry.lease_donor(p, _generation_lock, _instance)   # not retired or moved while copied
@@ -1249,6 +1278,8 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             dev = (Path(view_root) / 'usr/lib/dyld_sim').stat().st_dev
             if r['generation'].get('base_receipt') != gen.get('base_receipt') or any(
                     not _device_is(ident[0], dev) for ident in r['identities'].values()):
+                if not current:
+                    raise ValueError('a cache of the older generator is not relocated')
                 with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S):   # a relocation runs under the namespace lock, as before
                     out = _relocate(p, r, view_root, sha, protection, writable_roots, generation=gen)
                 out['seconds'] = round(time.monotonic() - started, 2)
@@ -1266,7 +1297,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
         staging.mkdir(mode=0o700)
         try:
             copy = store_carry.links_across(p, staging)   # a published donor is another mount: copies, host rows rebound
-            timing['copied_mb'] = store_carry.copy_room(p, staging, HOST) >> 20 if copy else 0
+            timing['copied_mb'] = store_carry.copy_room(p, staging, HOST) >> 20 if copy or not current else 0
             (staging / 'host').mkdir(mode=0o700)
             for n in HOST:   # hard links keep the identities the cache recorded (dyld_sim checks them)
                 store_carry.place(p / 'host' / n, staging / 'host' / n, copy)
@@ -1276,7 +1307,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             names = sorted(f.name for f in p.iterdir() if NAME.fullmatch(f.name))
             if sorted(x['name'] for x in r['files']) != names:
                 raise RebuildRequired('cache directory holds other cache files')
-            files = {x['name']: x for x in r['files']}
+            files, written = {x['name']: x for x in r['files']}, []
             for n in names:
                 if rebind and n == BASE:   # the image table lives in the main file: a private copy, rebound
                     t_copy = time.monotonic()
@@ -1285,10 +1316,18 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
                     rebound = _rebind(staging / n, rebind, sync=False)
                     if rebound != len(rebind):
                         raise ValueError('rebound %d of %d images' % (rebound, len(rebind)))
-                    (staging / n).chmod(0o444)
-                    files[n] = {'name': n, 'bytes': (staging / n).stat().st_size, 'sha256': sha(staging / n)}
+                    written = [n]
                 else:
-                    store_carry.place(p / n, staging / n, copy)
+                    store_carry.place(p / n, staging / n, copy or not current)
+            if not current:
+                t_names, written = time.monotonic(), names
+                for n in names:
+                    (staging / n).chmod(0o600)
+                r = dict(r, names_first=_names_first(staging, sync=False))
+                timing['names_s'] = round(time.monotonic() - t_names, 2)
+            for n in written:
+                (staging / n).chmod(0o444)
+                files[n] = {'name': n, 'bytes': (staging / n).stat().st_size, 'sha256': sha(staging / n)}
             if (p / 'cache.map').is_file():
                 store_carry.place(p / 'cache.map', staging / 'cache.map', copy)
             problems = copy and identity_problems(image_table(staging / BASE), view_root, staging / 'host')[0]
@@ -1296,9 +1335,10 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
                 raise ValueError('copied cache identity differs: %s: %s' % problems[0])
             receipt = dict(r, generation=gen, identities={n: _persist(v) for n, v in full.items()}, created=time.time(), files=[files[n] for n in sorted(files)],
                            carried={'from': p.name, 'from_view': (r.get('generation') or {}).get('view'), 'check_s': round(t_check, 2),
-                                    'rebound': sorted(rebind), 'copied': copy,
-                                    'rule': 'same runtime, host libraries, tools, generator; cached images (same file, or a copy '
-                                            'of the same bytes, rebound) and aliases unchanged'})
+                                    'rebound': sorted(rebind), 'copied': copy or not current, 'renewed': not current,
+                                    'rule': 'same runtime, host libraries, tools, %s; cached images (same file, or a copy '
+                                            'of the same bytes, rebound) and aliases unchanged'
+                                            % ('generator' if current else 'the generator before this one, its names moved here')})
             (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
             (staging / 'receipt.json').chmod(0o444)
             store_carry.sync_tree(staging, _sync)   # most of a copy's 30 s, before the namespace lock
@@ -1309,7 +1349,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
                     _remove_tree(staging)
                     return {'state': 'already-published'}
                 out = {'state': 'carried', 'from': p.name, 'from_view': receipt['carried']['from_view'], 'check_s': round(t_check, 2),
-                       'rebound': len(rebind), 'copied': copy, 'timing': timing,
+                       'rebound': len(rebind), 'copied': copy or not current, 'renewed': not current, 'timing': timing,
                        'seconds': round(time.monotonic() - started, 2), 'images': r.get('images'), 'aliases': len(r.get('aliases', [])),
                        'refused': reasons}
                 store_carry.release(leases)   # the donor may go now
@@ -1787,6 +1827,76 @@ def _rebind(cache_path, identities, sync=True):
     return n
 
 
+# mldr finds the tpidrro reads of these two in the mapped cache (darling series 0067, 0213, 0343). It takes load commands in any
+# order, so nothing known forbids moving these names. They are left out because no phone has run with them moved the way a cache
+# is published, and two names of 1704 are no gain.
+NAME_STAYS = ('/usr/lib/system/libdyld.dylib', '/usr/lib/system/libsystem_pthread.dylib')
+LC_ID_DYLIB = 0xd
+
+
+def _commands_name_first(commands, count):
+    """The load commands with LC_ID_DYLIB first and the rest in their order; None when the image names itself not once."""
+    parts, at = [], 0
+    for _ in range(count):
+        if at + 8 > len(commands):
+            raise ValueError('cache image has malformed load commands')
+        cmd, size = struct.unpack_from('<II', commands, at)
+        if size < 8 or at + size > len(commands):
+            raise ValueError('cache image has malformed load commands')
+        parts.append((cmd, commands[at:at + size]))
+        at += size
+    if at != len(commands):
+        raise ValueError('cache image has malformed load commands')
+    names = [c for cmd, c in parts if cmd == LC_ID_DYLIB]
+    return b''.join(names + [c for cmd, c in parts if cmd != LC_ID_DYLIB]) if len(names) == 1 else None
+
+
+def _names_first(directory, sync=True):
+    """Make each image's own name its first load command. For every link between two libraries dyld_sim walks its list of
+    loaded libraries and reads the name of each from its load commands (JustInTimeLoader::matchesPath: under a simulator root
+    the path never equals the name). The builder leaves the name behind the segments, fifth on average, so an app with 871
+    libraries read 10.5 million load commands before its first line ran; now 2.1 million. Nothing refers to a load command by
+    its place. Renews the page hashes and returns the number of images changed."""
+    import mmap
+    files, changed = [], 0
+    try:
+        for p in sorted(Path(directory).iterdir()):
+            if not NAME.fullmatch(p.name):
+                continue
+            with open(p, 'r+b') as f:
+                if os.fstat(f.fileno()).st_nlink != 1:
+                    raise ValueError('refusing to write a shared cache file in place: ' + str(p))
+                mm = mmap.mmap(f.fileno(), 0)
+            offset, count = struct.unpack_from('<II', mm, 16)
+            files.append((mm, [struct.unpack_from('<QQQ', mm, offset + 32 * i) for i in range(count)], set()))
+        main = files[0][0]   # BASE sorts before its sub-caches
+        offset, count = struct.unpack_from('<II', main, 0x1c0)
+        for i in range(count):
+            address, _, _, path_offset = struct.unpack_from('<QQQI', main, offset + 32 * i)
+            name = main[path_offset:main.find(b'\0', path_offset)].decode()
+            if name in NAME_STAYS:
+                continue
+            found = [(mm, start + address - a, dirty) for mm, maps, dirty in files for a, size, start in maps if a <= address < a + size]
+            if len(found) != 1 or struct.unpack_from('<I', found[0][0], found[0][1])[0] != 0xfeedfacf:
+                raise ValueError('cache image has no 64-bit header: ' + name)
+            mm, at, dirty = found[0]
+            n, size = struct.unpack_from('<II', mm, at + 16)
+            old = mm[at + 32:at + 32 + size]
+            new = _commands_name_first(old, n)
+            if new and new != old:
+                mm[at + 32:at + 32 + size] = new
+                dirty.update(range((at + 32) >> 12, ((at + 31 + size) >> 12) + 1))
+                changed += 1
+        for mm, _, dirty in files:
+            _refresh_code_directory(mm, dirty)
+            if sync:   # a carry syncs its files later, as after _rebind
+                mm.flush()
+    finally:
+        for mm, _, _ in files:
+            mm.close()
+    return changed
+
+
 def _capped(cmd, env, out_path, timeout, limits=None):
     count = 0
     with open(out_path, 'wb') as out:
@@ -1842,7 +1952,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
     started = time.monotonic()
     root = Path(root)
     root.mkdir(mode=0o700, exist_ok=True)
-    problem = protection(root, writable_roots)
+    problem = protection(root, writable_roots) or file_systems_apart(view_root, root)
     if problem:
         raise ValueError(problem)
     final = root / key(gen)
@@ -1887,6 +1997,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
                 os.rename(p, staging / p.name)
         if not (staging / BASE).is_file():
             raise ValueError('builder produced no cache')
+        named = _names_first(staging)
         rebound = _rebind(staging / BASE, identities)
         # aliases dyld_sim can take from the cache: the alias path resolves to the very file the image was copied from
         aliases = sorted((alias, name) for alias, name in set(view_aliases)
@@ -1907,6 +2018,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
                 files.append({'name': p.name, 'bytes': p.stat().st_size, 'sha256': sha(p)})
         receipt = {'kind': 'frostline-derived-dyld-cache', 'generation': gen, 'files': files, 'images': len(rows),
                    'matched': matched, 'absent': absent, 'inputs': len(identities), 'rebound': rebound,
+                   'names_first': named,
                    'aliases': added,
                    # admission checks more than dyld_sim does (inode and mtime seconds): a replacement that reuses the inode
                    # within the same second still changes size, mtime_ns or ctime_ns

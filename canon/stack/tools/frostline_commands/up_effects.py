@@ -186,6 +186,13 @@ def _label_lock(label: str | None, host: Host) -> Generator[int | None]:
         os.close(fd)
 
 
+def _wants_log_lines(a: argparse.Namespace, session: dict[str, Any]) -> bool:
+    """--app-logs is asked of an app that runs without it: only a launch turns the log lines on"""
+    return getattr(a, "app_logs", False) and "applogs" not in (
+        session.get("variant") or ""
+    ).split("+")
+
+
 def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     session = host.read_session()
     if (
@@ -217,6 +224,9 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     on = [w[8:] for w in words if w[:8] == "runtime."]
     if on != ([a.runtime] if getattr(a, "runtime", None) else []):  # not this runtime
         why = f"{running} is up on {on[0] if on else 'the default runtime'}, not the one asked for"
+        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
+    if _wants_log_lines(a, session):
+        why = f"{running} is up without its log lines"
         raise host.Fail("busy", why + ": frostline down first.", running_app=running)
     navigation = plan.navigation(session.get("variant"))
     if getattr(a, "instant_navigation", False) and not navigation:
@@ -520,6 +530,19 @@ def reserve_launch(
         nxt = host._next_down(h)
         if not host.DEVICE:
             nxt = host.busy_next()
+        app = host.H.app_info(a.app) if getattr(a, "app", None) else None
+        up_now = (s.get("app") or {}).get("bundle_id")
+        if _wants_log_lines(a, s) and app and app["bundle_id"] == up_now:
+            where = f" on device {host.DEVICE}" if host.DEVICE else ""
+            raise host.Fail(
+                "busy",
+                f"{h['app']} is up{where} without its log lines, and only a launch turns them on. End it and start it with --app-logs.",
+                session=s.get("id"),
+                device=host.DEVICE,
+                holders=[h],
+                next=f"{cmd} && {host._same_up_on_device(getattr(a, '_typed_argv', None), host.DEVICE)}",
+                why="--app-logs sets the app's environment, which a running app and a relaunch keep as it was.",
+            )
         raise host.Fail(
             "busy",
             "{} is already {} {}({}). End it first ({}), or start another on {}.".format(
@@ -640,6 +663,7 @@ def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> 
         (["uis" + a.appearance] if getattr(a, "appearance", None) else [])
         + (["sb941"] if getattr(a, "status_bar_941", False) else [])
         + (["posture." + a.posture] if getattr(a, "posture", None) else [])
+        + (["applogs"] if getattr(a, "app_logs", False) else [])
         + [
             f"set.{n}.{getattr(a, d)}"
             for n, d in host.DEVICE_SETTING_FLAGS
@@ -1093,6 +1117,10 @@ def start_supervisor(
     ):  # canon4.15: the background cache build pauses while this launch boots (held below)
         host._bg_release_if_due()
         s["bg_frozen"] = host._bg_freeze(sid if preempt == "pause" else None)
+        if s["bg_frozen"]:
+            # The paused job may be taking an older cache over and hold its key. It goes on only when this launch is up, so the
+            # launch would wait for nothing until its limit (180 s): it starts without the cache at once. The caller's value wins.
+            env.setdefault("FROSTLINE_DYLD_CARRY_WAIT_S", "0")
         if bg_stopped:
             s["bg_stopped"] = bg_stopped
     if (

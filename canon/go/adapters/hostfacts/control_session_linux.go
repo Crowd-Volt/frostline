@@ -128,6 +128,41 @@ func sessionRecord(ctx context.Context, book SessionBook, device model.DeviceID)
 	return data, nil
 }
 
+// SessionFacts reads what the control server of session id goes by in its record, from the store and at the moment it is asked.
+// Without it the server asks the core for the same record: a connection, a check of who asks and a log line for every request.
+// The server gets none when the record cannot be read or is another session's (a swap moved this one's): it asks then, by its id.
+func SessionFacts(book SessionBook, device model.DeviceID, id SessionID) ctrl.Facts {
+	return func(ctx context.Context) json.RawMessage {
+		data, err := sessionRecord(ctx, book, device)
+		if err != nil {
+			return nil
+		}
+		var record struct {
+			ID         SessionID       `json:"id"`
+			State      string          `json:"state"`
+			Run        string          `json:"run,omitempty"`
+			Up         json.RawMessage `json:"t_up,omitempty"`
+			Generation json.RawMessage `json:"generation,omitempty"`
+			Context    json.RawMessage `json:"context,omitempty"`
+		}
+		if json.Unmarshal(data, &record) != nil || record.ID != id {
+			return nil
+		}
+		facts, err := json.Marshal(record)
+		if err != nil {
+			return nil
+		}
+		return facts
+	}
+}
+
+// Client is the pool's connection to the session's control server, and what the store says of the session with each request.
+func (s *ControlSession) Client(pool *ctrl.Pool[ControlEndpoint], book SessionBook, device model.DeviceID) ctrl.Client {
+	client := pool.Client(device, s.Endpoint, s.Endpoint.Dial)
+	client.Facts = SessionFacts(book, device, s.ID)
+	return client
+}
+
 // withRunOwner sets the session's owner from the ownership store: the owner of the run the record names. A record with no
 // run under STATE/runs (a single-user lab session) has none.
 func withRunOwner(ctx context.Context, state string, session *ControlSession, owners OwnerBook) error {

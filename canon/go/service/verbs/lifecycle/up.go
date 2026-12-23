@@ -277,7 +277,7 @@ func launchSecrets(values map[string]string) (map[string]string, error) {
 // bootSpec is the call's typed arguments as the runtime's launch: `--force` stays only where it means something (with
 // --clear-state, beside the keychain words).
 func bootSpec(a *schema.UpArgs) ports.BootSpec {
-	spec := ports.BootSpec{App: a.App, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts,
+	spec := ports.BootSpec{App: a.App, AppLogs: a.AppLogs, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts,
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType,
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
 		Idle: a.Idle, InstantNavigation: a.InstantNavigation, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
@@ -417,7 +417,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
 		}
-		return h.answerUp(c, started, h.withPressure(ctx, answer))
+		return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, tgt.Device, answer)))
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -455,7 +455,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)
 	}
-	return h.answerUp(c, started, h.withPressure(ctx, answer))
+	return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, key, answer)))
 }
 
 // leaveLine ends an `up --queue` launch whose caller went away before the launch was granted its slot, while it staged or waited in

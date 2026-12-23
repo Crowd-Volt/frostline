@@ -169,7 +169,7 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 	}
 	setting, device, has := h.webglOf(raw)
 	var facts sessionFacts
-	if !has || device.On == nil || *device.On == setting.On || json.Unmarshal(raw, &facts) != nil {
+	if !has || device.On == nil || device.Refused != "" || *device.On == setting.On || json.Unmarshal(raw, &facts) != nil {
 		return nil, ""
 	}
 	kept := facts.Kept

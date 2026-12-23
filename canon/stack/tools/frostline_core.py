@@ -3086,10 +3086,10 @@ def _next_down(h):
     return _down_cmd(h)
 
 
-def _same_up_on_device(words=None):
-    """this command again, on a free device (words: what was typed after `up`, when this process runs it for the core)"""
+def _same_up_on_device(words=None, device: str | None = 'auto'):
+    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core)"""
     import shlex
-    return 'frostline --device auto ' + ' '.join(shlex.quote(x) for x in (sys.argv[1:] if words is None else ['up', *words]))
+    return 'frostline ' + (f'--device {device} ' if device else '') + ' '.join(shlex.quote(x) for x in (sys.argv[1:] if words is None else ['up', *words]))
 
 
 def _proc_launch(pid):
@@ -6310,6 +6310,11 @@ def _cache_tools_problem():
     return None
 
 
+def _cache_apart() -> str | None:
+    """issue #3: why no shared cache built here can be used (the runtime and the launch views on two file systems), or None"""
+    return _bb().apart(R / 'machine.json', CFG.protected) if INSTALLED and not _cache_tools_problem() else None   # tools first: a runtime image has none
+
+
 def _cache_failure(rec):
     result = rec.get('result') or {}
     reason = (result.get('message') or (result.get('dyld_cache') or {}).get('reason')
@@ -6382,10 +6387,13 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
             return None   # this kit's cache is admitted: whatever the last record says (another kit's, or a build that failed after it published its key)
         if rec.get('state') == 'done' or ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted':
             return None
-        if rec.get('state') == 'failed':
+        if two := _cache_apart():
+            reason, fix = two, _bb().ONE_FILE_SYSTEM
+        elif rec.get('state') == 'failed':
             reason, fix = _cache_failure(rec), _cache_fix(rec)
         elif _bg_building() or BG_WANT.exists() or _bg_starting():
-            reason, fix = 'the shared-cache build has not finished', 'frostline wait --for cache-ready'
+            said = _bb().not_finished(rec if rec.get('state') == 'building' and _bg_building() else None, (_bg_frozen_rec() or {}).get('since'))
+            reason, fix = said, 'frostline wait --for cache-ready'
         else:
             reason, fix = 'no completed shared-cache build', CACHE_RETRY
     risk = '; UI tests can fail with "has not loaded accessibility"' if ui_test else ''
@@ -6484,6 +6492,9 @@ def _shared_cache_state(s=None):
         if out['background'] == 'failed':   # the build published its key, then failed: launches are cached, its passes did not run
             out.update(reason=_cache_failure(rec), next=_cache_fix(rec))
             out['note'] = 'the shared cache is admitted, but its build failed (%s): its load-order and keyboard passes did not run' % out['reason']
+    elif two := _cache_apart():
+        out.update(background='failed', uncached=True, reason=two, note=f'launches run without the shared cache (slower, and about four times the memory): {two}',
+                   next=_bb().ONE_FILE_SYSTEM)
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
         missing = _cache_tools_problem() if result.get('up_ok') and not result.get('dyld_cache') and not result.get('message') else None
@@ -6496,6 +6507,9 @@ def _shared_cache_state(s=None):
                        if _bg_building() or out['build_queued'] else
                        'launches run without the shared cache (slower); the next `frostline up` starts its build')
     return out
+
+
+NO_CACHE_NO_WEBGL = 'WebGL in web views is off in them'   # FLIndiumMetal.mm fl_webgl_init: Metal's entry must lie in the shared cache
 
 
 def _doctor_shared_cache() -> dict | None:
@@ -6511,10 +6525,11 @@ def _doctor_shared_cache() -> dict | None:
     else:
         pending = None
     if pending:
-        note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted.'
+        note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted; {NO_CACHE_NO_WEBGL}.'
         return dict(sc, note=note, next='frostline status', check_status='warn')
     missing = _cache_tools_problem()
-    failed = sc.get('background') in ('failed', 'interrupted')
+    # two file systems: devices run, only without the cache, and no install mends it. As a failure it would end every install here at its self-test
+    failed = sc.get('background') in ('failed', 'interrupted') and not _cache_apart()
     reason = sc.get('reason') or missing or 'no shared cache has been built and admitted for this kit'
     fix = sc.get('next')
     if fix is None or fix == CACHE_RETRY:
@@ -6524,6 +6539,7 @@ def _doctor_shared_cache() -> dict | None:
             wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
             fix = shlex.join([wrapper, '_warm-wait', '--timeout', str(TEAM_CACHE_WARM_TIMEOUT_S), '--json'])
     note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
+    note += '; ' + NO_CACHE_NO_WEBGL
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
 
 
@@ -13667,7 +13683,7 @@ def cmd_prewarm(a):
             # canon4.12 (lab 4 L4-0067): prewarm also builds the simulator shared cache when none matches (the runner does it in
             # the prefix before the provider starts, so this launch's first UI includes the one-time 2.5-4 min build)
             # canon4.12 r7: only an installed layout can admit the cache (lab route: tmpfs view, generation always refused)
-            gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now'
+            gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now' and not _cache_apart()
             wait = a.timeout + (900 if gen else 0)
             p = _run_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
                         '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
@@ -13793,6 +13809,16 @@ def _bg_holder_note(**fields: object) -> None:
             os.replace(tmp, BG_HOLDER)
 
 
+def _bg_registering() -> bool:
+    """True only while the job that holds BG_LOCK is alive and says it registers apps (kind ls). No label, one that cannot be read or
+    one a dead job left: no."""
+    try:
+        h = json.loads(BG_HOLDER.read_text())
+        return _bg_busy() and h.get('kind') == 'ls' and SS.runs(h.get('pid'), h.get('ino'))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def _bg_building():
     """canon4.25 (lab 3 v54 item 4): True only while the lock holder is a shared-cache BUILD that is alive. bgcache.json's
     state said 'building' after a build was killed (a kit upgrade, a reboot, down of the background device), and an order-record
@@ -13898,6 +13924,8 @@ def _cache_spawn(app, variant, why, reorder_only=False, ls_only=False, _after_re
     canon4.24 (lab 3 v52): a build asked for while an order-record/LaunchServices pass holds the lock is queued (BG_WANT); the
     pass gives the lock up at its next quiet-host wait and starts the build (it used to wait up to 30 min, and launches ran
     uncached meanwhile)."""
+    if not reorder_only and not ls_only and (two := _cache_apart()):   # no launch of minutes for a cache no launch can use
+        return {'state': 'unavailable', 'uncached': True, 'note': two, 'next': _bb().ONE_FILE_SYSTEM}
     if not _after_release and _bg_busy():
         if not reorder_only and not ls_only and not _bg_building():   # canon4.25: by the holder, not bgcache.json's state
             _bg_want_write(app, variant, why)
@@ -13961,6 +13989,8 @@ def cmd_warm_wait(a):
     problem = 'the shared cache is disabled (FROSTLINE_DYLD_CACHE=off)' if _cache_disabled() else _cache_tools_problem()
     if problem:
         return {'ok': False, 'state': 'failed', 'message': problem}
+    if two := _cache_apart():
+        return {'ok': False, 'state': 'failed', 'message': two, 'next': _bb().ONE_FILE_SYSTEM}
     if not (app := _runtime_settings_app()):
         return {'ok': False, 'state': 'failed', 'message': 'no derived runtime'}
     since = a.since or t0
@@ -14102,6 +14132,7 @@ def cmd_cache_build(a):
     env = _cache_worker_env(FROSTLINE_DYLD_CACHE_GENERATE='1', FROSTLINE_BACKGROUND_BUILD='1')
     if getattr(a, 'ls_only', False):   # canon4.19 goal 4: the queued LaunchServices preps
         done = _bg_ls_drain(env)
+        _bg_holder_write('reorder')   # nothing is registered from here on: an `up` does not wait for this pass (_ls_prep_wait)
         key = ((rec.get('result') or {}).get('dyld_cache') or {}).get('key') if rec.get('state') == 'done' else None
         rows = _bg_reorder(me, {k: v for k, v in env.items() if k != 'FROSTLINE_DYLD_CACHE_GENERATE'}, key) if key and done and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' else None
         if rows is not None:
@@ -14311,6 +14342,7 @@ def cmd_cache_build(a):
         if _ls_pending():   # canon4.19 goal 4: preps queued while this build ran
             _bg_holder_write('ls')
             _bg_ls_drain(env)
+            _bg_holder_write('reorder')   # a failed build goes straight to the order records below: not under the label ls
             rec = _bg_record()
         # lab 6: the first-keyboard profile of the generation just admitted. After the LaunchServices preps (REVIEW-1547 #1): an `up` of
         # an app added during the build waits for its prep, and it must not also wait for this pass
@@ -15074,11 +15106,13 @@ def _ls_prep_wait(a, deadline=None):
             return None
     # canon4.20 r4: the drain `add` spawns takes seconds to write its lsprep session (MEASURED fresh VM r2v1: `up iSH` 1 s after
     # `add` saw no live prep and raced it, 172.6 s). A prep counts as running while this app is still queued and the background
-    # job is not a cache build (the drain runs after a build; a build in progress is not waited for, the launch pauses it).
+    # job says it is the drain. Behind a build or an order-record pass the app is only queued, and the launch registers it itself: an
+    # order pass waits up to 1800 s for a quiet host and registers nothing (MEASURED 12-22 on a busy box, 4.38.48: `up` right after
+    # `add` waited 299.9 s for one and then failed; registering the app itself, it takes 17 s).
     def running():
         if _ls_prep_live():
             return True
-        return str(app) in _ls_pending() and _bg_busy() and _bg_record().get('state') != 'building'
+        return str(app) in _ls_pending() and _bg_registering()
     x = _ls_prep_live()
     if not x and not running():
         return None
@@ -15189,13 +15223,16 @@ def _ls_prep_once(app, me, env):
         up = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         up = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
-    kept, deadline = None, time.time() + 90
-    while time.time() < deadline and not kept:
-        kept = _ls_kept(app, t)
+    # A launch that did not come up is looked at once: it may have registered the app before it failed. More looks find nothing (any
+    # foreground `up` stops this device: _bg_stop_recording), and the next try is due (MEASURED 12-22: 90 s lost here, and by the `up`
+    # that waited for this prep).
+    kept, deadline = _ls_kept(app, t), time.time() + (90 if up.get('ok') else 0)
+    while not kept and time.time() < deadline:
         time.sleep(1)
+        kept = _ls_kept(app, t)
     subprocess.run(down_own(me, name, 'services prep: its own launch'), capture_output=True, env=env, timeout=300)
     return {'ok': bool(kept), 'app': str(app), 'kept': kept, 'up_ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
-            'message': None if kept else (up.get('message') or 'no kept registration within 90 s')}
+            'message': None if kept else (up.get('message') or 'no kept registration')}
 
 
 def _core_step_only(name, also=False):

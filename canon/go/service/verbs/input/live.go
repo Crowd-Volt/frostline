@@ -618,7 +618,7 @@ func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, 
 	}
 	geometry := device.Call.Geometry
 	if !typed {
-		steps, _, err = gesture.FitFingers(onDisplay(geometry, paths), gesture.DefaultFrameMS, float64(geometry.Width), float64(geometry.Height))
+		steps, _, err = gesture.FitSamples(onDisplay(geometry, paths), float64(geometry.Width), float64(geometry.Height))
 		if err != nil {
 			return asRefusal(err)
 		}

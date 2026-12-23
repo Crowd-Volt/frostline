@@ -54,7 +54,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch and
   `--variant nowebgl` turns it off: either is saved for the app (by bundle id), and every later `up` follows it, also
   with `--no-recipe`, until you give the other one. An app set off is not noticed again. `frostline status` and
-  `frostline app list` show the setting and whether it was learned (the app asked) or set. `up --clear-state` forgets a
+  `frostline app list` show the setting and whether it was learned (the app asked) or set. In a launch without iOS's shared
+  cache WebGL is off all the same: `status`, `up` and `doctor` say so. `up --clear-state` forgets a
   learned setting (a set one stays). Not noticed: a request made
   only in a Web Worker or in a web sign-in sheet, and one in a session that ends with neither a `look` nor a `down`
   after it. With it on, WebGL draws on the CPU: the first shader
@@ -216,7 +217,7 @@ temporary: retry when a call or run ends.
 | Devices on a box | what CPU and memory hold: the active devices' demand under 1.37 cores per CPU and PSI cpu some under 83 %, memory past 2 GiB + 20 % of RAM held back (8 CPUs, 31 GiB, ParityLab and Bluesky looping: 12); max(2, CPUs / 4) start at once | the box | `up` waits in line for CPU or a start slot (600 s, `--queue S` up to 1800), then answers `full` saying what held it; short memory or the admin's count answers `full` at once and lists who holds the devices | `FROSTLINE_MAX_DEVICES=N` (the admin, a lower count); stop a device |
 | Devices per team member | 6 per member, 24 on the box | a team member, the box | `up` answers `busy` (yours) or `full` (the box's), with reason `slots` | `sudo frostline team set NAME --slots N`, `sudo frostline team box --slots N` |
 | Memory per team member | Each member is kept a share: 90% of the box's memory, divided by device slots among ALL members, running devices or not (five members of a 31 GiB box: about 5.6 GiB each). It is a protection, not a ceiling: a member's ceiling is what it uses plus its part of the memory nobody uses (less a few GiB kept for the others to take back at once; free memory is lent once, to the members using theirs), and when the others need theirs back the ceiling falls again at their next device start or within 30 s, never under the share. What an account can leave behind in shared memory stays charged to it until removed, so it is bounded: /dev/shm, /run/lock (and /tmp when it is a tmpfs) 1 GiB and 65,536 files for all, each /run/user 512 MiB and 16,384 files, set by the installer at once and at every boot; SysV segments end with their processes, and SysV semaphores and message queues are few (about 75 MiB for all). A box made a team box without the installer (`frostline team box`), or one where a bound is not in force, lends nothing past a share until the installer has run. `up` counts about 1 GiB a device plus about 2 GiB that all of an account's devices share inside the share (at most 3 devices in 5.6 GiB); past that a device runs on borrowed memory when the box has at least 2 GiB free for it, and the slot says `borrowed`. There is no swap, so when the ceiling falls only your cached files are reclaimed; past that the kernel ends one of your own processes (your borrowed apps first, then your other apps; your core after them). Other members' apps inside their share do not pay for your borrowing (only memory nobody uses is lent; if the box's whole cap is reached anyway, the kernel picks the largest process by score across accounts). That count is an upper bound for light apps, not a promise that they run well: a large app (React Native or Flutter with live content) can need about 4.5 GiB a device (measured with a large React Native app, 4 devices, 42 flows: 5 passed in a 12.7 GiB share, 40 in 22.5 GiB, and `up` admitted both). To check: `frostline usage --since 24h --by app` (mem peak). With devices up, the box reads your own slice's `memory.pressure`, `io.pressure` and `memory.events` once a minute (an hour is kept, in /run/frostline-nsd/pressure: a restart of the namespace service keeps it, a reboot empties it); `frostline limits` and `frostline usage` show the numbers, and say "your devices are re-reading files" when the slice was held at `memory.high` in the last 5 minutes and stalled 25% or more of the last minute (that 25 is provisional, from one run per arm; the numbers are always shown); `up` adds the same line as `memory_pressure` when it works, and never refuses for it. A kernel without PSI (`psi=1`) says so. `frostline limits` shows yours | a team member | `up` answers `full` (reason `memory-share`), naming the share and what the box has free, for a device past that count when the box is short; a borrower's running apps are slowed by reclaim, then the kernel stops one of them | `sudo frostline team remove NAME` (or `team set NAME --slots 0`) for a member that runs no devices; `team set YOURS --slots N` |
-| Calls at once | 2 per device you have up, at least 8 and at most 24 | your account | the call waits in line, first come first served (at most 24 wait; a start that adds room goes first), up to 10 s (or its own timeout) for one of your calls to end; then `busy` with reason `connections`: "this account already has N Frostline calls open ...; waited 10s for one to end" | start more devices; send fewer calls at once |
+| Calls at once | 2 per device you have up, at least 8 and at most 64 | your account | the call waits in line, first come first served (at most 64 wait; a start that adds room goes first), up to 10 s (or its own timeout) for one of your calls to end; then `busy` with reason `connections`: "this account already has N Frostline calls open ...; waited 10s for one to end" | start more devices; send fewer calls at once |
 | Calls queued on one device | 16 (6 of them yours on a shared device) | a device | `busy` | wait for the device's calls to end |
 | Code Mode runs at once | one per device; your devices up + 1 in all | your account | `busy`: "run limit: N concurrent runs" or "device busy" | start a device, or wait |
 | Group calls (`d.all`, `fl.each`) | 4 member calls at a time across your runs; 16 devices in one group | your account | none: later members wait their turn | none |
@@ -291,18 +292,23 @@ spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `ke
 
 - **The device runtime stays Python:** the runner that starts and keeps each device, setup, the shared caches and the
   namespace service. It uses close to no CPU between calls. No date: it moves only if it ever costs speed or density.
-- **Idle devices park.** Once a device's app is up and no call is in flight, its runner hands over in place (same process) to
-  a small Go worker, about 54 MB instead of about 580 MB, and comes back to Python for the next relaunch or the end. A
-  runner never parks for a `frostline test xctest` run, a device started with `--variant norelaunch` or `nodevice` or with
-  launch secrets, or a dev overlay. Two switches turn parking off: `--variant nopark` for one device (Code Mode: `d.up(app, {park: false})`;
+- **Idle devices do not park by default.** The runner can hand over in place (same process) to a small Go worker once a
+  device's app is up and no call is in flight, and come back to Python for the next relaunch or the end. No device started
+  the default way gets there today, so its runner stays, with about 54 MiB of private memory (measured on 12 idle devices):
+  - parking needs the device host, which starts only with `--dev` or for an app that needs the extra system services;
+  - a device with the device host keeps a live time page for frame stepping, and that keeps the runner in Python too.
+
+  `frostline status` names why a runner stays (`runner_park.stays`). A runner also never parks for a `frostline test xctest`
+  run, a device started with `--variant norelaunch` or `nodevice` or with launch secrets, or a dev overlay. Two switches turn
+  parking off: `--variant nopark` for one device (Code Mode: `d.up(app, {park: false})`;
   relaunch requests stay on; the app's saved launch settings still replay beside it, and it is never saved with them;
   turning parking off for one run also means a cold start: that run does not take a warm standby), and `off` in the box
   admin's `/etc/frostline/park` for every device on the box. Each account's core takes that file (a change or a removal)
   at its next start while the account runs nothing: no device, no warm standby and no background cache job (`frostline
   down` an unclaimed standby first; a downed one does not refill). It takes it only when it is root's, a regular file
   and 0644 or tighter, as for the box's other admin files; any other file is ignored and parking stays on. A file that
-  says anything but `on` or `off` keeps parking off. `frostline status` names why a runner stays (`runner_park.stays`)
-  and `frostline doctor` shows the setting the account's core took.
+  says anything but `on` or `off` keeps parking off. `frostline doctor`
+  shows the setting the account's core took.
 - **`up`, `down` and `relaunch`** call Python steps (about 20 Python processes for an `up`, 15 for a `down`). They move to
   Go by 2026-12-31.
 - **`test`, `record`, `report`, `setup`, `gc`, `doctor`, `autopsy`, `run`, `help`, `update`, `frame`,

@@ -22,6 +22,7 @@ import (
 const (
 	ctrlVersion     = 2
 	ctrlPlanMethod  = 1 // the version of "plan" this server takes, as a version-2 ping says
+	ctrlFacts       = 1 // the version of the envelope's "session" it takes, as the same ping says
 	ctrlMinVersion  = ctrlVersion - 1
 	ctrlMaxRequest  = 4 * 1024
 	ctrlMaxResponse = 8 * 1024 * 1024
@@ -50,9 +51,11 @@ func cfail(code, message string, data map[string]any) *ctrlError {
 
 type ctrlRequest struct {
 	Params map[string]json.RawMessage
-	Method string
-	ID     int64
-	V      int
+	// Session is what the core read of this session's record as it sent the request (nil: it sent none).
+	Session map[string]any
+	Method  string
+	ID      int64
+	V       int
 }
 
 // readFrame reads one frame; io.EOF only between frames. The length is checked before the body is read.
@@ -156,6 +159,12 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 		r.V = int(v)
 		delete(env, "v")
 	}
+	if raw, ok := env["session"]; ok {
+		if r.V < 2 || json.Unmarshal(raw, &r.Session) != nil || r.Session == nil {
+			return nil, ctrlRefuse("invalid session facts")
+		}
+		delete(env, "session")
+	}
 	if !keys(env, "jsonrpc", "id", "method", "params") || string(env["jsonrpc"]) != `"2.0"` {
 		return nil, ctrlRefuse("invalid request envelope")
 	}
@@ -237,7 +246,7 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 func checkResult(method string, result map[string]any) error {
 	switch method {
 	case "ping":
-		if s, ok := result["session"].(string); !ok || s == "" || (len(result) != 1 && (len(result) != 5 || result["plan"] != ctrlPlanMethod)) {
+		if s, ok := result["session"].(string); !ok || s == "" || (len(result) != 1 && (len(result) != 6 || result["plan"] != ctrlPlanMethod || result["facts"] != ctrlFacts)) {
 			return ctrlRefuse("invalid ping result")
 		}
 	case "frame.capture":

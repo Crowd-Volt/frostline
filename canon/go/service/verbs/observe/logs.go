@@ -300,8 +300,7 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 		}
 		if got.Hidden != 0 {
 			total := got.Hidden + dropped
-			out.set("runtime_lines_hidden", total).set("note", fmt.Sprintf(
-				"%d runtime lines (frostline-*, linux-display, darling: and their dumps) were skipped: --all shows them, --grep RE searches them", total))
+			out.set("runtime_lines_hidden", total).set("note", logs.HiddenNote(total, got.Lookups))
 		}
 	}
 	return out, nil

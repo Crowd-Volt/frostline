@@ -2,6 +2,8 @@
 kernel's memory kill of the build's launch unit, and a launch that can be ended. The service's side is frostline_buildlease.py."""
 
 import contextlib
+import json
+import os
 import subprocess
 import sys
 import threading
@@ -172,6 +174,47 @@ def oom_text(kill: dict[str, Any]) -> str:
     )
 
 
+TWO_FILE_SYSTEMS = (
+    "the iOS runtime and this account's launch views are on two file systems"
+)
+ONE_FILE_SYSTEM = (
+    "put the shared store and the account's state folder on one file system"
+    ' (docs/install.md, "One file system"), then frostline wait --for cache-ready'
+)
+
+
+def file_system(device: int, mountinfo: str = "/proc/self/mountinfo") -> str:
+    """The type of the file system with this st_dev, as the kernel names it ("ext4"); its number when no mount shows it."""
+    number = f"{os.major(device)}:{os.minor(device)}"
+    with contextlib.suppress(OSError), open(mountinfo) as rows:
+        for row in rows:
+            fields = row.split()
+            if fields[2] == number:
+                return fields[fields.index("-") + 1]
+    return f"device {number}"
+
+
+def apart(machine: Path, protected: Path) -> str | None:
+    """Why a shared cache built here would never be used, or None. dyld_sim takes a cached image only when the image's own file is on
+    the file system dyld_sim is on; a view holds dyld_sim itself and links the rest from the runtime. So with the runtime on one file
+    system and the views on another every build ends in `generated cache does not match the view`, after a whole launch, and the next
+    one does too (issue #3). None as well when it cannot be told: the build then says what it finds."""
+    try:
+        base = json.loads(machine.read_text())["runtime_base"]["path"]
+        runtime = os.stat(base).st_dev
+        views = os.stat(
+            protected / "views" if (protected / "views").is_dir() else protected
+        ).st_dev
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if runtime == views:
+        return None
+    return (
+        f"{TWO_FILE_SYSTEMS} ({base} on {file_system(runtime)}, {protected / 'views'} on {file_system(views)}):"
+        " dyld uses a cached image only from the file system it is on itself, so no shared cache can be used"
+    )
+
+
 def explain(reason: str) -> str:
     """The builder's exit in words. -9 is how the builder ends when its own 900 s limit passes (dyld_cache.BUILD_SECONDS): the CI
     proof's 12-05 build ran 912 s on a box short of memory and said only `builder exited -9`."""
@@ -312,3 +355,24 @@ def preempt_over(
         frozen_s + max(0.0, (now or time.time()) - float(rec.get("since") or 0))
         >= PREEMPT_MAX_S
     )
+
+
+# A shared-cache build, MEASURED on 8 CPUs: 255 s alone, 329 and 358 s beside a few launches, 362 s on a quarter of the CPUs.
+BUILD_USUAL = "4 to 6 minutes"
+
+
+def not_finished(
+    rec: dict[str, Any] | None, paused_since: float | None, now: float | None = None
+) -> str:
+    """What a launch without the shared cache says while the build has not finished: REC is the running build's record, None before
+    it runs; PAUSED_SINCE is when its present pause began. The builder reports no progress, so this names the time it has run
+    (without its pauses) beside the usual one and promises no end."""
+    if rec is None or not rec.get("started"):
+        ran = f"it is about to start and usually takes {BUILD_USUAL}"
+    else:
+        now = now or time.time()
+        paused = float(rec.get("frozen_s") or 0) + max(0.0, now - (paused_since or now))
+        s = max(0, round(now - float(rec["started"]) - paused))
+        spent = f"{s // 60} min {s % 60} s" if s >= 60 else f"{s} s"
+        ran = f"it has run {spent}, usually {BUILD_USUAL}"
+    return f"the shared-cache build has not finished: {ran}; this start is slow, those after the build are not"

@@ -438,7 +438,7 @@ func serveWith(t *testing.T, f *fixture, dispatch ctrlDispatch, sample func() (u
 	return f.serve(t, dispatch, sample, nil)
 }
 
-func echo(method string, p map[string]json.RawMessage, _ time.Time, _ func() bool) (map[string]any, error) {
+func echo(method string, p map[string]json.RawMessage, _ map[string]any, _ time.Time, _ func() bool) (map[string]any, error) {
 	return map[string]any{"status": "ok", "nodes": []any{}}, nil
 }
 
@@ -500,7 +500,7 @@ func TestCallsGetADeadlineAndCloseWaitsForThem(t *testing.T) {
 	f := newFixture(t)
 	var left atomic.Int64
 	entered, finished := make(chan struct{}), make(chan struct{})
-	srv := serveWith(t, f, func(_ string, _ map[string]json.RawMessage, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+	srv := serveWith(t, f, func(_ string, _ map[string]json.RawMessage, _ map[string]any, deadline time.Time, cancelled func() bool) (map[string]any, error) {
 		left.Store(int64(time.Until(deadline)))
 		close(entered)
 		for !cancelled() {
@@ -535,7 +535,7 @@ func TestGuestShapedResultsAreRefused(t *testing.T) {
 		{"status": "ok", "nodes": make([]any, ctrlMaxNodes+1)},
 	} {
 		f := newFixture(t)
-		serveWith(t, f, func(string, map[string]json.RawMessage, time.Time, func() bool) (map[string]any, error) {
+		serveWith(t, f, func(string, map[string]json.RawMessage, map[string]any, time.Time, func() bool) (map[string]any, error) {
 			return res, nil
 		}, nil)
 		r := call(t, f.dial(t), 1, "tree", map[string]any{"all_nodes": false, "hit": false})

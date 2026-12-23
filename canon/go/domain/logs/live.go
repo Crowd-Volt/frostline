@@ -42,8 +42,10 @@ type LiveLines struct {
 	Rows []*Line
 	// Start is where the view starts, End the cursor to continue from.
 	Start, End int64
-	// Hidden is how many runtime lines were left out before --tail counted its lines.
+	// Hidden is how many runtime lines were left out before --tail counted its lines, Lookups how many of iOS's messages about its
+	// accessibility server are among them.
 	Hidden    int64
+	Lookups   int64
 	Truncated bool
 }
 
@@ -110,7 +112,7 @@ func (o *Live) fromEnd(f File, size int64, over func() bool) (LiveLines, error) 
 	}
 	var rows []*Line // newest first, as the read meets them
 	read := tailRead{want: int(o.Tail), over: over, limit: end, block: Block, capBytes: TailMax, trailing: true,
-		maxLine: LiveLineMax + redact.CutMargin, keys: !o.JS, markers: o.Grep == nil}
+		maxLine: LiveLineMax + redact.CutMargin, keys: !o.JS, markers: o.Grep == nil, lookups: o.Hide}
 	read.show = func(l rawLine) (string, bool) {
 		if o.JS {
 			row, ok := consoleRow(redact.DecodeReplace(l.text))
@@ -142,6 +144,7 @@ func (o *Live) fromEnd(f File, size int64, over func() bool) (LiveLines, error) 
 	if err != nil {
 		return LiveLines{}, fmt.Errorf("read log: %w", err)
 	}
+	out.Hidden, out.Lookups = out.Hidden+got.hidden, got.lookups
 	out.Start, out.End = got.start, end
 	out.Truncated = got.over || (len(got.lines) < read.want || got.full) && got.start > 0
 	if !o.JS {
@@ -184,6 +187,9 @@ func (o *Live) window(f File, size int64, over func() bool) (LiveLines, error) {
 	inside, unfinished, err := KeyBefore(f, start)
 	if err != nil {
 		return LiveLines{}, fmt.Errorf("read log: %w", err)
+	}
+	if o.Hide {
+		lines, out.Lookups, out.Hidden = withoutLookups(lines)
 	}
 	out.Text = []string{}
 	for _, line := range (redact.Collapse{Open: inside, Unfinished: unfinished, Passes: RuntimeLine}).Lines(lines) {

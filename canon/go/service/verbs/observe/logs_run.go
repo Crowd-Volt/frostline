@@ -499,8 +499,7 @@ func (l *logsCall) readOne(ctx context.Context, at svcLog, o *readOpts) (*object
 		}
 	}
 	if got.Hidden != 0 {
-		out.set("runtime_lines_hidden", got.Hidden).set("note", fmt.Sprintf(
-			"%d runtime lines (frostline-*, linux-display, darling: and their dumps) were skipped: --all shows them, --grep RE searches them", got.Hidden))
+		out.set("runtime_lines_hidden", got.Hidden).set("note", logs.HiddenNote(got.Hidden, got.Lookups))
 	}
 	return out, got.Lines, nil
 }

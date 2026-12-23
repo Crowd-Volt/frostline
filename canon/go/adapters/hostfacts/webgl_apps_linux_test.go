@@ -158,3 +158,71 @@ func TestALaunchHasWebGLWhenTheRunnerSaidSo(t *testing.T) {
 		t.Fatal("a folder outside runs was read")
 	}
 }
+
+// The launcher says on its stderr that it left WebGL out; the same words elsewhere in a line, a link or a folder outside runs say nothing.
+func TestALaunchIgnoredWebGLWhenTheLauncherSaidSo(t *testing.T) {
+	apps, _ := webGLBox(t)
+	run := filepath.Join(apps.State, "runs", "r1")
+	record := filepath.Join(run, "run", "launch.stderr")
+	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := "frostline: variant webgl ignored: the WebKit bridge is off (the app does not link WebKit; add variant webkit)\n"
+	if apps.LaunchIgnoredWebGL(run) {
+		t.Error("a launch with no record")
+	}
+	for said, want := range map[string]bool{line: true, "a warning\n" + line: true, "app: " + line: false, "": false} {
+		if err := os.WriteFile(record, []byte(said), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := apps.LaunchIgnoredWebGL(run); got != want {
+			t.Errorf("%q: %v, want %v", said, got, want)
+		}
+	}
+	if err := os.WriteFile(record, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(apps.State, "runs", "r2", "run")
+	if err := os.MkdirAll(link, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(record, filepath.Join(link, "launch.stderr")); err != nil {
+		t.Fatal(err)
+	}
+	if apps.LaunchIgnoredWebGL(filepath.Dir(link)) || apps.LaunchIgnoredWebGL(filepath.Join(apps.State, "elsewhere")) {
+		t.Error("a link or a folder outside runs was read")
+	}
+}
+
+// A launch runs without iOS's shared cache when the runner says what became of the cache and that is not "admitted".
+func TestALaunchIsUncachedWhenTheRunnerSaysSo(t *testing.T) {
+	apps, _ := webGLBox(t)
+	const suffix = "20261214T000102Z-abcdef"
+	unit, controller := launchUnitPrefix+suffix, filepath.Join(apps.State, "controller-runs", "app-h85-I-"+suffix)
+	if err := os.MkdirAll(controller, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(stage string) string {
+		return `frostline-preparation {"stage": "` + stage + `", "elapsed_s": 1.555018}` + "\n"
+	}
+	if apps.LaunchUncached(unit) {
+		t.Error("a launch that has said nothing yet")
+	}
+	for said, want := range map[string]bool{
+		mark("prefix-created"): false,
+		mark("prefix-created") + mark("dyld-cache-admitted") + mark("launch-ready"):     false,
+		mark("prefix-created") + mark("dyld-cache-not-admitted") + mark("launch-ready"): true,
+		mark("dyld-cache-carried-not-admitted"):                                         true,
+		mark("dyld-cache-unavailable"):                                                  true,
+	} {
+		if err := os.WriteFile(filepath.Join(controller, "app.stderr"), []byte(said), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := apps.LaunchUncached(unit); got != want {
+			t.Errorf("%q: %v, want %v", said, got, want)
+		}
+	}
+	if apps.LaunchUncached(launchUnitPrefix+"20261214T000102Z-000000") || apps.LaunchUncached("../"+unit) {
+		t.Error("another launch, or no launch's name, was read")
+	}
+}
