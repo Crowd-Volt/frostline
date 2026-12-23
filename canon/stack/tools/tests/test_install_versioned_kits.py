@@ -815,7 +815,7 @@ class Rollback(unittest.TestCase):
                 mock.patch.object(
                     U,
                     "_root",
-                    side_effect=lambda argv, interactive: calls.append(argv) or 0,
+                    side_effect=lambda argv, *_: calls.append(argv) or 0,
                 ),
                 mock.patch.object(U, "_warm_installed", return_value=None),
                 mock.patch.object(U, "refuse_devices_up", return_value=None),
@@ -835,7 +835,7 @@ class Rollback(unittest.TestCase):
                 mock.patch.object(
                     U,
                     "_root",
-                    side_effect=lambda argv, interactive: calls.append(argv) or 0,
+                    side_effect=lambda argv, *_: calls.append(argv) or 0,
                 ),
                 mock.patch.object(U, "_warm_installed", return_value=None),
                 mock.patch.object(U, "refuse_devices_up", return_value=None),
