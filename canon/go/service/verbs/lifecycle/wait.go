@@ -36,9 +36,11 @@ const (
 	waitStepPeriod = time.Second
 	stallQuietS    = 120.0 // a job that is overdue and used no CPU for this long is reported as stalled
 	stallMinOverS  = 300.0
-	// stallPlaceS (bg-idle, SEC-3453 F5): a pass that reports its place and stays on one app this long, not waiting for a quiet host,
-	// is stalled. One recording is bounded at about 830 s: its `up` 400 s + 120 s, the tracer settle up to 250 s and its tail
-	// (_prewarm_order); a retry is preceded by a quiet-host wait, which resets the clock. MEASURED lab 8: 29.6 to 79.0 s an app.
+	// dueNamesMax is how many apps a due recording names in a wait's answer.
+	dueNamesMax = 3
+	// stallPlaceS (bg-idle, SEC-3453 F5): a pass that reports its place and stays on one app this long is stalled. One recording is
+	// bounded at about 830 s: its `up` 400 s + 120 s, the tracer settle up to 250 s and its tail (_prewarm_order). MEASURED lab 8:
+	// 29.6 to 79.0 s an app.
 	stallPlaceS = 900.0
 	// placeMaxApps bounds a pass's progress numbers: a record outside 0 <= skipped <= done <= total <= this, or with
 	// a start in the future, is damaged and read as no progress (the job stays busy).
@@ -651,11 +653,8 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 		}
 	}
 	running, _ := bg["running"].(bool)
-	// bg-idle: a pass that waits for the account's devices to go down is not busy, but only while such a device is
-	// up now (devices_up counts no internal device, no standby): a mark left by a failed write, or a kit-internal device, stays busy
-	if deferred, _ := bg["deferred"].(string); deferred != "" && running && got.DevicesUp > 0 {
-		running, bg["running"] = false, false
-		rep.seen.set("deferred", deferred)
+	if due := recordingDue(bg); due != "" { // nothing runs for it now, so the wait answers; whoever measures knows what may start, and when
+		rep.seen.set("recording_due", due)
 	}
 	queued, _ := bg["queued"].(bool)
 	if r.cond == "cache-ready" {
@@ -798,6 +797,26 @@ func (r *waitRun) passProgress(rep *waitReport, bg map[string]any) {
 	bg["eta_note"] = fmt.Sprintf("about %d s an app so far; at most %d to go", int(each), int(pl.total-pl.done))
 }
 
+// recordingDue says which hidden load-order recordings are due and when (frostline_core._bg_due), "" for none.
+func recordingDue(bg map[string]any) string {
+	due := obj(bg, "due")
+	at, ok := fnum(due, "at")
+	if !ok || at < 0 || at > 1<<40 {
+		return ""
+	}
+	in, _ := fnum(due, "in_s")
+	names, _ := due["apps"].([]any)
+	what := make([]string, 0, dueNamesMax+1)
+	for i, n := range names {
+		if i == dueNamesMax {
+			what = append(what, fmt.Sprintf("%d more", len(names)-i))
+			break
+		}
+		what = append(what, pyS(n))
+	}
+	return fmt.Sprintf("%s (in %d s) unless a device is used before: %s", time.Unix(int64(at), 0).UTC().Format(time.RFC3339), int(in), strings.Join(what, ", "))
+}
+
 // startBuild starts the shared-cache build a cache-ready wait finds neither admitted, running, queued nor failed, once per wait, and
 // says whether to look again: until the job it started has ended (its worker counts as running from its start, _bg_starting). The
 // documented order is to wait for the cache, then launch; on a box whose first launch did not run (aws-graviton3, .39: the
@@ -932,7 +951,11 @@ func waitLines(m status.Marks, o map[string]any) []string {
 	if len(parts) > 0 {
 		text += " · " + strings.Join(parts, ", ")
 	}
-	return []string{m.OK + " " + text}
+	lines := []string{m.OK + " " + text}
+	if due, _ := obj(o, "seen")["recording_due"].(string); due != "" {
+		lines = append(lines, "  A load-order recording is due "+due)
+	}
+	return lines
 }
 
 // waitSeconds is --timeout of a host condition: a plain number of wall seconds (the app-time spellings are the screen forms').
