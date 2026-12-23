@@ -1454,6 +1454,7 @@ static int cvNativeRecording(void) {
     *(void **)&_pcCommit=dlsym(_image,"CARenderContextGetCommitSeed");*(void **)&_pcRelease=dlsym(_image,"CARenderRelease");
     _pcReady=atOptional((const void *)_pcById,_base,0xa7e08) && atOptional((const void *)_pcChanged,_base,0xa7e84) &&
         atOptional((const void *)_pcCommit,_base,0xa7e7c) && atOptional((const void *)_pcRelease,_base,0xa7d30);
+    if(!_pcReady)fprintf(stderr,"frostline-pacing refused: a render context function is not at its place (every picture is drawn whole)\n");
     /* lab 3 v171 quiet tick: the commit wake. CARenderNotificationAddObserver(name, object, callback, context) at its pinned
      * 23F77 offset (+0xa83f0: mov w4,#0; b CA::Render::add_observer); a NULL object observes every context. Refused: the
      * every-period clock stays. */
