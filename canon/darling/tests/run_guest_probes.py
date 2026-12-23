@@ -86,6 +86,9 @@ def print_rows(work, name):
     for line in rows[:ROW_LIMIT]:
         print(f"Darling guest probe {name}: {line}", flush=True)
     if len(rows) > ROW_LIMIT:
+        for line in rows[ROW_LIMIT:]:
+            if "FAIL" in line:   # the row that says why is never among the ones left out
+                print(f"Darling guest probe {name}: {line}", flush=True)
         print(f"Darling guest probe {name}: {len(rows) - ROW_LIMIT} more rows in guest.log", flush=True)
 
 
@@ -140,6 +143,7 @@ def run_probe(hello, native, build, runtime, work, name, extra_environment):
         "-undefined", "error", "-twolevel_namespace", str(obj), "-o", str(executable), "-lSystem",
     ], check=True)
     prefix, _ = hello.make_prefix(str(work), build, str(executable))
+    (Path(prefix) / "tmp").mkdir()   # the guest's /tmp, as a phone has one: a probe makes its files there
     with started_server(hello, work, build, prefix, server_environment) as server:
         pid = server.proc.pid
         pidfd = os.pidfd_open(pid)  # D314: mldr names the server by its pidfs inode
