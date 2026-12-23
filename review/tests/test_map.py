@@ -63,7 +63,7 @@ class Fake:
             lo_fixed = self.scrolls[self.at].get('fixed_below', 0)
             rows = []
             for r in j['rows']:
-                if r['c'][1] < S.STATUS_BAR_PT or r['c'][1] < lo_fixed:
+                if r['c'][1] < S.status_bar(j) or r['c'][1] < lo_fixed:
                     rows.append(r)
                     continue
                 y = r['c'][1] - self.offset
@@ -71,7 +71,7 @@ class Fake:
                     rows.append({**r, 'c': [r['c'][0], y]})
             labels = []
             for lab in j['labels']:
-                y = lab['y'] - (self.offset if lab['y'] >= max(S.STATUS_BAR_PT, lo_fixed) else 0)
+                y = lab['y'] - (self.offset if lab['y'] >= max(S.status_bar(j), lo_fixed) else 0)
                 if lab['y'] < lo_fixed or lo_fixed <= y <= j['h']:
                     labels.append({**lab, 'y': y})
             j['rows'], j['labels'] = rows, labels
@@ -86,7 +86,7 @@ class Fake:
 
     def tap(self, x, y):
         self.calls += 1
-        if y < 50 and self.at in self.scrolls:      # the status bar: scroll to the top
+        if y < S.status_bar(self.screens[self.at]) - 9 and self.at in self.scrolls:      # the status bar: scroll to the top
             self.offset = 0.0
             return
         near = [lab for lab in self._look()['labels'] if abs(lab['x'] - x) <= lab.get('w', 44) / 2 and abs(lab['y'] - y) <= lab.get('h', 44) / 2]
@@ -236,8 +236,8 @@ class Ignore(Base):
     def test_text_that_changes_on_its_own_is_left_out_with_the_diff_s_own_ignore(self):
         d = self.dev()
         d.at, d.opened = 'tabs', 2
-        again = d.look()['rows']                                  # Tabs opened a second time
-        first = look_of('tabs')['rows']
+        again = d.look()                                          # Tabs opened a second time
+        first = look_of('tabs')
         self.assertNotEqual(P.key_of(first), P.key_of(again))
         self.assertEqual(P.key_of(first, [__import__('re').compile('#[0-9]+')]), P.key_of(again, [__import__('re').compile('#[0-9]+')]))
         m = self.crawl(self.dev(), out='b', ignore=['#[0-9]+'])
@@ -318,7 +318,7 @@ class Scroll(Base):
         mp = P.MapPlay.load(self.root / 'm')
         dev = self.dev()
         dev.drag(201, 600, 300)                                   # 290 points, after the slop
-        place = mp.locate(dev.look()['rows'])
+        place = mp.locate(dev.look())
         self.assertIsNotNone(place)
         self.assertAlmostEqual(place.offset, 290, delta=1)
         y = 140 + 60 * 10 - 290                                   # Item 10 on the screen now
@@ -359,6 +359,49 @@ class FieldsAndPriority(Base):
         here = P.Place(m['root'])
         self.assertEqual(mp.tap(here, 201, 80).kind, 'stay')     # the title
         self.assertEqual(mp.tap(here, 201, 260).why, 'unmapped-control')
+
+
+
+def on_an_ipad(name: str, tabs: tuple[str, ...], items: int = 0) -> dict:
+    """an iPad's screen as iOS 26 lays it out: the clock 12 points down, the tabs 45, where an iPhone's status bar still is"""
+    rows = [{'role': 'text', 'label': '9:41 AM', 'c': [40, 12]}, {'role': 'text', 'label': name, 'c': [100, 100]}]
+    rows += [{'role': 'tab', 'label': t, 'c': [300 + 80 * i, 45]} for i, t in enumerate(tabs)]
+    rows += [{'role': 'button', 'label': '%s %d' % (name, i), 'c': [410, 200 + 60 * i]} for i in range(items)]
+    labels = [{'label': r['label'], 'role': r['role'], 'x': r['c'][0], 'y': r['c'][1], 'w': 70, 'h': 36, 'button': r['role'] == 'button'} for r in rows]
+    return {'w': 820, 'h': 1180, 'rows': rows, 'labels': labels}
+
+
+class OnAnIPad(Base):
+    TABS = ('Home', 'Learn', 'Settings')
+
+    def dev(self) -> Fake:
+        return Fake({t: on_an_ipad(t, self.TABS, 30 if t == 'Home' else 0) for t in self.TABS}, {(a, b): b for a in self.TABS for b in self.TABS if a != b}, {}, 'Home',
+                    scroll={'Home': {'max': 200 + 60 * 29 + 30 - 1180, 'slop': 10, 'fixed_below': 60}})
+
+    def test_the_tabs_at_the_top_of_an_ipad_are_found_and_tapped(self) -> None:
+        m = self.crawl(self.dev())
+        self.assertEqual(len(m['nodes']), 3)                      # an iPhone's status bar, 59 points, would hide them: one
+        home = m['root']
+        self.assertEqual({e['input']['target']['label'] for e in m['edges'] if e['from'] == home and e['input']['verb'] == 'tap' and e['to'] != home}, {'Learn', 'Settings'})
+        self.assertEqual(m['key']['status_bar_pt'], S.PAD_STATUS_BAR_PT)
+        crawled = S.load(self.root / 'm')                         # the comparison comes to the same names
+        self.assertEqual({s.key for s in crawled.states}, {n['key'] for n in m['nodes']})
+
+    def test_a_page_of_the_map_shows_them_too_also_over_a_scrolled_list(self) -> None:
+        self.crawl(self.dev(), depth=1)
+        mp = P.MapPlay.load(self.root / 'm')
+        dev = self.dev()
+        dev.drag(410, 800, 500)
+        place = mp.locate(dev.look())
+        self.assertIsNotNone(place)
+        self.assertAlmostEqual(place.offset, 290, delta=1)
+        ans = mp.tap(place, 380, 45)                              # the tab Learn stands still while the list moves
+        self.assertEqual((ans.kind, ans.edge['input']['target']['label']), ('edge', 'Learn'))
+
+    def test_a_phone_on_its_side_has_no_status_bar(self) -> None:
+        turned = {'w': 874, 'h': 402, 'rows': [{'role': 'button', 'label': 'Done', 'c': [800, 24]}]}
+        self.assertEqual([r['label'] for r in M.controls(turned)], ['Done'])
+        self.assertEqual(M.controls({**turned, 'w': 402, 'h': 874}), [])   # upright it is the status bar's
 
 
 if __name__ == '__main__':
