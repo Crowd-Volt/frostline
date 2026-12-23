@@ -1543,7 +1543,7 @@ ROOM_PY='
 import json, os, sys
 state, kit = sys.argv[1:3]
 said = float(sys.argv[4]) if sys.argv[4] else None   # 0 is a floor too
-size, was, new, cache, copies = (float(x or 0) for x in [sys.argv[3], *sys.argv[5:9]])
+size, was, new, cache, copies, view = (float(x or 0) for x in [sys.argv[3], *sys.argv[5:10]])
 floor = said if said is not None and said != (was or 10) else new or said or 10
 top = state + "/protected/dyld"
 try:
@@ -1558,11 +1558,14 @@ try:
     apart = os.stat(top).st_dev != os.stat(state).st_dev
 except OSError:
     apart = False
-if apart or any(os.path.isdir(top + "/" + k) for k in keys):
+known = any(os.path.isdir(top + "/" + k) for k in keys)
+if apart or known:
     cache = 0
+if known:   # a cache is built on the kit s own view
+    view = 0
 v = os.statvfs(there)
 free, launch = v.f_bavail * v.f_frsize, int(floor * 1e9) + 500_000_000   # and what the first launch writes beside it
-need, mine = launch + int(size + cache), int(copies * size)   # said to a person: with the archive copies of this very update, which are on the disk now
+need, mine = launch + int(size + cache + view), int(copies * size)   # said to a person: with the archive copies of this very update, which are on the disk now
 print(json.dumps({"ok": free >= need, "need": "%.1f" % ((need + mine) / 1e9 + 0.05), "free": "%.1f" % ((free + mine) / 1e9),
                   "want": -(-(need + mine) // 10**9), "need_bytes": need, "free_bytes": free, "launch_bytes": launch}))
 '
@@ -1580,14 +1583,29 @@ ask_floor() {   # FLOOR_SAID: the floor this account's launches keep; FLOOR_BAD:
   [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 60 "$WRAP" gc --dry-run --json 2>/dev/null | tail -n 1 | json_word floor_gb) || FLOOR_SAID=""
 }
 kit_room() {   # kit_room KIT_DIR_OR_TAR: ROOM_PY's answer
-  local id size=0 copies=0   # copies: of the archive, made by this update on the same file system (this one; `frostline update` made two before it)
+  local id size=0 copies=0 view=0   # copies: of the archive, made by this update on the same file system (this one; `frostline update` made two before it)
   if [ -d "$1" ]; then id=$(sha256sum < "$1/KIT-MANIFEST.sha256" 2>/dev/null); else id=$(tar -xOf "$1" ./KIT-MANIFEST.sha256 2>/dev/null | sha256sum); size=$(stat -c %s -- "$1"); fi
   if [ -n "$KIT_COPY_DIR" ] && [ "$(stat -c %d -- "$KIT_COPY_DIR")" = "$(as_owner stat -c %d -- "$STATE" 2>/dev/null)" ]; then
     copies=1; case "$0" in (/var/tmp/frostline-update.*) copies=3 ;; esac
   fi
   [ -n "$FLOOR_SAID" ] || ask_floor
+  # the first start of a kit builds its view of the resources of iOS (MEASURED 12-23: 2.0 GB, and 15.0 GB before an update from 0.2.0 were 12.4 after
+  # it: too little for the shared cache, so every start stayed slow). None is built when a kit here makes the same one.
+  view_here "$1" || view=$(kit_number "$1" frostline_views.py VIEW_BYTES)
   as_owner python3 -I -c "$ROOM_PY" "$STATE" "${id%% *}" "$size" "$FLOOR_SAID" "$(kit_number "$PREFIX" frostline_config.py LAUNCH_FLOOR_GB)" \
-    "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$(kit_number "$1" frostline_bgbuild.py CACHE_BYTES)" "$copies"
+    "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$(kit_number "$1" frostline_bgbuild.py CACHE_BYTES)" "$copies" "$view"
+}
+# view_here KIT_DIR_OR_TAR: another kit on this machine has the same files that make a view, so its view serves both. A view depends on a little
+# more (what this machine derived from iOS); then one is built after all, as it was before the update asked for it.
+view_here() {
+  local all mine other
+  if [ -d "$1" ]; then all=$(cat -- "$1/KIT-MANIFEST.sha256" 2>/dev/null); else all=$(tar -xOf "$1" ./KIT-MANIFEST.sha256 2>/dev/null); fi
+  mine=$(grep -F '/ui-runtime-inputs/' <<< "$all") || return 1
+  for other in "$PREFIX" "$KITS"/*/; do
+    [ "$(cat -- "$other/KIT-MANIFEST.sha256" 2>/dev/null)" != "$all" ] || continue   # this kit, put here by an install that was cut off
+    [ "$(grep -F '/ui-runtime-inputs/' "$other/KIT-MANIFEST.sha256" 2>/dev/null)" != "$mine" ] || return 0
+  done
+  return 1
 }
 # json_word NAME: a number or a word of the JSON object on stdin; the account's programs write these, so nothing else of it passes
 json_word() { python3 -I -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1" 2>/dev/null | tr -cd 'A-Za-z0-9.\n'; }

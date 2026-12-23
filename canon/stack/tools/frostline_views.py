@@ -33,6 +33,7 @@ from pathlib import Path
 KEY = re.compile(r'[0-9a-f]{64}')
 RECENT_S = 3600
 STALE_BUILD_S = 3600
+VIEW_BYTES = 2_100_000_000   # MEASURED 12-23, iOS 26.5: 2006 MB on the disk; install.sh reads it, as text, for the room an update needs
 
 
 # the helper is this kit's own, beside this file (resolved): a prefix link flip never mixes kits, and no fixed path is assumed

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -26,6 +27,7 @@ import frostline_config as FC  # noqa: E402
 import frostline_gc as GC  # noqa: E402
 import frostline_store as S  # noqa: E402
 import frostline_update as U  # noqa: E402
+import frostline_views as V  # noqa: E402
 
 INSTALL = (TOOLS.parent / "kit/install.sh").read_text()
 GB = 10**9
@@ -75,8 +77,9 @@ class Room(unittest.TestCase):
         new: str = "10.0",
         copies: int = 0,
         kit: str = "",
+        view: str = "",
     ) -> dict[str, Any]:
-        numbers = ["300000000", said, was, new, str(BB.CACHE_BYTES), str(copies)]
+        numbers = ["300000000", said, was, new, str(BB.CACHE_BYTES), str(copies), view]
         done = subprocess.run(
             [
                 sys.executable,
@@ -133,6 +136,72 @@ class Room(unittest.TestCase):
         self.assertEqual(self.ask()["need_bytes"], full - BB.CACHE_BYTES)
         self.assertEqual(self.ask(kit="d" * 64)["need_bytes"], full)
 
+    def test_the_view_that_the_first_start_builds_is_asked_for(self) -> None:
+        """MEASURED 12-23: an update from 0.2.0 with 15.0 GB free went in and left 12.4, too little for the shared cache"""
+        plain, asked = self.ask(), self.ask(view=str(V.VIEW_BYTES))
+        self.assertEqual(asked["need_bytes"], plain["need_bytes"] + V.VIEW_BYTES)
+        self.assertEqual((asked["need"], asked["want"]), ("16.2", 17))
+        key = "a" * 64  # this kit's cache is here, so its view is too
+        (self.dyld / key).mkdir()
+        (self.dyld / S.KITS_FILE).write_text(
+            json.dumps({"manifest:" + self.kit: {"key": key}})
+        )
+        self.assertEqual(
+            self.ask(view=str(V.VIEW_BYTES))["need_bytes"],
+            plain["need_bytes"] - BB.CACHE_BYTES,
+        )
+
+    def test_a_view_of_another_kit_here_serves_when_the_same_files_make_it(
+        self,
+    ) -> None:
+        maker = "/frostline/runtime/ui-runtime-inputs/resource_view.py\n"
+        kits = {
+            "new": "1  ./bin/a\n2  ." + maker,
+            "same": "9  ./bin/a\n2  ." + maker,
+            "other": "1  ./bin/a\n3  ." + maker,
+            "old": "1  ./bin/a\n",  # a kit from before such files
+        }
+        with tempfile.TemporaryDirectory() as d:
+
+            def view(*here: str, new: str = "new") -> int:
+                shutil.rmtree(Path(d, "p-kits"), ignore_errors=True)
+                for name in {*here, new}:
+                    home = Path(d, "p-kits" if name in here else "archive", name)
+                    (home / "stack/tools").mkdir(parents=True, exist_ok=True)
+                    (home / "KIT-MANIFEST.sha256").write_text(kits[name])
+                    for tool in ("config", "bgbuild", "views"):
+                        shutil.copy(
+                            TOOLS / f"frostline_{tool}.py", home / "stack/tools"
+                        )
+                at = Path(d, "p-kits" if new in here else "archive", new)
+                with tarfile.open(Path(d, "new.tar"), "w") as t:
+                    t.add(at, arcname=".")
+                script = (
+                    f'KIT_COPY_DIR= FLOOR_SAID=10.0 PREFIX={d}/p KITS={d}/p-kits STATE={self.state}; as_owner(){{ "$@"; }}\n'
+                    + f"ROOM_PY='\n{snippet('ROOM_PY')}'\n"
+                    + "".join(map(function, ("kit_number", "view_here", "kit_room")))
+                )
+                asked = []
+                for kit in (f"{d}/new.tar", at):
+                    done = bash(f"set -euo pipefail\n{script}kit_room {kit}\n")
+                    size = Path(kit).stat().st_size if str(kit).endswith("tar") else 0
+                    asked.append(
+                        json.loads(done.stdout)["need_bytes"]
+                        - 10 * GB
+                        - 500_000_000
+                        - BB.CACHE_BYTES
+                        - size
+                    )
+                self.assertEqual(asked[0], asked[1], "the archive and its folder")
+                return asked[0]
+
+            self.assertEqual(view(), V.VIEW_BYTES, "no kit here")
+            self.assertEqual(view("other", "old"), V.VIEW_BYTES)
+            self.assertEqual(view("other", "same"), 0)
+            # its own folder, put there by an install that was cut off before the first start
+            self.assertEqual(view("new", "other"), V.VIEW_BYTES)
+            self.assertEqual(view("same", new="old"), V.VIEW_BYTES)
+
     def test_a_record_that_means_nothing_is_no_cache(self) -> None:
         full = self.ask()["need_bytes"]
         for text in (
@@ -159,9 +228,10 @@ class Room(unittest.TestCase):
             with tarfile.open(Path(d, "kit.tar"), "w") as t:
                 t.add(Path(d, "kit"), arcname=".")
             script = (
-                f'KIT_COPY_DIR= FLOOR_SAID=10.0 PREFIX=/none STATE={self.state}; as_owner(){{ "$@"; }}\n'
+                f'KIT_COPY_DIR= FLOOR_SAID=10.0 PREFIX=/none KITS=/none STATE={self.state}; as_owner(){{ "$@"; }}\n'
                 + f"ROOM_PY='\n{snippet('ROOM_PY')}'\n"
                 + function("kit_number")
+                + function("view_here")
                 + function("kit_room")
             )
             for kit in ("kit.tar", "kit"):

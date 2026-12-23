@@ -25,8 +25,9 @@ if your sudo does.
    run it as each account named, then update (or `--rollback`) again. An older target kit's installer may have no such check, so this one
    comes first.
    It refuses, too, when the disk has too little room: what every launch asks to find free (10 GB, or what the administrator set
-   on the core as `FROSTLINE_MIN_FREE_GB`), the kit, and a shared cache when none of this kit is there (3.3 GB), about 15 GB in
-   all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
+   on the core as `FROSTLINE_MIN_FREE_GB`), the kit, a shared cache when none of this kit is there (3.3 GB), and the view of
+   iOS's resources that its first start builds (2.1 GB; not counted when a kit on the machine has the same files that make it),
+   about 17 GB in all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
    at the moment the update really starts; that kit itself stays, so `--rollback` still works. Else the refusal names both
    numbers, what can go, and the command that removes it. A rollback is never refused for room. Only the disk that holds the
    account's state folder is asked; a store or a kit folder on another disk is not. All of this comes before the service is held for the
