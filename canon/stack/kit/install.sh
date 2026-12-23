@@ -774,7 +774,7 @@ def accounts():
         if a.pw_uid == int(uid):   # not a uid given to somebody else since
             yield a
 mine = pwd.getpwnam(me)
-if not has(mine, STATE):
+if not has(mine, STATE, WANTED):   # one that uninstalled and comes back is new again
     for a in accounts():
         if a.pw_uid != mine.pw_uid and has(a, STATE, WANTED):
             print(a.pw_name)
@@ -783,7 +783,7 @@ if not has(mine, STATE):
 first_account() {   # first_account VIEWS TEAM_JSON: the account whose Frostline this install would stop; nothing when there is none
   local members
   if [ -f "$2" ] && members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$2" 2>/dev/null) && grep -qxF -- "$ACCOUNT" <<< "$members"; then return 0; fi
-  python3 -I -c "$FIRST_ACCOUNT_PY" "$1" "$ACCOUNT" 2>/dev/null
+  timeout -k 2 10 python3 -I -c "$FIRST_ACCOUNT_PY" "$1" "$ACCOUNT" 2>/dev/null   # a home on a server that does not answer
 }
 FIRST=$(first_account /var/lib/frostline-store.a "$TEAM_JSON") || FIRST=""   # no such folder: a first install
 if [ -n "$FIRST" ] && [ "$MODE" = install ]; then
@@ -792,6 +792,7 @@ if [ -n "$FIRST" ] && [ "$MODE" = install ]; then
   else
     echo "    ${D}Next:${N} make it a machine for several people. $FIRST runs, once:  curl -fsSL https://frostline.sh | bash -s -- --team"
     echo "          then, for each person:  sudo frostline team add $ACCOUNT   (docs/team.md)"
+    echo "    ${D}Or,${N} if $FIRST is done with Frostline:  sudo bash $PREFIX/install/install.sh --uninstall --user $FIRST   (then this installer again)"
   fi
   exit 1
 fi

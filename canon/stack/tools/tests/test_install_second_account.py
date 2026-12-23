@@ -47,7 +47,9 @@ class SecondAccount(unittest.TestCase):
             (self.views / str(uid)).mkdir()
         self.users[name] = (uid, str(home))
 
-    def install(self, me: str, mode: str = "install") -> tuple[int, str]:
+    def install(
+        self, me: str, mode: str = "install", path: str = "/usr/bin:/bin"
+    ) -> tuple[int, str]:
         decision = part("FIRST_ACCOUNT_PY='", "# The state, wrappers and units are")
         imports = "import os, pwd, sys\n"
         self.assertEqual(decision.count(imports), 1)
@@ -57,7 +59,7 @@ class SecondAccount(unittest.TestCase):
         # what follows the refusal stands for the install's changes
         script = (
             "set -euo pipefail\nR= B= N= D= BADM=x\n"
-            f"MODE={mode} FORCE=1 ACCOUNT={me} TEAM_JSON={shlex.quote(str(self.team))}\n"
+            f"MODE={mode} FORCE=1 ACCOUNT={me} PREFIX=/opt/frostline TEAM_JSON={shlex.quote(str(self.team))}\n"
             + part("TEAM_MEMBERS_PY='", "guard_accounts() {")
             + patched
             + 'bad() { echo "FAIL $1: $2"; }\n'
@@ -66,9 +68,10 @@ class SecondAccount(unittest.TestCase):
         )
         done = subprocess.run(
             ["bash", "--norc", "--noprofile", "-c", script],
+            env={"PATH": path},
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=20,
         )
         self.assertEqual(done.stderr, "")
         return done.returncode, done.stdout
@@ -85,7 +88,8 @@ class SecondAccount(unittest.TestCase):
                 1,
                 "  x ana has Frostline on this machine, and an install for bo as well would stop ana's phones. Nothing was changed.\n"
                 "    Next: make it a machine for several people. ana runs, once:  curl -fsSL https://frostline.sh | bash -s -- --team\n"
-                "          then, for each person:  sudo frostline team add bo   (docs/team.md)\n",
+                "          then, for each person:  sudo frostline team add bo   (docs/team.md)\n"
+                "    Or, if ana is done with Frostline:  sudo bash /opt/frostline/install/install.sh --uninstall --user ana   (then this installer again)\n",
             ),
         )
 
@@ -93,6 +97,29 @@ class SecondAccount(unittest.TestCase):
         self.account("ana", 1001, RAN, WANTED)
         self.account("bo", 1002, WANTED)  # 0.2.0 ended before bo's core ran
         self.assertEqual(self.install("bo")[0], 1)
+
+    def test_one_that_uninstalled_is_a_second_account_when_it_comes_back(self) -> None:
+        self.account("ana", 1001, RAN)  # its state stays after an uninstall
+        self.account("bo", 1002, RAN, WANTED)
+        code, said = self.install("ana")
+        self.assertEqual(code, 1)
+        self.assertIn("bo has Frostline", said)
+
+    def test_a_home_that_does_not_answer_does_not_hang_the_install(self) -> None:
+        # `timeout` ends the question, and an install without an answer goes on as before
+        self.account("ana", 1001, RAN, WANTED)
+        self.account("bo", 1002, view=False)
+        shim = self.t / "bin"
+        shim.mkdir()
+        (shim / "python3").write_text("#!/bin/sh\nexec sleep 60\n")
+        (shim / "timeout").write_text(
+            '#!/bin/sh\nshift 3; exec /usr/bin/timeout 0.2 "$@"\n'
+        )
+        for f in shim.iterdir():
+            f.chmod(0o755)
+        self.assertEqual(
+            self.install("bo", path=f"{shim}:/usr/bin:/bin"), (0, "went-on\n")
+        )
 
     def test_a_deleted_account_does_not_hide_the_one_after_it(self) -> None:
         (self.views / "1001.name").write_text("deleted\n")
