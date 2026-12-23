@@ -171,6 +171,19 @@ class PythonParts(unittest.TestCase):
                     self.assertTrue(all(mine.values()), 'an empty list would mean the whole suite to tests()')
             self.assertEqual(got, want)
 
+    def test_no_part_has_much_more_to_do_than_another(self):
+        """until 2026-12-23 only the tests' seconds were dealt evenly: one part had 553 CPU seconds, another 329, and that is what a part waits for"""
+        seconds, cpu = (PC._read_durations(PC.DURATIONS_FILE, key) for key in ('suites', 'cpu'))
+        work = []
+        for mine, _whole in self.deal():
+            each = [PC.file_work(s, PC.suite_tests_dir(s) / f'{stem}.py', seconds.get(s, {}), cpu.get(s, {})) for s, stems in mine.items() for stem in stems]
+            work.append(max(sum(x) for x in zip(*each)))
+        self.assertLess(max(work), 1.1 * sum(work) / len(work), work)
+
+    def test_what_is_built_for_one_file_alone_counts_as_that_files_work(self):
+        for suite, stem in PC.TOOL_CPU_S:
+            self.assertTrue((PC.suite_tests_dir(suite) / f'{stem}.py').is_file(), 'renamed: its part would get as much as the others')
+
     def test_a_suite_with_a_part_of_its_own_is_in_that_part_alone(self):
         self.assertEqual({k for k, _, _ in PC.PARTS.values()}, {'lint', 'go-rest', 'go-jail', 'go-pins', 'go-race', *PC.SUITE_PARTS})
         for kind, suite in PC.OWN_PART.items():

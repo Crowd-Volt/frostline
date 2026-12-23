@@ -1992,22 +1992,37 @@ def part_suites(kind, suites):
     return [s for s in suites if (s == OWN_PART[kind] if kind in OWN_PART else s not in OWN_PART.values())]
 
 
+# CPU seconds a file costs its part beside its tests' own, which are all that test_durations.json has. MEASURED 2026-12-23, eight parts on GitHub:
+# starting each file, and the tool that is built for one of them alone (test_tools.py `asked`: nilaway)
+FILE_CPU_S = 0.1
+TOOL_CPU_S = {('canon/ci', 'test_pr_check_go_gate'): 60.0}
+
+
+def file_work(suite, path, seconds, cpu):
+    """-> (its tests' seconds over the EXTRA_FACTOR tests that share a CPU while they wait, the CPU seconds) of a test file, by the records
+    SECONDS and CPU of its suite. A file without a record counts by its size; one that is too short to have its CPU recorded, by its seconds."""
+    script = 'script ' + path.name
+    took = seconds.get(path.stem, seconds.get(script, path.stat().st_size / BYTES_PER_SECOND))
+    return took / EXTRA_FACTOR, cpu.get(path.stem, cpu.get(script, min(took, 1.0))) + FILE_CPU_S + TOOL_CPU_S.get((suite, path.stem), 0.0)
+
+
 def deal_files(suites, scoped, k, n):
     """-> ({suite: stems} of part K of N, every `suite/file` that all N parts have between them). SCOPED: what check_scope chose, or None for
-    all. The longest file first, each to the part with the least so far, by test_durations.json alone (never by this box's cache of its
-    last runs: every part must deal the same hands) and by its size where that has no record, so a new file always runs."""
-    recorded = _read_durations(DURATIONS_FILE)
+    all. The largest file first, each to the part that has the least to do with it, by test_durations.json alone (never by this box's cache of
+    its last runs: every part must deal the same hands). What a part has to do is its CPU seconds, or its tests' seconds where they are what it
+    waits for (file_work). MEASURED 2026-12-23: a part took 51 s and a fifth of all its CPU seconds, within 6 s in eight of eight; dealt by
+    the tests' seconds alone, one had 553 CPU seconds and another 329."""
+    recorded, cpu = _read_durations(DURATIONS_FILE), _read_durations(DURATIONS_FILE, 'cpu')
     cost = {}
     for suite in suites:
         chosen = None if scoped is None else scoped.get(suite, [])   # (a suite the scope names with None runs whole)
         for f in sorted(suite_tests_dir(suite).glob('test_*.py')):
             if chosen is None or f.stem in chosen:
-                known = recorded.get(suite, {})
-                cost[suite, f.stem] = known.get(f.stem, known.get('script ' + f.name, f.stat().st_size / BYTES_PER_SECOND))
-    load, mine = [0.0] * n, {}
-    for (suite, stem), seconds in sorted(cost.items(), key=lambda x: (-x[1], x[0])):
-        hand = load.index(min(load))
-        load[hand] += seconds
+                cost[suite, f.stem] = file_work(suite, f, recorded.get(suite, {}), cpu.get(suite, {}))
+    load, mine = [(0.0, 0.0)] * n, {}
+    for (suite, stem), (places, cpus) in sorted(cost.items(), key=lambda x: (-max(x[1]), x[0])):
+        hand = min(range(n), key=lambda i: max(load[i][0] + places, load[i][1] + cpus))
+        load[hand] = (load[hand][0] + places, load[hand][1] + cpus)
         if hand == k - 1:
             mine.setdefault(suite, []).append(stem)
     return {suite: sorted(mine[suite]) for suite in suites if suite in mine}, sorted('/'.join(key) for key in cost)
@@ -4819,7 +4834,7 @@ def main(argv=None):
         tools = test_tools() if do_tests and kind in ('', *SUITE_PARTS) else None   # (the Go gate brings its own)
         if tools:
             try:
-                test_env = tools.provide(env, suites)   # before the Go gate: a check that cannot run says so at once
+                test_env = tools.provide(env, suites, scoped or only or None)   # before the Go gate: a check that cannot run says so at once
             except tools.Missing as e:
                 say(f'PR-CHECK CANNOT RUN: {e}. Nothing was tested.')
                 return 2
