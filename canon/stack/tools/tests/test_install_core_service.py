@@ -1115,12 +1115,19 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             )
             done = subprocess.run(
                 [*BASH, "-uo", "pipefail", "-c", script],
-                env={**CLEAN_ENV, "PREFIX": d, "FIRST_SETUP_STOPPED": str(record_file)},
+                env={
+                    **CLEAN_ENV,
+                    "PREFIX": d,
+                    "WORK": d,
+                    "FIRST_SETUP_STOPPED": str(record_file),
+                },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
+            silent = Path(d, "silent")
+            self.silent = silent.read_text() if silent.exists() else None
             left = record_file.read_text() if record_file.exists() else None
             return done.returncode, left, done.stdout
 
@@ -1147,6 +1154,13 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             json.dumps({"restarted": [], "deferred": ["m2"], "skipped": ["m1"]})
         )
         self.assertEqual((rc, left), (0, "m1 2000\n"))
+
+    def test_the_members_whose_systemd_did_not_answer_are_named(self) -> None:
+        answer = {"restarted": ["m1"], "deferred": [], "skipped": []}
+        for silent, named in ((["m2", "m3"], "m2, m3"), ([], ""), (None, "")):
+            more = {} if silent is None else {"silent": silent}  # none: an older kit's
+            self.assertEqual(self.sync(json.dumps(answer | more))[0], 0)
+            self.assertEqual(self.silent, named)
 
     def test_a_sync_answer_that_cannot_be_read_keeps_the_whole_record(self) -> None:
         for answer in (
