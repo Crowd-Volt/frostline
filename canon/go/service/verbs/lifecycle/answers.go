@@ -82,5 +82,8 @@ func (r *Reads) answersSoon(s *stored) bool {
 		return false
 	}
 	parsed, err := status.ParseSession(raw)
-	return err == nil && parsed.AnswersSoon(r.StatusHost.Liveness(parsed.PID, parsed.Ino), float64(r.now().UnixNano())/1e9)
+	if err != nil {
+		return false
+	}
+	return parsed.AnswersSoon(r.StatusHost.Liveness(parsed.PID, parsed.Ino), float64(r.now().UnixNano())/1e9)
 }
