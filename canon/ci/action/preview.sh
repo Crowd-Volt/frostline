@@ -235,7 +235,7 @@ side() {   # base|head: make the app, then capture its flow on each device and p
   took[$s]=$(since "$t")
 }
 # the kept base: these never stop the job. Without a kept bundle that is right in every part, the base is recorded as without them
-kept=() kept_new=
+kept=() kept_new= kept_at=()
 kept_base() { timeout 300 python3 -I "$HERE/kept_base.py" "$@" 2> "$work/kept.err"; }
 kept_why() { tail -1 "$work/kept.err" 2> /dev/null | tr '\r\n' '  ' | cut -c1-200; }
 take_kept() {   # side()'s and on_device()'s words: true when the base's bundle on this device came from an earlier run
@@ -261,7 +261,8 @@ take_kept() {   # side()'s and on_device()'s words: true when the base's bundle 
     return 1
   fi
   at="${at:0:10} at ${at:11:5} UTC"
-  notes+=(--note "The base did not run in this job$on. An earlier run of this pull request recorded its screens on $at, at commit ${rev:0:12}, with the same app, flow, device and Frostline.")
+  kept_at+=("$at")
+  [[ -z $on ]] || kept_at[-1]="${on# on } (recorded on $at)"
   echo "::notice::keep-base: the base$on did not run in this job; its screens were recorded on $at"
   kept+=("$kept_name")
   bundles+=(--base "$FL_OUT/bundles/$k")
@@ -277,8 +278,15 @@ keep_it() {   # the base run_flow just recorded, for the next run
     echo "::notice::keep-base: the base$on is not kept: $(kept_why)"
   fi
 }
-seal_kept() {   # once every device's base is there: what the cache keeps, under a key of this run's own
-  local end
+seal_kept() {   # once every device's base is there: what the page says of the kept ones, and what the cache keeps, under a key of this run's own
+  local end where rev=${FL_BASE_REV:-} same
+  same="at commit ${rev:0:12}, with the same app, flow, device and Frostline."
+  if (( ${#kept_at[@]} && ${#types[@]} > 1 )); then
+    printf -v where '%s, ' "${kept_at[@]}"
+    notes+=(--note "The base did not run in this job on ${where%, }. An earlier run of this pull request recorded these screens $same")
+  elif (( ${#kept_at[@]} )); then
+    notes+=(--note "The base did not run in this job. An earlier run of this pull request recorded its screens on ${kept_at[0]}, $same")
+  fi
   [[ -n $kept_new ]] || return 0
   if end=$(kept_base seal "$FL_KEPT_DIR" "${kept[@]}"); then
     out kept-key "${FL_KEPT_KEY:-}$end-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}"

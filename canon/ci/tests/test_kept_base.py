@@ -270,10 +270,12 @@ class Preview(Case):
         self.preview(FL_DEVICE_TYPES='ipad-a16, iphone-17')
         self.assertEqual(self.ups(), ['preview-base', 'preview-head', 'preview-head'])
         self.assertEqual(len(list(self.kept.iterdir())), 2)
-        self.assertIn('The base did not run in this job on iphone-17.', self.summary())
-        self.assertNotIn('in this job on ipad-a16', self.summary())
+        at, end = r'(recorded on \d{4}-\d\d-\d\d at \d\d:\d\d UTC)'.replace('(', r'\(').replace(')', r'\)'), 'recorded these screens at commit %s, with the same app' % REV[:12]
+        self.assertRegex(self.summary(), 'The base did not run in this job on iphone-17 %s. An earlier run of this pull request %s' % (at, end))
         self.preview(FL_DEVICE_TYPES='ipad-a16, iphone-17')
         self.assertEqual(self.ups(), ['preview-head'] * 2)
+        self.assertRegex(self.summary(), 'The base did not run in this job on ipad-a16 %s, iphone-17 %s. An earlier run of this pull request %s' % (at, at, end))
+        self.assertEqual(self.summary().count('did not run'), 1)
         self.assertEqual(sorted(p.name for p in (self.root / 'out/bundles').iterdir()), ['base-ipad-a16', 'base-iphone-17', 'head-ipad-a16', 'head-iphone-17'])
 
     def test_a_kept_base_that_is_not_right_is_not_taken(self) -> None:
