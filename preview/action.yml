@@ -171,6 +171,7 @@ runs:
         FL_BEFORE_FLOW: ${{ inputs.before-flow }}
         FL_PR_URL: ${{ github.event.pull_request.html_url }}
         FL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        FL_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
       run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/preview.sh"
     - name: Upload the page

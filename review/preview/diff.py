@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A pull request preview: the head commit's app states against the base commit's, state by state.
 
-  diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--pr-url URL] [--run-url URL] [--title T]
+  diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--pr-url URL] [--run-url URL] [--repo-url URL] [--title T]
   diff.py --base IPHONE --head IPHONE --base IPAD --head IPAD --out OUT    the same app on several devices
 
 DIR is a review bundle (bundle.json) or a state map (map.json); states.py reads either. With several pairs the first --base goes
@@ -249,6 +249,20 @@ def clip(t: str, n: int = 80) -> str:
     return t if len(t) <= n else t[:n - 1] + '…'
 
 
+def commits(meta: dict) -> list[tuple[str, str | None]]:
+    """(short name, address) of the base and of the head commit; no address without --repo-url or when it is not a commit's hash"""
+    repo, out = str(meta.get('repo_url') or '').rstrip('/'), []
+    for k in ('base_rev', 'head_rev'):
+        rev = str(meta.get(k) or '?')
+        known = re.fullmatch(r'https://[^\s"<>()]+', repo) and re.fullmatch(r'[0-9a-f]{7,64}', rev)
+        out.append((rev[:12], '%s/commit/%s' % (repo, rev) if known else None))
+    return out
+
+
+def commits_md(meta: dict) -> str:
+    return 'Base %s, head %s.' % tuple('[`%s`](%s)' % (md(rev), url) if url else '`%s`' % md(rev) for rev, url in commits(meta))
+
+
 ICON = {'broken': '❌', 'changed': '🔶', 'clean': '✅'}
 
 
@@ -296,9 +310,8 @@ def summary_md(result: dict, meta: dict) -> str:
     if aside:
         lines += ['', 'In %d %s, rows differ only in what changes by itself, such as an age or a time. They are not counted; the page names them.' % (
             aside, 'state' if aside == 1 else 'states')]
-    lines += ['', '%d changed · %d added · %d removed · %d unchanged. Base `%s`, head `%s`.' % (
-        c['changed'], c['added'], c['removed'], c['unchanged'], md(str(meta.get('base_rev') or '?')[:12]),
-        md(str(meta.get('head_rev') or '?')[:12]))]
+    lines += ['', '%d changed · %d added · %d removed · %d unchanged. %s' % (
+        c['changed'], c['added'], c['removed'], c['unchanged'], commits_md(meta))]
     return '\n'.join(lines) + '\n'
 
 
@@ -350,8 +363,8 @@ def _top(meta: dict, said: list[str]) -> list[str]:
     for k, label in (('pr_url', 'Pull request'), ('run_url', 'Workflow run')):
         if isinstance(meta.get(k), str) and re.match(r'^https://[^\s"<>]+$', meta[k]):
             links.append('<a href="%s">%s</a>' % (e(meta[k]), label))
-    body.append('<p class="sub">Base <span class="key">%s</span> · head <span class="key">%s</span>%s</p>' % (
-        e(str(meta.get('base_rev') or '?')[:12]), e(str(meta.get('head_rev') or '?')[:12]), (' · ' + ' · '.join(links)) if links else ''))
+    revs = ['<a class="key" href="%s">%s</a>' % (e(url), e(rev)) if url else '<span class="key">%s</span>' % e(rev) for rev, url in commits(meta)]
+    body.append('<p class="sub">Base %s · head %s%s</p>' % (*revs, (' · ' + ' · '.join(links)) if links else ''))
     for n in meta.get('notes') or []:
         body.append('<p class="sub">%s</p>' % e(n))
     return body
@@ -496,7 +509,7 @@ def summary_md_devices(runs: list[Run], meta: dict) -> str:
         lines += ['', '_%s_' % md(n)]
     if any(en.get('not_counted') for r in runs for en in r['result']['entries']):
         lines += ['', 'Rows that differ only in what changes by itself, such as an age or a time, are not counted; the page names them.']
-    lines += ['', 'Base `%s`, head `%s`.' % (md(str(meta.get('base_rev') or '?')[:12]), md(str(meta.get('head_rev') or '?')[:12]))]
+    lines += ['', commits_md(meta)]
     return '\n'.join(lines) + '\n'
 
 
@@ -585,6 +598,7 @@ def main(argv=None) -> int:
     ap.add_argument('--title', default='')
     ap.add_argument('--pr-url', default='')
     ap.add_argument('--run-url', default='')
+    ap.add_argument('--repo-url', default='', help="the repository's page: the two commits are links to it")
     a = ap.parse_args(argv)
     try:
         ignore = [re.compile(p) for p in a.ignore]
@@ -609,7 +623,7 @@ def main(argv=None) -> int:
     base, head = sides[0]
     bars = sorted({s.bar for side in sides for states in side for s in states.states}) or [S.STATUS_BAR_PT]
     meta = {'notes': a.note, 'title': a.title or 'Preview: %s' % (head.meta.get('app') or head.meta.get('title') or 'app'),
-            'base_rev': base.meta.get('revision'), 'head_rev': head.meta.get('revision'), 'pr_url': a.pr_url, 'run_url': a.run_url,
+            'base_rev': base.meta.get('revision'), 'head_rev': head.meta.get('revision'), 'pr_url': a.pr_url, 'run_url': a.run_url, 'repo_url': a.repo_url,
             'base': runs[0]['base'], 'head': runs[0]['head'],
             'normalise': {'status_bar_pt': bars if len(bars) > 1 else bars[0], 'grid_pt': S.GRID_PT, 'tokens': sorted({t for t, _ in S.NOISE}),
                           'ignore': a.ignore}}

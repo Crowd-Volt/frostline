@@ -354,6 +354,22 @@ class Devices(unittest.TestCase):
         self.assertIn('Feed, iPad: 1 row differs only in an age', page)
         self.assertIn('are not counted; the page names them', md)
 
+    def test_the_two_commits_are_links_to_the_repository(self) -> None:
+        one, two = '1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d', 'f' * 40
+        repo = 'https://github.com/o/app'
+        b, h = bundle(self.root / 'cb', {'a': LOGIN}, rev=one), bundle(self.root / 'ch', {'a': LOGIN}, rev=two)
+        for args in (['--base', str(b), '--head', str(h)], ['--base', str(b), '--head', str(h)] * 2):   # one device, and two
+            _, md, page = self.run_diff(*args, '--repo-url', repo)
+            self.assertIn(f'Base [`{one[:12]}`]({repo}/commit/{one}), head [`{two[:12]}`]({repo}/commit/{two}).', md)
+            self.assertIn(f'Base <a class="key" href="{repo}/commit/{one}">{one[:12]}</a> · head <a class="key" href="{repo}/commit/{two}">', page)
+            for more in ([], ['--repo-url', 'javascript:x'], ['--repo-url', 'https://x/"><b>']):   # no address, or not one: no link
+                _, md, page = self.run_diff(*args, *more)
+                self.assertIn(f'Base `{one[:12]}`, head `{"f" * 12}`.', md)
+                self.assertNotIn('<a ', page)
+        odd = bundle(self.root / 'co', {'a': LOGIN}, rev='../../x"onclick')   # a bundle's own words are never put in an address
+        _, md, page = self.run_diff('--base', str(odd), '--head', str(h), '--repo-url', repo)
+        self.assertEqual((md.count('/commit/'), page.count('/commit/')), (1, 1))
+
     def test_every_device_needs_both_sides(self) -> None:
         both = self.pair('iPhone 17', {'a': LOGIN}, {'a': LOGIN})
         self.assertEqual(D.main([*both, *both[:2], '--out', str(self.root / 'o')]), 2)

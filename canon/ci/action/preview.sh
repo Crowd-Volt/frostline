@@ -287,7 +287,7 @@ t=$(now)
 ignore=()
 while IFS= read -r re; do [[ -z $re ]] || ignore+=(--ignore "$re"); done <<< "${FL_IGNORE:-}"
 answer=$(python3 -I "$ROOT/review/preview/diff.py" "${bundles[@]}" --out "$FL_OUT/page" \
-  "${ignore[@]}" "${notes[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}") || fail "review/preview/diff.py could not compare the two bundles."
+  "${ignore[@]}" "${notes[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}" --repo-url "${FL_REPO_URL:-}") || fail "review/preview/diff.py could not compare the two bundles."
 took[diff]=$(since "$t")
 read_answer() { python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read())[sys.argv[1]])' "$1" <<< "$answer"; }
 

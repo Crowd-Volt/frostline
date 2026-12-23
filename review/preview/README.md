@@ -5,7 +5,7 @@
 only, runs on any machine with Python 3, and never needs a device.
 
 ```
-diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--title T] [--pr-url URL] [--run-url URL]
+diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--title T] [--pr-url URL] [--run-url URL] [--repo-url URL]
 ```
 
 For one app on several devices, give `--base` and `--head` once for each device: the first `--base` belongs to the first `--head`.
