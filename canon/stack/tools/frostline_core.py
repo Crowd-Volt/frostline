@@ -6604,14 +6604,14 @@ def _shared_cache_state(s=None):
                        note='XCUITest and hosted-test launches run without the shared cache (%s)' % str(miss.get('reason'))[:200])
         if refused := _refused_shared_cache():
             out.update(uncached=True, refused=refused, reason=refused['reason'], next=_cache_refused_next(refused), note=(
-                'two builds of the shared cache did not help: phones work, but start slower and take about four times the memory' if refused.get('given_up') else
-                'phones work, but start slower and take about four times the memory: a shared cache is there, and the last launch could not take it')
+                'two builds of the shared cache did not help: phones work, but each one starts slower and takes about four times the memory' if refused.get('given_up') else
+                'phones work, but each one starts slower and takes about four times the memory: a shared cache is there, and the last launch could not take it')
                 + f" ({refused['reason'][:200]})")
         elif out['background'] == 'failed':   # the build published its key, then failed: launches are cached, its passes did not run
             out.update(reason=_cache_failure(rec), next=_cache_fix(rec))
             out['note'] = 'the shared cache is admitted, but its build failed (%s): its load-order and keyboard passes did not run' % out['reason']
     elif no := _cache_impossible():
-        out.update(background='failed', uncached=True, reason=no[0], note=f'launches run without the shared cache (slower, and about four times the memory): {no[0]}',
+        out.update(background='failed', uncached=True, reason=no[0], note=f'phones work, but each one starts slower and takes about four times the memory, without the shared cache: {no[0]}',
                    next=no[1])
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
@@ -14219,13 +14219,15 @@ def _cache_lazy(s, a):
     if not app or not Path(app).is_dir():
         return None
     tries, last = _cache_tries(rec), (rec.get('result') or {}).get('dyld_cache') or {}
-    if (last.get('key'), last.get('state')) == (dc['key'], 'admitted') and (s.get('t_up') or 0) > (rec.get('finished') or 0) and tries.get(dc['key'], 0) < 2:
+    built = rec.get('finished') or 0
+    if (last.get('key'), last.get('state')) == (dc['key'], 'admitted') and (s.get('t_up') or 0) > built and rec.get('built_for_nobody') != built and tries.get(dc['key'], 0) < 2:
+        rec['built_for_nobody'] = built   # each build once, however many phones started after it
         tries[dc['key']] = tries.get(dc['key'], 0) + 1   # built, and the launch after it could not take it: no better than a failed one
         _bg_write(rec)
     if tries.get(dc['key'], 0) >= 2:
         refused = {'key': dc['key'], 'reason': _cache_refusal(dc), 'given_up': True}
         return {'state': 'uncached', 'uncached': True, 'next': _cache_refused_next(refused),
-                'note': 'two builds of the shared cache did not help: phones work, but start slower and take about four times the memory '
+                'note': 'two builds of the shared cache did not help: phones work, but each one starts slower and takes about four times the memory '
                         f"({refused['reason']})"}
     return dict(_cache_spawn(str(app), s.get('variant') or '', why='no generation for key %s' % dc['key'][:12]), key=dc['key'][:12])
 

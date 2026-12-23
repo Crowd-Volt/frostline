@@ -827,8 +827,10 @@ class CacheFailure(unittest.TestCase):
             self.addCleanup(patch.stop)
         why = F._cache_apart()
         assert why is not None
-        self.assertIn('/proc on proc', why)
-        self.assertIn(str(views), why)
+        self.assertIn('iOS is on one disk (/proc, proc)', why)
+        self.assertIn(f"your phones' files on another ({views}, ", why)
+        self.assertEqual([F._bb().as_a_person_sees('/var/lib/frostline/' + x) for x in ('cache/runtimes/ios-26.5/RuntimeRoot', 'protected/views')],
+                         ['/var/lib/frostline-store', '~/.local/state/frostline'])   # what `df` takes in the person's own shell
         return why
 
     def test_two_file_systems_are_named_before_a_build_and_none_starts(self) -> None:

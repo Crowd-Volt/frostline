@@ -106,7 +106,7 @@ class TheStateSaysIt(Machine):
         self.assertEqual(
             sc["refused"], {"device": "one", "at": 200, "key": WANTED, "reason": LEFT}
         )
-        self.assertIn("start slower and take about four times the memory", sc["note"])
+        self.assertIn("starts slower and takes about four times the memory", sc["note"])
         self.assertIn("RawCamera", sc["note"])
         row = F._doctor_shared_cache() or {}
         self.assertEqual((row["check_status"], row["reason"]), ("warn", LEFT))
@@ -336,6 +336,21 @@ class TheRightOneIsBuilt(Machine):
         self.assertEqual(
             (len(self.spawned), self.tries()), (1, {WANTED: 2})
         )  # the first of the two was the one it was refused at
+
+    def test_one_build_counts_once_however_many_phones_start_after_it(self) -> None:
+        """12-23: after one build, the second of three phones already said that two had not helped"""
+        built = {"dyld_cache": {"state": "admitted", "key": WANTED}}
+        self.publish(WANTED, 90)
+        self.record(variant="", result=built, finished=100, kit=str(F.CFG.home))
+        for n in range(3):
+            out = F._cache_lazy(self.launch(f"p{n}", 110 + n, REFUSED), None)
+            self.assertEqual((out["state"], self.tries()), ("building", {WANTED: 1}))
+        self.assertNotIn("two builds", F._shared_cache_state()["note"])
+        self.record(**{**F._bg_record(), "finished": 200})
+        for n in range(3):
+            out = F._cache_lazy(self.launch(f"q{n}", 210 + n, REFUSED), None)
+            self.assertEqual((out["state"], self.tries()), ("uncached", {WANTED: 2}))
+        self.assertIn("two builds", F._shared_cache_state()["note"])
 
     def test_a_launch_from_before_the_build_is_no_word_against_it(self) -> None:
         self.record(

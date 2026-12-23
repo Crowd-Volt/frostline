@@ -101,7 +101,8 @@ class PrewarmKits(unittest.TestCase):
         """MEASURED 12-23: beside three phones `setup` ended with exit 0, had asked for no cache, and said nothing about it"""
         for self.asked, words in (({'state': 'queued'}, 'the shared cache is being built'), ({'state': 'admitted'}, 'the shared cache is there'),
                                   ({'state': 'unavailable', 'note': 'two file systems'}, 'the shared cache is NOT being built'),
-                                  ({'error': 'TimeoutExpired'}, 'the shared cache is NOT being built')):
+                                  ({'state': 'unknown'}, 'it is not known whether the shared cache is being built'),
+                                  ({'error': 'the core is gone'}, 'the shared cache is NOT being built')):
             for answer in ({'ok': False, 'error': 'busy', 'message': 'm'}, {'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'm' * 400}]}):
                 with self.subTest(words, answer=answer):
                     self.marker.write_text('{}')
@@ -112,17 +113,20 @@ class PrewarmKits(unittest.TestCase):
             self.assertEqual(FS.cache_lines(quiet), [])
         for asked, why, change in (
                 ({'state': 'unavailable', 'note': 'no room', 'next': bgbuild.make_room(10)}, 'no room',
-                 ['  To change it:', '    frostline gc --yes --free-to 14 && frostline wait --for cache-ready']),
+                 ['  To change it (lists the oldest run records that can go, and how to delete them):', '    frostline gc --free-to 14', '    frostline wait --for cache-ready']),
                 ({'state': 'unavailable', 'note': 'two', 'next': bgbuild.ONE_FILE_SYSTEM}, 'two',
-                 ["  To change it, put the shared store and the account's state folder on one file system (docs/install.md, \"One file system\"), then:",
+                 ['  To change it, put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system), then:',
                   '    frostline wait --for cache-ready']),
                 ({'state': 'unavailable', 'note': 'x', 'next': 'ask the owner'}, 'x', ['  To change it, ask the owner']),
-                ({'error': 'TimeoutExpired'}, 'TimeoutExpired', ['  To change it:', '    frostline wait --for cache-ready'])):
+                ({'state': 'unknown', 'note': 'no answer in 60 s'}, 'no answer in 60 s', ['  To change it:', '    frostline wait --for cache-ready']),
+                ({'error': 'the core is gone'}, 'the core is gone', ['  To change it:', '    frostline wait --for cache-ready'])):
             means, because, *rest = FS.cache_lines(asked)
             self.assertIn('Phones work here', means)
             self.assertIn('about four times the memory', means)
             self.assertEqual((because, rest), ('  Why: ' + why, change))   # the command alone on its line, whole
+            self.assertEqual('is missing' in means, asked.get('state') != 'unknown')
             self.assertNotIn('  Next:', means + because + str(rest))   # install.sh hints_to_log would keep it from the person
+            self.assertNotIn('--yes', str(rest))   # that deletes without a question
 
     def test_the_request_answers_what_it_heard(self) -> None:
         layer = Path(self.tmp.name, 'layer')
@@ -133,6 +137,11 @@ class PrewarmKits(unittest.TestCase):
                               ({'ok': False, 'message': 'the core is gone'}, {'error': 'the core is gone'}), ({}, {'error': 'no answer'})):
             with mock.patch.object(FS.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '')):
                 self.assertEqual(FS.kick_shared_cache(layer), heard)
+        for failure, words in ((subprocess.TimeoutExpired('x', 60), 'did not answer within 60 s'), (OSError('x'), 'got no answer')):
+            with mock.patch.object(FS.subprocess, 'run', side_effect=failure):
+                heard = FS.kick_shared_cache(layer)
+            self.assertEqual(heard['state'], 'unknown')
+            self.assertIn(words + '; it is not known whether the build started', heard['note'])   # not a Python error
 
     def test_a_new_first_start_forgets_what_the_one_before_it_left(self) -> None:
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
