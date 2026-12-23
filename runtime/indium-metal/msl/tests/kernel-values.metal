@@ -54,6 +54,15 @@ kernel void branches(const device int *in [[buffer(0)]], device int *out [[buffe
     out[i] = steps;
 }
 
+// A comparison picks the element of a vector: the compiler leaves the index a boolean, for the read and for the write.
+kernel void index_by_a_comparison(const device float3 *in [[buffer(0)]], device float3 *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    float2 v = in[i].xy;
+    bool second = in[i].z > 0.5f;
+    out[i].x = v[second];
+    v[second] = 9.0f;
+    out[i].yz = v;
+}
+
 // Columns first, a float3 takes 16 bytes, and matrix times vector is not vector times matrix.
 struct Turn {
     float3x3 m;
