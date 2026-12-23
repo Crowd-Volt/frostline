@@ -124,8 +124,8 @@ func (r *Request) listen() *spoken {
 }
 
 // answered reports whether the caller already has the call's whole answer, and it is a good one. How the call's time ended says nothing
-// about it then. MEASURED 12-23: an `up` answered "ok": true with its phone on the screen and exited 5, because the call's deadline passed
-// in what follows an answer.
+// about it then. MEASURED 12-22: a read gave its whole answer, "ok": true, and exited 5, because its deadline passed in what follows an
+// answer. A started `up` exited 20 the same way ("it may have taken effect"), with its phone on the screen.
 func answered(verb *Verb, native Native, out *Reply, said *spoken) bool {
 	switch {
 	case out.Err != nil || out.Code != 0:
