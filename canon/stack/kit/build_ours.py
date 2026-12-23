@@ -22,7 +22,9 @@ build      your iPhoneSimulator SDK (Apple's: your own, given by path; never fet
 lavapipe   the lavapipe Vulkan driver alone (no SDK) into DIR/lavapipe-out, with its record: Mesa from Ubuntu 24.04's
            source package and its series, runtime/lavapipe/patches, compiled by the toolchain's clang and lld against a
            sysroot of pinned Ubuntu 24.04 packages (LLVM 19 shared: the host's libLLVM.so.19.1), with pinned build tools and
-           Python wheels. Needs CPython 3.12, ninja, pkgconf and git on the host (their versions are recorded).
+           Python wheels. Needs CPython 3.12, ninja, pkgconf and git on the host (their versions are recorded), and libllvm19
+           and libdrm2 to run what it built: the driver draws runtime/lavapipe/tests, and one that dies or draws it wrong is
+           refused.
 
 What is built is what was hashed. Every file is read once (regular files only: a symlink, FIFO or device is refused), hashed,
 and the build reads a fresh copy written from those bytes (DIR/build, made new by each build). git runs only in repositories
@@ -37,6 +39,7 @@ dylib equals its pin, so the kit has the release's bytes.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fcntl
 import hashlib
 import io
@@ -920,7 +923,8 @@ def apply_to(src: Path, name: str, data: bytes) -> None:
 
 def lavapipe_host() -> dict[str, str]:
     """The host programs the lavapipe build runs (none of them reaches its bytes: Python runs Meson and Mako from the
-    pinned wheels, ninja runs the commands, pkgconf reads the sysroot's .pc files, git applies the patches)."""
+    pinned wheels, ninja runs the commands, pkgconf reads the sysroot's .pc files, git applies the patches). The two libraries
+    the driver takes from the host must be there too: the build runs it once (prove_driver)."""
     if sys.version_info[:2] != (3, 12):
         raise Refused(
             f"the lavapipe build runs the pinned CPython 3.12 wheels (MarkupSafe, PyYAML); this is Python "
@@ -939,7 +943,58 @@ def lavapipe_host() -> dict[str, str]:
             if (r.stdout or r.stderr)
             else "?"
         )
+    for so, package in (("libLLVM.so.19.1", "libllvm19"), ("libdrm.so.2", "libdrm2")):
+        try:
+            ctypes.CDLL(so)
+        except OSError as e:
+            raise Refused(
+                f"the built driver is run once, and it takes {so} from this machine, as it does from a kit's: "
+                f"apt install {package} ({e})"
+            ) from None
     return out
+
+
+# What every built driver has to draw before it is taken: a pull request's check builds no driver, so this is the only place
+# that holds runtime/lavapipe/patches/0002.
+DRIVER_TEST = "runtime/lavapipe/tests/loop-pointer-helper"
+DRIVER_CASES = ("steps", "discarded", "endless")
+
+
+def run_driver_cases(program: Path, driver: Path, env: dict[str, str]) -> list[str]:
+    """What PROGRAM (DRIVER_TEST, built) prints for each case on DRIVER; a case that is wrong or dies is refused."""
+    lines = []
+    for case in DRIVER_CASES:
+        try:
+            r = subprocess.run(
+                [str(program), str(driver), case],
+                env=dict(env, MESA_SHADER_CACHE_DISABLE="true"),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            raise Refused(f"the built driver hangs in {DRIVER_TEST}, case {case}") from None
+        if r.returncode != 0:
+            how = f"dies with signal {-r.returncode}" if r.returncode < 0 else f"fails ({r.returncode})"
+            raise Refused(f"the built driver {how} in {DRIVER_TEST}, case {case}: {(r.stdout + r.stderr).strip()[-600:]}")
+        lines.append(r.stdout.strip())
+    return lines
+
+
+def prove_driver(work: Path, w: Path, tc_bin: Path, driver: Path, env: dict[str, str]) -> list[str]:
+    """DRIVER_TEST compiled with the driver build's own tools (its glslang, compiler and sysroot, Mesa's Vulkan headers) in
+    W/test and run on DRIVER."""
+    here, out = REPO / DRIVER_TEST, fresh(w / "test")
+    for shader in ("full.vert", "loop.frag"):
+        words = out / (shader + ".words")
+        glslang = ["glslangValidator", "--quiet", "--target-env", "vulkan1.3", "-x", "-o", str(words), str(here / shader)]
+        run_build(work, "lavapipe-test-" + shader, [str(w / "tools/usr/bin" / glslang[0]), *glslang[1:]], out, env)
+        (out / (shader + ".h")).write_text("{\n" + words.read_text() + "}\n")
+    program = out / "loop_pointer_helper_test"
+    cc = [str(tc_bin / "clang"), f"--sysroot={w / 'sysroot'}", "-fuse-ld=lld", "-std=c11", "-Wall", "-Werror", "-O1"]
+    inputs = ["-I", str(out), "-I", str(w / "src/include"), str(here / (program.name + ".c")), "-ldl"]
+    run_build(work, "lavapipe-test", [*cc, *inputs, "-o", str(program)], out, env)
+    return run_driver_cases(program, driver, env)
 
 
 # DT_RPATH and DT_RUNPATH: a search path the loader tries before the host's own. The kit's lavapipe takes libLLVM.so.19.1 and
@@ -1130,6 +1185,7 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
             f"{out} carries {' and '.join(tags)}: the kit's lavapipe takes libLLVM.so.19.1 and libdrm.so.2 from the host's "
             "own search path only"
         )
+    drawn = prove_driver(work, w, tc_bin, out, env)
     rec = {
         "lock_sha256": sha_bytes(read_regular(LAVAPIPE_LOCK)),
         "mesa": {k: lv["mesa"][k]["sha256"] for k in ("orig", "debian")},
@@ -1140,6 +1196,7 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
         "wheels": {p["url"].rsplit("/", 1)[1]: p["sha256"] for p in lv["wheels"]},
         "meson_options": lv["meson_options"],
         "host": host,
+        "drawn": drawn,
     }
     say(stage="built", file=lv["output"], sha256=sha_bytes(read_regular(out)))
     return out, rec

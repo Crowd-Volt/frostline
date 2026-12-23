@@ -9,14 +9,30 @@ layer draws through. `canon/stack/kit/build_ours.py` builds it from pinned input
 - A sysroot of Ubuntu 24.04 arm64 packages (glibc, libstdc++ 13, Linux headers, LLVM 19, libdrm, zlib) and the build tools
   bison, flex, m4 and glslang, each a `.deb` pinned by sha256 and size; Meson, Mako, MarkupSafe, PyYAML and packaging as
   pinned wheels. CPython 3.12, ninja, pkgconf and git come from the host (Ubuntu 24.04) and their versions are recorded:
-  none of them reaches the driver's bytes.
+  none of them reaches the driver's bytes. To run the driver once, the build also needs the host's `libllvm19` and `libdrm2`.
 - The Swift toolchain's clang and lld (`toolchain`, already pinned for the dylibs), with `--sysroot`.
 
 It links the host's LLVM 19 (`libLLVM.so.19.1`, package `libllvm19`), the same one the layer's shader compiler uses, so a
-Metal app maps one LLVM. It needs no X11 or Wayland library: `-Dplatforms=` and the one patch here, which keeps the surface
-extensions Indium presents through. Ubuntu 24.04 and 26.04 and Debian 13 all ship `libllvm19`.
+Metal app maps one LLVM. It needs no X11 or Wayland library: `-Dplatforms=` and patch 0001. Ubuntu 24.04 and 26.04 and
+Debian 13 all ship `libllvm19`.
 
-The build is reproducible: `build_ours.py lavapipe` built the pinned bytes (8117ff53) in 57 s from two work folders on a lab,
-and the same recipe built them on a fresh Ubuntu 24.04 VM (MEASURED 2026-12-18, mesa 25.2.8, kit 4.38.47). On that kit a
+## Our patches
+
+| Patch | What it is for |
+|---|---|
+| 0001 | Keeps the surface extensions Indium presents through in a build with no window platform |
+| 0002 | A fragment shader's helpers finish their loops. Without it a pointer that a loop steps is null for a helper, and a load through it ends the process |
+
+`tests/loop-pointer-helper` draws the smallest shader that shows 0002. `build_ours.py` compiles it and runs it on every driver
+it builds; a driver that dies in it or draws it wrong is refused. No pull request's check builds the driver, so none runs it.
+To run it on another driver, with the program that a build leaves in its work folder:
+
+    WORK/lavapipe/test/loop_pointer_helper_test PATH/libvulkan_lvp.so steps     # or discarded, or endless
+
+## The build is reproducible
+
+`build_ours.py lavapipe` built the pinned bytes (89c8c574) from two work folders on a lab, in about a minute (MEASURED
+2026-12-23, mesa 25.2.8). Before patch 0002 the bytes were 8117ff53: the same recipe built those from two work folders and on a fresh
+Ubuntu 24.04 VM (MEASURED 2026-12-18, kit 4.38.47). On that kit a
 Metal app maps only `libLLVM.so.19.1` on Ubuntu 24.04 and 26.04, and Indium's capability receipt is Ubuntu's lavapipe's but
 for the LLVM version in the device name.

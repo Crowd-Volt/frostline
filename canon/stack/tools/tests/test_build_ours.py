@@ -18,6 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[4]
 KIT = REPO / "canon/stack/kit"
@@ -524,7 +525,10 @@ class TheLavapipeRoute(unittest.TestCase):
         patches = BO.series_patches(REPO / BO.lavapipe_lock()["patches"])
         self.assertEqual(
             [n for n, _ in patches],
-            ["0001-lavapipe-surface-extensions-with-headless-wsi.patch"],
+            [
+                "0001-lavapipe-surface-extensions-with-headless-wsi.patch",
+                "0002-gallivm-helpers-finish-their-loops.patch",
+            ],
         )
         body = patches[0][1].decode()
         self.assertEqual(
@@ -538,6 +542,57 @@ class TheLavapipeRoute(unittest.TestCase):
             ["b/src/gallium/frontends/lavapipe/lvp_device.c"],
         )
         self.assertIn("+    defined(__linux__)", body)
+
+    def test_the_loop_patch_touches_only_the_shader_builder_and_names_its_proof(
+        self,
+    ) -> None:
+        name, data = BO.series_patches(REPO / BO.lavapipe_lock()["patches"])[1]
+        body = data.decode()
+        files = {
+            line.split()[-1] for line in body.splitlines() if line.startswith("+++ ")
+        }
+        self.assertEqual(
+            {f.rsplit("/", 1)[0] for f in files},
+            {"b/src/gallium/auxiliary/gallivm"},
+            name,
+        )
+        self.assertIn(BO.DRIVER_TEST, body)
+        for f in ("full.vert", "loop.frag", "loop_pointer_helper_test.c"):
+            self.assertTrue((REPO / BO.DRIVER_TEST / f).is_file(), f)
+
+    def test_a_driver_that_dies_hangs_or_draws_wrong_is_refused(self) -> None:
+        program = self.top / "program"
+
+        def run(on_discarded: str) -> list[str]:
+            program.write_text(
+                '#!/bin/sh\n[ "$2" != discarded ] || { '
+                + on_discarded
+                + '; }\necho "$1 $2 $MESA_SHADER_CACHE_DISABLE"\n'
+            )
+            program.chmod(0o755)
+            return BO.run_driver_cases(program, Path("/d.so"), {"PATH": "/bin"})
+
+        self.assertEqual(
+            run("true"),
+            [f"/d.so {case} true" for case in ("steps", "discarded", "endless")],
+        )
+        with self.assertRaisesRegex(BO.Refused, "dies with signal 11.*discarded"):
+            run("kill -SEGV $$")
+        with self.assertRaisesRegex(BO.Refused, r"fails \(1\).*discarded: FAIL 7"):
+            run("echo FAIL 7; exit 1")
+        with mock.patch.object(
+            BO.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired("program", 120),
+        ):
+            with self.assertRaisesRegex(BO.Refused, "hangs.*steps"):
+                BO.run_driver_cases(program, Path("/d.so"), {})
+
+    def test_the_driver_is_drawn_with_before_it_is_recorded(self) -> None:
+        source = (REPO / "canon/stack/kit/build_ours.py").read_text()
+        build = source[source.index("def build_lavapipe(") : source.index("def lavapipe_only(")]
+        self.assertLess(build.index("search_path_tags("), build.index("prove_driver("))
+        self.assertLess(build.index("prove_driver("), build.index('stage="built"'))
 
     def test_a_patch_that_does_not_apply_is_refused_naming_it(self) -> None:
         src = self.top / "src"
@@ -632,8 +687,6 @@ class TheLavapipeRoute(unittest.TestCase):
         self.assertEqual(ini.splitlines()[:2], ["[binaries]", "c = '/t/bin/clang'"])
 
     def test_a_work_path_meson_would_split_is_refused(self) -> None:
-        from unittest import mock
-
         work = self.top / "a b"
         work.mkdir()
         (work / BO.WORK_MARK).touch()
@@ -646,8 +699,6 @@ class TheLavapipeRoute(unittest.TestCase):
                 BO.build_lavapipe(work, tc)
 
     def test_another_python_than_the_wheels_is_refused(self) -> None:
-        from unittest import mock
-
         with mock.patch.object(BO.sys, "version_info", (3, 14, 0)):
             with self.assertRaisesRegex(BO.Refused, "CPython 3.12"):
                 BO.lavapipe_host()

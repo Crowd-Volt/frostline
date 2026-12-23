@@ -1,0 +1,156 @@
+gallivm: helpers finish their loops, and one that cannot is left out
+
+A fragment shader that takes derivatives needs the uncovered pixels of a covered quad too, its helpers. A loop in it ended
+as soon as no covered pixel's lane was left inside, so a helper that still had steps to do left with it. What the loop would
+have given its lane was never written and reads as zero. A derivative of that value was wrong, and when it was a pointer
+(buffer device address) and the shader loaded through it, the load went to address zero and the process died.
+
+Helpers now finish the loop when the shader takes derivatives. The loop's end was tied to the covered pixels because a
+helper's loop may never end, so a quad gets at most 1024 such steps, and none when no pixel of it is covered any more. The
+lanes a loop ended without are recorded, and masks "with helpers" leave them out from there on: their loads give zero.
+A shader without a loop, and every stage but the fragment one, is built as before.
+
+runtime/lavapipe/tests/loop-pointer-helper is the smallest shader that shows it. Mesa's main ends its loops the same way
+(2026-12-23).
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_ir_common.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_ir_common.c
+@@ -167,6 +167,9 @@
+    mask->bld = bld;
+    mask->has_mask = false;
+    mask->ret_in_main = false;
++   mask->abandoned = NULL;
++   mask->helper_steps = NULL;
++   mask->any_loop = false;
+    /* For the main function */
+    mask->function_stack_size = 1;
+ 
+@@ -323,10 +326,42 @@
+ 
+    endloop = lp_build_insert_new_block(exec_mask->bld->gallivm, "endloop");
+ 
++   if (mask && exec_mask->helper_steps) {
++      /*
++       * No covered pixel's lane is left. Helpers go on, so that derivatives of
++       * what the loop gives are right, while any pixel is covered at all. Nothing
++       * says that a helper's loop ends, so their steps are counted.
++       */
++      LLVMTypeRef int32_type = LLVMInt32TypeInContext(gallivm->context);
++      LLVMValueRef zero = lp_build_zero(gallivm, exec_mask->bld->type);
++      LLVMBasicBlockRef helpers = lp_build_insert_new_block(gallivm, "helpers");
++
++      LLVMBuildCondBr(builder, icond, ctx->loop_block, helpers);
++      LLVMPositionBuilderAtEnd(builder, helpers);
++
++      LLVMValueRef left = LLVMBuildICmp(builder, LLVMIntNE, exec_mask->exec_mask, zero, "");
++      left = LLVMBuildICmp(builder, LLVMIntNE, LLVMBuildBitCast(builder, left, mask_type, ""),
++                           LLVMConstNull(mask_type), "helpers_left");
++      LLVMValueRef covered = LLVMBuildICmp(builder, LLVMIntNE, lp_build_mask_value(mask), zero, "");
++      covered = LLVMBuildICmp(builder, LLVMIntNE, LLVMBuildBitCast(builder, covered, mask_type, ""),
++                              LLVMConstNull(mask_type), "any_covered");
++      LLVMValueRef steps = LLVMBuildLoad2(builder, int32_type, exec_mask->helper_steps, "helper_steps");
++      LLVMValueRef more = LLVMBuildICmp(builder, LLVMIntULT, steps,
++                                        lp_build_const_int32(gallivm, LP_MAX_HELPER_LOOP_STEPS), "");
++      LLVMBuildStore(builder, LLVMBuildAdd(builder, steps, lp_build_const_int32(gallivm, 1), ""),
++                     exec_mask->helper_steps);
++      icond = LLVMBuildAnd(builder, LLVMBuildAnd(builder, left, covered, ""), more, "");
++   }
++
+    LLVMBuildCondBr(builder,
+                    icond, ctx->loop_block, endloop);
+ 
+    LLVMPositionBuilderAtEnd(builder, endloop);
++
++   if (exec_mask->abandoned) {
++      LLVMValueRef lanes = LLVMBuildLoad2(builder, exec_mask->int_vec_type, exec_mask->abandoned, "");
++      LLVMBuildStore(builder, LLVMBuildOr(builder, lanes, exec_mask->exec_mask, ""), exec_mask->abandoned);
++   }
+ 
+    assert(ctx->loop_stack_size);
+    --ctx->loop_stack_size;
+--- a/src/gallium/auxiliary/gallivm/lp_bld_ir_common.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_ir_common.h
+@@ -60,6 +60,13 @@
+    LLVMValueRef switch_mask;         /* current switch exec mask */
+    LLVMValueRef cont_mask;
+    LLVMValueRef break_mask;
++
++   /* Fragment shaders, or NULL: storage for the lanes that a loop ended without
++    * (they had steps left), and, when the shader takes derivatives, for the
++    * number of loop steps made for helpers alone. */
++   LLVMValueRef abandoned;
++   LLVMValueRef helper_steps;
++   bool any_loop;   /* the code built so far is in or after a loop */
+ 
+    struct function_ctx {
+       int pc;
+--- a/src/gallium/auxiliary/gallivm/lp_bld_limits.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_limits.h
+@@ -77,6 +77,12 @@
+  */
+ #define LP_MAX_TGSI_NESTING 80
+ 
++/**
++ * How many loop steps a fragment shader that takes derivatives makes for a quad
++ * when only the lanes of its uncovered pixels are left in the loop.
++ */
++#define LP_MAX_HELPER_LOOP_STEPS 1024
++
+ static inline bool
+ lp_has_fp16(void)
+ {
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -341,6 +341,11 @@
+ /*
+  * Use the execution mask if there is one, otherwise don't mask (ignore global mask).
+  * This allows helper invocations to run, which are necessary for correct derivatives.
++ *
++ * A loop can end while helpers have steps left (lp_exec_endloop). What it would
++ * have given their lanes was never written and reads as zero, so a load of global
++ * memory at an address from the loop would read address zero: such a lane is left
++ * out from there on.
+  */
+ static LLVMValueRef
+ mask_vec_with_helpers(struct lp_build_nir_soa_context *bld)
+@@ -349,11 +354,15 @@
+       return mask_vec(bld); /* No helper invocations needed. */
+ 
+    struct lp_exec_mask *exec_mask = &bld->exec_mask;
+-   if (exec_mask->has_mask)
+-      return exec_mask->exec_mask;
+-
+-   return lp_build_const_int_vec(bld->base.gallivm,
+-                                 bld->uint_bld.type, -1);
++   LLVMValueRef lanes = exec_mask->has_mask ? exec_mask->exec_mask :
++      lp_build_const_int_vec(bld->base.gallivm, bld->uint_bld.type, -1);
++
++   if (exec_mask->any_loop && exec_mask->abandoned) {
++      LLVMBuilderRef builder = bld->base.gallivm->builder;
++      LLVMValueRef abandoned = LLVMBuildLoad2(builder, exec_mask->int_vec_type, exec_mask->abandoned, "abandoned");
++      lanes = LLVMBuildAnd(builder, lanes, LLVMBuildNot(builder, abandoned, ""), "");
++   }
++   return lanes;
+ }
+ 
+ static LLVMValueRef
+@@ -5735,6 +5744,7 @@
+ {
+    assert(!nir_loop_has_continue_construct(loop));
+ 
++   bld->exec_mask.any_loop = true;
+    lp_exec_bgnloop(&bld->exec_mask, true);
+    visit_cf_list(bld, &loop->body);
+    lp_exec_endloop(bld->base.gallivm, &bld->exec_mask, bld->mask);
+@@ -6001,6 +6011,11 @@
+       }
+    }
+    lp_exec_mask_init(&bld.exec_mask, &bld.int_bld);
++   if (shader->info.stage == MESA_SHADER_FRAGMENT) {
++      bld.exec_mask.abandoned = lp_build_alloca(gallivm, bld.exec_mask.int_vec_type, "abandoned");
++      if (shader->info.fs.needs_coarse_quad_helper_invocations)
++         bld.exec_mask.helper_steps = lp_build_alloca(gallivm, LLVMInt32TypeInContext(gallivm->context), "helper_steps");
++   }
+ 
+    if (params->system_values)
+       bld.system_values = *params->system_values;

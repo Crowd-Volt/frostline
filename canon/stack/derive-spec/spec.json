@@ -10,14 +10,14 @@
   "additions/layout.json"
  ],
  "files": {
-  "additions-car/files/receipt.json": "078dc30bb435381cdda65ed3efa070b0257fc0dea3e19d2518dff362eaca7dd1",
-  "additions-car/layout.json": "bf02d075306e51ed9ba4b61398301aaaba9bb215b55bb4c51e0e7149c8cb31f1",
-  "additions-glass/files/receipt.json": "140b7eb9e1b95ba016d1c26ac08ae8a7b8846fee1a2015e9ace7d74f6b3e7180",
-  "additions-glass/layout.json": "e5bc377526eae522fd5b1a05b06ddc43c27c6d91f3716e35262f59a4b50473aa",
-  "additions-xct/files/receipt.json": "a5870ab26d7d0ff57b833ba12e4c2d19afee4fa0345b26f0e8b2aae1ed216e58",
-  "additions-xct/layout.json": "80183aba94b55afd5545c79cdc5741ee9f9d4236fc4ecdd7205829f60107b033",
-  "additions/files/receipt.json": "cbdfa7d161a2de34bc33c47d56a029b2813b5c67c699f7287b76612990b8ae97",
-  "additions/layout.json": "134c6f417adf1bd9cf7f99d8a2556571ec66c0a6ffc7a6d346e4b9f38211918d",
+  "additions-car/files/receipt.json": "c235d0f2c9e5b34c3748c6b805e302b9da6f1bc9e93c69943070076f188a85c3",
+  "additions-car/layout.json": "cece09c68335a12567b1b302df20ae055e55b3a2dbcbcd6bd90b6bdddc53bb42",
+  "additions-glass/files/receipt.json": "6866475f66eed18b8d87cdbb1b1230cda85f9d494ea01b46f36961bcecec8c03",
+  "additions-glass/layout.json": "07d5004a6539d4f73b375e04b4323ed02672164b760a5c8edae7113f784f3da0",
+  "additions-xct/files/receipt.json": "22f6b9603d55ea5bd3249ff1ace4ac3baeccbc0591b9e2857d2df045b1063524",
+  "additions-xct/layout.json": "a12ac9b7647024e41813937b00d7f00f79ba124a41fae86c9bd975b2756d1082",
+  "additions/files/receipt.json": "7e02ff613d28edbeb083b523712c38e8d8caa4c24958a1dcb5d3656f16c9bfad",
+  "additions/layout.json": "b4a7140519333826334039fe600d43f651ab56862d34a4590c0366ddab045b3d",
   "coreglyphs/files/receipt.json": "ec54b153abcb88f853559b28d716d829b255044bcdef9d9aee2e64c752dd00c0",
   "coreglyphs/layout.json": "6d5717ee8c76f9275a03080ef76bb16c0453a9503c3d6059c25f4c5df63cdaae",
   "extra-fonts/files/receipt.json": "987546236d8566cc20ad3b2141e0657cd28020cb35d1dbf43329ae97a75c3ab4",
@@ -51,7 +51,7 @@
   "resources/usr/lib/frostline-vulkan/libvulkan_lvp.so": {
    "build": "libvulkan_lvp.so",
    "origin": "Mesa lavapipe 25.2.8 (MIT), host ELF, built by Frostline (canon/stack/kit/build_ours.py: Ubuntu 24.04's mesa source package with its patches and runtime/lavapipe/patches) against shared LLVM 19 (host needs libllvm19 and libdrm2; the same libLLVM.so.19.1 Iridium uses)",
-   "sha256": "8117ff53f0f5a017b4406b7b46e4b171586f53695f970fce90ccdafef8b4b191"
+   "sha256": "89c8c574a2007651b3cc0477ed785c5c590b095db6d06e5c6824d6dc97a96ed5"
   },
   "resources/usr/lib/frostline-vulkan/lvp_icd.json": {
    "sha256": "40832555c02d6a8a6e2de18b64123fdb80dff92e7d019757dd43654180b59f49",
