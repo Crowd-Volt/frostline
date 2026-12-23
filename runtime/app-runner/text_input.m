@@ -442,33 +442,48 @@ static BOOL ax_runtime_lazy_tree(NSString *argument) {
  * UIKit loads in the background came after. With the switch on at launch (fix-keep-read8, #2184) that time sat inside the
  * launch, before the first frame: first_ui 7.3 s vs 5.8 s. In the first tree read (L4-0130) it made the read slow: one device
  * 2.2 s, eight at once 6.3-10.3 s.
- * After the first frame is committed (ui_observer.m posts FrostlineUIReady), a utility thread opens the two roots. Then the main
- * queue runs the same lazy start, which finds them loaded: 70-87 ms on the main thread instead of 1.5 s. ui-ready (what `up`
- * waits for) is reported after it (FrostlineAXStarted), so nothing after ready meets the loads (ui_observer.m).
+ * A utility thread opens the two roots from the first window on. Once the first frame is committed (ui_observer.m posts
+ * FrostlineUIReady) and they are open, the main queue runs the same lazy start, which finds them loaded: 70-87 ms on the main thread
+ * instead of 1.5 s. ui-ready (what `up` waits for) is reported after it (FrostlineAXStarted), so nothing after ready meets the loads
+ * (ui_observer.m).
  * MEASURED, same lab and arms: first_ui 5.76-5.80 s, first tap 0.51-0.59 s (one device); eight at once 1.17-3.22 s (seeded
  * launch 1.24-2.72, lazy 6.33-10.33), `up` 3-4 s shorter. A tree read that comes first runs the lazy start itself, as before; it
  * waits on dyld for an open in progress. Not in the hosted tree build (no ui-ready there): those stay lazy. */
 static void ax_runtime_after_first_frame(void) {
     if (!ax_runtime || ![ax_runtime[@"mode"] isEqual:@"lazy"] || ![ax_runtime[@"lazy_bundles"] boolValue]) return;
-    __block id token = [[NSNotificationCenter defaultCenter] addObserverForName:@"FrostlineUIReady" object:nil queue:nil
-                                                                      usingBlock:^(NSNotification *note) {
-        [[NSNotificationCenter defaultCenter] removeObserver:token];
-        token = nil;
-        if ([note.object isKindOfClass:[NSMutableDictionary class]]) ((NSMutableDictionary *)note.object)[@"wait"] = @YES;   /* ui-ready waits */
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    static int opened;
+    static double ms;   /* both written by the loads, read once they are done */
+    dispatch_group_t loads = dispatch_group_create();
+    __block BOOL begun = NO;   /* both notifications are posted on the main thread */
+    void (^load)(void) = ^{
+        if (begun) return;
+        begun = YES;
+        dispatch_group_async(loads, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             static const char *const roots[] = {"/System/Library/AccessibilityBundles/AccessibilitySettingsLoader.bundle/AccessibilitySettingsLoader",
                                                 "/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit"};
             uint64_t t0 = mach_absolute_time();
-            int opened = 0;
             for (size_t k = 0; k < sizeof roots / sizeof *roots; k++) opened += dlopen(roots[k], RTLD_LAZY | RTLD_GLOBAL) != NULL;   /* as CFBundle opens them */
-            double ms = ms_since(t0);
+            ms = ms_since(t0);
             fprintf(stderr, "frostline-ax prewarm opened=%d ms=%.1f\n", opened, ms);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                ax_runtime[@"prewarm_opened"] = @(opened);
-                ax_runtime[@"prewarm_ms"] = @(round(ms * 10.0) / 10.0);
-                ax_runtime_lazy_tree(@"after-first-frame");   /* no-op when a tree read started it first */
-                [[NSNotificationCenter defaultCenter] postNotificationName:@"FrostlineAXStarted" object:nil];
-            });
+        });
+    };
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block id window = [center addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        (void)note;
+        [NSNotificationCenter.defaultCenter removeObserver:window];
+        window = nil;
+        load();
+    }];
+    __block id token = [center addObserverForName:@"FrostlineUIReady" object:nil queue:nil usingBlock:^(NSNotification *note) {
+        [NSNotificationCenter.defaultCenter removeObserver:token];
+        token = nil;
+        if ([note.object isKindOfClass:[NSMutableDictionary class]]) ((NSMutableDictionary *)note.object)[@"wait"] = @YES;   /* ui-ready waits */
+        load();
+        dispatch_group_notify(loads, dispatch_get_main_queue(), ^{
+            ax_runtime[@"prewarm_opened"] = @(opened);
+            ax_runtime[@"prewarm_ms"] = @(round(ms * 10.0) / 10.0);
+            ax_runtime_lazy_tree(@"after-first-frame");   /* no-op when a tree read started it first */
+            [NSNotificationCenter.defaultCenter postNotificationName:@"FrostlineAXStarted" object:nil];
         });
     }];
 }

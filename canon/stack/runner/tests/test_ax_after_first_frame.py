@@ -75,8 +75,18 @@ class AfterFirstFrame(unittest.TestCase):
         self.assertIn('AccessibilitySettingsLoader.bundle/AccessibilitySettingsLoader', f)
         self.assertIn('UIKit.axbundle/UIKit', f)
         tail = f[f.index('dlopen(roots[k]'):]
-        self.assertLess(tail.index('dispatch_async(dispatch_get_main_queue()'), tail.index('ax_runtime_lazy_tree(@"after-first-frame")'))
+        self.assertLess(tail.index('dispatch_group_notify(loads, dispatch_get_main_queue()'), tail.index('ax_runtime_lazy_tree(@"after-first-frame")'))
         self.assertLess(tail.index('ax_runtime_lazy_tree(@"after-first-frame")'), tail.index('postNotificationName:@"FrostlineAXStarted"'))
+
+    def test_the_loads_begin_at_the_first_window_and_the_start_waits_for_the_first_frame(self) -> None:
+        f = function(TEXT, 'static void ax_runtime_after_first_frame(void)')
+        window, ready = f.index('UIWindowDidBecomeVisibleNotification'), f.index('addObserverForName:@"FrostlineUIReady"')
+        self.assertLess(window, ready)
+        self.assertIn('load();', f[window:ready])
+        self.assertNotIn('ax_runtime_lazy_tree', f[:ready])   # nothing before the first frame but the loads: the app's first screen is as it was
+        self.assertIn('load();', f[ready:])   # an app without a window of its own
+        self.assertIn('if (begun) return;', f)
+        self.assertNotIn('dispatch_group_wait', f)   # the main thread never waits for them
 
     def test_the_app_build_installs_it_after_the_runtime_mode_is_known(self) -> None:
         ctor = function(TEXT, '__attribute__((constructor)) static void frostline_text_input_install(void)')
