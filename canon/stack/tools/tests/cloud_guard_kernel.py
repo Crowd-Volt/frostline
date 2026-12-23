@@ -142,6 +142,18 @@ with mock.patch.object(FL, "DEVICE_SLICES", "/nonexistent/*"):
             gone += [guard.hold(), guard.there()]
         guard.hold(mine)
     out["gone"] = gone
+    # a table without a device, as an older version of this service left it
+    guard.run(["-f", "-"], guard.table({}))
+    with mock.patch.object(FL.FWD, "cgroup_id", return_value=None):
+        out["empty_goes"] = [guard.hold(), guard.there()]
+    # a cgroup folder with a name that the account made up, below one that is there
+    named = mine + '" accept ; add table inet other ; #'
+    with mock.patch.object(FL.FWD, "cgroup_id", return_value=7):
+        try:
+            said = str(guard.hold(named))
+        except FL.Refused as e:
+            said = str(e)
+    out["a_name_is_no_rule"] = [said, "other" in guard.run(["list", "tables"])]
 for s in servers:
     with contextlib.suppress(OSError):
         s.close()

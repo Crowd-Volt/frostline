@@ -224,7 +224,8 @@ What it still shares with the account:
   Alibaba; IPv4 and IPv6; `CLOUD_V4` and `CLOUD_V6` in `frostline_forward_lease.py`). The namespace service holds an nftables table of its own,
   `inet frostline_cloud`, that matches the account's device slice, so the account's other programs still reach them. A connection is reset at
   once. Port 53 stays open, because the DNS server of some clouds has the same address. The service makes sure of the table before each
-  device starts and every 30 seconds. **It needs nftables:** without `/usr/sbin/nft`, or when the kernel refuses the rules, devices start and can reach
+  device starts and every 30 seconds. It takes the table away when no device is left, and looks once more when it is stopped, so an older kit
+  finds nothing of it. **It needs nftables:** without `/usr/sbin/nft`, or when the kernel refuses the rules, devices start and can reach
   the addresses, and `journalctl -u frostline-nsd` says so with the reason at each start. There is no setting to allow them.
 - **`/proc`.** Each tree mounts a procfs of its own with `hidepid=invisible`, so a device lists and reads only the processes it may ptrace
   (its own Landlock domain's and the ones nested in it), not another account's, a sibling device's or the host's. The tree shares the host's

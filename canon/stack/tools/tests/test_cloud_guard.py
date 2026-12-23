@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -96,7 +97,9 @@ class Kernel(unittest.TestCase):
                 "this_list": [True, "refused"],
                 "not_a_device_made": True,
                 "not_a_device": reached,
-                "gone": [True, [True, {}], True, [True, {}]],
+                "gone": [True, None, True, None],  # no device, no table
+                "empty_goes": [True, None],
+                "a_name_is_no_rule": ["no rule can name this cgroup", False],
                 "at_once": True,
             },
         )
@@ -135,6 +138,28 @@ class Groups(unittest.TestCase):
                 self.assertEqual(
                     len(FL.CloudGuard.groups("/system.slice/none.service")), 1
                 )
+
+    def test_a_slice_counts_while_a_process_lives_in_it(self) -> None:
+        """systemd keeps a slice, and its cgroup, after its last unit has ended"""
+        with tempfile.TemporaryDirectory() as root:
+            path = root + UNIT.rpartition("/")[0]
+            os.makedirs(path)
+            events, held = Path(path, "cgroup.events"), {}
+            with (
+                mock.patch.object(FL, "CG_ROOT", root),
+                mock.patch.object(FL, "DEVICE_SLICES", path),
+            ):
+                for text, there in (
+                    ("populated 1\nfrozen 0\n", 1),
+                    ("populated 0\nfrozen 0\n", 0),
+                    ("", 1),  # nobody can say
+                ):
+                    with self.subTest(text):
+                        events.write_text(text)
+                        self.assertEqual(len(FL.CloudGuard.groups(None, held)), there)
+                        held = held or FL.CloudGuard.groups()
+                events.write_text("populated 0\n")
+                self.assertEqual(FL.CloudGuard.groups(UNIT), held, "one starts in it")
 
     def test_the_rule_names_the_group_by_its_level(self) -> None:
         text = FL.CloudGuard.table({7: UNIT.rpartition("/")[0][1:]})
@@ -232,6 +257,28 @@ class Service(unittest.TestCase):
         ):
             N.tick_work()
         refuse.assert_called_once_with()
+
+    def test_a_service_that_is_stopped_looks_once_more(self) -> None:
+        """an older kit, or none, would leave the table where it is"""
+        for s in (signal.SIGCHLD, signal.SIGTERM):
+            self.addCleanup(signal.signal, s, signal.getsignal(s))
+        signal.signal(signal.SIGCHLD, lambda *_: None)
+
+        def look(*args: object) -> None:
+            self.assertEqual(args, ())
+            self.assertEqual(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
+            # a second one meanwhile would call this again, inside itself, and wait for its own lock
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+
+        with (
+            mock.patch.object(N, "refuse_cloud", side_effect=look) as refuse,
+            self.assertRaises(SystemExit) as end,
+        ):
+            N.leave(signal.SIGTERM, None)
+        self.assertEqual((end.exception.code, refuse.call_count), (0, 1))
+        self.assertIn(
+            "    signal.signal(signal.SIGTERM, leave)\n", Path(N.__file__).read_text()
+        )
 
     def test_the_relay_and_the_probe_refuse_the_same_addresses(self) -> None:
         go = Path(TOOLS).parents[1] / "go/internal/netprobe/policy.go"
