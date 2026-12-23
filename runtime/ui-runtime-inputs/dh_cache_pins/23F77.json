@@ -1186,6 +1186,24 @@
    "source": "arm-genuine-ca/sw_vibrant.h"
   },
   {
+   "id": "sw-cut-shadow.inverted-case",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x10725c",
+   "bytes": "a89301d1080150b848520034e80317aaa90302d1290150f8ea031aaaabc301d1",
+   "words": [
+    "d10193a8",
+    "b8500108",
+    "34005248",
+    "aa1703e8",
+    "d10203a9",
+    "f8500129",
+    "aa1a03ea",
+    "d101c3ab"
+   ],
+   "source": "arm-genuine-ca/sw_cut_shadow.h"
+  },
+  {
    "id": "own-surface.create-call",
    "kind": "text",
    "image": "IOSurface",
@@ -1310,7 +1328,7 @@
     32,
     48,
     16,
-    88,
+    112,
     16
    ],
    "hosts": [

@@ -92,7 +92,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/observe_uitree.go":      12360,
 	"cmd/frostline-core/observe_zoom.go":        2731,
 	"cmd/frostline-core/output.go":              1249, // +18: the hidden device threads handed to the workspace
-	"cmd/frostline-core/owner_store.go":         1348,
+	"cmd/frostline-core/owner_store.go":         1346,
 	"cmd/frostline-core/record_artifact.go":     8261,
 	"cmd/frostline-core/record_cleanup.go":      6054,  // +106: the sweep takes a take no recorder began (workspace.TakeNeverBegan)
 	"cmd/frostline-core/record_directory.go":    13171, // +2495: a take's own name on its folder, the wait for one in use (openWithin), and which refusal a held name gets (takeExists); -1017: what the takes hold is counted in adapters/workspace/take_room.go; +10: a take's walks use no cache; +945: the budget's hold of a stopped take's tar (archiveBudget.reserveTar, #3010)

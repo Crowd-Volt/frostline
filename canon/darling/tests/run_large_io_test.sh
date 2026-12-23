@@ -20,6 +20,6 @@ case "$(uname -m)" in
 esac
 impl="$emu/src/xnu_syscall/bsd/impl"
 "${CC:-cc}" -std=gnu11 -D_GNU_SOURCE "${arch[@]}" -I "$tmp/stubs" -I "$tmp/includes" \
-    "$tests/large_io_probe.c" "$impl"/unistd/{read,write,pread,pwrite,readlinkat}.c \
+    "$tests/large_io_probe.c" "$tests/socket_state_standins.c" "$impl"/unistd/{read,write,pread,pwrite,readlinkat}.c \
     "$impl/dirent/getdirentries.c" -o "$tmp/probe"
 "$tmp/probe" "$tmp/root"

@@ -30,7 +30,10 @@
  * The Mac's result is the clamped colour mixed in: 0.52 dst + 0.48 (MEASURED fit, Mac golden: 212 + 0.16 blur(b), our glass
  * 0.678 under it gives 0.833 = 212.4). So cvvb_matrix clamps the colour first, then premultiplies, for both functions.
  * The case reads the destination span from scanline's frame (the slot the pinned 0x34 case loads into x1); a span whose
- * destination CA first converts (x27 set: a non-8888 target) keeps CA's own case. */
+ * destination CA first converts (x27 set: a non-8888 target) keeps CA's own case.
+ *
+ * The island also sends function 0x0e (a shadow that is cut out under its layer) to its case, sw_cut_shadow.h: scanline has one branch to
+ * its cases, so there is one island on it. */
 /* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
 #ifndef FL_ANCHOR_ROW_DEFINED
 #define FL_ANCHOR_ROW_DEFINED 1
@@ -101,7 +104,7 @@ DH_CACHE_TEXT("sw-vibrant.unit1-buffer", "/System/Library/Frameworks/QuartzCore.
 DH_CACHE_TEXT("sw-vibrant.function-load", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_load_23F77, 0x106690, 16);
 DH_CACHE_TEXT("sw-vibrant.case-branch", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_branch_23F77, 0x1066b8, 20);
 DH_CACHE_TEXT("sw-vibrant.plain-case", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_case_23F77, 0x107fd4, 32);
-DH_CACHE_ISLAND("sw-vibrant", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_branch_23F77 + 16, 88, 0x1066c8);
+DH_CACHE_ISLAND("sw-vibrant", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvvb_branch_23F77 + 16, 112, 0x1066c8);
 
 /* scanline's frame (x29) slots the case reads, all pinned by the anchors above: ScanState (function +0x10, unit-1 coordinate
  * function +0x14), the unit word, the SWContext (matrix +0xa0), and the two span buffers */
@@ -178,38 +181,43 @@ static int cvvb_install(const void *qcBase) {
     const fl_anchor_row *branch = FL_ANCHOR(cvvb_branch, qcBase);
     if (cvvb_words("unit-1 test", FL_ANCHOR(cvvb_unit1, qcBase), qcBase) || cvvb_words("unit-1 buffer", FL_ANCHOR(cvvb_buffer, qcBase), qcBase) ||
         cvvb_words("function load", FL_ANCHOR(cvvb_load, qcBase), qcBase) || cvvb_words("case branch", branch, qcBase) ||
-        cvvb_words("plain vibrant case", FL_ANCHOR(cvvb_case, qcBase), qcBase))
+        cvvb_words("plain vibrant case", FL_ANCHOR(cvvb_case, qcBase), qcBase) ||
+        cvvb_words("inverted alpha case", FL_ANCHOR(cvcs_case, qcBase), qcBase))
         return EPROTO;
     uint16_t *cases; uintptr_t base;
     if (cvmin_case_table(qcBase, &cases, &base)) return EPROTO;
-    if (cases[CVVB_FUNCTION - 1] != cases[CVMIN_NOOP_FIRST - 1]) {
-        fprintf(stderr, "frostline-sw-vibrant refused: function 0x33 has a case (%u)\n", cases[CVVB_FUNCTION - 1]);
+    if (cases[CVVB_FUNCTION - 1] != cases[CVMIN_NOOP_FIRST - 1] || cases[CVCS_FUNCTION - 1] != cases[CVMIN_NOOP_FIRST - 1]) {
+        fprintf(stderr, "frostline-sw-vibrant refused: function 0x33 or 0x0e has a case (%u, %u)\n", cases[CVVB_FUNCTION - 1], cases[CVCS_FUNCTION - 1]);
         return EPROTO;
     }
-    cvvb_tail = base + 4u * cases[CVMIN_NOOP_FIRST - 1];
+    cvvb_tail = cvcs_tail = base + 4u * cases[CVMIN_NOOP_FIRST - 1];
     uint32_t *site = (uint32_t *)((uintptr_t)qcBase + branch->offset + 16);   /* br x11 */
-    uint32_t code[22] = {
+    uint32_t code[28] = {
         0xd10123b0u,   /* sub  x16, x29, #0x48     ScanState slot */
         0xf8500210u,   /* ldur x16, [x16, #-0x100] */
         0x39404211u,   /* ldrb w17, [x16, #0x10]   its texture function */
         0x7100ce3fu,   /* cmp  w17, #0x33 */
-        0x540000a0u,   /* b.eq 1f */
+        0x540000e0u,   /* b.eq 1f */
+        0x71003a3fu,   /* cmp  w17, #0x0e */
+        0x54000120u,   /* b.eq 3f */
         0x7100d23fu,   /* cmp  w17, #0x34 */
         0x54000041u,   /* b.ne 0f */
         0xb400009bu,   /* cbz  x27, 2f             0x34 on an unconverted destination */
         0xd61f0160u,   /* 0: br x11                every other function: its own case */
-        0x58000130u,   /* 1: ldr x16, 3f           cvvb_case */
+        0x58000170u,   /* 1: ldr x16, 4f           cvvb_case */
+        0x14000004u,   /* b    9f */
+        0x58000170u,   /* 2: ldr x16, 5f           cvvb_plain_case */
         0x14000002u,   /* b    9f */
-        0x58000130u,   /* 2: ldr x16, 4f           cvvb_plain_case */
+        0x58000170u,   /* 3: ldr x16, 6f           cvcs_case */
         0xaa1d03e0u,   /* 9: mov x0, x29           scanline's frame */
         0xaa1703e1u,   /* mov  x1, x23             the span's colour buffer */
         0xaa1a03e2u,   /* mov  x2, x26             the span's length */
         0xd63f0200u,   /* blr  x16                 the case: returns the tail */
         0xd61f0000u,   /* br   x0 */
         0xd503201fu,   /* nop                      (the literals 8-byte aligned) */
-        0, 0, 0, 0};   /* 3: .quad cvvb_case  4: .quad cvvb_plain_case */
-    uintptr_t fn = (uintptr_t)&cvvb_case, fnp = (uintptr_t)&cvvb_plain_case;
-    memcpy(code + 18, &fn, 8); memcpy(code + 20, &fnp, 8);
+        0, 0, 0, 0, 0, 0};   /* 4: .quad cvvb_case  5: .quad cvvb_plain_case  6: .quad cvcs_case */
+    uintptr_t fn[3] = {(uintptr_t)&cvvb_case, (uintptr_t)&cvvb_plain_case, (uintptr_t)&cvcs_case};
+    memcpy(code + 22, fn, sizeof fn);
     char why[120];
     void *island = dh_island(qcBase, (uintptr_t)site, (uintptr_t)site, 0x3fc0000u, 16, code, sizeof(code), why, sizeof(why));
     if (!island) { fprintf(stderr, "frostline-sw-vibrant refused: %s\n", why); return ENOMEM; }
@@ -217,6 +225,6 @@ static int cvvb_install(const void *qcBase) {
     uint32_t b = 0x14000000u | ((uint32_t)(d >> 2) & 0x03ffffffu);
     int e = dh_code_write((uintptr_t)site, &b, 4);
     if (e) { fprintf(stderr, "frostline-sw-vibrant: write failed (%d)\n", e); return e; }
-    fprintf(stderr, "MEASURED frostline-sw-vibrant installed (SW draws backdrop-aware vibrancy, functions 0x33 and 0x34) provider=%d\n", getpid());
+    fprintf(stderr, "MEASURED frostline-sw-vibrant installed (SW draws backdrop-aware vibrancy, functions 0x33 and 0x34, and cut-out shadows, 0x0e) provider=%d\n", getpid());
     return 0;
 }

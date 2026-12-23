@@ -50,6 +50,9 @@ def rec(head, body=b""):
 if rest[:2] == ["type", "--secret"] or rest[:2] == ["device", "release"] and "--note-stdin" in rest:
     args = args + ["<stdin:" + sys.stdin.read() + ">"]
     time.sleep(float(__import__("os").environ.get("FAKE_TYPE_S") or 0))
+    until = __import__("os").environ.get("FAKE_TYPE_UNTIL")
+    while until and __import__("os").path.exists(d) and not __import__("os").path.exists(until):
+        time.sleep(0.01)
     if rest[0] == "type" and __import__("os").path.exists(d + "/type-fails"):
         print(json.dumps({"ok": False, "message": "no focused text input"})); sys.exit(1)
 open(d + "/calls.jsonl", "a").write(json.dumps(args) + "\\n")
@@ -306,7 +309,8 @@ class LiveTests(unittest.TestCase):
     def test_a_canvaskit_piece_is_the_pin_and_one_of_its_pieces_or_404(self):
         # the route answers only the served wasm's pin and a piece it has, in one spelling: nothing of the URL names a file
         wasm = os.urandom(300 << 10)
-        pin12 = hashlib.sha256(wasm).hexdigest()[:12]
+        while (pin12 := hashlib.sha256(wasm).hexdigest()[:12]).isdecimal():   # 1 in 280: a pin with no letter is its own upper case
+            wasm = os.urandom(300 << 10)
         base = 'http://' + self.kit_server(wasm)
         other = ('0' if pin12[0] != '0' else '1') + pin12[1:]
 
@@ -1084,6 +1088,7 @@ class LiveTests(unittest.TestCase):
         lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
         dev = self._queue_cli_input('h' * 32, lease=lease)
         self.assertEqual(self.call('DELETE', '/v1/d/alpha/lease', {'lease': lease})[0], 200)
+        self.typed.touch()
         self.wait_for(lambda: dev.waiting == 0, 'the running input to end')
         time.sleep(1.2)
         ran = [c for c in self.cli() if 'type' in c or 'home' in c or 'rotate' in c]
@@ -1103,11 +1108,13 @@ class LiveTests(unittest.TestCase):
         self.assertFalse(any('home' in c for c in self.cli()))
 
     # a revoke with CLI input queued, through the page's own route
-    def _queue_cli_input(self, token, seconds=1, lease=None):
-        """a lease of token's on alpha (a core whose live session takes touches only) with one CLI input running and four queued,
-        each typing for seconds"""
-        os.environ['FAKE_TYPE_S'] = str(seconds)
-        self.addCleanup(os.environ.pop, 'FAKE_TYPE_S', None)
+    def _queue_cli_input(self, token, lease=None):
+        """a lease of token's on alpha (a core whose live session takes touches only) with one CLI input running and four queued.
+        The one running types until the file self.typed is there: when it typed for 1 s, it could end before the test took the lease
+        back, and the next in the queue then ran by right"""
+        self.typed = self.tmp / 'let-go'
+        os.environ['FAKE_TYPE_UNTIL'] = str(self.typed)
+        self.addCleanup(os.environ.pop, 'FAKE_TYPE_UNTIL', None)
         lease = lease or json.loads(self.call('POST', '/v1/d/alpha/lease', {}, token=token)[2])['lease']
         dev = self.hub.device('alpha')
         self.wait_for(lambda: dev.proc and dev.session, 'the live session')
@@ -1124,6 +1131,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.call('DELETE', '/v1/grants/' + g['id'])[0], 200)
         self.assertLessEqual(dev.waiting, 1)                               # the one running, at most
         self.assertEqual(self.call('POST', '/v1/d/alpha/lease', {})[0], 200)   # the lease went: the next person takes it
+        self.typed.touch()
         self.wait_for(lambda: dev.waiting == 0, 'the running input to end')
         time.sleep(1.2)
         ran = [c for c in self.cli() if 'type' in c or 'home' in c or 'rotate' in c]
@@ -1134,9 +1142,10 @@ class LiveTests(unittest.TestCase):
         self.addCleanup(setattr, live, 'GRANT_CHECK_S', was)
         real = self.hub.sessions
         g = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])
-        self._queue_cli_input(g['token'], seconds=3)                      # still queued when the grants thread next looks
+        self._queue_cli_input(g['token'])                                 # still queued when the grants thread next looks
         self.hub.sessions = lambda: (True, {'alpha': 'r-alpha-2'})        # the device's next session
         self.wait_for(lambda: self.hub.who(g['token']) is None, 'the grant to end', timeout=15)
+        self.typed.touch()
         self.hub.sessions = real
         later = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])
         self.hub.sessions = lambda: (True, {'alpha': 'r-alpha-3'})
