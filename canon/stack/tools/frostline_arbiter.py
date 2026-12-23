@@ -38,8 +38,8 @@ from typing import Any, Protocol
 import frostline_nsproto as proto
 
 REGISTRY = "/etc/frostline/team.json"
-NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
+DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 MAX_REGISTRY = 64 << 10
 OWNER = 0  # who must own the registry (root; the unit tests name themselves)
 FIRST_PORT, LAST_PORT = 7401, 7499
