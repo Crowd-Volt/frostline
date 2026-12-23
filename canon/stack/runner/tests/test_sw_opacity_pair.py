@@ -238,6 +238,11 @@ class SwOpacityPairTest(unittest.TestCase):
             else:   # 3: with the flags of the word that was there, which its next word reads (b.eq to 0x4a's case)
                 self.assertEqual(line.split(), [str(f), '3' if f == 0x4a else '2', 'aaaaaaaa', 'bbbbbbbb'])
 
+    def test_the_runner_knows_the_switch(self):
+        rows = re.search(r'^ROLLBACK_SWITCHES = \((.*?)^\)', (ROOT / 'runtime/app-runner/run.py').read_text(), re.S | re.M).group(1)
+        self.assertRegex(rows, r"\('FROSTLINE_SW_OPACITY_PAIR', '0', \('DisplayHost',\)\)")
+        self.assertIn('getenv("FROSTLINE_SW_OPACITY_PAIR")', HEADER.read_text())
+
     def test_the_display_host_installs_it(self):
         host = (HEADER.parent / 'genuine_ca_output.m').read_text()
         self.assertLess(host.index('#include "sw_vibrant.h"'), host.index('#include "sw_opacity_pair.h"'))

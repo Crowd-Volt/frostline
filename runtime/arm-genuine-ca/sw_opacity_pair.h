@@ -2,7 +2,8 @@
  *
  * MEASURED (iOS 26.5 23F77, a tap on another tab of the system's glass tab bar) and READ (QuartzCore's code, its general GPU shader):
  *   - UIKit's _UILiquidLensView, the moving drop with the chosen icon in it, carries the filter opacityPair. Its amount leaves 0 and 1
- *     only while the drop lifts off (about 50 ms) and while it settles (from about 0.33 to 0.61 s after the tap).
+ *     only while the drop lifts off (about 50 ms) and while it settles (from about 0.33 to 0.61 s after the tap). A menu that grows out of
+ *     its button hands the button over to its words the same way.
  *   - CA::OGL::render_opacity_pair_filter draws the drop's picture with texture function 0x55 and leaves the amount in the graphics
  *     state's colour, all four floats alike. Above 0.998 it draws nothing at all.
  *   - CA::OGL::SW::scanline has no case for 0x55. It is above the case table (0x3b); of those functions only 0x4a and 0x4c have a case,
