@@ -1888,7 +1888,7 @@ def _names_first(directory, sync=True):
             new = _commands_name_first(old, n)
             if new and new != old:
                 mm[at + 32:at + 32 + size] = new
-                dirty.update(range((at + 32) >> 12, ((at + 31 + size) >> 12) + 1))
+                dirty.update(range((at + 32) >> 12, ((at + 31 + size) >> 12)))
                 changed += 1
         for mm, _, dirty in files:
             _refresh_code_directory(mm, dirty)

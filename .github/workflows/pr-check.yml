@@ -47,6 +47,9 @@ jobs:
         run: |
           umask 002
           /usr/bin/python3 canon/ci/pr_check.py --part "$PR_CHECK_PART" --receipt "$GITHUB_OUTPUT"
+      - name: Seconds
+        if: always()
+        run: python3 -c 'import json, os, pathlib; p = pathlib.Path.home() / ".cache/frostline-pr-check/durations.json"; print("SECONDS " + json.dumps(json.loads(p.read_text()))) if p.is_file() else None'
   go-rest:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
