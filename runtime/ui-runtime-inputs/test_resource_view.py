@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -1023,6 +1024,49 @@ class ResourceViewTests(unittest.TestCase):
                 self.assertTrue((real.parent / 'en.lproj/Localizable.strings').is_file())
             self.assertFalse([x for x in record['bundle_executable_links'] if x.get('copied')])
             resource_view.after(record)
+
+    def flagged(self, build, flags, own, addition=True):
+        """a view of a runtime whose own UIKit flag file is OWN, while the descriptor of build 99Z9 asks for FLAGS"""
+        domain = resource_view.NOFOLLOW_DIRS[0] + '/Domain/'
+        write(self.base / (domain + 'UIKit.plist'), plistlib.dumps(own))
+        write(self.base / (domain + 'Other.plist'), b'SYNTHETIC')
+        extra = {}
+        if addition:   # what makes the folder a real one in the view
+            source = self.work / 'added.plist'
+            write(source, b'SYNTHETIC ADDITION')
+            extra['runtime_additions'] = {'receipt_sha256': digest(b'SYNTHETIC RECEIPT'), 'resources': [
+                {'relative': domain + 'Added.plist', 'source': str(source), 'sha256': digest(b'SYNTHETIC ADDITION'),
+                 'size': len(b'SYNTHETIC ADDITION'), 'mode': 0o444}]}
+        layer = self.work / 'flag-layer'
+        layer.mkdir(exist_ok=True)
+        with patch.object(resource_view._PINS, 'FEATURE_FLAGS', {'99Z9': {domain + 'UIKit.plist': flags}}):
+            r = resource_view.install(self.font, self.font_digest, self.prefix(), self.base,
+                                      base_layer={'root': str(layer), 'entries': {}, 'runtime_build': build}, **extra)
+        return r, Path(r['view_root']) / (domain + 'UIKit.plist')
+
+    def test_a_flag_that_the_descriptor_names_is_set_and_the_others_stay(self):
+        own = {'one': {'Enabled': True, 'DevelopmentPhase': 'FeatureComplete'}, 'two': {'Enabled': True}, 'three': {'Enabled': False}}
+        record, file = self.flagged('99Z9', {'one': False}, own)
+        self.assertEqual(plistlib.loads(file.read_bytes()), {**own, 'one': {'Enabled': False}})
+        self.assertEqual(plistlib.loads((self.base / file.relative_to(record['view_root'])).read_bytes()), own)   # the runtime is only read
+        self.assertTrue(stat.S_ISREG(file.lstat().st_mode))   # its reader follows no link
+        resource_view.after(record)
+        file.chmod(0o644)
+        file.write_bytes(plistlib.dumps(own))
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
+    def test_another_build_keeps_its_own_flag_file(self):
+        own = {'one': {'Enabled': True}}
+        record, file = self.flagged('23F77', {'one': False}, own)
+        self.assertEqual(file.stat().st_ino, (self.base / file.relative_to(record['view_root'])).stat().st_ino)   # the very file, as before
+        self.assertNotIn('flags', json.dumps(record['nofollow_files']))
+
+    def test_a_flag_that_cannot_be_set_stops_the_start(self):
+        with self.assertRaisesRegex(AssertionError, 'no feature flag gone in UIKit.plist'):
+            self.flagged('99Z9', {'gone': False}, {'one': {'Enabled': True}})
+        with self.assertRaisesRegex(AssertionError, 'not in the view'):
+            self.flagged('99Z9', {'one': False}, {'one': {'Enabled': True}}, addition=False)
 
     def test_split_mount_framework_with_extensions_has_a_regular_executable(self):
         """LaunchServices registers a framework's extensions only when its executable is a regular Mach-O at its view path.

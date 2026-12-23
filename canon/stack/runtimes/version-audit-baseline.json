@@ -1529,8 +1529,8 @@
   },
   "runtime/ui-runtime-inputs/test_resource_view.py": {
    "version": {
-    "count": 1,
-    "digest": "2021a21fcb920c131dfbef63696dea6bb717b7e499c4522fc5b7cf2239f15103"
+    "count": 2,
+    "digest": "9266157c8b9d6f2268a6bbd5c8b7da67b08f1f53e02d88d5fa2ce84635ea1d34"
    }
   },
   "runtime/ui-runtime-inputs/test_textinputui.py": {

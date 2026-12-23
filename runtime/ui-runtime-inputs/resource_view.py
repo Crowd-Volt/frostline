@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import shutil
 import stat
 import types
@@ -507,6 +508,19 @@ NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'Syste
                   'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist'}
 
 
+def _flag_file(source, q, flags):
+    """A copy of the runtime's own flag file SOURCE at Q in which FLAGS ({flag: on}) are set; every other flag stays as Apple has it.
+    The person's own runtime is only read. A flag that this file does not have is refused: the runtime is not the one the
+    descriptor was written for."""
+    own = plistlib.loads(source.read_bytes())
+    missing = sorted(set(flags) - set(own))
+    assert not missing, 'the runtime has no feature flag %s in %s' % (', '.join(missing), source.name)
+    with q.open('xb') as out:
+        out.write(plistlib.dumps({**own, **{flag: {'Enabled': on} for flag, on in flags.items()}}))
+    os.chmod(q, 0o444)
+    return {'source': str(source), 'size': q.stat().st_size, 'copied': True, 'sha256': _file_sha(q), 'flags': dict(sorted(flags.items()))}
+
+
 def _nofollow_dir(rel):
     return any(rel == d or rel.startswith(d + '/') for d in NOFOLLOW_DIRS)
 
@@ -883,6 +897,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     branches = {'/'.join(parts[:i]) for parts, _ in additions for i in range(len(parts))}
     plan = _layer_plan(base, base_layer, branches, ls_bundles) if base_layer is not None else None
     layer_links, layer_symlinks, layer_dirs, layer_hardlinks = [], [], [], []
+    flag_files = dict(_PINS.FEATURE_FLAGS.get((base_layer or {}).get('runtime_build'), {}))   # none for the default runtime
+    nofollow_copies = []   # lab 2 C46
     relative_parents = {}
 
     def layer_node(rel, q):
@@ -897,6 +913,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             layer_dirs.append(rel)
             for name in sorted(plan['children'].get(rel, ())):
                 layer_node(rel + '/' + name, q / name)
+        elif kind != 'd' and rel in flag_files:
+            nofollow_copies.append({'relative': rel, **_flag_file(source, q, flag_files[rel])})
         elif kind != 'd' and (_parent(rel) in plan['hardlink_dirs'] or _nofollow_file(rel)) and stat.S_ISREG(source.lstat().st_mode):   # lab 2 C46
             m = source.lstat()
             try:
@@ -1136,8 +1154,6 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
         return True
 
-    nofollow_copies = []   # lab 2 C46
-
     def nofollow_file(destination, p):
         """lab 2 C46: libsystem_featureflags opens every flag plist with O_NOFOLLOW (MEASURED: open flags 0x1000104), so a
         view symlink reads as a missing file and every flag in it falls back to off. In a FeatureFlags directory the view
@@ -1150,6 +1166,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         if not stat.S_ISREG(m.st_mode):
             return False
         q = destination / p.name
+        if str(q)[root_cut:] in flag_files:
+            nofollow_copies.append({'relative': str(q)[root_cut:], **_flag_file(p, q, flag_files[str(q)[root_cut:]])})
+            return True
         try:
             os.link(p, q, follow_symlinks=False)
             nofollow_copies.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
@@ -1373,6 +1392,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         r.update(inroot_links=inroot_links)   # lab 2 C181
     if nofollow_copies:
         r.update(nofollow_files=nofollow_copies)   # lab 2 C46
+    assert sorted(f['relative'] for f in nofollow_copies if 'flags' in f) == sorted(flag_files), 'a feature flag file of this runtime is not in the view'
     if dangling_links:
         r.update(dangling_links=dangling_links)   # lab 3 v192
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,

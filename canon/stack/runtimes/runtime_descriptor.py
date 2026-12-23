@@ -51,6 +51,8 @@ _CAP_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
 _VERSION_RE = re.compile(r'^\d+(?:\.\d+)*$')
 _BUILD_RE = re.compile(r'^[0-9][0-9A-Za-z]*$')
+FLAG_DOMAINS = 'System/Library/FeatureFlags/Domain/'   # Apple's feature flags, one file a domain, below the runtime root
+_FLAG_RE = re.compile(r'^[A-Za-z0-9_]+$')
 _KEY_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 _HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 _SOURCE_RE = re.compile(r'^[^:\n]+:\d+$')
@@ -592,6 +594,20 @@ def _validate_v2(d: dict, rt: dict) -> list[str]:
             p.append(where + '.probe.kind: expected one of %s' % sorted(ALLOWED_PROBES))
         elif probe['kind'] != 'manual' and not isinstance(probe.get('match'), str):
             p.append(where + '.probe.match: expected a string (what the scanner looks for)')
+
+    flags = d.get('feature_flags')
+    if flags is not None and (not isinstance(flags, dict) or not flags):
+        p.append('feature_flags: expected an object with a domain, or no such field')
+        flags = None
+    for domain, rows in (flags or {}).items():
+        where = 'feature_flags.%s' % domain
+        if not _FLAG_RE.match(domain) or not isinstance(rows, dict) or not rows:
+            p.append(where + ': expected {flag: {"on": true or false, "why": "..."}} under the plain name of a flag file')
+            continue
+        for flag, row in rows.items():
+            if not _FLAG_RE.match(flag) or not isinstance(row, dict) or set(row) != {'on', 'why'} or not isinstance(row['on'], bool) \
+                    or not isinstance(row['why'], str) or not re.match(r'^(MEASURED|INFERRED|READ)\b', row['why']):
+                p.append('%s.%s: expected "on" (true or false) and "why" (starting MEASURED, INFERRED or READ), nothing else' % (where, flag))
     return p
 
 
@@ -739,6 +755,14 @@ def additions_pins() -> dict[str, dict]:
                 'relative': tr['relative'], 'sha256': tr['sha256'], 'size': tr['size'],
             }
     return out
+
+
+def feature_flags() -> dict[str, dict]:
+    """runtime build -> {flag file below the runtime root: {flag: on}}: Apple's feature flags that a device needs different from
+    the runtime's own file. Builds without the field are not in it, and their files stay the runtime's own."""
+    return {d['runtime']['build']: {FLAG_DOMAINS + domain + '.plist': {flag: row['on'] for flag, row in flags.items()}
+                                    for domain, flags in d['feature_flags'].items()}
+            for d in all_descriptors() if d.get('feature_flags')}
 
 
 def pins_digest(table) -> str:
