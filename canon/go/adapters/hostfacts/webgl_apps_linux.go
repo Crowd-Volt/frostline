@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"syscall"
 
@@ -118,6 +119,21 @@ func (a WebGLApps) LaunchWebGL(run string) (on, known bool) {
 		return false, false
 	}
 	return bytes.HasPrefix(head, []byte(webGLLaunchLine)) || bytes.Contains(head, []byte("\n"+webGLLaunchLine)), true
+}
+
+// cacheMark begins the runner's word, in the controller's app.stderr, for what became of iOS's shared cache in a launch
+// (runtime/app-runner/run.py, preparation_stage); "admitted" is the one that has it.
+const cacheMark = `"stage": "dyld-cache-`
+
+// LaunchUncached reads the preparation marks of the unit's launch: it says what became of the cache, and that is not "admitted".
+// The device can write that file too: as with LaunchWebGL, a forged line does no more than word the app's own status.
+func (a WebGLApps) LaunchUncached(unit string) bool {
+	controller, ok := ownController(a.State, unit)
+	if !ok {
+		return false
+	}
+	said, err := readDeviceFile(context.Background(), a.State, a.UID, filepath.Join(controller, "app.stderr"), maxRunRecordBytes)
+	return err == nil && bytes.Contains(said, []byte(cacheMark)) && !bytes.Contains(said, []byte(cacheMark+`admitted"`))
 }
 
 // rows pins the folder of the rows for bundleID, making it first when made is true.

@@ -899,7 +899,7 @@ class CacheFailure(unittest.TestCase):
         doctor = self.doctor()
         self.assertFalse(doctor['ok'])
         self.assertEqual(doctor['status'], 'fail')
-        self.assertEqual(doctor['checks'][0]['saw'], note)
+        self.assertEqual(doctor['checks'][0]['saw'], note + '; WebGL in web views is off in them')
         self.assertEqual(doctor['checks'][0]['status'], 'fail')
         self.assertIn('_warm-wait --timeout', doctor['checks'][0]['fix'])
         self.assertNotIn('sudo', doctor['checks'][0]['fix'])
@@ -938,6 +938,7 @@ class CacheFailure(unittest.TestCase):
                 self.assertEqual(row['status'], 'warn')
                 self.assertIn(phase, row['saw'])
                 self.assertIn('launches are uncached', row['saw'])
+                self.assertIn('WebGL in web views is off in them', row['saw'])
                 self.assertEqual(row['fix'], 'frostline status')
 
     def test_doctor_fails_for_an_interrupted_build(self) -> None:

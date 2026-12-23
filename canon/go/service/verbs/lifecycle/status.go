@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/limits"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -172,6 +173,9 @@ func (h *Status) withWebGL(body, session []byte) (merged []byte, line string) {
 		return body, ""
 	}
 	answer["webgl"] = value
+	if device.Refused != "" {
+		answer["webgl_note"] = rawString(lifecycle.WebGLOffNoCache + ".")
+	}
 	if merged, err = json.Marshal(answer); err != nil {
 		return body, ""
 	}

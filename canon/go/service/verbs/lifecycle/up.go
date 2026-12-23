@@ -610,7 +610,7 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 
 // answerUp is `up`'s answer, worded for where the call came from.
 func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
-	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
+	return h.answerLaunch(c, "up", started, sayRefusedWebGL(res), func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
 }
 
 const mcpInstall = "frostline mcp install"

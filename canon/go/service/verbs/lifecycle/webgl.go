@@ -74,6 +74,7 @@ func (r *Reads) webglOf(session []byte) (setting lifecycle.WebGLSetting, device 
 		} `json:"app"`
 		State string `json:"state"`
 		Run   string `json:"run"`
+		Unit  string `json:"unit"`
 	}
 	if r.WebGL == nil || json.Unmarshal(session, &doc) != nil || doc.App.BundleID == "" {
 		return setting, device, false
@@ -85,7 +86,24 @@ func (r *Reads) webglOf(session []byte) (setting lifecycle.WebGLSetting, device 
 	if doc.State == "ready" || doc.State == "relaunching" { // only a running launch has the app
 		on, known = r.WebGL.LaunchWebGL(doc.Run)
 	}
-	return setting, setting.Device(on, known), true
+	device = setting.Device(on, known)
+	if on && r.WebGL.LaunchUncached(doc.Unit) {
+		device = device.WithoutCache()
+	}
+	return setting, device, true
+}
+
+// sayRefusedWebGL is the answer of an `up` whose launch was started with WebGL and runs without iOS's shared cache: `webgl` says
+// that it is off, not what was saved for the app.
+func sayRefusedWebGL(answer map[string]any) map[string]any {
+	gl, ok := answer["webgl"].(map[string]any)
+	phases, _ := answer["phases"].(map[string]any)
+	if cached, known := phases["cache_admitted"].(bool); !ok || gl["on"] != true || !known || cached {
+		return answer
+	}
+	answer["webgl"] = map[string]any{"on": false, "by": gl["by"], "refused": lifecycle.WebGLNoSharedCache}
+	answer["webgl_note"] = lifecycle.WebGLOffNoCache + "."
+	return answer
 }
 
 // sayMissingWebGL puts in an answer about a running device that its launch lacks the WebGL the app's next up takes:

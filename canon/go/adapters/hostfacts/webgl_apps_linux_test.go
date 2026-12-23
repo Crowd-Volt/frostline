@@ -158,3 +158,36 @@ func TestALaunchHasWebGLWhenTheRunnerSaidSo(t *testing.T) {
 		t.Fatal("a folder outside runs was read")
 	}
 }
+
+// A launch runs without iOS's shared cache when the runner says what became of the cache and that is not "admitted".
+func TestALaunchIsUncachedWhenTheRunnerSaysSo(t *testing.T) {
+	apps, _ := webGLBox(t)
+	const suffix = "20261214T000102Z-abcdef"
+	unit, controller := launchUnitPrefix+suffix, filepath.Join(apps.State, "controller-runs", "app-h85-I-"+suffix)
+	if err := os.MkdirAll(controller, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(stage string) string {
+		return `frostline-preparation {"stage": "` + stage + `", "elapsed_s": 1.555018}` + "\n"
+	}
+	if apps.LaunchUncached(unit) {
+		t.Error("a launch that has said nothing yet")
+	}
+	for said, want := range map[string]bool{
+		mark("prefix-created"): false,
+		mark("prefix-created") + mark("dyld-cache-admitted") + mark("launch-ready"):     false,
+		mark("prefix-created") + mark("dyld-cache-not-admitted") + mark("launch-ready"): true,
+		mark("dyld-cache-carried-not-admitted"):                                         true,
+		mark("dyld-cache-unavailable"):                                                  true,
+	} {
+		if err := os.WriteFile(filepath.Join(controller, "app.stderr"), []byte(said), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := apps.LaunchUncached(unit); got != want {
+			t.Errorf("%q: %v, want %v", said, got, want)
+		}
+	}
+	if apps.LaunchUncached(launchUnitPrefix+"20261214T000102Z-000000") || apps.LaunchUncached("../"+unit) {
+		t.Error("another launch, or no launch's name, was read")
+	}
+}
