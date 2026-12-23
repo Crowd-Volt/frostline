@@ -64,6 +64,16 @@ class LoaderOptIn(unittest.TestCase):
             self.assertTrue([e for e in rd.validate_descriptor(d) if e.startswith('runtime.cache_key: ')], bad)
         self.assertEqual(rd.validate_descriptor(F.fake(status='opt-in')), [])
 
+    def test_a_runtime_that_lives_in_apples_cache_lies_in_apples_folders(self):
+        rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: F.fake(status='opt-in')})
+        self.assertEqual(rd.layer_paths(), {'ios-26.5-23F77-arm64': 'ios-26.5-23F77-arm64', F.FAKE_SETUP_KEY: F.FAKE_SETUP_KEY})
+        self.assertEqual(S.LAYERS, {'ios-26.5-23F77-arm64': 'ios-26.5-23F77-arm64',
+                                    'ios-27.2-24B8117-arm64': 'ios-27.2-24B8117-arm64.simruntime/Contents/Resources'})
+        self.assertEqual(str(S.layer_dir(Path('/c'), S.DEFAULT_KEY)), '/c/runtimes/ios-26.5-23F77-arm64')
+        for d in S.RD.all_descriptors():   # the words that runtime's dyld looks for before it asks its cache
+            if d['capabilities']['libdyld_in_prebuilt_cache_only']['value']:
+                self.assertIn('simruntime/Contents/Resources/RuntimeRoot', S.layer_dir(Path('/c'), d['runtime']['cache_key']).as_posix() + '/RuntimeRoot')
+
     def test_checkout_catalog_is_unchanged(self):
         self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'partial'})
         self.assertEqual(S.OFFERED, frozenset({'ios-26.5-23F77-arm64'}))

@@ -84,6 +84,7 @@ DEFAULT_KEY = RD.default_setup_key()
 # runtimes a plain `frostline setup --status` reports even when absent; an opt-in or partial descriptor is set up only on
 # request (--key/--build) and listed only once installed or in progress
 STATUS = RD.statuses()
+LAYERS = RD.layer_paths()
 OFFERED = frozenset(k for k, v in STATUS.items() if v == 'complete')
 
 
@@ -1008,9 +1009,17 @@ def layer_root_private(d):
     return False
 
 
+def layer_dir(cache: Path, key: str) -> Path:
+    """The sealed runtime of a setup key: cache/runtimes/KEY, or deeper when the runtime needs Apple's folder names (layer_path)."""
+    return cache / 'runtimes' / LAYERS.get(key, key)
+
+
 def publish(cache, key, staging, provenance):
     rt = cache / 'runtimes'
-    final = rt / key
+    final = layer_dir(cache, key)
+    for d in reversed(final.relative_to(rt).parents[:-1]):   # the folders above a layer that lies deeper
+        (rt / d).mkdir(mode=0o755, exist_ok=True)
+        layer_root_private(rt / d)
     trash = None
     if final.exists():
         trash = rt / ('.old-%s-%d' % (key, os.getpid()))
@@ -1146,7 +1155,7 @@ def already_set_up(cache, key, row, ui) -> dict:
     with cache_lock(cache):
         prov = json.loads((rt / (key + '.setup.json')).read_text())
         with ui.stage('Check the installed runtime') as st:
-            d = rt / key
+            d = layer_dir(cache, key)
             if sha_file(d / 'receipt.json') != prov['receipt_sha256']:
                 raise SetupError('the installed runtime\'s receipt changed since setup (frostline setup --force)')
             rec = json.loads((d / 'receipt.json').read_text())
@@ -1887,7 +1896,7 @@ def export_state(a, ui):
     needs_manifest(row, '--export')
     cache = cache_root(a.cache_dir)
     rt = cache / 'runtimes'
-    layer = rt / key
+    layer = layer_dir(cache, key)
     out = a.export_state
     zstd = _zstd()
     level = 3
@@ -2056,7 +2065,7 @@ def run_import(a, ui):
     with cache_lock(cache):
         rt.mkdir(exist_ok=True)   # after cache_safe: nothing is made in a cache it refuses
         layer_root_private(rt)
-        if (rt / key).exists() and not a.force:
+        if layer_dir(cache, key).exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the file: frostline setup --import %s --force'
                              % (row['version'], src))
         t_start = time.monotonic()
@@ -2480,7 +2489,7 @@ def status(a):
     for key in BUILDS:
         p = cache / 'runtimes' / (key + '.setup.json')
         w = cache / 'work' / key / 'state.json'
-        e = {'installed': p.exists() and (cache / 'runtimes' / key).exists(),
+        e = {'installed': p.exists() and layer_dir(cache, key).exists(),
              'descriptor_status': STATUS[key]}
         if p.exists():
             prov = json.loads(p.read_text())
@@ -2488,7 +2497,7 @@ def status(a):
                                                'finished_utc', 'path')})
             if a.verify or a.deep:
                 m, _ = base_layer_module(a.base_layer_module)
-                r = m.verify(cache / 'runtimes' / key, prov['receipt_sha256'], deep=a.deep)
+                r = m.verify(layer_dir(cache, key), prov['receipt_sha256'], deep=a.deep)
                 e['verified'] = {'ok': True, 'deep': r['deep_checked'], 'entries': r['entries_count']}
         if w.exists():
             e['in_progress_stage'] = json.loads(w.read_text()).get('stage')
@@ -2744,7 +2753,7 @@ def main(argv=None):
             return 0
         if a.runtime_tools:   # lab 4 L4-0066 (canon4.12 port)
             key, row = select(a)
-            layer = Path(a.runtime_layer) if a.runtime_layer else cache / 'runtimes' / key
+            layer = Path(a.runtime_layer) if a.runtime_layer else layer_dir(cache, key)
             if not a.runtime_tools_dmg:
                 raise SetupError('--runtime-tools needs --runtime-tools-dmg (a fresh setup keeps the tools itself)')
             with cache_lock(cache):   # 7-Zip from cache/tools, the tools into runtimes/ (SEC-2838 R2)
@@ -2787,7 +2796,7 @@ def main(argv=None):
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
             return 0
         key, row = select(a)
-        installed = (cache / 'runtimes' / key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists()
+        installed = layer_dir(cache, key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists()
         if (not installed or a.force or a.import_state or a.import_from) and not a.import_image and (installer := installer_command()):
             raise SetupError(f'on this installed box the iOS runtime is set up by root, in the shared store every account reads: run {installer} '
                              '--import FILE (a frostline setup --export file), --import-from PATH (the runtime you got from Apple), or neither to download it')
@@ -2855,10 +2864,10 @@ def main(argv=None):
         _, core_now, core_last = _prewarm_core()
         kit_now, kits_done = _prewarm_kits()
         res['prewarm'] = {'skipped': STATUS[key] + ' runtime: not prewarmed'} if STATUS[key] != 'complete' else \
-            prewarm(a, ui, prov.get('path') or str(cache / 'runtimes' / key)) if not prov.get('already') or a.force or \
+            prewarm(a, ui, prov.get('path') or str(layer_dir(cache, key))) if not prov.get('already') or a.force or \
             (core_now and core_now != core_last) or (kit_now and kit_now not in kits_done) else {'skipped': 'already set up'}
         if (res['prewarm'] or {}).get('skipped') == 'already set up':
-            res['shared_cache'] = kick_shared_cache(prov.get('path') or str(cache / 'runtimes' / key))   # canon4.24 (lab 3 v52)
+            res['shared_cache'] = kick_shared_cache(prov.get('path') or str(layer_dir(cache, key)))   # canon4.24 (lab 3 v52)
         res['seconds'] = round(ui.elapsed(), 1)
         res['log'] = ui.log_path
         shot = (res['prewarm'] or {}).get('screenshot')
