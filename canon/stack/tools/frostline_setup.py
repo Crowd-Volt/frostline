@@ -1720,13 +1720,15 @@ def cache_asked(out: dict[str, Any], layer: str | Path) -> str:
 
 
 def cache_lines(asked: dict[str, Any] | None) -> list[str]:
-    """setup's last lines when no shared cache is being built: what that means for the person, why, and the one command. [] when one is, or
+    """setup's last lines when no shared cache is being built: what that means for the person, why, and one line to copy. [] when one is, or
     the first start itself had it built, or the person switched it off. No line begins with `Next:`: the installer keeps those for its log."""
     if asked is None or asked.get('state') in ('building', 'queued') or 'skipped' in asked:
         return []
     why = asked.get('note') or asked.get('error') or 'no answer'
-    return ['  Phones work here, but without the shared cache: they start slower and take about four times the memory.',
-            f'  Why: {why}', f"  To change it: {asked.get('next') or 'frostline wait --for cache-ready   (starts the build and waits for it)'}"]
+    first, _, then = str(asked.get('next') or 'frostline wait --for cache-ready').partition(', then ')
+    steps = [step.partition('   (')[0] for step in (first, then) if step.startswith('frostline ')]   # a command without its remark
+    return ['  Phones work here, but without the shared cache: they start slower and take about four times the memory.', f'  Why: {why}',
+            '  To change it:' if first.startswith('frostline ') else f'  To change it, {first}' + (', then:' if steps else ''), *([f"    {' && '.join(steps)}"] if steps else [])]
 
 
 def prewarm(a, ui, layer):

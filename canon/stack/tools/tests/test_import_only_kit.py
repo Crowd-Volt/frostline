@@ -253,7 +253,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
             self.assertNotIn("Nothing to do", said)
             self.assertIn("about four times the memory", said)
             self.assertIn(
-                "Why: two file systems\n  To change it: put both on one", said
+                "Why: two file systems\n  To change it, put both on one", said
             )
 
     def test_the_state_and_image_routes_say_they_need_the_download_kit(self) -> None:

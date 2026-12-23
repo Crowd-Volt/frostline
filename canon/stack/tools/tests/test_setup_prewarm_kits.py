@@ -11,6 +11,7 @@ from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_bgbuild as bgbuild  # noqa: E402
 import frostline_setup as FS  # noqa: E402
 
 
@@ -109,14 +110,19 @@ class PrewarmKits(unittest.TestCase):
     def test_the_last_lines_say_what_a_missing_shared_cache_means_and_the_one_command(self) -> None:
         for quiet in (None, {'state': 'building'}, {'state': 'queued'}, {'skipped': 'shared cache off'}):
             self.assertEqual(FS.cache_lines(quiet), [])
-        for asked, why, command in (({'state': 'unavailable', 'note': 'no room', 'next': 'frostline gc --yes'}, 'no room', 'frostline gc --yes'),
-                                    ({'error': 'TimeoutExpired'}, 'TimeoutExpired', 'frostline wait --for cache-ready')):
-            means, because, change = FS.cache_lines(asked)
+        for asked, why, change in (
+                ({'state': 'unavailable', 'note': 'no room', 'next': bgbuild.make_room(10)}, 'no room',
+                 ['  To change it:', '    frostline gc --yes --free-to 14 && frostline wait --for cache-ready']),
+                ({'state': 'unavailable', 'note': 'two', 'next': bgbuild.ONE_FILE_SYSTEM}, 'two',
+                 ["  To change it, put the shared store and the account's state folder on one file system (docs/install.md, \"One file system\"), then:",
+                  '    frostline wait --for cache-ready']),
+                ({'state': 'unavailable', 'note': 'x', 'next': 'ask the owner'}, 'x', ['  To change it, ask the owner']),
+                ({'error': 'TimeoutExpired'}, 'TimeoutExpired', ['  To change it:', '    frostline wait --for cache-ready'])):
+            means, because, *rest = FS.cache_lines(asked)
             self.assertIn('Phones work here', means)
             self.assertIn('about four times the memory', means)
-            self.assertEqual(because, '  Why: ' + why)
-            self.assertIn(command, change)
-            self.assertNotIn('  Next:', means + because + change)   # install.sh hints_to_log would keep it from the person
+            self.assertEqual((because, rest), ('  Why: ' + why, change))   # the command alone on its line, whole
+            self.assertNotIn('  Next:', means + because + str(rest))   # install.sh hints_to_log would keep it from the person
 
     def test_the_request_answers_what_it_heard(self) -> None:
         layer = Path(self.tmp.name, 'layer')
