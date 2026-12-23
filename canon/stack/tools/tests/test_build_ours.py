@@ -590,7 +590,9 @@ class TheLavapipeRoute(unittest.TestCase):
 
     def test_the_driver_is_drawn_with_before_it_is_recorded(self) -> None:
         source = (REPO / "canon/stack/kit/build_ours.py").read_text()
-        build = source[source.index("def build_lavapipe(") : source.index("def lavapipe_only(")]
+        build = source[
+            source.index("def build_lavapipe(") : source.index("def lavapipe_only(")
+        ]
         self.assertLess(build.index("search_path_tags("), build.index("prove_driver("))
         self.assertLess(build.index("prove_driver("), build.index('stage="built"'))
 
