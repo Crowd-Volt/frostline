@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"frostline/domain/lifecycle"
@@ -211,6 +212,7 @@ func (d *Deps) Family() service.Family {
 	}
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
+		fork.FirstUp = firstUp(verbs)
 		relaunch.Owners = fork.Owners
 		verbs = append(verbs, fork.Native())
 		if host, ok := d.Fork.(Preparing); ok && d.Pause != nil && d.Sessions != nil {
@@ -246,6 +248,26 @@ func (d *Deps) StatsHandle() service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		return d.stats.Handle(ctx, c)
 	}
+}
+
+// firstUp is closed when the first up of verbs has answered with a device.
+func firstUp(verbs []service.Native) <-chan struct{} {
+	up := make(chan struct{})
+	var once sync.Once
+	for i := range verbs {
+		if verbs[i].Name != "up" {
+			continue
+		}
+		handle := verbs[i].Handle
+		verbs[i].Handle = func(ctx context.Context, c *service.Request) (service.Reply, error) {
+			reply, err := handle(ctx, c)
+			if err == nil {
+				once.Do(func() { close(up) })
+			}
+			return reply, err
+		}
+	}
+	return up
 }
 
 // forgetOnDown makes down forget what the pause gate knew of its device: a down then an up of the same name within the gate's

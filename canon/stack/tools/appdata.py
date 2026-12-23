@@ -261,6 +261,33 @@ def remove_store(path):
         _remove_fork_stage(gone)
 
 
+COPIES = '.copies'   # STATE/appdata/.copies/BUNDLE,DEVICE: a copy into that store is being made (Go: saveddata/copies_linux.go)
+
+
+@contextlib.contextmanager
+def _noted(dst, stage):
+    """Write down that a copy into the store DST begins, whose lock the caller holds, before its half-made STAGE is there; struck
+    out once no STAGE is left. A core that starts reads these notes to remove what a copy that was killed left. The notes lie beside
+    the stores, on one file system, whose journal keeps their order through a power cut. A snapshot needs none: gc looks for its halves."""
+    note = dst.parent.parent / COPIES / f'{dst.name},{dst.parent.name}'
+    if note.parent.parent.name != 'appdata':
+        yield
+        return
+    with contextlib.suppress(FileExistsError):
+        note.parent.mkdir(0o700)
+    try:
+        os.close(os.open(note, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600))
+    except OSError as error:
+        if error.errno != errno.ENAMETOOLONG:   # no reason to refuse the copy: the core's look through every folder finds its half
+            raise
+    try:
+        yield
+    finally:
+        if not os.path.lexists(stage):
+            with contextlib.suppress(OSError):
+                note.unlink()
+
+
 def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
     """Clone a saved home and publish its receipt with it. Source readers can run together. REPLACE (snapshots only, `--force`)
     swaps an existing DST for the clone under DST's exclusive lock: a failure leaves the old one as it was."""
@@ -282,6 +309,7 @@ def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
         stage = dst.with_name('.%s.fork-new' % dst.name)
         previous = dst.with_name('.%s.fork-old' % dst.name)
         try:
+            locks.enter_context(_noted(dst, stage))
             if stage.exists():
                 _remove_fork_stage(stage)
             stage.mkdir(0o700)

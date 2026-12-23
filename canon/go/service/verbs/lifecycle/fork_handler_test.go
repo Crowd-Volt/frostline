@@ -155,6 +155,11 @@ func (f *forkSaved) DropStages(context.Context) (int, error) {
 	return 0, nil
 }
 
+func (f *forkSaved) DropLostStages(context.Context) (int, error) {
+	f.w.say("drop lost stages")
+	return 0, nil
+}
+
 func (f *forkSaved) Clear(_ context.Context, r ports.StoreRef, _, _ bool) (ports.ClearResult, error) {
 	f.w.say("clear " + r.Key)
 	return ports.ClearResult{Cleared: true}, nil
@@ -720,6 +725,36 @@ func TestAtStartEndsWhatAnEndedCoreLeft(t *testing.T) {
 	if slices.Contains(w.log, "down phone") {
 		t.Fatalf("a person's device under an old run fork's name was downed: %q", w.log)
 	}
+}
+
+// The look for copies nothing wrote down reads every device's folder: it waits for the core's first up, and a refused up is none.
+func TestTheLookForLostCopiesWaitsForTheFirstUp(t *testing.T) {
+	t.Parallel()
+	w := newForkWorld()
+	refused := errors.New("no room")
+	verbs := []service.Native{{Name: "down"}, {Name: "up", Handle: func(context.Context, *service.Request) (service.Reply, error) {
+		return service.Reply{}, refused
+	}}}
+	h := w.handler(t)
+	h.FirstUp = firstUp(verbs)
+	h.AtStart(t.Context())
+	if _, err := verbs[1].Handle(t.Context(), &service.Request{}); !errors.Is(err, refused) {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	w.mu.Lock()
+	early := slices.Contains(w.log, "drop lost stages")
+	w.mu.Unlock()
+	if early {
+		t.Fatal("the look began before a device was up")
+	}
+	refused = nil
+	for range 2 { // a second up closes nothing again
+		if _, err := verbs[1].Handle(t.Context(), &service.Request{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, w, "drop lost stages")
 }
 
 func waitFor(t *testing.T, w *forkWorld, line string) {
