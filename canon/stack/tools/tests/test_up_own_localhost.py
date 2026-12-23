@@ -147,15 +147,15 @@ class OwnLocalhost(unittest.TestCase):
         self.assertIs(up.call_args.args[0], a)
         self.assertTrue(a._by_frostline)
 
-    def test_the_forwards_of_rn_up_ask_for_localhost_only_in_a_walled_app(self) -> None:
-        """`rn up` says nothing about localhost, so an older box takes its words too; and an app that shares the box's localhost keeps it"""
-        for forward, asked in (("rn-8081", FWD.IF_OWN), ("web", False)):
+    def test_a_forward_is_at_the_localhost_of_an_app_that_has_its_own(self) -> None:
+        """whoever started the forward; an app that shares the box's localhost keeps it, unless the forward says --localhost"""
+        for said, asked in (({}, FWD.IF_OWN), ({"localhost": True}, True)):
             with (
                 mock.patch.object(FWD, "agent", return_value=0) as agent,
                 mock.patch.object(core.os, "_exit"),
             ):
                 core.cmd_forward_agent(
-                    argparse.Namespace(id=forward, port=8081, name=None)
+                    argparse.Namespace(id="web", port=8081, name=None, **said)
                 )
             self.assertEqual(agent.call_args.args[0]["localhost"], asked)
         for word, variant, told in (

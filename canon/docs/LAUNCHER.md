@@ -197,8 +197,8 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   `inet frostline_local` (`LocalWall` in `frostline_forward_lease.py`). It gives each such launch unit a number, marks the unit's new connections
   to the machine with it, and at the receiving end lets through:
   - the device's own servers (an app and its test runner, a server inside the app);
-  - the forwards, `127.100.0.0` to `127.199.255.255`, whose own guard admits only the right device, and so also the device's own `localhost:PORT`
-    after `net forward PORT --localhost`;
+  - the forwards, `127.100.0.0` to `127.199.255.255`, whose own guard admits only the right device, and so also the device's own `localhost:PORT`,
+    where each forward of such a device is as well;
   - port 53, because the machine's resolver is often at `127.0.0.53`.
 
   Everything else is refused at once, never left hanging. The account's other programs still reach the machine, and they still reach a device's

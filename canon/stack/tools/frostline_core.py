@@ -6743,7 +6743,7 @@ def cmd_forward_agent(a):
     bad = FWD.check_spec({'id': a.id, 'port': a.port, 'name': a.name})
     if bad:
         raise Fail(bad[0], bad[1], next='frostline net status')
-    localhost = getattr(a, 'localhost', False) or (FWD.IF_OWN if a.id.startswith('rn-') else False)   # rn up's two ports (cli/rn/forward.go)
+    localhost = getattr(a, 'localhost', False) or FWD.IF_OWN
     sys.stdout.flush()
     rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE)
     sys.stdout.flush()
