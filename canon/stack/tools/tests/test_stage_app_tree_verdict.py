@@ -29,6 +29,7 @@ NAMES = {
     "stage_app",
     "_stage_app",
     "_hold_copy",
+    "_mark_given",
     "_is_at",
     "rmtree_staged",
     "_force_rmtree",
