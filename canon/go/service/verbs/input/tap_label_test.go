@@ -665,3 +665,23 @@ func TestTapLabelReadsTheScreenAgainWhenItsLookIsOld(t *testing.T) {
 		t.Fatalf("looked %d times and read the tree %d times, want one look, and a read before the input and after it", len(l.seeks), b.screenReads)
 	}
 }
+
+// The last of several matches is known only when the whole screen was read.
+func TestAnIndexFromTheEndNeedsTheWholeScreen(t *testing.T) {
+	for _, tc := range []struct { //nolint:govet // read order
+		index string
+		cut   *observe.TreeCut
+		sent  int
+	}{{"-1", nil, 1}, {"-1", &observe.TreeCut{Unfinished: true}, 0}, {"0", &observe.TreeCut{Unfinished: true}, 1}} {
+		b, screens := labelBox(t, []observe.Node{button(2, "Save", 120, 200), button(3, "Save", 100, 300)})
+		screens.cut = tc.cut
+		got := b.run("a", "tap", "Save", "--index", tc.index)
+		if len(b.sent) != tc.sent {
+			t.Errorf("--index %s, cut %v: %d plans, %s", tc.index, tc.cut != nil, len(b.sent), got.raw)
+		}
+		if tc.sent == 0 && (got.outcome.Code != 7 || !strings.Contains(got.raw, "cannot say which 'Save' is number 1 from the end: part of the app was not read") ||
+			!strings.Contains(got.raw, "nothing was tapped")) {
+			t.Errorf("%+v %s", got.outcome, got.raw)
+		}
+	}
+}

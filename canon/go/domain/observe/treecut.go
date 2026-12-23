@@ -39,6 +39,20 @@ type TreeCut struct {
 // IsRest says that the read holds only what the reader's last one had no time for.
 func (c *TreeCut) IsRest() bool { return c != nil && c.Rest }
 
+// SameParts says that two reads left out the same slow parts and no others (nil: none), and lack nothing else but what came after their
+// end when there was no more time.
+func (c *TreeCut) SameParts(other *TreeCut) bool {
+	left := func(c *TreeCut) (parts []string, known bool) {
+		if c == nil {
+			return nil, true
+		}
+		return slices.Sorted(slices.Values(c.Parts)), !c.Limits && !c.Rest && c.Slow == (len(c.Parts) != 0)
+	}
+	mine, known := left(c)
+	theirs, both := left(other)
+	return known && both && slices.Equal(mine, theirs)
+}
+
 // With is the cut of a screen that was read in several looks: c of the looks so far (nil: they gave no answer), rest of the one that went
 // on after them. nil: all of it was read.
 func (c *TreeCut) With(rest *TreeCut) *TreeCut {

@@ -23,8 +23,10 @@ type ActionEvidence struct {
 	// Before counts the fingerprints of the named visible nodes before the input; nil when the screen was not read.
 	Before     map[string]int
 	TypedScope *TypedScope
-	Salt       string
-	Kind       string
+	// Unread says what was not read of the screen before the input (TreeCut.Unread), empty for a whole screen.
+	Unread string
+	Salt   string
+	Kind   string
 	// EchoDigest is the typed text's fingerprint, empty when nothing was typed.
 	EchoDigest string
 	// Target is where the input went, nil when unknown.
@@ -36,6 +38,7 @@ type ActionEvidence struct {
 func ParseActionEvidence(body []byte) (*ActionEvidence, bool) {
 	var raw struct {
 		Before     map[string]int  `json:"before"`
+		Unread     string          `json:"before_unread"`
 		TypedScope *TypedScope     `json:"typed_scope"`
 		Salt       string          `json:"salt"`
 		Kind       string          `json:"kind"`
@@ -45,7 +48,7 @@ func ParseActionEvidence(body []byte) (*ActionEvidence, bool) {
 	if json.Unmarshal(body, &raw) != nil {
 		return nil, false
 	}
-	evidence := &ActionEvidence{Before: raw.Before, TypedScope: raw.TypedScope, Salt: raw.Salt, Kind: raw.Kind, Target: raw.Target}
+	evidence := &ActionEvidence{Before: raw.Before, Unread: raw.Unread, TypedScope: raw.TypedScope, Salt: raw.Salt, Kind: raw.Kind, Target: raw.Target}
 	var echo []json.RawMessage
 	if json.Unmarshal(raw.Echo, &echo) == nil && len(echo) == 2 {
 		_ = json.Unmarshal(echo[0], &evidence.EchoSize)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -150,6 +151,7 @@ func keepAction(ctx context.Context, device *tapservice.Call, kind string, targe
 		names = before.Named
 	}
 	body := actionRecord(names, before != nil, device.Records.LastAction(ctx), target, kind, randomSalt)
+	body = withUnread(body, before)
 	_ = device.Records.KeepAction(ctx, body)
 }
 
@@ -216,6 +218,18 @@ func actionRecord(named []locator.Named, known bool, previous []byte, target *[2
 	}
 	out.WriteString(`, "target": ` + at + `, "kind": `)
 	observe.WritePyString(&out, kind)
+	out.WriteString("}")
+	return out.Bytes()
+}
+
+// withUnread adds to a record what was not read of the screen before the input: a label of that part is no new one (wait --new).
+func withUnread(record []byte, before *tapservice.Screen) []byte {
+	if before == nil || before.Cut == nil {
+		return record
+	}
+	out := bytes.NewBuffer(slices.Clone(bytes.TrimSuffix(record, []byte("}"))))
+	out.WriteString(`, "before_unread": `)
+	observe.WritePyString(out, before.Cut.Unread())
 	out.WriteString("}")
 	return out.Bytes()
 }

@@ -63,7 +63,7 @@ frostline test xctest --headless path/to/MyAppTests.xctest --only MyTests/testLo
 - UI tests: first test ~2 min, later runs ~35 s. Each session ends at `--minutes` (default 10, up to 1440), so split long suites: `--max-tests-per-session N|auto`. XCUITest sees and answers system alerts.
 - `--clear-state` works on `up`, `relaunch` and `test`; it also removes the app's keychain items (`--keep-keychain` keeps them). `relaunch --clear-state` keeps the running device's map and trust caches of the same app; `up --clear-state` starts a cold device.
 - Maestro: `frostline test flow app.yaml --env-file secrets.env --app-id BUNDLE_ID` supports runFlow, retry, `${VAR}`, stopApp, copyTextFrom and assertTrue. Waits inside a flow are conditions (`extendedWaitUntil`, `assertVisible`), not sleeps. Env files are mode 600; values are redacted.
-  Frostline flows can require a label to appear before it disappears with `extendedWaitUntil: {notVisible: Loading, appearWithin: 2000, timeout: 10000}`. Durations are in app milliseconds. `assertNotVisible` and `notVisible` fail while a part of the app cannot be read (it answers too slowly), because the label may be there; `allowUnread: true` beside them accepts that.
+  Frostline flows can require a label to appear before it disappears with `extendedWaitUntil: {notVisible: Loading, appearWithin: 2000, timeout: 10000}`. Durations are in app milliseconds. `assertNotVisible` and `notVisible` fail while a part of the app cannot be read (it answers too slowly), because the label may be there; so does `when: {notVisible: …}`. `allowUnread: true` beside them accepts that.
 
 ## guide: update
 

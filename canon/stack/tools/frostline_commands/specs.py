@@ -254,7 +254,9 @@ class WaitArgs:
         False,
         "--new",
         action="store_true",
-        help="with LABEL: match only labels added since the last action, excluding typed text",
+        help="with LABEL: match only labels added since the last action, excluding typed text; "
+        "fails when a part of the screen before that action was not read, because the label may be an old one "
+        "(--allow-unread accepts that)",
     )
     still: bool = flag(
         False,

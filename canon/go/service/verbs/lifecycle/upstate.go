@@ -433,6 +433,9 @@ func (u *UpState) down(ctx context.Context, c *service.Request, device, id strin
 	}
 }
 
+// checkLooks is how often check looks for labels that are missing from a screen of which a part was not read.
+const checkLooks = 4
+
 // check reads device's screen against a state's anchor: every label must be on screen, and, with picture, the screen within
 // anchorBits of the one recorded. It answers the bits off and why not ("" when it holds).
 func (u *UpState) check(ctx context.Context, device string, at *atState, picture bool) (int, string) {
@@ -443,12 +446,23 @@ func (u *UpState) check(ctx context.Context, device string, at *atState, picture
 	if err != nil {
 		return 0, "the screen could not be read (" + err.Error() + ")"
 	}
-	screen, err := obs.Read(ctx, true)
+	missing, looks := "", 0
+	err = sampler.Until(ctx, sampler.Retry, cmp.Or(u.Recheck, thawRecheck), func(ctx context.Context) (bool, error) {
+		screen, readErr := obs.Read(ctx, true)
+		if readErr != nil {
+			return false, fmt.Errorf("read the screen: %w", readErr)
+		}
+		missing, looks = "", looks+1
+		if lost := missingLabels(at.Labels, screenLabels(&screen)); len(lost) > 0 {
+			missing = "missing “" + strings.Join(lost, "”, “") + "”" + screen.Cut.But()
+		}
+		return missing == "" || screen.Cut == nil || looks == checkLooks, nil // they may be in the part that was not read
+	})
 	if err != nil {
 		return 0, "the screen could not be read (" + err.Error() + ")"
 	}
-	if lost := missingLabels(at.Labels, screenLabels(&screen)); len(lost) > 0 {
-		return 0, "missing “" + strings.Join(lost, "”, “") + "”"
+	if missing != "" {
+		return 0, missing
 	}
 	if !picture || at.DHash == "" {
 		return 0, ""

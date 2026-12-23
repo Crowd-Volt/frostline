@@ -129,9 +129,9 @@ func (e *tapEvidence) targetTree(ctx context.Context) (validated.Tree, error) {
 // textTarget picks the node `tap --text` aims at and whether it is transient UI.
 func textTarget(tree *validated.Tree, args *schema.TapArgs) (model.Point, bool, error) {
 	nodes := tree.LocatorNodes()
-	index, ok := locator.Pick(nodes, locator.LabelQuery{Label: *args.Text, Contains: args.Contains != nil && *args.Contains}, args.Index)
-	if !ok {
-		return model.Point{}, false, inputverbs.TextMiss(tree.Cut())
+	index, err := inputverbs.PickText(nodes, tree.Cut(), args)
+	if err != nil {
+		return model.Point{}, false, err
 	}
 	node := &nodes[index]
 	return *node.Center, node.Transient, nil
@@ -203,7 +203,8 @@ func (e *tapEvidence) readScreen(ctx context.Context, aim model.Point) (tap.Scre
 // screenOf is what the effect compares of one tree, in the interface points of orientation o.
 func screenOf(tree *validated.Tree, display model.Geometry, o model.Orientation) tap.Screen {
 	turned := tree.Interface(display, o)
-	return tap.Screen{Nodes: turned.LocatorNodes(), Elements: turned.Elements(), Signature: turned.Signature(), Orientation: o, Named: tree.Named()}
+	return tap.Screen{Nodes: turned.LocatorNodes(), Elements: turned.Elements(), Signature: turned.Signature(), Orientation: o, Named: tree.Named(),
+		Cut: tree.Cut()}
 }
 
 // adoptOrientation reads the orientation the call starts in. The target resolution and the plan must see the same one.

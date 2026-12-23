@@ -624,6 +624,15 @@ def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
     return {'truncated': True, 'note': note, 'next': nxt}
 
 
+def unread_parts(reply: Mapping[str, Any]) -> list[str] | None:
+    """The slow parts that a tree read left out, or None when it lacks something that has no name (Go's observe.TreeCut.SameParts)."""
+    skipped, names = reply.get('ax_skipped'), sorted(n for n in reply.get('ax_slow') or [] if isinstance(n, str))
+    slow = type(skipped) is int and skipped > 0
+    if reply.get('truncated') or reply.get('hosted_unread') or reply.get('ax_rest') or slow != bool(names):
+        return None
+    return names
+
+
 def unread(reply: Mapping[str, Any]) -> str:
     """What a tree read did not read, in the Go core's words (observe.TreeCut.Unread), or '' for a whole screen."""
     if reply.get('truncated'):
