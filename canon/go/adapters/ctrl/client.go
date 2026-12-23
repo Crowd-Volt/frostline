@@ -165,10 +165,15 @@ func sendRequest(conn net.Conn, id uint64, method string, params, facts json.Raw
 	if !validRequest(method, params) {
 		return ErrProtocol
 	}
-	payload, err := json.Marshal(request{Protocol: "2.0", Method: method, Params: params, Session: facts, ID: id, Version: 2})
 	limit := maxRequest
 	if method == "plan" {
 		limit = maxPlanRequest
+	}
+	whole := request{Protocol: "2.0", Method: method, Params: params, Session: facts, ID: id, Version: 2}
+	payload, err := json.Marshal(whole)
+	if err == nil && len(payload) > limit && facts != nil { // the request alone may fit: the server then asks for the record itself
+		whole.Session = nil
+		payload, err = json.Marshal(whole)
 	}
 	if err != nil || len(payload) > limit {
 		return ErrProtocol

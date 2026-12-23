@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -41,7 +43,7 @@ func (a *asking) serve(conn net.Conn) {
 			return
 		}
 		var req request
-		if json.Unmarshal(body, &req) != nil {
+		if json.Unmarshal(body, &req) != nil || len(body) > maxRequest && (req.Method != "plan" || len(body) > maxPlanRequest) {
 			return
 		}
 		a.mu.Lock()
@@ -132,5 +134,47 @@ func TestNoRecordHereLeavesTheServerToAsk(t *testing.T) {
 	a := &asking{facts: `,"facts":1`}
 	if asked := aTap(t, a, func(context.Context) json.RawMessage { return nil }); asked != a.requests-20 {
 		t.Fatalf("%d of %d requests asked", asked, a.requests)
+	}
+}
+
+// The record counts toward the frame's limit. A request that fits only without it goes without it, and the server asks for the
+// record as before; one that does not fit without it is refused as before.
+func TestARequestThatFitsOnlyWithoutTheRecordGoesWithoutIt(t *testing.T) {
+	facts := json.RawMessage(`{"id":"test","state":"ready","run":"/state/runs/test","t_up":10.25,"generation":4}`)
+	for method, limit := range map[string]int{"tree": maxRequest, "plan": maxPlanRequest} {
+		size := func(pad int, with json.RawMessage) (json.RawMessage, int) {
+			params := json.RawMessage(`{"pad":"` + strings.Repeat("x", pad) + `"}`)
+			payload, err := json.Marshal(request{Protocol: "2.0", Method: method, Params: params, Session: with, ID: 2, Version: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return params, len(payload)
+		}
+		_, empty := size(0, nil)
+		_, brings := size(0, facts)
+		for _, c := range []struct {
+			name  string
+			pad   int
+			asked int
+			fails bool
+		}{
+			{name: "fits with the record", pad: limit - brings},
+			{name: "one byte too long with it", pad: limit - brings + 1, asked: 1},
+			{name: "just fits without it", pad: limit - empty, asked: 1},
+			{name: "too long without it", pad: limit - empty + 1, fails: true},
+		} {
+			a := &asking{facts: `,"facts":1`, asked: map[string]int{}}
+			client := NewPersistent(a.dial)
+			client.Facts = func(context.Context) json.RawMessage { return facts }
+			params, _ := size(c.pad, nil)
+			_, err := client.Call(t.Context(), method, params) // its connection's ping is request 1
+			client.Retire()
+			a.mu.Lock()
+			asked := a.asked[method]
+			a.mu.Unlock()
+			if c.fails != errors.Is(err, ErrProtocol) || !c.fails && err != nil || asked != c.asked {
+				t.Errorf("%s, %s: error %v, the server asked %d times, want %d", method, c.name, err, asked, c.asked)
+			}
+		}
 	}
 }

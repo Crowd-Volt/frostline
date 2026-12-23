@@ -124,6 +124,7 @@ Error codes: `busy`, `timeout`, `unavailable`, `no-session`, `session`, `usage`,
   record it asks the core for (`_session get`), and asks only when a request brings none or has waited more than 20 ms for its
   work slot. Only the core can send one: holding the channel is the authentication. The core reads the record anew for every
   request, so a fenced read's trailing ping sees a relaunch that began during the read.
+  The member counts toward the frame's limit: a caller whose request fits only without it sends it without, and the server asks.
 
 ## Version 2: the request-ID log (root ruling 17)
 
