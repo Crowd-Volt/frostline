@@ -68,7 +68,7 @@ from types import ModuleType, SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import cache as _cache
 from functools import partial as _warm_partial
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from typing import Any, TYPE_CHECKING, Protocol
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
@@ -1765,11 +1765,21 @@ def launch_controller_done(s):
     return '%s%s (%s)' % (ended, ': ' + line if line else '', stderr if line else ctl / 'completion.json')
 
 
+def _trace_abort(s: Mapping[str, Any]) -> None:
+    """A start that ends without a first picture tells its first-touch tracer to quit without a record (readahead.trace polls
+    STOP.abort), as the core's stop does (hostfacts traceAbort). Until that `down` nobody else does: the tracer ran on to its deadline
+    and wrote the failed start's pages over the app's record. Never through a link."""
+    if stop := s.get('readahead_trace_stop'):
+        with contextlib.suppress(OSError):
+            os.close(os.open(stop + '.abort', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600))
+
+
 def end_refused_launch(s, proc, update):   # lab 7 12-07, #3053: a unit that ended before its worker completed fails now
     import frostline_launch as FLA
     if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'))) is None:   # SEC-2632 F1: the unit this supervisor named
         return False
     update(state='failing', **refused)
+    _trace_abort(s)
     stop_run(s, proc)
     update(state='failed', ended=time.time())
     return True
@@ -4881,6 +4891,7 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
             errors.append(f'{sig}: {error}')
             update(launcher_cleanup_errors=list(errors))
 
+    _trace_abort(s)
     alive = proc.poll() is None
     detail = failure_detail(run)
     if stop_file.exists():
@@ -5095,6 +5106,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
                 update(app_exited_before_ui=time.time())
                 break
         time.sleep(0.25)
+    if first_ui is None:
+        _trace_abort(s)
     if overlay_source is not None:
         try:
             native_run = own_app_run(s)
