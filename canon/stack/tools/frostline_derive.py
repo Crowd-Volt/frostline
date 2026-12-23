@@ -138,12 +138,12 @@ def layer_linkable(rel, src):
         return False
 
 
-def inside(rel, links):
+def inside(rel: str, links: set[tuple[str, ...]]) -> tuple[str, ...]:
     """REL, a row's place in its tree. Refused when a file written there would lie elsewhere: an absolute path, a `..`, or a way
     through one of LINKS, the links that the rows before it made"""
     parts = PurePosixPath(rel).parts
     if not parts or parts[0] == '/' or '..' in parts or any(parts[:n] in links for n in range(1, len(parts) + 1)):
-        raise SystemExit('derive: %s names a place outside its tree' % json.dumps(rel))
+        raise SystemExit(f'derive: {json.dumps(rel)} names a place outside its tree')
     return parts
 
 
@@ -578,7 +578,7 @@ def main():
     # the pinned DNS-SD upstream source
     up = recipe['dns_upstream']
     if not re.fullmatch('[0-9a-f]{40}', up['commit']):   # it is part of a file name
-        raise SystemExit('derive: the DNS-SD source names no commit: %s' % json.dumps(up['commit']))
+        raise SystemExit(f'derive: the DNS-SD source names no commit: {json.dumps(up["commit"])}')
     arch = CACHE / 'upstream' / ('mDNSResponder-%s.tar.gz' % up['commit'])
     if not arch.is_file() or sha(arch) != up['archive_sha256']:
         arch.parent.mkdir(parents=True, exist_ok=True)
