@@ -2630,18 +2630,23 @@ def cache_key(src, macros, opts):
 
 def _load_watch_module():
     """Load canon/stack/tools/frostline_watch.py (repo or installed kit layout), or None."""
+    return _load_tool('frostline_watch')
+
+
+def _load_tool(name):
+    """Load canon/stack/tools/NAME.py (repo or installed kit layout), or None."""
     import importlib.util
     here = os.path.abspath(__file__)
     p3 = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(here))))
     p4 = os.path.dirname(p3)
-    cands = [os.path.join(p3, 'canon', 'stack', 'tools', 'frostline_watch.py'),
-             os.path.join(p4, 'stack', 'tools', 'frostline_watch.py')]
+    cands = [os.path.join(p3, 'canon', 'stack', 'tools', name + '.py'),
+             os.path.join(p4, 'stack', 'tools', name + '.py')]
     if os.environ.get('FROSTLINE_HOME'):
-        cands.insert(0, os.path.join(os.environ['FROSTLINE_HOME'], 'stack', 'tools', 'frostline_watch.py'))
+        cands.insert(0, os.path.join(os.environ['FROSTLINE_HOME'], 'stack', 'tools', name + '.py'))
     for cand in cands:
         if os.path.isfile(cand):
             try:
-                spec = importlib.util.spec_from_file_location('frostline_watch_msl', cand)
+                spec = importlib.util.spec_from_file_location(name + '_msl', cand)
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
                 return mod
@@ -3315,13 +3320,27 @@ def _confined_output(argv, scratch):
         return f.read(WORKER_FILE_CAP)
 
 
-def serve(cache, plugin):
+SLEEP_AFTER = 60   # seconds without a request or a compile ahead after which a service sleeps
+
+
+def _sleep(cache, plugin):
+    """An idle service holds 20 MiB for each phone. So it hands its place to the kit's Go helper (frostline-resident
+    msl-hold, 1.3 MiB, the same PID), which waits for a request and execs back into `serve ... --woken KEY`. Returns only
+    when that cannot be, and why not. Nothing is carried over: a service with work left does not sleep."""
+    fr = _load_tool('frostline_resident')
+    if fr is None:
+        return 'no helper'
+    return fr.park_box_off() or fr.park('msl-hold', {'cache': os.path.abspath(cache)},
+                                        [sys.executable, '-B', '-I', os.path.abspath(__file__), 'serve', cache, '--plugin', plugin])
+
+
+def serve(cache, plugin, woken=None, sleeps=True):
     """compile CACHE/req/<key>.json {source, macros} -> CACHE/<key>.metallib (or <key>.err). CACHE is host-owned; only req/
     is guest-writable (flmsl_service.py), so every request is untrusted: it is read once (read_request_bytes), removed from
     req/ before it is parsed, then parsed (parse_request) and compiled in a limited, sandboxed worker (_compile_isolated).
     Every write goes through a pinned descriptor of CACHE with O_NOFOLLOW (_write_at). Each request's compiler scratch is its
     own folder in CACHE/tmp, removed after it.
-    Nothing a request does stops the service."""
+    Nothing a request does stops the service. WOKEN: the key of the request it was woken for (_sleep)."""
     global PLUGIN
     PLUGIN = plugin
     cache_fd = _private_dir(cache)
@@ -3336,12 +3355,13 @@ def serve(cache, plugin):
     _usage.clear()
     _sweep_scratch(scratch, log)
     prepare_pch(cache, cache_fd, scratch, log)
-    source_fd, warm = prewarm_list(cache)
+    source_fd, warm = prewarm_list(cache) if woken is None else (None, [])   # it slept: nothing was left to compile ahead
     if warm:
         _log(log, f'PREWARM {len(warm)} requests')
     wm = _load_watch_module()
     watch = wm.PathWatch([(os.path.join(cache, 'req'), wm.IN_CREATE | wm.IN_MOVED_TO)]) if wm is not None else None
     stuck = {}   # name -> inode of a request that could not be removed: skipped until it changes
+    idle_from = time.monotonic()
     try:
         while True:
             if watch is not None:
@@ -3367,13 +3387,23 @@ def serve(cache, plugin):
                     processed += 1
                 else:
                     stuck[f] = ino
+            if woken:   # the helper's mark (mslhold.go) has done its work
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(scratch, 'wake-' + woken))
+                woken = None
             if processed > 0:
+                idle_from = time.monotonic()
                 continue
             if warm:   # req/ is idle
                 prewarm_one(cache_fd, source_fd, log, warm.pop(0), scratch)
+                idle_from = time.monotonic()
                 continue
+            if sleeps and not stuck and time.monotonic() - idle_from >= SLEEP_AFTER:
+                _log(log, f'AWAKE stays: {_sleep(cache, plugin)}')
+                sleeps = False
             if watch is not None:
-                watch.wait(armed_timeout=5.0, unarmed_timeout=0.5)
+                left = idle_from + SLEEP_AFTER - time.monotonic() if sleeps and not stuck else 5.0
+                watch.wait(armed_timeout=min(5.0, max(0.05, left)), unarmed_timeout=0.5)
             else:
                 time.sleep(0.05)
     finally:
@@ -3403,6 +3433,11 @@ def main(a):
         print(json.dumps(dict(bytes=len(lib), ms={k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()}, entries=ents)))
     elif a[:1] == ['serve'] and len(a) == 4 and a[2] == '--plugin':
         serve(a[1], a[3])   # flmsl_service.start: the kit's verified plugin, never FLMSL_PLUGIN
+    elif a[:1] == ['serve'] and len(a) == 6 and a[2] == '--plugin' and a[4] == '--woken' and re.fullmatch('[0-9a-f]{64}', a[5]):
+        serve(a[1], a[3], woken=a[5])   # back from _sleep
+    elif a[:1] == ['serve'] and len(a) == 6 and a[2] == '--plugin' and a[4] == '--awake':
+        print('flmslc: the service stays awake: %s' % a[5], file=sys.stderr, flush=True)
+        serve(a[1], a[3], woken='', sleeps=False)
     else:
         sys.exit(__doc__)
 

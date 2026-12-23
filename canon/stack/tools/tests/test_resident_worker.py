@@ -939,6 +939,111 @@ class ParkedRunner(unittest.TestCase):
         self.assertIn('panic', r['why'])
 
 
+@unittest.skipUnless(shutil.which('go'), 'needs go')
+class SleepingShaderService(unittest.TestCase):
+    """flmslc.py serve hands its place to `msl-hold` when it has no work, and is back for the next request (the real service, helper
+    and folders; a malformed request, which needs no compiler, stands for a shader: the service logs BADREQ once it has taken it)"""
+
+    def setUp(self) -> None:
+        self.kit = Path(scratch_dir(prefix='fl-msl-kit-'))
+        self.addCleanup(shutil.rmtree, self.kit, True)
+        msl = self.kit / 'frostline/runtime/indium-metal/msl'
+        shutil.copytree(STACK.parents[1] / 'runtime/indium-metal/msl', msl, ignore=shutil.ignore_patterns('__pycache__'))
+        self.flmslc = msl / 'flmslc.py'
+        text = self.flmslc.read_text()
+        self.assertEqual(text.count('SLEEP_AFTER = 60 '), 1)
+        self.flmslc.write_text(text.replace('SLEEP_AFTER = 60 ', 'SLEEP_AFTER = 0.2 '))
+        self.tools = self.kit / 'stack/tools'
+        self.tools.mkdir(parents=True)
+        for f in ('frostline_resident.py', 'frostline_watch.py'):
+            shutil.copy2(TOOLS / f, self.tools / f)
+        for f in (worker_binary(), Path(str(worker_binary()) + '.sha256')):
+            shutil.copy2(f, self.tools / f.name)
+        self.cache = self.kit / 'cache'
+        self.cache.mkdir(mode=0o700)
+        self.sent = 0
+
+    def service(self) -> subprocess.Popen[bytes]:
+        env = dict({k: v for k, v in os.environ.items() if k != 'FROSTLINE_HOME'}, FLMSL_CLANG='/bin/false')   # no compiler: only its waits count
+        p = subprocess.Popen([sys.executable, '-B', '-I', str(self.flmslc), 'serve', str(self.cache), '--plugin', '/none.so'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def asleep(self, p: subprocess.Popen[bytes]) -> bool:
+        return comm(p.pid) == COMM
+
+    def request(self) -> Path:
+        self.sent += 1
+        f = self.cache / 'req' / f'{self.sent:064x}.json'
+        part = f.with_suffix('.tmp')
+        part.write_text('{not json')
+        part.rename(f)
+        return f
+
+    def log(self) -> str:
+        return (self.cache / 'serve.log').read_text()
+
+    def test_it_sleeps_and_every_request_is_served(self) -> None:
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60), 'it did not sleep')
+        (self.cache / 'req' / 'a-name-that-is-no-request').write_text('x')
+        time.sleep(0.3)
+        self.assertTrue(self.asleep(p), 'woken by a name that is no request')
+        # asleep, on its way to sleep, on its way back: whenever a request comes, it is taken
+        for wait in (0.0, 0.05, 0.2, 0.25, 0.3, 0.35, 0.4, 0.6, 0.0, 0.0):
+            f = self.request()
+            self.assertTrue(wait_for(lambda f=f: not f.exists(), 30, 0.005), f'request after {wait} s: not taken')
+            time.sleep(wait)
+        self.assertTrue(wait_for(lambda: self.log().count('BADREQ') == 10, 30), self.log())
+        self.assertGreater(self.log().count(f'serve pid={p.pid}'), 2)   # the same PID, back more than once
+        self.assertTrue(wait_for(lambda: self.asleep(p), 30))
+        self.assertEqual([x.name for x in (self.cache / 'tmp').glob('wake-*')], [])
+        os.killpg(p.pid, signal.SIGTERM)   # flmsl_service.stop
+        self.assertEqual(p.wait(10), -signal.SIGTERM)
+
+    def test_one_request_wakes_one_of_the_phones_that_share_the_cache(self) -> None:
+        ps = [self.service() for _ in range(6)]
+        self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 60), 'not all asleep')
+        starts = self.log().count('serve pid=')
+        f = self.request()
+        self.assertTrue(wait_for(lambda: 'BADREQ' in self.log(), 30))
+        self.assertFalse(f.exists())
+        self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 30))
+        # the taker is back within a second on a machine with room; where it is not, one more a second looks after the request
+        self.assertLess(self.log().count('serve pid=') - starts, 4, self.log())
+        self.assertEqual(self.log().count('BADREQ'), 1)
+
+    def test_a_request_is_not_lost_when_the_one_that_took_it_is_stopped(self) -> None:
+        ps = [self.service() for _ in range(2)]
+        self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 60), 'not all asleep')
+        os.kill(ps[0].pid, signal.SIGSTOP)   # a paused phone
+        self.addCleanup(os.kill, ps[0].pid, signal.SIGCONT)
+        (self.cache / 'tmp' / f'wake-{1:064x}').write_text('')   # it had put down its mark
+        t0, f = time.monotonic(), self.request()
+        self.assertTrue(wait_for(lambda: not f.exists(), 30, 0.01), 'nobody took it')
+        self.assertGreater(time.monotonic() - t0, 0.8)
+
+    def test_it_stays_awake_when_it_cannot_sleep(self) -> None:
+        (self.tools / 'frostline-resident.sha256').write_text('0' * 64 + '\n')
+        p = self.service()
+        self.assertTrue(wait_for(lambda: (self.cache / 'serve.log').exists() and 'AWAKE stays' in self.log(), 60))
+        self.assertIn('digest does not match', self.log())
+        f = self.request()
+        self.assertTrue(wait_for(lambda: not f.exists() and 'BADREQ' in self.log(), 30))
+        self.assertEqual((p.poll(), self.log().count('AWAKE')), (None, 1))
+
+    def test_a_request_that_cannot_be_removed_keeps_it_awake(self) -> None:
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        (self.cache / 'req' / ('f' * 64 + '.json')).mkdir()   # a guest's trick: it would be woken for it again and again
+        self.assertTrue(wait_for(lambda: 'BADREQ ffff' in self.log(), 30), self.log())
+        time.sleep(1.0)
+        self.assertFalse(self.asleep(p))
+        self.assertLessEqual(self.log().count('serve pid='), 2)
+
+
 class ServeResume(unittest.TestCase):
     """serve.py's own resume path (the post-checks run in _finish, as after its in-process wait)."""
     def load(self):
