@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,42 +47,123 @@ func TestRetentionDueReadsThePassesStamp(t *testing.T) {
 	}
 }
 
-func TestAfterUpStartsADueRetentionPassThroughTheOneJobGuard(t *testing.T) {
-	dir := t.TempDir()
-	exited := make(chan struct{})
-	var jobs []ports.Job
-	var as []ports.RunAs
-	var starts atomic.Int32
-	s := &Stopper{State: dir, Background: func(f func()) bool { f(); return true }, Now: func() time.Time { return time.Unix(1_000_000, 0) }}
-	s.Jobs = &fake.Runtime{StartFn: func(a ports.RunAs, job ports.Job) (ports.Started, error) {
-		starts.Add(1)
-		jobs, as = append(jobs, job), append(as, a)
-		return ports.Started{PID: 7, Exited: exited}, nil
+// tidyBox is a core with one job at a time, a clock that is moved by hand and a phone that may be starting.
+type tidyBox struct {
+	now time.Time
+	StopRecords
+	err      error
+	exited   chan struct{}
+	s        *Stopper
+	jobs     []ports.Job
+	as       []ports.RunAs
+	starting bool
+}
+
+func (b *tidyBox) Starting(context.Context) (bool, error) { return b.starting, b.err }
+
+func newTidyBox(t *testing.T) *tidyBox {
+	t.Helper()
+	b := &tidyBox{now: time.Unix(1_000_000, 0), exited: make(chan struct{})}
+	b.s = &Stopper{State: t.TempDir(), Records: b, Background: func(f func()) bool { f(); return true }, Now: func() time.Time { return b.now }}
+	b.s.Jobs = &fake.Runtime{StartFn: func(a ports.RunAs, job ports.Job) (ports.Started, error) {
+		b.jobs, b.as = append(b.jobs, job), append(b.as, a)
+		return ports.Started{PID: 7, Exited: b.exited}, nil
 	}}
+	return b
+}
+
+// after moves the clock on and lets the core's minute tick pass; it answers how many jobs were started so far.
+func (b *tidyBox) after(t *testing.T, d time.Duration) int {
+	t.Helper()
+	b.now = b.now.Add(d)
+	b.s.StartDue(t.Context())
+	return len(b.jobs)
+}
+
+// A `down` followed at once by an `up` is what scripts do all day: the pass over the records reads too much to run beside that start.
+func TestTheRetentionPassWaitsUntilNobodyStartsAPhone(t *testing.T) {
+	b := newTidyBox(t)
 	launch := ports.RunAs{Device: "auto", Env: map[string]string{"HOME": "/home/u"}}
-	s.AfterUp(context.Background(), launch) // no pass ran: due
-	if len(jobs) != 1 || jobs[0] != ports.JobRetention {
-		t.Fatalf("jobs %v, want one retention pass", jobs)
+	if n := b.after(t, time.Hour); n != 0 {
+		t.Fatal("a machine nobody used starts a pass")
 	}
-	if len(as) != 1 || as[0].Device != "" || as[0].Env["HOME"] != "/home/u" {
-		t.Fatalf("the pass runs as %+v: no device, the caller's environment", as)
+	b.s.AfterUp(t.Context(), launch)
+	if len(b.jobs) != 0 || b.after(t, 50*time.Second) != 0 {
+		t.Fatalf("jobs %v within a minute of a start", b.jobs)
 	}
-	s.AfterUp(context.Background(), launch)                      // while it runs: skipped
-	s.StartJob(context.Background(), launch, ports.JobAfterDown) // and so is a stop's job
-	if got := starts.Load(); got != 1 {
-		t.Fatalf("%d starts while the pass runs", got)
+	b.s.askTidy(launch) // a stop, 50 s later: the pause begins again
+	if n := b.after(t, 50*time.Second); n != 0 {
+		t.Fatalf("jobs %v within a minute of a stop", b.jobs)
 	}
-	close(exited)
+	b.starting = true
+	if n := b.after(t, time.Minute); n != 0 {
+		t.Fatalf("jobs %v beside a phone that starts", b.jobs)
+	}
+	b.starting, b.err = false, os.ErrDeadlineExceeded
+	if n := b.after(t, time.Minute); n != 0 {
+		t.Fatalf("jobs %v without an answer from the store", b.jobs)
+	}
+	b.err = nil
+	if n := b.after(t, time.Minute); n != 1 || b.jobs[0] != ports.JobRetention {
+		t.Fatalf("jobs %v, want one retention pass", b.jobs)
+	}
+	if b.as[0].Device != "" || b.as[0].Env["HOME"] != "/home/u" {
+		t.Fatalf("the pass runs as %+v: no device, the caller's environment", b.as)
+	}
+	close(b.exited)
+	waitForJob(t, b.s)
+	if n := b.after(t, time.Hour); n != 1 {
+		t.Fatalf("%d passes for one start", n)
+	}
+}
+
+func TestWithPhonesComingAndGoingTheRetentionPassRunsAllTheSame(t *testing.T) {
+	b := newTidyBox(t)
+	b.starting = true
+	for m := range 15 {
+		b.s.AfterUp(t.Context(), ports.RunAs{})
+		if n := b.after(t, 50*time.Second); n != 0 {
+			t.Fatalf("a pass %d starts after the first was asked for", m+1)
+		}
+	}
+	if n := b.after(t, 150*time.Second); n != 1 {
+		t.Fatalf("%d passes after 15 minutes, want one", n)
+	}
+}
+
+func TestARetentionPassThatCannotStartIsAskedForAgain(t *testing.T) {
+	b := newTidyBox(t)
+	b.s.AfterUp(t.Context(), ports.RunAs{})
+	b.s.StartJob(t.Context(), ports.RunAs{}, ports.JobAfterDown)
+	if n := b.after(t, 2*time.Minute); n != 1 {
+		t.Fatalf("jobs %v: one at a time", b.jobs)
+	}
+	close(b.exited)
+	waitForJob(t, b.s)
+	if n := b.after(t, time.Minute); n != 2 || b.jobs[1] != ports.JobRetention {
+		t.Fatalf("jobs %v, want the pass once the other job has ended", b.jobs)
+	}
+}
+
+func TestARetentionPassThatRanAMomentAgoIsNotDue(t *testing.T) {
+	b := newTidyBox(t)
+	if err := os.WriteFile(filepath.Join(b.s.State, retentionStamp), []byte(`{"t": 1000000, "more": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.s.AfterUp(t.Context(), ports.RunAs{})
+	if n := b.after(t, 9*time.Minute); n != 0 {
+		t.Fatalf("jobs %v 9 minutes after the last pass", b.jobs)
+	}
+	if n := b.after(t, time.Minute); n != 1 {
+		t.Fatalf("%d passes 10 minutes after the last one", n)
+	}
+}
+
+func waitForJob(t *testing.T, s *Stopper) {
+	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); s.kicking.Load(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the ended pass still counts as running")
 		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, retentionStamp), []byte(`{"t": 999990, "more": false}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s.AfterUp(context.Background(), launch) // ran 10 s ago: not due
-	if got := starts.Load(); got != 1 {
-		t.Fatalf("%d starts, want none for a pass that is not due", got)
 	}
 }

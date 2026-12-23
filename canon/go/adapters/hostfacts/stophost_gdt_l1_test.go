@@ -21,6 +21,8 @@ type gdtL1Fg struct {
 
 func (g gdtL1Fg) ForegroundLive(context.Context) (bool, error) { return false, g.err }
 
+func (g gdtL1Fg) Starting(context.Context) (bool, error) { return false, g.err }
+
 func gdtL1Begin(b *stopBox) (ports.StopBegin, error) {
 	return b.stopper().Begin(context.Background(), ports.RunAs{Device: "d1", Solo: true}, ports.StopSpec{})
 }

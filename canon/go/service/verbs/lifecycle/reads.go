@@ -213,6 +213,11 @@ func (r *Reads) DeviceUp(ctx context.Context) (bool, error) {
 	})
 }
 
+// Starting is whether a device other than the background one is before its first picture, a warm pool's standby included.
+func (r *Reads) Starting(ctx context.Context) (bool, error) {
+	return r.anyLive(ctx, func(s *stored) bool { return starting(str(s.doc, "state")) })
+}
+
 func (r *Reads) anyLive(ctx context.Context, counts func(*stored) bool) (bool, error) {
 	all, err := r.load(ctx)
 	if err != nil {
