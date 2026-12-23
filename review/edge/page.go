@@ -128,6 +128,9 @@ func (s *server) pictures(c net.Conn, from *bufio.Reader, request *head) error {
 }
 
 func (t *tileLink) join(k *socket, talk bool) bool {
+	// the count over a token's pages and the place it gives are one step: two pages at once could both take the last place
+	t.server.joining.Lock()
+	defer t.server.joining.Unlock()
 	all := 0
 	t.server.viewers.Range(func(_, v any) bool {
 		if o, ok := v.(*tileLink); ok && o.auth == t.auth {
