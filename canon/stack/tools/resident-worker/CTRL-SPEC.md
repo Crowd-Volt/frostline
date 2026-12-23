@@ -115,9 +115,15 @@ Error codes: `busy`, `timeout`, `unavailable`, `no-session`, `session`, `usage`,
 - A request without `"v"` is version 1. The server answers version N and N-1, today 2 and 1. A version-1 request is answered
   in the version-1 shape.
 - A version outside that range closes the connection. The caller learns the server's version from `ping`, which in version 2
-  replies `{"session", "v", "epoch", "generation", "plan"}`. `plan` is the version of the "plan" method the server takes
-  (1). A server without the member was started before "plan" existed and closes the connection on it, so a caller does not
-  send one and says to stop the device and start it again (a relaunch keeps the supervisor).
+  replies `{"session", "v", "epoch", "generation", "plan", "facts"}`. `plan` is the version of the "plan" method the server
+  takes (1). A server without the member was started before "plan" existed and closes the connection on it, so a caller does
+  not send one and says to stop the device and start it again (a relaunch keeps the supervisor).
+- `facts` is the version of the request's optional `"session"` member the server takes (1); a server without it closes the
+  connection on that member. The member is what the core reads of this session's record as it sends the request:
+  `{"id", "state", "t_up", "generation", "context", "run"}`, those the record has. The server judges it as it judges the
+  record it asks the core for (`_session get`), and asks only when a request brings none or has waited more than 20 ms for its
+  work slot. Only the core can send one: holding the channel is the authentication. The core reads the record anew for every
+  request, so a fenced read's trailing ping sees a relaunch that began during the read.
 
 ## Version 2: the request-ID log (root ruling 17)
 

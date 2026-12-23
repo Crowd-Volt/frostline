@@ -32,6 +32,8 @@ type persistentConn struct {
 	// plans is whether the last ping on this connection said the server takes "plan". It is not part of the identity: the
 	// device broker rebuilds identities from its caller's members.
 	plans atomic.Bool
+	// facts is whether the last ping on this connection said the server takes the session's facts with a request.
+	facts atomic.Bool
 }
 
 // TakesPlans reports whether the server of this persistent client takes "plan", as of its last ping. One started before
@@ -40,12 +42,24 @@ func (c Client) TakesPlans() bool { return c.persistent != nil && c.persistent.p
 
 // pinged reads the identity a ping answered, and what the server said it takes.
 func (p *persistentConn) pinged(raw json.RawMessage) (err error) {
-	var says struct {
-		Plan uint8 `json:"plan"`
-	}
 	p.identity, err = decodeIdentity(raw)
-	p.plans.Store(err == nil && json.Unmarshal(raw, &says) == nil && says.Plan >= 1)
+	says := takesOf(raw)
+	p.plans.Store(err == nil && says.Plan >= 1)
+	p.facts.Store(err == nil && says.Facts >= 1)
 	return err
+}
+
+// takes is what a ping says the server takes beyond the protocol's first requests, each with its version.
+type takes struct {
+	Plan  uint8 `json:"plan"`
+	Facts uint8 `json:"facts"`
+}
+
+func takesOf(raw json.RawMessage) (says takes) {
+	if json.Unmarshal(raw, &says) != nil {
+		return takes{}
+	}
+	return says
 }
 
 // NewPersistent serializes exchanges on one authenticated connection. The
@@ -89,7 +103,7 @@ func (c Client) ConnectedIdentity(ctx context.Context) (Identity, error) {
 			return p.identity, nil
 		}
 		p.id++
-		raw, err := exchange(ctx, p.conn, p.id, "ping", json.RawMessage("{}"))
+		raw, err := exchange(ctx, p.conn, p.id, "ping", json.RawMessage("{}"), c.facts(ctx))
 		if err == nil {
 			err = p.pinged(raw)
 		}
@@ -178,7 +192,8 @@ func (c Client) connect(ctx context.Context) (bool, error) {
 	}
 	p.conn = conn
 	p.id = 1
-	raw, err := exchange(ctx, p.conn, p.id, "ping", json.RawMessage("{}"))
+	p.facts.Store(false) // what an earlier connection's server said is not this one's word
+	raw, err := exchange(ctx, p.conn, p.id, "ping", json.RawMessage("{}"), c.facts(ctx))
 	if err == nil {
 		err = p.pinged(raw)
 	}
@@ -194,7 +209,7 @@ func (c Client) persistentCall(ctx context.Context, limit time.Duration, method 
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return c.withPersistent(ctx, method, func(conn net.Conn, next func() uint64, _ bool) (json.RawMessage, error) {
-		return exchangeFrame(conn, next(), method, params)
+		return exchangeFrame(conn, next(), method, params, c.facts(ctx))
 	})
 }
 

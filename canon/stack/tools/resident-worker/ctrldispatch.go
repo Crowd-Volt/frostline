@@ -540,11 +540,14 @@ func (d *ctrlDevice) beforePublish(fr string, deadline time.Time, cancelled func
 	return nil
 }
 
-// dispatch runs one tree, look or tap call.
-func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadline time.Time, cancelled func() bool) (map[string]any, error) {
-	cur, err := d.readSession()
-	if err != nil {
-		return nil, err
+// dispatch runs one tree, look or tap call. session is the core's own word on the session's record, read as it sent the call:
+// only the core can send one here (the channel). Without it the record is asked for.
+func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, session map[string]any, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+	cur, err := session, error(nil)
+	if cur == nil {
+		if cur, err = d.readSession(); err != nil {
+			return nil, err
+		}
 	}
 	fd, gen, err := d.pin(cur)
 	if err != nil {

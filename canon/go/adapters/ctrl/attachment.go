@@ -23,7 +23,7 @@ func (c Client) AttachmentExchange(receive ReceiveAttachment) CaptureExchange {
 	return func(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, io.ReadCloser, error) {
 		var attachment io.ReadCloser
 		roundTrip := func(conn net.Conn, id uint64) (json.RawMessage, error) {
-			if sendErr := sendRequest(conn, id, method, params); sendErr != nil {
+			if sendErr := sendRequest(conn, id, method, params, c.facts(ctx)); sendErr != nil {
 				return nil, sendErr
 			}
 			var header [4]byte
