@@ -27,7 +27,7 @@ LIVE = Path(__file__).resolve().parents[1] / 'live' / 'live.py'
 # pr_check gives each job its own HOME, inside the check's 1 GB scratch: without this the standard library (race-built and plain)
 # is built again into it in every check. The account's own Go build cache is the one the Go gate fills (and pool_janitor.py trims).
 GOCACHE = os.environ.get('GOCACHE') or str(Path(pwd.getpwuid(os.getuid()).pw_dir) / '.cache/go-build')
-GO_ENV = {'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local', 'GOWORK': 'off', 'GOCACHE': GOCACHE}
+GO_ENV = {'GOFLAGS': '-mod=mod -trimpath', 'GOTOOLCHAIN': 'local', 'GOWORK': 'off', 'GOCACHE': GOCACHE}
 
 # The Go tests run one after another and take about 200 s of a pull request's check, so they are dealt to three tests that can run beside
 # each other. These are the seconds of the long ones, to deal them evenly; a test that is not here is dealt like any other.
