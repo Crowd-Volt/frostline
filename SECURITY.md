@@ -152,6 +152,10 @@ These are known and accepted for 0.1. Each one is a place where Frostline does n
   It still reaches the internet, other machines that the box reaches, and a container at the container's own address. It needs
   nftables, and without it such a launch is refused, never started open. Whoever starts a device for somebody else's app should
   always ask for it. Keep the box's firewall closed to what you do not mean to expose.
+  **One thing is refused to every device** (this needs nftables too): the addresses where a cloud answers any program of the
+  box as the box itself, such as `169.254.169.254`. The app's connection is refused at once. A device that is up while an
+  update brings this rule is refused them within 30 seconds, and a connection it has open there ends. One that release 0.2.0
+  started keeps them until its next start.
 - **No boundary between processes of one account.** The namespace service starts a device's processes for any process of the
   calling account. A sandbox that runs as your account and can reach `/run/frostline-nsd/nsd.sock` does not confine what it asks
   Frostline to start. Do not rely on such a sandbox to hold back code that runs as you.
