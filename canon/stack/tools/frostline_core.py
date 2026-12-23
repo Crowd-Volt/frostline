@@ -2046,9 +2046,10 @@ def _is_at(fd, path) -> bool:
 _GIVEN_AHEAD = 3600 * 10**9
 
 
-def _mark_given(fd, locked=True):
+def _mark_given(fd: int, locked: bool = True) -> None:
     """Mark the copy open as FD as given to a launch, for _take_copy, which cannot see a lock that was let go again: the time of its folder,
-    later than any before. An hour ahead without LOCKED, as nothing else shows that launch until its session names the copy. appstore.HoldCopy marks in the same way."""
+    later than any before. An hour ahead without LOCKED, as nothing else shows that launch until its session names the copy.
+    appstore.HoldCopy marks in the same way."""
     given = max(time.time_ns() + (0 if locked else _GIVEN_AHEAD), os.fstat(fd).st_mtime_ns + 1)
     with contextlib.suppress(OSError):   # a copy of another account: that one's cleanup sees the lock alone
         os.utime(fd, ns=(given, given))
@@ -2345,7 +2346,7 @@ def _session_app_dirs():
     return out
 
 
-def _file_bytes(p) -> int:
+def _file_bytes(p: Path) -> int:
     n = 0
     for q in p.rglob('*'):
         try:
@@ -2356,9 +2357,10 @@ def _file_bytes(p) -> int:
     return n
 
 
-def _take_copy(d, needed) -> int | None:
+def _take_copy(d: Path, needed: Callable[[], bool]) -> int | None:
     """Remove the finished copy at D and answer the bytes that went. None when it stays: a launch was given it (_hold_copy), its device is
-    between a down and its next up (appstore.HoldCopy), or NEEDED says that a session has it. NEEDED asks the core, whose answer can take longer than a launch waits for this lock. So it is asked with
+    between a down and its next up (appstore.HoldCopy), or NEEDED says that a session has it. NEEDED asks the core, whose answer can take
+    longer than a launch waits for this lock. So it is asked with
     nothing locked, and a launch that was given the copy meanwhile is known by its mark, whether it still holds it or has ended."""
     fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -2369,7 +2371,7 @@ def _take_copy(d, needed) -> int | None:
             return None
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-        def same(path):
+        def same(path: Path) -> bool:
             return _is_at(fd, path) and os.fstat(fd).st_mtime_ns == given
 
         if not same(d):
