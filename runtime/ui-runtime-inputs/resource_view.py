@@ -539,6 +539,16 @@ PANE_ROOTS = ('System/Library/PreferenceBundles', 'System/Cryptexes/App/System/L
 PANE_BUNDLES_ON = os.environ.get('FROSTLINE_VIEW_PREF_BUNDLES', '1') != '0'
 
 
+def switched_off():
+    """The kill switches of this file that are thrown. Each changes the plan or the view, so each is part of the name that a kept one gets (run.py,
+    base_layer_cache.cached_plan): else a first start with a switch would leave its plan and its view to every later start. As a rule none."""
+    said = os.environ.get
+    return [name for name, on in (
+        ('module_dirs', MODULE_DIRS_ON), ('asset_data', ASSET_DATA_ON), ('inroot_links', INROOT_LINKS_ON), ('pref_bundles', PANE_BUNDLES_ON),
+        ('ci_plugins', said('FROSTLINE_VIEW_CI_PLUGINS') != '0'), ('small_copies', said('FROSTLINE_VIEW_COPY_ALL') != '1'),
+        ('resource_dir_escape', said('FROSTLINE_VIEW_RESOURCE_DIR_ESCAPE') != '0'), ('sibling_copy', said('FROSTLINE_VIEW_SIBLING_COPY') != '0')) if not on]
+
+
 def _pane_bundle(rel):   # a .bundle below a PANE_ROOTS folder with no .bundle between
     return rel.endswith('.bundle') and any(rel.startswith(t + '/') and not any(
         p.endswith('.bundle') for p in PurePosixPath(rel[len(t) + 1:]).parent.parts) for t in PANE_ROOTS)
