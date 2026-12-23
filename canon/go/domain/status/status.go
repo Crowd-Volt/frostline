@@ -588,6 +588,7 @@ type Result struct {
 	RemainNote   string                     `json:"remaining_note,omitempty"`
 	State        string                     `json:"state"`
 	Profile      string                     `json:"profile,omitempty"`
+	Navigation   string                     `json:"navigation,omitempty"` // InstantNavigation, only on such a device
 	Device       string                     `json:"device,omitempty"`
 	Session      json.RawMessage            `json:"session,omitempty"`
 	Variant      json.RawMessage            `json:"variant,omitempty"`
@@ -609,6 +610,18 @@ type Result struct {
 	LimitsPart   bool                       `json:"limits_partial,omitempty"`
 	LimitsGuest  bool                       `json:"limits_guest_partial,omitempty"`
 	OK           bool                       `json:"ok"`
+}
+
+// InstantNavigation is what every answer about a device started with `up --instant-navigation` says under "navigation", so nobody
+// takes its pushes for real motion; capture.py writes the same words into a take's summary.json (test_instant_navigation).
+const InstantNavigation = "instant: pushes, pops and zooms land at once (up --instant-navigation), which is not the motion a phone shows"
+
+// Navigation is InstantNavigation for such a device's variant, else "".
+func Navigation(variant string) string {
+	if slices.Contains(strings.Split(variant, "+"), "instantnav") {
+		return InstantNavigation
+	}
+	return ""
 }
 
 // Unclaimed is the answer for a member's unclaimed, non-default device (status.py's early return).
@@ -664,7 +677,7 @@ func Build(in *Inputs) Result {
 	if slices.Contains(strings.Split(nonEmpty(s.Variant), "+"), "lean") {
 		profile = "lean"
 	}
-	out := Result{OK: true, Session: id, State: shown, Run: &run, Variant: variant, Profile: profile, Alive: &alive,
+	out := Result{OK: true, Session: id, State: shown, Run: &run, Variant: variant, Profile: profile, Navigation: Navigation(nonEmpty(s.Variant)), Alive: &alive,
 		Reason: orNull(s.Reason), ReadyBy: orNull(s.ReadyBy), Device: in.Device, Label: json.RawMessage("null")}
 	if eff.Failure != nil { // a failed answer always says why
 		out.Reason = eff.Failure.Reason()

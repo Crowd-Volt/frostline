@@ -14,10 +14,19 @@
 #include <notify.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define FL_BACKLIGHT_NAME "com.apple.backboardd.backlight.changed"
-#define FL_BACKLIGHT_ON 100
 #define FL_BLANKED_NAME "com.apple.springboard.hasBlankedScreen"
+
+// The level of a screen that is on. `up --instant-navigation` keeps it at 0 for the whole run (launch.py sets the variable in the app
+// only), so UIKit lands its own pushes, pops and zooms at once. Only this level says dark: the lock names stay as they are, so the
+// device is not locked.
+static inline uint64_t fl_backlight_on(void) {
+    const char *instant = getenv("FROSTLINE_INSTANT_NAVIGATION");
+    return instant && !strcmp(instant, "1") ? 0 : 100;
+}
 
 static int fl_backlight_token = -1;   // the app's one registration, main queue only. Never cancelled: it keeps the state
 
@@ -53,8 +62,8 @@ static inline void fl_backlight_app_started(void) {
     uint64_t was = 0;
     uint32_t status = fl_backlight_hold();
     if (status == NOTIFY_STATUS_OK) status = notify_get_state(fl_backlight_token, &was);
-    int set = status == NOTIFY_STATUS_OK && was == 0 && !fl_screen_blanked();
-    if (set) status = fl_backlight_set(FL_BACKLIGHT_ON);
-    fprintf(stderr, "frostline-backlight level=%d was=%d status=%u\n", set ? FL_BACKLIGHT_ON : (int)was, (int)was, status);
+    int on = (int)fl_backlight_on(), set = status == NOTIFY_STATUS_OK && on && was == 0 && !fl_screen_blanked();
+    if (set) status = fl_backlight_set((uint64_t)on);
+    fprintf(stderr, "frostline-backlight level=%d was=%d status=%u\n", set ? on : (int)was, (int)was, status);
 }
 #endif

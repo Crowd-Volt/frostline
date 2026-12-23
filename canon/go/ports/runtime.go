@@ -115,6 +115,8 @@ type BootSpec struct {
 	Variant         *string  `json:"variant,omitempty"`
 	// Runtime is the setup key of the opt-in runtime `up --runtime` admitted (the launch's runtime.<key> token); nil: the default.
 	Runtime *string `json:"runtime,omitempty"`
+	// InstantNavigation keeps the backlight level at 0, so pushes, pops and zooms land at once (the launch's instantnav token).
+	InstantNavigation *bool `json:"instant_navigation,omitempty"`
 	// Launch is the launch token of the agent session's claim this launch settles, which the runtime writes into the run's record
 	// (#2089); the core sets it, never a caller's words, and "" is none.
 	Launch string `json:"launch,omitempty"`

@@ -1186,6 +1186,37 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.publish(during=during)[0], 0)
         self.assertEqual(free, [False])
 
+    def test_a_state_on_another_mount_than_the_store_keeps_its_keys_and_fails_nothing(
+        self,
+    ) -> None:
+        """a rename across mounts is EXDEV, with two devices (a store on a tmpfs) and with one (binds): the install went on to
+        `publish`, which ended it with an error although every view and cache works where it is"""
+        real = S.mount_id
+
+        def mount_id(fd: int) -> str:
+            away = os.readlink(f"/proc/self/fd/{fd}").startswith(str(self.state))
+            return "away" if away else real(fd)
+
+        with mock.patch.object(S, "mount_id", mount_id):
+            rc, report = self.publish()
+        self.assertEqual((rc, report["refused"], report["published"]), (0, {}, []))
+        keys = {"protected/dyld/" + self.OLD, "protected/dyld/" + self.NEW}
+        self.assertEqual(set(report["kept"]), keys | {"protected/views/" + self.VIEW})
+        for key, why in report["kept"].items():
+            self.assertIn("another file system or mount", why)
+            self.assertEqual(os.stat(self.state / key).st_uid, self.ACCOUNT)
+            self.assertFalse(self.published(key).exists())
+
+    def test_the_mount_of_a_folder_is_the_kernels(self) -> None:
+        with scratch() as d:
+            for a, b, same in ((d, d, True), (d, Path("/proc"), False)):
+                fds = [os.open(p, S.DIRFLAGS) for p in (a, b)]
+                try:
+                    self.assertEqual(S.mount_id(fds[0]) == S.mount_id(fds[1]), same)
+                finally:
+                    for fd in fds:
+                        os.close(fd)
+
     def test_an_unsafe_key_is_refused_and_the_keys_that_share_nothing_with_it_publish(
         self,
     ) -> None:
