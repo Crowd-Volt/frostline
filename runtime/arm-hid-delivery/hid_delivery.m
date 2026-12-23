@@ -31,6 +31,7 @@ static unsigned cv_tolerant_log_count;
                                    senderDescriptor:(BKSHIDEventSenderDescriptor *)sender;
 - (NSString *)resolutionDescriptionForKeyCommand:(BKSHIDEventKeyCommand *)command
                               senderDescriptor:(BKSHIDEventSenderDescriptor *)sender;
+- (BOOL)authenticationMessage:(id)message matchesDeferringNamespacePredicate:(id)predicate;   /* builds 24B8117 and 24C64 only */
 @end
 @interface NSObject (CVHIDPinnedAPI)
 + (id)currentContext;
@@ -182,7 +183,11 @@ static NSData *peerAudit(id connection) {
         if(!m.types || strcmp(m.types,types[i]))return EPROTO;
     }
     unsigned count=0;struct objc_method_description *methods=protocol_copyMethodDescriptionList(server,YES,YES,&count);
-    free(methods);if(count!=6)return EPROTO;
+    free(methods);
+    /* 24B8117 and 24C64 have these six and one more (READ, the same in both): six, or exactly those seven */
+    struct objc_method_description match=protocol_getMethodDescription(server,
+        @selector(authenticationMessage:matchesDeferringNamespacePredicate:),YES,YES);
+    if(count!=6 && !(count==7 && match.types && !strcmp(match.types,"B32@0:8@16@24")))return EPROTO;
     methods=protocol_copyMethodDescriptionList(client,YES,YES,&count);free(methods);if(count)return EPROTO;
     Class bs=objc_getClass("BSServiceConnection"),iface=objc_getClass("BSMutableServiceInterface");
     if(!signature(bs,@selector(currentContext),"@16@0:8") ||
@@ -369,6 +374,10 @@ static NSData *peerAudit(id connection) {
 #else
     [self refuse:_cmd argument:transaction];
 #endif
+}
+/* An authentication message is signed by the event system's own server. This provider signs none, so none is ever a match. */
+- (BOOL)authenticationMessage:(id)message matchesDeferringNamespacePredicate:(id)predicate {
+    (void)message;(void)predicate;return NO;
 }
 #if CV_HID_TOLERANT
 /* lab 3 0177: diagnostic description queries answer an empty description and
