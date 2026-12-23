@@ -180,6 +180,7 @@ class PinsFile(Box):
         stamp = json.loads((self.root / GC.AUTO_STAMP).read_text())
         self.assertLess(abs(stamp['t'] - time.time()), 60)
         self.assertIn(str(self.file), stamp['last']['error'])
+        self.assertFalse(stamp['more'], 'the core would try again a minute later')
         self.file.write_text('[]')
         self.assertTrue(F.auto_gc()['ran'], 'the file is mended: a launch on a full disk gets its records back')
         self.assertFalse(F.auto_gc()['ran'], 'the usual wait')
