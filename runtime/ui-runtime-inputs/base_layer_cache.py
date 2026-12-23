@@ -172,7 +172,7 @@ class _Share:
         elif self.looked + self.LOOK_S <= now < self.end:
             self.looked = now
             waited = now - self.since - (self.ran() - self.ran_before) - self.rested
-            rest = waited * (1 / self.share - 1) - self.rested
+            rest = min(waited * (1 / self.share - 1) - self.rested, self.end - now)   # one long wait must not rest past the end
             if rest >= self.REST_S:
                 self.sleep(rest)
                 self.rested += self.clock() - now
@@ -1098,8 +1098,9 @@ CUSTODY_CHECK_DELAY_S = 120.0    # delay before starting a due background walk (
 # (2 of 2); with the share it took one in twenty, and the first picture came after 46 to 48 s (4 of 4; 44 and 45 s with no walk at all).
 # Nice 19 and the idle I/O class do not help there, a limit counts every read alike. With nothing in memory a walk on such a
 # disk now needs a phone that stays up for about 13 minutes (INFERRED: 6 times the 127 s of the serial walk above) instead of 2. When the
-# phone ends sooner, the next one's walk passes what is still in memory at full speed, so it gets further. After 20 minutes it is unslowed,
-# so that it ends within fingerprint()'s 30: a record whose checks never end is dropped.
+# phone ends sooner, the next one's walk passes what is still in memory at full speed, so it gets further. After 20 minutes it is unslowed.
+# So a walk that waits for the disk for up to 800 s in all ends within fingerprint()'s 30 minutes (unslowed: 1800 s); a longer one is
+# stopped there, and a record whose checks never end is dropped.
 RECHECK_SHARE = (1 / 6, 1200.0)
 # Launch-length-independent bound: if no full verification has completed within CUSTODY_SYNC_MAX_AGE_S (6 h),
 # custody_verify refuses the fast path at launch start and runs a synchronous full verification before admitting it.

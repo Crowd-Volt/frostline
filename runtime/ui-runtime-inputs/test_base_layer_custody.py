@@ -1592,6 +1592,17 @@ class DueCheckMakesWayTests(unittest.TestCase):
         share.take()
         self.assertEqual(clock.slept, 0.0)
 
+    def test_one_long_wait_does_not_make_it_rest_past_its_time(self):
+        clock = _Clock()
+        clock.ran = 0.0
+        share = self.slowed(clock, seconds=1200.0)
+        clock.now += 300.0   # a machine that was stopped, a disk that hung: five times that is 1500 s
+        share.take()
+        self.assertAlmostEqual(clock.slept, 900.0, delta=0.05)   # up to the end of its 1200 s, no further
+        clock.now += 100.0
+        share.take()
+        self.assertAlmostEqual(clock.slept, 900.0, delta=0.05)
+
     def test_a_slowed_walk_gives_the_same_digest_and_slows_every_part_of_the_walk(self):
         root, real, waits = self.layer / 'RuntimeRoot', blc._entry_line, 0.003
         plain = blc.walk_digest(root, processes=1)
