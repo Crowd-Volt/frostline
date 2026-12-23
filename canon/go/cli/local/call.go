@@ -117,7 +117,7 @@ func (c Client) dial(ctx context.Context, said io.Writer, interrupts <-chan os.S
 
 // afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
 func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
-	stuck := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the installer again (it resumes)",
+	stuck := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the same install command again (it resumes)",
 		since.Local().Format("15:04"), ErrSwitching)
 	if c.unfinished(since) {
 		return nil, stuck
