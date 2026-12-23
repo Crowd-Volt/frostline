@@ -118,7 +118,7 @@ func (s *Step) nested(line string) {
 	if !colon {
 		return
 	}
-	value := scalar(rest)
+	key, value := scalar(key), scalar(rest)
 	switch {
 	case s.Cmd == "takeScreenshot" && s.Shot == "" && (key == "path" || key == "name"):
 		s.Shot = value
@@ -127,7 +127,7 @@ func (s *Step) nested(line string) {
 	case s.Cmd == "launchApp" && key == "appId":
 		s.app = value
 	case s.Cmd == "launchApp" && key == "stopApp":
-		s.keeps = value == "false"
+		s.keeps = value != "true" // YAML has many words for false: no, off, 0, nothing at all
 	case s.Cmd == "extendedWaitUntil" && key == "optional":
 		s.optional = value == "true"
 	case s.Cmd == "extendedWaitUntil" && s.Assert == "" && (key == "visible" || (key == "text" && s.under == "visible")):

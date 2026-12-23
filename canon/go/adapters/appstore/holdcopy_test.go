@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,6 +106,60 @@ func TestHoldCopyHoldsTheVeryCopyAgainstTheCleanup(t *testing.T) {
 		t.Fatalf("held %v, and the cleanup would take the new copy", ok)
 	}
 	release()
+}
+
+// The cleanup asks the core with nothing locked. It knows a copy that was given to a launch meanwhile by the time of its folder, the same
+// way from both sides: later than before, and an hour ahead when the lock is somebody else's (test_one_copy has what the cleanup makes of it).
+func TestACopyThatIsHeldIsMarked(t *testing.T) {
+	core, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "tools", "frostline_core.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("\n_GIVEN_AHEAD = %d * 10**9\n", int(givenAhead.Seconds())); !strings.Contains(string(core), want) {
+		t.Fatalf("frostline_core.py has another time than %q", want)
+	}
+	s := testStore(t)
+	dir := filepath.Join(s.State, "frostline-apps", "com.example.demo-0123456789ab")
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "receipt.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("{}"))
+	marked := func() time.Time {
+		t.Helper()
+		release, ok := s.HoldCopy(t.Context(), dir, hex.EncodeToString(sum[:]))
+		if !ok {
+			t.Fatal("not held")
+		}
+		release()
+		info, statErr := os.Stat(dir)
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		return info.ModTime()
+	}
+	began := time.Now()
+	one := marked()
+	if one.Before(began.Add(-time.Millisecond)) || time.Since(one) < 0 {
+		t.Fatalf("marked %v at %v", one, began)
+	}
+	if two := marked(); !two.After(one) {
+		t.Fatalf("%v, then %v", one, two)
+	}
+	app, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0) // it locks its own folder
+	if err != nil || unix.Flock(app, unix.LOCK_EX|unix.LOCK_NB) != nil {
+		t.Fatal("no lock")
+	}
+	ahead := marked()
+	_ = unix.Close(app)
+	if left := time.Until(ahead); left < givenAhead-time.Minute || left > givenAhead {
+		t.Fatalf("%v ahead", left)
+	}
+	if later := marked(); !later.After(ahead) {
+		t.Fatalf("a launch with the lock takes the mark back: %v, then %v", ahead, later)
+	}
 }
 
 // A copy that was taken away and made again since it was opened is another folder, with a lock of its own.

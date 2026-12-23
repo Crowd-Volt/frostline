@@ -20,15 +20,15 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		busy  = "Runner is already running on device mia-1."
 	)
 	for name, tc := range map[string]struct {
-		device             string // "mia-1" for ""
-		words              string // of the call, `{"target":"Runner"}` for ""
-		byFolder           bool   // the call gave a folder, which was filed at the app's path
-		filed, sig         string // what is filed now: mine, with sigNow, for ""
-		state, variant     string // of the session
-		refused            string // the class of the refusal, "busy" for ""
-		script             bool   // a script's call: it is answered `already`
-		want               string
-		ownPath, ownBundle string
+		device         string // "mia-1" for ""
+		words          string // of the call, `{"target":"Runner"}` for ""
+		filed, sig     string // what is filed now: mine, with sigNow, for ""
+		state, variant string // of the session
+		refused        string // the class of the refusal, "busy" for ""
+		want           string
+		ownPath        string // where the app came from, the registry for ""
+		byFolder       bool   // the call gave a folder, which was filed at the app's path
+		script         bool   // a script's call: it is answered `already`
 	}{
 		"by its name":                {want: again},
 		"by its folder":              {words: `{"target":"/home/mia/build/App.app"}`, byFolder: true, want: again},

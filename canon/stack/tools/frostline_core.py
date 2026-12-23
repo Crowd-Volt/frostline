@@ -2043,6 +2043,18 @@ def _is_at(fd, path) -> bool:
         return False
 
 
+_GIVEN_AHEAD = 3600 * 10**9
+
+
+def _mark_given(fd: int, locked: bool = True) -> None:
+    """Mark the copy open as FD as given to a launch, for _take_copy, which cannot see a lock that was let go again: the time of its folder,
+    later than any before. An hour ahead without LOCKED, as nothing else shows that launch until its session names the copy.
+    appstore.HoldCopy marks in the same way."""
+    given = max(time.time_ns() + (0 if locked else _GIVEN_AHEAD), os.fstat(fd).st_mtime_ns + 1)
+    with contextlib.suppress(OSError):   # a copy of another account: that one's cleanup sees the lock alone
+        os.utime(fd, ns=(given, given))
+
+
 def _hold_copy(d, digest) -> bool:
     """Hold the copy at D against prune_staged until this launch step ends: by then its session's record names it. False when the
     cleanup, or a launch of an older kit, took it away first."""
@@ -2058,10 +2070,13 @@ def _hold_copy(d, digest) -> bool:
             locked = True
         except BlockingIOError:
             locked = False
+        mine = locked or time.monotonic() > until   # a lock that stays is not a cleanup's: an app can lock its own folder
+        if mine:   # marked, then looked at: a cleanup moves it, then looks at the mark
+            _mark_given(fd, locked)
         if not _is_at(fd, d) or not holds(Path(d), digest):   # a cleanup that has it locked moves it away at once
             os.close(fd)
             return False
-        if locked or time.monotonic() > until:   # a lock that stays is not a cleanup's (an app can lock its own folder), and keeps one off too
+        if mine:
             break
         time.sleep(0.01)
     if str(d) in _HELD:
@@ -2098,21 +2113,20 @@ def _stage_own(path: str | Path, copy: tuple[str, str], staging: Path | None) ->
     from frostline_appstage import own_copy
     from frostline_appstage import stage_app as stage
 
-    def ident() -> tuple[int, int] | None:
-        try:
-            m = os.stat(copy[0])   # a swap is two renames: another folder, or this one renamed
-        except OSError:
-            return None
-        return m.st_ino, m.st_ctime_ns
+    fd = None
+    with contextlib.suppress(OSError):   # it is gone: own_copy says so
+        fd = os.open(copy[0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)   # before the receipt is read, so that no swap goes unseen after it
+    try:
+        d, receipt = own_copy(APPS, copy, Fail)
+        if staging is None and d.name.endswith('-' + copy[1][:12]):
+            return d, copy[1], receipt
 
-    was = ident()   # before the receipt is read, so that no swap goes unseen after it
-    d, receipt = own_copy(APPS, copy, Fail)
-    if staging is None and d.name.endswith('-' + copy[1][:12]):
-        return d, copy[1], receipt
-
-    remove = rmtree_staged if staging is None else (lambda path: rmtree_staged(path, private=True))
-    return stage(path, staging or APPS, _verdict_helper() if staging is None else None, remove, Fail,
-                 d / 'expanded' / receipt['app_name'], lambda: ident() == was)
+        remove = rmtree_staged if staging is None else (lambda path: rmtree_staged(path, private=True))
+        return stage(path, staging or APPS, _verdict_helper() if staging is None else None, remove, Fail,
+                     d / 'expanded' / receipt['app_name'], lambda: fd is not None and _is_at(fd, copy[0]))   # open, so its inode is no other folder's
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _force_rmtree(root):
@@ -2328,18 +2342,63 @@ def _session_app_dirs():
     for _, x in _sessions_reserving():   # with the ones whose supervisor has not named itself yet
         d = (x.get('app') or {}).get('dir')
         if d:
-            out.add(str(Path(d)))
+            out.add(os.path.realpath(d))   # the state folder can have two names
     return out
+
+
+def _file_bytes(p: Path) -> int:
+    n = 0
+    for q in p.rglob('*'):
+        try:
+            if q.is_file() and not q.is_symlink():
+                n += q.stat().st_size
+        except OSError:
+            pass
+    return n
+
+
+def _take_copy(d: Path, needed: Callable[[], bool]) -> int | None:
+    """Remove the finished copy at D and answer the bytes that went. None when it stays: a launch was given it (_hold_copy), its device is
+    between a down and its next up (appstore.HoldCopy), or NEEDED says that a session has it. NEEDED asks the core, whose answer can take
+    longer than a launch waits for this lock. So it is asked with
+    nothing locked, and a launch that was given the copy meanwhile is known by its mark, whether it still holds it or has ended."""
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # whoever was given it before has ended: its session is there to be asked for
+        given = os.fstat(fd).st_mtime_ns
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        if 0 < given - time.time_ns() <= _GIVEN_AHEAD or needed():
+            return None
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def same(path: Path) -> bool:
+            return _is_at(fd, path) and os.fstat(fd).st_mtime_ns == given
+
+        if not same(d):
+            return None
+        tmp = APPS / ('.prune-%s-%d' % (d.name, os.getpid()))
+        os.rename(d, tmp)
+        if not same(tmp):   # between the two lines: swapped for another, or given to a launch that went on without the lock
+            with contextlib.suppress(OSError):   # made again by now: then _sweep_unfinished takes this one
+                os.rename(tmp, d)
+            return None
+        n = _file_bytes(tmp)
+        _force_rmtree(tmp)
+        return n
+    except BlockingIOError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def prune_staged(bid=None, keep=2, also_keep=()):
     """lab 4 L4-0140 (contract §4c step 6): content-addressed staged copies (APPS/<bid>-<d12>) are never deleted, and each `up`
-    of a new build adds one (build stream: 32 dirs, 205 MB after ~3 h). Keep the newest KEEP per bundle id and every dir a live
+    of a new build adds one (build stream: 32 dirs, 205 MB after ~3 h). Keep the KEEP last given to a launch per bundle id and every dir a live
     session uses or a launch holds (locked); live slots (APPS/<bid>-live-<device>) are kept while their device has a live session.
     What ended launches left unfinished goes too, whatever its app (_sweep_unfinished). Then the kept LaunchServices stores
     (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the newest KEEP per app path. Returns counts; errors are counted, never raised."""
     import shutil
-    used = _session_app_dirs() | {str(Path(x)) for x in also_keep}
+    used = _session_app_dirs() | {os.path.realpath(x) for x in also_keep}
     out = {'staged_removed': 0, 'lsd_removed': 0, 'bytes': 0, 'errors': 0}
     _sweep_unfinished()
     groups = {}
@@ -2357,38 +2416,19 @@ def prune_staged(bid=None, keep=2, also_keep=()):
             groups.setdefault(m.group(1), []).append((d.stat().st_mtime, d))
         except OSError:
             pass
-    def du(p):
-        n = 0
-        for q in p.rglob('*'):
-            try:
-                if q.is_file() and not q.is_symlink():
-                    n += q.stat().st_size
-            except OSError:
-                pass
-        return n
     for _, ds in groups.items():
         for _, d in sorted(ds, reverse=True)[keep:]:
-            if str(d) in used:
+            here = os.path.realpath(d)
+            if here in used:
                 continue
-            fd = None
             try:
-                fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # held: a launch was given it (_hold_copy), or its device is between a down and its next up (appstore.HoldCopy)
-                if not _is_at(fd, d) or str(d) in _session_app_dirs():   # and one that has let go since USED was read has a session by now
-                    continue
-                tmp = APPS / ('.prune-%s-%d' % (d.name, os.getpid()))
-                os.rename(d, tmp)
-                n = du(tmp)
-                _force_rmtree(tmp)
-                out['staged_removed'] += 1
-                out['bytes'] += n
-            except BlockingIOError:
-                continue
+                n = _take_copy(d, lambda here=here: here in _session_app_dirs())   # one that has let go since USED was read has a session by now
             except OSError:
                 out['errors'] += 1
-            finally:
-                if fd is not None:
-                    os.close(fd)
+                continue
+            if n is not None:
+                out['staged_removed'] += 1
+                out['bytes'] += n
     try:
         store = Path(FC.protected_dir(CFG, 'lsd-store'))
         by_app = {}
@@ -2403,7 +2443,7 @@ def prune_staged(bid=None, keep=2, also_keep=()):
             for i, (_, d) in enumerate(sorted(ds, reverse=True)):
                 if gone or i >= keep:
                     try:
-                        n = du(d)
+                        n = _file_bytes(d)
                         shutil.rmtree(d)
                         out['lsd_removed'] += 1
                         out['bytes'] += n

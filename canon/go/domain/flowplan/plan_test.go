@@ -2,15 +2,16 @@ package flowplan
 
 import (
 	"embed"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-// flows are the two review flows the tests read (the domain opens no files).
+// flows are the review flows and the spellings of launchApp the tests read (the domain opens no files).
 //
-//go:embed testdata/*.yaml
+//go:embed testdata/*.yaml testdata/launch.json
 var flows embed.FS
 
 func read(t *testing.T, name string) *Plan {
@@ -97,6 +98,35 @@ func TestCutDropsOnlyAPlainLeadingLaunch(t *testing.T) {
 	cut, dropped = cleared.Cut(3, true)
 	if q, err := Read(cut); err != nil || q == nil || dropped || len(q.Steps) != 3 {
 		t.Fatalf("dropped a launch with options:\n%s", cut)
+	}
+}
+
+// The plan says "anew" only where the flow engine starts the app anew, however the step is written: else a device would be given another build
+// under a flow that wanted to go on with the running app. Where it is not sure it says no, and the answer names the build that is kept.
+// tests/test_flow_launch_spellings.py asks the engine about the same rows.
+func TestAFlowStartsTheAppAnewWhereTheEngineDoes(t *testing.T) {
+	raw, err := flows.ReadFile("testdata/launch.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Step         string
+		Engine, Plan bool
+	}
+	if err = json.Unmarshal(raw, &rows); err != nil || len(rows) < 30 {
+		t.Fatalf("%d rows, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		if row.Plan && !row.Engine {
+			t.Errorf("%q: the row lets the plan say anew where the engine keeps the app", row.Step)
+		}
+		p, readErr := Read("appId: dev.test.mine\n---\n" + row.Step + "\n- tapOn: A\n")
+		if readErr != nil {
+			t.Fatalf("%q: %v", row.Step, readErr)
+		}
+		if got := p.StartsAnew("dev.test.mine"); got != row.Plan {
+			t.Errorf("%q: %v", row.Step, got)
+		}
 	}
 }
 

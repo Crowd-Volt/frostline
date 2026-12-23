@@ -49,12 +49,36 @@ func (s Store) holdOnce(ctx context.Context, dir, receipt string) (release func(
 		}
 		return false, nil
 	})
-	// a lock that stays is not the cleanup's (an app can lock its own folder), and keeps the cleanup away too
+	if !errors.Is(err, os.ErrNotExist) { // a lock that stays is not the cleanup's: an app can lock its own folder
+		markGiven(fd, err == nil) // marked, then looked at: the cleanup moves it, then looks at the mark
+	}
 	if errors.Is(err, os.ErrNotExist) || !there() {
 		closeFD(fd)
 		return nil, false
 	}
 	return func() { closeFD(fd) }, true
+}
+
+// givenAhead is how far a mark lies ahead when the lock is somebody else's (frostline_core._GIVEN_AHEAD).
+const givenAhead = time.Hour
+
+// markGiven marks the copy open as fd as given to a launch (frostline_core._mark_given): the time of its folder, later than any before. The
+// cleanup asks the core with nothing locked, and knows by the mark that the copy was given out meanwhile. A copy that cannot be marked is
+// another account's, whose cleanup sees the lock alone.
+func markGiven(fd int, locked bool) {
+	var was unix.Stat_t
+	if unix.Fstat(fd, &was) != nil {
+		return
+	}
+	given := time.Now()
+	if !locked {
+		given = given.Add(givenAhead)
+	}
+	if last := time.Unix(was.Mtim.Unix()).Add(time.Microsecond); given.Before(last) {
+		given = last
+	}
+	tv := unix.NsecToTimeval(given.UnixNano())
+	_ = unix.Futimes(fd, []unix.Timeval{tv, tv})
 }
 
 // holdWait and holdEvery are how long, and how often, a hold asks for a lock that somebody else has.
