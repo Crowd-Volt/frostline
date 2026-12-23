@@ -727,8 +727,8 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
 }
 
 /* DisplayHost's own requests, answered in place. The render server is in this process and asks this server for the memory of every
- * picture an app takes of a view: create, attributes, lock, unlock, about a dozen synchronous messages, each through the kernel layer to
- * a thread of the same process and back. MEASURED (26.5): about 8 of the 12 ms the app waits for the picture a navigation bar takes of
+ * picture an app takes of a view: create, attributes, lock, unlock: 13 synchronous messages, each through the kernel layer to a thread
+ * of the same process and back. MEASURED (26.5): about 8 of the 12 ms the app waits for the picture a navigation bar takes of
  * itself at each push and pop; drawing it takes 0.2 ms. The framework's two calls that wait for an answer (the create or lookup, and
  * every other method) come here instead. The request runs on the server queue, in turn with every other process's, on the framework's own
  * connection to this server, so its references, holders, use counts and refusals are the ones the message would have made; only the trip
