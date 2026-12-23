@@ -109,8 +109,8 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 ```
 
 - **`forward`** is needed because a device has its own `localhost`. The app's requests to `localhost:PORT` go to `127.0.0.1:PORT` on
-  the runner, for each port you name. The job starts the servers before the action. **Kit 0.2.0 cannot map the app's
-  `localhost`.** With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
+  the runner, for each port you name. The job starts the servers before the action. **Release 0.2.0 cannot map the
+  app's `localhost`** (0.3.0 can). With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
   the app must be built to ask there.
 - **`before-flow`** runs before each run of a flow: the base's, the head's, and a second try of either. Without it, what the base's
   run did (a notification it read, a post it sent) is still there when the head runs, and shows as a change.
