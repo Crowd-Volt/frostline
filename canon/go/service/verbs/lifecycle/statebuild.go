@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"frostline/api/wire"
@@ -105,8 +107,14 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 	}
 	name, _ := relOf(h.AppsDir, own.Path)
 	runs := device + " runs build " + shortSignature(own.Signature) + " of " + name + ", and " + shortSignature(filed) + " is filed now"
-	if step < 1 || plan.Steps[0].Cmd != "launchApp" || h.State.Relaunch == nil {
-		took.NewerBuild = runs + "; to start that one: frostline --device " + device + " relaunch --app " + lifecycle.ShellQuote(name)
+	again := "; to start that one: frostline --device " + device + " down, then this up again"
+	tokens := strings.Split(str(r.doc, "variant"), "+")
+	dev := slices.Contains(tokens, "device") || slices.Contains(tokens, "services")
+	if step < 1 || !plan.StartsAnew(own.Bundle) || h.State.Relaunch == nil {
+		if dev {
+			again = "; to start that one: frostline --device " + device + " relaunch --app " + lifecycle.ShellQuote(name)
+		}
+		took.NewerBuild = runs + again
 		return false, nil
 	}
 	own.Filed = now.Build
@@ -115,9 +123,11 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 	case f == nil:
 		took.NewerBuild = device + " ran build " + shortSignature(own.Signature) + " of " + name + "; started " + shortSignature(filed) + ", which is filed now"
 		return true, nil
-	case f.Class == service.ClassUsage || f.Class == service.ClassUnsupported || f.Public() == "metal-mismatch": // refused before anything was touched
-		took.NewerBuild = runs + ", which this device cannot be given (" + f.Message + "); to start that one: frostline --device " + device +
-			" down, then this up again"
+	case f.Class == service.ClassUsage && !dev: // no device host: its services go down with the app
+		took.NewerBuild = runs + "; a device takes a new build while it is up only when it was started with --dev" + again
+		return false, nil
+	case f.Class == service.ClassUsage || f.Class == service.ClassUnsupported || f.Public() == "metal-mismatch": // refused as well, before anything was touched
+		took.NewerBuild = runs + ", which this device cannot be given (" + f.Message + ")" + again
 		return false, nil
 	}
 	return false, cliFail("launch-failed", "build "+shortSignature(filed)+" of "+name+", which is filed now, did not start on "+device+": "+f.Message,
