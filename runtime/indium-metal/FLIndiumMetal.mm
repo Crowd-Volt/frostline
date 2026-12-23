@@ -332,7 +332,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     static std::shared_ptr<Indium::CommandQueue> q = fl_idev->newCommandQueue();
     auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
     bl->copy(staging, 0, bpr, image, Indium::Size { r.size.width, r.size.height, r.size.depth }, _t, slice, level, ir.origin);
-    bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
+    bl->endEncoding(); cb->commit(); cb->waitUntilExecuted();   // not completed: the thread that reports that may stand in an app's handler that wants our lock
 }
 - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level withBytes:(const void *)src bytesPerRow:(NSUInteger)bpr {
     [self replaceRegion:r mipmapLevel:level slice:0 withBytes:src bytesPerRow:bpr bytesPerImage:bpr * r.size.height];
@@ -1701,7 +1701,7 @@ static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, const uin
         std::unique_lock<std::recursive_mutex> guard(fl_gpu_lock);
         if (stagingSize < n) { staging = fl_idev->newBuffer(n, Indium::ResourceOptions::StorageModeShared); stagingSize = n; }
         auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
-        bl->copy(t->_t, 0, 0, { 0, 0, 0 }, { t->_w, t->_h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
+        bl->copy(t->_t, 0, 0, { 0, 0, 0 }, { t->_w, t->_h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit(); cb->waitUntilExecuted();   // as in replaceRegion
         fl_copy_rows(dst, dbpr, (const uint8_t *)staging->contents(), rb, t->_w, t->_h, swap);
     }
     [self fl_return];
