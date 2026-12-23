@@ -58,11 +58,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR]")
 		os.Exit(2)
 	}
-	err := workspace.ProtectProcess()
-	if err == nil {
-		err = serve(os.Args[2:])
+	if err := workspace.ProtectProcess(); err != nil {
+		lastwords.Leave(os.Stderr, err)
+		os.Exit(1)
 	}
-	if err != nil {
+	if err := serve(os.Args[2:]); err != nil {
 		lastwords.Leave(os.Stderr, err)
 		os.Exit(1)
 	}
