@@ -67,6 +67,12 @@ class InputWindowTest(unittest.TestCase):
         self.assertEqual(self.goes_to(400, [(600, APP, 999.0), (700, APP, 1000.0)]), 600)   # an app may have its only window above the ordinary level
         self.assertEqual(self.goes_to(700, [(500, APP, 0.0), (700, APP, 1000.0)]), 700)   # who asks for one of them gets it
 
+    def test_an_app_that_shows_only_an_alerts_window_has_a_window(self):
+        self.assertEqual(self.goes_to(400, [(700, APP, 1000.0), (600, APP, 2000.0)]), 600)
+        self.assertEqual(self.goes_to(400, [(600, APP, 2000.0), (601, APP, 2001.0), (800, APP, 1e7)]), 600)
+        self.assertEqual(self.goes_to(400, [(500, APP, 0.0), (600, APP, 2000.0)]), 500)   # an ordinary one goes first
+        self.assertEqual(self.goes_to(400, [(700, APP, 1000.0), (600, SHEET, 2000.0)]), 0)
+
     def test_what_is_not_known_stays_as_it_was(self):
         self.assertEqual(self.goes_to(400, []), 400)   # no scene is bound yet
         self.assertEqual(self.goes_to(400, [(400, 0)]), 400)   # on the screen, and nobody can say whose
@@ -80,7 +86,10 @@ class InputWindowTest(unittest.TestCase):
         self.assertLess(plan.index('i->read_live_lease('), asked)
         self.assertLess(asked, first_send)
         self.assertIn('if (i != &routed)', plan[:asked])   # a plan for a view service has its window from the hit test
-        self.assertIn('touches && !down && down_window ? down_window : input_window(', plan)   # a live drag keeps its window
+        # a live drag keeps its window as long as that exists, shown or not; the plan that lifts the finger ends it
+        self.assertIn('touches && !down && down_window ? (window_gone(down_window) ? 0 : down_window) : input_window(', plan)
+        self.assertLess(plan.index('if (down) down_window = window;'), plan.index('if (lifts) down_window = 0;'))
+        self.assertIn('return cvWindowOwners(&context,&pid,1)&&pid==-1;', COMPOSITOR.read_text())
         self.assertIn('if (error == PLAN_NO_WINDOW) { write_result(index, "no-window", ENXIO); continue; }', text)
         self.assertIn('return fl_input_window(asked,pid,ids,pids,levels,(unsigned)n);', COMPOSITOR.read_text())
         self.assertRegex(COMPOSITOR.read_text(), r'cvHostedBuiltLevel\[cvHostedBuiltN\]=levels\[order\[k\]\];\s+CALayer \*dest=container;cvHostedBuilt\[cvHostedBuiltN\+\+\]')

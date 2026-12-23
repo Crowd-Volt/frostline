@@ -11,7 +11,7 @@ import (
 // "nothing took the input" is the device's own word: the caller hears it, and the outcome stays unknown. Any other lost end of a plan
 // keeps the general words.
 func TestTheReasonWhyNothingTookTheInputIsHandedOn(t *testing.T) {
-	const why = "nothing took the input: the app has no window on the screen now"
+	const why = "nothing took the input: the window it was for is not on the screen"
 	remote := func(code, data string) error {
 		return classifyTapError(&RemoteError{Code: code, Message: why, Data: json.RawMessage(data)})
 	}

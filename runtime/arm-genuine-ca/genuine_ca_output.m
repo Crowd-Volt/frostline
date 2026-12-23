@@ -1666,20 +1666,28 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
     pthread_mutex_unlock(&cvPanelLock);
     return on;
 }
-/* The window an input plan for ASKED goes to now, for the injector (its one thread): fl_input_window over what the bound tree hosts.
+/* Whose windows IDS are, for the injector (its one thread): 0 = not known, -1 = the window is gone. NO when nobody can say. */
+static BOOL cvWindowOwners(const uint32_t *ids,int *pids,NSUInteger n) {
+    static void *(*byId)(uint32_t);static void (*rel)(void *);static int (*ctxPid)(void *);static int looked;
+    if(!cvHitImage)return NO;
+    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
+        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");}
+    if(!byId||!rel||!ctxPid)return NO;
+    for(NSUInteger k=0;k<n;k++){void *c=byId(ids[k]);pids[k]=c?ctxPid(c):-1;if(c)rel(c);}
+    return YES;
+}
+/* Whether the window a finger went down in is gone. One that is only hidden is not: it still gets the end of its touch. */
+__attribute__((visibility("default"))) int cv_gca_window_gone(uint32_t context);
+int cv_gca_window_gone(uint32_t context) {int pid=0;return cvWindowOwners(&context,&pid,1)&&pid==-1;}
+/* The window an input plan for ASKED goes to now, for the injector: fl_input_window over what the bound tree hosts.
  * PID is the app that holds the input lease; 0 = it has no window on the screen. */
 __attribute__((visibility("default"))) uint32_t cv_gca_input_window(uint32_t asked,long pid);
 uint32_t cv_gca_input_window(uint32_t asked,long pid) {
-    static void *(*byId)(uint32_t);static void (*rel)(void *);static int (*ctxPid)(void *);static int looked;
-    if(!cvHitImage)return asked;
-    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
-        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");}
-    if(!byId||!rel||!ctxPid)return asked;
     uint32_t ids[CVGCAOwnedPortraitMaxLayers];int pids[CVGCAOwnedPortraitMaxLayers];double levels[CVGCAOwnedPortraitMaxLayers];NSUInteger n;
     pthread_mutex_lock(&cvPanelLock);
     n=cvHostedBoundN;memcpy(ids,cvHostedBound,sizeof(ids));memcpy(levels,cvHostedBoundLevel,sizeof(levels));
     pthread_mutex_unlock(&cvPanelLock);
-    for(NSUInteger k=0;k<n;k++){void *c=byId(ids[k]);pids[k]=c?ctxPid(c):-1;if(c)rel(c);}
+    if(!cvWindowOwners(ids,pids,n))return asked;
     return fl_input_window(asked,pid,ids,pids,levels,(unsigned)n);
 }
 static int cv_gca_context_orientation(uint32_t context,int *orientation) {

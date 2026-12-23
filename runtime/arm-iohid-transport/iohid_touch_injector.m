@@ -187,6 +187,12 @@ static uint32_t input_window(uint32_t context, long pid) {
     if(!looked){looked=1;*(void **)&now=dlsym(RTLD_DEFAULT,"cv_gca_input_window");}
     return now?now(context,pid):context;
 }
+/* whether the window CONTEXT, in which a finger went down, exists no more (genuine_ca_output.m cv_gca_window_gone). Injector thread. */
+static int window_gone(uint32_t context) {
+    static int (*gone)(uint32_t);static int looked;
+    if(!looked){looked=1;*(void **)&gone=dlsym(RTLD_DEFAULT,"cv_gca_window_gone");}
+    return gone&&gone(context);
+}
 /* run_plan's answer when no window can take the plan: nothing was sent, so the next plan needs no pause after it */
 enum { PLAN_NO_WINDOW = -1 };
 
@@ -928,10 +934,12 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
         return lease_error ?: ESTALE;
     }
     if (i != &routed) {   /* a routed plan has its window from the hit test above */
-        static uint32_t down_window;   /* a finger that is down stays with the window it went down in, as on a phone */
+        /* a finger that is down stays with the window it went down in, as on a phone, and has none when that one is gone */
+        static uint32_t down_window;
         double x, y; int key_only = 0, down = plan_anchor(plan, &x, &y, &key_only) && !key_only;
-        uint32_t window = touches && !down && down_window ? down_window : input_window(context, (long)audit.val[5]);
+        uint32_t window = touches && !down && down_window ? (window_gone(down_window) ? 0 : down_window) : input_window(context, (long)audit.val[5]);
         if (down) down_window = window;
+        if (lifts) down_window = 0;
         if (!window) {
             record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"no-window\",\"context_id\":%u}", plan_index, context);
             return PLAN_NO_WINDOW;

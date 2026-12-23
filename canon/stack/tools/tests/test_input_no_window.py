@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -61,10 +62,50 @@ class InputNoWindowTest(unittest.TestCase):
         self.assertIn("nothing took the input", str(e.exception))
         self.assertTrue((self.fr / "frostline-input-plan-2.bin").exists())
 
-    def test_it_fails_at_once_where_nothing_is_tried_again(self) -> None:
-        with self.assertRaises(fl.Fail):
-            self.send("no-window", retry=False)
+    def test_who_sends_a_text_in_pieces_hears_it(self) -> None:
+        self.assertEqual(self.send("no-window", retry=False)[1]["status"], "no-window")
         self.assertFalse((self.fr / "frostline-input-plan-2.bin").exists())
+
+    def typed(self, *statuses: str) -> dict:
+        """what a text sent key by key says; the phone answers its keys with STATUSES, and the field shows each key that arrived"""
+        shown = {"field": ""}
+        answers = iter(statuses)
+
+        def send(_s: dict, _steps: list, **_more: object) -> tuple[int, dict]:
+            status = next(answers)
+            if status == "done":
+                shown["field"] += "abc"[len(shown["field"])]
+            return 1, {"status": status}
+
+        with (
+            mock.patch.object(fl, "send_plan", send),
+            mock.patch.object(fl, "field_values", lambda *_: dict(shown)),
+            mock.patch.object(fl, "_echo_append_caret", lambda *_: True),
+        ):
+            return fl.type_echo(self.s, "abc", ["a", "b", "c"], {"field": ""})
+
+    def test_a_text_whose_window_goes_on_the_way_says_how_much_arrived(self) -> None:
+        with mock.patch.object(fl, "plan_text_keys", lambda keys: keys):
+            self.assertTrue(self.typed("done", "done", "done")["ok"])
+            got = self.typed("done", "done", "no-window")
+            self.assertEqual((got["ok"], got["confirmed_chars"]), (False, 2))
+            with self.assertRaises(fl.Fail) as e:
+                self.typed("no-window")
+        self.assertIn("nothing took the input", str(e.exception))
+
+    def test_a_key_sent_and_waited_for_says_it_too(self) -> None:
+        ports = fl._AckPorts(self.s, ["a", "b"], None, False)
+        status = {"status": "no-window"}
+        with (
+            mock.patch.object(fl, "send_plan", lambda *_a, **_k: (1, status)),
+            mock.patch.object(fl, "plan_text_keys", lambda keys: keys),
+        ):
+            with self.assertRaises(fl.Fail):
+                ports.key(0)
+            status["status"] = "done"
+            self.assertTrue(ports.key(0))
+            status["status"] = "no-window"
+            self.assertFalse(ports.key(1))  # one arrived: the caller tells how many
 
     def test_a_window_that_came_meanwhile_takes_the_second_try(self) -> None:
         self.assertEqual(self.send("no-window", "done")[1]["status"], "done")

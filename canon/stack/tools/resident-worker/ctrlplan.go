@@ -68,7 +68,7 @@ func callBudget(req *ctrlRequest) time.Duration {
 // planNoWindow is the injector's status for a plan no window on the screen could take (iohid_touch_injector.m).
 const (
 	planNoWindow = "no-window"
-	noWindowSays = "nothing took the input: the app has no window on the screen now (frostline look shows what is there)"
+	noWindowSays = "nothing took the input: the window it was for is not on the screen (frostline look shows what is there)"
 )
 
 // logged publishes steps for the request ID of p, at most once: the ID enters the log before its plan can be written. With
