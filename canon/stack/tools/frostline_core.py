@@ -2229,7 +2229,11 @@ def live_slot(bid):
     """lab 4 L4-0140: this device's stable live slot for one bundle id (APPS/<bid>-live-<device>): the edit loop's staged copy.
     Its path stays the same across `up --dev` and every `relaunch --app`, so LaunchServices keeps its registration (the
     runner re-registers only when the slot's Info.plist set changes) and the order record keeps its app entries' paths."""
-    return APPS / ('%s-live-%s' % (re.sub(r'[^0-9A-Za-z.-]', '_', bid), DEVICE or 'solo'))
+    return _slot_of(bid, DEVICE)
+
+
+def _slot_of(bid: str, device: str | None) -> Path:
+    return APPS / ('%s-live-%s' % (re.sub(r'[^0-9A-Za-z.-]', '_', bid), device or 'solo'))
 
 
 class _LiveIds:
@@ -2381,12 +2385,16 @@ def _remove_replaced(slot: Path) -> None:
 
 
 def _session_app_dirs():
-    """staged app dirs used by a live session on any device (solo and d1..dN)"""
+    """staged app dirs used by a live session on any device (solo and d1..dN): the one its record names, and the device's live slot. A record
+    names the slot only once an edit came to its end, and one that did not has shown the device the slot, too. A standby that no `up` has
+    claimed had no edit: one is made after each down, under the name of the device that is down"""
     out = set()
     for _, x in _sessions_reserving():   # with the ones whose supervisor has not named itself yet
-        d = (x.get('app') or {}).get('dir')
-        if d:
-            out.add(os.path.realpath(d))   # the state folder can have two names
+        app = x.get('app') or {}
+        if app.get('dir'):
+            out.add(os.path.realpath(app['dir']))   # the state folder can have two names
+        if app.get('bundle_id') and not _free_standby(x):
+            out.add(os.path.realpath(_slot_of(app['bundle_id'], x.get('device'))))
     return out
 
 
