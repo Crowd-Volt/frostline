@@ -33,7 +33,8 @@ type RunRead struct {
 	Grep *regexp.Regexp
 	// Scrub is the secret scrubber a line passes through (nil: none).
 	Scrub func([]byte) []byte
-	// Drop leaves out a scrubbed line (the runtime's own), counted; nil keeps every line.
+	// Drop leaves out a scrubbed line (the runtime's own), counted; nil keeps every line. With it iOS's messages about its
+	// accessibility server are left out as well.
 	Drop func(string) bool
 	// Over says the read has run as long as it may; it is asked before every line.
 	Over func() bool
@@ -49,17 +50,20 @@ type RunLines struct {
 	Size int64
 	// Matches is how many lines the pattern matched in the part that was read (only with a pattern).
 	Matches int64
-	// Hidden is how many runtime lines were left out.
-	Hidden int64
+	// Hidden is how many runtime lines were left out, Lookups how many of iOS's messages about its accessibility server are among
+	// them.
+	Hidden  int64
+	Lookups int64
 	// Cut says the file was not read whole.
 	Cut bool
 }
 
 type runReader struct {
-	rx     *regexp.Regexp
-	scrub  func([]byte) []byte
-	drop   func(string) bool
-	hidden int64
+	rx      *regexp.Regexp
+	scrub   func([]byte) []byte
+	drop    func(string) bool
+	hidden  int64
+	lookups int64
 }
 
 // clean is a line as it is shown: its first ScrubMax bytes scrubbed, and cut to LineMax after.
@@ -105,13 +109,14 @@ func ReadRun(f File, o *RunRead) (RunLines, error) {
 			capBytes = GrepBytes
 		}
 		got, err := readTail(f, &tailRead{want: int(want), over: o.Over, count: count, limit: out.Size, block: Block, capBytes: capBytes,
-			maxLine: ScrubMax, skipEmpty: true, keys: true, markers: o.Grep == nil, onePast: true, show: r.show})
+			maxLine: ScrubMax, skipEmpty: true, keys: true, markers: o.Grep == nil, onePast: true, show: r.show, lookups: o.Drop != nil})
 		if err != nil {
 			return RunLines{}, err
 		}
+		r.hidden, r.lookups = r.hidden+got.hidden, got.lookups
 		out.Lines, out.Cut = got.lines, got.over || got.pos > 0 && (len(got.lines) < int(want) || count != nil)
 	}
-	out.Hidden = r.hidden
+	out.Hidden, out.Lookups = r.hidden, r.lookups
 	if count != nil {
 		out.Matches = total
 	}
@@ -141,15 +146,8 @@ func headLines(f File, want int, r *runReader, capBytes int64, count *int64, ove
 			done = true
 		}
 	}
-	line := func(raw []byte, more bool) {
-		if late || over != nil && over() {
-			late = true
-			return
-		}
-		if len(raw) == 0 {
-			return
-		}
-		text := string(raw)
+	accept := func(l rawLine) bool {
+		text := string(l.text)
 		step := blocks.Step(text)
 		if step.Dangling { // the lines just before this END are the key's
 			for len(got) != 0 && keyText[len(got)-1] {
@@ -165,9 +163,23 @@ func headLines(f File, want int, r *runReader, capBytes int64, count *int64, ove
 			}
 		}
 		if step.Show && !done {
-			if shown, ok := r.show(rawLine{text: raw, more: more}); ok {
+			if shown, ok := r.show(l); ok {
 				take(shown, redact.KeyText(text))
 			}
+		}
+		return !done
+	}
+	ax := lookups{line: accept}
+	if r.drop != nil {
+		accept = ax.push
+	}
+	line := func(raw []byte, more bool) {
+		if late || over != nil && over() {
+			late = true
+			return
+		}
+		if len(raw) != 0 {
+			accept(rawLine{text: raw, more: more})
 		}
 	}
 	// add appends to the line that has no newline yet as far as a line is kept
@@ -187,7 +199,9 @@ func headLines(f File, want int, r *runReader, capBytes int64, count *int64, ove
 		}
 		if have == 0 {
 			line(frag, fragMore)
-			frag, done = nil, true
+			frag = nil
+			ax.release()
+			done = true
 			break
 		}
 		chunk := buf[:have]
@@ -210,5 +224,10 @@ func headLines(f File, want int, r *runReader, capBytes int64, count *int64, ove
 			chunk = chunk[i+1:]
 		}
 	}
-	return got, !done || late, nil
+	cut := !done || late
+	if !done {
+		ax.release() // the start of a message whose end was not read
+	}
+	r.hidden, r.lookups = r.hidden+ax.lines, ax.messages
+	return got, cut, nil
 }
