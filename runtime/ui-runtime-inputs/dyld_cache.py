@@ -88,11 +88,14 @@ def _this_kit():
 
 
 def rollback_kit_paths(root):
-    """The kits a rollback goes back to: the installer's /opt/frostline.prev and `frostline update`'s <state>/kits/prev
-    (root is <state>/protected/dyld/... on an installed box, so the state is found above it; FROSTLINE_STATE wins)."""
+    """The kits a rollback goes back to: the installer's `prev` link beside this kit (/opt/frostline-kits/prev, versioned kits),
+    its older /opt/frostline.prev, and `frostline update`'s <state>/kits/prev (root is <state>/protected/dyld/... on an
+    installed box, so the state is found above it; FROSTLINE_STATE wins)."""
     if os.environ.get(ROLLBACK_ENV) is not None:
         return [Path(p) for p in os.environ[ROLLBACK_ENV].split(':') if p]
-    paths = [Path('/opt/frostline.prev')]
+    kit = _this_kit()
+    paths = [kit.resolve().parent / 'prev'] if kit else []
+    paths.append(Path('/opt/frostline.prev'))
     states = [Path(os.environ['FROSTLINE_STATE'])] if os.environ.get('FROSTLINE_STATE') else []
     states += [p.parent for p in Path(root).resolve().parents if p.name == 'protected']
     for st in states:
