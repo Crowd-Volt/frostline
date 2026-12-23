@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -238,7 +239,7 @@ class LaunchWorker(unittest.TestCase):
                 name, err = run(bad)
                 self.assertTrue(name.startswith('python'), (bad, name))
                 self.assertIn('launch worker stays Python', err)
-    def shader_run(self, pin: str, service: str) -> tuple[str, str, str, str, int]:
+    def shader_run(self, pin: str, service: str, broken: bool = False) -> tuple[str, str, str, str, int]:
         """worker.py with a plan that has the shader compiler's service, whose part SERVICE (sh) plays -> (the worker's name while
         the runner runs, what the service wrote, flmsl.log, the worker's stderr, how many services were left)"""
         binary = worker_binary()
@@ -247,6 +248,9 @@ class LaunchWorker(unittest.TestCase):
         root = Path(scratch_dir(prefix='fl-msl-worker-'))
         self.addCleanup(shutil.rmtree, root, True)
         shutil.copy2(binary, root / FR.NAME)
+        if broken:   # the kit's own bytes, and this machine does not run them
+            (root / FR.NAME).write_bytes(b'\x7fELF of another machine')
+            pin = hashlib.sha256((root / FR.NAME).read_bytes()).hexdigest() + '\n'
         (root / f'{FR.NAME}.sha256').write_text(pin or Path(f'{binary}.sha256').read_text())
         (root / 'msl').mkdir()
         shutil.copy2(STACK.parents[1] / 'runtime/indium-metal/msl/flmsl_service.py', root / 'msl/real_service.py')
@@ -285,6 +289,53 @@ class LaunchWorker(unittest.TestCase):
         name, said, _, err, left = self.shader_run('', 'echo $$ >> $1/up')
         self.assertEqual((name, said, left), (COMM, '', 0), err)
         self.assertLess(time.monotonic() - t0, 4.5)
+        # what the service started goes with it (a compile that is running)
+        name, said, _, err, left = self.shader_run('', 'sh -c "echo \\$\\$ >> $1/said; exec sleep 300" & echo $$ >> $1/up; wait')
+        self.assertEqual((name, left), (COMM, 0), err)
+        self.assertTrue(wait_for(lambda: not Path(f'/proc/{int(said)}').exists(), 10), 'its compile runs on')
+
+    def test_the_service_is_started_once_when_the_go_exec_fails(self) -> None:
+        polite = 'trap "echo term >> $1/said; exit" TERM; echo $$ >> $1/up; while :; do sleep .05; done'
+        name, said, _, err, left = self.shader_run('', polite, broken=True)
+        self.assertTrue(name.startswith('python'), name)
+        self.assertIn('launch worker stays Python: OSError(8,', err)
+        self.assertEqual((said, left), ('term\n', 0), err)
+
+    def one_run(self, argv: list[str], env: dict[str, str] | None = None, helper: bool = True, fds: tuple[int, ...] = ()) -> tuple[int | None, str, str]:
+        """worker.py with this argv, in Go or in Python -> (the runner's exit code in completion.json, app.stderr, the worker's stderr)"""
+        run = Path(scratch_dir(prefix='fl-worker-run-'))
+        self.addCleanup(shutil.rmtree, run, True)
+        plan = {'kind': 'k', 'argv': argv, 'env': {'PATH': '/usr/bin:/bin', **(env or {})}, 'timeout': 30, 'output_root': str(run),
+                'resident_worker': str(worker_binary()) if helper else None}
+        (run / 'launch.json').write_text(json.dumps(plan))
+        (run / 'worker.py').write_text(_python_worker_source())
+        p = subprocess.run([sys.executable, '-B', '-I', str(run / 'worker.py')], cwd=run, capture_output=True, text=True, timeout=60,
+                           env={'PATH': '/usr/bin:/bin'}, pass_fds=fds)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        done = json.loads((run / 'completion.json').read_text())
+        self.assertEqual(done['app_run'], None)
+        return done['actual_native_exit'], (run / 'app.stderr').read_text(errors='surrogateescape'), p.stderr
+
+    @unittest.skipUnless(shutil.which('go'), 'needs go')
+    def test_both_workers_answer_alike(self) -> None:
+        for argv in (['no-such-program'], ['/no/such/program'], ['/etc/hostname'], ['/tmp']):   # a runner that cannot be started
+            for helper in (True, False):
+                with self.subTest(argv=argv, helper=helper):
+                    code, said, _ = self.one_run(argv, helper=helper)
+                    self.assertEqual(code, 2)
+                    self.assertRegex(said, r'^frostline: .*' + re.escape(argv[0]))
+        mine, other = os.pipe()   # a descriptor that was left open reaches no runner
+        self.addCleanup(os.close, mine)
+        self.addCleanup(os.close, other)
+        for helper in (True, False):
+            _, said, _ = self.one_run(['sh', '-c', f'cat /proc/$PPID/comm >&2; [ -e /proc/self/fd/{other} ] && echo open >&2; exit 0'], helper=helper, fds=(other,))
+            self.assertNotIn('open', said)
+            self.assertEqual(said.startswith(COMM), helper, said)
+        odd = 'caf\udce9'   # a path in Latin-1: Go's JSON would change it, so Python stays
+        _, said, err = self.one_run(['sh', '-c', 'cat /proc/$PPID/comm >&2; echo "$ODD" "$1" >&2', 'sh', odd], env={'ODD': odd})
+        self.assertIn(f'{odd} {odd}', said)
+        self.assertTrue(said.startswith('python'), said)
+        self.assertIn('launch worker stays Python', err)
 
     def test_a_phone_starts_without_its_shader_service_and_without_the_go_worker(self) -> None:
         name, _, log, err, _ = self.shader_run('', '')

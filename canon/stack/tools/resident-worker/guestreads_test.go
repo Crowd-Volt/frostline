@@ -59,6 +59,7 @@ var workerHostOpens = map[string]string{ //nolint:gochecknoglobals // a fixed ta
 	"handoff.go:readHandoff":            "host: /proc/self/fd says what the handoff descriptor is",
 	"handoff.go:startTicks":             "host: /proc of a process",
 	"launchworker.go:launchWorkerMain":  "host: the launch folder launch.py made (its working folder): the plan, and the runner's output files O_EXCL",
+	"launchworker.go:runRunner":         "host: /dev/null, the runner's stdin",
 	"launchworker.go:lookPath":          "host: the plan's PATH, to find the runner's program",
 	"launchworker.go:selfDigestOK":      "host: /proc/self/exe",
 	"monitor.go:readSmall":              "host: /proc of a process",

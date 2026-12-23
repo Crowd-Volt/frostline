@@ -211,42 +211,10 @@ func launchWorkerMain(args []string) int {
 	for k, v := range plan.Env {
 		env = append(env, k+"="+v)
 	}
-	prog := lookPath(plan.Argv[0], plan.Env["PATH"])
-	if prog == "" {
-		logf("%s: not found", plan.Argv[0])
-		return 1
-	}
-	devnull, _ := os.Open(os.DevNull)
-	stdin := devnull
-	if plan.Env["FROSTLINE_VIEW_CHANNEL"] == "1" {
-		stdin = os.Stdin
-	}
-	proc, err := os.StartProcess(prog, plan.Argv, &os.ProcAttr{
-		Env:   env,
-		Files: []*os.File{stdin, out, errf},
-		Sys:   &syscall.SysProcAttr{Setsid: true},
-	})
-	_ = out.Close()
-	_ = errf.Close()
-	if devnull != nil {
-		_ = devnull.Close()
-	}
-	if stdin == os.Stdin {
-		_ = os.Stdin.Close()
-	}
-	if err != nil {
-		logf("start: %v", err)
-		return 1
-	}
-	pid := proc.Pid
-	code, ok := waitPidfd(pid, time.Duration(plan.Timeout*float64(time.Second)))
+	code, ok := runRunner(plan, env, out, errf)
 	if !ok {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		code, ok = waitPidfd(pid, 10*time.Second)
-		if !ok {
-			logf("the runner did not exit 10 s after SIGKILL")
-			return 1
-		}
+		logf("the runner did not exit 10 s after SIGKILL")
+		return 1
 	}
 	root := plan.OutputRoot + "/launch/r/"
 	var paths []string
@@ -274,6 +242,45 @@ func launchWorkerMain(args []string) int {
 	_, _ = os.Stdout.Write(append(pyJSON(keys, vals, false), '\n'))
 	return 0
 }
+
+// runRunner starts the runner in its own session, with none of this process's other descriptors, waits for its end, no longer than the
+// plan's time, and says its exit code. One that cannot be started counts as ended with 2, and the app's stderr says why.
+func runRunner(plan launchPlan, env []string, out, errf *os.File) (int, bool) {
+	_, _, _ = syscall.RawSyscall(sysCloseRange, 3, uintptr(^uint32(0)), closeRangeCloexec)
+	stdin, err := os.Open(os.DevNull)
+	if plan.Env["FROSTLINE_VIEW_CHANNEL"] == "1" {
+		_ = stdin.Close()
+		stdin, err = os.Stdin, nil
+	}
+	pid := 0
+	if err == nil {
+		if prog := lookPath(plan.Argv[0], plan.Env["PATH"]); prog == "" {
+			err = syscall.ENOENT
+		} else {
+			pid, _, err = syscall.StartProcess(prog, plan.Argv, &syscall.ProcAttr{Env: env, Files: []uintptr{stdin.Fd(), out.Fd(), errf.Fd()}, Sys: &syscall.SysProcAttr{Setsid: true}})
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(errf, "frostline: %s: %v\n", plan.Argv[0], err)
+	}
+	_ = out.Close()
+	_ = errf.Close()
+	_ = stdin.Close()
+	if err != nil {
+		return 2, true
+	}
+	code, ok := waitPidfd(pid, time.Duration(plan.Timeout*float64(time.Second)))
+	if !ok {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		code, ok = waitPidfd(pid, 10*time.Second)
+	}
+	return code, ok
+}
+
+const ( // close_range(2), the same number on every machine
+	sysCloseRange     = 436
+	closeRangeCloexec = 4
+)
 
 // stopShaderService ends the Metal source compiler that worker.py started before it execed this worker (flmsl_service.start: our
 // child, the leader of its own session) as flmsl_service.stop does: SIGTERM to the group, 5 s, SIGKILL. While it is not reaped its

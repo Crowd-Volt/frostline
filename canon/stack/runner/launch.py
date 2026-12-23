@@ -2459,6 +2459,7 @@ def _go_worker():
     if not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan:
         return None
     try:
+        json.dumps(plan, ensure_ascii=False).encode()   # a name with bytes that are no UTF-8: Go's JSON would change it, so Python goes on
         import hashlib
         import stat
         pin = Path(path + '.sha256').read_bytes().decode('ascii').split()[0].strip()
