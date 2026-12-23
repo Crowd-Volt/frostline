@@ -211,6 +211,9 @@ CANVASKIT_PATH = re.compile(r'/canvaskit/([0-9a-f]{12})/(?:(canvaskit\.js|canvas
 CANVASKIT_KEEP = 'public, max-age=31536000, immutable'
 TAILNET = ipaddress.ip_network('100.64.0.0/10')   # a tailnet's addresses: WireGuard encrypts what goes between two machines
 TOKEN_BYTES = 32      # a host token's and a grant's randomness; a token file of an older server (24 bytes) is still read
+# The one way a request names its token, here and at review/edge (guard.go bearer): the characters RFC 6750 gives a token, which ours are
+# made of. The edge counts connections by this field's words: read in two ways, one token would be another one there than here
+BEARER = re.compile(r'Bearer ([A-Za-z0-9._~+/-]+=*)')
 PROOF_NONCE = re.compile(r'[0-9a-f]{32}')
 PROOF_KEY = re.compile(r'[0-9a-f]{16}')
 PROOF_FRONT = re.compile(r'[a-z0-9.:\[\]-]{1,262}')   # a Host the edge answers, lowercase: NAME:PORT, ADDRESS:PORT, [V6]:PORT
@@ -2060,9 +2063,14 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 return self._send(401, {'error': 'token', 'message': 'This server holds no such link.'})
             return self._send(200, {'proof': got})
 
+        def _token(self) -> str:
+            """the token this request names, '' for none: by one Authorization field, spelled as BEARER has it and in no other way"""
+            named = self.headers.get_all('Authorization') or []
+            spelled = BEARER.fullmatch(named[0]) if len(named) == 1 else None
+            return spelled[1] if spelled else ''
+
         def _who(self):
-            got = self.headers.get('Authorization', '')
-            who = hub.who(got[7:].strip()) if got.startswith('Bearer ') else None
+            who = hub.who(self._token())
             self._authed = who is not None
             if who is None:
                 self._send(401, {'error': 'token', 'message': 'This link has no valid token.'})
@@ -2226,7 +2234,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 self.end_headers()
                 last = time.monotonic()
                 while not hub.stopped.is_set():
-                    if who[0] == 'grant' and hub.who(self.headers.get('Authorization', '')[7:].strip()) is None:
+                    if who[0] == 'grant' and hub.who(self._token()) is None:
                         return                       # the grant ended: so does its stream
                     with hub.cond:
                         rec = s.next()
@@ -2555,6 +2563,8 @@ def read_token(tf: Path) -> str:
     token = raw.decode('utf-8', 'replace').strip()
     if len(token) < 24:
         raise SystemExit('%s holds no token of 24 characters or more' % tf)
+    if not BEARER.fullmatch('Bearer ' + token):
+        raise SystemExit("%s holds a character that no token has (letters, digits and ._~+/- are a token's, and = at its end)" % tf)
     return token
 
 
