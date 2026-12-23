@@ -342,7 +342,7 @@ esac
 	}
 	want := []string{
 		"--context box --device a-s1 device claim s1 --json [|]",
-		"--context box --device a-s1 rn up RnShell --json [|]",
+		"--context box --device a-s1 rn up --running-metro RnShell --json [|]",
 		"--context box --device a-s1 net forward 8081 --json [|]",
 		"--context box --device a-s1 net status --json [|]",
 		"--context box --device a-s1 net status --json [|]",
