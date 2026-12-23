@@ -62,6 +62,7 @@ admitted (kit-generations.json): a profile of another runtime or generation is n
 """
 import ctypes
 import fcntl
+import functools
 import hashlib
 import json
 import marshal
@@ -771,16 +772,19 @@ def _inside(path: str, root: str, known: dict[str, bool]) -> str | None:
     prefers the second): a folder of ROOT's name counts when it is ROOT itself. KNOWN keeps the answer for each folder."""
     if path.startswith(root + '/'):
         return path[len(root) + 1:]
-    head, name, rest = path.partition('/' + os.path.basename(root) + '/')
-    if not name:
-        return None
-    folder = head + name
-    if folder not in known:
-        try:
-            known[folder] = os.path.samefile(folder, root)
-        except OSError:
-            known[folder] = False
-    return rest if known[folder] else None
+    name = '/' + os.path.basename(root) + '/'
+    at = path.find(name)
+    while at >= 0:   # the home folder itself may lie below a folder of that name
+        folder, rest = path[:at + len(name)], path[at + len(name):]
+        if folder not in known:
+            try:
+                known[folder] = os.path.samefile(folder, root)
+            except OSError:
+                known[folder] = False
+        if known[folder]:
+            return rest
+        at = path.find(name, at + len(name) - 1)
+    return None
 
 
 def freshness(record, dyld_root, key):
@@ -791,6 +795,7 @@ def freshness(record, dyld_root, key):
     t0 = time.monotonic()
     root = os.path.realpath(dyld_root).rstrip('/')
     total = ok = cache_bytes = 0
+    moved = False
     gens, ident, caches, known = {}, {}, set(), {}
     for e in _load_any(record):
         if len(e) != 7:
@@ -801,8 +806,6 @@ def freshness(record, dyld_root, key):
             g = inside.split('/', 1)[0]
             gens[g] = gens.get(g, 0) + n
             cache_bytes += n
-            if os.path.basename(e[1]) == CACHE_BASE:   # L4-0140: the cache file it was recorded against, with its identity
-                caches.add((os.path.join(root, inside),) + tuple(e[2:6]))
         cur = ident.get(e[1], ident)   # one stat per file (a record has ~3 entries per file, one per time bucket)
         if cur is ident:
             try:
@@ -811,6 +814,9 @@ def freshness(record, dyld_root, key):
                 cur = ident[e[1]] = None
         if cur is not None and _matches(cur, e[2:6]):
             ok += n
+        if inside is not None and os.path.basename(e[1]) == CACHE_BASE:   # L4-0140: the cache file it was recorded against, with its identity
+            caches.add((os.path.join(root, inside),) + tuple(e[2:6]))
+            moved |= cur is None   # the installer moved the cache into the machine's store: no replay opens it by the name the record has
     ident = round(ok / total, 3) if total else 0.0
     # lab 4 L4-0140 (root note 2026-11-10): the generation test above needs KEY, and a launch that ran without the cache (lab 3
     # v48: the cache refused after a core swap) has none, so a record of the OLD cache stayed "current" while that cache's files
@@ -824,6 +830,8 @@ def freshness(record, dyld_root, key):
     elif cur is not None:
         if not caches:
             why_cache = 'the record names no shared cache; the launch mapped %s' % key[:12]
+        elif moved:
+            why_cache = f'the record names the shared cache by a path that is gone; the launch mapped {key[:12]}'
         elif not any(c[0] == cur[0] and _matches(os.stat(cur[0]), c[1:]) for c in caches):
             why_cache = 'the record names another shared cache file (%s) than the one the launch mapped (%s)' % (
                 ', '.join(sorted(os.path.relpath(c[0], root).split('/', 1)[0][:12] + ('' if os.path.exists(c[0]) else ' (gone)') for c in caches)), key[:12])
@@ -871,14 +879,24 @@ def compare(record, prefix):
     (lab 4 turn 36: the thresholds in frostline.py come from it)."""
     t0 = time.monotonic()
     root = os.path.realpath(prefix).rstrip('/') + '/'
+
+    @functools.cache
+    def file(name: str) -> tuple[int, int] | None:
+        """the file itself: the launch's processes and the record can have two names for it (see _inside)"""
+        try:
+            st = os.stat(name)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
     have = {}
     for name, ranges in present(launch_processes(prefix)).items():
         if not name.startswith(root):
-            have[name] = _merge(ranges, 0)   # exact pages (the record's ranges keep their replay gaps)
+            have.setdefault(file(name) or name, []).extend(ranges)
+    have = {k: _merge(v, 0) for k, v in have.items()}   # exact pages (the record's ranges keep their replay gaps)
     rec = {}
     for e in _load_any(record):
-        if len(e) == 7 and os.path.exists(e[1]):
-            rec.setdefault(e[1], []).extend((s, s + n) for s, n in e[6])
+        if len(e) == 7 and (at := file(e[1])):
+            rec.setdefault(at, []).extend((s, s + n) for s, n in e[6])
     rec = {k: _merge(v, 0) for k, v in rec.items()}
     lb = miss = 0
     for name, rr in have.items():
