@@ -7,6 +7,8 @@ import (
 	"io"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -67,15 +69,18 @@ func (s *Safari) run(ctx context.Context, c *service.Request, handler service.Ha
 	return answer, true
 }
 
-// Switch stops the session sid and starts Safari with the webkit variant on the call's device (`down --session sid --timeout 25
-// --wait --no-refill`, then `up safari --variant webkit --no-recipe`).
-func (s *Safari) Switch(ctx context.Context, c *service.Request, sid string) (string, *BrowserRefusal) {
-	stop, _ := json.Marshal(map[string]any{"session": sid, "timeout": 25, "wait": true, "no_refill": true, "why": "opening a URL in Safari"})
+// Switch stops the session and starts Safari with the webkit variant on the call's device (`down --session sid --timeout 25
+// --wait --no-refill`, then `up safari --variant webkit --no-recipe`, with the session's localhost).
+func (s *Safari) Switch(ctx context.Context, c *service.Request, session *ports.URLSession) (string, *BrowserRefusal) {
+	stop, _ := json.Marshal(map[string]any{"session": session.ID, "timeout": 25, "wait": true, "no_refill": true, "why": "opening a URL in Safari"})
 	ended, ok := s.run(ctx, c, s.Pages.Down(), "down", string(stop))
 	if !ok || ended["ok"] != true || ended["not_current"] != nil && ended["not_current"] != false || ended["superseded_by"] != nil && ended["superseded_by"] != "" {
 		return "", &BrowserRefusal{Stopped: true}
 	}
-	started, ok := s.run(ctx, c, s.Pages.Up(), "up", `{"target":"safari","variant":"webkit","no_recipe":true}`)
+	words := map[string]any{"target": "safari", "variant": "webkit", "no_recipe": true}
+	lifecycle.SameLocalhost(words, session.Variant)
+	up, _ := json.Marshal(words) //nolint:errchkjson // plain values
+	started, ok := s.run(ctx, c, s.Pages.Up(), "up", string(up))
 	if !ok {
 		return "", &BrowserRefusal{Class: "launch-failed", Message: "Safari did not start."}
 	}
@@ -84,6 +89,6 @@ func (s *Safari) Switch(ctx context.Context, c *service.Request, sid string) (st
 		message, _ := started["message"].(string)
 		return "", &BrowserRefusal{Class: class, Message: message}
 	}
-	session, _ := started["session"].(string)
-	return session, nil
+	next, _ := started["session"].(string)
+	return next, nil
 }

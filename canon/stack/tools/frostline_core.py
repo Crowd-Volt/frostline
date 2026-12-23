@@ -4566,8 +4566,10 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 
 
 def _launch_up(a):
+    """a launch inside another command, a flow's launchApp or a test's: no person's `up`, so whose localhost the app has stays as it was"""
     from frostline_commands import up_effects
 
+    a._by_frostline = True
     return up_effects.execute(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
@@ -6718,7 +6720,7 @@ def _forward_session():
         return None
     if not (unit := launch_unit(s)):   # SEC-2632 F1: the recorded unit, once its controller exists
         return {'id': s['id'], 'starting': True}
-    return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix')}
+    return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix'), 'variant': s.get('variant')}
 
 
 def cmd_forward_ended(a):
@@ -6741,7 +6743,7 @@ def cmd_forward_agent(a):
     bad = FWD.check_spec({'id': a.id, 'port': a.port, 'name': a.name})
     if bad:
         raise Fail(bad[0], bad[1], next='frostline net status')
-    localhost = getattr(a, 'localhost', False)
+    localhost = getattr(a, 'localhost', False) or (FWD.IF_OWN if a.id.startswith('rn-') else False)   # rn up's two ports (cli/rn/forward.go)
     sys.stdout.flush()
     rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE)
     sys.stdout.flush()

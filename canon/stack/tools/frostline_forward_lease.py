@@ -578,7 +578,8 @@ class LocalWall(Firewall):
                     if there is None or there[0] != word:   # none, another kit's, or one somebody changed: replaced whole, in one transaction
                         script = f'add table {t}\ndelete table {t}\nadd table {t}\n' + rules
                     for p, n in sorted(want.items()):
-                        script += f'add element {t} phones {{ {nft_cgroup(p)} : {n:#x} }}\nadd element {t} own {{ {nft_cgroup(p)} . {n:#x} }}\n'
+                        name = nft_cgroup(p)
+                        script += f'add element {t} phones {{ {name} : {n:#x} }}\nadd element {t} own {{ {name} . {n:#x} }}\n'
                     try:
                         self.run(['-f', '-'], script)
                     except Refused:
@@ -605,8 +606,11 @@ class LocalWall(Firewall):
         sets = {x['set']['name']: x['set'].get('elem') or [] for x in self._listing(['-j', 'list', 'table', 'inet', LOCAL_TABLE]) if 'set' in x}
         keys = [(how, *(e['elem']['val'] if 'elem' in e else e)['concat']) for how in ASKED for e in sets['asked_' + how]]
         opened = self._opened(str(unit))
-        return True, sorted((str(proto), int(port), how) for how, mark, proto, port in keys
-                            if int(mark) == number and not (proto == 'tcp' and int(port) in opened))
+        once: dict[tuple[str, int], str] = {}
+        for how, mark, proto, port in keys:   # localhost comes first: a port asked for in both ways is told once
+            if int(mark) == number and not (proto == 'tcp' and int(port) in opened):
+                once.setdefault((str(proto), int(port)), how)
+        return True, sorted((*port, how) for port, how in once.items())
 
     def _opened(self, unit: str) -> set[int]:
         """the ports that a forward opens at the localhost of the device UNIT now (Firewall.attach_localhost)"""

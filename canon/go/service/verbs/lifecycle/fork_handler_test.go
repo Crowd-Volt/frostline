@@ -44,8 +44,8 @@ type forkWorld struct {
 	held     bool // the parent's clock is held (a freeze or a frame-step take)
 	torn     bool // the hold ended by itself before Release
 	panics   bool
-	// ownLocalhost: the last fork's up asked for a localhost of its own
-	ownLocalhost bool
+	// localhost: whose localhost the last fork's up asked for ("own", "machine", "" for neither)
+	localhost string
 }
 
 func (w *forkWorld) say(line string) {
@@ -294,7 +294,7 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 		w.log = append(w.log, "minutes "+strconv.FormatInt(*args.Minutes, 10))
 	}
 	args, ok := typedArgs[schema.UpArgs](c.Args)
-	w.ownLocalhost = ok && args.OwnLocalhost != nil && *args.OwnLocalhost
+	w.localhost = localhostOf(args)
 	if ok && (args.InstantNavigation != nil || args.Variant != nil) {
 		w.log = append(w.log, "launch options")
 	}
@@ -383,15 +383,28 @@ func TestAForkDoesNotInheritInstantNavigation(t *testing.T) {
 }
 
 // Whose localhost the app has is no matter of taste: the copy of an app that somebody does not trust has the wall of its parent.
-func TestAForkHasALocalhostOfItsOwnLikeItsParent(t *testing.T) {
+func TestAForkHasTheLocalhostOfItsParent(t *testing.T) {
 	t.Parallel()
-	for variant, own := range map[string]bool{"lean+ownlocalhost": true, "lean+machinelocalhost": false, "lean": false} {
+	for variant, want := range map[string]string{"lean+ownlocalhost": "own", "lean+machinelocalhost": "machine", "lean": ""} {
 		w := newForkWorld()
 		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
-		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.ownLocalhost != own {
-			t.Errorf("%s: the fork asked for a localhost of its own: %v (%+v %v)", variant, w.ownLocalhost, reply, obj)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.localhost != want {
+			t.Errorf("%s: whose localhost the fork asked for: %q (%+v %v)", variant, w.localhost, reply, obj)
 		}
 	}
+}
+
+// localhostOf is whose localhost the words of an up ask for: "own", "machine", or "" for neither.
+func localhostOf(args *schema.UpArgs) string {
+	switch {
+	case args == nil:
+		return ""
+	case isSet(args.OwnLocalhost):
+		return "own"
+	case isSet(args.MachineLocalhost):
+		return "machine"
+	}
+	return ""
 }
 
 func TestForkReleasesTheParentOnEveryFailedCopy(t *testing.T) {

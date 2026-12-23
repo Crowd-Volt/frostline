@@ -72,8 +72,9 @@ var onceWords = []string{"from_device", "take_over_data", "clear_state", "force"
 
 // sessionFacts is what of a session record the restart reads.
 type sessionFacts struct {
-	Kept *keptUp `json:"up_words"`
-	App  struct {
+	Kept    *keptUp `json:"up_words"`
+	Variant string  `json:"variant"`
+	App     struct {
 		BundleID string `json:"bundle_id"`
 		Source   string `json:"source"`
 	} `json:"app"`
@@ -218,6 +219,7 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 			words["variant"] = variant
 		}
 	}
+	lifecycle.SameLocalhost(words, facts.Variant)
 	if args.ClearState != nil && *args.ClearState {
 		words["clear_state"] = true
 	}

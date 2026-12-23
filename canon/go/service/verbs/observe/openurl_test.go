@@ -310,8 +310,8 @@ type fakeBrowser struct {
 }
 
 func (b *fakeBrowser) Provided(context.Context) (bool, bool) { return b.provided, b.known }
-func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string) (string, *BrowserRefusal) {
-	b.switched = append(b.switched, sid)
+func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, session *ports.URLSession) (string, *BrowserRefusal) {
+	b.switched = append(b.switched, session.ID)
 	b.lineage = append(b.lineage, service.ContinuedOf(ctx).Sessions)
 	return b.next, b.refusal
 }

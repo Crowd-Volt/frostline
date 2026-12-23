@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/ports"
+	"frostline/service"
 )
 
 // The app's "connection refused" at localhost is the device's own wall: a live read of any log says so once a port, with the command that opens
@@ -39,6 +41,13 @@ func TestLogsTellWhichPortsOfThisMachineTheAppWasRefused(t *testing.T) {
 	}
 	if human = logsHuman(reply("solo")); !strings.Contains(human, "\n    frostline net forward 3000 --localhost\n") {
 		t.Errorf("the device of no name: %s", human)
+	}
+	far := &logsCall{Verbs: verbs, device: "d1", c: &service.Request{Caller: service.Caller{Origin: wire.OriginServe}}}
+	human = logsHuman(far.withRefused(t.Context(), rec, newObject().set("ok", true).set("source", "js").set("lines", []string{})))
+	for _, want := range []string{"the server on that port is the box's", "\n    on the box: frostline --device d1 net forward 3000 --localhost\n", "port 8081 at the box's own address"} {
+		if !strings.Contains(human, want) || strings.Contains(human, "this machine's") {
+			t.Errorf("a person at another machine does not read %q in\n%s", want, human)
+		}
 	}
 	refused = nil
 	if human = logsHuman(reply("d1")); strings.Contains(human, "localhost") {

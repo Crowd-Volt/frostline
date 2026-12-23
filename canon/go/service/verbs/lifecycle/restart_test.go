@@ -86,6 +86,17 @@ func TestRelaunchStartsTheDeviceAgainForAWebGLSettingSavedSinceUp(t *testing.T) 
 	}
 }
 
+// The device may have its localhost from the account's file or from an earlier launch, and not from the words of its up.
+func TestADeviceThatIsStartedAgainHasTheSameLocalhost(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+ownlocalhost": "own", "lean+machinelocalhost": "machine", "lean": ""} {
+		box := restartBox(t, strings.Replace(restartable, `{"id":"s1",`, `{"id":"s1","variant":"`+variant+`",`, 1))
+		if out, _ := relaunched(t, box.relaunch); box.up == nil || localhostOf(box.up) != want {
+			t.Errorf("%s: %+v %s", variant, box.up, out)
+		}
+	}
+}
+
 func TestRelaunchLeavesADeviceRunningWhenANewLaunchWouldEndSomething(t *testing.T) {
 	t.Parallel()
 	swap := func(old, with string) string { return strings.Replace(restartable, old, with, 1) }

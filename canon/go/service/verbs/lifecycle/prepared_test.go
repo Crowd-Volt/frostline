@@ -484,7 +484,7 @@ func TestTheLaunchKeyComparesOnlyWhatALaunchSets(t *testing.T) {
 	if !plainUp.same(&forked) {
 		t.Fatal("a plain up differs from a fork's")
 	}
-	if own := key(map[string]any{"own_localhost": true}); !own.same(&forked) {
+	if own, machine := key(map[string]any{"own_localhost": true}), key(map[string]any{"machine_localhost": true}); !own.same(&forked) || !machine.same(&forked) {
 		t.Fatal("whose localhost an app has is told by the variant, whoever decided it, and by no word of the launch")
 	}
 	if withFlag := key(map[string]any{"dev": true}); withFlag.same(&forked) {

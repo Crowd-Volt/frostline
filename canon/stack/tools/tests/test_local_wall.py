@@ -244,6 +244,8 @@ class Kernel(unittest.TestCase):
         )
         m("serve", "192.0.2.9", 3003)
         a("dial", "192.0.2.9", 3003)  # what an Expo packager writes into its links
+        m("serve", "192.0.2.9", 3000)
+        a("dial", "192.0.2.9", 3000)  # asked for in both ways: one row, localhost's
         want = [
             True,
             [
@@ -398,6 +400,12 @@ class Units(unittest.TestCase):
             self.assertFalse(wall.hold())
             self.assertEqual(os.listdir(d), ["state"])
             self.assertEqual(state.stat().st_mtime_ns, was)
+            state.write_text("{")
+            with mock.patch.object(wall, "there", return_value=None) as there:
+                self.assertFalse(wall.hold())
+                self.assertFalse(wall.hold())
+            there.assert_called_once()  # a file that cannot be read is mended
+            self.assertEqual(state.read_text(), "{}")
 
 
 class Service(unittest.TestCase):

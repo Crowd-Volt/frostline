@@ -4,9 +4,13 @@ the answer as a variant token, launch.py passes it to the tree's launcher, a rec
 Run: cd canon/stack/tools && python3 -m unittest tests.test_up_own_localhost"""
 
 import argparse
+import contextlib
 import importlib.util
+import io
+import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
@@ -18,6 +22,8 @@ sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 sys.dont_write_bytecode = True
 import frostline_config as FC  # noqa: E402
+import frostline_core as core  # noqa: E402
+import frostline_forward as FWD  # noqa: E402
 import frostline_forward_lease as FL  # noqa: E402
 import frostline_human as H  # noqa: E402
 import frostline_warm_pool as WP  # noqa: E402
@@ -122,6 +128,9 @@ class OwnLocalhost(unittest.TestCase):
         self.assertEqual(self.launch(ours=True), "ownlocalhost")
         self.assertEqual(self.launch(ours=True), "ownlocalhost", "and the next one")
         self.assertEqual(self.launch("B", ours=True), "", "another app")
+        with mock.patch.object(up_effects.os.path, "lexists", return_value=False):
+            self.assertEqual(self.launch(ours=True), "", "noted a moment later")
+        self.assertEqual(self.launch(ours=True), "ownlocalhost", "and not taken away")
         self.assertEqual(self.launch(), "", "the person's latest word")
         self.assertEqual(self.launch(ours=True), "")
         self.ask()
@@ -130,6 +139,60 @@ class OwnLocalhost(unittest.TestCase):
         self.assertEqual(self.launch(ours=True), "ownlocalhost")
         self.assertEqual(self.launch(machine_localhost=True), "machinelocalhost")
         self.assertEqual(self.launch(ours=True), "")
+
+    def test_a_launch_inside_a_flow_is_one_of_our_own(self) -> None:
+        a = argparse.Namespace()
+        with mock.patch.object(up_effects, "execute", return_value={"ok": True}) as up:
+            core._launch_up(a)
+        self.assertIs(up.call_args.args[0], a)
+        self.assertTrue(a._by_frostline)
+
+    def test_the_forwards_of_rn_up_ask_for_localhost_only_in_a_walled_app(self) -> None:
+        """`rn up` says nothing about localhost, so an older box takes its words too; and an app that shares the box's localhost keeps it"""
+        for forward, asked in (("rn-8081", FWD.IF_OWN), ("web", False)):
+            with (
+                mock.patch.object(FWD, "agent", return_value=0) as agent,
+                mock.patch.object(core.os, "_exit"),
+            ):
+                core.cmd_forward_agent(
+                    argparse.Namespace(id=forward, port=8081, name=None)
+                )
+            self.assertEqual(agent.call_args.args[0]["localhost"], asked)
+        for word, variant, told in (
+            (FWD.IF_OWN, "lean+ownlocalhost", b"mine\n"),
+            (FWD.IF_OWN, "lean+machinelocalhost", b""),
+            (FWD.IF_OWN, None, b""),
+            (True, "lean", b"mine\n"),
+        ):
+            with self.subTest(word=word, variant=variant):
+                ours, service = socket.socketpair()
+                self.addCleanup(ours.close)
+                self.addCleanup(service.close)
+                service.sendall(b"{}\n")
+                agent = FWD.Agent(
+                    {"id": "rn-8081", "port": 8081, "localhost": word},
+                    lambda: None,
+                    self.home,
+                    self.home,
+                    "d1",
+                    io.BytesIO(),
+                    io.BytesIO(),
+                )
+                agent.since, agent.local_control = 0, ours
+                agent.localhost_tick()
+                self.assertIs(agent.local_control, ours, "no device yet")
+                agent.session = {"unit": "mine", "cgroup_id": 7, "variant": variant}
+                agent.localhost_tick()
+                agent.write_state()
+                service.setblocking(False)
+                with contextlib.suppress(BlockingIOError):
+                    self.assertEqual(service.recv(64), told)
+                    told = b""
+                self.assertEqual(told, b"")
+                self.assertIsNone(agent.local_control, "asked once")
+                state = json.loads((self.home / "rn-8081.json").read_text())
+                mapped = word is True or variant == "lean+ownlocalhost"
+                self.assertEqual(state.get("localhost_mapped"), mapped or None)
 
     def test_a_launch_of_our_own_is_refused_too_when_there_is_no_wall_to_have(
         self,

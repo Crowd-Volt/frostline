@@ -44,6 +44,7 @@ QUEUE_CAP = 64 * 1024 * 1024   # bytes waiting to be written, summed over ALL co
 MAX_OPEN = 128                 # open plus pending connections of one forward (a packager holds fewer than 10)
 OPEN_RATE, OPEN_BURST = 50, 100   # new connections per second, and the burst allowed on top
 ARM_TTL_S = 120
+IF_OWN = 'own'                 # spec['localhost'] of `rn up`'s forwards: at the app's localhost:PORT too, when the app has a localhost of its own
 IDLE_S = 75                    # no frame at all from the laptop for this long: the channel is dead (it pings every 15 s)
 ID_RE = __import__('re').compile(r'^[a-z0-9][a-z0-9-]{0,31}\Z')      # I2 (review 13): \Z, so a trailing newline is not an id
 NAME_RE = __import__('re').compile(r'^(?=.{1,253}\Z)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\Z')
@@ -597,7 +598,7 @@ class Agent:
         if self.session is None or self.session.get('cgroup_id') is None:
             cg = unit_cgroup(s['unit'])
             self.session = {'id': s['id'], 'unit': s['unit'], 'cgroup': cg,
-                            'cgroup_id': cgroup_id(cg) if cg else None, 'prefix': s.get('prefix')}
+                            'cgroup_id': cgroup_id(cg) if cg else None, 'prefix': s.get('prefix'), 'variant': s.get('variant')}
         if first:
             self.granted_session = s['id']
             if self.hello_sent:
@@ -608,6 +609,9 @@ class Agent:
         control = self.local_control
         unit = (self.session or {}).get('unit')
         if control is None or not unit or not (self.session or {}).get('cgroup_id'):
+            return
+        if self.spec['localhost'] == IF_OWN and 'ownlocalhost' not in (self.session.get('variant') or '').split('+'):
+            self.local_control, self.spec = None, dict(self.spec, localhost=False)   # the app's localhost is the box and stays so
             return
         retry = False
         try:
@@ -680,7 +684,7 @@ class Agent:
                     if self.hook.stats['limited'] != self.hook_limits and self.hello_sent:   # review 9 N4: the limit-hit line
                         self.hook_limits = self.hook.stats['limited']
                         self.event({'event': 'limit', 'what': 'name lookups', 'counts': dict(self.hook.limits)})
-            if self.spec.get('localhost'):
+            if self.spec.get('localhost') is True or self.localhost_mapped or self.localhost_why:
                 d.update(localhost_mapped=self.localhost_mapped, localhost_why=self.localhost_why)
             d.update(target_health=self.target_health, target_checked_at=self.target_checked_at)
             if self.redirected:

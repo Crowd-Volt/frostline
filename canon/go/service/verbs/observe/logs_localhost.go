@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"frostline/api/wire"
 )
 
 // refusedPortLine is one port of this machine that the app was refused, and what opens it.
@@ -28,12 +30,16 @@ func (l *logsCall) withRefused(ctx context.Context, rec *record, out *object) *o
 	if device := l.cmdDevice(); device != "" {
 		frostline += "--device " + device + " "
 	}
+	whose, at := "this machine's", "this machine's own address"
+	if l.c != nil && l.c.Origin == wire.OriginServe { // a person at their own machine: a forward from there brings a port of theirs
+		whose, at, frostline = "the box's", "the box's own address", "on the box: "+frostline
+	}
 	lines := make([]refusedPortLine, 0, len(refused))
 	for _, r := range refused {
 		line := refusedPortLine{Port: r.Port, Protocol: r.Protocol, Next: fmt.Sprintf("%snet forward %d --localhost", frostline, r.Port),
-			Message: fmt.Sprintf("the app asked for localhost:%d and was refused: this launch has a localhost of its own, and the server on that port is this machine's", r.Port)}
+			Message: fmt.Sprintf("the app asked for localhost:%d and was refused: this launch has a localhost of its own, and the server on that port is %s", r.Port, whose)}
 		if r.Asked == "address" {
-			line.Message = fmt.Sprintf("the app asked for port %d at this machine's own address and was refused: this launch has a localhost of its own and reaches the machine's servers through a forward only", r.Port)
+			line.Message = fmt.Sprintf("the app asked for port %d at %s and was refused: this launch has a localhost of its own and reaches the machine's servers through a forward only", r.Port, at)
 			line.Next += fmt.Sprintf("   (then the app asks for localhost:%d)", r.Port)
 		}
 		if r.Protocol != "tcp" { // a forward carries TCP

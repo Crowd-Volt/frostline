@@ -60,8 +60,7 @@ func StartForward(ctx context.Context, cli CLI, port int, stderr io.Writer, back
 		hello:  make(chan Answer, 1), closed: make(chan struct{}), waited: make(chan struct{}),
 		pipes: map[uint32]*lforward.Pipe{}, dialing: map[uint32]bool{},
 	}
-	// --localhost: a device has a localhost of its own, and an app often has localhost:PORT built in
-	f.process = cli.Command(ctx, "_forward-agent", "--id", f.id, "--port", fmt.Sprint(port), "--localhost")
+	f.process = cli.Command(ctx, "_forward-agent", "--id", f.id, "--port", fmt.Sprint(port))
 	f.process.Cancel = func() error { return nil } // the forward ends by its input closing, in Close
 	f.said = &agentSaid{}
 	f.process.Stderr = io.MultiWriter(stderr, f.said.stderr()) // the log keeps all of it; the answer needs the last words

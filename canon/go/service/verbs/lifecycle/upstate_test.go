@@ -431,6 +431,59 @@ func TestUpStateReplaysOntoATakenDeviceFromAFreshLaunch(t *testing.T) {
 	}
 }
 
+// up --state does not change whose localhost the device has: one that is up with another is refused, as by a plain up; a paused copy with another is
+// not taken; and a session that makes way for a fresh launch hands its own on.
+func TestUpStateKeepsWhoseLocalhostTheDeviceHas(t *testing.T) {
+	parity := map[string]any{"source": "/x/Parity.app"}
+	for _, c := range []struct{ variant, word, refused string }{
+		{"lean", "", ""}, {"lean", `,"own_localhost":true`, "without a localhost of its own"}, {"lean", `,"machine_localhost":true`, ""},
+		{"lean+ownlocalhost", "", ""}, {"lean+ownlocalhost", `,"own_localhost":true`, ""},
+		{"lean+ownlocalhost", `,"machine_localhost":true`, "without this machine's localhost"},
+	} {
+		w := newStateWorld(t)
+		w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "variant": c.variant, "app": parity}))
+		w.screens["mia-1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		answer, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"`+c.word+`}`, nil)
+		if c.refused == "" && (reply.Err != nil || answer["session"] != "live") ||
+			c.refused != "" && (reply.Err == nil || reply.Err.Code != "busy" || !strings.Contains(reply.Err.Message, c.refused)) {
+			t.Errorf("%s, asked with %q: %+v %v", c.variant, c.word, reply.Err, answer)
+		}
+	}
+	for _, c := range []struct{ live, paused, via string }{
+		{"lean+ownlocalhost", "lean", "replay"}, {"lean", "lean+ownlocalhost", "replay"}, {"lean+ownlocalhost", "ownlocalhost", "copy"}, {"lean", "machinelocalhost", "copy"},
+	} {
+		w := newStateWorld(t)
+		w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "variant": c.live, "app": parity}))
+		w.screens["mia-1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(false))
+		w.docs["mia-1-c1"]["variant"] = c.paused
+		if answer, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"}`, nil); reply.Err != nil || reachedOf(t, answer)["via"] != c.via {
+			t.Errorf("%s up, a copy of %s: %+v %v", c.live, c.paused, reply.Err, answer)
+		}
+	}
+	for _, c := range []struct{ variant, word, want string }{
+		{"lean+ownlocalhost", "", "own"}, {"machinelocalhost", "", "machine"}, {"lean", "", ""}, {"lean+ownlocalhost", `,"machine_localhost":true`, "machine"},
+	} {
+		w := newStateWorld(t)
+		h := w.up()
+		w.put("mia-3", rec("taken", map[string]any{"device": "mia-3", "variant": c.variant, "stop_dir": "/state/devices/mia-3-c2", "app": parity}))
+		w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		h.State.Down = func(ctx context.Context, r *service.Request) (service.Reply, error) {
+			reply, err := w.stateDown(ctx, r)
+			w.put(string(r.Device), rec("taken", map[string]any{"state": "ended"}))
+			return reply, err
+		}
+		var upped []string
+		h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
+			upped = append(upped, localhostOf(&schema.UpArgs{OwnLocalhost: spec.OwnLocalhost, MachineLocalhost: spec.MachineLocalhost}))
+			w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3"}))
+		}}
+		if _, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"`+c.word+`}`, nil); reply.Err != nil || !slices.Equal(upped, []string{c.want}) {
+			t.Errorf("%s goes down for a fresh launch, asked with %q: %q %+v", c.variant, c.word, upped, reply.Err)
+		}
+	}
+}
+
 // A warm-pool standby under the caller's name runs no app for it: the up claims it, and the replay starts after that launch.
 func TestUpStateClaimsAStandbyBeforeItReplays(t *testing.T) {
 	w := newStateWorld(t)
