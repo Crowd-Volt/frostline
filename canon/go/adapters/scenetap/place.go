@@ -11,8 +11,8 @@ import (
 // check} in little endian 64-bit words. The tap writes an image into the ring only while the readers have little left to read,
 // so an app whose images are more than the ring holds no longer makes them fall behind and ask for everything again. Messages
 // other than images never wait. A slow reader is waited for when it is alone, and not beside a quick one: then it may fall
-// behind (fellBehind). A kit from before the places does not look at them. A reader that finds all eight taken has none: it may
-// fall behind, as before.
+// behind (fellBehind), and while it waits to ask for everything again it says no place (moved). A kit from before the places does
+// not look at them. A reader that finds all eight taken has none: it may fall behind, as before.
 //
 // The app can write this page as it can write the rest of it: its places then keep images of its own screen out of its own
 // device's stream, or are not looked at. This side compares the words of the others and never uses one.
@@ -26,8 +26,8 @@ const (
 	// placeStale: another reader's place whose beat has not moved for so long is free (its process died: Close frees it)
 	placeStale = 2 * time.Second
 
-	// slowAfter: a reader that falls behind the ring and had not read everything for so long is slow. It asks for a SNAPSHOT
-	// after slowPause, doubled each time up to slowMost; after slowForgiven it begins anew
+	// slowAfter: a reader that falls behind the ring and had not read everything for so long was slow. It asks for a SNAPSHOT
+	// after slowPause, doubled each time it was slow up to slowMost; slowForgiven after the last time it begins anew
 	slowAfter    = time.Second
 	slowPause    = 2 * time.Second
 	slowMost     = 30 * time.Second
@@ -92,18 +92,17 @@ type slowness struct {
 }
 
 // wait is how long a reader that falls behind now waits before it asks for a SNAPSHOT. That starts every reader of the device
-// over, and the images that a quick one beside it still lacks come while it waits. One that is not slow (a tap that does not
-// wait for places ran over it) asks at once, as before the places. One that was slow stays so until slowForgiven: while it waits
-// its viewer's line saves up room, so it may read everything after the start and fall behind within the second.
+// over, and the images that a quick one beside it still lacks come while it waits. One that was slow this time waits longer than
+// the last time. One that was not waits as long as the last time, until slowForgiven: while a slow one waits its viewer's line
+// saves up room, so it may read everything after the start and fall behind within the second.
 func (l *slowness) wait(now time.Time) time.Duration {
 	if now.Sub(l.fell) >= slowForgiven {
-		if now.Sub(l.level) < slowAfter {
-			return 0
-		}
 		l.pause = 0
 	}
-	l.fell = now
-	l.pause = min(max(2*l.pause, slowPause), slowMost)
+	if now.Sub(l.level) >= slowAfter {
+		l.fell = now
+		l.pause = min(max(2*l.pause, slowPause), slowMost)
+	}
 	return l.pause
 }
 

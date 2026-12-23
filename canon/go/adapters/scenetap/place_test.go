@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -402,9 +404,17 @@ func TestASlowReaderDoesNotAskAgainAndAgain(t *testing.T) {
 	t.Run("a slow one that was quick for a moment", func(t *testing.T) { // its line had saved up room while it waited
 		l := slowness{level: t0}
 		l.wait(at(2 * time.Second))
-		l.level = at(4 * time.Second)
-		if got := l.wait(at(4500 * time.Millisecond)); got != 2*slowPause {
-			t.Fatalf("it waits %v", got)
+		for k := range 10 { // it waits, but no longer than before, and that does not make it slow for longer
+			now := at(time.Duration(4500+400*k) * time.Millisecond)
+			l.level = now.Add(-100 * time.Millisecond)
+			if got := l.wait(now); got != slowPause {
+				t.Fatalf("time %d: it waits %v", k, got)
+			}
+		}
+		now := at(2*time.Second + slowForgiven)
+		l.level = now.Add(-100 * time.Millisecond)
+		if got := l.wait(now); got != 0 {
+			t.Fatalf("two minutes after it was slow it waits %v", got)
 		}
 	})
 }
@@ -540,4 +550,242 @@ func TestWhyTheStreamStartedOver(t *testing.T) {
 	w.header(t)
 	look()
 	starts(whyRing)
+}
+
+// runOver writes more than ring w holds and lets s look: it falls behind.
+func runOver(t *testing.T, w *ringWriter, s *Stream) {
+	t.Helper()
+	for range 40 {
+		w.put(t, seqFrame(tagCommit, 2, 4000))
+	}
+	silent(t, s, 60*time.Millisecond)
+}
+
+// silent lets s look for so long and expects no frame.
+func silent(t *testing.T, s *Stream, d time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+	if f, err := s.Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("frame %x, %v", f, err)
+	}
+}
+
+// notedPage notes the place that the page had when it first asked for so many SNAPSHOTs.
+type notedPage struct {
+	Frames
+	t    *testing.T
+	with map[uint64]place
+	dir  string
+	mu   sync.Mutex
+}
+
+func (p *notedPage) EditPage(ctx context.Context, name string, size int, wait time.Duration, create bool, edit func([]byte)) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	err := p.Frames.EditPage(ctx, name, size, wait, create, edit)
+	want, _ := page(p.t, p.dir)
+	if _, noted := p.with[want]; !noted {
+		for _, at := range placesOn(p.t, p.dir) {
+			p.with[want] = at
+		}
+	}
+	return err //nolint:wrapcheck // the one it wraps
+}
+
+func (p *notedPage) first(want uint64) place {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.with[want]
+}
+
+// A reader that waits to ask drops what comes at the speed of memory. It must not pass for the quickest reader there is.
+func TestAReaderThatWaitsToAskSaysNoPlace(t *testing.T) {
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<16, 77)
+	p := &notedPage{Frames: d, dir: dir, t: t, with: map[uint64]place{}}
+	s, err := Open(t.Context(), p, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	w.put(t, frame(tagHello, 1))
+	next(t, s)
+	is := func(when string, want place) {
+		t.Helper()
+		var got place
+		for range 100 { // the beat writes it, woken and not waited for
+			if got = placesOn(t, dir)[s.id]; got == want {
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		t.Fatalf("%s: its place is %v, want %v", when, got, want)
+	}
+	s.slow.level = time.Now().Add(-slowAfter)
+	runOver(t, w, s)
+	is("it waits", place{})
+	w.put(t, seqFrame(tagCommit, 3, 4000))
+	silent(t, s, 20*time.Millisecond)
+	is("it waits and drops what comes", place{})
+	was, _ := page(t, dir)
+	s.askAt = time.Now()
+	silent(t, s, 20*time.Millisecond)
+	is("it has asked", place{77, w.head})
+	if got := p.first(was + 1); got != (place{77, w.head}) { // with the request itself: the tap answers at once
+		t.Fatalf("the page asks and its place is %v", got)
+	}
+	s.slow.level = time.Now().Add(-slowAfter)
+	runOver(t, w, s)
+	is("it waits again", place{})
+	w.put(t, frame(tagHello, 2)) // another reader's start is its own too
+	next(t, s)
+	silent(t, s, 20*time.Millisecond)
+	is("another one asked", place{77, w.head})
+}
+
+// It is run over while it waits to ask: that is one fall, not two.
+func TestAReaderThatWaitsToAskIsNotPutOff(t *testing.T) {
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<16, 1)
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	s.slow.level = time.Now().Add(-slowAfter)
+	runOver(t, w, s)
+	at := s.askAt
+	for range 3 {
+		s.slow.level = time.Now().Add(-slowAfter)
+		runOver(t, w, s)
+	}
+	if at.IsZero() || !s.askAt.Equal(at) || s.slow.pause != slowPause {
+		t.Fatalf("it asks %v later than it was going to, its pause is %v", s.askAt.Sub(at), s.slow.pause)
+	}
+}
+
+// After a fall a reader goes on at the head: it has nothing left to read, so the time counts from there.
+func TestAFallIsNotCountedAgain(t *testing.T) {
+	dir, d := openDir(t)
+	newRing(t, dir, 1<<16, 1)
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	t0 := s.slow.level
+	s.fellBehind(t.Context(), t0.Add(slowAfter*9/10))
+	s.fellBehind(t.Context(), t0.Add(slowAfter*18/10))
+	if want, _ := page(t, dir); want != 3 || !s.askAt.IsZero() {
+		t.Fatalf("%d SNAPSHOTs asked for, it asks at %v", want, s.askAt)
+	}
+}
+
+// A tap from before the places runs over quick readers too, all the time. One hiccup there must not cost its reader more than it did.
+func TestAnOldTapIsAskedAtOnce(t *testing.T) {
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<16, 1)
+	w.old = true
+	for epoch := range uint64(2) { // the second time with the word that another tap left there
+		if epoch == 1 {
+			if _, err := w.f.WriteAt([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 40); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := w.f.WriteAt(make([]byte, 8), 40); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(t.Context(), d, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		was, _ := page(t, dir)
+		for range 5 {
+			s.slow.level = time.Now().Add(-slowAfter)
+			runOver(t, w, s)
+		}
+		if want, _ := page(t, dir); want != was+5 || !s.askAt.IsZero() {
+			t.Fatalf("%d of 5 SNAPSHOTs asked for, it asks at %v", want-was, s.askAt)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The tap writes a record's bytes before its head moves. A reader whose own record lies there copies the new bytes, or some.
+func TestARecordThatIsBeingWrittenOverIsNotHandedOut(t *testing.T) {
+	for name, at := range map[string]uint64{"its bytes": 4000, "its length": 0} {
+		t.Run(name, func(t *testing.T) {
+			dir, d := openDir(t)
+			w := newRing(t, dir, 1<<16, 5)
+			s, err := Open(t.Context(), d, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			w.put(t, frame(tagHello, 1))
+			w.put(t, seqFrame(tagSnapshot, 1, 10))
+			next(t, s)
+			next(t, s)
+			mine := w.head
+			w.put(t, frame(0x14, bytes.Repeat([]byte{0xaa}, 20000)...))
+			for w.head+20000 < mine+w.cap {
+				w.put(t, frame(0x14, bytes.Repeat([]byte{0xbb}, 10000)...))
+			}
+			was, _ := page(t, dir)
+			w.reach(t, mine+w.cap+8000)                                                                             // the next record is on its way: this word, some of its bytes, not the head yet
+			if _, err := w.f.WriteAt(bytes.Repeat([]byte{0xcc}, 3000), int64(ringHead+mine%w.cap+at)); err != nil { //nolint:gosec // a test file
+				t.Fatal(err)
+			}
+			silent(t, s, 20*time.Millisecond)
+			if want, _ := page(t, dir); want != was+1 || s.asked != whyBehind {
+				t.Fatalf("%d SNAPSHOTs asked for, because %q", want-was, s.asked)
+			}
+		})
+	}
+}
+
+// The tap and this reader mark a ring's word the same way (canon/stack/runner/tests/test_scene_tap.py pins the same mark).
+func TestTheMarkOfARing(t *testing.T) {
+	if got := ringMark(42); got != 0x5ff7 {
+		t.Fatalf("%x", got)
+	}
+}
+
+// The same while the reader is in the middle of a large record: the tap comes to its end a little later each time.
+func TestARecordThatIsWrittenOverWhileItIsCopied(t *testing.T) {
+	const size, end, capacity = 4 << 20, 1 << 16, 8 << 20
+	dir, d := openDir(t)
+	w := newRing(t, dir, capacity, 5)
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	w.put(t, frame(0x14, bytes.Repeat([]byte{0xaa}, size)...))
+	tail := int64(ringHead + w.head - end) //nolint:gosec // a test file
+	mine, its := bytes.Repeat([]byte{0xaa}, end), bytes.Repeat([]byte{0xcc}, end)
+	for k := range 60 {
+		if _, err := w.f.WriteAt(mine, tail); err != nil {
+			t.Fatal(err)
+		}
+		w.reach(t, w.head)
+		s.pos = 0
+		read := make(chan []byte, 1)
+		go func() {
+			f, _ := s.read()
+			read <- f
+		}()
+		for start := time.Now(); time.Since(start) < time.Duration(k)*25*time.Microsecond; {
+			runtime.Gosched()
+		}
+		w.reach(t, capacity+w.head)
+		if _, err := w.f.WriteAt(its, tail); err != nil {
+			t.Fatal(err)
+		}
+		if f := <-read; bytes.IndexByte(f, 0xcc) >= 0 {
+			t.Fatalf("time %d: %d of its bytes are the next record's", k, bytes.Count(f, []byte{0xcc}))
+		}
+	}
 }

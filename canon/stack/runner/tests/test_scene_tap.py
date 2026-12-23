@@ -20,6 +20,15 @@ CC = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
 
 DRIVER = r'''
 #include <stdio.h>
+/* what the ring says of its reach when a byte of a record is written: later is too late for a reader */
+#include <stdint.h>
+#include <unistd.h>
+static uint64_t reach_due; static int reach_late;
+static ssize_t spied_pwrite(int fd, const void *b, size_t n, off_t at) {
+    uint64_t w = 0; if (reach_due && at >= 4096 && (pread(fd, &w, 8, 40) != 8 || w << 16 >> 16 != reach_due)) reach_late++;
+    return (pwrite)(fd, b, n, at);
+}
+#define pwrite(...) spied_pwrite(__VA_ARGS__)
 #include "scene_tap.h"
 static st_tap T; static st_ring R; static st_buf M;
 static void put(void) { if (M.n) { if (st_ring_put(&R, M.p, M.n)) { fprintf(stderr, "ring put failed\n"); exit(3); } } }
@@ -143,6 +152,14 @@ int main(int argc, char **argv) {
     } else if (!strcmp(scenario, "wrap")) {
         L a[] = {{1, 0, 0, 402, 874, 1, NULL, 0}};
         for (int i = 0; i < 2000; i++) { a[0].x = i; commit(a, 1, 1.0 + i / 60.0); }
+    } else if (!strcmp(scenario, "reach")) {
+        uint8_t m[3000] = {1}; uint64_t w = 0, h = 0; unsigned rnd = 7; int wraps = 0, wrong = 0;
+        for (int i = 0; i < 4000; i++) {
+            size_t n = 16 + rn(&rnd, 2900); reach_due = R.head + st_ring_cost(&R, n); wraps += st_ring_cost(&R, n) > 4 + n;
+            if (st_ring_put(&R, m, n) || R.head != reach_due) wrong++;
+        }
+        if (pread(R.fd, &w, 8, 40) != 8 || pread(R.fd, &h, 8, 16) != 8) return 5;
+        printf("late %d wrong %d wraps %d mark %llx reach-head %lld\n", reach_late, wrong, wraps >= 4, (unsigned long long)(w >> 48), (long long)((w << 16 >> 16) - h));
     } else if (!strcmp(scenario, "churn")) {
         /* an app that rebuilds its tree: every commit is another random tree over a few addresses, so a freed layer's address
          * comes back as another layer, of any kind, anywhere, as a child or a mask (walk order as stq_layer's) */
@@ -724,10 +741,21 @@ class SceneTap(unittest.TestCase):
         # only slow ones: the one furthest ahead, at its own pace, for as long as it reads
         slow = [(P((7, e, 1000 * k), (8, e, 400 * k), beat=k + 1), k, 9000 + 2000 * k) for k in range(1, 30)]
         self.assertEqual(run(*slow)[2:], [str(1000 * k) for k in range(3, 30)])
-        # one that hangs is waited for a few seconds when it is alone, then no more; as soon as it reads on, again
-        self.assertEqual(run(*[(P((7, e, 5000), beat=k + 1), k / 2, 9000) for k in range(14)], (P((7, e, 5001), beat=15), 6.6, 9000)), ['5000'] * 11 + ['none'] * 3 + ['5001'])
+        # one that hangs is waited for when it is alone, for longer than a slow line needs for a large picture, then no more; as soon as it reads on, again
+        self.assertEqual(run(*[(P((7, e, 5000), beat=k + 1), 5 * k, 9000) for k in range(6)], (None, 30, 9000), (None, 33, 9000), (P((7, e, 5001), beat=9), 33.1, 9000)),
+                         ['5000'] * 7 + ['none', '5001'])
+        # beside one that reads on it is not waited for as soon as it is late
+        self.assertEqual(run((P((7, e, 5000), (8, e, 9000)), 0, 9000), (P((7, e, 5000), (8, e, 9500), beat=2), .6, 9500)), ['5000', '9500'])
+        # a minute with nothing to read is not a minute of hanging
+        self.assertEqual(run((P((7, e, 9000)), 0, 9000), (None, 60, 9000), (None, 60.1, 5 << 20), (None, 60.9, 5 << 20)), ['9000'] * 4)
         # a new ring forgets the old one's marks
         self.assertEqual(run((P((7, e, 9000)), 0, 9000), (P((7, e, 9000)), 3, 9000), (P((7, e + 1, 10), (8, e + 1, 50)), 3.1, 50, e + 1)), ['9000', '9000', '10'])
+
+    def test_the_ring_says_how_far_it_writes_before_it_does(self):
+        """a reader copies a record and then looks whether the tap may have written there meanwhile: the head says so only after the
+        bytes (canon/go/adapters/scenetap copyOut; TestTheMarkOfARing there pins the same mark)"""
+        _, _, out = self.run_scenario('reach')
+        self.assertEqual(out.split(), 'late 0 wrong 0 wraps 1 mark 5ff7 reach-head 0'.split())
 
     def test_the_hosts_page_is_read_as_it_wrote_it(self):
         """the bytes the Go reader writes (canon/go/adapters/scenetap, TestThePageTheTapReads pins them)"""

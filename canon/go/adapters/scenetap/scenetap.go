@@ -89,7 +89,9 @@ type Stream struct {
 	cap     uint64
 	id      uint64 // names this reader's place on the page; 0: it has none
 	once    sync.Once
+	reach   uint64 // how far the tap writes now
 	seq     uint32
+	waits   bool       // this ring's tap waits for its readers' places, and says reach; an older one does neither
 	page    sync.Mutex // one write of the page at a time, so that a SNAPSHOT owed is asked for once
 
 	mu   sync.Mutex
@@ -184,11 +186,16 @@ func (s *Stream) beat(ctx context.Context) {
 	}
 }
 
-// moved notes how far the reader is, and wakes the beat to say so once it is placeEvery past what the page has.
+// moved notes how far the reader is, and wakes the beat to say so when that is another ring, or placeEvery past what the page
+// has. One that waits to ask (askAt) says no place: it drops what comes at the speed of memory, and pictures would wait for it as
+// for the quickest reader there is.
 func (s *Stream) moved() {
 	s.mu.Lock()
 	s.at = place{epoch: s.epoch, pos: s.pos}
-	due := s.at.epoch == s.said.epoch && s.at.pos-s.said.pos >= placeEvery
+	if !s.askAt.IsZero() {
+		s.at = place{}
+	}
+	due := s.at.epoch != s.said.epoch || s.at.pos-s.said.pos >= placeEvery
 	s.mu.Unlock()
 	if due {
 		select {
@@ -245,7 +252,7 @@ func (s *Stream) readAt(p []byte, off int64) error {
 }
 
 func (s *Stream) header() (header, error) {
-	var b [40]byte
+	var b [48]byte
 	if err := s.readAt(b[:], 0); err != nil {
 		return header{}, err
 	}
@@ -257,8 +264,15 @@ func (s *Stream) header() (header, error) {
 	if h.cap < 4096 || h.cap > MaxRing-ringHead || int64(h.cap)+ringHead > s.ring.Size() {
 		return header{}, errTorn
 	}
+	s.waits, s.reach = false, 0
+	if v := binary.LittleEndian.Uint64(b[40:]); v>>48 == ringMark(h.epoch) {
+		s.waits, s.reach = true, v&(1<<48-1)
+	}
 	return h, nil
 }
+
+// ringMark marks the word after the header as that ring's (scene_tap.h ST_RING_REACH).
+func ringMark(epoch uint64) uint64 { return wordsCheck(epoch)>>48 | 1 }
 
 var errTorn = errors.New("scene tap: torn or foreign ring header")
 
@@ -312,6 +326,7 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 	for {
 		if !s.askAt.IsZero() && !time.Now().Before(s.askAt) {
 			s.askAt = time.Time{}
+			s.moved() // it has a place again, and the request brings it to the page
 			s.Resync(ctx, whyBehind)
 		}
 		if s.ring == nil || (!reopenAt.IsZero() && time.Now().After(*reopenAt)) {
@@ -359,9 +374,13 @@ func (s *Stream) step(ctx context.Context, reopenAt *time.Time) ([]byte, error) 
 }
 
 // fellBehind: the ring ran over this reader, which goes on at its head. What comes is dropped until the next HELLO, and one is
-// asked for now or, by a slow reader, later (slowness). Another reader's HELLO does as well (accept).
+// asked for now or, by a slow reader, later (slowness). Another reader's HELLO does as well (accept). A tap that does not wait for
+// places runs over quick readers too, so there it is asked for at once, as before the places.
 func (s *Stream) fellBehind(ctx context.Context, now time.Time) {
-	wait := s.slow.wait(now)
+	wait := time.Duration(0)
+	if s.askAt.IsZero() && s.waits {
+		wait = s.slow.wait(now)
+	}
 	s.slow.level = now
 	switch {
 	case !s.askAt.IsZero(): // it waits already
@@ -377,6 +396,26 @@ var (
 	errLost     = errors.New("scene tap: reader fell behind the ring")
 	errNewEpoch = errors.New("scene tap: the ring started over")
 )
+
+// copyOut copies bytes of the record at the cursor. The tap may write there meanwhile: when its header says so afterwards, they
+// are not to be used and the reader has fallen behind. The word after the header counts for that too (scene_tap.h ST_RING_REACH):
+// the head moves only after a record's bytes, that word before them.
+func (s *Stream) copyOut(p []byte, off uint64) error {
+	if err := s.readAt(p, int64(ringHead+off)); err != nil { //nolint:gosec // off <= cap <= MaxRing
+		return err
+	}
+	h, err := s.header()
+	switch {
+	case err != nil:
+		return err
+	case h.epoch != s.epoch:
+		return errNewEpoch
+	case max(h.head, s.reach)-s.pos > s.cap:
+		s.pos = h.head
+		return errLost
+	}
+	return nil
+}
 
 // read copies the record at the cursor: (nil, nil) when there is none yet.
 func (s *Stream) read() ([]byte, error) {
@@ -401,8 +440,8 @@ func (s *Stream) read() ([]byte, error) {
 			continue
 		}
 		var lb [4]byte
-		if rerr := s.readAt(lb[:], int64(ringHead+off)); rerr != nil { //nolint:gosec // off < cap <= MaxRing
-			return nil, rerr
+		if err := s.copyOut(lb[:], off); err != nil {
+			return nil, err
 		}
 		n := uint64(binary.LittleEndian.Uint32(lb[:]))
 		if n == 0 {
@@ -413,16 +452,8 @@ func (s *Stream) read() ([]byte, error) {
 			return nil, errTorn
 		}
 		f := make([]byte, n)
-		if rerr := s.readAt(f, int64(ringHead+off+4)); rerr != nil { //nolint:gosec // off+4+n <= cap <= MaxRing
-			return nil, rerr
-		}
-		after, err := s.header()
-		if err != nil {
+		if err := s.copyOut(f, off+4); err != nil {
 			return nil, err
-		}
-		if after.epoch != s.epoch || after.head-s.pos > s.cap { // overwritten while we copied it
-			s.pos = after.head
-			return nil, errLost
 		}
 		s.pos += 4 + n
 		if uint64(binary.BigEndian.Uint32(f)) != n-4 {

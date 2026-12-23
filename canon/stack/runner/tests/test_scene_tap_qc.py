@@ -94,7 +94,6 @@ static int emit(void *c, const uint8_t *m, size_t n) {
 }
 /* the ring without its file, and one reader of it that says how far it is: overrun counts what was written over bytes it had not
  * read. st_ring_cost is st_ring_put's arithmetic: what a record of n bytes takes from the ring now */
-static uint64_t st_ring_cost(const st_ring *r, size_t n) { uint64_t off = r->head % r->cap; return (off + 4 + n > r->cap ? r->cap - off : 0) + 4 + n; }
 static st_ring ring; static st_demand dem; static uint64_t reader, overrun, shipped;
 static void ring_put(size_t n) { ring.head += st_ring_cost(&ring, n); if (ring.head - reader > ring.cap) { overrun++; reader = ring.head; } }
 static size_t asked; static int more;   /* more: a picture was larger than what room was asked for */

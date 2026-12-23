@@ -25,13 +25,14 @@
  * refused (owner, mode, links) is logged once per reason (st_demand_refusal), so a wrong host writer is not a silent off.
  * A false reader's place on that page wins the app nothing either: it is only compared with the ring's own numbers, never used
  * as an address or a length, and all it can do is keep pictures of the app's own screen out of the app's own stream (their
- * layers stay tiled). Messages other than pictures never wait for a reader.
+ * layers stay tiled): beside a true reader for half a second, or down to 8 to 16 MB a second for as long as it is written anew;
+ * where nobody else reads, for good. Messages other than pictures never wait for a reader.
  *
  * Ring file (little endian): a 4096-byte header {u32 magic 'FLSR', u32 version 1, u64 epoch, u64 head, u64 capacity,
- * u64 check}, then capacity bytes of records. head counts every byte ever written; a record at absolute position p lives at
+ * u64 check, u64 reach (st_ring_reach)}, then capacity bytes of records. head counts every byte ever written; a record at absolute position p lives at
  * 4096 + p % capacity and is {u32 length, length bytes = one FLS1 frame (u32 BE length, u8 tag, payload)}; a record never
- * straddles the end: a u32 0 there means "continue at the start". The header is rewritten after each record is complete,
- * and a pwrite of head to scene.tick wakes inotify readers. A reader whose position fell more than capacity behind head
+ * straddles the end: a u32 0 there means "continue at the start". The header is rewritten after each record is complete
+ * (reach before its first byte), and a pwrite of head to scene.tick wakes inotify readers. A reader whose position fell more than capacity behind head
  * lost data and asks for a SNAPSHOT.
  *
  * Demand page (scene.demand, written by the host): {u32 magic 'FLSD', u32 version 1, u64 want, u64 beat, u64 check}. The tap
@@ -689,6 +690,21 @@ static inline int st_ring_header(st_ring *r) {
     uint8_t b[40]; for (int i = 0; i < 5; i++) for (int k = 0; k < 8; k++) b[8 * i + k] = (uint8_t)(w[i] >> 8 * k);
     return pwrite(r->fd, b, sizeof b, 0) == (ssize_t)sizeof b ? 0 : -1;
 }
+/* the word after the header: how far the tap writes now, in 48 bits, under a mark of the ring (st_ring_mark). It moves before the
+ * bytes of a record do, the head after them. So a reader that has copied a record and then finds this more than the ring ahead of
+ * it knows that its bytes may be of two records. A word without this ring's mark is not this ring's: the tap that made the ring
+ * is one that knows neither this word nor its readers' places. */
+#define ST_RING_REACH 40
+static inline uint64_t st_ring_mark(uint64_t epoch) {
+    uint64_t h = 0xcbf29ce484222325ull ^ epoch; h *= 0x9e3779b97f4a7c15ull; h ^= h >> 29; return h >> 48 | 1;
+}
+static inline int st_ring_reach(const st_ring *r, uint64_t to) {
+    uint64_t v = st_ring_mark(r->epoch) << 48 | (to & 0xffffffffffffull);
+    uint8_t b[8]; for (int k = 0; k < 8; k++) b[k] = (uint8_t)(v >> 8 * k);
+    ssize_t w = pwrite(r->fd, b, sizeof b, ST_RING_REACH);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* nobody sees the record's bytes before this */
+    return w == (ssize_t)sizeof b ? 0 : -1;
+}
 /* opens (creates) the ring file: regular file only, never a link or FIFO, never mapped (a guest truncate cannot fault us) */
 /* a file of ours to write: regular, one link, our uid (a planted hard link or another user's file is refused) */
 static inline int st_open_own(const char *path, int flags) {
@@ -709,7 +725,7 @@ static inline int st_ring_open(st_ring *r, const char *path, const char *tick, u
     if (r->fd < 0 || ftruncate(r->fd, (off_t)(ST_RING_HEAD + cap))) { st_ring_close(r); return -1; }
     r->cap = cap; r->head = 0; r->epoch = epoch;
     if (tick && (r->tick = st_open_own(tick, O_WRONLY)) < 0) { st_ring_close(r); return -1; }
-    if (st_ring_header(r)) { st_ring_close(r); return -1; }
+    if (st_ring_reach(r, 0) || st_ring_header(r)) { st_ring_close(r); return -1; }
     return 0;
 }
 /* the lease ended: the ring goes back to its header (its pages leave the device's tmpfs) and the fds close */
@@ -717,9 +733,15 @@ static inline void st_ring_end(st_ring *r) {
     if (r->fd >= 0) { r->head = 0; r->cap = 0; if (ftruncate(r->fd, ST_RING_HEAD)) { /* best effort */ } st_ring_header(r); }
     st_ring_close(r);
 }
+/* what a record of n bytes takes from the ring now: the end that it does not fit into, its length and itself */
+static inline uint64_t st_ring_cost(const st_ring *r, size_t n) {
+    uint64_t off = r->head % r->cap;
+    return (off + 4 + n > r->cap ? r->cap - off : 0) + 4 + n;
+}
 /* appends one framed message as a record; publishes the new head */
 static inline int st_ring_put(st_ring *r, const uint8_t *msg, size_t n) {
     if (r->fd < 0 || n + 8 > r->cap) return -1;
+    if (st_ring_reach(r, r->head + st_ring_cost(r, n))) return -1;
     uint64_t off = r->head % r->cap;
     if (off + 4 + n > r->cap) {   /* wrap marker, then start over at 0 */
         uint8_t z[4] = {0};
@@ -752,7 +774,7 @@ static inline int st_ring_room(const st_ring *r, uint64_t unread, size_t n, size
 #define ST_RECHECK_NS 250000000ull
 enum { ST_PLACES = 8, ST_PLACE_AT = 64, ST_PLACE_SIZE = 64, ST_DEMAND_READ = ST_PLACE_AT + ST_PLACES * ST_PLACE_SIZE };
 #define ST_PLACE_NS 250000000ull
-#define ST_STOOD 20
+#define ST_STOOD 120
 typedef struct { uint64_t reader, epoch, pos; unsigned stood; } st_place;   /* stood: marks since pos moved with something left to read */
 typedef struct { int fd; dev_t dev; ino_t ino; uint64_t next_check, want, beat, beat_ns; int have, active, why, why_told;
                  st_place place[ST_PLACES]; int behind; uint64_t slowest;   /* behind: a reader counts, at slowest (st_demand_slowest) */
@@ -781,8 +803,8 @@ static inline void st_demand_places(st_demand *d, const uint8_t *b, size_t n) {
  * written). It is late when what it reads next was written ST_PLACE_NS ago or longer: a slow one, or one that hangs; not one
  * that has read everything, however long the screen stood still, and not one that has a lot to read at once. Pictures wait for
  * the slowest that is not late, so a slow reader never sets a quick one's pace. When all are late they wait for the one furthest
- * ahead: a slow reader alone gets everything at its own pace and is never started over. One that has not moved for ST_STOOD
- * marks hangs, and holds up nothing. The head is noted (d->mark) once per ST_PLACE_NS, so a reader is late after one to two:
+ * ahead: a slow reader alone gets everything at its own pace. One that has not moved for ST_STOOD marks (30 s, more than a slow
+ * line needs for a full-screen picture) hangs, and holds up nothing: it is late long before, so a quick one never waits for it. The head is noted (d->mark) once per ST_PLACE_NS, so a reader is late after one to two:
  * at under 8 to 16 MB a second. The relay's reads 150 of flat pictures and about 50 of photographs (it makes a PNG of each).
  * One tick ages the mark by a quarter of that at most: after a moment in which the whole machine stood still, nobody is late. */
 static inline void st_demand_slowest(st_demand *d, const st_ring *r, uint64_t now) {
@@ -796,7 +818,8 @@ static inline void st_demand_slowest(st_demand *d, const st_ring *r, uint64_t no
     for (int i = 0; i < ST_PLACES; i++) {
         const st_place *p = &d->place[i];
         if (!p->reader || p->epoch != r->epoch || p->pos > r->head || r->head - p->pos > r->cap) continue;
-        int l = p->pos < d->old; if (l && p->stood >= ST_STOOD) continue;
+        if (p->stood >= ST_STOOD) continue;
+        int l = p->pos < d->old;
         if (!d->behind || (l == late ? (l ? p->pos > d->slowest : p->pos < d->slowest) : late)) { d->behind = 1; d->slowest = p->pos; late = l; }
     }
 }
