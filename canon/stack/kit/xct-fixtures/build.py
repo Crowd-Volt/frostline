@@ -24,11 +24,16 @@ HERE = Path(__file__).resolve().parent
 LANE = HERE.parents[3] / 'runtime/arm-hello/hello.lock.json'
 MINIMUM, SDK_VERSION = '15.1', '26.5'
 APP, APP_ID = 'Fixture', 'dev.frostline.fixture'
+DEVELOPER = '__PLATFORMS__/iPhoneSimulator.platform/Developer/'
+# what Xcode writes for a test inside an app: without the first line nothing loads XCTest into the app, and no test ever starts
+IN_THE_APP = {'DYLD_INSERT_LIBRARIES': DEVELOPER + 'usr/lib/libXCTestBundleInject.dylib', 'DYLD_LIBRARY_PATH': DEVELOPER + 'usr/lib',
+              'DYLD_FRAMEWORK_PATH': DEVELOPER + 'Library/Frameworks', 'XCInjectBundleInto': 'unused'}
 # each test bundle: where it lies in the products, and what its row in the .xctestrun says beside its name and path
 TESTS = {
     'LogicTests': ('LogicTests.xctest', {}),
     'HostedTests': (APP + '.app/PlugIns/HostedTests.xctest', {
-        'IsAppHostedTestBundle': True, 'TestHostPath': '__TESTROOT__/%s.app' % APP, 'TestHostBundleIdentifier': APP_ID}),
+        'IsAppHostedTestBundle': True, 'TestHostPath': '__TESTROOT__/%s.app' % APP, 'TestHostBundleIdentifier': APP_ID,
+        'TestingEnvironmentVariables': IN_THE_APP}),
     'UITests': ('UITests.xctest', {
         'IsUITestBundle': True, 'IsXCTRunnerHostedTestBundle': True, 'TestHostPath': '__TESTROOT__/UITests-Runner.app',
         'TestHostBundleIdentifier': APP_ID + '.uitests.xctrunner', 'UITargetAppPath': '__TESTROOT__/%s.app' % APP,

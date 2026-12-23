@@ -61,6 +61,26 @@ class Fixtures(unittest.TestCase):
                 out / "Fixture.app",
             )
 
+    def test_the_test_inside_the_app_loads_xctest_into_it(self) -> None:
+        """without this line the app starts, no test does, and the run ends at its time limit"""
+        with tempfile.TemporaryDirectory() as d:
+            build.write_plists(Path(d))
+            run = frostline_test._product_plist(Path(d), Path(d) / "Fixture.xctestrun")
+            inserted = {
+                t["BlueprintName"]: frostline_test.test_plan_env(t).get(
+                    "DYLD_INSERT_LIBRARIES"
+                )
+                for t in frostline_test._targets(run)
+            }
+        self.assertEqual(
+            inserted,
+            {
+                "LogicTests": None,
+                "HostedTests": "__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib/libXCTestBundleInject.dylib",
+                "UITests": None,
+            },
+        )
+
     def test_the_sources_are_ours_and_need_no_xctest_file(self) -> None:
         self.assertEqual(
             {p.name for p in FIXTURES.iterdir() if p.name != "__pycache__"},
