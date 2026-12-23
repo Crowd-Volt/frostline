@@ -81,6 +81,11 @@ extern void _Block_release(const void *);
 typedef int (*cvbl_fn)(void *ctx, void *surface, const int32_t *bounds, void *block);
 static dispatch_queue_t cvbl_queue;
 static _Atomic unsigned long cvbl_asked, cvbl_sent, cvbl_empty;
+/* 1 while the screen is rendered once more for a sharp picture (genuine_ca_output.m, renderNative: look --scale native, record --native).
+ * That render is ours, no screen shows it: the app must not hear of it. CA measures the page behind a tab bar in a copy 16 times smaller, and
+ * at 3 pixels a point the strip falls on other rows: 0.978 for the 0.959 of the shown picture. The app changed its bar's material and back,
+ * and the bar stood without its glass for 0.5 s (MEASURED, iOS 26.5, 5 of 5; 0 of 20 with this). */
+static _Atomic int cvbl_hold;
 typedef struct { void *block; float luma; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
 static void cvbl_complete(void *arg) {
     cvbl_done *d = arg;
@@ -104,6 +109,7 @@ static float cvbl_mean(const uint8_t *px, size_t st, int x0, int y0, int x1, int
 static int cvbl_calculate(void *ctx, void *surface, const int32_t *bounds, void *block) {
     (void)ctx;
     unsigned long n = ++cvbl_asked;
+    if (cvbl_hold) return 0;   /* nothing measured, nothing sent: the app keeps what the last shown picture told it */
     if (!surface || !bounds || !block) return 0;
     const uint8_t *s = surface;
     void *prot; int32_t o[2], sz[2]; size_t st, cap; const uint8_t *px;
