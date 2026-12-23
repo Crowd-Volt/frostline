@@ -117,6 +117,10 @@ def data_only(key: str) -> bool:
     return STATUS[key] == 'partial'
 
 
+# what setup says of such a runtime before it downloads anything, in --list and at the end
+DATA_ONLY = 'laid down as data, this kit cannot start it yet'
+
+
 def has_manifest(row: dict) -> bool:
     """This kit carries the pinned full manifest (Apple's file hashes); a public kit's download is checked by the fingerprint."""
     return bool(row.get('manifest')) and (SETUP_DATA / row['manifest']).is_file()
@@ -151,7 +155,7 @@ def list_rows() -> dict:
     """`setup --list` rows with the descriptor status and whether this kit can set them up."""
     return {k: dict({x: v.get(x) for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'runtime_bytes')},
                     status=STATUS[k], available=available(v),
-                    source='download' if v['download'] else 'import only')
+                    source='download' if v['download'] else 'import only', **({'note': DATA_ONLY} if data_only(k) else {}))
             for k, v in BUILDS.items()}
 
 
@@ -2808,7 +2812,7 @@ def main(argv=None):
             res = list_rows()
             ui.result(res, ['%s  iOS %s (%s) %s · %s%s%s' % (k, v['version'], v['build'], v['arch'],
                                                          '%s download' % _hb(v['archive_bytes']) if v['archive_bytes'] else 'import only',
-                                                                     '' if v['status'] == 'complete' else ' · %s: --key %s' % (v['status'], k),
+                                                                     '' if v['status'] == 'complete' else ' · %s: --key %s' % (v.get('note') or v['status'], k),
                                                                      '' if v['available'] else ' · not in this kit')
                             for k, v in res.items()])
             return 0
@@ -2888,8 +2892,11 @@ def main(argv=None):
             require_available(row)
         if installed:
             image_layer(cache, key)   # canon4.26: an image-backed layer is mounted again (no frostline-image.service)
+        partial = data_only(key)
+        if partial and (not installed or a.force):   # before the first byte is fetched, also where the intro is not shown (--json)
+            ui.say(f"{ui.mark('warn')} iOS {row['version']} is only {DATA_ONLY}. For a runtime that starts apps: frostline setup")
         if not installed and not a.import_from and not a.import_state and not a.import_image and row['download']:
-            ui.intro(f"Frostline needs Apple's iOS {row['version']} simulator runtime ({_hb(row['archive_bytes'])}). It comes straight from Apple, anonymously:\n"
+            ui.intro(f"{'This gets' if partial else 'Frostline needs'} Apple's iOS {row['version']} simulator runtime ({_hb(row['archive_bytes'])}). It comes straight from Apple, anonymously:\n"
                      f"no Apple ID, nothing uploaded. Every file is checked {'against a pinned manifest' if has_manifest(row) else 'by its pinned fingerprint'}.")
         if a.import_image:   # canon4.26: a kit-pinned runtime image (SETUP.md)
             prov = run_import_image(a, ui)
@@ -2914,9 +2921,9 @@ def main(argv=None):
         # read-only on the layer); its stage reports when both are done
         start_lab2_check()   # canon4.23: normally already running since the publish (run_setup_stream)
         chk = LAB2_VERIFY.get('chk', {})
-        partial = data_only(key)
         res['descriptor_status'] = STATUS[key]
         if partial:   # #1255 review R4: the layer is data; derive, views and prewarm stay on the launch runtime
+            res['note'] = DATA_ONLY
             res['derive'] = res['views_gc'] = {'skipped': 'partial runtime: data only, the launch generation is unchanged'}
         else:
             res['derive'] = derive_with_progress(a, ui, key) if (not prov.get('already') or a.force or derive_stale(key)) \
@@ -2958,17 +2965,19 @@ def main(argv=None):
         if prov.get('already'):
             first = res['prewarm'] or {'skipped': 1}
             up = first.get('up')
-            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if first.get('skipped') else
-                                                ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up'),
-                     '  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
+            human = ['%s iOS %s is %s%s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'set up', '. Nothing to do.' if first.get('skipped') else
+                                            ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up')]
+            human += [] if partial else ['  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
         else:
-            human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),
+            human = ['', '%s iOS %s is %s  %s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'ready',
+                                                  ui.c('2', '(%s)' % U.human_time(res['seconds']))),
                      '  {:,} files from Apple, every one checked.'.format(prov.get('files') or 0)]
             human += [f"  runtime: {prov['route']}"] if prov.get('route') else []
             if shot:
                 human.append('  First screen: %s' % shot)
-            human += ['', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
-                      '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
+            human += [] if partial else [
+                '', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
+                '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
         ui.result(res, human)
         return 0
     except SetupError as e:
