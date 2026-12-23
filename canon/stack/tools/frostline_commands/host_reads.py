@@ -123,7 +123,14 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     free = st.f_bavail * st.f_frsize / 1e9
     floor = 50.0 if not host.INSTALLED else FC.min_free_gb(host.CFG)
     free_to = getattr(a, "free_to", None)
-    need = max(0.0, free_to - free) * 1e9 if free_to else 0
+    # the published shared caches are root's: its service judges them. Those no installed kit uses always go; --free-to also takes
+    # the kit before's, before any record under the age rule (a cache is made again, a record is not)
+    caches, before = GC.unused_caches(host.INSTALLED, free, free_to, remove=bool(a.yes))
+    need = (
+        max(0.0, free_to - free - float(str(caches.get("gb") or 0))) * 1e9
+        if free_to
+        else 0
+    )
     pl = GC.plan(
         host.RUNS, launch_r, protected, names, a.older_than, a.keep, need_bytes=need
     )
@@ -188,13 +195,6 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             "folders": stale[:8],
             "rule": "a private copy of a folder a member named, an hour old or more: its call is gone",
         }
-    caches: dict[str, Any] = {}
-    if (
-        host.INSTALLED
-    ):  # the published shared caches are root's: its service judges them
-        import frostline_store
-
-        caches = frostline_store.ask_to_prune(not a.yes) or {}
     if a.yes:
         done, refused = GC.remove(pl["remove"], host.RUNS, launch_r, names, protected)
         st = os.statvfs(host.R if host.R.exists() else "/")
@@ -246,6 +246,8 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
                 )
             )
     if caches:
+        if before:
+            caches = dict(caches, note=GC.BEFORE_NOTE)
         out["shared_caches"] = caches
         total_key = "freed_gb" if a.yes else "would_free_gb"
         out[total_key] = round(
@@ -253,8 +255,12 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         )
         if not a.yes and caches.get("count"):
             out["next"] = (
-                "frostline gc --yes   (removes this list and {count} shared caches no kit uses, {gb} GB)".format(
-                    **caches
+                "frostline gc {}--yes   (removes this list and {}, {} GB)".format(
+                    f"--free-to {free_to:g} " if free_to else "",
+                    "the shared cache of the kit before this one"
+                    if before
+                    else f"{caches['count']} shared caches no kit uses",
+                    caches["gb"],
                 )
             )
     return out
@@ -342,9 +348,11 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         "resources": "launch resources",
         "indium_metal": "indium metal",
     }
+    # one full disk is one row: the host check's `disk floor` says it, with the command that frees some
+    full = any(c["name"] == "disk floor" and c["status"] == "fail" for c in r["checks"])
     for key, label in names.items():
         c = checks.get(key) or {}
-        if key not in checks or c.get("ok"):
+        if key not in checks or c.get("ok") or (full and key in ("disk", "resources")):
             continue
         HC.merge_check(
             r,
@@ -361,4 +369,10 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     r["selftest"] = checks
     if warnings:
         r["warnings"] = warnings
+    failed = [c for c in r["checks"] if c["status"] == "fail"]
+    if failed and not r.get(
+        "message"
+    ):  # what failed, in words: the answer's own, never "failed without saying why"
+        r["message"] = "; ".join(f"{c['name']}: {c['saw']}" for c in failed)[:600]
+        r["next"] = failed[0].get("fix") or "frostline doctor"
     return dict(r, cmd="doctor", mode="host")

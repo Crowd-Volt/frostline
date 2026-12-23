@@ -2775,7 +2775,8 @@ def op_store_prune(
     conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
 ) -> Reply:
     """The account's published shared caches and views that nothing uses (frostline_store.prune_published):
-    listed, and removed only with `dry_run: false`. Root's files, so the account asks; root names the uid."""
+    listed, and removed only with `dry_run: false`. Root's files, so the account asks; root names the uid. `active_only: true`
+    (`gc --free-to`): also the caches only the kit before the active one uses."""
     uid = peer.uid
     if peer.uid == 0:
         uid = req.get("uid")
@@ -2792,6 +2793,7 @@ def op_store_prune(
             uid,
             prefix=None,
             dry_run=req.get("dry_run") is not False,
+            active_only=req.get("active_only") is True,
         )
     except frostline_store.Unsafe as error:
         raise Refused(str(error), "store") from error

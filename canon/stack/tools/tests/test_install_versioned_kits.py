@@ -97,6 +97,47 @@ class Switch(unittest.TestCase):
         self.assertEqual(out["prev"], os.path.join(self.kits, "old-1"))
         self.assertFalse(os.path.exists(os.path.join(self.kits, "new-2.partial")))
 
+    # MEASURED 12-23: the power went 9 s after an update; the link led to the new kit, and 1915 of its 1953 files were empty
+    def test_a_new_kit_is_on_the_disk_before_a_name_leads_to_it(self) -> None:
+        self.install("old-1", "old")
+        kit(Path(self.kits) / "new-2.partial", "new")
+        flushed = self.top / "flushed"
+        watch = f"""
+import ctypes, os
+class Libc:
+    def syncfs(self, fd):
+        with open({str(flushed)!r}, "a") as f:
+            f.write("%s placed=%s active=%s\\n" % (os.path.basename(os.readlink("/proc/self/fd/%d" % fd)),
+                os.path.exists({self.kits + "/new-2"!r}), os.path.basename(os.path.realpath({self.prefix!r}))))
+        return int(os.environ.get("NO_DISK", "0"))
+ctypes.CDLL = lambda *a, **k: Libc()
+"""
+
+        def verb(*args: str, **env: str) -> "subprocess.CompletedProcess[str]":
+            return subprocess.run(
+                [sys.executable, "-I", "-c", watch + switch_py(), *args],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=CLEAN_ENV | env,
+            )
+
+        place = ("place", self.kits, "new-2", str(ME))
+        activate = ("activate", self.prefix, self.kits, "new-2", str(ME))
+        # a disk that does not take it: no name, and the kit before stays the active one
+        self.assertIn("could not be written", verb(*place, NO_DISK="-1").stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.kits, "new-2")))
+        self.assertEqual(verb(*place).returncode, 0)
+        self.assertNotEqual(verb(*activate, NO_DISK="-1").returncode, 0)
+        self.assertEqual(self.marker(), "old")
+        self.assertEqual(verb(*activate).returncode, 0)
+        self.assertEqual(self.marker(), "new")
+        self.assertEqual(
+            flushed.read_text().splitlines(),
+            ["new-2.partial placed=False active=old-1"] * 2
+            + ["new-2 placed=True active=old-1"] * 2,
+        )
+
     # canary 12-01 r16, check 4w: the verb `roots` went with the sudo rules, and stop_old_cache_session still called it. The helper
     # answered "usage" as JSON, which the installer took for the only kit directory, so it never stopped an old warm-up again.
     def test_roots_lists_the_kit_directories_that_are_the_owners_and_closed(
@@ -381,7 +422,7 @@ class InstallScript(unittest.TestCase):
                 )
         self.assertLess(
             INSTALL.index("  prune_retired_kits 1 "),
-            INSTALL.index('|| bad "disk" "${free_gb} GB free'),
+            INSTALL.index('  bad "disk" "This install needs about $need_gb GB free'),
         )
         self.assertLess(
             INSTALL.index("\nprune_retired_kits() {"),
@@ -815,7 +856,7 @@ class Rollback(unittest.TestCase):
                 mock.patch.object(
                     U,
                     "_root",
-                    side_effect=lambda argv, interactive: calls.append(argv) or 0,
+                    side_effect=lambda argv, *_: calls.append(argv) or 0,
                 ),
                 mock.patch.object(U, "_warm_installed", return_value=None),
                 mock.patch.object(U, "refuse_devices_up", return_value=None),
@@ -835,7 +876,7 @@ class Rollback(unittest.TestCase):
                 mock.patch.object(
                     U,
                     "_root",
-                    side_effect=lambda argv, interactive: calls.append(argv) or 0,
+                    side_effect=lambda argv, *_: calls.append(argv) or 0,
                 ),
                 mock.patch.object(U, "_warm_installed", return_value=None),
                 mock.patch.object(U, "refuse_devices_up", return_value=None),
