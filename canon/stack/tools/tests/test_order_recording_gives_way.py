@@ -60,8 +60,8 @@ class Recording(unittest.TestCase):
         if what == self.starts_after:
             self.sessions["mine"] = {"device": "mine", "t_up": time.time()}
 
-    def tracers(self, records: object = None) -> list[int]:
-        if records is None:
+    def tracers(self, records: object = None, stop: object = None) -> list[int]:
+        if records is None and stop is None:
             self.step("waited")
         return []
 
@@ -151,6 +151,72 @@ class Recording(unittest.TestCase):
         self.assertEqual(launches.call_count, 2)
         self.assertIn("discarded", row)
         self.assertEqual(self.record.read_bytes(), b"from before")
+
+
+# An `up` as far as it matters here: it starts the tracer, then its session record comes. HOLD: it is killed before that.
+UP = """
+import argparse, os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+ra, app, how = Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+sys.argv = ["frostline"]
+import frostline_core as F
+F.readahead_dir = lambda: ra
+stop = F.readahead_start(argparse.Namespace(app=app, variant=None))
+if how == "first-ui":
+    Path(stop).touch()
+(ra / "somebody").touch()
+if how == "hold":
+    time.sleep(60)
+print('{"ok": true}')
+"""
+
+
+class WhatALaunchThatGaveWayLeaves(unittest.TestCase):
+    """with a real tracer: `down` finds the launch by its session record, and the tracer runs before there is one"""
+
+    def leaves(self, how: str) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ra = Path(tmp.name) / "readahead"
+        ra.mkdir()
+        app = Path(tmp.name) / "A.app"
+        app.mkdir()
+        record = ra / (F.readahead_order_key(str(app), None) + ".order.marshal")
+        before = marshal.dumps({"version": 2, "recorded": 1.0, "order": []})
+        record.write_bytes(before)
+        me = [sys.executable, "-c", UP, str(HERE), str(ra), str(app), how]
+
+        def sessions(*_a: object) -> dict[str, dict[str, Any]]:
+            mine = {"device": "mine", "t_up": time.time()}
+            return {"mine": mine} if (ra / "somebody").exists() else {}
+
+        def end_tracers() -> None:
+            for pid in F._readahead_tracers([record]):
+                os.kill(pid, 9)
+
+        self.addCleanup(end_tracers)
+        with (
+            mock.patch.object(F, "readahead_dir", lambda: ra),
+            mock.patch.object(F, "RUNS", Path(tmp.name) / "runs"),
+            mock.patch.object(F, "stored_sessions", sessions),
+            mock.patch.object(F, "down_own", lambda *a: ["true"]),
+            mock.patch.object(F, "_wait_fg_quiet", side_effect=[True, False]),
+            mock.patch.object(F, "_bg_cpus", return_value="0"),
+        ):
+            row = F._bg_record_one(
+                me, dict(os.environ), record, before, app, None, [], 0
+            )
+        self.assertIn("skipped", row)  # the second try waits for a quiet host
+        self.assertEqual(F._readahead_tracers([record]), [], "its tracer runs on")
+        self.assertEqual(record.read_bytes(), before)
+        self.assertEqual([x.name for x in ra.glob(".trace-*.stop*")], [])
+
+    def test_one_killed_before_its_session_record(self) -> None:
+        self.leaves("hold")
+
+    def test_one_past_its_first_screen(self) -> None:
+        self.leaves("first-ui")
 
 
 class GivesWay(unittest.TestCase):

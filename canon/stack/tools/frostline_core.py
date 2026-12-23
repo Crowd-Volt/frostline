@@ -2704,7 +2704,9 @@ def readahead_start(a):
         # active density r2 review (#1180): one stop path per trace, not per process. The pid alone was reused by a later `up` in the
         # same process or after pid reuse, so its cleanup could clear a pending abort of an older, still polling tracer (or share the
         # marker with it); the token keeps every trace's STOP and STOP.abort its own.
-        stop = ra / ('.trace-%d-%s.stop' % (os.getpid(), os.urandom(6).hex()))
+        # The background pass names the path itself (one launch, one name): it can kill this `up` before a record names the tracer.
+        given = os.environ.get('FROSTLINE_READAHEAD_TRACE_STOP') if not fg else None
+        stop = Path(given) if given else ra / ('.trace-%d-%s.stop' % (os.getpid(), os.urandom(6).hex()))
         _trace_stop_sweep(ra)
         seeds = [str(p) for p in (ra / (v1 + '.marshal'), ra / (order + '.order.marshal')) if p.exists()]
         subprocess.Popen([sys.executable, '-B', '-I', str(READAHEAD_TOOL), 'trace', str(ra / (order + '.order.marshal')), str(stop)] + seeds,
@@ -14881,11 +14883,31 @@ def _prewarm_lsd_store(app_run, limit=240.0):
     return {'source': 'seed', 'waited_s': round(time.time() - t0, 1), 'saved': done.is_file()}
 
 
-def _readahead_tracers(records=None):
+def _trace_end(stop: Path, within: float = 20.0) -> None:
+    """end the first-touch tracer that polls STOP, without a record, and wait until it is gone. A launch killed before its session record named
+    the tracer leaves nobody who aborts it: it polled on to TRACE_DEADLINE (240 s), every later recording waited for it, and then it wrote its
+    record over the one the pass had put back. One past first UI writes its record seconds later in the same way"""
+    abort = Path(str(stop) + '.abort')
+    with contextlib.suppress(OSError):
+        abort.touch()
+    end = time.monotonic() + within
+    while (pids := _readahead_tracers(stop=stop)) and time.monotonic() < end + 5:
+        if time.monotonic() >= end:   # it is past its last look at STOP.abort and writes for longer than this
+            for pid in pids:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+        time.sleep(0.1)
+    for x in (stop, abort):
+        with contextlib.suppress(OSError):
+            x.unlink()
+
+
+def _readahead_tracers(records=None, stop: 'Path | None' = None):
     """canon4.12 r7: pids of this user's running first-touch tracers (exact argv match on readahead.py trace).
     lab 4 L4-0143: with RECORDS (order-record paths), only the tracers writing one of them (argv[3], the record a tracer writes).
     Every tracer was waited on, so an `add` under load waited for the background pass's recording of another app (MEASURED lab 4
-    turn 44: the order step 10.3 s after its own tracer had exited; the build stream's 29.8 s at load 5.6)."""
+    turn 44: the order step 10.3 s after its own tracer had exited; the build stream's 29.8 s at load 5.6).
+    With STOP, only the tracer that polls that path (argv[4])."""
     want = {str(r).encode() for r in records} if records else None
     out = []
     for d in os.listdir('/proc'):
@@ -14896,7 +14918,7 @@ def _readahead_tracers(records=None):
                 continue
             if str(READAHEAD_TOOL).encode() in argv and b'trace' in argv:
                 i = argv.index(b'trace')
-                if want is None or (len(argv) > i + 1 and argv[i + 1] in want):
+                if (want is None or (len(argv) > i + 1 and argv[i + 1] in want)) and (stop is None or str(stop).encode() in argv[i + 2:i + 3]):
                     out.append(int(d))
     return out
 
@@ -14999,11 +15021,12 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=(), taken: '_Foregro
         oname = 'prewarm-order%s-%s-%d' % (tag, hashlib.sha256(str(path).encode()).hexdigest()[:8], int(t1))
         words = ['--ephemeral', '--name', oname, '--app', str(path), '--timeout', str(a.timeout), '--ui-timeout', str(a.timeout),
                  '--minutes', '10', *(['--variant', a.variant] if a.variant else []), *budget]
-        traced = dict(env, FROSTLINE_READAHEAD_TRACE='1')
+        traced, stop = dict(env, FROSTLINE_READAHEAD_TRACE='1'), ra / ('.trace-%s.stop' % oname)
         if taken is None:
             p = _run_up(me, *words, capture_output=True, timeout=a.timeout + 120, env=traced)
             said, erred = p.stdout, p.stderr
         else:
+            traced['FROSTLINE_READAHEAD_TRACE_STOP'] = str(stop)
             said, erred, _, _ = _bg_launch([*me, *_UP_STEP], traced, a.timeout + 120, stdin=_up_request(*words), cancel=taken)
         try:
             up = json.loads(said.strip().splitlines()[-1])
@@ -15023,7 +15046,14 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=(), taken: '_Foregro
             except (OSError, EOFError, ValueError, TypeError, AttributeError):
                 pass
             time.sleep(0.5)
+        if taken is not None and stats is None:   # it gave way, or no record came: nothing of this launch writes one after this
+            _trace_end(stop)   # before the `down`: it takes most of a CPU, and somebody's phone starts now
         d = subprocess.run(down_own(me, oname, 'prewarm: its own order launch'), capture_output=True, text=True, env=env, timeout=180)
+        if taken is not None and stats is None:
+            with contextlib.suppress(OSError):
+                stop.unlink()   # the supervisor makes it at first UI, after the tracer went too
+            with contextlib.suppress(OSError):
+                (RUNS / oname).rmdir()   # only an empty one, of an `up` killed before it began (as up_effects.begin)
         return up, stats, d
 
     seeds = settle()
