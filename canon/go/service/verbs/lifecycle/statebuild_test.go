@@ -63,12 +63,13 @@ func TestUpStateStartsWhatIsFiledNowOrTheRunsOwnBuild(t *testing.T) {
 		runs          string            // the signature of what the launch then runs
 		build, copied string            // what the launch is given
 		other         string            // reached.other_build
+		own           string            // reached.own_copy
 	}{
-		"the build of the run":                {mine.Bundle, left, sigThen, "filed-now", "", ""},
-		"built again":                         {mine.Bundle, left, sigNow, "filed-now", "", "not the build of the run: the run had aaaaaaaaaaaa, Runner.app is bbbbbbbbbbbb now"},
-		"another app has the name":            {"dev.test.other", left, sigThen, "", mine.Copy, ""},
-		"no app has the name":                 {"", left, sigThen, "", mine.Copy, ""},
-		"an older runtime names no signature": {mine.Bundle, nil, "", "filed-now", "", ""},
+		"the build of the run":                {mine.Bundle, left, sigThen, "filed-now", "", "", ""},
+		"built again":                         {mine.Bundle, left, sigNow, "filed-now", "", "not the build of the run: the run had aaaaaaaaaaaa, Runner.app is bbbbbbbbbbbb now", ""},
+		"another app has the name":            {"dev.test.other", left, sigThen, "", mine.Copy, "", "dev.test.other is filed as Runner now; this is the run's own app, dev.test.mine, from its copy"},
+		"no app has the name":                 {"", left, sigThen, "", mine.Copy, "", "nothing is filed as Runner now; this is the run's own app, dev.test.mine, from its copy"},
+		"an older runtime names no signature": {mine.Bundle, nil, "", "filed-now", "", "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := filedAs(tc.filed, 1)
@@ -89,8 +90,8 @@ func TestUpStateStartsWhatIsFiledNowOrTheRunsOwnBuild(t *testing.T) {
 			if got := given[0]; got.AppPath != mine.Path || got.AppBuild != tc.build || got.AppCopy != tc.copied || deref(got.Target) != "Runner" {
 				t.Fatalf("started %q %q %q %q", got.AppPath, got.AppBuild, got.AppCopy, deref(got.Target))
 			}
-			if got := str(reachedOf(t, answer), "other_build"); got != tc.other {
-				t.Fatalf("other_build %q", got)
+			if r := reachedOf(t, answer); str(r, "other_build") != tc.other || str(r, "own_copy") != tc.own {
+				t.Fatalf("reached %v", r)
 			}
 			if len(store.let) == 0 { // the build it was given, let go once the launch had it
 				t.Fatal("the build is held for good")
@@ -105,7 +106,7 @@ func TestUpStateStartsWhatIsFiledNowOrTheRunsOwnBuild(t *testing.T) {
 // Another app has the name and the run's own build is gone: nothing is started, and the refusal names what lies there.
 func TestUpStateRefusesAnotherAppUnderTheRunsName(t *testing.T) {
 	for filed, want := range map[string]string{
-		"dev.test.other": "flow run 0123456789ab ran dev.test.mine, but what is filed as Runner now is dev.test.other, and the build of the run is not on this machine any more; nothing was started",
+		"dev.test.other": "flow run 0123456789ab ran dev.test.mine, but dev.test.other is filed as Runner now, and the build of the run is not on this machine any more; nothing was started",
 		"":               "flow run 0123456789ab ran dev.test.mine, but nothing is filed as Runner now, and the build of the run is not on this machine any more; nothing was started",
 	} {
 		_, h := buildWorld(t, filedAs(filed, 1))
@@ -145,12 +146,13 @@ func TestUpStateOnARunningDeviceGoesByItsApp(t *testing.T) {
 func TestUpStateTakesNoCopyOfAnOlderBuild(t *testing.T) {
 	for name, tc := range map[string]struct {
 		filed, via string
+		own        string // reached.own_copy
 		at         int64
 	}{
-		"filed again since":       {mine.Bundle, "replay", 101},
-		"filed before its launch": {mine.Bundle, "copy", 99},
-		"another app since":       {"dev.test.other", "copy", 101},
-		"none under the name":     {"", "copy", 0},
+		"filed again since":       {mine.Bundle, "replay", "", 101},
+		"filed before its launch": {mine.Bundle, "copy", "", 99},
+		"another app since":       {"dev.test.other", "copy", "dev.test.other is filed as Runner now; this is the run's own app, dev.test.mine, from its copy", 101},
+		"none under the name":     {"", "copy", "nothing is filed as Runner now; this is the run's own app, dev.test.mine, from its copy", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, h := buildWorld(t, filedAs(tc.filed, tc.at))
@@ -165,7 +167,7 @@ func TestUpStateTakesNoCopyOfAnOlderBuild(t *testing.T) {
 				t.Fatalf("refused: %+v", reply.Err)
 			}
 			r := reachedOf(t, answer)
-			if r["via"] != tc.via {
+			if r["via"] != tc.via || str(r, "own_copy") != tc.own {
 				t.Fatalf("answer: %v", answer)
 			}
 			if tc.via == "copy" {
@@ -205,17 +207,26 @@ func TestAFlowRunKeepsTheBuildItRanOn(t *testing.T) {
 }
 
 // A person reads it too.
-func TestUpSaysThatTheBuildIsNotTheRuns(t *testing.T) {
-	w, h := buildWorld(t, filedAs(mine.Bundle, 1))
-	w.screens["mia-1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
-	w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "app": appOf(mine.Bundle, sigNow)}))
-	var out strings.Builder
-	reply, err := h.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: member}, Args: addArgs0(t, "up", `{"state":"0123456789ab:success"}`),
-		Stdout: &out, Stderr: io.Discard, Output: wire.OutputHuman, Device: "mia-1"})
-	if err != nil || reply.Err != nil {
-		t.Fatalf("%v %+v", err, reply.Err)
-	}
-	if !strings.Contains(out.String(), "\n  Build       not the build of the run: the run had aaaaaaaaaaaa, Runner.app is bbbbbbbbbbbb now\n") {
-		t.Fatalf("%s", out.String())
+func TestUpSaysWhichBuildOfTheRunItStarted(t *testing.T) {
+	for want, now := range map[string]struct{ filed, runs string }{
+		"\n  Build       not the build of the run: the run had aaaaaaaaaaaa, Runner.app is bbbbbbbbbbbb now\n":             {mine.Bundle, sigNow},
+		"\n  Build       dev.test.other is filed as Runner now; this is the run's own app, dev.test.mine, from its copy\n": {"dev.test.other", sigThen},
+	} {
+		store := filedAs(now.filed, 1)
+		store.copies = map[string]string{mine.Copy: mine.Receipt}
+		w, h := buildWorld(t, store)
+		w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(*ports.BootSpec) {
+			w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3", "app": appOf(mine.Bundle, now.runs)}))
+		}}
+		var out strings.Builder
+		reply, err := h.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: member}, Args: addArgs0(t, "up", `{"state":"0123456789ab:success"}`),
+			Stdout: &out, Stderr: io.Discard, Output: wire.OutputHuman, Device: "mia-3"})
+		if err != nil || reply.Err != nil {
+			t.Fatalf("%v %+v", err, reply.Err)
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("%s", out.String())
+		}
 	}
 }

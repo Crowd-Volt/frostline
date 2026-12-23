@@ -115,14 +115,16 @@ type reached struct {
 	Copy     string          `json:"copy,omitempty"`
 	Fallback string          `json:"fallback,omitempty"`
 	// OtherBuild says that the device does not run the build the run ran on ("not the build of the run: ...").
-	OtherBuild string  `json:"other_build,omitempty"`
-	MS         float64 `json:"ms"`
-	ThawMS     float64 `json:"thaw_ms,omitempty"`
-	CheckMS    float64 `json:"check_ms,omitempty"`
-	UpMS       float64 `json:"up_ms,omitempty"`
-	ReplayMS   float64 `json:"replay_ms,omitempty"`
-	Step       int     `json:"step"`
-	Paused     bool    `json:"paused,omitempty"`
+	OtherBuild string `json:"other_build,omitempty"`
+	// OwnCopy says that the device runs the run's app from a copy, as another app, or none, is filed under its name now.
+	OwnCopy  string  `json:"own_copy,omitempty"`
+	MS       float64 `json:"ms"`
+	ThawMS   float64 `json:"thaw_ms,omitempty"`
+	CheckMS  float64 `json:"check_ms,omitempty"`
+	UpMS     float64 `json:"up_ms,omitempty"`
+	ReplayMS float64 `json:"replay_ms,omitempty"`
+	Step     int     `json:"step"`
+	Paused   bool    `json:"paused,omitempty"`
 }
 
 // stateUsage is a refusal of an up --state the caller words wrong.
@@ -342,7 +344,8 @@ func (h *Up) thawCopy(ctx context.Context, c *service.Request, run *flowRun, key
 		go u.down(bg, c, key, rec.ID)
 		return service.Reply{}, why
 	}
-	if why := h.outdated(rec); why != "" {
+	why, own := h.outdated(rec)
+	if why != "" {
 		return drop("copy " + key + " was not taken: " + why)
 	}
 	t0 := u.now()
@@ -351,7 +354,8 @@ func (h *Up) thawCopy(ctx context.Context, c *service.Request, run *flowRun, key
 	}
 	u.forget(key)
 	thawed := u.now()
-	bitsOff, why := u.check(ctx, key, rec.AtState, true)
+	var bitsOff int
+	bitsOff, why = u.check(ctx, key, rec.AtState, true)
 	if why != "" {
 		_ = sampler.PauseOrWake(ctx, cmp.Or(u.Recheck, thawRecheck)) // the app draws a moment after its thaw; ctx's end fails the read
 		bitsOff, why = u.check(ctx, key, rec.AtState, true)
@@ -388,7 +392,7 @@ func (h *Up) thawCopy(ctx context.Context, c *service.Request, run *flowRun, key
 	if used != "" {
 		go u.down(context.WithoutCancel(ctx), c, key, used)
 	}
-	took.Via, took.Copy, took.Bits = "copy", key, &bitsOff
+	took.Via, took.Copy, took.Bits, took.OwnCopy = "copy", key, &bitsOff, own
 	took.ThawMS, took.CheckMS, took.MS = sinceMS(t0, thawed), sinceMS(thawed, checked), sinceMS(t0, u.now())
 	answer := map[string]any{"ok": true, "device": device, "session": rec.ID, "reached": took}
 	var app map[string]any
@@ -592,7 +596,7 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	u := h.State
 	device := string(c.Device)
 	t0 := u.now()
-	answer, live, f := h.stateDevice(ctx, c, args, run)
+	answer, live, f := h.stateDevice(ctx, c, args, run, took)
 	if f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
@@ -635,7 +639,8 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 
 // stateDevice is the caller's device running the run's app: the answer of the up that started it (live false), or of the device
 // as it runs (live true). A device that runs another app is refused.
-func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.UpArgs, run *flowRun) (map[string]any, bool, *service.Failure) {
+func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.UpArgs, run *flowRun, took *reached) (map[string]any,
+	bool, *service.Failure) {
 	device := string(c.Device)
 	r := h.read(ctx, device)
 	if r != nil && !terminal(str(r.doc, "state")) && movedIn(r.doc, device) {
@@ -674,7 +679,7 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	if err != nil {
 		return nil, false, failureOf(err)
 	}
-	start, release, f := h.runsApp(ctx, run)
+	start, release, f := h.runsApp(ctx, run, took)
 	if f != nil {
 		return nil, false, f
 	}

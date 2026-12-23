@@ -15,8 +15,8 @@ import (
 
 // runsApp is the context the run's app is started with: what is filed now under the name, when that is still the same app; the
 // run's very build, when another app has the name or none and a copy of it is left; else a refusal. release lets go of the build
-// once the launch has it. A run that names no build (an older core's) goes by the name.
-func (h *Up) runsApp(ctx context.Context, run *flowRun) (start context.Context, release func(), f *service.Failure) {
+// once the launch has it; took says when that is not what lies under the name. A run that names no build (an older core's) goes by the name.
+func (h *Up) runsApp(ctx context.Context, run *flowRun, took *reached) (start context.Context, release func(), f *service.Failure) {
 	own := run.Build
 	if !own.filedIn(h.AppsDir) || own.Bundle == "" || h.Add == nil || h.Add.Store == nil {
 		return ctx, func() {}, nil
@@ -30,33 +30,50 @@ func (h *Up) runsApp(ctx context.Context, run *flowRun) (start context.Context, 
 		letGo(now)
 	}
 	if letCopy, left := h.Add.Store.HoldCopy(ctx, own.Copy, own.Receipt); left {
+		took.OwnCopy = ownCopySaid(&own, there)
 		return startingOwn(ctx, &own), letCopy, nil
 	}
-	name, fields := appName(own.Path), map[string]any{"next": "frostline app add PATH   (the folder of " + own.Bundle + "), then this up again"}
-	lies := "nothing is filed as " + name + " now"
+	fields := map[string]any{"next": "frostline app add PATH   (the folder of " + own.Bundle + "), then this up again"}
 	if there != "" {
-		lies, fields["filed_now"] = "what is filed as "+name+" now is "+there, there
+		fields["filed_now"] = there
 	}
-	return nil, nil, cliFail("not-found", "flow run "+string(run.ID)+" ran "+own.Bundle+", but "+lies+
-		", and the build of the run is not on this machine any more; nothing was started", fields)
+	return nil, nil, cliFail("not-found", "flow run "+string(run.ID)+" ran "+own.Bundle+", but "+
+		liesThere(&own, there)+", and the build of the run is not on this machine any more; nothing was started", fields)
+}
+
+// liesThere says what lies under own's name now, an app of the bundle id there ("" for none).
+func liesThere(own *ownBuild, there string) string {
+	if there == "" {
+		return "nothing is filed as " + appName(own.Path) + " now"
+	}
+	return there + " is filed as " + appName(own.Path) + " now"
+}
+
+// ownCopySaid tells whoever just built the app under own's name that the device runs another one.
+func ownCopySaid(own *ownBuild, there string) string {
+	return liesThere(own, there) + "; this is the run's own app, " + own.Bundle + ", from its copy"
 }
 
 // outdated is why a paused copy of a state is not taken: its app was filed again after the copy was launched, and the caller, who
-// may just have changed the code, would be given the old one ("" when it may be taken).
-func (h *Up) outdated(rec *atStateRecord) string {
+// may just have changed the code, would be given the old one ("" when it may be taken). own says when another app, or none, has its
+// name by now (reached.own_copy).
+func (h *Up) outdated(rec *atStateRecord) (why, own string) {
 	var app ownBuild
 	if json.Unmarshal(rec.App, &app) != nil || h.Add == nil || h.Add.Store == nil || !app.filedIn(h.AppsDir) {
-		return ""
+		return "", ""
 	}
 	now := h.Add.Store.HoldFiled(app.Path)
 	if now == nil {
-		return ""
+		return "", ownCopySaid(&app, "")
 	}
 	defer letGo(now)
-	if bundleOf(now.Info) != app.Bundle || !now.At.After(time.UnixMicro(int64(rec.Up*1e6))) {
-		return ""
+	if there := bundleOf(now.Info); there != app.Bundle {
+		return "", ownCopySaid(&app, there)
 	}
-	return appName(app.Path) + " was filed again since it was launched"
+	if !now.At.After(time.UnixMicro(int64(rec.Up * 1e6))) {
+		return "", ""
+	}
+	return appName(app.Path) + " was filed again since it was launched", ""
 }
 
 // otherBuild says that app, which the device runs, is not the build the run ran on; "" when it is, or when either is not known.

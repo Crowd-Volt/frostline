@@ -711,8 +711,12 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 	if o["state"] == "booting" {
 		lines[0] = m.OK + " Device is booting · frostline wait --for ready"
 	}
-	if at, ok := o["reached"].(*reached); ok && at.OtherBuild != "" {
-		lines = append(lines, "  Build       "+at.OtherBuild)
+	if at, ok := o["reached"].(*reached); ok {
+		for _, note := range []string{at.OwnCopy, at.OtherBuild} {
+			if note != "" {
+				lines = append(lines, "  Build       "+note)
+			}
+		}
 	}
 	if shot := str(o, "screenshot"); shot != "" {
 		lines = append(lines, "  Screenshot  "+shot)
