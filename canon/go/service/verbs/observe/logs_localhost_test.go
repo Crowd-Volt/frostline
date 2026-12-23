@@ -53,7 +53,7 @@ func TestEveryLiveReadCarriesTheRefusedPorts(t *testing.T) {
 	if err := json.Unmarshal(logsOracle, &w); err != nil {
 		t.Fatal(err)
 	}
-	var session map[string]any
+	session := map[string]any{}
 	if err := json.Unmarshal(w.Sessions["solo-ready"], &session); err != nil {
 		t.Fatal(err)
 	}
