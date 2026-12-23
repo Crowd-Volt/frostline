@@ -39,7 +39,7 @@ func watch(t *testing.T, mask uint32, folders ...string) func() []string {
 	kinds := []struct {
 		name string
 		bit  uint32
-	}{{"open", unix.IN_OPEN}, {"make", unix.IN_CREATE}, {"move", unix.IN_MOVED_FROM}, {"drop", unix.IN_DELETE}}
+	}{{"open", unix.IN_OPEN}, {"make", unix.IN_CREATE}, {"move", unix.IN_MOVED_FROM}, {"drop", unix.IN_DELETE}, {"close", unix.IN_CLOSE}}
 	return func() []string {
 		var out []string
 		buf := make([]byte, 1<<20)
@@ -168,6 +168,19 @@ func TestACopyIsWrittenDownBeforeItBegins(t *testing.T) {
 	if got, want := seen(), []string{"make " + filepath.Base(r.note("fork2")), "drop " + filepath.Base(r.note("fork2"))}; !slices.Equal(got, want) {
 		t.Fatalf("a snapshot and a restore wrote down %q, want %q", got, want)
 	}
+	into.Into.Key, into.LimitMiB = "fork3", 1
+	r.write(filepath.Join(r.store("@bob", bundle), "home", "Documents", "big"), strings.Repeat("x", 2<<20))
+	save.Name, into.Name = "big", "big"
+	if _, err := r.data.Save(t.Context(), save); err != nil {
+		t.Fatal(err)
+	}
+	seen()
+	if _, err := r.data.Restore(t.Context(), into); err == nil {
+		t.Fatal("a snapshot over the limit was put back")
+	}
+	if r.there(r.stage("fork3")) || r.there(r.note("fork3")) || !slices.Equal(seen(), []string{"make " + filepath.Base(r.note("fork3")), "drop " + filepath.Base(r.note("fork3"))}) {
+		t.Fatalf("a restore cut short left its half %v, its note %v", r.there(r.stage("fork3")), r.there(r.note("fork3")))
+	}
 }
 
 // blockCtx tells that the copy asked for its end once the half-made copy is there, and never answers.
@@ -234,6 +247,28 @@ func TestANoteWithoutAHalfIsHarmless(t *testing.T) {
 	}
 }
 
+// The note of a removed half goes while the store's lock is still held: a copy that begins right after writes its own.
+func TestAStartStrikesTheNoteUnderTheStoresLock(t *testing.T) {
+	r := newRig(t)
+	r.write(r.note("fork1"), "")
+	r.write(filepath.Join(r.stage("fork1"), "home", "partial.txt"), "half")
+	lock := "." + bundle + ".lock"
+	r.write(filepath.Join(r.state, "appdata", "fork1", lock), "")
+	seen := watch(t, unix.IN_DELETE|unix.IN_CLOSE, filepath.Dir(r.note("fork1")), filepath.Dir(r.stage("fork1")))
+	if n, err := r.data.DropStages(t.Context()); err != nil || n != 1 {
+		t.Fatalf("DropStages = %d, %v", n, err)
+	}
+	var got []string
+	for _, e := range seen() {
+		if e == "close "+lock || strings.HasPrefix(e, "drop ") {
+			got = append(got, e)
+		}
+	}
+	if want := []string{"drop " + filepath.Base(r.stage("fork1")), "drop " + filepath.Base(r.note("fork1")), "close " + lock}; !slices.Equal(got, want) {
+		t.Fatalf("a start did %q, want %q", got, want)
+	}
+}
+
 // A copy that is being made holds its store's lock: a start waits for it and never takes its half or its note away.
 func TestAStartLeavesACopyThatIsBeingMade(t *testing.T) {
 	r := newRig(t)
@@ -294,6 +329,14 @@ func TestTheLookThroughEveryFolderFindsWhatNothingWroteDown(t *testing.T) {
 	}
 	if n, err := r.data.DropLostStages(t.Context()); err != nil || n != 0 || len(seen()) == 0 {
 		t.Fatalf("the look after that: %d %v", n, err)
+	}
+	ahead := time.Now().Add(24 * time.Hour) // the clock was wrong when it was written
+	if err := os.Chtimes(looked, ahead, ahead); err != nil {
+		t.Fatal(err)
+	}
+	seen()
+	if n, err := r.data.DropLostStages(t.Context()); err != nil || n != 0 || len(seen()) == 0 {
+		t.Fatalf("a look dated in the future counted: %d %v", n, err)
 	}
 }
 

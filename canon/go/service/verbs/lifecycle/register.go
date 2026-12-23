@@ -250,7 +250,8 @@ func (d *Deps) StatsHandle() service.Handler {
 	}
 }
 
-// firstUp is closed when the first up of verbs has answered with a device.
+// firstUp is closed when the first up of verbs has answered with a device. A refused up answers without an error too: its reply
+// has an exit code.
 func firstUp(verbs []service.Native) <-chan struct{} {
 	up := make(chan struct{})
 	var once sync.Once
@@ -261,7 +262,7 @@ func firstUp(verbs []service.Native) <-chan struct{} {
 		handle := verbs[i].Handle
 		verbs[i].Handle = func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			reply, err := handle(ctx, c)
-			if err == nil {
+			if err == nil && reply.Code == 0 {
 				once.Do(func() { close(up) })
 			}
 			return reply, err

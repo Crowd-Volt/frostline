@@ -595,7 +595,7 @@ const forkRunMinutes = 11
 
 // AtStart is what a core that starts does, before it serves, for forks a core that ended may have left: it thaws a parent frozen
 // by a hold that core did not end and removes half-made fork copies (so no new hold can race either), then, in the background,
-// looks for copies nothing wrote down once the first device is up, and downs each agent session's run fork whose run has ended (or
+// looks for copies nothing wrote down some minutes after the first device is up, and downs each agent session's run fork whose run has ended (or
 // watches the run that still runs). Only the run a fork's launch made is ever downed: a later device under the name, a person's, is
 // not (REVIEW-2028b G2). A run fork of no session's, or one whose launch never settled, ends by its up's --minutes.
 func (h *Fork) AtStart(ctx context.Context) {
@@ -612,12 +612,19 @@ func (h *Fork) AtStart(ctx context.Context) {
 	go h.sweepRuns(ctx)
 }
 
-// dropLost removes the half-made copies nothing wrote down, after the first up: nobody waits for it, and it reads every device's
-// folder.
+// lookAfter is how long the look for copies nothing wrote down waits after the first up has answered: an `up --no-wait` answers
+// before its app has started, and a second up often follows the first.
+const lookAfter = 5 * time.Minute
+
+// dropLost removes the half-made copies nothing wrote down, lookAfter the first up: nobody waits for it, and it reads every
+// device's folder.
 func (h *Fork) dropLost(ctx context.Context) {
 	select {
 	case <-h.FirstUp:
 	case <-ctx.Done():
+		return
+	}
+	if h.Sleep(ctx, lookAfter) != nil { // the core ends
 		return
 	}
 	if n, err := h.Saved.DropLostStages(ctx); n > 0 || (err != nil && ctx.Err() == nil) {
