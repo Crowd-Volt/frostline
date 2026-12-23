@@ -57,7 +57,7 @@ frostline device types
 frostline up MyApp --device-type iphone-17-pro-max
 ```
 
-Limit in release 0.2.0 and older: on any type but the default, saving a picture (`look --out`) fails, and on the larger ones a tap right of
+Limit in release 0.2.0: on any type but the default, saving a picture (`look --out`) fails, and on the larger ones a tap right of
 x 402 or below y 874 is refused. Newer versions do both.
 
 **Set the language, time zone and status bar at launch.** Useful for screenshots that must look the same every time.
