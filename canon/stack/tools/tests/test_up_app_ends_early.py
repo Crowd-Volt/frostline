@@ -32,6 +32,15 @@ FAULT = (
     "darling: native-fault-symbol tid={pid} what=pc addr=0x1000735E4 image=HelloWorld offset=0x735E4 path=/a/HelloWorld mono_us=3\n"
     "darling: native-fault-symbol tid={pid} what=lr addr=0x10007348C image=React offset=0x7348C path=/a/React mono_us=4\n"
 )
+# the same of a fatalError() in Swift: it traps inside Apple's shared cache, two calls below the app's own code
+FAULT_BELOW = (
+    "darling: native-fault-addr tid={pid} pid={pid} signal=5 code=1 addr=0x198025210 exe=mldr mono_us=2\n"
+    "darling: native-fault-symbol tid={pid} what=pc addr=0x198025210 image=dyld_sim_shared_cache_arm64 offset=0x18025210 path=/c mono_us=3\n"
+    "darling: native-fault-symbol tid={pid} what=lr addr=0x198025210 image=dyld_sim_shared_cache_arm64 offset=0x18025210 path=/c mono_us=4\n"
+    "darling: native-fault-symbol tid={pid} what=f0 addr=0x237F43498 image=dyld_sim_shared_cache_arm64.01 offset=0xC4F3498 path=/c mono_us=5\n"
+    "darling: native-fault-symbol tid={pid} what=f1 addr=0x100001108 image=EndsEarly offset=0x1108 path=/a/EndsEarly mono_us=6\n"
+    "darling: native-fault-symbol tid={pid} what=f2 addr=0x100001E88 image=EndsEarly offset=0x1E88 path=/a/EndsEarly mono_us=7\n"
+)
 END = "linux-display real-child pid={pid} waited={pid} status=85 mono_us=5\n"
 LAUNCHED = "linux-display launched actual-child pid={pid} mono_us=0\n"
 
@@ -47,11 +56,27 @@ class HowItEnded(unittest.TestCase):
     def test_a_crash_is_told_with_its_place(self) -> None:
         got = self.ended((LAUNCHED + FAULT + END).format(pid=41))
         self.assertEqual(got["exit_signal"], "SIGTRAP")
-        self.assertEqual(got["fault_at"], "HelloWorld+0x735e4")
+        self.assertEqual(got["fault_at"], "at HelloWorld+0x735e4")
         self.assertEqual(
             FRU.app_ended(41, got, "right after its first picture")["what"],
             "the app (pid 41) exited right after its first picture (SIGTRAP at HelloWorld+0x735e4)",
         )
+
+    def test_a_crash_inside_apple_s_code_names_the_app_s_own_call(self) -> None:
+        got = self.ended((LAUNCHED + FAULT_BELOW + END).format(pid=41))
+        self.assertEqual(got["fault_at"], "in a call from EndsEarly+0x1108")
+        bad_pointer = FAULT_BELOW.replace(
+            "image=dyld_sim_shared_cache_arm64 offset=0x18025210",
+            "image=unmapped offset=0x0",
+        )
+        got = self.ended((LAUNCHED + bad_pointer + END).format(pid=41))
+        self.assertEqual(got["fault_at"], "in a call from EndsEarly+0x1108")
+
+    def test_no_call_with_a_name_of_its_own_is_no_place(self) -> None:
+        nameless = FAULT_BELOW.replace("image=EndsEarly", "image=anon")
+        got = self.ended((LAUNCHED + nameless + END).format(pid=41))
+        self.assertEqual(got["exit_signal"], "SIGTRAP")
+        self.assertNotIn("fault_at", got)
 
     def test_swift_s_own_words_before_a_trap_are_quoted(self) -> None:
         said = "App/List.swift:12: Fatal error: Index out of range\n"
@@ -198,7 +223,7 @@ class WhatUpAnswers(unittest.TestCase):
         exit_ = {
             "pid": 41,
             "exit_signal": "SIGTRAP",
-            "fault_at": "HelloWorld+0x735e4",
+            "fault_at": "at HelloWorld+0x735e4",
             "verified": True,
         }
         host = mock.Mock()
