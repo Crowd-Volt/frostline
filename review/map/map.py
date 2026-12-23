@@ -364,8 +364,9 @@ class Crawl:
             return True
         if p is None or p.node != node:
             return False
-        self.dev.tap(self.dev_w() / 2, 12)
-        self.stats['inputs'] += 1
+        if states.status_bar(tree):     # a phone on its side has none: that point is the app's
+            self.dev.tap(self.dev_w() / 2, 12)
+            self.stats['inputs'] += 1
         for _ in range(SWEEP_MOST + 2):
             tree, k, p = self.where()
             if k == node or p is None or p.node != node:
