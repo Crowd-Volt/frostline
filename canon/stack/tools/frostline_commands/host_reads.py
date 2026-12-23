@@ -118,7 +118,10 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     launch_r = GC.launch_roots(
         host.R
     )  # tooling r8: both spellings (STATE/launch/r, STATE/launch/r), each once
-    names = GC.pins(host.R)
+    try:
+        names = GC.pins(host.R)
+    except GC.PinsUnreadable as e:
+        raise host.Fail("error", str(e), next=e.next) from e
     st = os.statvfs(host.R if host.R.exists() else "/")
     free = st.f_bavail * st.f_frsize / 1e9
     floor = 50.0 if not host.INSTALLED else FC.min_free_gb(host.CFG)

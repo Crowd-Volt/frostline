@@ -51,16 +51,30 @@ SESSION_DEVICE_PREFIX, SESSION_DATA_IDLE_H = 'a-', 3.0   # frostline_session.DEV
 PROOF_DEVICE = re.compile(r'proof-[0-9a-f]{10}')   # canon/proofs/runner.py names each proof's devices once (canary lab, 12-05: 533 of them left 42 GiB)
 
 
-def pins(state_dir, env=None):
-    env = os.environ if env is None else env
-    out = set(ALWAYS_PINNED)
-    out.update(x.strip() for x in (env.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())
+class PinsUnreadable(Exception):
+    """gc-pins.json is there and does not say what it pins: whoever reads it removes nothing"""
+
+    def __init__(self, path: Path, why: str) -> None:
+        super().__init__(f'{path} names the runs to keep and cannot be read ({why}), so nothing is removed')
+        self.next = f'write {path} as a list of run names, ["RUN", "RUN"], or delete it when no run is to be kept, then retry'
+
+
+def pins(state_dir: str | os.PathLike, env: Mapping[str, str] | None = None) -> set[str]:
+    """the names of the runs to keep. A gc-pins.json that is not there names none; one that cannot be read raises PinsUnreadable, as
+    it may name the run that would go."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    out = {*ALWAYS_PINNED, *(x.strip() for x in (source.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())}
+    path = Path(state_dir) / 'gc-pins.json'
     try:
-        obj = json.loads((Path(state_dir) / 'gc-pins.json').read_text())
-        out.update(str(x) for x in (obj if isinstance(obj, list) else obj.get('pins') or []))
-    except (OSError, ValueError, AttributeError):
-        pass
-    return out
+        obj = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as e:
+        if isinstance(e, FileNotFoundError) and not path.is_symlink():
+            return out
+        raise PinsUnreadable(path, getattr(e, 'strerror', None) or str(e)) from e
+    names = obj.get('pins') if isinstance(obj, dict) else obj
+    if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
+        raise PinsUnreadable(path, 'it is no list of names')
+    return out | set(names)
 
 
 def is_pinned(path, names):
@@ -945,7 +959,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
 
 def expire(state_dir: str | os.PathLike, older_than_h: float, now: float | None = None) -> dict:
     """the account's daily cleanup: the run and launch records not written for OLDER_THAN_H hours that no pin holds go
-    -> {removed_count, refused}"""
+    -> {removed_count, refused}. PinsUnreadable when it cannot be told what is pinned"""
     runs, launch, names = Path(state_dir) / 'runs', launch_roots(state_dir), pins(state_dir)
     items = plan(runs, launch, [], names, older_than_h, keep=0, now=now, sizes=False)['remove']
     done, refused = remove(items, runs, launch, names, [])
@@ -1065,6 +1079,9 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
 
 
 if __name__ == '__main__':   # the daily cleanup unit (make_kit412.py): frostline_gc.py STATE HOURS
-    result = expire(sys.argv[1], float(sys.argv[2]))
+    try:
+        result = expire(sys.argv[1], float(sys.argv[2]))
+    except PinsUnreadable as unread:
+        sys.exit(f'{unread}: {unread.next}')
     print(json.dumps(result))
     sys.exit(bool(result['refused']))

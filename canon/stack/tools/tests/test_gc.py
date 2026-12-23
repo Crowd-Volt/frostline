@@ -94,6 +94,60 @@ class Plan(Box):
         self.assertEqual(self.plan(older=0)['kept']['recent'], 1)   # --older-than 0 means 15 minutes: only the record just written
 
 
+class PinsFile(Box):
+    """A gc-pins.json that cannot be read may name the very run that would go: nothing is removed, and the file is named."""
+
+    UNREADABLE = {
+        'cut off': b'["agent-old1", "agent-', 'empty': b'', 'no text': b'["agent-\xff"]', 'null': b'null', 'one name': b'"agent-old1"',
+        'another key': b'{"pin": ["agent-old1"]}', 'one name under the key': b'{"pins": "agent-old1"}', 'no names': b'[{"name": "agent-old1"}]'}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.file = self.root / 'gc-pins.json'
+        for name, value in (('RUNS', self.runs), ('R', self.root), ('stored_sessions', lambda *_: {})):
+            self.enterContext(mock.patch.object(F, name, value))
+
+    def nothing_goes(self) -> None:
+        records = sorted(self.root.rglob('*'))
+        for words in (['gc'], ['gc', '--yes', '--keep', '0'], ['gc', '--yes', '--free-to', '100000']):
+            with mock.patch.object(GC, 'unused_caches') as caches, self.assertRaises(F.Fail) as refused:
+                run_gc(F.parser().parse_args(words))
+            caches.assert_not_called()   # it removes them
+            self.assertEqual(refused.exception.kind, 'error')
+            self.assertIn(f'{self.file} names the runs to keep and cannot be read', refused.exception.message)
+            self.assertIn(str(self.file), refused.exception.extra['next'])
+        auto = F.auto_gc(force=True)
+        self.assertFalse(auto['ran'])
+        self.assertIn(str(self.file), auto['error'])
+        why, way = F._way_out(1.0, 10.0)
+        self.assertIn(str(self.file), why)
+        self.assertIn(str(self.file), way)
+        self.assertEqual(sorted(self.root.rglob('*')), records)
+
+    def test_nothing_goes_while_it_cannot_be_read(self) -> None:
+        for name, text in self.UNREADABLE.items():
+            with self.subTest(name):
+                self.file.write_bytes(text)
+                self.nothing_goes()
+
+    def test_a_folder_or_a_link_to_nothing_is_no_missing_file(self) -> None:
+        self.file.mkdir()
+        self.nothing_goes()
+        self.file.rmdir()
+        self.file.symlink_to(self.root / 'on-a-disk-that-is-away.json')
+        self.nothing_goes()
+
+    def test_no_file_and_an_empty_list_pin_nothing(self) -> None:
+        for text in (None, '[]', '{"pins": []}'):
+            if text is not None:
+                self.file.write_text(text)
+            self.assertEqual(GC.pins(self.root, {}), {BASELINE})
+        self.file.write_text('{"pins": ["agent-old1"]}')
+        self.assertEqual(GC.pins(self.root, {}), {BASELINE, 'agent-old1'})
+        out = run_gc(F.parser().parse_args(['gc', '--yes', '--keep', '0']))
+        self.assertEqual((out['removed'], (self.runs / 'agent-old1').is_dir()), (3, True))
+
+
 class Remove(Box):
     def test_removes_exactly_the_plan_and_rechecks(self):
         names = GC.pins(self.root, {})
