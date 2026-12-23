@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -37,12 +38,21 @@ def serve(addr: str, port: int, kind: str = "tcp") -> int:
     return int(s.getsockname()[1])
 
 
-def dial(addr: str, port: int, kind: str = "tcp") -> str:
+def stop(port: int) -> None:
+    s = next(s for s in held if s.getsockname()[1] == port)
+    held.remove(s)
+    s.close()
+
+
+def dial(addr: str, port: int, kind: str = "tcp", src: int = 0) -> str:
     """what a new connection met: "connected", or the error; a datagram counts as connected when the socket there got it. "slow" is
     added when it took over half a second."""
     start = time.monotonic()
     with socket.socket(family(addr), KINDS[kind]) as c:
         c.settimeout(2)
+        if src:
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            c.bind(("127.0.0.1", src))
         try:
             c.connect((addr, port))
             if kind == "udp":  # what came back for the first datagram meets the second
@@ -71,19 +81,90 @@ def received(port: int) -> int:
 
 
 def answer(port: int) -> str:
-    """A server in the device answers a datagram of the machine's: from its own socket, to where it came from."""
-    s = next(
-        s for s in held if s.type == socket.SOCK_DGRAM and s.getsockname()[1] == port
-    )
+    """A server in the device answers what the machine asked: from its own socket, to where it came from."""
+    s = next(s for s in held if s.getsockname()[1] == port)
     s.settimeout(2)
+    if s.type == socket.SOCK_STREAM:
+        c, _ = s.accept()
+        with c:
+            c.sendall(c.recv(9) and b"y")
+        return "sent"
     _, sender = s.recvfrom(9)
     s.sendto(b"y", sender)
     return "sent"
 
 
-def ask(addr: str, port: int) -> str:
-    """one datagram, and whether its answer came"""
+def ask(addr: str, port: int, kind: str = "udp", src: int = 0) -> str:
+    """one word, and whether its answer came"""
+    with socket.socket(family(addr), KINDS[kind]) as c:
+        c.settimeout(2)
+        if src:
+            c.bind(("127.0.0.1", src))
+        c.connect((addr, port))
+        c.send(b"x")
+        print(json.dumps("asked"), flush=True)
+        try:
+            said = c.recv(9).decode()
+            if kind == "tcp":
+                c.recv(1)  # the other side ends it first
+            return said
+        except OSError as e:
+            return type(e).__name__
+
+
+def call_itself(src: int, port: int, ends: str) -> None:
+    """a connection from the port SRC to a server of this side's own at PORT, which the side ENDS resets: the kernel remembers it a while"""
+    with socket.create_server(("127.0.0.1", port)) as s, socket.socket() as c:
+        c.bind(("127.0.0.1", src))
+        c.connect(("127.0.0.1", port))
+        t, _ = s.accept()
+        first, last = (c, t) if ends == "caller" else (t, c)
+        first.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        first.close()
+        time.sleep(0.05)
+        last.close()
+
+
+def ask_own(addr: str, port: int, own: int) -> str:
+    """as `ask`, and a server of this side's own at the port OWN answers"""
     with socket.socket(family(addr), socket.SOCK_DGRAM) as c:
+        c.settimeout(2)
+        c.connect((addr, port))
+        c.send(b"x")
+        answer(own)
+        try:
+            return c.recv(9).decode()
+        except OSError as e:
+            return type(e).__name__
+
+
+def cast(addr: str, port: int, dev: str = "") -> str:
+    """one datagram, also to a broadcast or a multicast address, and there by the interface DEV"""
+    with socket.socket(family(addr), socket.SOCK_DGRAM) as c:
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        scope = socket.if_nametoindex(dev) if dev else 0
+        if dev and ":" not in addr:
+            c.setsockopt(
+                socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("192.0.2.9")
+            )
+        try:
+            c.sendto(b"x", (addr, port, 0, scope) if ":" in addr else (addr, port))
+        except OSError as e:
+            return type(e).__name__
+    return "sent"
+
+
+def join(group: str, port: int) -> None:
+    """a server that takes what is sent to GROUP, as an mDNS responder does"""
+    serve("0.0.0.0", port, "udp")
+    member = socket.inet_aton(group) + socket.inet_aton("192.0.2.9")
+    held[-1].setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, member)
+
+
+def from_port(src: int, addr: str, port: int) -> str:
+    """one datagram from the port SRC of our own, and whether its answer came"""
+    with socket.socket(family(addr), socket.SOCK_DGRAM) as c:
+        c.bind(("127.0.0.1", src))
         c.settimeout(2)
         c.connect((addr, port))
         c.send(b"x")
@@ -169,8 +250,12 @@ def marked_answers() -> int:
 
 def hold(cgroup: str | None = None, own: bool | None = None) -> bool | str:
     """a tick, a start that asks for a localhost of its own, or (own=False) one that does not"""
+    own = cgroup is not None if own is None else own
     try:
-        return wall.hold(cgroup, cgroup is not None if own is None else own)
+        changed = wall.hold(cgroup, own)
+        if own:
+            wall.prove(str(cgroup))
+        return changed
     except FL.Refused as e:
         return str(e)
 
@@ -191,6 +276,16 @@ def there() -> tuple[str, dict[str, int]] | None:
     return wall.there()
 
 
+def forwards_ipv6() -> None:
+    """as a router does: only there a subnet's own address is one of the machine's"""
+    with open("/proc/sys/net/ipv6/conf/all/forwarding", "w") as f:
+        f.write("1")
+
+
+def listing(*words: str) -> str:
+    return wall.run([*words, "list", "ruleset"])
+
+
 def ip(*words: str) -> None:
     subprocess.run(["ip", *words], check=True)
 
@@ -201,10 +296,17 @@ VERBS = {
     f.__name__: f
     for f in (
         serve,
+        stop,
         dial,
         received,
         answer,
         ask,
+        ask_own,
+        call_itself,
+        cast,
+        join,
+        forwards_ipv6,
+        from_port,
         forward,
         lose,
         attach,
@@ -216,6 +318,7 @@ VERBS = {
         asked,
         there,
         ip,
+        listing,
     )
 }
 for line in sys.stdin:

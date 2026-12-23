@@ -245,11 +245,12 @@ func TestADeviceIsNamedOnceAndAStopWithNoneNamesTheSoloSession(t *testing.T) {
 
 // SEC-2758 O4: a script's up is marked on its launch's and its settle's request (recipe_read_only), never as a word of the up and
 // never on the command line, so no caller's words can set or clear it; the person's own up sends no mark.
+// A launch in a device's place is marked the same way (stands_in).
 func TestTheRecipeMarkIsAFieldOfTheLaunchRequestOnly(t *testing.T) {
 	for _, marked := range []bool{false, true} {
 		cli := &recorder{answers: []string{`{"launch":{"session":"s1","token":{}}}`}}
 		r := Runtime{CLI: cli}
-		spec := &ports.BootSpec{Target: text("Demo"), RecipeReadOnly: marked}
+		spec := &ports.BootSpec{Target: text("Demo"), RecipeReadOnly: marked, StandsIn: marked}
 		launch, err := r.Boot(t.Context(), ports.RunAs{Device: "a1"}, spec)
 		if err != nil {
 			t.Fatal(err)
@@ -265,6 +266,9 @@ func TestTheRecipeMarkIsAFieldOfTheLaunchRequestOnly(t *testing.T) {
 					t.Fatal(err)
 				}
 				sent = inner
+			}
+			if _, has := sent["stands_in"]; has != marked || marked && string(sent["stands_in"]) != "true" {
+				t.Errorf("marked %v: %s request %v", marked, method, sent)
 			}
 			_, has := sent["recipe_read_only"]
 			if has != marked || marked && string(sent["recipe_read_only"]) != "true" || string(sent["words"]) != `["--","Demo"]` {

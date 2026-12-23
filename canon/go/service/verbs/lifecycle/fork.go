@@ -649,7 +649,9 @@ func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string,
 	if err != nil {
 		return upOutcome(name, &service.Reply{}, err)
 	}
-	reply, err := h.Up(ctx, lentCall(c, name, "up", decoded))
+	sub := lentCall(c, name, "up", decoded)
+	sub.StandsIn = true
+	reply, err := h.Up(ctx, sub)
 	return upOutcome(name, &reply, err)
 }
 

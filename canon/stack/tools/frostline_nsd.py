@@ -3627,7 +3627,10 @@ def wall_localhost(starting: str | None = None, own: bool = False) -> None:
                 "own-localhost",
                 f"{FORWARD_NFT} is missing (sudo apt install nftables)",
             )
-        FL.LocalWall().hold(starting, own)
+        wall = FL.LocalWall()
+        wall.hold(starting, own)
+        if own:
+            wall.prove(starting)
     except Exception as e:  # noqa: BLE001  (whatever it is, nobody is told that a wall is there which is not)
         if own:
             raise Refused(

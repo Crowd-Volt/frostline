@@ -261,7 +261,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 			return nil, cliFail("internal", "relaunch could not make its own "+verb+": "+err.Error(), nil)
 		}
 		sub := lentCall(c, device, verb, args)
-		sub.Reply, sub.Env = wire.ReplyTyped, c.Env
+		sub.Reply, sub.Env, sub.StandsIn = wire.ReplyTyped, c.Env, true
 		if plan.guest {
 			sub.LeaveCustody()
 		}

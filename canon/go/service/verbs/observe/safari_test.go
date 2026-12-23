@@ -18,6 +18,9 @@ func TestSafariHasTheLocalhostOfTheAppItReplaces(t *testing.T) {
 		pages := &service.Lent{}
 		pages.LendLaunch(func(_ context.Context, c *service.Request) (service.Reply, error) {
 			up, _ = service.TypedArguments(c.Args).(*schema.UpArgs)
+			if !c.StandsIn {
+				t.Error("Safari in an app's place counts as somebody's word about Safari")
+			}
 			return service.Reply{Result: json.RawMessage(`{"ok":true,"session":"s2"}`)}, nil
 		}, func(context.Context, *service.Request) (service.Reply, error) {
 			return service.Reply{Result: json.RawMessage(`{"ok":true}`)}, nil

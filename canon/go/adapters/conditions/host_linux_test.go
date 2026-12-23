@@ -86,6 +86,29 @@ func TestAPresetRightAfterOffIsTaken(t *testing.T) {
 	}
 }
 
+// The request says whose localhost the device has, and the keeper shuts its relay by it, for the next device under the name again.
+func TestTheRelayOfAWalledDeviceHasItsWall(t *testing.T) {
+	b := newBench(t)
+	units := &bookkeeper{keep: func() {}}
+	h := &Host{units: units, State: t.TempDir(), Kit: "/kit"}
+	slow := conditions.Preset{Name: "slow", Network: &conditions.Network{DelayMS: 1}}
+	for _, own := range []bool{true, false} {
+		device := &hostfacts.ConditionedDevice{Unit: b.want.Unit, Cgroup: b.want.Cgroup, Space: b.want.Space, Names: b.want.Names, Scale: 1, OwnLocalhost: own}
+		ctx, end := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		_, _ = h.put(ctx, b.folder, device, "cond", &slow, 1) // nobody answers: the request stays
+		end()
+		want, err := readDoc[Want](b.folder, wantFile)
+		if err != nil || want.OwnLocalhost != own {
+			t.Fatalf("asked %v: %+v %v", own, want, err)
+		}
+		b.keeper.want = want
+		if err := b.network(t.Context()); err != nil || (b.relay.machine != nil) != own {
+			t.Errorf("a localhost of its own %v: the relay's wall is there %v (%v)", own, b.relay.machine != nil, err)
+		}
+	}
+	b.undo(t.Context())
+}
+
 func TestARequestWithNoAnswerInTimeMayBeMetYet(t *testing.T) {
 	b := newBench(t)
 	h := &Host{units: &bookkeeper{keep: func() { <-t.Context().Done() }}, State: t.TempDir(), Kit: "/kit"}

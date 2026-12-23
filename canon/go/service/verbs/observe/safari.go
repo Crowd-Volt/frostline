@@ -47,7 +47,7 @@ func (s *Safari) run(ctx context.Context, c *service.Request, handler service.Ha
 	}
 	var out bytes.Buffer
 	sub := *c
-	sub.Verb, sub.Args = wire.VerbName(verb), args
+	sub.Verb, sub.Args, sub.StandsIn = wire.VerbName(verb), args, true
 	sub.Stdout, sub.Stderr, sub.Stdin = &out, io.Discard, bytes.NewReader(nil)
 	sub.Output, sub.Reply, sub.TTY = wire.OutputJSON, wire.ReplyText, wire.TTY{}
 	sub.Read, sub.Reads = nil, nil // the verdict is the caller's call, not the lent verb's

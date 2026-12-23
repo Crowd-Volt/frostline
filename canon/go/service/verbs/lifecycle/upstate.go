@@ -629,9 +629,9 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.UpArgs, run *flowRun) (map[string]any, bool, *service.Failure) {
 	device := string(c.Device)
 	r := h.read(ctx, device)
-	moved := "" // the launch variant of a session that goes down here for a fresh launch
+	var moved map[string]any // the record of a session that goes down here for a fresh launch
 	if r != nil && !terminal(str(r.doc, "state")) && movedIn(r.doc, device) {
-		moved = str(r.doc, "variant")
+		moved = r.doc
 		// a session a take moved here from its copy's name: its relaunch (the flow's launchApp) leaves its control server
 		// reading the folder of the name it started under (MEASURED lab 4: 30 of 30 replays onto a taken device read no
 		// screen). It goes down and the replay starts from a fresh launch, as on a device that runs none.
@@ -669,8 +669,9 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	if err == nil {
 		err = json.Unmarshal(raw, &words)
 	}
-	if !isSet(args.OwnLocalhost) && !isSet(args.MachineLocalhost) {
-		sameLocalhost(words, moved)
+	standsIn := moved != nil && !isSet(args.OwnLocalhost) && !isSet(args.MachineLocalhost)
+	if standsIn {
+		sameLocalhost(words, str(moved, "variant"))
 	}
 	var decoded service.Args
 	if err == nil {
@@ -683,7 +684,7 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 		return nil, false, failureOf(err)
 	}
 	inner := *c // its answer comes back as the reply's result: this call answers once, with reached
-	inner.Args, inner.Reply, inner.Stdout = decoded, wire.ReplyTyped, io.Discard
+	inner.Args, inner.Reply, inner.Stdout, inner.StandsIn = decoded, wire.ReplyTyped, io.Discard, standsIn
 	reply, err := h.Handle(ctx, &inner)
 	if err != nil {
 		return nil, false, failureOf(err)

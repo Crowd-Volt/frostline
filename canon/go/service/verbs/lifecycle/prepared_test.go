@@ -467,6 +467,13 @@ func TestPreparedNamesFitTheDeviceNameLimit(t *testing.T) {
 	}
 }
 
+func TestAPreparedDeviceOfAnotherLocalhostIsNotTheSameLaunch(t *testing.T) {
+	own, machine := launchKey{variant: "lean+ownlocalhost"}, launchKey{variant: "lean"}
+	if own.same(&machine) || machine.same(&own) {
+		t.Error("a flow's launchApp takes a prepared device with another localhost")
+	}
+}
+
 // A launch's key leaves aside what sets nothing (false, 0, "", [] and {}), the app's name and the minutes.
 func TestTheLaunchKeyComparesOnlyWhatALaunchSets(t *testing.T) {
 	key := func(words map[string]any) launchKey {

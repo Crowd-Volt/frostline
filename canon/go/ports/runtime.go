@@ -135,6 +135,9 @@ type BootSpec struct {
 	// RecipeReadOnly says the launch replays the app's saved launch options but never replaces them: a script's or an agent's up
 	// (a run-owner-only call, SEC-2758 O4). The core sets it, never a caller's words.
 	RecipeReadOnly bool `json:"recipe_read_only,omitempty"`
+	// StandsIn says the launch starts what stands in for a device (its fork, its restart, the Safari that takes its place): its words say
+	// whose localhost that device had, and they are nobody's word about the app. The core sets it, never a caller's words.
+	StandsIn bool `json:"stands_in,omitempty"`
 }
 
 // RelaunchSpec is one `relaunch`.

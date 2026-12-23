@@ -463,8 +463,9 @@ func TestUpStateKeepsWhoseLocalhostTheDeviceHas(t *testing.T) {
 			t.Errorf("%s up, a copy of %s: %+v %v", c.live, c.paused, reply.Err, answer)
 		}
 	}
-	for _, c := range []struct{ variant, word, want string }{
-		{"lean+ownlocalhost", "", "own"}, {"machinelocalhost", "", "machine"}, {"lean", "", ""}, {"lean+ownlocalhost", `,"machine_localhost":true`, "machine"},
+	for _, c := range []struct{ variant, word, want string }{ // a word that somebody says now is theirs, and no device's
+		{"lean+ownlocalhost", "", "own, standing in"}, {"machinelocalhost", "", "machine, standing in"}, {"lean", "", ", standing in"},
+		{"lean+ownlocalhost", `,"machine_localhost":true`, "machine"},
 	} {
 		w := newStateWorld(t)
 		h := w.up()
@@ -477,7 +478,11 @@ func TestUpStateKeepsWhoseLocalhostTheDeviceHas(t *testing.T) {
 		}
 		var upped []string
 		h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
-			upped = append(upped, localhostOf(&schema.UpArgs{OwnLocalhost: spec.OwnLocalhost, MachineLocalhost: spec.MachineLocalhost}))
+			said := localhostOf(&schema.UpArgs{OwnLocalhost: spec.OwnLocalhost, MachineLocalhost: spec.MachineLocalhost})
+			if spec.StandsIn {
+				said += ", standing in"
+			}
+			upped = append(upped, said)
 			w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3"}))
 		}}
 		if _, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"`+c.word+`}`, nil); reply.Err != nil || !slices.Equal(upped, []string{c.want}) {

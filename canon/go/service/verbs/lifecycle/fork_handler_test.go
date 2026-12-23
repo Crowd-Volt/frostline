@@ -46,6 +46,7 @@ type forkWorld struct {
 	held      bool // the parent's clock is held (a freeze or a frame-step take)
 	torn      bool // the hold ended by itself before Release
 	panics    bool
+	standsIn  bool
 }
 
 func (w *forkWorld) say(line string) {
@@ -294,7 +295,7 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 		w.log = append(w.log, "minutes "+strconv.FormatInt(*args.Minutes, 10))
 	}
 	args, ok := typedArgs[schema.UpArgs](c.Args)
-	w.localhost = localhostOf(args)
+	w.localhost, w.standsIn = localhostOf(args), c.StandsIn
 	if ok && (args.InstantNavigation != nil || args.Variant != nil) {
 		w.log = append(w.log, "launch options")
 	}
@@ -388,8 +389,8 @@ func TestAForkHasTheLocalhostOfItsParent(t *testing.T) {
 	for variant, want := range map[string]string{"lean+ownlocalhost": "own", "lean+machinelocalhost": "machine", "lean": ""} {
 		w := newForkWorld()
 		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
-		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.localhost != want {
-			t.Errorf("%s: whose localhost the fork asked for: %q (%+v %v)", variant, w.localhost, reply, obj)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.localhost != want || !w.standsIn {
+			t.Errorf("%s: whose localhost the fork asked for: %q, as a fork %v (%+v %v)", variant, w.localhost, w.standsIn, reply, obj)
 		}
 	}
 }

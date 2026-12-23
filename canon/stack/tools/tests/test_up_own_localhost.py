@@ -4,6 +4,7 @@ the answer as a variant token, launch.py passes it to the tree's launcher, a rec
 Run: cd canon/stack/tools && python3 -m unittest tests.test_up_own_localhost"""
 
 import argparse
+import ast
 import contextlib
 import importlib.util
 import io
@@ -28,6 +29,7 @@ import frostline_forward_lease as FL  # noqa: E402
 import frostline_human as H  # noqa: E402
 import frostline_warm_pool as WP  # noqa: E402
 from frostline_commands import lifecycle, up_effects  # noqa: E402
+from frostline_commands.host import Host  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location(
     "launch_own_localhost_under_test", TOOLS.parent / "runner/launch.py"
@@ -102,11 +104,12 @@ class OwnLocalhost(unittest.TestCase):
             with self.assertRaisesRegex(NoStart, "needs nftables"):
                 self.variant()
 
-    def launch(self, app: str = "A", **given: bool) -> str:
-        """the variant of `up APP`; ours=True: a launch that Frostline makes by itself"""
-        ours = given.pop("ours", False)
+    def launch(self, app: str | None = "A", **given: bool) -> str:
+        """the variant of `up APP`; ours=True: a launch that Frostline makes by itself; script=True: one of a script or an agent"""
+        ours, script = given.pop("ours", False), given.pop("script", False)
         a = argparse.Namespace(variant=None, app=app, **given)
         host = mock.Mock(DEVICE_SETTING_FLAGS=(), Fail=lambda *w, **_: NoStart(*w))
+        host.H.RECIPE_READ_ONLY = script
         host.CFG.protected = self.home / "protected"  # not there on a new machine
         host.readahead_key = lambda app: app
         with mock.patch.object(
@@ -139,6 +142,160 @@ class OwnLocalhost(unittest.TestCase):
         self.assertEqual(self.launch(ours=True), "ownlocalhost")
         self.assertEqual(self.launch(machine_localhost=True), "machinelocalhost")
         self.assertEqual(self.launch(ours=True), "")
+
+    def test_a_device_that_stands_in_for_another_says_nothing_about_the_app(
+        self,
+    ) -> None:
+        """A fork, a restart, Safari in an app's place: the core tells it whose localhost the other one had, and marks it."""
+        self.launch(own_localhost=True)
+        self.assertEqual(self.launch(_stands_in=True), "", "a fork of an open device")
+        self.assertEqual(self.launch(ours=True), "ownlocalhost", "the note stays")
+        self.launch()
+        self.assertEqual(
+            self.launch(_stands_in=True, own_localhost=True), "ownlocalhost"
+        )
+        self.assertEqual(self.launch(ours=True), "", "and none is made")
+
+    def test_a_script_takes_no_wall_away_that_a_person_asked_for(self) -> None:
+        self.launch(own_localhost=True)
+        self.assertEqual(self.launch(script=True), "", "its own device")
+        self.assertEqual(self.launch(ours=True), "ownlocalhost")
+
+    def flow(self, record: dict[str, object] | None, app: str) -> str:
+        """the variant of the device that a flow's launchApp starts where RECORD is the last session"""
+        seen: list[str] = []
+
+        def execute(a: argparse.Namespace, host: Host) -> dict[str, object]:
+            a.variant = a.variant or ""
+            up_effects.staged_variant(a, host, [])
+            seen.append(a.variant)
+            return {"ok": False, "error": "caught"}
+
+        with (
+            mock.patch.object(core, "read_session", return_value=record),
+            mock.patch.object(core.CFG, "protected", self.home / "protected"),
+            mock.patch.object(up_effects, "execute", execute),
+            self.assertRaisesRegex(core.StepFailed, "caught"),
+        ):
+            core._flow_step(
+                None,
+                {"cmd": "launchApp", "arg": {}},
+                self.home,
+                {"launch_selection": {"app": app, "bundle_id": "x.y"}},
+            )
+        return seen[0]
+
+    def test_a_flow_starts_an_ended_device_again_with_its_own_localhost(self) -> None:
+        """The wall is the device's, not the app's last launch's: two devices with one app."""
+        app, other = str(self.home / "A.app"), str(self.home / "B.app")
+
+        def ended(variant: str) -> dict[str, object]:
+            return {
+                "id": "s1",
+                "state": "ended",
+                "variant": variant,
+                "app": {"source": app},
+            }
+
+        for note in (False, True):
+            if note:
+                key = core.readahead_key(app)
+                up_effects.note_own_localhost(
+                    self.home / "protected" / "own-localhost" / key
+                )
+            for variant, want in (
+                ("lean+ownlocalhost", "ownlocalhost"),
+                ("lean+machinelocalhost", "machinelocalhost"),
+                ("lean", ""),
+            ):
+                with self.subTest(note=note, variant=variant):
+                    self.assertEqual(self.flow(ended(variant), app), want)
+            with self.subTest("another app, or no device before", note=note):
+                self.assertEqual(
+                    self.flow(ended("ownlocalhost"), other), "ownlocalhost"
+                )
+                self.assertEqual(self.flow(None, app), "ownlocalhost" if note else "")
+                self.assertEqual(
+                    self.flow({**ended("lean"), "app": {"source": other}}, app),
+                    "ownlocalhost" if note else "",
+                    "an open device of another app does not open this one",
+                )
+
+    # Each place of the Python code that starts a device, as the code itself names them, and what asks there whether the wall of an app that
+    # a person walled is still there. The Go code has its own list (canon/go/archtest/device_starts_test.go).
+    STARTS = {
+        "frostline_commands/lifecycle.py up_step": "core",  # every up that the Go core serves
+        "frostline_commands/up.py run": "core",
+        "frostline_commands/up_effects.py execute": "core",
+        "frostline_core.py _launch_up": "ours",
+        "frostline_commands/lifecycle.py _warm_launch": "ours",
+        "frostline_core.py cmd_cache_build": "ours",
+        "frostline_core.py _ls_prep_once": "ours",
+        "frostline_core.py _prewarm_up": "ours",
+        "frostline_core.py once": "ours",
+        "frostline_core.py _run_up": "ours",
+        "frostline_core.py _bg_keyboard": "ours",
+        "frostline_exec.py device_session": "ours",
+        "frostline_core.py _flow_step": "flow",
+        "frostline_commands/lifecycle.py _cmd_test": "account",
+        "frostline_warm_pool.py _pool_refill": "no app",
+    }
+
+    def starts(self) -> set[str]:
+        doors = {"_launch_up", "launch_up", "_up_request", "_run_up"}
+        found = set()
+
+        def walk(node: ast.AST, where: str, file: str) -> None:
+            for child in ast.iter_child_nodes(node):
+                name = child.name if isinstance(child, ast.FunctionDef) else where
+                if isinstance(child, ast.Call):
+                    called = getattr(child.func, "attr", getattr(child.func, "id", ""))
+                    of = getattr(getattr(child.func, "value", None), "id", "")
+                    if called in doors or (
+                        called in ("execute", "begin")
+                        and (of == "up_effects" or file.endswith("up_effects.py"))
+                    ):
+                        found.add(f"{file} {name}")
+                if isinstance(child, ast.Constant) and child.value == "boot.run":
+                    found.add(f"{file} {name}")
+                walk(child, name, file)
+
+        for path in [*TOOLS.glob("*.py"), *TOOLS.glob("frostline_commands/*.py")]:
+            walk(ast.parse(path.read_text()), "", str(path.relative_to(TOOLS)))
+        return found
+
+    def test_every_way_a_device_is_started_keeps_the_wall(self) -> None:
+        found = self.starts() - {
+            "frostline_core.py _up_request",  # the request itself
+            "frostline_commands/lifecycle.py ",
+            "frostline_commands/lifecycle.py serve",  # up_step's caller
+        }
+        self.assertEqual(
+            found,
+            set(self.STARTS),
+            "a new way to start a device says here what asks for its wall",
+        )
+        app = str(self.home / "A.app")
+        ended: dict[str, object] = {
+            "state": "ended",
+            "variant": "ownlocalhost",
+            "app": {"source": app},
+        }
+        asked = {
+            "core": lambda: self.launch(_stands_in=True, own_localhost=True),
+            "ours": lambda: self.launch(ours=True),
+            "flow": lambda: self.flow(ended, app),
+            "account": lambda: self.launch(ours=True, app=None),
+            "no app": lambda: (
+                "ownlocalhost"
+            ),  # APP is never started before a claim, which only a plain up makes (STANDBY_REFUSED)
+        }
+        self.launch(own_localhost=True)
+        for way in sorted(set(self.STARTS.values())):
+            with self.subTest(way):
+                if way == "account":  # `frostline test` has no option for it
+                    self.ask()
+                self.assertEqual(asked[way](), "ownlocalhost")
 
     def test_a_launch_inside_a_flow_is_one_of_our_own(self) -> None:
         a = argparse.Namespace()

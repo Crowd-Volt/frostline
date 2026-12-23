@@ -150,7 +150,8 @@ These are known and accepted for 0.1. Each one is a place where Frostline does n
   starts the app once, so it takes the same word.
   Then the app reaches no service of the box, at loopback or at the box's other addresses, except the ports you forward to it.
   It still reaches the internet, other machines that the box reaches, and a container at the container's own address. It needs
-  nftables, and without it such a launch is refused, never started open. Whoever starts a device for somebody else's app should
+  nftables and a firewall that keeps track of loopback connections. Each such launch is tried first, and refused with the reason
+  when the wall would not hold, never started open. Whoever starts a device for somebody else's app should
   always ask for it. Keep the box's firewall closed to what you do not mean to expose.
   **One thing is refused to every device** (this needs nftables too): the addresses where a cloud answers any program of the
   box as the box itself, such as `169.254.169.254`. The app's connection is refused at once. A device that is up while an

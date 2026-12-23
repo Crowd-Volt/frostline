@@ -174,6 +174,32 @@ class Boots(unittest.TestCase):
                 GATED=True,
             )
 
+    def test_only_the_core_says_that_a_launch_stands_in_for_a_device(self) -> None:
+        """its fork, its restart (Go BootSpec.StandsIn): up_effects.localhost_word"""
+        for mark in (True, False, None):
+            with (
+                self.subTest(mark=mark),
+                mock.patch.object(
+                    lifecycle.up_effects, "begin", return_value={"ok": True}
+                ) as begin,
+            ):
+                spec: dict[str, Any] = {"words": ["--", "Demo"]}
+                if mark is not None:
+                    spec["stands_in"] = mark
+                ask("up", "boot.launch", spec)
+                self.assertIs(begin.call_args.args[0]._stands_in, mark is True)
+        for mark in (1, "true", None):
+            with self.subTest(refused=mark), self.assertRaises(F.Fail):
+                ask("up", "boot.launch", {"words": [], "stands_in": mark})
+        with self.assertRaises(F.Fail):
+            ask(
+                "up",
+                "boot.run",
+                {"words": ["x"], "stands_in": True},
+                CORE_STEP=False,
+                GATED=True,
+            )
+
     def test_an_early_end_is_answered_whole(self) -> None:
         with mock.patch.object(
             lifecycle, "up_step", return_value={"reply": {"ok": True}}

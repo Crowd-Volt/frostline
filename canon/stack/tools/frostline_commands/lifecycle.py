@@ -103,6 +103,7 @@ def up_step(a: argparse.Namespace, host: Host) -> Result:
         ua._by_frostline = True
         return up_effects.execute(ua, host)
     ua = _launch_args(host, "up", a)
+    ua._stands_in = getattr(a, "stands_in", False)
     if a.phase == "check":
         return {}
     if a.phase == "finish":
@@ -187,6 +188,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     secrets: Any = spec.get("secrets") or {}
     path, launch = spec.get("app_path"), spec.get("launch")
     read_only: Any = spec.get("recipe_read_only", False)
+    stands_in: Any = spec.get("stands_in", False)
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
@@ -194,15 +196,17 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     ]
     if (
         not all(isinstance(v, str) for v in texts)
-        or set(spec) - {"words", "app_path", "secrets", "launch", "recipe_read_only"}
+        or set(spec)
+        - {"words", "app_path", "secrets", "launch", "recipe_read_only", "stands_in"}
         or not (
             launch is None
             or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
             and re.fullmatch(r"[0-9a-f]{32}", str(launch))
         )
         or not isinstance(read_only, bool)
-        or read_only
-        and not host.CORE_STEP  # only the core marks a script's up
+        or not isinstance(stands_in, bool)
+        or (read_only or stands_in)
+        and not host.CORE_STEP  # only the core marks a script's up, or a device's
     ):
         raise host.Fail("usage", f"{method} is not asked with those values")
     # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
@@ -213,6 +217,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     ns = argparse.Namespace(
         phase=_BOOT[method], argv=json.dumps(words), app_path=path or None
     )
+    ns.stands_in = stands_in
     ns.carry, ns.running = (
         json.dumps(carried.get("token")),
         bool(carried.get("running")),

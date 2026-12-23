@@ -706,18 +706,30 @@ def reserve_launch(
 
 
 def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
-    """whose localhost the app has, as a variant token, so that the session's record says it whoever decided it"""
-    said: list[str] = []
+    """whose localhost the app has, as a variant token, so that the session's record says it whoever decided it. A launch in a device's place
+    (`_stands_in`: the core's; `_was`: the record of the one that ended, which a flow starts again) has that device's, and is no word of
+    anybody's about the app."""
+    app = getattr(a, "app", None)
+    was: dict[str, Any] | None = getattr(a, "_was", None)
+    said = [
+        t
+        for t in ((was or {}).get("variant") or "").split("+")
+        if t in ("ownlocalhost", "machinelocalhost")
+    ]
     if getattr(a, "own_localhost", False):
         said.append("ownlocalhost")
     if getattr(a, "machine_localhost", False):
         said.append("machinelocalhost")
-    app = getattr(a, "app", None)
-    note = localhost_note(host, app) if app else None
+    stands_in = getattr(a, "_stands_in", False) or (
+        was is not None
+        and host.readahead_key((was.get("app") or {}).get("source"))
+        == host.readahead_key(app)
+    )
     ours = getattr(a, "_by_frostline", False)
+    note = localhost_note(host, app) if app and not stands_in else None
     own = FC.own_localhost(said + (a.variant or "").split("+"))
     if not own and not (ours and note and os.path.lexists(note)):
-        if note and not ours:
+        if note and not ours and not host.H.RECIPE_READ_ONLY:
             with contextlib.suppress(OSError):  # it stays: a wall too many
                 note.unlink()
         return said

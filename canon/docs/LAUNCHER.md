@@ -194,23 +194,31 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   `~/.config/frostline/own-localhost` for every launch of the account (`own_localhost` in `frostline_config.py` decides, in one place;
   `OWN_LOCALHOST` there is the default). What listens on the machine is then refused to the device: on `127.0.0.1`, on `::1` and at the machine's
   other addresses, TCP and UDP, also a port that a container publishes. The namespace service holds an nftables table of its own for this,
-  `inet frostline_local` (`LocalWall` in `frostline_forward_lease.py`). It gives each such launch unit a number, marks the unit's new connections
-  to the machine with it, and at the receiving end lets through:
+  `inet frostline_local` (`LocalWall` in `frostline_forward_lease.py`). It gives each such launch unit a number, marks the unit's calls
+  to the machine with it, and at the receiving end lets through the ones below. Every call and every datagram is judged, also one that the kernel
+  counts to an earlier connection: a device's call to itself leaves a record, and a server of the machine may start at that port later.
   - the device's own servers (an app and its test runner, a server inside the app);
-  - the forwards, `127.100.0.0` to `127.199.255.255`, whose own guard admits only the right device, and so also the device's own `localhost:PORT`,
+  - the forwards' own listeners at `127.100.0.0` to `127.199.255.255`, known by their socket mark, and so also the device's own `localhost:PORT`,
     where each forward of such a device is as well;
   - port 53, because the machine's resolver is often at `127.0.0.53`.
 
-  Everything else is refused at once, never left hanging. The account's other programs still reach the machine, and they still reach a device's
-  servers. The table is made sure of before a device's first code runs and every 30 seconds. When it cannot be had (no nftables, or the kernel
-  refuses the rules), the launch is refused and the app does not start. The first word about a device stands for its life: it cannot open its own
+  Everything else is refused at once, never left hanging, also an address that the machine translates to itself (a cluster's service address, a
+  proxy that takes every connection). A datagram to everybody (broadcast, multicast) goes out to the network and to no program here, the
+  device's own included; only Bonjour's names pass. The account's other programs still reach the machine, and they still reach a device's
+  servers. The table is made sure of before a device's first code runs and every 30 seconds. **A start that asks for it tries it first** (`LocalWall.prove`): a
+  process of the service in the device's cgroup must fail to reach a server that the service opens, and must reach one of its own. When the wall
+  cannot be had (no nftables, the kernel refuses the rules, the machine's firewall keeps no record of loopback connections or writes over their
+  marks), the launch is refused with the reason and the app does not start. A device that is up when such a `notrack` rule comes loses its own
+  servers too, and gains nothing. The first word about a device stands for its life: it cannot open its own
   wall by asking the service for another tree, and a device that began without one gets none. Where no launch asks, there is no table and a tick
   does nothing for it.
   - **Whoever starts a device for somebody else's app** (a hosted device, a preview of a fork's pull request, an editor that runs a stranger's
     project) asks with that one word, `--own-localhost`, or sets the file for the account that does nothing else. The session
     record says it (`ownlocalhost` in `variant`), whoever decided it. What copies a device or takes its place has the same: a fork, a restart
-    for a WebGL setting, Safari for a web link (`LocalhostWord` in `domain/lifecycle`), a flow's `launchApp`, and `up --state`, which takes no
-    paused copy that has another one.
+    for a WebGL setting, Safari for a web link (`LocalhostWord` in `domain/lifecycle`), a flow's `launchApp`, also when the device has ended, and
+    `up --state`, which takes no paused copy that has another one. The core marks such a launch (`StandsIn`), and it changes nothing about the
+    app. A new `up` that somebody types is a new word. `frostline test`, `suite`, `compare` and `agent-device` start devices of their own and
+    have no option for it: they follow the account's file.
   - **Frostline starts apps by itself too:** to record the order of their files, for a new shared cache, for the LaunchServices store, and once at
     `app add`. Such a launch gives an app no more than the last launch did that somebody asked for: a wall is noted with the app
     (`localhost_note` in `up_effects.py`, below the state's `protected`), and `app add APP --own-localhost` says it for an app that nobody has
@@ -219,8 +227,14 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
     `localhost.asked` gives that list and `frostline logs` says it, with the command that opens the port.
   - **`up --machine-localhost`** is the way out for one launch where the account asks for all. Code mode refuses it to scripts; anybody at a shell
     of the account can pass it, and can take the file away.
-  - **What stays open:** a container at its own address, and other machines on the private network. Shutting those needs a network namespace
-    for each device (a veth pair, NAT, and a new place for Metro, the forwards and the DNS relay).
+  - **`device conditions`** carries an app's connections from beside the device, so its relay refuses such a device everything that ends at this
+    machine by the kernel's routes, and `device conditions` lists it. It cannot tell an address that the machine only translates to itself.
+  - **The service remembers** what each device was told in `/run/frostline-nsd/local-wall.json`. When the file is lost or damaged, the next tick
+    learns it from the kernel's table, and the other way round. When both are lost within one tick (30 seconds), nobody can tell any more, and
+    the device is open until its next start.
+  - **What stays open:** a container at its own address, other machines on the private network, and a proxy that takes the machine's connections by
+    routing (TPROXY) instead of by translation. Shutting those needs a network namespace for each device (a veth pair, NAT, and a new place
+    for Metro, the forwards and the DNS relay).
 
   **Also refused: the addresses where a cloud answers any process of a machine as that machine** (AWS, Azure, Google, Oracle,
   Alibaba; IPv4 and IPv6; `CLOUD_V4` and `CLOUD_V6` in `frostline_forward_lease.py`). The namespace service holds an nftables table of its own,

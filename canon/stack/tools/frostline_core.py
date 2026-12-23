@@ -12573,6 +12573,7 @@ def _flow_step(s, st, out_dir, state):
                 argv.append('--clear-state')
             state['launch_failed'] = True
             up_args = parser().parse_args(argv)
+            up_args._was = cur or None   # the device that ended: whose localhost it had is its word, not its app's last launch's
             res = _launch_up(up_args)
             if not res.get('ok', False):
                 raise StepFailed('launchApp: ' + flow_diagnostic(state, res.get('error') or 'launch failed'))
