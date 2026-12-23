@@ -476,6 +476,9 @@ func (s *Stopper) poolDefault() map[string]any {
 		"from": fmt.Sprintf("default (MemTotal %.1f GiB >= %g GiB)", gib, warmPoolMinMemGB)}
 }
 
+// TeamBox is whether this is a box of several accounts (teambox.Is on its own records).
+func TeamBox() bool { return teambox.Is(teambox.NamespaceRecord, teambox.File) }
+
 // hostPoolFacts is frostline_core._mem_total_gb (physical memory in GiB) and frostline_config.team_box() (an unreadable
 // record says team).
 func hostPoolFacts() (float64, bool) {
@@ -484,7 +487,7 @@ func hostPoolFacts() (float64, bool) {
 	if unix.Sysinfo(&info) == nil {
 		gib = float64(info.Totalram) * float64(info.Unit) / (1 << 30)
 	}
-	return gib, teambox.Is(teambox.NamespaceRecord, teambox.File)
+	return gib, TeamBox()
 }
 
 func pySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }

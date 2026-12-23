@@ -858,8 +858,12 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	rel := lifecycle.NamespacedApp(stem, "", false)
 	_, exists := h.Store.Existing(rel)
 	noRoom := func(err error) *service.Failure {
-		refused := stageRoomRefusal(err)
-		return cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
+		refused := h.noRoom(ctx, c, err)
+		said := map[string]any{"next": refused.Next}
+		if refused.Why != "" {
+			said["why"] = refused.Why
+		}
+		return cliFail(refused.Class, refused.What, said)
 	}
 	held, err := h.reserve(ctx, c)
 	if err != nil {
