@@ -1291,6 +1291,12 @@
     "digest": "8191db0ec21b3999de08f930fa506a303686c69c27d16d2a507428a34284f78b"
    }
   },
+  "runtime/linux-ui-observer/fl_log_objects.h": {
+   "version": {
+    "count": 1,
+    "digest": "14db1d0ede85f2f63705ed076877de94e9dabd415589729dc4c3201e85ef9790"
+   }
+  },
   "runtime/linux-ui-observer/fl_vmc_qos_guard.h": {
    "version": {
     "count": 1,
@@ -1333,6 +1339,12 @@
    "version": {
     "count": 2,
     "digest": "05d36af983870a9ee59e55cc2a2131d0184de88e4c17f1ce43fcb531b6681e12"
+   }
+  },
+  "runtime/linux-ui-observer/log_objects.m": {
+   "offset": {
+    "count": 1,
+    "digest": "dd8de6feecf9a4bfb072a3fc87a4d446a06ec7a16a2f504febfaf96f78dafd35"
    }
   },
   "runtime/linux-ui-observer/passthrough_gate.m": {
