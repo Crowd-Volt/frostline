@@ -82,7 +82,7 @@ One test file without the whole check: `pr_check.py --suite DIR --only test_name
 its last line says it is not the check of record). Use it instead of `python3 -m unittest`, which leaves its temporary
 folders in /tmp when it is interrupted.
 
-Nothing is skipped quietly (2026-12-03). Go, node, the Code Mode worker, and for the review suite headless Chrome and the
+Nothing is skipped quietly (2026-12-03). Go, node, and for the review suite headless Chrome and the
 pinned CanvasKit come with the check (canon/ci/test_tools.py: pinned, in the Go gate's cache), so no test lacks them;
 without one the check exits 2. So do the msl suite's shader tools
 (the LLVM pass plugin and irtime on a host Indium build with this tree's patches), built from this tree on the
@@ -2870,7 +2870,46 @@ def fast_catalog(paths):
     return 0
 
 
-def fast_check(suites):
+# What cli_quality.py measures, and what its answer hangs on. Only --fast asks it here: the lint part and a full check run it themselves
+# (lint()). Two pull requests were red on GitHub for it alone on 2026-12-23, after a --fast that said PASS.
+CLI_QUALITY = 'canon/ci/cli_quality.py'
+CLI_QUALITY_FILES = (CLI_QUALITY, 'canon/ci/cli_quality_baseline.json', 'pyproject.toml', 'uv.lock')
+FAST_QUALITY_SECONDS = 300
+# A refusal names a file and a rule; what mends it or shows the lines.
+CLI_QUALITY_NEXT = (('ruff:unformatted', 'fix', 'ruff format'), ('ruff:(?!unformatted)', 'see them', 'ruff check'),
+                    ('ty:', 'see them', 'ty check --extra-search-path canon/stack/tools'))
+
+
+def fast_cli_quality(paths):
+    """cli_quality.py (Ruff's rules and format, and ty, against their baseline) when PATHS touch what it measures: 0, 1 when it refuses
+    the change, 2 when it cannot run."""
+    if not any(p in CLI_QUALITY_FILES or p.startswith('canon/stack/tools/') and p.endswith('.py') for p in paths):
+        return 0
+    if not shutil.which('uv'):
+        say('PR-CHECK CANNOT RUN: fast CLI quality: install uv for the locked CLI quality tools.')
+        return 2
+    try:
+        result = subprocess.run([sys.executable, str(REPO / CLI_QUALITY)], cwd=REPO, env=pinned(dict(os.environ)), capture_output=True,
+                                text=True, timeout=FAST_QUALITY_SECONDS)
+    except subprocess.TimeoutExpired:
+        say(f'PR-CHECK CANNOT RUN: fast CLI quality exceeded its {FAST_QUALITY_SECONDS}s budget')
+        return 2
+    except OSError as e:
+        say(f'PR-CHECK CANNOT RUN: fast CLI quality: {e}')
+        return 2
+    if result.returncode == 0:
+        return 0
+    refused = 'CLI quality FAIL' in result.stdout   # any other end is the tools': no network for uv, a crash
+    say('PR-CHECK FAIL fast CLI quality' if refused else f'PR-CHECK CANNOT RUN: fast CLI quality exited {result.returncode}')
+    print(result.stdout + result.stderr, end='', flush=True)
+    for tool, what, command in CLI_QUALITY_NEXT if refused else ():
+        if files := sorted(set(re.findall(rf'^\s*(\S+): {tool}', result.stdout, re.M))):
+            say(f'  {what}: uv run --locked --python 3.12 {command} {" ".join(files)}')
+    return 1 if refused else 2
+
+
+def fast_check(suites, *, quality=False):
+    """The short check of what changed. QUALITY: with the CLI quality baseline (--fast itself; the other callers run lint() too)."""
     start = time.monotonic()
     deadline = start + FAST_SECONDS
     paths = changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE'))
@@ -2971,7 +3010,10 @@ def fast_check(suites):
     go_lint = fast_go_lint(go_files) if go_files else 0
     if 2 in (catalog, go_lint):
         return 2
-    failed = failed or 1 in (catalog, go_lint)
+    typed = fast_cli_quality(paths) if quality else 0
+    if typed == 2:
+        return 2
+    failed = failed or 1 in (catalog, go_lint, typed)
     verdict = 'FAIL' if failed else 'INCOMPLETE' if deferred else 'PASS'
     counts = (f'{time.monotonic() - start:.2f}s (Python files={len(present)}, unittest modules completed={completed}/{len(selected)}, '
               f'Go files linted={len(go_files)})')
@@ -4507,7 +4549,8 @@ def main(argv=None):
     MAIN_PIN = pin if re.fullmatch(r'[0-9a-f]{40}', pin) else None
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--fast', action='store_true',
-                    help='compile and lint changed Python, gofmt changed Go, run matching unittest modules and ratchets without a slot; '
+                    help='compile and lint changed Python, gofmt changed Go, check the CLI quality baseline when a CLI file changed, '
+                         'run matching unittest modules and ratchets without a slot; '
                          'returns 124 if selected modules need the full check')
     ap.add_argument('--lint', action='store_true', help='lint only')
     ap.add_argument('--tests', action='store_true', help='tests only')
@@ -4575,7 +4618,7 @@ def main(argv=None):
         if turn is None:
             return 2
         with turn:
-            return fast_check(SUITES)
+            return fast_check(SUITES, quality=True)
     full = not (a.lint or a.suite or a.only or a.changed or a.affected or a._units or a._inventory
                 or a.inventory is not None)
     if full and not (os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') or os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD')):
@@ -4852,6 +4895,7 @@ def main(argv=None):
             f'to the lane that owns the test (a test must not depend on how busy the box is):')
         for suite, name in reruns:
             say(f'  RERUN-PASSED {suite}: {name}')
+        warn_second_tries(reruns)
     if build_route:   # the whole check ran, so the change gets its results; it does not pass without its lab 3 receipt
         say(build_route)
         rc = max(rc, 1)
@@ -4897,6 +4941,30 @@ def record_verdict(path, verdict, seconds, scope, reruns, commit=None):
             ledger.write('\n'.join(lines) + '\n')
     except (OSError, ValueError) as e:
         say(f'PR-CHECK verdict ledger not written: {e}')
+
+
+SECOND_TRIES_SAID = 9   # GitHub keeps ten warnings of a step and drops the rest: the tenth says how many more
+
+
+def warn_second_tries(reruns):
+    """On GitHub, a warning on the pull request for each test that passed only at its second try. Its part stays green, and the
+    log alone said so: 94 such passes in 400 runs went by unread, one of them a fault of the product (MEASURED 2026-12-23). At most
+    SECOND_TRIES_SAID, then one line with how many more. Never a reason for red."""
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        return
+    for suite, name in reruns[:SECOND_TRIES_SAID]:
+        script = name.removeprefix('script ')
+        path = suite_tests_dir(suite) / (script if script != name else name.partition('.')[0] + '.py')
+        try:
+            lines = path.read_text(errors='replace').splitlines()
+        except OSError:
+            lines = []
+        test = re.compile(rf'\s*(?:async )?def {re.escape(name.rpartition(".")[2])}\(')
+        line = next((n for n, text in enumerate(lines, 1) if test.match(text)), 1)
+        say(f'::warning file={path.relative_to(REPO)},line={line},title=Passed only at the second try::{name} failed, then passed when run '
+            'again alone. The check stays green, but the test has a fault, or the code under it.')
+    if len(reruns) > SECOND_TRIES_SAID:
+        say(f'::warning title=Passed only at the second try::and {len(reruns) - SECOND_TRIES_SAID} more: look for RERUN-PASSED in the log')
 
 
 def terminate(signum, _frame):

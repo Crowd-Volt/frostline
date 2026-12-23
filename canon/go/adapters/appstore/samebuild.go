@@ -26,6 +26,7 @@ func (s Store) SameBuild(rel string, staged ports.StagedApp) *ports.AppAdded {
 	dest := filepath.Join(s.apps(), rel+".app")
 	build := buildOf(dest)
 	if !isDir(dest) || !sameTree(dest, st.app) {
+		st.other = build
 		return nil
 	}
 	info := readInfo(dest)

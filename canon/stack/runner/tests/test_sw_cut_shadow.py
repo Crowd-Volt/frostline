@@ -87,6 +87,7 @@ static unsigned char *frame(unsigned function, uint32_t units, unsigned coord, u
 /* a fake QuartzCore image: the pinned words and the real case table; MODE "word" and "drawn" are images that are not the pinned one */
 static const uint16_t real_cases[59] = {0x0000,0x039b,0x03e2,0x0449,0x041b,0x0310,0x03e9,0x02d6,0x0340,0x0278,0x0404,0x02e4,0x001e,0x001e,0x02fd,0x04be,0x03c8,0x001e,0x001e,0x001e,0x04d6,0x001e,0x001e,0x001e,0x036d,0x0299,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x047b,0x03d8,0x03fa,0x01d4,0x0485,0x018a,0x001e,0x0236};
 static void put(unsigned char *image, const fl_anchor_row *a) { memcpy(image + a->offset, a->words, 4 * a->nwords); }
+static int tails;   /* after the install both cases go on at the no-draw case, 0x106744 */
 static int installed(const char *mode, uint32_t *branch) {
     unsigned char *image = mmap(0, 0x2c2000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     uint32_t h[8] = {0xfeedfacfu, 0, 0, 0, 1, 24}, lc[2] = {0x1b, 24};
@@ -98,6 +99,7 @@ static int installed(const char *mode, uint32_t *branch) {
     if (!strcmp(mode, "drawn")) t[CVCS_FUNCTION - 1] = 0x047b;
     int rc = cvvb_install(image);
     memcpy(branch, image + fl_anchor_cvvb_branch[0].offset + 16, 4);
+    tails = cvcs_tail == (uintptr_t)image + 0x106744 && cvvb_tail == cvcs_tail;
     return rc;
 }
 
@@ -131,7 +133,7 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "install")) {
         uint32_t branch; int rc = installed(argv[2], &branch);
-        printf("%d %d %d\n", rc, island ? (int)island_len == declared_size : -1, branch == 0xd61f0160u); return 0;
+        printf("%d %d %d %d\n", rc, island ? (int)island_len == declared_size : -1, branch == 0xd61f0160u, tails); return 0;
     }
 #ifdef __aarch64__
     if (argc == 4 && !strcmp(argv[1], "run")) return run(num(argv[2]), atoi(argv[3]));
@@ -201,9 +203,9 @@ class SwCutShadowTest(unittest.TestCase):
             self.assertEqual(self.run_exe('case', units, coord, 0)[0].split(), ['123456', 'aaaaaaaa', 'bbbbbbbb'], (units, coord))
 
     def test_the_branch_is_written_only_on_the_pinned_image(self):
-        self.assertEqual(self.run_exe('install', 'ok')[0].split(), ['0', '1', '0'], 'the island has the size its declaration reserves')
+        self.assertEqual(self.run_exe('install', 'ok')[0].split(), ['0', '1', '0', '1'], 'the island has the size its declaration reserves, and both cases know where scanline goes on')
         for mode in ('word', 'drawn'):
-            rc, _, same = self.run_exe('install', mode)[0].split()
+            rc, _, same, _ = self.run_exe('install', mode)[0].split()
             self.assertEqual((rc != '0', same), (True, '1'), mode)
 
     @unittest.skipUnless(platform.machine() == 'aarch64', 'runs arm64 code')

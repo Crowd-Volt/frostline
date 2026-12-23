@@ -80,6 +80,8 @@ func (s Store) apps() string { return filepath.Join(s.State, "apps") }
 type Staged struct {
 	work string
 	app  string
+	// other is the filed build SameBuild compared this one with and found different, "" for none.
+	other string
 }
 
 // Stem is the staged bundle's name without ".app".
@@ -261,6 +263,16 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	shared := shareFiles(st.app, dest)
 	// The lock makes the registry folder, with its final mode (0700), before anything else makes it. A member's folder follows.
 	unlock, err := s.lock()
+	for range 3 { // a build filed since this launch looked (SameBuild): its very own, filed by another launch, is shared and not filed again
+		if err != nil || p.Via != "upload" || buildOf(dest) == st.other {
+			break
+		}
+		unlock() // the comparison reads the whole app: nobody waits for it
+		if same := s.SameBuild(rel, st); same != nil {
+			return same, nil
+		}
+		unlock, err = s.lock()
+	}
 	if err != nil {
 		return nil, err
 	}

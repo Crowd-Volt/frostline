@@ -7,9 +7,12 @@
  *     texture function 3 (the shadow's picture on unit 0, times the colour). For a cut-out one they also bind the layer's shape on unit 1
  *     and draw with function 0x0e. CA::OGL::SW::scanline has no case for 0x0e: it takes the no-draw case (sw_minify.h), so the renderer
  *     did all the work for the shadow and then drew nothing.
+ *   - Not here (READ): a layer without a shadow path whose picture is no plain rectangle. SWContext::blur_surface draws its shadow, never looks at
+ *     the cut-out flag, and so draws the whole of it. Context::blur_surface draws with 0x0e too; a layer's shadow does not reach it here.
  * Rule: 0x0e is function 3's product times what the shape leaves free: shadow x colour x (256 - shape's alpha) / 256, each step in
  * QuartzCore's own arithmetic (function 3's for the colour, function 0x0c's for the inverted alpha). So outside the shape the shadow is
- * equal to the plain one to the last level. The case is reached through sw_vibrant.h's island on scanline's one branch to its cases. */
+ * equal to the plain one to the last level. The case is reached through sw_vibrant.h's island on scanline's one branch to its cases.
+ * The two are installed together: a runtime that pins the places of sw_vibrant.h has to pin this one too, or neither is there. */
 /* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
 #ifndef FL_ANCHOR_ROW_DEFINED
 #define FL_ANCHOR_ROW_DEFINED 1

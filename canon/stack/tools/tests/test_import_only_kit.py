@@ -235,11 +235,26 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                 mock.patch.dict(S.STATUS, {"k": "complete"}),
                 mock.patch.object(S, "_prewarm_core", return_value=(None, None, None)),
                 mock.patch.object(S, "_prewarm_kits", return_value=(None, [])),
-                mock.patch.object(S, "kick_shared_cache"),
+                mock.patch.object(S, "kick_shared_cache") as kick,
                 mock.patch.object(S, "gc_views_after_derive"),
             ):
+                kick.return_value = {"state": "building"}
                 self.assertEqual(S.main(["--cache-dir", t, "--json", "--quiet"]), 0)
-            kept.assert_called_once()
+                kept.assert_called_once()
+                self.assertIn("Nothing to do.", ui.result.call_args.args[1][0])
+                # no cache can be made here: that is something to do, and the person reads it, not the JSON alone
+                kick.return_value = {
+                    "state": "unavailable",
+                    "note": "two file systems",
+                    "next": "put both on one",
+                }
+                self.assertEqual(S.main(["--cache-dir", t, "--json", "--quiet"]), 0)
+            said = "\n".join(map(str, ui.result.call_args.args[1]))
+            self.assertNotIn("Nothing to do", said)
+            self.assertIn("about four times the memory", said)
+            self.assertIn(
+                "Why: two file systems\n  To change it, put both on one", said
+            )
 
     def test_the_state_and_image_routes_say_they_need_the_download_kit(self) -> None:
         with self.assertRaisesRegex(
@@ -680,9 +695,9 @@ class TheVariant(unittest.TestCase):
         )
 
     def test_only_a_descriptor_an_import_can_use_ships(self) -> None:
-        """io4 M1: the 27.2 descriptor (no fingerprint, so no import) shipped its trampolines file hash, uncounted"""
+        """io4 M1: a descriptor without a fingerprint (no import can use it) shipped its trampolines file hash, uncounted"""
         kept = sorted(p.name for p in (self.stage / "stack/runtimes").glob("*.json"))
-        self.assertNotIn("ios-27.2-24B8117.json", kept)
+        self.assertIn("ios-27.2-24B8117.json", kept)
         self.assertIn("ios-26.5-23F77.json", kept)
         for p in (self.stage / "stack/runtimes").glob("*.json"):
             self.assertTrue(KV.importable(json.loads(p.read_text())), p.name)
@@ -690,6 +705,7 @@ class TheVariant(unittest.TestCase):
         with mock.patch.object(rd, "DESCRIPTOR_DIR", self.stage / "stack/runtimes"):
             self.assertEqual(rd.catalog()["default"], "ios-26.5-23F77")
         d = json.loads((STACK / "runtimes/ios-27.2-24B8117.json").read_text())
+        del d["pins"]["base_layer"]["inventory_sha256"]
         (self.stage / "stack/runtimes/ios-27.2-24B8117.json").write_text(
             json.dumps(KV.descriptor_module(self.stage).strip_download(d))
         )

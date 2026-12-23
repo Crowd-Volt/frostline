@@ -744,6 +744,54 @@ case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!'
 LOG=/var/log/frostline-install.log
 if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
 
+# A second account's own install, on a machine where another one has Frostline: refused before anything is written or stopped, --force
+# included. The install replaces the shared store's machine.json under the first account's running core, which holds the old file, so
+# each launch of the first account is refused until its core starts again (MEASURED 12-23 with 0.2.0: also by an install that itself
+# failed after 12 s). `frostline team add` gives a person a place without that. An account that had Frostline here before goes on:
+# this is its update. So does a team's member, and any account when the first one is gone or uninstalled its Frostline.
+FIRST_ACCOUNT_PY='
+import os, pwd, sys
+views, me = sys.argv[1:3]
+STATE = ".local/state/frostline/control-socket/tap-state.sqlite"   # there once the account core ran
+WANTED = ".config/systemd/user/sockets.target.wants/frostline-core.socket"   # gone after its --uninstall
+def has(account, *names):
+    return all(os.path.lexists(os.path.join(account.pw_dir, n)) for n in names)
+def accounts():
+    for f in sorted(os.listdir(views)):
+        uid, dot, rest = f.partition(".")
+        if not (uid.isdigit() and rest == "name"):
+            continue
+        with open(os.path.join(views, f)) as t:
+            name = t.read(256).strip()
+        try:
+            a = pwd.getpwnam(name)
+        except KeyError:
+            continue
+        if a.pw_uid == int(uid):   # not a uid given to somebody else since
+            yield a
+mine = pwd.getpwnam(me)
+if not has(mine, STATE):
+    for a in accounts():
+        if a.pw_uid != mine.pw_uid and has(a, STATE, WANTED):
+            print(a.pw_name)
+            break
+'
+first_account() {   # first_account VIEWS TEAM_JSON: the account whose Frostline this install would stop; nothing when there is none
+  local members
+  if [ -f "$2" ] && members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$2" 2>/dev/null) && grep -qxF -- "$ACCOUNT" <<< "$members"; then return 0; fi
+  python3 -I -c "$FIRST_ACCOUNT_PY" "$1" "$ACCOUNT" 2>/dev/null
+}
+FIRST=$(first_account /var/lib/frostline-store.a "$TEAM_JSON") || FIRST=""   # no such folder: a first install
+if [ -n "$FIRST" ] && [ "$MODE" = install ]; then
+  echo "  ${R}${BADM}${N} ${B}$FIRST has Frostline on this machine${N}, and an install for $ACCOUNT as well would stop $FIRST's phones. Nothing was changed."
+  if [ -f "$TEAM_JSON" ]; then echo "    ${D}Next:${N} this machine has a team: sudo frostline team add $ACCOUNT"
+  else
+    echo "    ${D}Next:${N} make it a machine for several people. $FIRST runs, once:  curl -fsSL https://frostline.sh | bash -s -- --team"
+    echo "          then, for each person:  sudo frostline team add $ACCOUNT   (docs/team.md)"
+  fi
+  exit 1
+fi
+
 # The state, wrappers and units are host-wide: one installer at a time.
 if [ "$MODE" = install ]; then
   open_install_lock || exit 1
@@ -1740,6 +1788,7 @@ if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/fr
   elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
+[ -z "$FIRST" ] || bad "another account" "$FIRST has Frostline on this machine: an install for $ACCOUNT is refused"
 KIT_SHA=""; KIT_VER=""; KIT_DIR=0; KIT_FROM=""; KIT_COPY_DIR=""
 # private_kit_copy TAR: the installer reads the kit archive only from its own copy in a folder of its own (0700), made once: the
 # hash, the member list and the unpack all read that copy. An archive that more accounts than root and the caller can change (it or

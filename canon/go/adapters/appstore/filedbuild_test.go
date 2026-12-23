@@ -52,6 +52,40 @@ func TestABuildFiledOverAnotherIsNotTheOneTheLaunchFiled(t *testing.T) {
 	}
 }
 
+// One new build on several devices at once: each launch looked before any had filed it, and each then files the same bytes. They
+// share the build that was filed first, so none takes it from another. An `app add` still files its own.
+func TestOneBuildFiledByTwoLaunchesIsOneBuild(t *testing.T) {
+	s := testStore(t)
+	older := goodApp()
+	older[1].body = "older"
+	st := mustStage(t, s, tarOf(t, older))
+	if _, err := s.Install(st, &ports.AppPlan{Via: "upload"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	one, two := mustStage(t, s, tarOf(t, goodApp())), mustStage(t, s, tarOf(t, goodApp()))
+	defer func() { _, _ = one.Close(), two.Close() }()
+	if s.SameBuild("Demo", one) != nil || s.SameBuild("Demo", two) != nil {
+		t.Fatal("the older build is not theirs")
+	}
+	first, err := s.Install(one, &ports.AppPlan{Via: "upload"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Install(two, &ports.AppPlan{Via: "upload"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Build != first.Build || second.Path != first.Path || second.Name != first.Name || deref(second.Info.BundleID) != deref(first.Info.BundleID) {
+		t.Fatalf("the second launch took the first one's build away: %+v, then %+v", first, second)
+	}
+	three := mustStage(t, s, tarOf(t, goodApp()))
+	defer func() { _ = three.Close() }()
+	if added, err := s.Install(three, &ports.AppPlan{}); err != nil || added.Build == first.Build {
+		t.Fatalf("an add files its own: %+v, %v", added, err)
+	}
+}
+
 func deref(s *string) string {
 	if s == nil {
 		return ""

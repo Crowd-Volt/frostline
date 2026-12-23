@@ -124,6 +124,11 @@ func TestALaunchOfAFolderStartsThatFolderOrNothing(t *testing.T) {
 			t.Errorf("%s replaced once: exit %d, %v, given %v", verb, code, o, given)
 		}
 		code, o, given := folderLaunch(t, verb, 9, own)
+		start := map[string]string{"up": "up", "relaunch": "relaunch --app"}[verb]
+		if want := "the same command again; or give this build a name of its own: frostline app add /x/Probe.app --name Probe-2, then frostline " +
+			start + " Probe-2"; o["next"] != want {
+			t.Errorf("%s: next is %q, want %q", verb, o["next"], want)
+		}
 		if code != service.ExitFor("busy") || o["ok"] != false || o["error"] != "busy" || o[replacedField] != "dev.test.other" || len(given) != 2 {
 			t.Errorf("%s replaced each time: exit %d, %v, given %v", verb, code, o, given)
 		}

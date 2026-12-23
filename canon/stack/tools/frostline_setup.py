@@ -117,6 +117,10 @@ def data_only(key: str) -> bool:
     return STATUS[key] == 'partial'
 
 
+# what setup says of such a runtime before it downloads anything, in --list and at the end
+DATA_ONLY = 'laid down as data, this kit cannot start it yet'
+
+
 def has_manifest(row: dict) -> bool:
     """This kit carries the pinned full manifest (Apple's file hashes); a public kit's download is checked by the fingerprint."""
     return bool(row.get('manifest')) and (SETUP_DATA / row['manifest']).is_file()
@@ -151,7 +155,7 @@ def list_rows() -> dict:
     """`setup --list` rows with the descriptor status and whether this kit can set them up."""
     return {k: dict({x: v.get(x) for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'runtime_bytes')},
                     status=STATUS[k], available=available(v),
-                    source='download' if v['download'] else 'import only')
+                    source='download' if v['download'] else 'import only', **({'note': DATA_ONLY} if data_only(k) else {}))
             for k, v in BUILDS.items()}
 
 
@@ -716,6 +720,7 @@ MACHO_KINDS = ('thin_arm64', 'thin_other', 'fat_with_arm64', 'fat_without_arm64'
 KEY_BINARIES = ('System/Library/Frameworks/Foundation.framework/Foundation',
                 'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore',
                 'usr/lib/libSystem.B.dylib', 'usr/lib/dyld_sim')
+LOADER = 'usr/lib/dyld_sim'   # a file in every runtime, also in one whose libraries lie only in its own cache
 
 
 def macho_kind(head: bytes, row: dict) -> str:
@@ -753,13 +758,41 @@ def system_version(root) -> tuple[dict, dict]:
     return {k: sv.get(k) for k in ('ProductName', 'ProductVersion', 'ProductBuildVersion')}, key_bins
 
 
+def own_cache_uuid(root: Path, row: dict) -> str | None:
+    """The UUID in the header of the library cache that this runtime brings itself (row 'own_cache'), or None: no such row, or no
+    arm64 dyld cache at its place."""
+    if not row.get('own_cache'):
+        return None
+    p = Path(root) / row['own_cache']['directory'] / row['own_cache']['stem']
+    if not p.is_file() or p.is_symlink():
+        return None
+    with open(p, 'rb') as f:
+        head = f.read(0x68)
+    return head[0x58:0x68].hex() if head[:16] == b'dyld_v1   arm64\0' and len(head) == 0x68 else None
+
+
 def structure_ok(report: dict, row: dict) -> bool:
     """What every route checks without a manifest: only folders, files and links; the descriptor's version and build; arm64
-    Mach-O only; the key binaries are arm64 Mach-O."""
-    sv, census = report['system_version'], report['mach_o_census']
+    Mach-O only; the key binaries are arm64 Mach-O. A runtime that brings its own library cache has libraries only there: the
+    cache must be the one the descriptor names, and what is a file all the same (the loader always is) must be arm64 too."""
+    sv, census, own = report['system_version'], report['mach_o_census'], row.get('own_cache')
+    files = {rel: v for rel, v in report['key_binaries'].items() if v or not own or rel == LOADER}
     return (report['other_types'] == 0 and sv.get('ProductBuildVersion') == row['build'] and sv.get('ProductVersion') == row['version']
             and census['thin_other'] == 0 and census['fat_without_arm64'] == 0
-            and all(v and v['magic'] == 'feedfacf' and int(v['cputype'], 16) == row['mach_o_cpu'] for v in report['key_binaries'].values()))
+            and all(v and v['magic'] == 'feedfacf' and int(v['cputype'], 16) == row['mach_o_cpu'] for v in files.values())
+            and (not own or report['own_cache_uuid'] == own['uuid']))
+
+
+def structure_text(report: dict, row: dict) -> str:
+    """What structure_ok looked at, for a refusal."""
+    sv = report['system_version']
+    text = (f"{sv.get('ProductName')} {sv.get('ProductVersion')} ({sv.get('ProductBuildVersion')}), {report['other_types']} special files, "
+            f"Mach-O {json.dumps(report['mach_o_census'])}")
+    missing = [rel for rel, v in report['key_binaries'].items() if not v and (not row.get('own_cache') or rel == LOADER)]
+    text += f", without {', '.join(missing)}" if missing else ''
+    if own := row.get('own_cache'):
+        text += f", library cache {report['own_cache_uuid'] or 'none'}, expected {own['uuid']}"
+    return text
 
 
 # what Linux itself may put on a new file (a default ACL of the folder, an SELinux label); 7-Zip and the import copy write none
@@ -822,16 +855,14 @@ def inspect_import(root, row, jobs, module_path=None):
         'entries': len(inventory), 'files': counts['f'], 'directories': counts['d'], 'symlinks': counts['l'],
         'other_types': other, 'bytes': sum(i.get('s', 0) for i in inventory), 'runtime_bytes': row['runtime_bytes'],
         'inventory_sha256': digest, 'inventory_pin': pin, 'files_sha256_checked': len(shas),
-        'system_version': sv, 'mach_o_census': census, 'key_binaries': key_bins,
+        'system_version': sv, 'mach_o_census': census, 'key_binaries': key_bins, 'own_cache_uuid': own_cache_uuid(root, row),
     }
     structure = structure_ok(report, row)
     report['ok'] = bool(pin) and digest == pin and structure
     if not pin:
         report['failure'] = 'this kit pins no fingerprint for the %s runtime: it cannot check an import of it' % row['build']
     elif not structure:
-        report['failure'] = ('the imported runtime is not iOS %s (%s) arm64: it is %s %s (%s), %d special files, Mach-O %s'
-                             % (row['version'], row['build'], sv.get('ProductName'), sv.get('ProductVersion'),
-                                sv.get('ProductBuildVersion'), other, json.dumps(census)))
+        report['failure'] = f"the imported runtime is not iOS {row['version']} ({row['build']}) arm64: it is {structure_text(report, row)}"
     elif not report['ok']:
         report['failure'] = ('the imported runtime differs from the iOS %s (%s) runtime this kit was tested with (fingerprint %s, '
                              'expected %s; %s entries, %s bytes, expected %s bytes). Copy it again from Apple\'s .dmg or with tar '
@@ -868,8 +899,11 @@ def unpack_by_fingerprint(sevenz: Path, dmg: Path, row: dict, work: 'Work', stag
         report, shas = inspect_import(vol, row, jobs, module_path)
         if not report['ok']:
             atomic_write(work.dir / 'verification-failed.json', json.dumps(report, indent=1))
-            raise SetupError(f"the downloaded runtime's fingerprint check failed, nothing was installed: fingerprint {report['inventory_sha256'][:12]}, "
-                             f"pinned {(report['inventory_pin'] or 'none')[:12]}; it is {json.dumps(report['system_version'])}, {report['entries']:,} entries")
+            why = (f"fingerprint {report['inventory_sha256'][:12]}, pinned {(report['inventory_pin'] or 'none')[:12]}; "
+                   f"it is {json.dumps(report['system_version'])}, {report['entries']:,} entries")
+            if report['inventory_sha256'] == report['inventory_pin']:   # then the runtime is right and this kit's idea of it is not
+                why = f"its fingerprint is the pinned one, but it is {structure_text(report, row)}"
+            raise SetupError(f"the downloaded runtime's fingerprint check failed, nothing was installed: {why}")
         os.rename(vol, staging / 'RuntimeRoot')
     except BaseException:
         force_rmtree(staging)
@@ -1724,6 +1758,29 @@ def _machine_was() -> str:
     return f"the machine was {'busy' if load > 0.75 * cpus else 'calm'} (load {load:.1f} on {cpus} CPUs)"   # 0.75: ORDER_LOAD_MAX
 
 
+def cache_asked(out: dict[str, Any], layer: str | Path) -> str:
+    """asks for the shared cache without a first start (there was no place for one), and says whether it is being built"""
+    out['shared_cache'] = asked = kick_shared_cache(layer)
+    return {'building': 'the shared cache is being built', 'queued': 'the shared cache is being built', 'admitted': 'the shared cache is there',
+            'unknown': 'it is not known whether the shared cache is being built'}.get(str(asked.get('state')), 'the shared cache is NOT being built')
+
+
+def cache_lines(asked: dict[str, Any] | None) -> list[str]:
+    """setup's last lines when no shared cache is being built: what that means for the person, why, and each command alone on a line. [] when one is, or
+    the first start itself had it built, or the person switched it off. No line begins with `Next:`: the installer keeps those for its log."""
+    if asked is None or asked.get('state') in ('building', 'queued', 'admitted') or 'skipped' in asked:
+        return []
+    why = asked.get('note') or asked.get('error') or 'no answer'
+    first, _, then = str(asked.get('next') or 'frostline wait --for cache-ready').partition(', then ')
+    steps = [step.partition('   (')[0] for step in (first, then) if step.startswith('frostline ')]   # a command without its remark
+    remark = first.partition('   (')[2].removesuffix(')')
+    means = ('  Phones work here, but each one starts slower and takes about four times the memory until the shared cache is there.' if asked.get('state') == 'unknown' else
+             "  Phones work here, but each one starts slower and takes about four times the memory: the shared cache, one prepared copy of iOS's code for "
+             'all phones, is missing.')
+    change = f'  To change it, {first}' + (', then:' if steps else '') if not first.startswith('frostline ') else f'  To change it ({remark}):' if remark else '  To change it:'
+    return [means, f'  Why: {why}', change, *(f'    {step}' for step in steps)]
+
+
 @contextlib.contextmanager
 def overheard(tell: Callable[[str], None]) -> Generator[tuple[list[str], int]]:
     """A command's error output while it runs: `tell` hears each line as it comes, the list has them all after the block."""
@@ -1831,9 +1888,13 @@ def prewarm(a, ui, layer):
                 except OSError:
                     pass
         elif r.get('error') == 'busy':
-            stg.warn(f'{slow}; the second try found another session running' if slow else 'skipped: another session is running')
+            asked = cache_asked(out, layer)
+            stg.warn((f'{slow}; the second try found another session running' if slow else 'skipped: another session is running') + '; ' + asked)
         elif isinstance(first, dict) and first.get('error') in NOT_THE_KITS:
-            stg.warn(f"no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:450])
+            # MEASURED 12-23: `status` advised `frostline setup` for a missing shared cache; beside three phones it ended after 31 s, exit 0,
+            # and had asked for none. The build is a device of its own and needs no empty machine
+            asked = cache_asked(out, layer)
+            stg.warn(f"{asked}; no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:600])
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
             first_start_failed(f"iOS did not reach the home screen: {first['refused']}")
             stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))
@@ -2489,9 +2550,12 @@ def kick_shared_cache(layer):
     try:
         p = subprocess.run([sys.executable, '-B', str(Path(home) / 'stack/tools/frostline.py'), '_cache-kick', '--app', str(app)],
                            capture_output=True, text=True, env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=60)
-        return json.loads(p.stdout.strip().splitlines()[-1]).get('shared_cache')
+        said = json.loads(p.stdout.strip().splitlines()[-1])
+        return said.get('shared_cache') or {k: said[k] for k in ('skipped',) if k in said} or {'error': said.get('message') or 'no answer'}
+    except subprocess.TimeoutExpired:
+        return {'state': 'unknown', 'note': 'the machine did not answer within 60 s; it is not known whether the build started'}
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
-        return {'error': repr(e)[:200]}
+        return {'state': 'unknown', 'note': 'the request got no answer; it is not known whether the build started', 'detail': repr(e)[:200]}
 
 
 # How root copies a runtime folder it is given: links as links, times and hard links kept; owner, group, xattrs, ACLs and file
@@ -2803,7 +2867,7 @@ def main(argv=None):
             res = list_rows()
             ui.result(res, ['%s  iOS %s (%s) %s · %s%s%s' % (k, v['version'], v['build'], v['arch'],
                                                          '%s download' % _hb(v['archive_bytes']) if v['archive_bytes'] else 'import only',
-                                                                     '' if v['status'] == 'complete' else ' · %s: --key %s' % (v['status'], k),
+                                                                     '' if v['status'] == 'complete' else ' · %s: --key %s' % (v.get('note') or v['status'], k),
                                                                      '' if v['available'] else ' · not in this kit')
                             for k, v in res.items()])
             return 0
@@ -2883,8 +2947,11 @@ def main(argv=None):
             require_available(row)
         if installed:
             image_layer(cache, key)   # canon4.26: an image-backed layer is mounted again (no frostline-image.service)
+        partial = data_only(key)
+        if partial and (not installed or a.force):   # before the first byte is fetched, also where the intro is not shown (--json)
+            ui.say(f"{ui.mark('warn')} iOS {row['version']} is only {DATA_ONLY}. For a runtime that starts apps: frostline setup")
         if not installed and not a.import_from and not a.import_state and not a.import_image and row['download']:
-            ui.intro(f"Frostline needs Apple's iOS {row['version']} simulator runtime ({_hb(row['archive_bytes'])}). It comes straight from Apple, anonymously:\n"
+            ui.intro(f"{'This gets' if partial else 'Frostline needs'} Apple's iOS {row['version']} simulator runtime ({_hb(row['archive_bytes'])}). It comes straight from Apple, anonymously:\n"
                      f"no Apple ID, nothing uploaded. Every file is checked {'against a pinned manifest' if has_manifest(row) else 'by its pinned fingerprint'}.")
         if a.import_image:   # canon4.26: a kit-pinned runtime image (SETUP.md)
             prov = run_import_image(a, ui)
@@ -2909,9 +2976,9 @@ def main(argv=None):
         # read-only on the layer); its stage reports when both are done
         start_lab2_check()   # canon4.23: normally already running since the publish (run_setup_stream)
         chk = LAB2_VERIFY.get('chk', {})
-        partial = data_only(key)
         res['descriptor_status'] = STATUS[key]
         if partial:   # #1255 review R4: the layer is data; derive, views and prewarm stay on the launch runtime
+            res['note'] = DATA_ONLY
             res['derive'] = res['views_gc'] = {'skipped': 'partial runtime: data only, the launch generation is unchanged'}
         else:
             res['derive'] = derive_with_progress(a, ui, key) if (not prov.get('already') or a.force or derive_stale(key)) \
@@ -2949,21 +3016,28 @@ def main(argv=None):
             res['shared_cache'] = kick_shared_cache(prov.get('path') or str(layer_dir(cache, key)))   # canon4.24 (lab 3 v52)
         res['seconds'] = round(ui.elapsed(), 1)
         res['log'] = ui.log_path
-        shot = (res['prewarm'] or {}).get('screenshot')
+        prewarmed: dict[str, Any] = res['prewarm'] or {}
+        shot = prewarmed.get('screenshot')
+        uncached = cache_lines(res.get('shared_cache') or prewarmed.get('shared_cache'))
         if prov.get('already'):
             first = res['prewarm'] or {'skipped': 1}
             up = first.get('up')
-            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if first.get('skipped') else
-                                                ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up'),
-                     '  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
+            human = ['%s iOS %s is %s%s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'set up',
+                                            ('.' if uncached else '. Nothing to do.') if first.get('skipped') else
+                                            ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up')]
+            human += uncached
+            human += [] if partial else ['  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
         else:
-            human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),
+            human = ['', '%s iOS %s is %s  %s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'ready',
+                                                  ui.c('2', '(%s)' % U.human_time(res['seconds']))),
                      '  {:,} files from Apple, every one checked.'.format(prov.get('files') or 0)]
             human += [f"  runtime: {prov['route']}"] if prov.get('route') else []
             if shot:
                 human.append('  First screen: %s' % shot)
-            human += ['', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
-                      '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
+            human += uncached
+            human += [] if partial else [
+                '', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
+                '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
         ui.result(res, human)
         return 0
     except SetupError as e:

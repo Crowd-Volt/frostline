@@ -57,6 +57,19 @@ class LoaderOptIn(unittest.TestCase):
         self.assertIn('pins.base_layer.inventory_sha256: a opt-in runtime pins it (derive checks its layer by it)',
                       rd.validate_descriptor(d))
 
+    def test_every_runtime_has_a_status(self):   # setup reads the status of each row it can be asked for, before it does anything
+        self.assertEqual(list(S.STATUS), list(S.BUILDS))
+        for status in (None, '', 'ready'):
+            with self.subTest(status=status):
+                d = dict(F.fake(), status=status)
+                if status is None:
+                    del d['status']   # somebody adds a runtime and forgets the line
+                rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: d})
+                for table in (rd.setup_rows, rd.statuses):
+                    with self.assertRaises(rd.DescriptorError) as cm:
+                        table()
+                    self.assertIn('status: expected one of', str(cm.exception))
+
     def test_a_setup_key_is_a_plain_name(self):   # setup, derive and launch join it into folder paths
         rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY)})
         for bad in ('../x', 'a/b', '..', '.hidden', '/etc', 'a\nb', 'x y'):

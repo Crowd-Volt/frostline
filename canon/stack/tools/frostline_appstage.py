@@ -85,8 +85,7 @@ def require_build(path: str | Path, build: str, fail: Callable[..., Exception]) 
         "busy",
         f"another launch or add filed its own build as {app.stem} before this one had copied the app it was given "
         f"(there now: {other}); nothing was started",
-        next="the same command again; or give this build a name of its own: "
-        f"frostline app add PATH --name {app.stem}-2, then frostline up {app.stem}-2",
+        next="the same command again",  # the core, which knows the caller's folder, says more (launchFailure)
         filed_now=other,
     )
 

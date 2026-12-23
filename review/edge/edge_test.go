@@ -1030,6 +1030,54 @@ func TestATokenHoldsAFewConnectionsOnly(t *testing.T) {
 	}
 }
 
+// counted is how many connections the edge counts beside its pages' streams.
+func counted(s *server) (n int) {
+	s.viewers.Range(func(_, v any) bool {
+		l, _ := v.(*tileLink)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		n += len(l.sockets)
+		return true
+	})
+	return n
+}
+
+// A page's connections break in every way, again and again: each gives its place back. One that kept it would lock the page's own
+// token out once maxOfToken of them had broken.
+func TestABrokenConnectionGivesItsPlaceBack(t *testing.T) {
+	_, s, at := start(t)
+	p := open(t, at)
+	for round := range 8 {
+		broken := make([]*socket, 0, maxSockets)
+		for range maxSockets {
+			broken = append(broken, p.dial(p.hello.Viewer, token, false))
+		}
+		eventually(t, "the fill", func() bool { return counted(s) == maxSockets })
+		for i, k := range broken {
+			switch (i + round) % 4 {
+			case 0: // a reset
+				if tcp, ok := k.conn.(*net.TCPConn); ok {
+					_ = tcp.SetLinger(0)
+				}
+				_ = k.conn.Close()
+			case 1: // an end
+				_ = k.conn.Close()
+			case 2: // half a frame, then the end
+				_, _ = k.conn.Write([]byte{0x82, 0xfe, 9})
+				_ = k.conn.Close()
+			case 3: // a frame no page sends, and it stays open
+				_, _ = k.conn.Write([]byte{0x02, 0x05, 1, 2, 3, 4, 5})
+			}
+		}
+		eventually(t, "all places free", func() bool { return counted(s) == 0 })
+	}
+	eventually(t, "the stream alone is held", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.conns) == 1
+	})
+}
+
 // Many pages of one token ask at the same moment: the last place goes to one of them.
 func TestPagesThatAskAtOnceNeverPassTheTokensLimit(t *testing.T) {
 	for range 300 {

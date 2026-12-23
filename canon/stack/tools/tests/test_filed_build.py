@@ -69,6 +69,7 @@ class FiledBuild(unittest.TestCase):
         slot = F.live_slot("com.example.mine")
         before = build_of(slot)
         self.file("com.example.other")
+        copies = sorted(self.staged.iterdir())
         for stage in (F.stage_app, F.stage_live):
             with (
                 self.subTest(stage=stage.__name__),
@@ -78,7 +79,8 @@ class FiledBuild(unittest.TestCase):
             self.assertEqual(caught.exception.kind, "busy")
             self.assertEqual(caught.exception.extra["filed_now"], "com.example.other")
             self.assertIn("com.example.other", str(caught.exception))
-            self.assertIn("frostline app add", caught.exception.extra["next"])
+            self.assertEqual(caught.exception.extra["next"], "the same command again")
+        self.assertEqual(sorted(self.staged.iterdir()), copies)  # nothing was copied
         self.assertEqual(build_of(slot), before)  # a running app's slot is not touched
         self.assertFalse(F.live_slot("com.example.other").exists())
 
@@ -86,9 +88,13 @@ class FiledBuild(unittest.TestCase):
         app = self.file("com.example.mine")
         F.H.FILED_BUILD = build_of(app)
         os.rename(app, self.state / "removed")
-        with self.assertRaises(F.Fail) as caught:
-            F.stage_live(app)
-        self.assertEqual(caught.exception.extra["filed_now"], "none")
+        for stage in (F.stage_app, F.stage_live):
+            with (
+                self.subTest(stage=stage.__name__),
+                self.assertRaises(F.Fail) as caught,
+            ):
+                stage(app)
+            self.assertEqual(caught.exception.extra["filed_now"], "none")
 
     def test_a_launch_by_name_takes_what_is_filed_last(self) -> None:
         self.file("com.example.mine")

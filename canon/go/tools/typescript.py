@@ -30,6 +30,9 @@ PACKAGES = {
         9669334,
     ),
 }
+# the folder `unpack` makes of the linux-arm64 package (seal.py tree_digest), which every kit carries: canon/ci/release_kit_files.py
+# compares a release's with it. Measured twice, 2026-12-23: the folder of kit 4.38.48, and one unpacked anew.
+TREE_SHA256 = "3bb8395b727a3ca2a39900fee0f037c3536bb0c4aa897dc59b555c23085a970a"
 LIBRARY = "es2023"
 REFERENCE = re.compile(r'^/// <reference lib="([a-z0-9.]+)"', re.M)
 
