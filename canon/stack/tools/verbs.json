@@ -306,6 +306,8 @@
     "CameraAction": ["\"set\"", "\"off\"", "\"status\""],
     "BluetoothAction": ["\"set\"", "\"on\"", "\"off\"", "\"clear\"", "\"notify\"", "\"status\""],
     "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
+    "TextSize": ["\"extra-small\"", "\"small\"", "\"medium\"", "\"large\"", "\"extra-large\"", "\"extra-extra-large\"", "\"extra-extra-extra-large\"", "\"accessibility-medium\"", "\"accessibility-large\"", "\"accessibility-extra-large\"", "\"accessibility-extra-extra-large\"", "\"accessibility-extra-extra-extra-large\""],
+    "OnOff": ["\"on\"", "\"off\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
     "ForkEnds": ["\"run\"", "\"session\""],
@@ -363,6 +365,7 @@
     "interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }",
     "interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: \"offered\" | \"banner\" | \"not-authorized\" | \"silent\"; foreground: boolean; id: string | null; bytes: number; fetch?: \"sent\" | \"not-running\" | \"unsupported\" | \"failed\"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }",
     "interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }",
+    "interface FrostlineAccessibility extends FrostlineResult { text_size: TextSize; contrast: OnOff; reduce_motion: OnOff; next?: string }",
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
     "interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: \"set\" | \"rest\"; attitude?: number[]; acceleration?: number[]; sensors: Record<\"accelerometer\" | \"gyro\" | \"magnetometer\" | \"device_motion\", { starts: number; delivered: number; pulled: number }> }",
     "interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: \"on\" | \"off\"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }",
@@ -7628,6 +7631,141 @@
     }
    ]
   },
+  "device accessibility": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device accessibility", "free"],
+   "skill": true,
+   "path_verb": true,
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "text_size",
+     "flags": ["--text-size"],
+     "action": "store",
+     "type": "str",
+     "choices": ["extra-small", "small", "medium", "large", "extra-large", "extra-extra-large", "extra-extra-extra-large", "accessibility-medium", "accessibility-large", "accessibility-extra-large", "accessibility-extra-extra-large", "accessibility-extra-extra-extra-large"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the size of text: extra-small, small, medium, large (a new device), extra-large, extra-extra-large, extra-extra-extra-large, then accessibility-medium, -large, -extra-large, -extra-extra-large and -extra-extra-extra-large; the names xcrun simctl ui content_size takes",
+     "metavar": "SIZE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "contrast",
+     "flags": ["--contrast"],
+     "action": "store",
+     "type": "str",
+     "choices": ["on", "off"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "Increase Contrast",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "reduce_motion",
+     "flags": ["--reduce-motion"],
+     "action": "store",
+     "type": "str",
+     "choices": ["on", "off"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "Reduce Motion",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device accessibility",
+    "description": null,
+    "epilog": "examples:\n  frostline device accessibility --text-size accessibility-extra-large\n  frostline device accessibility --contrast on --reduce-motion on\n  frostline device accessibility   (as they are now)\n  frostline device accessibility --text-size large --contrast off --reduce-motion off   (as on a new device)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.accessibility",
+    "examples": ["d.device.accessibility({textSize: \"accessibility-extra-large\"})", "d.device.accessibility({contrast: \"on\", reduceMotion: \"on\"})"],
+    "fanout": true,
+    "doc": "The text size, contrast and motion of the running device, as Settings > Accessibility sets them. The app takes a change at once (its own notifications fire) and has it until the device goes down: the next phone starts with the settings from before. Without options it answers what the device has now. A device as it is new: {textSize: \"large\", contrast: \"off\", reduceMotion: \"off\"}. Take a look with an image after a change: the tree does not show text that is cut off.",
+    "keywords": "accessibility dynamic type text size font larger increase contrast darken reduce motion content_size",
+    "args": {"textSize?": "TextSize", "contrast?": "OnOff", "reduceMotion?": "OnOff"},
+    "reply": "FrostlineAccessibility",
+    "route": "device-accessibility",
+    "positionals": [],
+    "options": {"textSize": "text-size", "contrast": "contrast", "reduceMotion": "reduce-motion"},
+    "overloads": ["options?: { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff }"]
+   },
+   "routes": {
+    "device-accessibility": {
+     "cli": ["device", "accessibility"],
+     "scope": "drive",
+     "pos": [],
+     "flags": {"--text-size": "W", "--contrast": "W", "--reduce-motion": "W"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["accessibility", "dynamic", "type", "textsize", "contrast", "reducemotion"],
+     "call": "d.device.accessibility({textSize: \"accessibility-extra-large\"})"
+    }
+   ]
+  },
   "device media": {
    "exposure": "cli-only",
    "site": "box",
@@ -11828,7 +11966,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -11873,6 +12011,7 @@
       {"name": "privacy", "help": "grant, revoke or reset a privacy permission of the app that is up", "metavar": "privacy"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
+      {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},
       {"name": "media", "help": "add photos, videos and contacts", "metavar": "media"},
       {"name": "shake", "help": "shake the device (UIKit's shake motion)", "metavar": "shake"},
       {"name": "motion", "help": "hold the device at an attitude, or move it, for the app's motion sensors", "metavar": "motion"},

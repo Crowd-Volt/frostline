@@ -7,6 +7,8 @@ type MotionAction = "set" | "rest" | "status";
 type CameraAction = "set" | "off" | "status";
 type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
+type TextSize = "extra-small" | "small" | "medium" | "large" | "extra-large" | "extra-extra-large" | "extra-extra-extra-large" | "accessibility-medium" | "accessibility-large" | "accessibility-extra-large" | "accessibility-extra-extra-large" | "accessibility-extra-extra-extra-large";
+type OnOff = "on" | "off";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
 type ForkEnds = "run" | "session";
@@ -88,6 +90,7 @@ interface FrostlineShake extends FrostlineResult { shaken: true; route: string }
 interface FrostlinePause extends FrostlineResult { device: string | null; paused: boolean; already: boolean }
 interface FrostlinePush extends FrostlineResult { delivered: boolean; outcome: "offered" | "banner" | "not-authorized" | "silent"; foreground: boolean; id: string | null; bytes: number; fetch?: "sent" | "not-running" | "unsupported" | "failed"; fetch_answered?: boolean; fetch_ms?: number | null; why?: string; next?: string }
 interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id?: string; enabled: string[] | null; available: string[]; next?: string }
+interface FrostlineAccessibility extends FrostlineResult { text_size: TextSize; contrast: OnOff; reduce_motion: OnOff; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
@@ -152,6 +155,7 @@ type DeviceClipboardOptions = { set?: string };
 type DevicePushOptions = { bundle: string; payload: string; wait?: number };
 type DeviceKeyboardArguments = { change: KeyboardAction; id?: string };
 type DeviceKeyboardOptions = { id?: string };
+type DeviceAccessibilityOptions = { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff };
 type DeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };
 type DeviceLocationOptions = { points?: string; speed?: number };
 type DevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
@@ -206,6 +210,7 @@ type GroupDeviceClipboardOptions = { set?: string };
 type GroupDevicePushOptions = { bundle: string; payload: string; wait?: number };
 type GroupDeviceKeyboardArguments = { change: KeyboardAction; id?: string };
 type GroupDeviceKeyboardOptions = { id?: string };
+type GroupDeviceAccessibilityOptions = { textSize?: TextSize; contrast?: OnOff; reduceMotion?: OnOff };
 type GroupDeviceLocationArguments = { change: LocationAction; points?: string; speed?: number };
 type GroupDeviceLocationOptions = { points?: string; speed?: number };
 type GroupDevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
@@ -293,6 +298,7 @@ interface FrostlineDeviceNamespace {
   clipboard(options?: DeviceClipboardOptions): FrostlineClipboard;
   push(options: DevicePushOptions): FrostlinePush;
   keyboard(change: DeviceKeyboardArguments | KeyboardAction, options?: DeviceKeyboardOptions): FrostlineKeyboard;
+  accessibility(options?: DeviceAccessibilityOptions): FrostlineAccessibility;
   location(change: DeviceLocationArguments | LocationAction, options?: DeviceLocationOptions): FrostlineLocation;
   privacy(options: DevicePrivacyOptions): FrostlinePrivacy;
   shake(options?: Record<string, never>): FrostlineShake;
@@ -375,6 +381,7 @@ interface FrostlineDeviceGroup {
   clipboard(options?: GroupDeviceClipboardOptions): FrostlineGroupResult<FrostlineClipboard>;
   push(options: GroupDevicePushOptions): FrostlineGroupResult<FrostlinePush>;
   keyboard(change: GroupDeviceKeyboardArguments | KeyboardAction, options?: GroupDeviceKeyboardOptions): FrostlineGroupResult<FrostlineKeyboard>;
+  accessibility(options?: GroupDeviceAccessibilityOptions): FrostlineGroupResult<FrostlineAccessibility>;
   location(change: GroupDeviceLocationArguments | LocationAction, options?: GroupDeviceLocationOptions): FrostlineGroupResult<FrostlineLocation>;
   privacy(options: GroupDevicePrivacyOptions): FrostlineGroupResult<FrostlinePrivacy>;
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
