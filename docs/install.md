@@ -280,8 +280,10 @@ frostline up ./MyApp.app        # adds the app and starts it, in one step
 `frostline up ./MyApp.app` is the same as `frostline app add MyApp.app` then `frostline up MyApp`. Use the two-step
 form when you want to add an app once and start it by name later.
 
-The first `frostline up` after an install may print `launching uncached ... Fix: frostline wait --for cache-ready`.
-It is a note, not an error: the device starts anyway, a little slower, while the shared cache finishes building.
+The first `frostline up` after an install, or after an update that needs a new shared cache, may print
+`launching uncached (the shared-cache build has not finished: it has run 1 min 40 s, usually 4 to 6 minutes; ...)`.
+It is a note, not an error: the device starts anyway, slower (54 s instead of about 10 s when we measured it on 8 CPUs).
+To wait for the build instead, run `frostline wait --for cache-ready` first.
 
 A device build also runs: an `.ipa` or `.xcarchive` from an Xcode archive or export (development, ad hoc
 or enterprise). `app add` converts it for the simulator ([INSTALL-CONTRACT.md §1f](../canon/docs/INSTALL-CONTRACT.md)). App Store

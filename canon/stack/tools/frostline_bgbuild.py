@@ -312,3 +312,24 @@ def preempt_over(
         frozen_s + max(0.0, (now or time.time()) - float(rec.get("since") or 0))
         >= PREEMPT_MAX_S
     )
+
+
+# A shared-cache build, MEASURED on 8 CPUs: 255 s alone, 329 and 358 s beside a few launches, 362 s on a quarter of the CPUs.
+BUILD_USUAL = "4 to 6 minutes"
+
+
+def not_finished(
+    rec: dict[str, Any] | None, paused_since: float | None, now: float | None = None
+) -> str:
+    """What a launch without the shared cache says while the build has not finished: REC is the running build's record, None before
+    it runs; PAUSED_SINCE is when its present pause began. The builder reports no progress, so this names the time it has run
+    (without its pauses) beside the usual one and promises no end."""
+    if rec is None or not rec.get("started"):
+        ran = f"it is about to start and usually takes {BUILD_USUAL}"
+    else:
+        now = now or time.time()
+        paused = float(rec.get("frozen_s") or 0) + max(0.0, now - (paused_since or now))
+        s = max(0, round(now - float(rec["started"]) - paused))
+        spent = f"{s // 60} min {s % 60} s" if s >= 60 else f"{s} s"
+        ran = f"it has run {spent}, usually {BUILD_USUAL}"
+    return f"the shared-cache build has not finished: {ran}; this start is slow, those after the build are not"
