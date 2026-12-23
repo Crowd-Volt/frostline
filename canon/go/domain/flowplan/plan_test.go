@@ -4,16 +4,14 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-// flows are the two review flows the tests read (the domain opens no files).
+// flows are the review flows and the spellings of launchApp the tests read (the domain opens no files).
 //
-//go:embed testdata/*.yaml
+//go:embed testdata/*.yaml testdata/launch.json
 var flows embed.FS
 
 func read(t *testing.T, name string) *Plan {
@@ -107,7 +105,7 @@ func TestCutDropsOnlyAPlainLeadingLaunch(t *testing.T) {
 // under a flow that wanted to go on with the running app. Where it is not sure it says no, and the answer names the build that is kept.
 // tests/test_flow_launch_spellings.py asks the engine about the same rows.
 func TestAFlowStartsTheAppAnewWhereTheEngineDoes(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "launch.json"))
+	raw, err := flows.ReadFile("testdata/launch.json")
 	if err != nil {
 		t.Fatal(err)
 	}
