@@ -328,7 +328,7 @@ class EdgeTests(unittest.TestCase):
             host, _, port = to.rpartition(':')
             with socket.create_connection((host, int(port)), timeout=10) as c:
                 c.sendall(('GET /v1/devices HTTP/1.1\r\nHost: %s\r\n%sConnection: close\r\n\r\n' % (to, fields)).encode())
-                return int(c.makefile('rb').readline().split()[1])
+                return int((c.makefile('rb').readline().split() + [0, 0])[1])   # (0: it was hung up on without a word)
         good = 'Authorization: Bearer %s\r\n' % tok
         for fields, want in ((good, 200), ('authorization:Bearer %s\r\n' % tok, 200), ('Authorization: Bearer %s\r\n' % ('x' * 32), 401),
                              ('', 401), ('Authorization: Bearer  %s\r\n' % tok, 401), ('Authorization: Bearer %s \r\n' % tok, 401),
@@ -336,7 +336,7 @@ class EdgeTests(unittest.TestCase):
                              ('Authorization: Bearer other\r\n' + good, 401)):
             self.assertEqual((code(upstream, fields), code(at, fields)), (want, want), fields)
         # a line that the two would end at different places goes no further than the edge
-        self.assertEqual(code(at, 'X-Other: a\r' + good + 'Authorization: Bearer other\r\n'), 400)
+        self.assertEqual(code(at, 'X-Other: a\r' + good + 'Authorization: Bearer other\r\n'), 0)
 
     def test_the_pages_proof_passes_through_the_edge_only_with_the_token_file(self):
         tmp = Path(tempfile.mkdtemp())

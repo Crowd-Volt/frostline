@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -237,27 +238,41 @@ func TestATokenHasOneSpelling(t *testing.T) {
 		"a WebSocket": "GET /v1/pictures HTTP/1.1\r\nHost: %[1]s\r\n%[2]sOrigin: http://%[1]s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
 			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: YWJj\r\n\r\n",
 	}
-	for name, one := range map[string]struct {
-		fields string
-		want   int
-	}{
-		"a blank more":               {"Authorization: Bearer  " + token + "\r\n", 401},
-		"a tab":                      {"Authorization: Bearer\t" + token + "\r\n", 401},
-		"a blank after it":           {"Authorization: Bearer " + token + " \r\n", 401},
-		"another case":               {"Authorization: bearer " + token + "\r\n", 401},
-		"in quotes":                  {"Authorization: Bearer \"" + token + "\"\r\n", 401},
-		"no token":                   {"Authorization: Bearer \r\n", 401},
-		"only a token":               {"Authorization: " + token + "\r\n", 401},
-		"on a second line":           {"Authorization: Bearer\r\n " + token + "\r\n", 401},
-		"twice":                      {good + good, 401},
-		"twice, the other one first": {"Authorization: Bearer other\r\n" + good, 401},
-		"inside another field":       {"X-Other: a\r" + good + "Authorization: Bearer other\r\n", 400},
-		"a carriage return after it": {"Authorization: Bearer " + token + "\r\r\n", 400},
+	for name, fields := range map[string]string{
+		"a blank more":               "Authorization: Bearer  " + token + "\r\n",
+		"a tab":                      "Authorization: Bearer\t" + token + "\r\n",
+		"a blank after it":           "Authorization: Bearer " + token + " \r\n",
+		"another case":               "Authorization: bearer " + token + "\r\n",
+		"in quotes":                  "Authorization: Bearer \"" + token + "\"\r\n",
+		"no token":                   "Authorization: Bearer \r\n",
+		"only a token":               "Authorization: " + token + "\r\n",
+		"on a second line":           "Authorization: Bearer\r\n " + token + "\r\n",
+		"twice":                      good + good,
+		"twice, the other one first": "Authorization: Bearer other\r\n" + good,
 	} {
 		for kind, raw := range kinds {
-			reply, conn := ask(t, at, fmt.Sprintf(raw, at, one.fields))
-			if h, _ := heldOf(s, conn); reply.code != one.want || h.trusted {
+			reply, conn := ask(t, at, fmt.Sprintf(raw, at, fields))
+			if h, _ := heldOf(s, conn); reply.code != http.StatusUnauthorized || h.trusted {
 				t.Errorf("%s, %s: %d, trusted %v", name, kind, reply.code, h.trusted)
+			}
+		}
+	}
+	// the canvas server's parser ends a line at a carriage return: a line with one inside gets no answer at all
+	for name, fields := range map[string]string{
+		"inside another field":       "X-Other: a\r" + good + "Authorization: Bearer other\r\n",
+		"a carriage return after it": "Authorization: Bearer " + token + "\r\r\n",
+	} {
+		for kind, raw := range kinds {
+			conn, err := net.Dial("tcp", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = fmt.Fprintf(conn, raw, at, fields)
+			said, err := io.ReadAll(conn)
+			_ = conn.Close()
+			if errors.Is(err, os.ErrDeadlineExceeded) || len(said) != 0 {
+				t.Errorf("%s, %s: answered %q, %v", name, kind, said, err)
 			}
 		}
 	}

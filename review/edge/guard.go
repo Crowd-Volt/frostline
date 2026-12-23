@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -111,34 +110,27 @@ func refuseHost(c net.Conn) {
 // in two ways, one token would be another one here than there.
 var bearer = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/-]+=*$`)
 
-// misspelled is the status a request is refused with for how it is written, 0 for none: 400 when a line has a carriage return inside
-// (the canvas server's parser ends the line there), 401 when it names a token in any way but the one, or two.
-func misspelled(h *head) int {
+// misspelled is whether a request names a token in any way but the one, or names two. (A carriage return inside a line, where the
+// canvas server's parser would end it, never comes this far: readHead refuses it.)
+func misspelled(h *head) bool {
 	named := 0
 	for i, line := range strings.Split(string(h.raw), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.Contains(line, "\r") {
-			return http.StatusBadRequest
-		}
-		name, value, _ := strings.Cut(line, ":")
+		name, value, _ := strings.Cut(strings.TrimSuffix(line, "\r"), ":")
 		if i == 0 || !strings.EqualFold(strings.TrimSpace(name), "Authorization") {
 			continue
 		}
 		if named++; named > 1 || !bearer.MatchString(strings.TrimLeft(value, " \t")) {
-			return http.StatusUnauthorized
+			return true
 		}
 	}
-	return 0
+	return false
 }
 
-// refuseSpelling answers a request with the status of misspelled, before any of it goes on; a 401 in the canvas server's own words.
-func refuseSpelling(c net.Conn, status int) {
-	said := ""
-	if status == http.StatusUnauthorized {
-		said = `{"error": "token", "message": "This link has no valid token."}`
-	}
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		status, http.StatusText(status), len(said), said)
+// refuseSpelling answers such a request as the canvas server answers an unknown token, before any of it goes on.
+func refuseSpelling(c net.Conn) {
+	const said = `{"error": "token", "message": "This link has no valid token."}`
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		len(said), said)
 }
 
 // rewrite is a head as it came, without the fields named (lowercase), and with host as its Host when host is not "". A field
