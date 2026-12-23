@@ -18,7 +18,8 @@ import (
 )
 
 // Multitouch serves `gesture multitouch FILE | - | --plan-json JSON`: the fingers a file, stdin or the argument names, played as one plan. A finger is its samples in time order
-// (t_ms, x, y in interface points); the plan has a touch frame every frame_ms with every finger in contact in it, and a
+// (t_ms, x, y in interface points). The plan has a touch frame at every sample's own time and one every sixtieth of a second where
+// samples are further apart (gesture.FitSamples), or one every frame_ms when the gesture names it; every finger in contact is in each, and a
 // stationary stretch merges into one keep-alive frame every 250 ms, so a hold of any length fits. semantics "xctest" plays the
 // paths as XCTest's pointer paths are played instead.
 type Multitouch struct{ verbs *Verbs }
@@ -179,13 +180,12 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 	}
 	width, height := float64(display.Width), float64(display.Height)
 	want := parsed.FrameMS
-	if want == 0 {
-		want = gesture.DefaultFrameMS
-	}
 	var steps []gesture.Step
 	used := want
 	if semantics == "xctest" {
 		steps, err = gesture.PlanXCTest(paths, width, height)
+	} else if want == 0 {
+		steps, used, err = gesture.FitSamples(paths, width, height)
 	} else {
 		steps, used, err = gesture.FitFingers(paths, want, width, height)
 	}

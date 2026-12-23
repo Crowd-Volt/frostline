@@ -17,8 +17,10 @@ const (
 	MaxFingers = 5
 	// minFrameMS is the shortest frame period a gesture is resampled to.
 	minFrameMS = 4
-	// DefaultFrameMS is a gesture's frame period when its file names none.
+	// DefaultFrameMS is the frame period of a gesture that is drawn from a formula, not from samples of its own.
 	DefaultFrameMS = 16
+	// touchFrameMS is a phone's time between two touches of a finger that is down: sixty a second.
+	touchFrameMS = 1000.0 / 60
 	// XCTestHz is the touch-scan rate XCTest's pointer paths are played at.
 	XCTestHz = 60.0
 )
@@ -71,6 +73,77 @@ func planFingers(paths [][]Sample, frameMS int64, width, height float64) []Step 
 	}
 	slices.Sort(ticks)
 	ticks = slices.Compact(ticks)
+	moments := make([]moment, len(ticks))
+	for i, t := range ticks {
+		moments[i] = moment{t: t, lift: true}
+		if i+1 < len(ticks) {
+			moments[i].delay = int64(math.RoundToEven(ticks[i+1] - t))
+		}
+	}
+	return playFingers(paths, moments, width, height)
+}
+
+// moment is one instant of a plan: when it is, how long until the next, and whether a finger that ends here lifts (false: it
+// makes its last move, and lifts in the next moment, at the same time).
+type moment struct {
+	t     float64
+	delay int64
+	lift  bool
+}
+
+// sampleMoments are the instants of fingers that bring their own samples: every sample at its own time, and a stretch without
+// one filled with a touch every sixtieth of a second. Samples closer than minFrameMS to the one before are left out, but for a
+// finger's first and last. Delays are rounded on the whole schedule, so a long gesture does not drift.
+func sampleMoments(paths [][]Sample) []moment {
+	ends := map[float64]bool{}
+	var times []float64
+	for _, f := range paths {
+		for _, s := range f {
+			times = append(times, s.TMS)
+		}
+		ends[f[0].TMS], ends[f[len(f)-1].TMS] = true, true
+	}
+	slices.Sort(times)
+	times = slices.Compact(times)
+	var out []moment
+	for _, t := range times {
+		if len(out) != 0 {
+			before := out[len(out)-1].t
+			gap := t - before
+			if gap < minFrameMS && !ends[t] {
+				continue
+			}
+			for n, k := math.Round(gap/touchFrameMS), 1.0; k < n; k++ {
+				out = append(out, moment{t: before + gap*k/n, lift: true})
+			}
+		}
+		if slices.ContainsFunc(paths, func(f []Sample) bool { return len(f) > 2 && f[len(f)-1].TMS == t && f[len(f)-2].TMS == t }) {
+			out = append(out, moment{t: t})
+		}
+		out = append(out, moment{t: t, lift: true})
+	}
+	since := func(m moment) int64 { return int64(math.RoundToEven(m.t - out[0].t)) }
+	for i := range len(out) - 1 {
+		out[i].delay = since(out[i+1]) - since(out[i])
+	}
+	return out
+}
+
+// FitSamples is the plan of fingers that bring their own samples, as a recording of a person or of another phone does: the app
+// gets them when the finger made them, not on a grid of our own. A cut onto another grid changes the speed a finger has when it
+// lifts, and so how far a list flies. A gesture with too many samples for one plan falls back to FitFingers; its frame period is
+// returned then, zero otherwise.
+func FitSamples(paths [][]Sample, width, height float64) ([]Step, int64, error) {
+	if err := fingerChecks(paths); err != nil {
+		return nil, 0, err
+	}
+	if out := playFingers(paths, sampleMoments(paths), width, height); len(out) <= MaxSteps {
+		return out, 0, nil
+	}
+	return FitFingers(paths, DefaultFrameMS, width, height)
+}
+
+func playFingers(paths [][]Sample, moments []moment, width, height float64) []Step {
 	type place struct {
 		x, y   float64
 		lifted bool
@@ -79,7 +152,8 @@ func planFingers(paths [][]Sample, frameMS int64, width, height float64) []Step 
 	var out []Step
 	held, heldSince := false, 0.0
 	frameAt := -1
-	for i, t := range ticks {
+	for _, now := range moments {
+		t := now.t
 		var fingers []Step
 		allStay := true
 		for slot, f := range paths {
@@ -93,7 +167,7 @@ func planFingers(paths [][]Sample, frameMS int64, width, height float64) []Step 
 			phase := uint32(phaseDown)
 			if p, seen := last[slot]; seen {
 				switch {
-				case t >= f[len(f)-1].TMS:
+				case t >= f[len(f)-1].TMS && now.lift:
 					phase = phaseUp
 				case x != p.x || y != p.y:
 					phase = phaseMove
@@ -109,10 +183,7 @@ func planFingers(paths [][]Sample, frameMS int64, width, height float64) []Step 
 		if len(fingers) == 0 {
 			continue
 		}
-		delay := int64(0)
-		if i+1 < len(ticks) {
-			delay = int64(math.RoundToEven(ticks[i+1] - t))
-		}
+		delay := now.delay
 		if allStay && len(out) != 0 && held && t-heldSince < holdFrameMS {
 			out[frameAt].Delay += ms(delay)
 			continue
