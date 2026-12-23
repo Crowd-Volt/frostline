@@ -71,10 +71,16 @@ def pins(state_dir: str | os.PathLike, env: Mapping[str, str] | None = None) -> 
         if isinstance(e, FileNotFoundError) and not path.is_symlink():
             return out
         raise PinsUnreadable(path, getattr(e, 'strerror', None) or str(e)) from e
-    names = obj.get('pins') if isinstance(obj, dict) else obj
-    if not isinstance(names, list) or not all(isinstance(x, str) for x in names):
-        raise PinsUnreadable(path, 'it is no list of names')
-    return out | set(names)
+    if isinstance(obj, dict):
+        if obj and 'pins' not in obj:
+            raise PinsUnreadable(path, 'it has no list under "pins"')
+        obj = obj.get('pins') or []   # {} and an empty "pins" name nothing, as they always did
+    if not isinstance(obj, list):
+        raise PinsUnreadable(path, 'it is no list of run names')
+    for x in obj:
+        if isinstance(x, bool) or not isinstance(x, (str, int)):
+            raise PinsUnreadable(path, f'{json.dumps(x)[:80]} is no run name')
+    return out | {str(x) for x in obj}
 
 
 def is_pinned(path, names):

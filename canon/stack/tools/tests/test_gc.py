@@ -4,6 +4,7 @@ Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -97,9 +98,12 @@ class Plan(Box):
 class PinsFile(Box):
     """A gc-pins.json that cannot be read may name the very run that would go: nothing is removed, and the file is named."""
 
-    UNREADABLE = {
-        'cut off': b'["agent-old1", "agent-', 'empty': b'', 'no text': b'["agent-\xff"]', 'null': b'null', 'one name': b'"agent-old1"',
-        'another key': b'{"pin": ["agent-old1"]}', 'one name under the key': b'{"pins": "agent-old1"}', 'no names': b'[{"name": "agent-old1"}]'}
+    UNREADABLE = {   # the file, and what is said of it
+        'cut off': (b'["agent-old1", "agent-', 'Unterminated string'), 'empty': (b'', 'Expecting value'), 'no text': (b'["agent-\xff"]', "can't decode"),
+        'null': (b'null', 'it is no list of run names'), 'one name': (b'"agent-old1"', 'it is no list of run names'),
+        'another key': (b'{"pin": ["agent-old1"]}', 'it has no list under "pins"'),
+        'one name under the key': (b'{"pins": "agent-old1"}', 'it is no list of run names'),
+        'no names': (b'[{"name": "agent-old1"}]', '{"name": "agent-old1"} is no run name'), 'yes': (b'[true]', 'true is no run name')}
 
     def setUp(self) -> None:
         super().setUp()
@@ -107,14 +111,14 @@ class PinsFile(Box):
         for name, value in (('RUNS', self.runs), ('R', self.root), ('stored_sessions', lambda *_: {})):
             self.enterContext(mock.patch.object(F, name, value))
 
-    def nothing_goes(self) -> None:
+    def nothing_goes(self, why: str) -> None:
         records = sorted(self.root.rglob('*'))
         for words in (['gc'], ['gc', '--yes', '--keep', '0'], ['gc', '--yes', '--free-to', '100000']):
             with mock.patch.object(GC, 'unused_caches') as caches, self.assertRaises(F.Fail) as refused:
                 run_gc(F.parser().parse_args(words))
             caches.assert_not_called()   # it removes them
             self.assertEqual(refused.exception.kind, 'error')
-            self.assertIn(f'{self.file} names the runs to keep and cannot be read', refused.exception.message)
+            self.assertIn(f'{self.file} names the runs to keep and cannot be read ({why}', refused.exception.message)
             self.assertIn(str(self.file), refused.exception.extra['next'])
         auto = F.auto_gc(force=True)
         self.assertFalse(auto['ran'])
@@ -125,25 +129,29 @@ class PinsFile(Box):
         self.assertEqual(sorted(self.root.rglob('*')), records)
 
     def test_nothing_goes_while_it_cannot_be_read(self) -> None:
-        for name, text in self.UNREADABLE.items():
+        for name, (text, why) in self.UNREADABLE.items():
             with self.subTest(name):
                 self.file.write_bytes(text)
-                self.nothing_goes()
+                self.nothing_goes('' if name in ('cut off', 'no text') else why)
+                with self.assertRaisesRegex(GC.PinsUnreadable, re.escape(why)):
+                    GC.pins(self.root, {})
 
     def test_a_folder_or_a_link_to_nothing_is_no_missing_file(self) -> None:
         self.file.mkdir()
-        self.nothing_goes()
+        self.nothing_goes('Is a directory')
         self.file.rmdir()
         self.file.symlink_to(self.root / 'on-a-disk-that-is-away.json')
-        self.nothing_goes()
+        self.nothing_goes('No such file')
 
     def test_no_file_and_an_empty_list_pin_nothing(self) -> None:
-        for text in (None, '[]', '{"pins": []}'):
+        for text in (None, '[]', '{"pins": []}', '{}', '{"pins": null}'):
             if text is not None:
                 self.file.write_text(text)
             self.assertEqual(GC.pins(self.root, {}), {BASELINE})
         self.file.write_text('{"pins": ["agent-old1"]}')
         self.assertEqual(GC.pins(self.root, {}), {BASELINE, 'agent-old1'})
+        self.file.write_text('["agent-old1", 20261110]')   # a name without its quotes: 0.2.0 read it, too
+        self.assertEqual(GC.pins(self.root, {}), {BASELINE, 'agent-old1', '20261110'})
         out = run_gc(F.parser().parse_args(['gc', '--yes', '--keep', '0']))
         self.assertEqual((out['removed'], (self.runs / 'agent-old1').is_dir()), (3, True))
 
