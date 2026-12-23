@@ -962,7 +962,7 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"
        if [ -s "${DOIT_SAID:-}" ]; then sed 's/^/      /' -- "$DOIT_SAID"; else tail -n 8 "/dev/fd/$LOGFD" | sed 's/^/      /'; fi   # DOIT_SAID: the step's own words
-       printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit "${DOIT_RC:-1}"; fi
+       printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run the same install command again (it resumes)}"; exit "${DOIT_RC:-1}"; fi
 }
 doit_soft() { ( doit "$@" ) || SELFTEST_FAILED=1; }   # doit "what" cmd...: a failure is printed as doit prints it, and the install goes on
 # canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
@@ -1703,7 +1703,7 @@ state_dirs() {   # state_dirs STATE SUB...: STATE and each SUB inside it, made b
   done
 }
 set +e   # doit handles exit codes itself
-trap 'printf "\n  %sStopped.%s Run the installer again to resume.\n" "$Y" "$N"; exit 130' INT
+trap 'printf "\n  %sStopped.%s Run the same install command again (it resumes).\n" "$Y" "$N"; exit 130' INT
 
 echo "${B}Frostline installer${N} ${D}($([ "$MODE" = check ] && echo 'check only: nothing will change' || echo "log: $LOG"))${N}"
 
@@ -2346,7 +2346,7 @@ PKG_MARK=/run/frostline-install-packages.pending; PKG_RC=/run/frostline-install-
 # fresh VM with zstd removed and stale lists: apt-get ended with "has no installation candidate" and no next step. A refresh
 # that fails does not stop the install (one unreachable extra source must not block packages the main archive serves): it is
 # said and logged, and the install goes on with the lists this machine has. A package step that fails names the command to run.
-pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run this installer again (it resumes)"; }
+pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run the same install command again (it resumes)"; }
 if [ ${#missing[@]} -gt 0 ] && [ "$PHASE" = apply ]; then
   log "RUN Package lists: apt-get update -qq"; t_lists=$(date +%s)
   DOIT_EST="usually about 15 s" tick_start "Package lists (apt-get update)"
@@ -2571,11 +2571,11 @@ core_unit_left() {
       echo "  core's: if it is not a device you use, end it by the pid above (kill PID), then"
     else echo "the core did not start again (frostline-core.service: ${sub:-unknown}); recovery, as $ACCOUNT:"; fi
     if [ "${1:-}" = held ]; then
-      echo "  run this installer again: the core's switch lock stays until an install finishes, and no start of"\
+      echo "  run the same install command again: the core's switch lock stays until an install finishes, and no start of"\
 " frostline-core.socket or .service runs while it is there"
     else
       echo "  systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket"
-      echo "then run this installer again (it resumes)"
+      echo "then run the same install command again (it resumes)"
     fi
   } >&2
   return 1
@@ -3151,7 +3151,7 @@ if [ "$PHASE" = apply ]; then
     log "RUN frostline_store.py build"
     if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB" \
         ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"} ${IMPORT:+--import "$IMPORT"} | hints_to_log; then
-      held_next; printf '\n  %sNext:%s fix the problem above, then run the installer again (it resumes)\n' "$D" "$N"; exit 1
+      held_next; printf '\n  %sNext:%s fix the problem above, then run the same install command again (it resumes)\n' "$D" "$N"; exit 1
     fi
     [ -z "$XCTEST" ] || ok "Xcode's XCTest files from $XCTEST" "frostline test xctest PATH runs your tests"   # it said nothing (seal audit 12-04)
   fi
@@ -3385,7 +3385,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   if ! setup_ok; then
     held_next; [ -n "$PKG_PID" ] && wait "$PKG_PID"
     [ -z "$PKG_STEPS_PID" ] || { : > "$WORK/setup.done"; wait "$PKG_STEPS_PID"; }
-    printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
+    printf '\n  %sNext:%s fix the problem above, then run the same install command again (it resumes)\n' "$D" "$N"; exit 1
   fi
   if [ -n "$PKG_PID" ]; then DOIT_EST="started before the runtime download" tick_start "Packages (${late[*]})"; wait "$PKG_PID"; tick_stop; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$WORK/packages" >&"$LOGFD" 2>/dev/null; rm -f "$WORK/packages" "$PKG_MARK"
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
