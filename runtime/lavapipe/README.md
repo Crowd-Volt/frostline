@@ -21,17 +21,17 @@ Debian 13 all ship `libllvm19`.
 | Patch | What it is for |
 |---|---|
 | 0001 | Keeps the surface extensions Indium presents through in a build with no window platform |
-| 0002 | A fragment shader's helpers finish their loops. Without it a pointer that a loop steps is null for a helper, and a load through it ends the process |
+| 0002 | No load through an address that nobody has. Without it a shared null pointer behind a test, a walk to the end of a list, or a pointer that a loop steps can end the process that draws |
 
-`tests/loop-pointer-helper` draws the smallest shader that shows 0002. `build_ours.py` compiles it and runs it on every driver
+`tests/loop-pointer-helper` draws the smallest shaders that show 0002. `build_ours.py` compiles it and runs it on every driver
 it builds; a driver that dies in it or draws it wrong is refused. No pull request's check builds the driver, so none runs it.
 To run it on another driver, with the program that a build leaves in its work folder:
 
-    WORK/lavapipe/test/loop_pointer_helper_test PATH/libvulkan_lvp.so steps     # or discarded, endless, many, plain
+    WORK/lavapipe/test/loop_pointer_helper_test PATH/libvulkan_lvp.so steps     # or far, before, discarded, endless, alone, list, optional, vertex
 
 ## The build is reproducible
 
-`build_ours.py lavapipe` built the pinned bytes (5eb8ecd4) from two work folders on a lab, in about a minute (MEASURED
+`build_ours.py lavapipe` built the pinned bytes (21b4f40f) from two work folders on a lab, in about a minute (MEASURED
 2026-12-23, mesa 25.2.8). Before patch 0002 the bytes were 8117ff53: the same recipe built those from two work folders and on
 a fresh Ubuntu 24.04 VM (MEASURED 2026-12-18, kit 4.38.47). On that kit a
 Metal app maps only `libLLVM.so.19.1` on Ubuntu 24.04 and 26.04, and Indium's capability receipt is Ubuntu's lavapipe's but

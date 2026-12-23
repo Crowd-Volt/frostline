@@ -943,7 +943,7 @@ def lavapipe_host() -> dict[str, str]:
             if (r.stdout or r.stderr)
             else "?"
         )
-    for so, package in (("libLLVM.so.19.1", "libllvm19"), ("libdrm.so.2", "libdrm2")):
+    for so, package in DRIVER_HOST_LIBRARIES:
         try:
             ctypes.CDLL(so)
         except OSError as e:
@@ -957,11 +957,15 @@ def lavapipe_host() -> dict[str, str]:
 # What every built driver has to draw before it is taken: a pull request's check builds no driver, so this is the only place
 # that holds runtime/lavapipe/patches/0002.
 DRIVER_TEST = "runtime/lavapipe/tests/loop-pointer-helper"
-DRIVER_CASES = ("steps", "discarded", "endless", "many", "plain")
+DRIVER_CASES = ("steps", "far", "before", "low", "discarded", "endless", "alone", "again", "list", "optional", "vertex")
+DRIVER_SHADERS = (("full.vert", ""), ("full.vert", "LIST"), ("loop.frag", ""), ("loop.frag", "LIST"), ("loop.frag", "ALONE"),
+                  ("loop.frag", "AGAIN"), ("loop.frag", "OPTIONAL"))
+DRIVER_HOST_LIBRARIES = (("libLLVM.so.19.1", "libllvm19"), ("libdrm.so.2", "libdrm2"))
 
 
 def run_driver_cases(program: Path, driver: Path, env: dict[str, str]) -> list[str]:
-    """What PROGRAM (DRIVER_TEST, built) prints for each case on DRIVER; a case that is wrong or dies is refused."""
+    """What PROGRAM (DRIVER_TEST, built) prints for each case on DRIVER. A case that is wrong or dies is refused, and so is one
+    that ends well without the words "CASE: PASS": then nothing was drawn."""
     lines = []
     for case in DRIVER_CASES:
         try:
@@ -977,6 +981,8 @@ def run_driver_cases(program: Path, driver: Path, env: dict[str, str]) -> list[s
         if r.returncode != 0:
             how = f"dies with signal {-r.returncode}" if r.returncode < 0 else f"fails ({r.returncode})"
             raise Refused(f"the built driver {how} in {DRIVER_TEST}, case {case}: {(r.stdout + r.stderr).strip()[-600:]}")
+        if f"{case}: PASS" not in r.stdout:
+            raise Refused(f"{DRIVER_TEST} does not say PASS for case {case}: {(r.stdout + r.stderr).strip()[-600:]!r}")
         lines.append(r.stdout.strip())
     return lines
 
@@ -986,7 +992,10 @@ def prove_driver(work: Path, w: Path, tc_bin: Path, driver: Path, env: dict[str,
     W/test and run on DRIVER."""
     here, out = REPO / DRIVER_TEST, fresh(w / "test")
     glslang = [str(w / "tools/usr/bin/glslangValidator"), "--quiet", "--target-env", "vulkan1.3", "-x"]
-    for shader, macro in (("full.vert", ""), ("loop.frag", ""), ("loop.frag", "NO_DERIVATIVE")):
+    for tool in (Path(glslang[0]), tc_bin / "clang"):
+        if not os.access(tool, os.X_OK):
+            raise Refused(f"the built driver cannot be checked: {DRIVER_TEST} is compiled with {tool}, which is not there")
+    for shader, macro in DRIVER_SHADERS:
         name = shader + ("." + macro if macro else "")
         words = out / (name + ".words")
         argv = [*glslang, *(["-D" + macro] if macro else []), "-o", str(words), str(here / shader)]
