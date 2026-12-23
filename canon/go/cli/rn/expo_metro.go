@@ -303,7 +303,7 @@ func (e *Env) openExpo(ctx context.Context, o *Options, dir string) (*expoGo, er
 	if p == nil {
 		return nil, nil //nolint:nilnil // an app of the caller's own
 	}
-	o.App, o.Project = expoGoPrefix+p.sdk, p.dir
+	o.App, o.Project, o.picked = expoGoPrefix+p.sdk, p.dir, checked
 	if live, err := e.control(ctx, dir, "status"); err == nil && ok(live) {
 		return nil, nil //nolint:nilnil // a session runs: rn up answers for it (adopt)
 	}

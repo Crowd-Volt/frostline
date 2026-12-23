@@ -84,7 +84,7 @@ func TestRnUpInAnotherProjectIsNotTheRunningSession(t *testing.T) {
 	x.env = x.beside(t, "other")
 	result, code := x.up(t)
 	if code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "message"), "shows "+first.Cwd+", not "+x.env.Cwd) ||
-		!strings.Contains(text(result, "next"), "frostline rn down, then frostline --device d1 rn up") {
+		!strings.Contains(text(result, "next"), "frostline --device d1 rn down, then frostline --device d1 rn up --port ") {
 		t.Errorf("the second project: %v (%d)", result, code)
 	}
 	x.env = first
@@ -171,7 +171,7 @@ func TestRnUpSaysThatTheSessionsMetroHasEnded(t *testing.T) {
 	}
 	killMetro(t, x.port)
 	result, code := x.up(t)
-	if code != 1 || result["error"] != "no-metro" || !strings.HasPrefix(text(result, "next"), "frostline rn down, then frostline ") {
+	if code != 1 || result["error"] != "no-metro" || !strings.HasPrefix(text(result, "next"), "frostline --device d1 rn down, then frostline --device d1 rn up --port ") {
 		t.Errorf("answer %v (%d)", result, code)
 	}
 	x.run(t, "down")

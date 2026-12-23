@@ -589,14 +589,14 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 			what = fmt.Sprintf("an RN session of %s (Metro port %d)", app, int(port))
 		}
 		return map[string]any{"ok": false, "error": "busy", "message": what + " is already active on this device",
-			"next": "frostline rn down, then " + e.upLine(o, o.Port) + ". The same app, Metro port and forward ports use the running session."}
+			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". The same app, Metro port and forward ports use the running session."}
 	}
 	if shown := text(live, "project"); o.Project != "" && !sameFolder(shown, o.Project) {
 		if shown == "" {
 			shown = "another project"
 		}
 		return map[string]any{"ok": false, "error": "busy", "message": "this device shows " + shown + ", not " + o.Project,
-			"next": "frostline rn down, then " + e.upLine(o, o.Port) + ". Or show both: frostline --device second rn up --port " + strconv.Itoa(freePortAfter(ctx, o))}
+			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". Or show both: frostline --device second rn up --port " + strconv.Itoa(freePortAfter(ctx, o))}
 	}
 	gone := ""
 	if o.Host == loopbackHost {
@@ -605,7 +605,7 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 	if gone != "" {
 		next := "start your packager again on port " + strconv.Itoa(o.Port) + "; the app connects to it by itself (or frostline rn reload)"
 		if text(live, "metro_log") != "" {
-			next = "frostline rn down, then " + e.upLine(o, o.Port) + ". Why it ended: " + text(live, "metro_log")
+			next = e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". Why it ended: " + text(live, "metro_log")
 		}
 		return map[string]any{"ok": false, "error": "no-metro", "message": gone, "next": next}
 	}

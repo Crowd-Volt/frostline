@@ -573,7 +573,7 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 		t.Fatalf("the app was launched again: %q", launches)
 	}
 	other, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.backTCP))
-	if code == 0 || other["error"] != "busy" || !strings.Contains(text(other, "next"), "frostline rn down") {
+	if code == 0 || other["error"] != "busy" || !strings.Contains(text(other, "next"), "rn down") {
 		t.Fatalf("another port: %v (%d)", other, code)
 	}
 	if down, code := box.run(t, "down"); code != 0 || down["rn_session"] != "ended" {

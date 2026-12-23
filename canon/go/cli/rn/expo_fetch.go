@@ -182,14 +182,18 @@ func rememberExpoGo(ctx context.Context, file string, got *expoGo) error {
 	return os.Rename(fresh, file) //nolint:wrapcheck // names both files
 }
 
+// line is a frostline command as a person types it for this device.
+func (e *Env) line(words ...string) string {
+	if e.Device != "" {
+		words = append([]string{"--device", e.Device}, words...)
+	}
+	return strings.Join(append([]string{"frostline"}, words...), " ")
+}
+
 // upLine is this `rn up` as a person types it, on another port.
 func (e *Env) upLine(o *Options, port int) string {
-	words := []string{"frostline"}
-	if e.Device != "" {
-		words = append(words, "--device", e.Device)
-	}
-	words = append(words, "rn", "up")
-	if o.App != "" {
+	words := []string{"rn", "up"}
+	if o.App != "" && !o.picked {
 		words = append(words, o.App)
 	}
 	if port != 8081 {
@@ -204,5 +208,5 @@ func (e *Env) upLine(o *Options, port int) string {
 	if o.Minutes != 0 && o.Minutes != 60 {
 		words = append(words, "--minutes", fmt.Sprint(o.Minutes))
 	}
-	return strings.Join(words, " ")
+	return e.line(words...)
 }

@@ -50,6 +50,7 @@ type Options struct {
 	PrewarmLimit time.Duration
 	Attach       bool
 	Keeper       bool
+	picked       bool // the caller named no app: App is the project's Expo Go
 	RunningMetro bool // use a Metro that runs, start no program of the project's: an agent's rn tool
 }
 
