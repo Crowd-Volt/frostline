@@ -2159,25 +2159,39 @@ def rmtree_staged(path, *, private: bool = False):
         _sweep_unfinished()
 
 
-# .stage-PID[-PIDFSINODE] while a copy is made, -old for a broken one on its way out; .prune-<bundle id>-<d12>-PID for one the cleanup took. The
-# live slot of `up --dev` is made as .<bundle id>-live-<device>.next-PID, and a bundle id may begin with any of these words.
-_UNFINISHED = re.compile(r'\.stage-\d+(-\d+)?(-old)?|\.prune-.+-[0-9a-f]{12}-\d+')
+# .stage-PID[-PIDFSINODE] while a copy is made, -old for a broken one on its way out; .prune-<bundle id>-<d12>-PID for one the cleanup took;
+# .<bundle id>-live-<device>.next-PID while a live slot of `up --dev` is made, .old-PID for the one it replaced. A bundle id may begin with any
+# of these words.
+_UNFINISHED = re.compile(r'\.stage-(?P<pid>\d+)(-(?P<ino>\d+))?(-old)?|\.prune-.+-[0-9a-f]{12}-\d+|\..+-live-.+\.(next|old)-(?P<maker>\d+)')
+
+
+def _there(pid: int) -> bool:
+    """whether there is a process of that number, whoever's"""
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
 
 
 def _sweep_unfinished() -> int:
     """Remove the copies that launches which ended in the middle left behind (killed, a full disk, the machine stopped): .stage-PID-INO
-    of one that was made, .prune-NAME of one that was removed. Whoever still works on one has it locked. A stager is also told by a
-    pidfd and its pidfs inode, never by /proc (#2134 B'): one of a kit before the lock has only that. What cannot be opened, locked
-    or removed (another account's) stays, and is no error of this launch. Finished copies have other names. Answers how many went."""
+    of one that was made, .prune-NAME of one that was removed, .SLOT.next-PID and .SLOT.old-PID of a live slot that was swapped. Whoever
+    still works on one has it locked. A stager is also told by a pidfd and its pidfs inode, never by /proc (#2134 B'): one of a kit before
+    the lock has only that. A slot's two names have the number alone, and stay while there is any process of it: such a kit locks neither, and
+    a swap that fails puts the old one back. What cannot be opened, locked or removed (another account's) stays, and is no error of this
+    launch. Finished copies have other names. Answers how many went."""
     n = 0
     try:
-        left = [e.path for e in os.scandir(APPS) if _UNFINISHED.fullmatch(e.name)]
+        left = [(e.path, m) for e in os.scandir(APPS) if (m := _UNFINISHED.fullmatch(e.name))]
     except OSError:
         return 0
-    for old in left:
-        kind, _, rest = os.path.basename(old)[1:].partition('-')
-        pid, _, ino = rest.partition('-')
-        if kind == 'stage' and pid.isdigit() and (int(pid) == os.getpid() or ino.isdigit() and SS.runs(int(pid), int(ino))):
+    for old, m in left:
+        if m['pid'] and (int(m['pid']) == os.getpid() or m['ino'] and SS.runs(int(m['pid']), int(m['ino']))):
+            continue
+        if m['maker'] and _there(int(m['maker'])):
             continue
         try:
             fd = os.open(old, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -2254,7 +2268,7 @@ def _stage_live(path):
     file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
     process still running from it keeps its open files). Returns (slot, receipt sha256, receipt, stats)."""
     import shutil, stat as st_
-    from frostline_appstage import GENERIC_KIND, app_inventory, filed_tree, own_copy
+    from frostline_appstage import GENERIC_KIND, app_inventory, filed_tree, lock_folder, own_copy
 
     t0 = time.time()
     if H.OWN_COPY:
@@ -2298,46 +2312,58 @@ def _stage_live(path):
         base = slot / 'expanded' / cur['app_name']
         prev = {e['path']: (base / e['path'], e['sha256'], e['mode']) for e in cur.get('entries', []) if e.get('kind') == 'file'}
     APPS.mkdir(parents=True, exist_ok=True)
-    nxt = APPS / ('.%s.next-%d' % (slot.name, os.getpid()))
-    if nxt.exists():
-        shutil.rmtree(nxt)
-    root = nxt / 'expanded' / src.name
-    root.mkdir(parents=True)
-    dirs = []
-    for e in entries:
-        q = root / e['path']
-        if e['kind'] == 'directory':
-            q.mkdir()
-            dirs.append((q, e['mode']))
-        elif e['kind'] == 'symlink':
-            os.symlink(e['target'], q)
-        else:
-            old = prev.get(e['path'])
-            if old and old[1] == e['sha256'] and old[2] == e['mode']:
-                try:
-                    os.link(old[0], q)
-                    stats['linked'] += 1
-                    continue
-                except OSError:
-                    pass
-            shutil.copy2(tree / e['path'], q)
-            os.chmod(q, e['mode'])
-            stats['copied'] += 1
-    for q, mode in reversed(dirs):
-        os.chmod(q, mode)
-    os.chmod(root, st_.S_IMODE(tree.stat().st_mode))
-    for e in entries:   # as stage_app: the inventory is re-checked against the receipt before it is used (the runner verifies the bytes)
-        q = root / e['path']
-        assert st_.S_IMODE(q.lstat().st_mode) == e['mode'], e['path']
-    (nxt / 'receipt.json').write_bytes(body)
-    old_tree = None
-    with contextlib.suppress(FileNotFoundError):   # none yet, or `gc` took it a moment ago
+    nxt, old_tree = APPS / ('.%s.next-%d' % (slot.name, os.getpid())), None
+    making = lock_folder(nxt, _force_rmtree)   # until it is the slot, so that _sweep_unfinished knows it from one a killed launch left
+    try:
+        root = nxt / 'expanded' / src.name
+        root.mkdir(parents=True)
+        dirs = []
+        for e in entries:
+            q = root / e['path']
+            if e['kind'] == 'directory':
+                q.mkdir()
+                dirs.append((q, e['mode']))
+            elif e['kind'] == 'symlink':
+                os.symlink(e['target'], q)
+            else:
+                old = prev.get(e['path'])
+                if old and old[1] == e['sha256'] and old[2] == e['mode']:
+                    try:
+                        os.link(old[0], q)
+                        stats['linked'] += 1
+                        continue
+                    except OSError:
+                        pass
+                shutil.copy2(tree / e['path'], q)
+                os.chmod(q, e['mode'])
+                stats['copied'] += 1
+        for q, mode in reversed(dirs):
+            os.chmod(q, mode)
+        os.chmod(root, st_.S_IMODE(tree.stat().st_mode))
+        for e in entries:   # as stage_app: the inventory is re-checked against the receipt before it is used (the runner verifies the bytes)
+            q = root / e['path']
+            assert st_.S_IMODE(q.lstat().st_mode) == e['mode'], e['path']
+        (nxt / 'receipt.json').write_bytes(body)
         gone = APPS / ('.%s.old-%d' % (slot.name, os.getpid()))
-        os.rename(slot, gone)
-        old_tree = gone
-    os.rename(nxt, slot)
+        with contextlib.suppress(FileNotFoundError):   # one that a launch of this number left
+            _force_rmtree(gone)
+        with contextlib.suppress(FileNotFoundError):   # none yet, or `gc` took it a moment ago
+            os.rename(slot, gone)
+            old_tree = gone
+        os.rename(nxt, slot)
+    except BaseException:
+        if old_tree is not None:
+            with contextlib.suppress(OSError):   # the phone runs from it; refused when the new one lies there already
+                os.rename(old_tree, slot)
+        with contextlib.suppress(OSError):
+            _force_rmtree(nxt)
+        raise
+    finally:
+        fcntl.flock(making, fcntl.LOCK_UN)
+        os.close(making)
     if old_tree is not None:
-        shutil.rmtree(old_tree, ignore_errors=True)
+        with contextlib.suppress(OSError):   # what stays is for _sweep_unfinished
+            _force_rmtree(old_tree)
     stats.update(reused=False, seconds=round(time.time() - t0, 3))
     return slot, digest, receipt, stats
 

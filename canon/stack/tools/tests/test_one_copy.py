@@ -645,14 +645,143 @@ class OneCopy(unittest.TestCase):
             F.prune_staged(BID)
         self.assertEqual((len(others), self.names()), (1, []))
 
-    def test_a_live_slot_of_an_app_with_such_a_name_stays(self) -> None:
-        """the slot of `up --dev` while it is made: .<bundle id>-live-<device>.next-<pid>"""
-        slots = [
-            self.half(f".{bid}-live-d1.next-4711")
-            for bid in ("stage-tool", "prune-tool", "stage-12", "prune-0123456789ab")
-        ]
+    # ---- the live slot of `up --dev`: made as .<bundle id>-live-<device>.next-<pid>, and .old-<pid> is the one it replaced
+
+    ODD = ("mine", "stage-tool", "prune-tool", "stage-12", "prune-0123456789ab")
+
+    def test_a_slot_that_another_launch_still_makes_stays(self) -> None:
+        slots = [self.apps / f".{b}-live-d1.next-999999999" for b in self.ODD]
+
+        def make(say: Connection) -> None:
+            for slot in slots:
+                F_stage().lock_folder(slot, F.rmtree_staged)
+                (slot / "expanded").mkdir()
+            say.send("writing")
+            say.recv()
+
+        pid, told = self.child(make)
+        self.assertEqual(told.recv(), "writing")
         F.prune_staged(BID)
-        self.assertTrue(all(s.exists() for s in slots), self.names())
+        self.assertEqual(self.names(), sorted(s.name for s in slots))
+        self.end(pid)
+        F.prune_staged(BID)
+        self.assertEqual(self.names(), [], "killed in the middle: gone")
+
+    def test_a_slot_is_locked_while_it_is_made_and_free_when_it_is_there(self) -> None:
+        copy, seen = shutil.copy2, []
+
+        def free(d: Path) -> bool:
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            finally:
+                os.close(fd)
+            return True
+
+        def copy2(src: Path, dst: Path) -> None:
+            seen.append(free(next(self.apps.glob(".*.next-*"))))
+            copy(src, dst)
+
+        with mock.patch.object(shutil, "copy2", copy2):
+            d = Path(F._stage_live(self.build("a"))[0])
+        self.assertEqual((set(seen), free(d)), ({False}, True))
+
+    def test_a_slot_that_is_swapped_stays_while_its_process_may_run(self) -> None:
+        """an older kit locks neither name, and a swap that fails puts the old one back"""
+        for pid in (os.getppid(), 1, 999999999, 10**30):
+            self.half(f".{BID}-live-d1.next-{pid}")
+            self.half(f".{BID}-live-d1.old-{pid}")
+        F.prune_staged(BID)
+        self.assertEqual(
+            self.names(),
+            sorted(
+                f".{BID}-live-d1.{word}-{pid}"
+                for word in ("next", "old")
+                for pid in (os.getppid(), 1)
+            ),
+        )
+
+    def test_other_hidden_names_beside_a_slot_stay(self) -> None:
+        names = sorted(
+            f".{BID}{rest}"
+            for rest in (
+                "-live-d1.ids.json",
+                "-live-d1.next",
+                "-live-d1.old-7x",
+                ".old-7",
+                "-live-d1.new-7",
+            )
+        )
+        for name in names:
+            self.half(name)
+        F.prune_staged(BID)
+        self.assertEqual(self.names(), names)
+
+    def slot(self, mark: str) -> Path:
+        d = Path(F.stage_live(self.build(mark))[0])
+        self.assertEqual((d / "expanded" / "Runner.app" / "Runner").read_text(), mark)
+        return d
+
+    def test_an_edit_leaves_nothing_behind(self) -> None:
+        """its app has a read-only folder, as iOS's own apps and Bazel's products have"""
+        for mark in "abcd":
+            d = self.slot(mark)
+        self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
+        self.assertTrue(whole(d))
+
+    def test_an_edit_that_is_killed_costs_the_phone_nothing(self) -> None:
+        d, app = self.slot("a"), self.build("b")
+        for n, (module, name) in enumerate(((shutil, "copy2"), (os, "rename"))):
+
+            def edit(
+                _: Connection, module: ModuleType = module, name: str = name
+            ) -> None:
+                self.let_go()
+                with mock.patch.object(
+                    module, name, lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+                ):
+                    F.stage_live(app)
+
+            pid, _ = self.child(edit)
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            self.assertIn(f".{d.name}.next-{pid}", self.names(), n)
+            self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), "a")
+            os.waitpid(pid, 0)
+            F.prune_staged("com.example.another")
+            self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
+        self.assertTrue(whole(d))
+
+    def test_an_edit_that_fails_leaves_the_slot_as_it_was(self) -> None:
+        d, app, real = self.slot("a"), self.build("b"), os.rename
+
+        def no_new_one(src: Path, dst: Path) -> None:
+            if ".next-" in str(src):
+                raise OSError(errno.EIO, "no")
+            real(src, dst)
+
+        full = OSError(errno.ENOSPC, "full")
+        for module, name, how in (
+            (shutil, "copy2", full),
+            (os, "rename", no_new_one),
+        ):
+            with (
+                self.subTest(name),
+                mock.patch.object(module, name, side_effect=how),
+                self.assertRaises(OSError),
+            ):
+                F.stage_live(app)
+            self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
+            self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), "a")
+            self.assertTrue(whole(d))
+
+    def test_what_a_launch_of_the_same_number_left_is_no_obstacle(self) -> None:
+        d = self.slot("a")
+        for word in ("next", "old"):
+            self.half(f".{d.name}.{word}-{os.getpid()}")
+        self.slot("b")
+        self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
 
     def test_a_sweep_removes_only_the_folder_it_has_locked(self) -> None:
         half = self.half(".stage-999999999-7")
