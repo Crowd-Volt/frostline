@@ -198,7 +198,7 @@ func (e *Env) line(words ...string) string {
 func (e *Env) upLine(o *Options, port int) string {
 	words := []string{"rn", "up"}
 	if o.App != "" && !o.picked {
-		words = append(words, o.App)
+		words = append(words, shellWord(o.App))
 	}
 	if port != 8081 {
 		words = append(words, "--port", fmt.Sprint(port))

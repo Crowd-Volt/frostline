@@ -60,7 +60,7 @@ func TestAnInputsGoneNeedsTheWholeScreen(t *testing.T) {
 		t.Fatal(refused)
 	}
 	if found := expecting.Check(t.Context(), &service.InputDone{}); found.Met != nil || !strings.Contains(a.stdout.String(), "gone 'Beta' (not proven: part of the app was not read: Shop.List answered too slowly)") ||
-		!strings.Contains(a.stdout.String(), `frostline expect --gone \"Beta\" --timeout 40`) {
+		!strings.Contains(a.stdout.String(), `frostline expect --gone Beta --timeout 40`) {
 		t.Fatalf("%+v %s", found, a.stdout.String())
 	}
 }

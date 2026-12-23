@@ -21,7 +21,8 @@ var sudoPattern = regexp.MustCompile(`(?i)sudo`) //nolint:gochecknoglobals // a 
 
 // safeNext is frostline_run.safe_next: VALUE as a hint a script may read, or false. Control, format (BiDi) and line-separator
 // characters are removed, runs of space folded, the length capped; a hint naming a host path, or (for a member) an admin-only
-// option or sudo, is dropped whole: half a command is worse than none.
+// option or sudo, in these letters or in wide ones, is dropped whole: half a command is worse than none. The rest stays as it was
+// written (Python gave the plain form, NFKC): a label in a command is found, and is one word, only in its own letters.
 func safeNext(value any, member bool, adminFlags []string) (string, bool) {
 	raw, ok := value.(string)
 	if !ok {
@@ -37,11 +38,12 @@ func safeNext(value any, member bool, adminFlags []string) (string, bool) {
 			kept.WriteRune(r)
 		}
 	}
-	text := strings.Join(nextFields(nfkc(kept.String())), " ")
-	if text == "" || hostPathPattern.MatchString(text) {
+	text := strings.Join(nextFields(kept.String()), " ")
+	plain := nfkc(text) // to look at, never to give back
+	if text == "" || hostPathPattern.MatchString(plain) {
 		return "", false
 	}
-	if member && (namesSudo(text) || namesAdminFlag(text, adminFlags)) {
+	if member && (namesSudo(plain) || namesAdminFlag(plain, adminFlags)) {
 		return "", false
 	}
 	if utf8.RuneCountInString(text) > nextMax {

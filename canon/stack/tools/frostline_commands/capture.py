@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -332,8 +333,8 @@ def _record(
             "ok": p.poll() is None,
             "pid": p.pid,
             "out": str(out),
-            "stop": f"frostline record --stop {out}",
-            "status": f"frostline record --status {out}   (frames written, last present age; also {out}/live.json)",
+            "stop": f"frostline record --stop {shlex.quote(str(out))}",
+            "status": f"frostline record --status {shlex.quote(str(out))}   (frames written, last present age; also {out}/live.json)",
             "error": None
             if p.poll() is None
             else (out / "recorder.json").read_text()[-300:],
