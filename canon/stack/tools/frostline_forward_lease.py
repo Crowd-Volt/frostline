@@ -59,10 +59,22 @@ APP_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/*.servi
 DEVICE_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/app-frostline.slice/*.service'   # launch.py DEVICE_SLICE
 
 
+def plain_cgroup(cgroup: object) -> bool:
+    """whether CGROUP is an absolute cgroup path of names as systemd makes them. An account names the folders below its own manager as it likes."""
+    return (isinstance(cgroup, str) and len(cgroup) <= 1024 and re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255}){1,32}', cgroup) is not None
+            and not {'.', '..'} & set(cgroup.split('/')))
+
+
+def nft_cgroup(path: str) -> str:
+    """PATH, below the cgroup root, as a rule names it: the only place that writes one into a script. nft takes no number for a cgroup."""
+    if not plain_cgroup('/' + path):
+        raise Refused('forward-firewall', 'no rule can name this cgroup')
+    return f'"{path}"'
+
+
 def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
     """(relative path, level) of a cgroup the caller owns; refused otherwise. Walked from the cgroup root with O_NOFOLLOW."""
-    if (not isinstance(cgroup, str) or not cgroup.startswith('/') or len(cgroup) > 1024
-            or not re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255})+', cgroup) or any(p in ('.', '..') for p in cgroup.split('/'))):
+    if not plain_cgroup(cgroup):
         raise Refused('forward-firewall', 'cgroup must be an absolute cgroup path (letters, digits, @ _ . : \\ -)')
     parts = cgroup.strip('/').split('/')
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -278,7 +290,7 @@ class Firewall:
                 for family, handle, group in owned if group in pending]
 
     def attach_localhost(self, tag: str, cgroup: str, cgroup_id: int, addr: str, port: int, high: int) -> str:
-        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} "{cgroup}"'
+        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} {nft_cgroup(cgroup)}'
         guard = f'fwd-local:{cgroup_id}:{port}'
         fd = self._locked()
         try:
@@ -401,7 +413,7 @@ class CloudGuard(Firewall):
                f'add chain {t} out {{ type filter hook output priority -150; policy accept; }}']
         mark = hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]   # another kit's table is another mark: it is replaced
         for i, path in sorted(groups.items()):
-            who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} "{path}"'
+            who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} {nft_cgroup(path)}'
             out += [f'{who} ip daddr @v4 jump refuse comment "cloud:{mark}:{i}:4"', f'{who} ip6 daddr @v6 jump refuse comment "cloud:{mark}:{i}:6"']
         return '\n'.join(out) + '\n'
 
@@ -428,7 +440,8 @@ class CloudGuard(Firewall):
                 whole, rules = there or (False, {})
                 groups = self.groups(starting, {int(m[1]): p for c, p in rules.items() if (m := re.fullmatch(r'cloud:\w+:(\d+):[46]', c))})
                 script = self.table(groups)
-                if (whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script))) or (there is None and not groups):
+                as_wanted = whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script)) if groups else there is None
+                if as_wanted:
                     return False
                 try:
                     if groups:

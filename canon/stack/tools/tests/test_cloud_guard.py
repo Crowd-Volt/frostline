@@ -98,6 +98,8 @@ class Kernel(unittest.TestCase):
                 "not_a_device_made": True,
                 "not_a_device": reached,
                 "gone": [True, None, True, None],  # no device, no table
+                "empty_goes": [True, None],
+                "a_name_is_no_rule": ["no rule can name this cgroup", False],
                 "at_once": True,
             },
         )
@@ -258,12 +260,15 @@ class Service(unittest.TestCase):
 
     def test_a_service_that_is_stopped_looks_once_more(self) -> None:
         """an older kit, or none, would leave the table where it is"""
-        was = signal.getsignal(signal.SIGCHLD)
-        self.addCleanup(signal.signal, signal.SIGCHLD, was)
+        for s in (signal.SIGCHLD, signal.SIGTERM):
+            self.addCleanup(signal.signal, s, signal.getsignal(s))
         signal.signal(signal.SIGCHLD, lambda *_: None)
 
         def look(*args: object) -> None:
-            self.assertEqual((args, signal.getsignal(signal.SIGCHLD)), ((), 0))
+            self.assertEqual(args, ())
+            self.assertEqual(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
+            # a second one meanwhile would call this again, inside itself, and wait for its own lock
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
 
         with (
             mock.patch.object(N, "refuse_cloud", side_effect=look) as refuse,
