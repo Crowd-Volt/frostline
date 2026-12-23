@@ -6,6 +6,7 @@
 - census-gaps: among others a vector read and written at the place a comparison picks (0101);
 - draw-parameters-sample-mask: 16-bit instance_id and base_instance (0101);
 - written-textures: which textures a kernel writes, asked of the pipeline (0104);
+- texture-levels: a kernel writes, reads and measures a level that it chooses (0110);
 - wait-until-executed: a wait for the GPU that a completed handler can make (0105); no shader of its own;
 - slow-function: a function that takes long to translate is named in the log (0106); no shader of its own.
 
@@ -49,7 +50,7 @@ class TranslatorPrograms(unittest.TestCase):
         return program
 
     def test_the_programs_of_the_translator(self) -> None:
-        names = ['linked-functions', 'vft-values', 'pointer-phi-loop', 'census-gaps', 'written-textures', 'wait-until-executed', 'slow-function']
+        names = ['linked-functions', 'vft-values', 'pointer-phi-loop', 'census-gaps', 'written-textures', 'texture-levels', 'wait-until-executed', 'slow-function']
         done = subprocess.run(['sh', self.tree / 'test/run-air-tests.sh', *names], env=dict(os.environ, INDIUM_BUILD=str(self.tools)),
                               capture_output=True, text=True, timeout=300)
         text = done.stdout + done.stderr
