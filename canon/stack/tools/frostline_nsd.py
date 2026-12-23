@@ -3082,6 +3082,8 @@ def op_spawn(
             (k, tuple(p), *(tuple(m) if isinstance(m, list) else m for m in more))
             for k, p, *more in parent.get("grant") or ()
         ]
+    if kind == "tree":
+        refuse_cloud(peer.cgroup)  # before any code of the device runs
     vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
@@ -3545,6 +3547,30 @@ def guard_forwards() -> None:
         print(f"frostline-nsd: forward guard: {e}", file=sys.stderr, flush=True)
 
 
+def refuse_cloud(starting: str | None = None) -> None:
+    """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard): made sure of before a device's tree starts in the
+    cgroup `starting`, and on every tick. When it cannot be, the journal says so and why, and the device starts: a machine without
+    nftables, or outside a cloud, runs devices too."""
+    import frostline_forward_lease as FL
+
+    why = ""
+    if not forwards_guarded():
+        why = (
+            f"{FORWARD_NFT} is missing (sudo apt install nftables)" if starting else ""
+        )
+    else:
+        try:
+            FL.CloudGuard().hold(starting)
+        except (FL.Refused, OSError, ValueError) as e:
+            why = str(e) or type(e).__name__
+    if why:
+        print(
+            f"frostline-nsd: devices are not refused the cloud's metadata addresses: {why}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def require_forward_guard() -> None:
     """a team box makes no namespace (no core, no device) while the device-range guard is not confirmed: one more try, then a
     refusal that says why, so a failed assertion at boot or on a tick, or no nft at all, leaves no member's device reachable by another
@@ -3586,6 +3612,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
     sampling (whose stamp would then never be touched, so every tick would fork)."""
     for name, step in (
         ("forward guard", guard_forwards),
+        ("metadata addresses", refuse_cloud),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
         ("team sync", lambda: ARB.team_sync_waiting(now())),

@@ -22,6 +22,7 @@ ARBITER.md) and uses this module's Firewall.
 
 import fcntl
 import glob
+import hashlib
 import itertools
 import json
 import os
@@ -336,6 +337,90 @@ class Firewall:
             script = ''.join('delete rule ip %s %s handle %d\n' % (TABLE, c, h) for c, h, comment in rules if comment == tag)
             if script:
                 self.run(['-f', '-'], script)
+        finally:
+            os.close(fd)
+
+
+# Where the big clouds answer any process of a machine as that machine: its identity, its start-up data, often its credentials. No app needs
+# them. The conditions relay and the net probe refuse the same ones (go/internal/netprobe/policy.go; a test holds the two lists together).
+CLOUD_TABLE = 'frostline_cloud'
+CLOUD_V4 = ('100.100.100.200',    # Alibaba
+            '168.63.129.16',      # Azure's platform address
+            '169.254.169.254',    # AWS, Azure, Google, Oracle and most others
+            '169.254.170.2',      # AWS, a container's credentials (ECS)
+            '169.254.170.23')     # AWS, a pod's credentials (EKS)
+CLOUD_V6 = ('fd00:c1::a9fe:a9fe',   # Oracle
+            'fd00:ec2::/32',        # AWS
+            'fd20:ce::254')         # Google
+DEVICE_SLICE = 'app-frostline.slice'   # runner/launch.py DEVICE_SLICE
+DEVICE_SLICES = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/' + DEVICE_SLICE
+
+
+def device_group(cgroup: str) -> str:
+    """The cgroup whose processes are devices, for the one a tree starts in: the account's device slice, else the unit itself."""
+    head, found, _ = cgroup.partition('/' + DEVICE_SLICE + '/')
+    return head + '/' + DEVICE_SLICE if found else cgroup
+
+
+class CloudGuard(Firewall):
+    """A table of its own that refuses every device the metadata addresses, at once: a TCP connection is reset, a datagram fails in the
+    sender's own call. Port 53 stays open: on Google's, Oracle's and Azure's machines the DNS server has the same address.
+    One pair of rules for each account's device slice, by its cgroup (a device cannot leave it), so the account's own programs are not
+    touched. A slice goes with its last device and comes back as another cgroup: the rules follow at each device's start and on every tick.
+    A device that starts outside the slice has a pair for its own cgroup, which the table itself remembers until that cgroup is gone."""
+
+    @staticmethod
+    def groups(starting: str | None = None, held: dict[int, str] | None = None) -> dict[int, str]:
+        """{id: path below the cgroup root} of the device slices there are, of the one a device starts in, and of those HELD that still are"""
+        paths = set(glob.glob(DEVICE_SLICES)) | ({CG_ROOT + device_group(starting)} if starting else set())
+        still = {i: p for i, p in (held or {}).items() if FWD.cgroup_id(CG_ROOT + '/' + p) == i}
+        return still | {i: os.path.relpath(p, CG_ROOT) for p in paths if (i := FWD.cgroup_id(p)) is not None}
+
+    @staticmethod
+    def table(groups: dict[int, str]) -> str:
+        t = 'inet ' + CLOUD_TABLE
+        out = [f'add table {t}', f'delete table {t}', f'add table {t}',   # replaced whole, in one transaction
+               f'add set {t} v4 {{ type ipv4_addr; elements = {{ {", ".join(CLOUD_V4)} }}; }}',
+               f'add set {t} v6 {{ type ipv6_addr; flags interval; elements = {{ {", ".join(CLOUD_V6)} }}; }}',
+               f'add chain {t} refuse',
+               f'add rule {t} refuse meta l4proto {{ tcp, udp }} th dport 53 accept',
+               f'add rule {t} refuse meta l4proto tcp reject with tcp reset',
+               f'add rule {t} refuse reject with icmpx port-unreachable',
+               f'add chain {t} out {{ type filter hook output priority 0; policy accept; }}']
+        mark = hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]   # another kit's table is another mark: it is replaced
+        for i, path in sorted(groups.items()):
+            who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} "{path}"'
+            out += [f'{who} ip daddr @v4 jump refuse comment "cloud:{mark}:{i}:4"', f'{who} ip6 daddr @v6 jump refuse comment "cloud:{mark}:{i}:6"']
+        return '\n'.join(out) + '\n'
+
+    def there(self) -> tuple[bool, dict[str, str]] | None:
+        """(whether `refuse` has its rules, {comment: cgroup path} of the rules that send a device to it), or None without the table"""
+        if not any((x.get('table') or {}).get('name') == CLOUD_TABLE for x in self._listing(['-j', 'list', 'tables'])):
+            return None
+        rows = [x['rule'] for x in self._listing(['-j', 'list', 'table', 'inet', CLOUD_TABLE]) if 'rule' in x]
+        # the first expression of a rule of `out` is its cgroup (a cgroup that is gone is listed as a number)
+        return (sum(r.get('chain') == 'refuse' for r in rows) == 3,
+                {r.get('comment') or '': str(r['expr'][0]['match']['right']) for r in rows if r.get('chain') == 'out'})
+
+    def hold(self, starting: str | None = None) -> bool:
+        """Every device slice there is, and the one a device is about to start in, is refused the addresses. -> whether the kernel's table was
+        changed. A slice that ends between the look and the rules fails the whole transaction: looked at again, twice."""
+        fd = self._locked()
+        try:
+            for left in (2, 1, 0):
+                there = self.there()
+                whole, rules = there or (False, {})
+                groups = self.groups(starting, {int(c.split(':')[2]): p for c, p in rules.items() if c.count(':') == 3})
+                script = self.table(groups)
+                if (whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script))) or (there is None and not groups):
+                    return False
+                try:
+                    self.run(['-f', '-'], script)
+                    return True
+                except Refused:
+                    if not left:
+                        raise
+            return False
         finally:
             os.close(fd)
 
