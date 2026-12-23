@@ -46,7 +46,9 @@ class EarlyChildren(unittest.TestCase):
                 }
                 exec(code, names)  # noqa: S102
                 seen[provider, device_host] = names["env"].get(KEY)
-                self.assertEqual("early_children" in names["record"], KEY in names["env"])
+                self.assertEqual(
+                    "early_children" in names["record"], KEY in names["env"]
+                )
         self.assertEqual(
             seen,
             {
