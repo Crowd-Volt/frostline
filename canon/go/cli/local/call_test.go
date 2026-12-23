@@ -652,7 +652,7 @@ func TestAnInstallThatDidNotFinish(t *testing.T) {
 			var stderr bytes.Buffer
 			client := local.Client{Socket: filepath.Join(folder, "core.sock"), Switch: lock, Booted: func() time.Time { return time.Now().Add(-c.up) }}
 			_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
-			if !errors.Is(err, local.ErrSwitching) || !strings.Contains(err.Error(), "run the installer again") || strings.Contains(err.Error(), "connect to") {
+			if !errors.Is(err, local.ErrSwitching) || !strings.Contains(err.Error(), "run the same install command again") || strings.Contains(err.Error(), "connect to") {
 				t.Errorf("err = %v, want the way out of an unfinished install", err)
 			}
 			if stderr.Len() != 0 {

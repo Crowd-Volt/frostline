@@ -1348,7 +1348,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             "systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket",
             err,
         )
-        self.assertIn("then run this installer again (it resumes)", err)
+        self.assertIn("then run the same install command again (it resumes)", err)
         self.assertNotRegex(
             INSTALL, r"user_ctl[^\n]*clean --what=fdstore"
         )  # the account's call, never the installer's
@@ -1610,6 +1610,15 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         )
         self.assertIsNone(other.poll())
 
+    def test_the_way_on_is_the_command_the_person_typed(self) -> None:
+        """who came by `curl ... | bash` has no installer they know of, and get.sh takes its copy away: no path of it is printed"""
+        lines = [x for x in INSTALL.splitlines() if "resumes)" in x]
+        self.assertGreater(len(lines), 5)
+        for line in lines:
+            self.assertRegex(
+                line, r"[Rr]un the same install command again \(it resumes\)"
+            )
+
     def test_a_kept_lock_names_rerunning_the_installer_not_starting_the_socket(
         self,
     ) -> None:
@@ -1623,7 +1632,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual((rc, held), (1, True))
         self.assertIn("end it by the pid above (kill PID), then", out)
         self.assertIn(
-            "run this installer again: the core's switch lock stays until an install finishes, and no start of"
+            "run the same install command again: the core's switch lock stays until an install finishes, and no start of"
             " frostline-core.socket or .service runs while it is there",
             out,
         )
