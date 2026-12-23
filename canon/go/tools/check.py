@@ -21,6 +21,7 @@ from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # canon/ci loads this file by its path
 
+import race_piece  # noqa: E402
 import typescript  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -360,9 +361,10 @@ class RaceSeconds:
         """-> the packages, those never seen first (by name), then the longest first."""
         return sorted(packages, key=lambda p: (p in self.seconds, -self.seconds.get(p, 0), p))
 
-    def record(self, output):
-        """Fold one run's `ok`/`FAIL` lines in: the mean of the last value and this one (a loaded box moves them all)."""
-        seen = {m[1]: float(m[2]) for m in self.LINE.finditer(output or '')}
+    def record(self, output, cut=()):
+        """Fold one run's `ok`/`FAIL` lines in: the mean of the last value and this one (a loaded box moves them all). Of the packages CUT
+        this run had only a piece."""
+        seen = {m[1]: float(m[2]) for m in self.LINE.finditer(output or '') if m[1] not in cut}
         if not seen:
             return
         merged = dict(self.seconds)
@@ -380,23 +382,51 @@ class RaceSeconds:
 # from FROSTLINE_GO_RACE_SHARD=K/N. No other mode reads it, so one left in the environment takes nothing out of a whole run.
 RACE_SHARD = 'FROSTLINE_GO_RACE_SHARD'
 RACE_RAN = 'FROSTLINE_GO_RACE_RAN'   # a file: which packages all the parts have between them, and which of them go test reported here
+# A package that is longer than a part should be runs in K pieces, `PACKAGE@I/K` (race_piece.py), each in another part. So each piece has a
+# machine to itself: no two tests of the package that ran one after the other before can meet over a port, a socket or a folder. MEASURED
+# 2026-12-23 on GitHub: this one takes 127 to 153 s, the longest of all, and no single test of it makes up more than a fifth.
+RACE_PIECES = {'frostline/cmd/frostline-core': 2}
 # What each package took on a pull request's runner. The parts are dealt by this file alone, never by the box's own race-seconds.json: every
-# part must deal the same hands, wherever and whenever it runs. Renew it when the parts' times drift apart (the "ok" lines of their logs).
+# part must deal the same hands, wherever and whenever it runs. Renew it when the parts' times drift apart (the "ok" lines of their logs; a
+# package in pieces has one in each of its parts, and its seconds here are their sum).
 RACE_SECONDS = Path(__file__).resolve().with_name('race-seconds.json')
 RACE_NEW_S = 5.0     # a package the file does not have
 RACE_BUILD_S = 2.0   # what any package costs besides its tests: compiling and linking its test binary
 
 
+def in_pieces(packages, n):
+    """PACKAGES as N parts deal them: one of RACE_PIECES as its pieces, never more than there are parts."""
+    cut = {p: min(RACE_PIECES.get(p, 1), n) for p in packages}
+    return [piece for p in packages for piece in ([p] if cut[p] < 2 else [f'{p}@{i}/{cut[p]}' for i in range(cut[p])])]
+
+
+def race_cost(package, seconds):
+    name, _, piece = package.partition('@')
+    return seconds.get(name, RACE_NEW_S) / int(piece.partition('/')[2] or 1) + RACE_BUILD_S
+
+
 def race_shards(packages, n, seconds):
-    """-> N lists that hold each of PACKAGES exactly once: the longest first, each to the list with the least work so far. A package that
-    SECONDS does not have is dealt like any other, so a new one always runs."""
-    hands, load = [[] for _ in range(n)], [0.0] * n
-    cost = {p: seconds.get(p, RACE_NEW_S) + RACE_BUILD_S for p in packages}
+    """-> N lists that hold each of PACKAGES exactly once: the longest first, each to the list with the least work so far, and two pieces of one
+    package to two lists (in_pieces). A package that SECONDS does not have is dealt like any other, so a new one always runs."""
+    hands, load, cost = [[] for _ in range(n)], [0.0] * n, {p: race_cost(p, seconds) for p in packages}
     for package in sorted(cost, key=lambda p: (-cost[p], p)):
-        k = load.index(min(load))
+        name = package.partition('@')[0] + '@'
+        k = min((i for i in range(n) if not any(p.startswith(name) for p in hands[i])), key=load.__getitem__)
         hands[k].append(package)
         load[k] += cost[package]
     return hands
+
+
+def piece_ran(package, piece, says, ended, left_out):
+    """Raises unless the tests of PACKAGE that ENDED are those its PIECE took of the test binary's own list (race_piece.py wrote both to the folder
+    SAYS), but for LEFT_OUT, which run without the race detector."""
+    told = Path(says) / package.replace('/', '_')
+    if not told.is_file():
+        raise ValueError(f'{piece}: go test did not run it through race_piece.py, so nothing says which tests it left out')
+    mine = set(json.loads(told.read_text())['mine']) - set(left_out)
+    got = {name for p, name in ended if p == package and '/' not in name}
+    if got != mine or not mine:
+        raise ValueError(f'{piece}: it had {len(mine)} tests to run and ran {len(got)}: {", ".join(sorted(got ^ mine)[:5]) or "none"}')
 
 
 def race_shard(asked):
@@ -815,14 +845,24 @@ def check(mode, paths=()):
                     f'{env[RACE_DIRS]}): {" ".join(chosen)}\n')
         everything = [line.split('\t')[1] for line in listing.splitlines() if '\t' in line]
         packages = seconds.order(everything if chosen is None else chosen) if seconds.known or chosen is not None else []
+        cut = {}   # package -> the piece of it that this part runs
         if mode == 'race':
-            whole = everything if chosen is None else chosen
             k, n = race_shard(env.get(RACE_SHARD))
+            whole = in_pieces(everything if chosen is None else chosen, n)
             packages = race_shards(whole, n, json.loads(RACE_SECONDS.read_text()))[k - 1]
+            cut = {p.partition('@')[0]: p for p in packages if '@' in p}
             run.say(f'Go gate: race: part {k} of {n}: {len(packages)} of {len(whole)} packages\n')
         ran = ''
         if packages or mode != 'race':   # a part of a small change can be empty, and `go test` with no package named tests this folder
-            ran, skipped, ended = go_test('-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']), env=tests, what='the race run')
+            with tempfile.TemporaryDirectory(prefix='race-pieces-') as says:
+                through = []
+                if cut:
+                    through = ['-exec', f"'{sys.executable}' -I '{Path(__file__).resolve().with_name('race_piece.py')}'"]
+                    tests.update({race_piece.PIECES: json.dumps({p: piece.partition('@')[2] for p, piece in cut.items()}), race_piece.SAYS: says})
+                ran, skipped, ended = go_test('-race', '-shuffle=on', *test_processes(tests), *through, *skip,
+                                              *([p.partition('@')[0] for p in packages] or ['./...']), env=tests, what='the race run')
+                for package, piece in cut.items():
+                    piece_ran(package, piece, says, ended, norace if skip else ())
             theirs = worker_tests()
             lost = sorted(f'{p}.{name}' for (p, name), why in skipped.items() if WORKER_MISSING.search(why) and name.split('/')[0] not in theirs.get(p, ()))
             if lost:
@@ -833,9 +873,9 @@ def check(mode, paths=()):
             if unseen:
                 raise ValueError(f'{", ".join(unseen)}: a fuzz target that the fuzz step does not see, so it would never be fuzzed: write it as '
                                  '`func FuzzName(f *testing.F) {` at the start of a line (fuzz_targets)')
-        seconds.record(ran)
+        seconds.record(ran, cut)
         if mode == 'race' and env.get(RACE_RAN):
-            Path(env[RACE_RAN]).write_text(json.dumps({'all': whole, 'ran': raced(ran)}))
+            Path(env[RACE_RAN]).write_text(json.dumps({'all': whole, 'ran': sorted(cut.get(p, p) for p in raced(ran))}))
 
     def test_lane():
         if not tests_beside:
