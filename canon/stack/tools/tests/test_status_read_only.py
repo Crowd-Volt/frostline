@@ -60,6 +60,30 @@ class StatusReadOnly(unittest.TestCase):
         repair.assert_not_called()
         self.assertNotIn("forwards_note", result)
 
+    def test_an_ended_session_is_not_the_last_launch(self) -> None:
+        """12-23: without a device `status` reports the kit's own first start, from before its cache was built, and said
+        "last_launch": "not-admitted" beside a phone that had just taken the cache"""
+        run = Path(scratch_dir())
+        for alive in (True, False):
+            with self.subTest(alive=alive):
+                host = mock.Mock()
+                host.RECIPE = run / "missing"
+                host.STATE = run
+                host._forward_dir.return_value = run / "forwards"
+                host._shared_cache_state.return_value = {}
+                host.supervisor_alive.return_value = alive
+                s = {
+                    "id": "first",
+                    "run": str(run),
+                    "state": "ready" if alive else "ended",
+                }
+                host.read_session.return_value = s
+                host.session_device_type.return_value = {"points": [1, 1], "scale": 1}
+                host.native_raw_orphans.return_value = {"count": 0}
+                with mock.patch.object(frostline_runs, "app_gone", return_value=None):
+                    status.extras(host)
+                host._shared_cache_state.assert_called_once_with(s if alive else None)
+
     def test_status_does_not_create_a_transcript_or_background_lock(self) -> None:
         run = Path(scratch_dir())
         SSF.STORE.put("@solo", {"run": str(run)})

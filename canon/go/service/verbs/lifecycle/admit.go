@@ -138,11 +138,12 @@ type verdict struct {
 	open  bool
 }
 
-// decide judges at once where it can. Of all a window measures, the decision takes one thing: whether a device that has no measured
-// minute yet is active; pressure and memory are read at one moment either way. So each such device first counts as active, the most
-// it can ask. A start let in even so would be let in with any window, and what waits for memory, the count or the start pace waits
-// with any window. Only a wait for CPU that rests on such a device is measured, as every ask was before: a second of every up, and
-// of every up again under the lock its session is written with.
+// decide judges at once where it can. Of all a window measures, the decision takes two things: whether a device that has no measured
+// minute yet is active, and whether the box's CPUs are busy while its CPU pressure is over the knee; pressure and memory are read at
+// one moment either way. So each such device first counts as active, the most it can ask, and the pressure counts. A start let in
+// even so would be let in with any window, and what waits for memory, the count or the start pace waits with any window. Only a wait
+// for CPU that rests on such a device, or for a pressure that may be another group's own CPU limit (load.Host.Pressure), is measured,
+// as every ask was before: a second of every up, and of every up again under the lock its session is written with.
 func (h *Admit) decide(ctx context.Context, a *admitAsk) (*verdict, error) {
 	if h.LoadNow != nil {
 		v, err := h.judge(ctx, a, func(units []load.Unit) (load.Sample, bool, error) {
@@ -189,7 +190,7 @@ func (h *Admit) judge(ctx context.Context, a *admitAsk, read func([]load.Unit) (
 	v.w, v.stuck = h.want(ctx, a.args, &s, mine, a.at)
 	h.pending(&v.w, a.self, mine, a.at)
 	v.d = load.Admit(&s, &v.w)
-	v.open = assumed && v.d.Reason == load.ReasonCPU
+	v.open = assumed && v.d.Reason == load.ReasonCPU || v.d.Reason == load.ReasonPressure && s.Host.PressureOpen()
 	if v.d.Admit && a.hold {
 		h.Line.leave(a.self)
 		g := grant{at: a.at, cost: v.w.Predicted, pid: a.pid}

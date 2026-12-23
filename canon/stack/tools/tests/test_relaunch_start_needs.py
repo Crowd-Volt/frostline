@@ -65,7 +65,8 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             "_device_host": lambda s: True,
             "_resolve_caller_app": lambda a, app: app,
             "H": SimpleNamespace(
-                read_app_plist=lambda app: {"CFBundleIdentifier": BID}
+                read_app_plist=lambda app: {"CFBundleIdentifier": BID},
+                FILED_BUILD="",
             ),
             "unreadable_why": lambda app: None,
             "_launch_module": lambda: FakeLaunch,

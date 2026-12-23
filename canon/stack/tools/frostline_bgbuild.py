@@ -174,12 +174,9 @@ def oom_text(kill: dict[str, Any]) -> str:
     )
 
 
-TWO_FILE_SYSTEMS = (
-    "the iOS runtime and this account's launch views are on two file systems"
-)
 ONE_FILE_SYSTEM = (
-    "put the shared store and the account's state folder on one file system"
-    ' (docs/install.md, "One file system"), then frostline wait --for cache-ready'
+    "put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system),"
+    " then frostline wait --for cache-ready"
 )
 
 
@@ -208,7 +205,10 @@ def no_room(protected: Path, floor_gb: float) -> str | None:
 def make_room(floor_gb: float) -> str:
     """What a person does about no_room: the command that frees what is Frostline's, then the wait for the cache."""
     to = int(floor_gb + CACHE_BYTES / 1e9 + 1)
-    return f"frostline gc --yes --free-to {to}   (or free space on that disk yourself), then frostline wait --for cache-ready"
+    return (
+        f"frostline gc --free-to {to}   (lists the oldest run records that can go, and how to delete them), "
+        "then frostline wait --for cache-ready"
+    )
 
 
 def file_system(device: int, mountinfo: str = "/proc/self/mountinfo") -> str:
@@ -238,8 +238,21 @@ def apart(machine: Path, protected: Path) -> str | None:
     if runtime == views:
         return None
     return (
-        f"{TWO_FILE_SYSTEMS} ({base} on {file_system(runtime)}, {protected / 'views'} on {file_system(views)}):"
-        " dyld uses a cached image only from the file system it is on itself, so no shared cache can be used"
+        f"iOS is on one disk ({as_a_person_sees(base)}, {file_system(runtime)}) and your phones' files on another"
+        f" ({as_a_person_sees(protected / 'views')}, {file_system(views)}); the shared cache works only when both are on the same one"
+    )
+
+
+def as_a_person_sees(path: str | Path) -> str:
+    """PATH in the person's own shell. The account's namespace shows its state at /var/lib/frostline (frostline_nsd.STATE_TARGET), and in it
+    the runtime, which lies in the shared store."""
+    top, inside = "/var/lib/frostline/", str(path)
+    if not inside.startswith(top):
+        return inside
+    return (
+        "/var/lib/frostline-store"
+        if inside.startswith(top + "cache/")
+        else "~/.local/state/frostline"
     )
 
 

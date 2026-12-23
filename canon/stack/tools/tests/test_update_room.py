@@ -674,7 +674,7 @@ class CacheRoom(unittest.TestCase):
         assert said is not None
         self.assertTrue(said.startswith(BB.NO_ROOM))
         self.assertIn("13.2 GB are free", said)
-        self.assertIn("frostline gc --yes --free-to 14", BB.make_room(10))
+        self.assertIn("frostline gc --free-to 14 ", BB.make_room(10))
         runtime = TOOLS.parents[2] / "runtime/ui-runtime-inputs/dyld_store_carry.py"
         self.assertIn(f"NO_ROOM = '{BB.NO_ROOM}'", runtime.read_text())
 

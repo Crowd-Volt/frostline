@@ -1,6 +1,6 @@
-# Frostline 0.2.0: known issues and limits
+# Frostline 0.3.0: known issues and limits
 
-Release 0.2.0 is build 4.38.48: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.3.0 is build 4.38.49: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -33,6 +33,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   INSTALL-CONTRACT.md §1f in the source repository). An encrypted build, such as an App Store download, is refused.
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
   every frame of an animation, start the device with `frostline up APP --time-scale 8`.
+- **Settings shows grey squares in place of its icons for about the first ten seconds**, at each start of a device. The icons then draw.
+  A picture for a comparison is better taken after that.
 - **Maps (MapKit)** on a device's first look at a region shows the loading grid for a few seconds while it downloads that
   region's map resources; the tiles then draw. Overlays that the app draws itself draw at once.
 - **WebGL in web views starts off:** until an app has asked for it, `canvas.getContext('webgl')` and `'webgl2'` return
@@ -74,6 +76,10 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
   RealityKit models (RealityView, ARView) may not draw: their material shaders need features that are missing.
+- **An app that makes an `MPSGraphDevice` ends** with `*** -[__NSArrayM insertObject:atIndex:]: object cannot be nil` in
+  `-[MPSGraphDeviceDescriptor initWithMPSGraphDevice:]`: the framework adds an architecture that the simulator's Metal does not name.
+  Apple's simulator on a Mac ends the app in the same place
+  ([1](https://github.com/pytorch/executorch/issues/11655), [2](https://github.com/pytorch/executorch/issues/14832)), so Frostline leaves it.
 - **The camera shows a still scene** (a picture, a QR code or a test pattern), not a video or a webcam. Turn it on
   before the app opens its camera screen: a screen that was already open (for example one Expo Go reopens at launch)
   sees the camera the next time the app opens it.
@@ -168,7 +174,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   `waiting`; short memory, or the admin's `FROSTLINE_MAX_DEVICES=N` (at most N devices), refuses
   `full` at once and lists the holders. The CPU pressure reads the whole box, so any heavy process on it, any account's, can
   raise it: pressure alone (your devices' demand under the knee) makes an `up` wait at most 60 s, then it starts with a
-  one-line warning naming the pressure; it never refuses. If the core does not answer, `up` waits and asks again, then
+  one-line warning naming the pressure; it never refuses. It counts only while at least 80 % of the CPUs are in use (in a
+  container with a CPU limit: of that limit), or while your devices themselves wait for CPU as much: a build held back by its own
+  CPU limit beside idle CPUs holds no device. If the core does not answer, `up` waits and asks again, then
   falls back to the box's own memory check. Earlier kits count devices instead (1.5 per CPU; 4.38.35 and earlier, 1).
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).

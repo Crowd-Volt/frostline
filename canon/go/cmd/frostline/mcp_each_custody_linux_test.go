@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"frostline/service"
 	"frostline/session"
@@ -19,6 +20,7 @@ import (
 // custodyCore is the real box service with the account's agent session book (custody.go): it keeps the session and device of
 // every tap that reached its handler, so past custody.
 type custodyCore struct {
+	book *session.Store
 	sock string
 	taps []string
 	mu   sync.Mutex
@@ -30,7 +32,7 @@ func newCustodyCore(t *testing.T, state string) *custodyCore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := &custodyCore{}
+	core := &custodyCore{book: book}
 	handlers := map[string]service.Handler{
 		"device list": func(context.Context, *service.Request) (service.Reply, error) {
 			return service.Reply{Result: json.RawMessage(`{"ok":true,"devices":[{"device":"solo"}]}`)}, nil
@@ -56,8 +58,22 @@ func (c *custodyCore) take() []string {
 	return taps
 }
 
+// left waits until the keeper of session id has written that its connection is gone. The keeper outlives `frostline mcp` by design and
+// writes that a moment after it: into the test's folder, which could not be removed then. It writes nothing more until the grace is over.
+func (c *custodyCore) left(t *testing.T, id session.ID) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if record := c.book.Read(id); record != nil && record.GoneAt != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the keeper of session %s never wrote that its connection is gone: %+v", id, c.book.Read(id))
+		}
+	}
+}
+
 // eachKit is a kit folder whose front is a copy of the test binary (the front reads its kit from its own path) and whose worker
-// is FROSTLINE_TEST_GORU's (pr_check builds it, ci/test_tools.py); a skip without one. Every process of the kit's front is
+// is FROSTLINE_TEST_GORU's (the jail lane of tools/check.py builds it); a skip without one. Every process of the kit's front is
 // the real front (testPipeFront) on CORE.
 func eachKit(t *testing.T, core string) (front string, environ []string) {
 	t.Helper()
@@ -126,6 +142,7 @@ return [fl.each(["solo"], tap), fl.each([d], tap)].flatMap(r => r.devices.map(x 
 		if runErr != nil {
 			t.Fatalf("serve: %v %s", runErr, stderr.String())
 		}
+		core.left(t, "agent2")
 		switch {
 		case strings.Contains(response, `\"error\":\"disabled\"`):
 			t.Skip("Code Mode is disabled on this host")
