@@ -2870,8 +2870,7 @@ def _order_check(s, a):
         # queue like a stale record (the default; a variant is decided against it later, L4-0134).
         base = ra / (readahead_order_key(app, None) + '.order.marshal')
         # A launch on another runtime queues none: the recording starts the app on the default one, which it may not run on.
-        if app and not base.exists() and _is_added_app(app) and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' \
-                and not any(w.startswith('runtime.') for w in variant.split('+')):
+        if app and not base.exists() and _is_added_app(app) and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' and not _runs_elsewhere(variant):
             _order_queue(app, '', key, 'missing')
             return dict(out, state='missing', queued=True)
         return dict(out, state='missing')
@@ -2902,6 +2901,25 @@ def _order_fg_record(app, variant):
                    for x in _order_stale_edit(lambda items: items))
     except Exception:
         return False
+
+
+def _runs_elsewhere(variant: str | None) -> bool:
+    """VARIANT starts a phone on another iOS than the default one (`up --runtime`): what Frostline starts by itself runs on the default"""
+    return any(w.startswith('runtime.') for w in (variant or '').split('+'))
+
+
+def _too_new_here(app: str | Path) -> str | None:
+    """the iOS that APP needs when the default one is older, else None: an `up --runtime` of a later iOS filed it, and no start of
+    Frostline's own (they are all on the default) can load it"""
+    import plistlib
+    try:
+        info = plistlib.loads((Path(app) / 'Info.plist').read_bytes())
+        here = json.loads((R / 'machine.json').read_text())['generation']['runtime_version']
+        needs = str(info.get('MinimumOSVersion') or '0')
+        newer = [int(x) for x in needs.split('.')] > [int(x) for x in here.split('.')]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.InvalidFileException):
+        return None   # nothing to compare: the start itself says what is wrong
+    return needs if newer else None
 
 
 def _is_added_app(app):
@@ -3004,7 +3022,8 @@ def _order_check_spawn(s, a):
     FROSTLINE_ORDER_CHECK=sync keeps the in-line check."""
     ra = readahead_dir()
     import frostline_runs as RUNS   # w2-prewarm-order: a caller's launch (one recording itself too), not the kit's own ones
-    if ra is not None and INSTALLED and getattr(a, 'app', None) and os.environ.get('FROSTLINE_READAHEAD_TRACE') != '1' and not RUNS.is_internal(Path(str(s.get('run') or '')).name):
+    if ra is not None and INSTALLED and getattr(a, 'app', None) and os.environ.get('FROSTLINE_READAHEAD_TRACE') != '1' and not RUNS.is_internal(Path(str(s.get('run') or '')).name) \
+            and not _runs_elsewhere(getattr(a, 'variant', None)):   # the pass that reads this log starts its apps on the default iOS
         _order_launches(a.app)
     if ra is None or not INSTALLED or os.environ.get('FROSTLINE_READAHEAD_TRACE') == '1' or s.get('readahead_trace_stop'):
         return None
@@ -14969,6 +14988,8 @@ def _bg_record_one(me, env, rp, old, path, variant, gen_seeds, recheck=None):
     foreground session interrupted is discarded and due again; its record is put back as it was (OLD bytes, or none).
     L4-0141: recheck() runs before the recording; a reason (str) means the record no longer needs one (a foreground launch re-recorded it, or
     a prewarm, while this pass ran), so nothing is recorded."""
+    if not _runs_elsewhere(variant) and (needs := _too_new_here(path)):   # with no launch log yet the pass takes every filed app
+        return {'app': str(path), 'ok': True, 'current': f'needs iOS {needs}: not recorded on the default one'}
     if held := _order_held():
         return {'app': str(path), 'skipped': held}
     # L4-0141: a pass can run for minutes: check again before a recording launch. MEASURED turn 41: Wikipedia was recorded a second time after
