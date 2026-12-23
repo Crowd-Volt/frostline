@@ -2468,7 +2468,7 @@ if [ "$OLD_LAYOUT" = 1 ]; then
   warn "old layout" "the $OLD_SVC service user's layout is moved to $ACCOUNT's own (state copied from $OLD_STATE; every device must be down)"
 fi
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
-# The core is held for the whole switch by a root-owned lock, then stopped, socket included. Both user units carry
+# The core is held for the whole switch by a lock in the name of its account, then stopped, socket included. Both user units carry
 # ConditionPathExists=!/etc/frostline/core-switch.lock and frostline-core refuses to serve while it exists, so no start, by a
 # connection, a dependency or by hand, runs against a half-replaced kit, whether it was running or not. The units step below removes
 # the lock only after the new units are written. A failed install leaves the lock, so the core stays down, across reboots too, until

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +19,25 @@ import (
 	boxapi "frostline/api/local"
 	"frostline/api/wire"
 	"frostline/cli/local"
+	"frostline/schema"
 )
+
+// socketFolder is a folder for this test's sockets: a socket's path holds 108 bytes, and a checkout's own temporary folder with a
+// test's long name in it is longer than that.
+func socketFolder(t *testing.T) string {
+	t.Helper()
+	folder, err := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // sun_path is shorter than long CI worktree paths.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+	return folder
+}
 
 func TestCallStreamsAndPassesDescriptors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	socket := filepath.Join(t.TempDir(), "core.sock")
+	socket := filepath.Join(socketFolder(t), "core.sock")
 	listener, err := listenTestSocket(ctx, socket)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +143,7 @@ func exchange(listener net.Listener, file *os.File) error {
 func TestSecondInterruptDisconnects(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	socket := filepath.Join(t.TempDir(), "core.sock")
+	socket := filepath.Join(socketFolder(t), "core.sock")
 	listener, err := listenTestSocket(ctx, socket)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +223,7 @@ func listenTestSocket(ctx context.Context, path string) (net.Listener, error) {
 func TestACallMeetsASwitch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	folder := t.TempDir()
+	folder := socketFolder(t)
 	socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -247,7 +262,7 @@ func TestACallMeetsASwitch(t *testing.T) {
 func TestACallDoesNotReachTheCoreThatIsStopped(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	folder := t.TempDir()
+	folder := socketFolder(t)
 	socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -287,7 +302,7 @@ func TestACallDoesNotReachTheCoreThatIsStopped(t *testing.T) {
 // lockedCore is a core that answers one call while an installer's lock is there. The lock belongs to the account of the test.
 func lockedCore(t *testing.T, age time.Duration) (socket, lock string, answered <-chan error) {
 	t.Helper()
-	folder := t.TempDir()
+	folder := socketFolder(t)
 	socket, lock = filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -364,12 +379,96 @@ func TestALockThatStopsThisCallsCore(t *testing.T) {
 	}
 }
 
+// endsAtFirstWord ends a call that waits as soon as it says so.
+type endsAtFirstWord struct {
+	end func()
+	bytes.Buffer
+}
+
+func (w *endsAtFirstWord) Write(said []byte) (int, error) {
+	defer w.end()
+	return w.Buffer.Write(said) //nolint:wrapcheck // a buffer never fails
+}
+
+// TestAnotherAccountsUpdateHoldsWhatStartsAPhone is every command of the box's service beside another account's update, with this account's
+// own core up: only one that starts no phone reaches it. A command that nobody sorted yet waits.
+func TestAnotherAccountsUpdateHoldsWhatStartsAPhone(t *testing.T) {
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	verbs := []string{"a new verb"}
+	for verb := range catalog.Verbs {
+		if _, known := schema.CoreRoute(verb); known {
+			verbs = append(verbs, verb)
+		}
+	}
+	if len(verbs) < 40 {
+		t.Fatalf("the box's service answers %d commands", len(verbs))
+	}
+	through := map[string]bool{}
+	for _, verb := range verbs {
+		t.Run(verb, func(t *testing.T) {
+			socket, lock, answered := lockedCore(t, 0)
+			client := local.Client{Socket: socket, Switch: lock, Account: os.Getuid() + 1, Runs: func(context.Context) bool { return true }}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			call := tapCall()
+			call.Verb = wire.VerbName(verb)
+			told := &endsAtFirstWord{end: cancel}
+			if _, err := client.Call(ctx, call, nil, local.Streams{Stderr: told}, nil, nil); err == nil {
+				through[verb] = true
+				if serverErr := <-answered; serverErr != nil {
+					t.Error(serverErr)
+				}
+			} else if !strings.Contains(told.String(), "Frostline is updating") {
+				t.Errorf("waits without a reason: %q, %v", told, err)
+			}
+		})
+	}
+	for _, verb := range []string{"up", "test", "fork", "relaunch", "down", "device spawn", "state restore", "state clear", "app add", "a new verb"} {
+		if through[verb] {
+			t.Errorf("%s went on during the update", verb)
+		}
+	}
+	for _, verb := range []string{"look", "tap", "type", "swipe", "wait", "expect", "logs", "record", "status", "device list"} {
+		if !through[verb] {
+			t.Errorf("%s waited for another account's update", verb)
+		}
+	}
+	t.Logf("go on: %v", slices.Sorted(maps.Keys(through)))
+}
+
+// TestAnInstallerThatDiesWhileACallWaits is a call that came while the lock was young. Once no installer can hold it, and no core answers, the
+// call ends: nothing takes the lock away, and no core starts under it. MEASURED 12-23: it waited two minutes more.
+func TestAnInstallerThatDiesWhileACallWaits(t *testing.T) {
+	lock := filepath.Join(socketFolder(t), "core-switch.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now().Add(-2*time.Minute + time.Second)
+	if err := os.Chtimes(lock, since, since); err != nil {
+		t.Fatal(err)
+	}
+	client := local.Client{
+		Socket: filepath.Join(filepath.Dir(lock), "core.sock"), Switch: lock, Account: os.Getuid(),
+		Wake: func(context.Context) error { return errors.New("the unit's condition is not met") },
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	began := time.Now()
+	_, err := client.Call(ctx, tapCall(), nil, local.Streams{Stderr: io.Discard}, nil, nil)
+	if took := time.Since(began); !errors.Is(err, local.ErrSwitching) || took < 500*time.Millisecond || took > 5*time.Second {
+		t.Errorf("after %v: %v", took, err)
+	}
+}
+
 // TestTheWaitWakesTheNewCore is a switch that ended without the socket started: the call that waits starts it. Its channel for Ctrl-C is
 // closed, as after a front's own end, and that is no Ctrl-C.
 func TestTheWaitWakesTheNewCore(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	folder := t.TempDir()
+	folder := socketFolder(t)
 	socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -415,7 +514,7 @@ func TestAnUpdateCutsACallOff(t *testing.T) {
 		"output that nobody takes":       {account: os.Getuid(), lock: true, answer: wire.Out{B64: []byte("x")}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			folder := t.TempDir()
+			folder := socketFolder(t)
 			socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
 			listener, err := listenTestSocket(t.Context(), socket)
 			if err != nil {
@@ -470,7 +569,7 @@ func TestACallThatFailsUnderAnUpdateSaysSo(t *testing.T) {
 		"it failed beside another's own update": {account: os.Getuid() + 1, code: 20, lock: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			folder := t.TempDir()
+			folder := socketFolder(t)
 			socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
 			listener, err := listenTestSocket(t.Context(), socket)
 			if err != nil {
@@ -506,7 +605,7 @@ func TestACallThatFailsUnderAnUpdateSaysSo(t *testing.T) {
 func TestAnInterruptEndsTheWaitForTheNewCore(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	folder := t.TempDir()
+	folder := socketFolder(t)
 	lock := filepath.Join(folder, "core-switch.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -528,7 +627,7 @@ func TestAnInstallThatDidNotFinish(t *testing.T) {
 		"older than the start": {90 * time.Second, time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
-			folder := t.TempDir()
+			folder := socketFolder(t)
 			lock := filepath.Join(folder, "core-switch.lock")
 			if err := os.WriteFile(lock, nil, 0o600); err != nil {
 				t.Fatal(err)
