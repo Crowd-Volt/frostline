@@ -83,6 +83,49 @@ class DoneByOthers(unittest.TestCase):
             ([], ""),
         )
 
+    def test_a_command_that_reads_or_changes_is_told_only_when_it_changed(self) -> None:
+        for argv, told, more in (
+            ("device camera status", False, {}),
+            ("device camera off", True, {}),
+            ("device motion status", False, {}),
+            ("device motion rest", True, {}),
+            ("device bluetooth status", False, {}),
+            ("device bluetooth off", True, {}),
+            ("device keyboard list", False, {}),
+            ("device keyboard add de_DE", True, {}),
+            ("device conditions", False, {}),
+            ("device conditions list --deadline=9", False, {}),
+            ("device conditions off", True, {}),
+            ("device conditions --port=8080", True, {}),
+            ("device accessibility --deadline=9", False, {}),
+            ("device accessibility --contrast=on", True, {}),
+            ("device clipboard", False, {"types": ["public.text"], "text_bytes": 3}),
+            ("device clipboard", True, {"set": True, "bytes": 3}),
+            ("device spawn list", True, {}),
+            ("gc --yes", False, {}),
+        ):
+            with self.subTest(argv, told=told):
+                words = argv.split()
+                verb = words[0] if words[0] == "gc" else " ".join(words[:2])
+                rows, _ = self.said(row(1, argv, cmd=verb, ok=True, **more))
+                self.assertEqual([x["command"] for x in rows], [verb] if told else [])
+        rows, _ = self.said(row(1, "tap status", cmd="tap", ok=True))
+        self.assertEqual(len(rows), 1)  # a label, not a word of the command
+
+    def test_a_record_that_went_on_in_a_second_file_is_read_whole(self) -> None:
+        first = row(1, "device home", cmd="device home", ok=True) + "\n"
+        then = row(2, "tap Buy", cmd="tap", ok=True, injector="done") + "\n"
+        with tempfile.TemporaryDirectory() as run:
+            (Path(run) / "agent-calls.jsonl.1").write_text(first + then)
+            (Path(run) / "agent-calls.jsonl").write_text(
+                first + row(900, "tap Pay", cmd="tap", ok=True) + "\n"
+            )
+            rows = ft.done_by_others(run)
+        self.assertEqual(
+            [(x["t"][11:-1], x["command"]) for x in rows],
+            [("12:00:01", "device home"), ("12:00:02", "tap"), ("12:15:00", "tap")],
+        )
+
     def test_a_phone_used_by_hand_on_a_page_is_told(self) -> None:
         """MEASURED 12-23: the page takes hold of the phone before its first touch; its `live` call ends after the summary is made"""
         hold = "device hold --seconds=60 --owner=x"
@@ -162,6 +205,16 @@ class DoneByOthers(unittest.TestCase):
         """a reading command with a new name would be told as a change; the run's own `down` by a new reason too"""
         table = json.loads((TOOLS / "verbs.json").read_text())["operations"]
         self.assertEqual(sorted(ft.READS - set(table) - {"uitree", "wait"}), [])
+        reading = {
+            (name, word)
+            for name, op in table.items()
+            for arg in op.get("args") or ()
+            for word in set(arg.get("choices") or ()) & {"status", "list"}
+            if " " in name
+        }
+        said = {(name, word) for name, words in ft.READ_WORDS.items() for word in words}
+        self.assertEqual(sorted(reading - said), [])
+        self.assertEqual(sorted(set(ft.READ_WORDS) - set(table)), [])
         tree = ast.parse((TOOLS / "frostline_commands/lifecycle.py").read_text())
         self.assertIn(
             ft.OWN_DOWN,

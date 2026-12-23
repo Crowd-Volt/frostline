@@ -742,10 +742,32 @@ def _load_xctest(t: Mapping[str, Any], env: dict[str, str], app: Path) -> dict[s
 
 
 OWN_DOWN = 'test: the iteration is over'   # why _cmd_test's own `down` says it stops the phone
-# commands that only read: anything else that was done to a phone during a test may be why the test failed
+# commands that do nothing to a running phone: anything else that was done to it during a test may be why the test failed
 READS = frozenset(('look', 'uitree', 'scene', 'expect', 'wait', 'logs', 'autopsy', 'status', 'doctor', 'record', 'report', 'net status', 'net probe',
-                   'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device release', 'device ask', 'test'))
+                   'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device release', 'device ask', 'test', 'gc'))
+# and those that do only with these first words ('' = without any)
+READ_WORDS = {'device camera': ('status',), 'device motion': ('status',), 'device bluetooth': ('status',), 'device keyboard': ('list',),
+              'device conditions': ('', 'status', 'list'), 'device accessibility': ('',)}
 MAY_HAVE_LANDED = frozenset(('outcome-unknown', 'timeout', 'device-failed'))   # errors that do not say that nothing reached the phone
+
+
+def _only_read(verb: str, argv: list[Any], result: Mapping[str, Any]) -> bool:
+    if verb == 'device clipboard':   # its words are not in the record (calllog.go): a read says which types it found
+        return 'types' in result
+    words = [str(x) for x in argv[len(verb.split()):] if not str(x).startswith(('--deadline', '--json'))]
+    return verb in READS or (words[0] if words else '') in READ_WORDS.get(verb, ())
+
+
+def _calls(run: str | None) -> list[str]:
+    """the run's record of calls. A full one goes on in a new file, which begins with the old one's first line"""
+    lines: list[str] = []
+    for name in ('agent-calls.jsonl.1', 'agent-calls.jsonl') if run else ():
+        try:
+            more = (Path(str(run)) / name).read_text(errors='replace').splitlines()
+        except OSError:
+            continue
+        lines += more[1:] if lines and more[:1] == lines[:1] else more
+    return lines
 
 
 def done_by_others(run: str | None) -> list[dict[str, Any]]:
@@ -753,12 +775,8 @@ def done_by_others(run: str | None) -> list[dict[str, Any]]:
     that reached nothing is left out, and so is what a command said: a typed text is nobody's business here. Who uses the phone by hand
     on a page (`frostline view`) takes hold of it first, and again while they do: one row. The page's own call, `live`, ends after the
     phone, mostly too late for this; when it is there it says how many inputs came."""
-    try:
-        lines = (Path(run) / 'agent-calls.jsonl').read_text(errors='replace').splitlines() if run else []
-    except OSError:
-        return []
     rows: list[dict[str, Any]] = []
-    for line in lines:
+    for line in _calls(run):
         try:
             row = json.loads(line)
             argv, result = row['argv'], row['result']
@@ -771,7 +789,7 @@ def done_by_others(run: str | None) -> list[dict[str, Any]]:
             rows += [{'t': when, 'command': verb}] if landed and verb not in [x['command'] for x in rows] else []
         elif verb == 'live':
             rows += [{'t': when, 'command': verb, 'inputs': inputs}] if inputs else []
-        elif landed and verb not in READS and not verb.startswith('_') and not any(OWN_DOWN in str(x) for x in argv):
+        elif landed and not _only_read(verb, argv, result) and not verb.startswith('_') and not any(OWN_DOWN in str(x) for x in argv):
             rows.append({'t': when, 'command': verb})
     return rows
 
