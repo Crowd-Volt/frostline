@@ -353,13 +353,20 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	pending := h.ups.begin(string(c.Device), began)
 	defer h.ups.finish(pending, false)
+	prog := h.progress(c, args, started)
+	prepared := prog.busy(ctx, h.now)
+	defer prepared()
+	refuse := func(f *service.Failure) service.Reply { // printed on a clear line
+		prepared()
+		return h.refuseLaunch(c, "up", started, f)
+	}
 	queued := args.Queue != nil && *args.Queue > 0 // `--queue 0` waits in no line, as the launch reads it
 	if f := h.slotRoom(ctx, tgt, queued); f != nil {
-		return h.refuseLaunch(c, "up", started, f), nil
+		return refuse(f), nil
 	}
 	secrets, err := launchSecrets(c.LaunchSecrets)
 	if err != nil {
-		return h.refuseLaunch(c, "up", started, cliFail("usage", err.Error(), nil)), nil
+		return refuse(cliFail("usage", err.Error(), nil)), nil
 	}
 	spec := bootSpec(args)
 	// a script's or an agent's up (fork's and fl.each's included) replays the person's saved launch options and never replaces
@@ -368,17 +375,17 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if c.InputFile != nil {
 		path, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
 		if failed != nil {
-			return h.refuseLaunch(c, "up", started, failed), nil
+			return refuse(failed), nil
 		}
 		spec.AppPath = path
 	}
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
 	if h.ups.wasCancelled(pending) {
-		return h.refuseLaunch(c, "up", started, stoppedBeforeLaunch()), nil
+		return refuse(stoppedBeforeLaunch()), nil
 	}
 	claimed, launch, f := h.claimStarted(ctx, c, tgt.Device)
 	if f != nil {
-		return h.refuseLaunch(c, "up", started, f), nil
+		return refuse(f), nil
 	}
 	spec.Launch = launch // the claim's token, which only the core sets (no word of up's grammar carries it)
 
@@ -393,8 +400,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if h.Add != nil { // before the launch copies the app: an add that runs meanwhile no longer finds it unused (unused.go)
 		h.stampLaunch(ctx, h.Add.Store, "", deref(args.Target), spec.AppPath)
 	}
-	spec.Say = said(c)
+	if prog != nil {
+		spec.Say = prog.say
+	}
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
+	prepared()
 	if err == nil { // before a down that waits for this launch step reads the record
 		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
 		if h.Boost != nil { // a share device's boot (it decides; a device already running is left as it is)
@@ -406,7 +416,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
-		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
+		return refuse(failureOf(err)), nil
 	}
 	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
 	if begun.Done != nil {
@@ -437,7 +447,6 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if (tgt.Device == "auto" || tgt.Device == "") && key != soloKey {
 		tgt.Device = key
 	}
-	prog := h.progress(c, args)
 	if prog != nil {
 		prog.uncached = begun.Uncached
 	}
@@ -483,17 +492,8 @@ func (h *Up) afterLaunch(ctx context.Context, as ports.RunAs) {
 	}
 }
 
-// said passes on what the runtime says while it starts the launch: an up that waits in line has no record yet, so follow and its
-// progress line come only after that wait. nil, as progress, for a call that has no stderr or whose environment says no progress.
-func said(c *service.Request) func(line string) {
-	if c.Stderr == nil || c.Env["FROSTLINE_NO_PROGRESS"] != "" {
-		return nil
-	}
-	return func(line string) { _, _ = fmt.Fprintln(c.Stderr, line) }
-}
-
-// progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.
-func (h *Up) progress(c *service.Request, args *schema.UpArgs) *launchProgress {
+// progress is the call's view of its own wait since begun: nothing for a call that has no stderr or whose environment says no progress.
+func (h *Up) progress(c *service.Request, args *schema.UpArgs, begun time.Time) *launchProgress {
 	if c.Env["FROSTLINE_NO_PROGRESS"] != "" {
 		return nil
 	}
@@ -501,7 +501,7 @@ func (h *Up) progress(c *service.Request, args *schema.UpArgs) *launchProgress {
 	if name == "" {
 		name = filepath.Base(strings.TrimSuffix(deref(args.App), "/"))
 	}
-	return newLaunchProgress(c.Stderr, c.TTY.Stderr && c.Output != wire.OutputJSON, strings.TrimSuffix(name, ".app"), h.now())
+	return newLaunchProgress(c.Stderr, c.TTY.Stderr && c.Output != wire.OutputJSON, strings.TrimSuffix(name, ".app"), begun)
 }
 
 // record is the device's session record as the wait reads it.
