@@ -12,16 +12,19 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+
+	"frostline/schema"
 )
 
 const (
 	// MaxPNGBytes is the largest picture file that is decoded.
 	MaxPNGBytes = 8 << 20
-	// MaxPixels bounds a decoded picture: a phone at 3x is 3.2 million pixels.
-	MaxPixels = 4_500_000
-	maxWidth  = 4096
-	maxHeight = 8192
+	maxWidth    = 4096
+	maxHeight   = 8192
 )
+
+// MaxPixels bounds a decoded picture: the largest device's at --scale native. A picture above this is refused, not decoded.
+var MaxPixels = schema.MostPixels()
 
 var (
 	// ErrTooBig marks a picture above MaxPixels: it is refused, never decoded.
