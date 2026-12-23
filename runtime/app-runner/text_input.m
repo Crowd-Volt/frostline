@@ -318,6 +318,14 @@ static BOOL tree_extended(void) { return ax_runtime && [ax_runtime[@"enabled"] b
 
 static void ax_runtime_switch_on(void);
 
+#include "ax_saved_switch.h"
+/* Off for this app process whatever the device saved, where run.py writes it off (FROSTLINE_AX_START_OFF=1, accessibility_seed): a UI
+ * test run has the same lazy mode and needs the switch on from the start. */
+static void ax_runtime_saved_off(void) {
+    const char *asked = getenv("FROSTLINE_AX_START_OFF");
+    if (asked && !strcmp(asked, "1") && [ax_runtime[@"mode"] isEqual:@"lazy"]) ax_runtime[@"saved_on"] = @(fl_ax_saved_off());
+}
+
 static void ax_runtime_enable(void) {
     ax_runtime = [NSMutableDictionary dictionary];
     const char *config = getenv("FROSTLINE_AX_RUNTIME");
@@ -326,8 +334,8 @@ static void ax_runtime_enable(void) {
      * lab 4 L4-0130: "1" = at launch as before (axrt); "0" = never (noaxlazy); "bundles" = at the first tree read, with UIKit's
      * accessibility initialization (axlazy); unset or "lazy" (the default) = at the first tree read, switch only. The first read's
      * switch is saved in the device's preferences, so later launches loaded the bundles at launch. Since ax-launch-cost run.py
-     * writes it off at every launch in the default mode (accessibility_seed), and the lazy start runs after the first frame
-     * (ax_runtime_after_first_frame).
+     * writes it off at every boot in the default mode (accessibility_seed), each app process does so again for itself
+     * (ax_runtime_saved_off), and the lazy start runs after the first frame (ax_runtime_after_first_frame).
      * lab 4 L4-0132: the default (unset, "lazy", "bundles") is now the lazy form WITH the bundles; "switch" (variant axswitch) is
      * L4-0130's switch-only form. MEASURED, 2 scoreboards (30 apps, N = 4) with the bundles for every app, after L4-0131 (the
      * bounded AX walk and `back` on a named bar button): Kickstarter, MiniBlocks and NetNewsWire pass, which failed in L4-0130's
@@ -4636,6 +4644,7 @@ __attribute__((constructor)) static void frostline_text_input_install(void) {
     return;
 #endif
     ax_runtime_enable();   /* lab 3 0200: before UIKit initializes accessibility (see the tree comment) */
+    ax_runtime_saved_off();
     ax_runtime_after_first_frame();   /* ax-launch-cost */
     ax_host_ask_install();   /* np1 tab ids */
     fsc_start();   /* lab 2 t152: the hosted scene's client process (FROSTLINE_SCENE_CLIENT=0 = off) */
