@@ -99,6 +99,12 @@
     "digest": "4fdd94878cc58f17abb2db2059838f8ad21150918a3f780c3aefe000f3c9aba2"
    }
   },
+  "canon/stack/tools/frostline_commands/app_only.py": {
+   "offset": {
+    "count": 1,
+    "digest": "7c05dc733b5fe64aae5d28611b97bceed3ffc28d447d5895b7f8bfd5c60f1bf2"
+   }
+  },
   "canon/stack/tools/frostline_core.py": {
    "offset": {
     "count": 7,
@@ -281,8 +287,8 @@
     "digest": "6a8d4bfe00383030764b9387f7bba0aa35eefedd197fb163f1e77e3ca68eead1"
    },
    "version": {
-    "count": 1,
-    "digest": "24e9ceff3aa0c3072383fc480e13b1a7488c1cae72d92327f5e14719d3d84bb1"
+    "count": 2,
+    "digest": "6df2571c039409534fddcc18e4129a546ce62affac2bc4b7daf9688f1770abd5"
    }
   },
   "runtime/app-runner/ui_observer.m": {
@@ -1419,8 +1425,8 @@
   },
   "runtime/ui-runtime-inputs/dyld_cache.py": {
    "offset": {
-    "count": 13,
-    "digest": "bb1a3d0b845532f61df95c1763ac247da21c69dce86be1cfa43a5a1d470710db"
+    "count": 14,
+    "digest": "9f901f7c0e74cdf6c707a7dc5ec9cb78dae172201c149df3da700041f9205eb1"
    },
    "version": {
     "count": 1,
@@ -1489,6 +1495,12 @@
    "version": {
     "count": 4,
     "digest": "7373078cd8afd255334dd89fd5989615694a5932fa207d393f18d6217e9acead"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_dyld_cache_names_first.py": {
+   "offset": {
+    "count": 11,
+    "digest": "f91126b98d70d4b40d82c3f8d234c62eb9c4693224c7d8093c9a65bee18dd902"
    }
   },
   "runtime/ui-runtime-inputs/test_dyld_cache_trie.py": {

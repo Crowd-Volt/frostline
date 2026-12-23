@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     env: {PR_CHECK_PART: lint}
-    steps: &part   # every part: the same machine and the same tools, so no test skips for want of one
+    steps: &part   # every part: the same machine, and the tools its tests need, so no test skips for want of one
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -30,6 +30,10 @@ jobs:
           # clang-19 and llvm-19: the flmsl compile worker's tools (runtime/indium-metal/msl/flmslc.py); its tests run the real
           # preprocessor (test_flmsl_trust.HostileClang, PrecompiledPrelude). Without them the worker answers "transient".
           packages="zstd python3-pil python3-numpy bubblewrap strace clang-19 llvm-19"
+          case "$PR_CHECK_PART" in   # canon/ci/test_tools.py says what each is for, and refuses to run without it
+            python-*) packages+=" libnss3 libnspr4 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libdrm2 libxrandr2 libgbm1";;
+            msl) packages+=" llvm-19-dev libclang1-19 spirv-tools cmake ninja-build libvulkan-dev";;
+          esac
           sudo apt-get install -y -q --no-install-recommends $packages || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $packages; }
           pipx install ruff==0.17.5
           pipx install uv==0.11.32
@@ -89,12 +93,23 @@ jobs:
     env: {PR_CHECK_PART: python-2}
     steps: *part
     outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  python-3:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: python-3}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  msl:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: msl}
+    steps: *part
   check:
     # The one name main's protection requires. GitHub counts a required job that was skipped as passed, so this one always runs, and
     # pr_check.py passes it only when every part it knows is listed here and ended in exactly "success".
     name: lint + CLI unit tests
     if: always()
-    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, python-1, python-2]
+    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, python-1, python-2, python-3, msl]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:

@@ -14,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
+	"frostline/internal/events"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -22,7 +23,11 @@ import (
 // what `devices` answered, with what `ps` told of each live device added to its row (age_s, remaining_s, processes, pids,
 // supervisor_pid, forwards) and its status: nothing moved, so what polls the reply keeps working. The leftover processes of ended
 // sessions are no part of it: `doctor` names them.
-type Devices struct{ Reads }
+type Devices struct {
+	// Line is the ups that wait in line, which have no session record yet; nil is none.
+	Line *Line
+	Reads
+}
 
 // ListTypes is `device types`: the supported device types and their screen sizes.
 func (h *Devices) ListTypes(_ context.Context, c *service.Request) (service.Reply, error) {
@@ -88,6 +93,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	}
 	if len(background) > 0 {
 		res["background"] = background
+	}
+	if waiting := h.Line.rows(c, h.now(), events.Runs); len(waiting) > 0 { // no rows of `devices`: they are no devices yet
+		res["waiting"] = waiting
 	}
 	if len(kills) > 0 { // the plain list has no row for these, so it names them
 		res["memory_kills"] = kills
@@ -483,6 +491,7 @@ func deviceLines(res map[string]any) []string {
 	if len(rows) > 1 {
 		lines = append(lines, columns(rows)...)
 	}
+	lines = append(lines, waitingLines(res)...)
 	if nl, ok := res["not_listed"].(string); ok {
 		lines = append(lines, "  "+nl)
 	}

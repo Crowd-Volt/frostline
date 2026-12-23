@@ -5,7 +5,8 @@ install.
 
 **For your own app you also need its arm64 iOS simulator build**, and only Xcode makes one, on a Mac or a macOS CI runner. If you
 have none yet, start with [step 4](#4-your-app): the install downloads 9 GB and cannot make it for you. Without a build, the
-Settings app and our sample app still run.
+Settings app and our sample app still run. An Expo project without native code of its own needs no build
+([Expo Go](react-native.md#expo-go-no-build), newer than release 0.2.0).
 
 - [1. Get a machine](#1-get-a-machine)
 - [2. Install](#2-install)
@@ -69,6 +70,8 @@ cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#
 `frostline wait --for cache-ready` waits for it.
 
 ## 4. Your app
+
+An Expo project may need no build: [Expo Go](react-native.md#expo-go-no-build). For any other app:
 
 Build it for the arm64 iOS simulator on a Mac, and copy the `.app` (or a `.zip` or `.tar.gz` of it) to the box:
 

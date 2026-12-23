@@ -19,6 +19,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/domain/typing"
 	"frostline/ports"
 )
@@ -150,8 +151,8 @@ func (t *typed) values(ctx context.Context, key string, pid int) (*typing.Values
 	return typing.ValuesOf(tree.Nodes), true
 }
 
-// classify says whether the focused field is secure: true, false when focus is proved and every visible field of its class in
-// a whole tree is not, else "unknown". A recipe keeps literal text only for false.
+// classify says whether the focused field is secure: true, false when focus is proved and every visible field of its class is
+// not, else "unknown". A recipe keeps literal text only for false.
 func (t *typed) classify(ctx context.Context, held *focus) any {
 	if bool(held.Secure) || bool(held.IsSecure) {
 		return true
@@ -164,35 +165,47 @@ func (t *typed) classify(ctx context.Context, held *focus) any {
 		return true
 	}
 	proved := held.Status == "ok" && (bool(held.First) || class != "")
-	tree, err := t.typist.Tree(ctx, "all noweb", 0, true)
-	if err != nil || tree.Truncated {
+	// What the screen shows answers for nearly every field, and no table builds a row for it. That read leaves out a field with
+	// no text, name or placeholder, so its "not secure" counts only when it lists the focused field itself; else the whole tree.
+	tree, err := t.typist.Tree(ctx, "noax noweb", 0, true)
+	if err == nil && !tree.Truncated {
+		switch found := fieldsOf(tree.Nodes, class); {
+		case found.secure:
+			return true
+		case found.focused && proved:
+			return false
+		}
+	}
+	if tree, err = t.typist.Tree(ctx, "all noweb", 0, true); err != nil || tree.Truncated {
 		return "unknown"
 	}
-	var matched, secure, seen bool
-	for i := range tree.Nodes {
-		n := &tree.Nodes[i]
-		if n.Visible != nil && !*n.Visible || n.Synthetic != "" {
-			continue
-		}
-		if !isField(n.Field, n.Secure, n.IsSecure, n.Class) {
-			continue
-		}
-		seen = true
-		if class != "" && n.Class != class {
-			continue
-		}
-		matched = true
-		secure = secure || n.Secure || n.IsSecure || strings.Contains(strings.ToLower(n.Class), "secure")
-	}
-	switch {
-	case !seen || !matched:
+	switch found := fieldsOf(tree.Nodes, class); {
+	case !found.matched:
 		return "unknown"
-	case secure:
+	case found.secure:
 		return true
 	case proved:
 		return false
 	}
 	return "unknown"
+}
+
+// classFields is what a tree says about its visible fields of one class (of every class when it is empty): whether there is one,
+// whether one is secure, and whether one is marked as the field that has focus.
+type classFields struct{ matched, secure, focused bool }
+
+func fieldsOf(nodes []observe.Node, class string) classFields {
+	var out classFields
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Visible != nil && !*n.Visible || n.Synthetic != "" || !isFieldNode(n) || class != "" && n.Class != class {
+			continue
+		}
+		out.matched = true
+		out.secure = out.secure || n.Secure || n.IsSecure || strings.Contains(strings.ToLower(n.Class), "secure")
+		out.focused = out.focused || typing.HoldsFocus(n)
+	}
+	return out
 }
 
 func isField(field, secure, isSecure bool, class string) bool {

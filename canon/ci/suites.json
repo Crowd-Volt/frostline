@@ -1,5 +1,5 @@
 {
- "_doc": "The suites and lint roots canon/ci/pr_check.py runs in this tree. Written by canon/ci/export.py from the source tree's file: only the public section.",
+ "_doc": "What canon/ci/pr_check.py runs in this tree. suites: folders whose tests/ holds test_*.py files; flat: the suites (each also in suites) whose test_*.py files lie in the folder itself, next to the code; lint_roots: what Ruff reads; go_lint_modules: the Go modules beside canon/go that canon/go/tools/check.py lints, as folders under canon/; elsewhere: every other folder or file with a test's name, with what runs it or why nothing here can. A folder with tests that is named in none of them fails canon/ci/tests/test_suites_file.py. canon/ci/expected_skips.json is the same for single tests: every skip that is allowed, and why.",
  "public": {
   "go_lint_modules": [
    "stack/tools/resident-worker",
@@ -15,7 +15,38 @@
    "canon/stack/tools",
    "canon/stack/scoreboard/tools",
    "canon/stack/runner",
-   "canon/ci"
-  ]
+   "canon/stack/runtimes",
+   "canon/ci",
+   "review",
+   "runtime/arm-bootstrap",
+   "runtime/arm-display",
+   "runtime/arm-hello",
+   "runtime/arm-iohid-transport",
+   "runtime/arm-keyboard-service",
+   "runtime/indium-metal/census",
+   "runtime/indium-metal/msl",
+   "runtime/ui-runtime-inputs"
+  ],
+  "flat": [
+   "runtime/indium-metal/census",
+   "runtime/ui-runtime-inputs"
+  ],
+  "elsewhere": {
+   "canon/go": "every package: the Go gate (canon/go/tools/check.py), in the go parts",
+   "canon/stack/tools/resident-worker": "canon/stack/tools/tests/test_resident_worker_go.py runs go test there",
+   "canon/stack/tools/goru-worker": "its build.sh runs them, in the go-rest part",
+   "canon/darling/tests": "NOT RUN HERE: each needs a Darling source tree with our patches in it, or a built core and Apple's runtime. A core's build runs them: canon/darling/build_canon3.py runs run_host_probes.sh before it builds, and core_record.py runs run_guest_probes.py and run_dserver_safety_test.sh on what was built",
+   "canon/darling/tests/run_dserver_dead_client_test.sh": "RUN BY NOTHING: needs a built arm64 darlingserver, and no build of a core calls it. By hand: run_dserver_dead_client_test.sh DARLINGSERVER",
+   "canon/darling/tests/dserver_dead_client_test.c": "RUN BY NOTHING: run_dserver_dead_client_test.sh beside it builds it (see that line)",
+   "review/edge": "review/tests/test_edge.py runs go vet and go test there",
+   "review/canvas/tests": "review/tests/test_node.py runs node --test on them",
+   "review/live/scene/tools": "review/tests/test_node.py runs node --test on them",
+   "runtime/arm-iohid-transport/tests/codec_payload_test.c": "test_host_c.py beside it builds and runs it",
+   "runtime/arm-iohid-transport/tests/open_policy_test.c": "test_host_c.py beside it builds and runs it",
+   "runtime/arm-iohid-transport/tests/ring_test.c": "test_host_c.py beside it builds and runs it",
+   "runtime/arm-keyboard-service/keyboard_store_test.c": "tests/test_keyboard_store.py builds and runs it",
+   "canon/ci/test_tools.py": "no test: it brings the tools the suites need",
+   "canon/stack/tools/frostline_test.py": "no test: it is `frostline test`"
+  }
  }
 }

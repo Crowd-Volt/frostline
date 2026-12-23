@@ -163,7 +163,8 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   after what starting devices and the shared-cache build still need. On 8 CPUs and 31 GiB with ParityLab and Bluesky looping,
   that is 12 devices, where step p95 is 1.2x that of 8 devices (14: 1.3x). Idle and paused devices ask no CPU. An `up` held
   by your devices' CPU or the start pace waits in line (600 s, or `up --queue S`, at most 1800), then is refused `full` saying
-  what held it and how long it waited; short memory, or the admin's `FROSTLINE_MAX_DEVICES=N` (at most N devices), refuses
+  what held it and how long it waited. It says that it waits, and for what, after 2 s, and `device list` names it under
+  `waiting`; short memory, or the admin's `FROSTLINE_MAX_DEVICES=N` (at most N devices), refuses
   `full` at once and lists the holders. The CPU pressure reads the whole box, so any heavy process on it, any account's, can
   raise it: pressure alone (your devices' demand under the knee) makes an `up` wait at most 60 s, then it starts with a
   one-line warning naming the pressure; it never refuses. If the core does not answer, `up` waits and asks again, then

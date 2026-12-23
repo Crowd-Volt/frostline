@@ -86,6 +86,12 @@ func together(a, b []float64) bool {
 	return len(a) == 2 && len(b) == 2 && max(a[0]-b[0], b[0]-a[0]) <= sameCentre && max(a[1]-b[1], b[1]-a[1]) <= sameCentre
 }
 
+// HoldsFocus reports whether the observer marked this native text input as the one that has focus.
+func HoldsFocus(node *observe.Node) bool {
+	_, focused := viewOf(node)
+	return focused
+}
+
 // FocusAt says where a read's focus marks put the focus, as to the input of view; with FocusElsewhere, also the marked one.
 func FocusAt(nodes []observe.Node, view int64) (FocusPlace, *observe.Node) {
 	var other *observe.Node
