@@ -107,6 +107,17 @@ class InputNoWindowTest(unittest.TestCase):
             status["status"] = "no-window"
             self.assertFalse(ports.key(1))  # one arrived: the caller tells how many
 
+    def test_a_test_that_holds_its_finger_is_named(self) -> None:
+        with self.assertRaises(fl.Fail) as e:
+            self.send("finger-down", "finger-down")
+        self.assertEqual(e.exception.kind, "busy")
+        self.assertIn("a UI test holds its finger", str(e.exception))
+        with mock.patch.object(fl, "plan_text_keys", lambda keys: keys):
+            with self.assertRaises(fl.Fail) as e:
+                self.typed("finger-down")
+            self.assertEqual(e.exception.kind, "busy")
+            self.assertEqual(self.typed("done", "finger-down")["confirmed_chars"], 1)
+
     def test_a_window_that_came_meanwhile_takes_the_second_try(self) -> None:
         self.assertEqual(self.send("no-window", "done")[1]["status"], "done")
 
