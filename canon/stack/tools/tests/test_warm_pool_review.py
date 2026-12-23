@@ -54,7 +54,7 @@ def box_ns(
         APPS=box.root / "apps",
         R=box.root / "R",
         host_timezone=lambda: "Europe/Paris",
-        _capacity_why=lambda b, held, *_: None,
+        _capacity_why=lambda b, held, *_, **_kw: None,
         _me=lambda: over.get("CALLER"),
         _next_down=lambda h: "down",
         GATED=False,
@@ -105,7 +105,7 @@ class P1CapacityCrossMember(unittest.TestCase):
         ns = box_ns(self, box, MULTI=True, CALLER="bob", _standby_stop=None)
         pool_standby(box, "a-2", "alice-manual", 10, owner="alice", pool=False)
         pool_standby(box, "a-3", "alice-pool", 20, owner="alice")
-        ns["_capacity_why"] = lambda b, held, *_: "full"
+        ns["_capacity_why"] = lambda b, held, *_, **_kw: "full"
         t0 = time.time()
         ns["time"] = SimpleNamespace(
             time=lambda: (
@@ -151,7 +151,7 @@ class P1CapacityCrossMember(unittest.TestCase):
         ns = box_ns(self, box, device_budget=lambda uncached=False: {"max_devices": 8})
         ns["_holders"] = lambda: [{"device": "a-2", "pool": True}]
         asked = []
-        ns["_pool_evict_for_capacity"] = lambda why: asked.append(why) or 1
+        ns["_pool_evict_for_capacity"] = lambda why, *_: asked.append(why) or 1
         ns["_arbiter_status"] = lambda: {
             "free": False,
             "why": "m already runs 2 devices, the limit",
@@ -185,7 +185,7 @@ class P1CapacityCrossMember(unittest.TestCase):
         pool_standby(box, "a-2", "p-old", 10)
         calls = []
 
-        def cap(b: Record, held: list[Record], *_: object) -> str | None:
+        def cap(b: Record, held: list[Record], *_: object, **_kw: object) -> str | None:
             calls.append(1)
             box.alive.discard("p-old")  # its supervisor yielded
             return None
@@ -209,8 +209,8 @@ class P1CapacityCrossMember(unittest.TestCase):
             {"device": "a-9", "owner": "carol", "app": "X"},
             {"device": "a-2", "owner": "alice", "pool": True},
         ]
-        ns["_capacity_why"] = lambda b, held, *_: "full"
-        ns["_pool_evict_for_capacity"] = lambda why: 1
+        ns["_capacity_why"] = lambda b, held, *_, **_kw: "full"
+        ns["_pool_evict_for_capacity"] = lambda why, *_: 1
         with self.assertRaises(Fail) as cm:
             ns["capacity_check"]()
         text = json.dumps(cm.exception.extra, default=str)

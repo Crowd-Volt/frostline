@@ -4,6 +4,7 @@ the session file it rewrites). Run: python3 -m unittest canon/stack/tools/tests/
 import ctypes
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -232,6 +233,30 @@ class CapacityRefusal(_Fl):
             self.assertIsNone(b['admit'])
             self.FL.capacity_check()
         self.assertEqual(self.asked, [{'for_device': self.FL.DEVICE, 'bundle': 'org.example.app', 'build': 'a' * 64}, {'for_device': self.FL.DEVICE}])
+
+    def test_an_up_in_line_is_judged_by_its_app(self) -> None:
+        """2026-12-23: the line asked with no app, so the 29th device of an app known to take 0.5 GiB was refused as one of 1.5 GiB"""
+        from frostline_commands.up_effects import app_in_line
+        app = Path(self.td.name) / 'Any.app'
+        app.mkdir()
+        host, a = mock.Mock(H=self.FL.H), mock.Mock(app=str(app), xct=None)
+        self.assertIsNone(app_in_line(a, host))   # no Info.plist: priced as an unknown app; staging says what is wrong with it
+        (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.example.app'}))
+        with self.admit('cpu', None), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), \
+                mock.patch.object(self.FL.time, 'sleep'):
+            self.FL.admit_wait(app_in_line(a, host))
+            self.FL.admit_wait(app_in_line(mock.Mock(app=None, xct={'bundle_id': 'org.example.test', 'receipt_sha256': 'b' * 64}), host))
+            self.FL.admit_wait(app_in_line(mock.Mock(app=None, xct=None), host))
+        line = {'for_device': self.FL.DEVICE, 'hold': True}
+        self.assertEqual(self.asked, [{**line, 'bundle': 'org.example.app'}] * 2 + [{**line, 'bundle': 'org.example.test', 'build': 'b' * 64}, line])
+
+    def test_a_free_standby_yields_only_when_the_app_itself_does_not_fit(self) -> None:
+        held = self.sessions(2)
+        held[0][1]['standby'] = {'state': 'free'}
+        with self.admit(None), mock.patch.object(self.FL, '_sessions_reserving', lambda: held), mock.patch.object(self.FL, '_free_standby', lambda x: 'standby' in x), \
+                mock.patch.object(self.FL, '_pool_evict_for_capacity', side_effect=AssertionError('stopped')):
+            self.FL.capacity_check(app={'bundle_id': 'org.example.app'}, uncached=True)
+        self.assertEqual({(x.get('bundle'), x.get('uncached')) for x in self.asked}, {('org.example.app', True)})
 
     def test_memory_and_the_count_refuse_at_once_with_holders(self) -> None:
         for reason in ('memory', 'devices'):
@@ -528,7 +553,7 @@ class CapacityRefusal(_Fl):
     def test_checked_in_up_before_and_under_the_cpu_lock(self):
         src = (TOOLS / 'frostline_commands/up_effects.py').read_text()
         # lab 3 v197: the early check may stop warm-pool standbys first; the one under CPUS.lock never does
-        self.assertRegex(src, r'(?s)host\.admit_wait\(.{0,200}?evict=not getattr\(a, "standby", False\)')
+        self.assertRegex(src, r'(?s)host\.admit_wait\([^\n]*\n\s*app_in_line\(a, host\),.{0,200}?evict=not getattr\(a, "standby", False\)')
         lock = src.index("fcntl.LOCK_EX", src.index("cpu_fd = os.open"))
         self.assertLess(src.index("host.admit_wait("), lock)   # the line is waited in before the count's lock, never under it
         cap = src.index("evict=False", lock)

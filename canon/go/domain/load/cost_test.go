@@ -48,6 +48,29 @@ func TestIdleMinutesDoNotLowerTheActiveCost(t *testing.T) {
 	}
 }
 
+// An app that waits on its start screen is not learned as a small one: idle minutes raise the memory figure and never lower it.
+func TestIdleMinutesOnlyRaiseTheMemory(t *testing.T) {
+	key, f := Key{Bundle: "a", Build: "1"}, Figures{}
+	for range 120 {
+		f = f.Observe(Observation{Cores: 0.01, AnonBytes: 300 << 20})
+	}
+	if p := Predict(key, f, Basis{}); f.AnonN != 0 || p.AnonBytes != int64(AnonPrior) {
+		t.Fatalf("two hours on the start screen: %+v from %+v", p, f)
+	}
+	for range 10 {
+		f = f.Observe(Observation{Cores: 0.5, AnonBytes: 1200 << 20, Active: true})
+	}
+	for range 120 {
+		f = f.Observe(Observation{Cores: 0.01, AnonBytes: 300 << 20})
+	}
+	if f.AnonN != 10 || !near(f.AnonBytes, 1200<<20, 1) {
+		t.Fatalf("idle minutes lowered it: %+v", f)
+	}
+	if f = f.Observe(Observation{Cores: 0.01, AnonBytes: 2400 << 20}); f.AnonN != 11 || f.AnonBytes <= 1200<<20 {
+		t.Fatalf("an idle device that holds more was not learned: %+v", f)
+	}
+}
+
 // A new build starts from the previous build's figures at half their samples (here 40 samples count as 2*PriorWeight = 4).
 func TestANewBuildStartsFromThePreviousBuild(t *testing.T) {
 	prev := Figures{ActiveCores: 0.40, ActiveN: 40, AnonBytes: 600 << 20, AnonN: 40}

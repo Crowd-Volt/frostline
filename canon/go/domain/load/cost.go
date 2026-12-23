@@ -52,7 +52,9 @@ type Observation struct {
 	Active    bool
 }
 
-// Observe adds one minute to the figures.
+// Observe adds one minute to the figures. Memory is learned from the minutes in which the app did something: a device that waits on
+// its start screen says little about what the app takes in use, so an idle minute only ever raises the figure, and an app that never
+// did anything stays at the prior.
 func (f Figures) Observe(o Observation) Figures {
 	if o.Active {
 		f.ActiveN++
@@ -61,7 +63,7 @@ func (f Figures) Observe(o Observation) Figures {
 		f.IdleN++
 		f.IdleCores = ewma(f.IdleCores, o.Cores, f.IdleN)
 	}
-	if o.AnonBytes > 0 {
+	if o.AnonBytes > 0 && (o.Active || f.AnonN > 0 && float64(o.AnonBytes) > f.AnonBytes) {
 		f.AnonN++
 		f.AnonBytes = ewma(f.AnonBytes, float64(o.AnonBytes), f.AnonN)
 	}

@@ -82,7 +82,7 @@ func TestTheTrackerLearnsAMinuteAskedNotJustUsed(t *testing.T) {
 	b.usage(unitC, 600_000) // 0.01 core: an idle minute
 	tr.Tick(t.Context())
 	cached := load.Key{Bundle: "dev.frostline.parity.lab", Build: buildA()}
-	if g := book.rows[cached]; g.IdleN != 1 || g.ActiveN != 0 || g.AnonBytes != 100 {
+	if g := book.rows[cached]; g.IdleN != 1 || g.ActiveN != 0 || g.AnonN != 0 {
 		t.Fatalf("the cached device's idle minute: %+v (rows %+v)", g, book.rows)
 	}
 }
@@ -140,6 +140,26 @@ func TestAnnotatedDevicesDriveTheDemand(t *testing.T) {
 	r := load.Assess(&s)
 	if r.ActiveN != 1 || r.DemandCores != u.Predicted.DemandCores || r.DemandCores >= load.ActivePrior {
 		t.Fatalf("demand %v from prediction %+v", r.DemandCores, u.Predicted)
+	}
+}
+
+// A key without a build is priced as the app's newest build: its own figures, scaled while there is no shared cache. An app the book
+// does not know, and a build that is no digest, stay at the prior.
+func TestAnAppWithNoBuildNamedIsPricedAsItsNewest(t *testing.T) {
+	newest := load.Key{Bundle: "a.b", Build: strings.Repeat("b", 64)}
+	book := &memBook{rows: map[load.Key]load.Figures{newest: {ActiveCores: 0.40, ActiveN: 98, AnonBytes: 500 << 20, AnonN: 98}}}
+	tr := &CostTracker{Book: book}
+	exact, asked := tr.Price(t.Context(), newest), tr.Price(t.Context(), load.Key{Bundle: "a.b"})
+	if asked != exact || asked.Source != load.FromApp || asked.AnonBytes > 600<<20 {
+		t.Fatalf("no build named: %+v, the newest build: %+v", asked, exact)
+	}
+	if p := tr.Price(t.Context(), load.Key{Bundle: "a.b", Uncached: true}); p.Source != load.FromCached || p.AnonBytes < 3*500<<20 {
+		t.Fatalf("without the shared cache: %+v", p)
+	}
+	for _, k := range []load.Key{{Bundle: "a.c"}, {}, {Bundle: "a.b", Build: "x"}, {Bundle: "../a.b"}} {
+		if p := tr.Price(t.Context(), k); p.Source != load.FromPrior || p.AnonBytes != int64(load.AnonPrior) {
+			t.Fatalf("%+v: %+v", k, p)
+		}
 	}
 }
 

@@ -248,7 +248,7 @@ class Box:
             _session_device=lambda key: key,
             SS=SS,
             _mem_available_gb=lambda: 20.0,
-            device_budget=lambda: {"max_devices": box.max_devices},
+            device_budget=lambda uncached=False: {"max_devices": box.max_devices},
             _holders=lambda: list(box.holders),
             USERS=SimpleNamespace(read_owner=lambda d: None),
             parser=None,
@@ -264,8 +264,11 @@ class Box:
             _device_trust_roots=lambda: None,
             _pool_cgroup_headroom_gb=lambda: None,
             GATED=False,
-            H=SimpleNamespace(launch_settings=lambda app: {}),
-            _capacity_why=lambda b, held: None,
+            H=SimpleNamespace(
+                launch_settings=lambda app: {},
+                app_info=lambda app: {"bundle_id": "org.example.app"},
+            ),
+            _capacity_why=lambda b, held, *_, **_kw: None,
             _resolve_caller_app=lambda a, name: str(self.app),
         )
         fakes.update(over)
@@ -1032,16 +1035,17 @@ class Refill(unittest.TestCase):
         ns = self.box.ns(parser=None, launch_up=None)
         self.box.line = {"reason": "pressure", "why": "psi"}
         self.assertEqual(
-            [ns["_pool_line_why"](s) for s in (0.0, 59.0, 60.0)], ["psi", "psi", None]
+            [ns["_pool_line_why"](s, "x.app") for s in (0.0, 59.0, 60.0)],
+            ["psi", "psi", None],
         )
         self.box.line = {"reason": "cpu", "why": "over the knee"}
-        self.assertEqual(ns["_pool_line_why"](90.0), "over the knee")
+        self.assertEqual(ns["_pool_line_why"](90.0, "x.app"), "over the knee")
         fd = os.open(self.box.state / "LAUNCH.lock", os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         # `up --device auto` took the device and stands in line itself
         fcntl.flock(fd, fcntl.LOCK_EX)
         self.box.line = None
-        self.assertIn("another launch", ns["_pool_line_why"](5.0))
+        self.assertIn("another launch", ns["_pool_line_why"](5.0, "x.app"))
         fcntl.flock(fd, fcntl.LOCK_UN)
         self.box.line = {"reason": "cpu", "why": "over the knee"}
         ns = self.box.ns(parser=None, launch_up=None)
@@ -1050,6 +1054,19 @@ class Refill(unittest.TestCase):
         self.assertIn("too old", out["why"])
         self.assertEqual(out["waited_for"], "over the knee")
         self.assertFalse((self.box.state / "pool-refill.json").exists())
+
+    def test_a_standby_in_line_names_its_app(self) -> None:
+        asked: list[Record] = []
+        ns = self.box.ns(
+            parser=None,
+            launch_up=None,
+            capacity_check=lambda **kw: asked.append(kw) or {"admit": None},
+        )
+        ns["_pool_line_why"](0.0, "x.app")
+        self.assertEqual(asked[0]["app"], {"bundle_id": "org.example.app"})
+        ns["H"].app_info = lambda app: None  # a copy that cannot be read
+        ns["_pool_line_why"](0.0, "x.app")
+        self.assertIsNone(asked[1]["app"])
 
     def test_no_room_at_all_ends_the_refill_and_its_request(self) -> None:
         def full(**_kw: object) -> Record:
@@ -1127,7 +1144,7 @@ class Capacity(unittest.TestCase):
     def test_a_full_box_asks_the_pool_standbys_to_yield(self) -> None:
         """v198 (REVIEW-1266 P1-1): no stop marker is written for another device; the oldest pool standby's supervisor yields"""
         box = Box(self, device="a-1")
-        ns = box.ns(_capacity_why=lambda b, held: None)
+        ns = box.ns(_capacity_why=lambda b, held, *_, **_kw: None)
         ns["_pool_reclaim_path"] = lambda: box.agent / "devices" / "pool-reclaim.json"
         box.put(
             {
@@ -1147,8 +1164,17 @@ class Capacity(unittest.TestCase):
             },
             device="a-1",
         )
-        ns["_capacity_why"] = lambda b, held: box.alive.discard("sb-old")  # it yielded
-        self.assertEqual(ns["_pool_evict_for_capacity"]("full"), 1)
+        asked = []
+
+        def room(_b: Record, _held: list[Record], app: object, **_kw: object) -> None:
+            asked.append(app)
+            box.alive.discard("sb-old")  # it yielded
+
+        ns["_capacity_why"] = room
+        app = {"bundle_id": "org.example.app"}
+        self.assertEqual(ns["_pool_evict_for_capacity"]("full", app), 1)
+        # what one yield freed is judged for the up's own app, or a light app would end more standbys than it needs
+        self.assertEqual(asked, [app])
         self.assertEqual(box.stops, [])
         self.assertEqual(
             json.loads((box.agent / "devices" / "pool-reclaim.json").read_text())[

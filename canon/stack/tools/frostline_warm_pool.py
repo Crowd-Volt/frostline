@@ -1358,15 +1358,25 @@ def _proc_start_wall(fl: ModuleType, pid: str | int = "self") -> float | None:
         return None
 
 
-def _pool_line_why(fl: ModuleType, waited: float) -> str | None:
+def _pool_line_why(fl: ModuleType, waited: float, app: str) -> str | None:
     """one ask for a place in the box's line (kept until the standby's session is written): why a standby waits, None: it starts.
     As an up, it waits for the box's CPU pressure alone at most PRESSURE_WAIT_S. While somebody holds the device (an up that took
-    it as `--device auto`, or the ended session in its last moment, which is waited out) it asks for no place."""
+    it as `--device auto`, or the ended session in its last moment, which is waited out) it asks for no place. It names its app, as an
+    up in line does: unnamed it would be priced as an app never seen."""
     held_fd = fl._pool_lock(fl.LAUNCH_LOCK, 1.0 if waited < 1 else 0)
     if held_fd is None:
         return "another launch holds the device"
     os.close(held_fd)
-    budget = fl.capacity_check(evict=False, hold=True, line=True) or {}
+    bundle = (fl.H.app_info(app) or {}).get("bundle_id")
+    budget = (
+        fl.capacity_check(
+            evict=False,
+            app={"bundle_id": bundle} if bundle else None,
+            hold=True,
+            line=True,
+        )
+        or {}
+    )
     held = budget.get("admit")
     if not held or (held["reason"] == "pressure" and waited >= fl.PRESSURE_WAIT_S):
         return None
@@ -1418,7 +1428,7 @@ def _pool_refill_once(
                     fl._pool_cancel_request()  # a skip withdraws its own request: none outlives its refill (pool.py)
                 return {"ok": True, "refilled": False, "why": why, "device": fl.DEVICE}
             try:
-                in_line = fl._pool_line_why(waited)
+                in_line = fl._pool_line_why(waited, req["app"])
             except BaseException:
                 # no room at all: the refill ends here, and so does its request
                 fl._pool_cancel_request()
@@ -1540,11 +1550,13 @@ def _pool_reclaim_path(fl: ModuleType) -> Path:
     return fl.AGENT_ROOT / "devices" / "pool-reclaim.json"
 
 
-def _pool_evict_for_capacity(fl: ModuleType, why: str) -> int:
+def _pool_evict_for_capacity(
+    fl: ModuleType, why: str, app: Record | None = None, uncached: bool = False
+) -> int:
     """a real up found the box full: ask the host's free pool standbys to yield and wait (up to 20 s) for room. Each standby's
     own supervisor ends it (_pool_should_yield: the oldest free pool standby first, one at a time); this launch never stops,
     names or learns another device's standby, and a member's own `up --standby` never yields (lab 3 v198, REVIEW-1266 P1-1).
-    A solo up (root 12-13) waits for every free pool standby to end instead of for room. Returns how many pool standbys went away while it waited."""
+    A solo up (root 12-13) waits for every free pool standby to end instead of for room. Room is asked for APP, the up's own. Returns how many pool standbys went away while it waited."""
 
     def free() -> set[str]:
         return {
@@ -1565,7 +1577,7 @@ def _pool_evict_for_capacity(fl: ModuleType, why: str) -> int:
             os.replace(tmp, fl._pool_reclaim_path())
             asked = time.time()
         time.sleep(0.2)
-        if not (free() if fl.DEVICE is None else fl._room_why()):
+        if not (free() if fl.DEVICE is None else fl._room_why(app, uncached)):
             break
     return len(before - free())
 

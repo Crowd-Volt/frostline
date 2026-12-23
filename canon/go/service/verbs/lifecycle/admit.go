@@ -208,8 +208,11 @@ func (h *Admit) judge(ctx context.Context, a *admitAsk, read func([]load.Unit) (
 // account's start slots and cores for good); one in launch-pending is returned by name so a wait can say so.
 func (h *Admit) want(ctx context.Context, args *schema.InternalAdmitArgs, s *load.Sample, mine []*stored, now time.Time) (load.Want, []string) {
 	key := load.Key{}
-	if args != nil && args.Bundle != nil && args.Build != nil {
-		key.Bundle, key.Build = *args.Bundle, *args.Build
+	if args != nil && args.Bundle != nil {
+		key.Bundle = *args.Bundle
+		if args.Build != nil { // an up in line knows the app and not yet its build
+			key.Build = *args.Build
+		}
 	}
 	if args != nil && args.Uncached != nil && *args.Uncached {
 		key.Uncached = true // up says so: an opt-in runtime (up --runtime) has no shared cache

@@ -217,12 +217,16 @@ func (t *CostTracker) Annotate(ctx context.Context, s *load.Sample) {
 	}
 }
 
-// Price is what one active device of key costs, from the book (the prior for a key it has never seen, or an ill-formed one).
+// Price is what one active device of key costs, from the book (the prior for a key it has never seen, or an ill-formed one). A key
+// that names no build is the app's newest one in the book.
 func (t *CostTracker) Price(ctx context.Context, key load.Key) load.Prediction {
-	if !costBundleRE.MatchString(key.Bundle) || !costBuildRE.MatchString(key.Build) {
+	if !costBundleRE.MatchString(key.Bundle) || key.Build != "" && !costBuildRE.MatchString(key.Build) {
 		return load.Predict(key, load.Figures{}, load.Basis{})
 	}
 	kept, _ := t.Book.AppCosts(ctx, key.Bundle)
+	if key.Build == "" && len(kept) > 0 {
+		key.Build = kept[0].Key.Build
+	}
 	own, basis := load.BasisFrom(key, kept)
 	return load.Predict(key, own, basis)
 }

@@ -56,6 +56,20 @@ func TestAdmitPricesTheNewDeviceByItsAppAndCacheState(t *testing.T) {
 	}
 }
 
+// An up in line knows its app and not yet its build: the core prices the app all the same.
+func TestAdmitPricesAnAppWhoseBuildIsNotNamed(t *testing.T) {
+	var priced load.Key
+	admitCall(t, loadSessions(), `{"bundle":"org.example.app","hold":true}`,
+		func(_ context.Context, units []load.Unit) (load.Sample, error) { return quietBox(units), nil },
+		func(_ context.Context, k load.Key) load.Prediction {
+			priced = k
+			return load.Prediction{Source: load.FromApp, DemandCores: 0.7, AnonBytes: 1 << 30}
+		})
+	if priced.Bundle != "org.example.app" || priced.Build != "" {
+		t.Fatalf("priced %+v: want the app with no build", priced)
+	}
+}
+
 // An up --runtime device has no shared cache, so up asks with uncached and the core prices it so when no cache build
 // is live; without the flag the same box prices it cached.
 func TestAdmitPricesAnUncachedAskUncached(t *testing.T) {
