@@ -17,6 +17,7 @@ from test_wait import F
 BB = F._bb()  # frostline_bgbuild, imported the way the CLI does
 
 KEY = "ab" * 32
+NOT_ADMITTED = {"dyld_cache": {"state": "not-admitted", "key": KEY}}
 
 
 class UpStartsTheBuild(unittest.TestCase):
@@ -40,9 +41,7 @@ class UpStartsTheBuild(unittest.TestCase):
             BG_LOCK=root / "bgcache.lock",
             INSTALLED=True,
             own_app_run=lambda s: "/run",
-            _launch_caches=lambda run: {
-                "dyld_cache": {"state": "not-admitted", "key": KEY}
-            },
+            _launch_caches=lambda run: NOT_ADMITTED,
             _bg_building=lambda: False,
         )
         p.start()
@@ -98,6 +97,8 @@ class UpStartsTheBuild(unittest.TestCase):
             F,
             stored_sessions=lambda *_: sessions,
             supervisor_alive=lambda s: s.get("alive", True),
+            own_app_run=lambda s: s,
+            _launch_caches=lambda s: s.get("caches", NOT_ADMITTED),
             _admitted_shared_cache=lambda: admitted,
             auto_gc=lambda: {"ran": False},
         ):
@@ -113,6 +114,8 @@ class UpStartsTheBuild(unittest.TestCase):
             "b": {"state": "ready", "ready_at": 1, "variant": "before"},
             "c": {"state": "ready", "ready_at": 98, "alive": False},
             "d": {"state": "booting", "t_up": 99},
+            # ready later, and no word of a cache: a phone of another iOS, a copy of a phone
+            "e": {"state": "ready", "ready_at": 97, "caches": {}},
             F.BG_DEVICE: {"state": "ready", "ready_at": 100},
         }
         with mock.patch.object(F, "_cache_lazy", wraps=F._cache_lazy) as asked:

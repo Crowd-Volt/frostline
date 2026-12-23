@@ -14382,11 +14382,15 @@ def _cache_ask(app: str, variant: str, why: str) -> dict[str, Any]:
 def _cache_unasked() -> dict[str, Any] | None:
     """An `up --no-wait` answers before its phone is ready, so nobody asks for the shared cache that the phone runs without: a machine whose
     phones all start that way never got one. Asked for in the quiet minute after it (ports.JobRetention), by the rule of a plain `up`
-    (_cache_lazy), and only while such a phone is up: after a `down` the machine may be done, or about to be updated."""
+    (_cache_lazy), and only while such a phone is up: after a `down` the machine may be done, or about to be updated. The latest one that
+    ran without it counts, not a later one that says nothing of a cache (another iOS, a copy of a phone)."""
     try:
+        if _admitted_shared_cache():
+            return None
         up = [s for k, s in stored_sessions().items()
-              if _session_device(k) not in (BG_DEVICE, LS_DEVICE) and s.get('state') == 'ready' and supervisor_alive(s)]
-        return _cache_lazy(max(up, key=lambda s: s.get('ready_at') or 0), None) if up and not _admitted_shared_cache() else None
+              if _session_device(k) not in (BG_DEVICE, LS_DEVICE) and s.get('state') == 'ready' and supervisor_alive(s)
+              and ((_launch_caches(own_app_run(s)) or {}).get('dyld_cache') or {}).get('state') == 'not-admitted']
+        return _cache_lazy(max(up, key=lambda s: s.get('ready_at') or 0), None) if up else None
     except Exception as error:   # noqa: BLE001 - advisory: the clean-up after it still runs
         return {'error': repr(error)[:200]}
 
