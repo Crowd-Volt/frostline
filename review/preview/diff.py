@@ -306,7 +306,7 @@ def in_words(e: dict, most: int = 3) -> str:
                 'not-reached': 'the head run did not reach it', 'not-reached-base': 'the base run did not reach it'}[e['class']]
     now, gone, came = reworded(e['base'].rows, e['head'].rows)
     if not now + gone + came:
-        return 'the same text, laid out differently (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
+        return 'the same text, laid out differently (%d lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
     said, more = [], len(now + gone + came) - most
     for what, words in (('', now), ('gone: ', gone), ('new: ', came)):
         if words[:most]:
@@ -485,7 +485,7 @@ def page(result: dict, meta: dict, out: Path) -> None:
         for line in under_lines(en):
             parts.append('<p class="into">%s</p>' % e(line))
         if en['class'] == 'changed':
-            parts.append('<details open><summary>Accessibility tree diff (normalised)</summary>%s</details>' % _tree(en['tree_diff']))
+            parts.append('<details open><summary>What changed in the screen’s text, and where it stands</summary>%s</details>' % _tree(en['tree_diff']))
         if line := not_counted_line(en):
             parts.append('<p class="into">%s</p>' % e(line))
         parts.append('</section>')
@@ -624,7 +624,7 @@ def page_devices(runs: list[Run], meta: dict, out: Path) -> None:
             for line in lines:   # what is said of two devices in the same words is said once
                 below.setdefault(line, []).append(r['name'])
             if en['class'] == 'changed':
-                trees.append('<details><summary>%s: accessibility tree diff (normalised)</summary>%s</details>' % (e(r['name']), _tree(en['tree_diff'])))
+                trees.append('<details><summary>%s: what changed in the screen’s text, and where it stands</summary>%s</details>' % (e(r['name']), _tree(en['tree_diff'])))
         below = ['<p class="into">%s: %s</p>' % (e(said_together(names)), e(line)) for line, names in below.items()] + trees
         if len(on) == len(runs) and all(en['class'] == 'unchanged' for en in on.values()):
             small = [figs[0].replace('<figure>', '<figure style="width:%dpx">' % round(widths[0] * SMALL)).replace('>before and after<', '>%s<' % e(r['name']))

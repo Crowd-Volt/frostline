@@ -316,7 +316,7 @@ class Devices(unittest.TestCase):
         self.assertIn('<p class="into">iPhone 17 and iPad: “Version 58” is now “Version 59”</p>', page)
         self.assertIn('<p class="into">iPhone Air: “Version 58” is now “Version 60”</p>', page)
         self.assertIn('<li><b>About</b> on iPhone 17 and iPad: “Version 58” is now “Version 59”</li><li><b>About</b> on iPhone Air: “Version', page)
-        self.assertEqual(page.count('accessibility tree diff'), 3)   # each device has a tree of its own
+        self.assertEqual(page.count('what changed in the screen’s text'), 3)   # each device has a tree of its own
 
     def test_each_picture_on_the_page_is_a_file_beside_it(self) -> None:
         import re
@@ -456,7 +456,7 @@ class InWords(unittest.TestCase):
     def test_a_text_both_screens_have_is_neither_gone_nor_new(self) -> None:
         self.assertEqual(self.said([row('Home', 100), row('Learn', 200)], [row('Learn', 240), row('Home', 100)]), ([], [], []))
         self.assertEqual(self.said([row('Home', 100)], [row('Home', 180, 'button')]), ([], [], []))   # a button now, elsewhere: the tree diff's
-        self.assertEqual(self.line([row('Home', 100)], [row('Home', 180)]), 'the same text, laid out differently (2 tree lines)')
+        self.assertEqual(self.line([row('Home', 100)], [row('Home', 180)]), 'the same text, laid out differently (2 lines)')
 
     def test_a_long_change_is_cut_to_a_line(self) -> None:
         self.assertEqual(self.line([row('Row %d' % i, 100 + 40 * i) for i in range(9)], [row('x' * 90, 100)]),
