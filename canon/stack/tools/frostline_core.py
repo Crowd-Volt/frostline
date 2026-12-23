@@ -6392,7 +6392,8 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
         elif rec.get('state') == 'failed':
             reason, fix = _cache_failure(rec), _cache_fix(rec)
         elif _bg_building() or BG_WANT.exists() or _bg_starting():
-            reason, fix = 'the shared-cache build has not finished', 'frostline wait --for cache-ready'
+            said = _bb().not_finished(rec if rec.get('state') == 'building' and _bg_building() else None, (_bg_frozen_rec() or {}).get('since'))
+            reason, fix = said, 'frostline wait --for cache-ready'
         else:
             reason, fix = 'no completed shared-cache build', CACHE_RETRY
     risk = '; UI tests can fail with "has not loaded accessibility"' if ui_test else ''
