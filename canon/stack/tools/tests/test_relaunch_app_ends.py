@@ -5,6 +5,7 @@ app replaced alone that ended was "the relaunched app exited", without a cause.
 Run: python3 -m unittest canon/stack/tools/tests/test_relaunch_app_ends.py"""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -12,10 +13,16 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_relaunch_interrupted import RelaunchCase  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+from _scratch import scratch_dir  # noqa: E402
 
+os.environ.setdefault("FROSTLINE_HOME", str(HERE.parents[1]))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-relaunch-ends-"))
+sys.argv = ["frostline"]
 import frostline_core as F  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
+from test_relaunch_interrupted import RelaunchCase  # noqa: E402
 
 TRAPPED = "linux-display real-child pid=%d waited=%d status=85 mono_us=1\n"
 
@@ -117,6 +124,7 @@ class RelaunchAppEnds(RelaunchCase):
         with (
             mock.patch.object(F, "read_session_raw", side_effect=self.record),
             mock.patch.object(F, "app_exit_scrubber", return_value=None),
+            mock.patch.object(FRU, "app_exit", side_effect=lambda s, n, *a: {"pid": n}),
         ):
             got = F._record_dead_app(
                 self.record(), lambda **kw: written.append(kw), known_pid=pid
