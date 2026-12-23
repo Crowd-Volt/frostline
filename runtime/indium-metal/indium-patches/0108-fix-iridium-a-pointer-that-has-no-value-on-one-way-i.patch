@@ -14,16 +14,16 @@ merge or a select. It does now, and only the side that was chosen is read.
 
 Test: test/pointer-phi-loop.
 ---
- src/iridium/air.cpp                           | 18 ++++--
+ src/iridium/air.cpp                           | 27 ++++++--
  test/pointer-phi-loop/README.md               | 11 ++++
  test/pointer-phi-loop/pointer-phi-loop.cpp    | 60 +++++++++++++----
  .../shadersrc/pointer-phi-loop-refused.ll     | 63 ++++++++++++++++++
  .../shadersrc/pointer-phi-loop.ll             | 64 ++++++++++++++++++-
- 5 files changed, 198 insertions(+), 18 deletions(-)
+ 5 files changed, 206 insertions(+), 19 deletions(-)
  create mode 100644 test/pointer-phi-loop/shadersrc/pointer-phi-loop-refused.ll
 
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index 1d32f7c..cb42e82 100644
+index 1d32f7c..c8ee2de 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
 @@ -1874,10 +1874,19 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
@@ -59,11 +59,20 @@ index 1d32f7c..cb42e82 100644
  						if (DynamicLLVM::LLVMIsAInstruction(v) && DynamicLLVM::LLVMGetInstructionOpcode(v) == LLVMPHI) continue;
  						pointerPhiInputs.insert(v);
  					}
-@@ -7063,7 +7073,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -7062,8 +7072,15 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		builder.setResultType(loaded, type->targetType);
  		pointerPhiCasts[v] = loaded;
  	}
- 	for (auto v: pointerPhiInputs) {
+-	for (auto v: pointerPhiInputs) {
 -		if (DynamicLLVM::LLVMIsConstant(v) && DynamicLLVM::LLVMIsNull(v)) {   // lab 3 v80 (L3-0400): null = address 0
++	// Indium 0108: the arguments in their order, then null and undef by address space. A constant's own address, by which the set sorts, is another
++	// one in the next run, and the same function has to give the same bytes.
++	std::vector<LLVMValueRef> orderedPhiInputs(pointerPhiInputs.begin(), pointerPhiInputs.end());
++	auto phiInputOrder = [](LLVMValueRef v) -> unsigned {
++		return DynamicLLVM::LLVMIsConstant(v) ? 1 + 2 * DynamicLLVM::LLVMGetPointerAddressSpace(DynamicLLVM::LLVMTypeOf(v)) + (DynamicLLVM::LLVMIsUndef(v) ? 1 : 0) : 0;
++	};
++	std::stable_sort(orderedPhiInputs.begin(), orderedPhiInputs.end(), [&](LLVMValueRef a, LLVMValueRef b) { return phiInputOrder(a) < phiInputOrder(b); });
++	for (auto v: orderedPhiInputs) {
 +		if (DynamicLLVM::LLVMIsConstant(v) && (DynamicLLVM::LLVMIsNull(v) || DynamicLLVM::LLVMIsUndef(v))) {   // lab 3 v80 (L3-0400): null = address 0
  			auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
  			auto null = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, bytePointerType, { builder.declareConstantScalar<uint64_t>(0) });
