@@ -465,12 +465,12 @@
   },
   "runtime/arm-display/screen_geometry.h": {
    "offset": {
-    "count": 6,
-    "digest": "d991b6932e94ae2ac14f17528b84cef116023b5311735acfadde341b327c6a21"
+    "count": 9,
+    "digest": "1fa6b3c1acf1e635d69849cbbbdd76fdaaeb12a35317cb663fcf672b6de57efe"
    },
    "version": {
-    "count": 1,
-    "digest": "4118d88e5b8052f2a88ace531cc34eba6e6d6465b56855aba71a3867d7adedb4"
+    "count": 3,
+    "digest": "324799559e09e8b0a5f1ac3b788d86de05cc1541416ea6b46f57fb2b7c51494e"
    }
   },
   "runtime/arm-display/springboard_services_wire.h": {
