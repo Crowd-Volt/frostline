@@ -69,6 +69,8 @@ func StartCoreSocket(ctx context.Context) error {
 func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	heard := sayWaiting(ctx, call, streams.Stderr)
+	defer heard()
 	var dialer net.Dialer
 	socket, err := dialer.DialContext(ctx, "unix", c.Socket)
 	if err != nil && c.Wake != nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
@@ -115,10 +117,10 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 		if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			return wire.Exit{}, fmt.Errorf("send Frostline call: %w", err)
 		}
-		return receive(ctx, conn, streams, artifacts)
+		return receive(ctx, conn, streams, artifacts, heard)
 	}
 	go pumpInput(done, streams.Stdin, send, conn)
-	return receive(ctx, conn, streams, artifacts)
+	return receive(ctx, conn, streams, artifacts, heard)
 }
 
 func watchInterrupts(done <-chan struct{}, interrupts <-chan os.Signal, send func(wire.Frame, ...*os.File) error, conn *wire.Conn, cancel context.CancelCauseFunc) {
@@ -172,9 +174,10 @@ func pumpInput(done <-chan struct{}, stdin io.Reader, send func(wire.Frame, ...*
 	_ = send(wire.StdinEOF{})
 }
 
-func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts ArtifactSink) (wire.Exit, error) {
+func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts ArtifactSink, heard func()) (wire.Exit, error) {
 	for {
 		frame, files, err := conn.Recv()
+		heard()
 		if err != nil {
 			if cause := context.Cause(ctx); cause != nil {
 				return wire.Exit{}, cause

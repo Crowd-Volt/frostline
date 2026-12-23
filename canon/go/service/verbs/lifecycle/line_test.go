@@ -3,8 +3,11 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,6 +80,92 @@ func TestAnUpInLineIsHeardByItsCaller(t *testing.T) {
 			t.Errorf("%s: %+v %v, stderr %q, want %q, stdout %q", name, r, err, errOut.String(), tc.want, out.String())
 		}
 	}
+}
+
+// slowBoot is a runtime whose launch step reads a cold disk: it ends once the caller's screen shows what the test waits for.
+type slowBoot struct {
+	screen *screen
+	want   string
+	launcherStub
+}
+
+func (b *slowBoot) Boot(ctx context.Context, _ ports.RunAs, _ *ports.BootSpec) (ports.Launch, error) {
+	for !strings.Contains(b.screen.String(), b.want) {
+		select {
+		case <-ctx.Done():
+			return ports.Launch{}, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return b.started, b.err
+}
+
+// screen is a stderr that the progress line's ticker and the test share.
+type screen struct {
+	text strings.Builder
+	mu   sync.Mutex
+}
+
+func (s *screen) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.Write(b)
+}
+
+func (s *screen) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.String()
+}
+
+// After a machine was off, the steps before the launch's record took over ten seconds and `up` showed nothing. Its line is there
+// from the call on, its clock begins with the call, and a refusal is printed on a clear line.
+func TestAnUpShowsItsLineBeforeTheLaunchHasARecord(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	seen, t0 := &screen{}, time.Unix(1_800_000_000, 0)
+	var calls atomic.Int64
+	h := &Up{Runtime: &slowBoot{seen, "Preparing the device · 12 s",
+		launcherStub{Runtime: &fake.Runtime{}, err: stepErr("busy", "Demo is already running on this device.", nil)}}}
+	h.Now = func() time.Time { // the call's own time, then twelve seconds on
+		if calls.Add(1) == 1 {
+			return t0
+		}
+		return t0.Add(12 * time.Second)
+	}
+	c := &service.Request{Output: wire.OutputHuman, TTY: wire.TTY{Stderr: true}, Stdout: io.Discard, Stderr: seen, Args: upArgs(t)}
+	if r, err := h.Handle(ctx, c); err != nil || r.Code != 4 {
+		t.Fatalf("reply %+v, %v", r, err)
+	}
+	line, refusal, cleared := strings.Cut(seen.String(), " s\r\x1b[K")
+	for strings.Contains(refusal, " s\r\x1b[K") {
+		_, refusal, cleared = strings.Cut(refusal, " s\r\x1b[K")
+	}
+	if !strings.HasPrefix(line, "\r\x1b[K  ⠙ Launching Demo  Preparing the device · 12") || !cleared ||
+		!strings.Contains(refusal, "already running") || strings.Contains(refusal, "Launching") {
+		t.Fatalf("on the screen: %q", seen.String())
+	}
+}
+
+// What the runtime says itself (a place in line) is not drawn over by the line of the steps before the launch.
+func TestTheRuntimesWordsStandAlone(t *testing.T) {
+	t.Parallel()
+	seen, t0 := &screen{}, time.Unix(1_800_000_000, 0)
+	p := newLaunchProgress(seen, true, "Demo", t0)
+	p.stepLook(t0.Add(time.Second))
+	p.say("frostline up: waiting in line (starting), 2 s so far")
+	p.stepLook(t0.Add(3 * time.Second))
+	p.look(t0.Add(4*time.Second), "launching", "")
+	p.done()
+	p.done()
+	want := "\r\x1b[K  ⠙ Launching Demo  Preparing the device · 1 s\r\x1b[Kfrostline up: waiting in line (starting), 2 s so far\n" +
+		"\r\x1b[K  ⠹ Launching Demo  Starting iOS · 4 s\r\x1b[K"
+	if seen.String() != want {
+		t.Fatalf("on the screen: %q\nwant %q", seen.String(), want)
+	}
+	var none *launchProgress
+	none.busy(t.Context(), time.Now)() // a call with nowhere to say it
 }
 
 // An up that waits in line has no session record, and a page took 89 s of it for a hang: `device list` says that it waits, for

@@ -1,12 +1,15 @@
 package lifecycleverbs
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"frostline/domain/status"
+	"frostline/internal/sampler"
 )
 
 // What a person sees while `up` waits (frostline_core.up_progress_line and the terminal's stage line). On a terminal one line,
@@ -15,6 +18,7 @@ import (
 const (
 	progressQuiet = 15 * time.Second
 	progressEvery = 10 * time.Second
+	progressDraw  = 200 * time.Millisecond // how often a step without a record redraws the terminal's line
 )
 
 var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"} //nolint:gochecknoglobals // a fixed table
@@ -24,8 +28,10 @@ type launchProgress struct {
 	w           io.Writer
 	app, place  string
 	frame       int
+	mu          sync.Mutex // the line is drawn by busy's ticker, a said line and the wait
 	tty, drawn  bool
 	uncached    bool
+	spoken      bool // the runtime says itself what the launch waits for
 }
 
 func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launchProgress {
@@ -33,6 +39,43 @@ func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launch
 		return nil
 	}
 	return &launchProgress{w: w, tty: tty, app: app, begun: now}
+}
+
+// busy keeps the line alive over the steps before the launch has a record to read (its slot, its supervisor): after a machine was
+// off they read a cold disk for many seconds, and the caller saw nothing (12-23, 500 operations a second: 32 s). The returned
+// func ends it and clears the line; a second call does nothing.
+func (p *launchProgress) busy(ctx context.Context, now func() time.Time) (stop func()) {
+	if p == nil {
+		return func() {}
+	}
+	ctx, end := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		sampler.Heartbeat(ctx, sampler.Progress, progressDraw, func() { p.stepLook(now()) })
+	}()
+	return sync.OnceFunc(func() {
+		end()
+		<-ended
+		p.done()
+	})
+}
+
+func (p *launchProgress) stepLook(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.spoken {
+		p.draw(now, "booting", "")
+	}
+}
+
+// say passes on a line of the runtime's, and leaves the word to it until the launch has a record.
+func (p *launchProgress) say(line string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clear()
+	p.spoken = true
+	_, _ = fmt.Fprintln(p.w, line)
 }
 
 // phase is where the launch is, in plain words, from the record's state. An uncached launch says why it is slow: the first
@@ -102,6 +145,12 @@ func (p *launchProgress) look(now time.Time, state, place string) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.draw(now, state, place)
+}
+
+func (p *launchProgress) draw(now time.Time, state, place string) {
 	elapsed := now.Sub(p.begun)
 	where := phase(state, p.uncached)
 	if place != "" {
@@ -125,7 +174,17 @@ func (p *launchProgress) look(now time.Time, state, place string) {
 
 // done clears the terminal line the answer is about to replace.
 func (p *launchProgress) done() {
-	if p != nil && p.drawn {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clear()
+}
+
+func (p *launchProgress) clear() {
+	if p.drawn {
 		_, _ = fmt.Fprint(p.w, "\r\x1b[K")
+		p.drawn = false
 	}
 }
