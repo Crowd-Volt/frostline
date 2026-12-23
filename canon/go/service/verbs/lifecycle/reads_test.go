@@ -133,6 +133,38 @@ func TestDeviceListCarriesWhatPsToldOfEachLiveDevice(t *testing.T) {
 	}
 }
 
+// The device of a running UI test is marked, so that a page that shows devices leaves it alone; one whose test is over is not.
+func TestDeviceListMarksTheDeviceOfARunningTest(t *testing.T) {
+	doc := func(id, state, more string) string {
+		return `{"id":"` + id + `","device":"` + id + `","state":"` + state + `","prefix":"/s/dn-` + id + `aaaa/p","t_up":1000,"supervisor_pid":4242,` +
+			`"supervisor_t":1099.5` + more + `}`
+	}
+	const test = `,"xct":"/s/xct.json"`
+	reads := psReads(t, map[string]string{"d1": doc("d1", "launching", test), "d2": doc("d2", "ready", test), "d3": doc("d3", "ready", ""),
+		"d4": doc("d4", "ended", test+`,"ended":1090`)})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{"all":true}`)
+	if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	got := map[string]any{}
+	for _, row := range reply.Devices {
+		got[deviceOf(row)] = row["test"]
+	}
+	if want := map[string]any{"d1": true, "d2": true, "d3": nil, "d4": nil}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("test: %v", got)
+	}
+}
+
 // A device the kernel ended at a memory ceiling in the last day is named by the plain list, which has no row for it: its app, when,
 // and what to run next, quoted for a shell. --all marks its state. An older kill, a down and another account's device are not named.
 func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {

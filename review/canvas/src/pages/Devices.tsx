@@ -41,6 +41,7 @@ function statusOf(d: DeviceRow, host: Host, act: Activity, now: number): { text:
   if (d.needs) return { text: `Needs you · ${d.needs.why}`, tone: 'needs' }
   if (host.holds(d.name) && isAgent(d)) return { text: controlWord(d), tone: 'control' }
   if (d.driven === 'other' || (d.driven === true && !host.holds(d.name))) return { text: 'Someone else is driving', tone: 'quiet' }
+  if (d.test && !host.holds(d.name)) return { text: 'Runs a test', tone: 'quiet' }
   if (d.paused) return { text: d.label ? `Paused · ${d.label}` : 'Paused', tone: 'quiet' }
   if (act.background) return { text: 'The app is in the background', tone: 'quiet' }
   if (act.failing >= 2) return { text: `${act.failing} calls failed in a row`, tone: 'failing' }
@@ -406,14 +407,15 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
   }
 
   // the first touch takes control. On an agent's device it does only that: nothing reaches the screen, so a stray click
-  // never disturbs the agent's work. Elsewhere the touch goes through at once.
+  // never disturbs the agent's work; nor on a phone that runs a test, whose screen shows only then. Elsewhere the touch
+  // goes through at once.
   const takeControl = useCallback(async (): Promise<boolean> => {
     if (d.replay || host.replay) {
       say1('This is a recording: it plays back, and can’t be driven.')
       return false
     }
     const r = await host.claim(d.name)
-    if (r.ok) return !isAgent(d)
+    if (r.ok) return !isAgent(d) && !d.test
     if (r.why === 'replay') say1('This is a recording: it plays back, and can’t be driven.')
     else if (r.why === 'in-use') say1('Someone else has this device right now. You can watch.')
     else if (r.why === 'scope') say1('This link doesn’t reach this device.')
@@ -533,6 +535,11 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
               style={{ boxShadow: undefined }}
               className="shadow-[0_30px_80px_rgba(0,0,0,0.55)]"
             >
+              {d.test && !holds ? (
+                <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[#050505] px-6 text-center text-ui text-fg-2">
+                  This phone runs a test, so its screen is not shown. Click to see it and use it.
+                </div>
+              ) : null}
               {act.background ? (
                 <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/55">
                   <span className="rounded-full bg-[#141414]/90 px-3 py-1.5 text-ui text-fg-2">The app is in the background</span>

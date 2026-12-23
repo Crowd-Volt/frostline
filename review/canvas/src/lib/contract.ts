@@ -37,6 +37,8 @@ export interface DeviceRow {
   /** v1: true while any browser holds the lease. Later (S3): who drives */
   driven: boolean | 'you' | 'agent' | 'other'
   needs?: Needs | null
+  /** it runs a UI test: its screen is sent only to whoever holds its controls, so that a page nobody looks at takes nothing from the test */
+  test?: boolean
   /** only from the dev replay server: this device replays a recorded run */
   replay?: { recorded: string | null; driver: { kind: string; title?: string; file?: string | null } | null } | null
 }

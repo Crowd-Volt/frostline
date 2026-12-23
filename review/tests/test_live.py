@@ -150,12 +150,15 @@ elif rest == ["scene"]:
     print(json.dumps({"ok": True, "messages": 4, "ended": "stdin"}))
 elif rest == ["device", "list"]:
     import os
+    if os.path.exists(d + "/no-list"):
+        sys.exit("the core did not answer")
     needs = {"why": "a sign-in code", "since": 1.0} if os.path.exists(d + "/asking") else None
     print(json.dumps({"ok": True, "devices": [
         {"device": "alpha", "session": "r-alpha-1", "app": "Toy.app", "state": "ready", "internal": False, "device_type": {"name": "iPhone 17", "points": [402, 874]}},
         {"device": "a-f00d", "app": "Toy.app", "state": "ready", "internal": False, "session": "s1", "needs": needs,
          "client": {"name": "Claude Code", "version": "2.1", "project": "ignite"}},
         {"device": "beta", "state": "ready", "internal": False, "held": {"until": 9e9}},
+        *([{"device": "tested", "session": "r-tested-1", "state": "ready", "internal": False, **({} if os.path.exists(d + "/test-is-over") else {"test": True})}] if os.path.exists(d + "/testing") else []),
         {"device": "bgcache", "state": "ready", "internal": True},
         {"device": "spare-0", "session": "agent-77", "standby": True, "state": "ready", "internal": False},
         {"device": "rvabc-0", "session": "r-rv-" + (open(d + "/rv-run").read() if __import__("os").path.exists(d + "/rv-run") else "1"),
@@ -560,6 +563,69 @@ class LiveTests(unittest.TestCase):
         self.assertIn('immutable', head['Cache-Control'])
         self.assertEqual(gzip.decompress(body), plain)
         self.assertLess(len(body), len(plain) * 0.4)
+
+    def under_test(self, *files):
+        """a device `tested` that runs a UI test, looked at soon; how often its pictures or its scene were asked for"""
+        for name in ('testing', *files):
+            (self.tmp / name).write_text('1')
+        self.addCleanup(setattr, live, 'TEST_LOOK_S', live.TEST_LOOK_S)
+        self.addCleanup(setattr, live, 'SCENE_RETRY_S', live.SCENE_RETRY_S)
+        live.TEST_LOOK_S, live.SCENE_RETRY_S = 1, 0.2
+        scene_on(self)
+
+        def asked(what):
+            rows = [json.loads(x) for x in self.calls.read_text().splitlines()] if self.calls.exists() else []
+            return sum(r == ['--device', 'tested', what] for r in rows)
+        return asked
+
+    def test_a_list_that_gave_no_answer_shows_no_phone(self):
+        """the phone may run a test: it is shown once the list says that it does not"""
+        asked = self.under_test('test-is-over', 'no-list')
+        req = urllib.request.Request(self.base + '/v1/stream?d=tested:frames+calls+scene', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=20)
+        self.addCleanup(r.close)
+        time.sleep(2.5)
+        self.assertEqual((asked('live'), asked('scene')), (0, 0))
+        (self.tmp / 'no-list').unlink()
+        dev = self.hub.device('tested')
+        self.wait_for(lambda: dev.last_frame and dev.source('scene').base, 'the phone once the list answers')
+
+    def test_a_phone_already_shown_is_left_alone_when_its_test_begins(self):
+        asked = self.under_test('test-is-over')
+        req = urllib.request.Request(self.base + '/v1/stream?d=tested:frames+calls+scene', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=20)
+        self.addCleanup(r.close)
+        dev = self.hub.device('tested')
+        self.wait_for(lambda: dev.last_frame and dev.source('scene').base, 'the phone before its test')
+        time.sleep(2.5)                       # the list is read again meanwhile: that alone ends nothing
+        self.assertEqual((asked('live'), asked('scene')), (1, 1))
+        (self.tmp / 'test-is-over').unlink()
+        self.wait_for(lambda: dev.proc is None and dev.source('scene').proc is None, 'the end of both when the test began')
+        time.sleep(1.5)
+        self.assertEqual((asked('live'), asked('scene')), (1, 1))
+
+    def test_a_phone_that_runs_a_test_is_left_alone_until_somebody_takes_it(self):
+        """MEASURED on iOS 26.5: an open page cost a fifth more CPU than the test alone, and nobody had asked for it"""
+        asked = self.under_test()
+        rows = {d['name']: d for d in json.loads(self.call('GET', '/v1/devices')[2])['devices']}
+        self.assertEqual((rows['tested']['test'], rows['alpha']['test']), (True, False))
+        req = urllib.request.Request(self.base + '/v1/stream?d=tested:frames+calls+scene,alpha:frames', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=20)
+        self.addCleanup(r.close)
+        dev = self.hub.device('tested')
+        self.wait_for(lambda: self.hub.device('alpha').last_frame, 'the other phone, which runs no test')
+        time.sleep(2.5)                       # more than two rounds of asking
+        self.assertEqual((asked('live'), asked('scene')), (0, 0))
+        lease = json.loads(self.call('POST', '/v1/d/tested/lease', {})[2])['lease']
+        self.wait_for(lambda: dev.last_frame, 'the picture for whoever holds the controls')
+        self.wait_for(lambda: dev.source('scene').base, 'the scene for whoever holds the controls')
+        self.call('DELETE', '/v1/d/tested/lease', {'lease': lease})
+        self.wait_for(lambda: dev.proc is None and dev.source('scene').proc is None, 'the end of both when the controls are given back')
+        n = asked('live'), asked('scene')
+        time.sleep(1.5)
+        self.assertEqual((asked('live'), asked('scene')), n)
+        (self.tmp / 'test-is-over').write_text('1')
+        self.wait_for(lambda: dev.last_frame, 'the picture for everybody once the test is over')
 
     def test_a_standby_is_the_cores_word_and_a_row_says_its_session(self):
         rows = {d['name']: d for d in json.loads(self.call('GET', '/v1/devices')[2])['devices']}
