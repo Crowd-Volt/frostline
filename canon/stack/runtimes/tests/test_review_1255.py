@@ -276,7 +276,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
     def test_unstaged_manifest_is_unavailable_before_fetch(self):
         with tempfile.TemporaryDirectory() as t:
             self.S.SETUP_DATA = Path(t)
-            row = self.S.BUILDS['ios-27.2-24B8117-arm64']
+            row = dict(self.S.BUILDS['ios-27.2-24B8117-arm64'], inventory_sha256=None)   # as a runtime nobody measured yet
             with self.assertRaises(self.S.SetupError) as cm:
                 self.S.require_available(row)
             self.assertIn('not available in this kit', str(cm.exception))
@@ -290,7 +290,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
 
     def test_partial_setup_publishes_only_the_layer(self):
         key = 'ios-27.2-24B8117-arm64'
-        row = self.S.BUILDS[key]
+        row = dict(self.S.BUILDS[key], inventory_sha256=None)   # as a runtime nobody measured yet: only a manifest can check it
         for default_present in (False, True):
             with self.subTest(default_present=default_present), tempfile.TemporaryDirectory() as t:
                 root = Path(t)
@@ -304,6 +304,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 with (patch.dict('os.environ', {'FROSTLINE_HOME': t, 'FROSTLINE_STATE': t}),
                       patch.dict(sys.modules, {'frostline_ui': Mock(UI=Mock(return_value=ui))}),
                       patch.object(self.S, 'SETUP_DATA', root),
+                      patch.dict(self.S.BUILDS, {key: row}),
                       patch.object(self.S, '_fetch', return_value=Mock(   # the download route (frostline_fetch)
                           run_setup_stream=Mock(return_value={'key': key, 'complete': True}),
                           Fallback=type('Fallback', (Exception,), {}))) as route,

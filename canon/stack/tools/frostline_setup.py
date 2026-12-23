@@ -716,6 +716,7 @@ MACHO_KINDS = ('thin_arm64', 'thin_other', 'fat_with_arm64', 'fat_without_arm64'
 KEY_BINARIES = ('System/Library/Frameworks/Foundation.framework/Foundation',
                 'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore',
                 'usr/lib/libSystem.B.dylib', 'usr/lib/dyld_sim')
+LOADER = 'usr/lib/dyld_sim'   # a file in every runtime, also in one whose libraries lie only in its own cache
 
 
 def macho_kind(head: bytes, row: dict) -> str:
@@ -753,13 +754,41 @@ def system_version(root) -> tuple[dict, dict]:
     return {k: sv.get(k) for k in ('ProductName', 'ProductVersion', 'ProductBuildVersion')}, key_bins
 
 
+def own_cache_uuid(root: Path, row: dict) -> str | None:
+    """The UUID in the header of the library cache that this runtime brings itself (row 'own_cache'), or None: no such row, or no
+    arm64 dyld cache at its place."""
+    if not row.get('own_cache'):
+        return None
+    p = Path(root) / row['own_cache']['directory'] / row['own_cache']['stem']
+    if not p.is_file() or p.is_symlink():
+        return None
+    with open(p, 'rb') as f:
+        head = f.read(0x68)
+    return head[0x58:0x68].hex() if head[:16] == b'dyld_v1   arm64\0' and len(head) == 0x68 else None
+
+
 def structure_ok(report: dict, row: dict) -> bool:
     """What every route checks without a manifest: only folders, files and links; the descriptor's version and build; arm64
-    Mach-O only; the key binaries are arm64 Mach-O."""
-    sv, census = report['system_version'], report['mach_o_census']
+    Mach-O only; the key binaries are arm64 Mach-O. A runtime that brings its own library cache has libraries only there: the
+    cache must be the one the descriptor names, and what is a file all the same (the loader always is) must be arm64 too."""
+    sv, census, own = report['system_version'], report['mach_o_census'], row.get('own_cache')
+    files = {rel: v for rel, v in report['key_binaries'].items() if v or not own or rel == LOADER}
     return (report['other_types'] == 0 and sv.get('ProductBuildVersion') == row['build'] and sv.get('ProductVersion') == row['version']
             and census['thin_other'] == 0 and census['fat_without_arm64'] == 0
-            and all(v and v['magic'] == 'feedfacf' and int(v['cputype'], 16) == row['mach_o_cpu'] for v in report['key_binaries'].values()))
+            and all(v and v['magic'] == 'feedfacf' and int(v['cputype'], 16) == row['mach_o_cpu'] for v in files.values())
+            and (not own or report['own_cache_uuid'] == own['uuid']))
+
+
+def structure_text(report: dict, row: dict) -> str:
+    """What structure_ok looked at, for a refusal."""
+    sv = report['system_version']
+    text = (f"{sv.get('ProductName')} {sv.get('ProductVersion')} ({sv.get('ProductBuildVersion')}), {report['other_types']} special files, "
+            f"Mach-O {json.dumps(report['mach_o_census'])}")
+    missing = [rel for rel, v in report['key_binaries'].items() if not v and (not row.get('own_cache') or rel == LOADER)]
+    text += f", without {', '.join(missing)}" if missing else ''
+    if own := row.get('own_cache'):
+        text += f", library cache {report['own_cache_uuid'] or 'none'}, expected {own['uuid']}"
+    return text
 
 
 # what Linux itself may put on a new file (a default ACL of the folder, an SELinux label); 7-Zip and the import copy write none
@@ -822,16 +851,14 @@ def inspect_import(root, row, jobs, module_path=None):
         'entries': len(inventory), 'files': counts['f'], 'directories': counts['d'], 'symlinks': counts['l'],
         'other_types': other, 'bytes': sum(i.get('s', 0) for i in inventory), 'runtime_bytes': row['runtime_bytes'],
         'inventory_sha256': digest, 'inventory_pin': pin, 'files_sha256_checked': len(shas),
-        'system_version': sv, 'mach_o_census': census, 'key_binaries': key_bins,
+        'system_version': sv, 'mach_o_census': census, 'key_binaries': key_bins, 'own_cache_uuid': own_cache_uuid(root, row),
     }
     structure = structure_ok(report, row)
     report['ok'] = bool(pin) and digest == pin and structure
     if not pin:
         report['failure'] = 'this kit pins no fingerprint for the %s runtime: it cannot check an import of it' % row['build']
     elif not structure:
-        report['failure'] = ('the imported runtime is not iOS %s (%s) arm64: it is %s %s (%s), %d special files, Mach-O %s'
-                             % (row['version'], row['build'], sv.get('ProductName'), sv.get('ProductVersion'),
-                                sv.get('ProductBuildVersion'), other, json.dumps(census)))
+        report['failure'] = f"the imported runtime is not iOS {row['version']} ({row['build']}) arm64: it is {structure_text(report, row)}"
     elif not report['ok']:
         report['failure'] = ('the imported runtime differs from the iOS %s (%s) runtime this kit was tested with (fingerprint %s, '
                              'expected %s; %s entries, %s bytes, expected %s bytes). Copy it again from Apple\'s .dmg or with tar '
@@ -868,8 +895,11 @@ def unpack_by_fingerprint(sevenz: Path, dmg: Path, row: dict, work: 'Work', stag
         report, shas = inspect_import(vol, row, jobs, module_path)
         if not report['ok']:
             atomic_write(work.dir / 'verification-failed.json', json.dumps(report, indent=1))
-            raise SetupError(f"the downloaded runtime's fingerprint check failed, nothing was installed: fingerprint {report['inventory_sha256'][:12]}, "
-                             f"pinned {(report['inventory_pin'] or 'none')[:12]}; it is {json.dumps(report['system_version'])}, {report['entries']:,} entries")
+            why = (f"fingerprint {report['inventory_sha256'][:12]}, pinned {(report['inventory_pin'] or 'none')[:12]}; "
+                   f"it is {json.dumps(report['system_version'])}, {report['entries']:,} entries")
+            if report['inventory_sha256'] == report['inventory_pin']:   # then the runtime is right and this kit's idea of it is not
+                why = f"its fingerprint is the pinned one, but it is {structure_text(report, row)}"
+            raise SetupError(f"the downloaded runtime's fingerprint check failed, nothing was installed: {why}")
         os.rename(vol, staging / 'RuntimeRoot')
     except BaseException:
         force_rmtree(staging)
