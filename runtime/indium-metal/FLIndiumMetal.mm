@@ -25,6 +25,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
+#include <libkern/OSCacheControl.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
@@ -2934,6 +2935,7 @@ static id<MTLDevice> fl_device(void) {
     return fl_shared;
 }
 #include "fl_qc_scope.h"   // np1 (re-land of #2242): which QuartzCore call gets this device
+#include "fl_metal_entry.h"   // the same rule where Metal has no file (iOS 27)
 static id<MTLDevice> fl_system_device(void) {
     static id<MTLDevice> sys; static dispatch_once_t once;
     dispatch_once(&once, ^{ sys = MTLCreateSystemDefaultDevice(); FLLOG("system default device: %s", sys ? [[sys description] UTF8String] : "nil"); });
@@ -3127,6 +3129,27 @@ extern "C" __attribute__((visibility("default"))) int FLIndiumMetalProvidesDevic
     if (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/")) return fl_scope_all || fl_system_renderer(path);
     return 1;
 }
+// iOS 27: Metal is in Apple's shared cache only, and so are the frameworks that ask it; no slot is theirs to rebind. Metal's own
+// function is replaced, by the same rule (fl_metal_entry.h). Nothing happens where Metal is a file.
+static void *fl_metal_entry(void) {
+    uintptr_t lr = (uintptr_t)__builtin_return_address(0); Dl_info who = {};
+    const char *path = dladdr((void *)lr, &who) ? who.dli_fname : NULL;
+    const bool yes = fl_me_gives_device(path, lr, FLIndiumMetalProvidesDevice(path), fl_me_ours(path), fl_scope_all, fl_qc_layer_return);
+    static std::atomic<long> n{0};
+    if (++n <= 6) FLLOG("Metal's entry: %s +0x%lx: %s", path ? (strrchr(path, '/') ?: path) : "?", path ? (unsigned long)(lr - (uintptr_t)who.dli_fbase) : 0ul, yes ? "this device" : "nil");
+    return yes ? fl_MTLCreateSystemDefaultDevice() : NULL;
+}
+static void fl_metal_entry_install(void) {
+    void *entry = dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice"); Dl_info m = {};
+    if (!entry || !dladdr(entry, &m) || !m.dli_fname || m.dli_saddr != entry || !strstr(m.dli_fname, "/Metal.framework/Metal")) return;
+    if (!fl_me_needed(((const struct mach_header_64 *)m.dli_fbase)->flags, access(m.dli_fname, F_OK) == 0)) return;
+    const fl_me_jump jump = fl_me_jump_to((uintptr_t)(void *)fl_metal_entry);
+    const uintptr_t page = (uintptr_t)getpagesize(), lo = (uintptr_t)entry & ~(page - 1), hi = ((uintptr_t)entry + sizeof jump + page - 1) & ~(page - 1);
+    if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC)) { FLLOG("Metal's entry: not replaced (errno %d): system frameworks get no device", errno); return; }
+    memcpy(entry, &jump, sizeof jump); sys_icache_invalidate(entry, sizeof jump);
+    if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_EXEC)) FLLOG("Metal's entry: page protection not restored (errno %d)", errno);
+    FLLOG("Metal's entry replaced (it is in the shared cache only)");
+}
 static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
     Dl_info info; if (!dladdr(mh, &info) || !info.dli_fname) return;
@@ -3210,6 +3233,7 @@ __attribute__((constructor)) static void fl_init(void) {
     fl_record_constants();
     fl_renderers_init();
     _dyld_register_func_for_add_image(fl_image_added);
+    fl_metal_entry_install();
     std::string rl; for (auto &r : *fl_renderers) rl += (rl.empty() ? "" : ",") + r.substr(1, r.size() - 12);
     FLLOG("loaded (scope=%s%s%s trace=%d present=%s pool_cool=%ldf/%.0fms)", fl_scope_all ? "all" : "app", rl.empty() ? "" : "+", rl.c_str(), fl_trace, fl_present_readback ? "readback" : "linear", fl_cool_frames, fl_cool_ms);
 }

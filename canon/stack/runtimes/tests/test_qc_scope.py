@@ -10,11 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 HEADER = ROOT / 'runtime/indium-metal/fl_qc_scope.h'
-DESCRIPTOR = ROOT / 'canon/stack/runtimes/ios-26.5-23F77.json'
+DESCRIPTORS = [ROOT / 'canon/stack/runtimes' / name for name in ('ios-26.5-23F77.json', 'ios-27.2-24B8117.json')]
 
 
-def anchor():
-    d = json.loads(DESCRIPTOR.read_text())
+def anchor(descriptor):
+    d = json.loads(descriptor.read_text())
     return next(a for a in d['patch_anchors'] if a['id'] == 'quartzcore.cametallayer-init.default-device')
 
 
@@ -64,7 +64,11 @@ int main(void) {
 @unittest.skipUnless(shutil.which('cc'), 'no host C compiler')
 class LayerCallOnlyNeverFallsBackToTheDevice(unittest.TestCase):
     def test_pinned_mismatch_and_absent(self):
-        a = anchor()
+        for descriptor in DESCRIPTORS:
+            with self.subTest(descriptor.name):
+                self.one_runtime(anchor(descriptor))
+
+    def one_runtime(self, a):
         self.assertEqual(a['c']['file'], 'runtime/indium-metal/fl_qc_scope.h')
         words = [int(w, 16) for w in a['pattern_hex'].split()]
         self.assertTrue(words)
