@@ -6,9 +6,12 @@ before loop-simplify ran in front of structurizecfg (indium-patches 0103). The b
 its kernel is in the message. The check always takes the same ones. Others, and more: FL_RANDOM_KERNELS=20000 FL_RANDOM_FROM=1000 (the
 first seed; a seed makes 16 kernels).
 
+Four seeds more hold a loop that a `case` enters in the middle. structurizecfg takes only loops with one way in, and dropped such a one:
+nearly every kernel of this kind was wrong before fix-irreducible ran first.
+
 What a body can hold: loops in loops with a count from the input, with a second condition or as do-while; break, continue and return in
-any of them; if and else; switch with cases that fall through; arithmetic on uints, and an index that depends on the thread. What it
-cannot: pointers other than the two buffers, floats, textures, threadgroup memory, calls, goto."""
+any of them; if and else; switch with cases that fall through; one loop with cases inside; arithmetic on uints, and an index that depends
+on the thread. What it cannot: pointers other than the two buffers, floats, textures, threadgroup memory, calls, goto."""
 import concurrent.futures
 import importlib.util
 import os
@@ -107,6 +110,34 @@ class Body:
         (.3, lambda self, indent, _: self.assign(indent)), (.5, branch), (.68, lambda self, indent, _: self.way_out(indent)), (.76, switch), (1, loop))
 
 
+class EnteredInTheMiddle(Body):
+    """a switch whose cases lie inside a loop, the one way Metal has into the middle of a loop, between two ordinary blocks"""
+
+    def __init__(self, seed: str) -> None:
+        super().__init__(seed)
+        self.loops, self.lines = 0, []
+        self.block(1, 1, 2)
+        k = f'k{self.loops}'
+        self.loops += 1
+        self.counters.append(k)
+        head, tail = self.random.choice([(f'while (++{k} < {self.random.randint(3, 7)}u) {{', '}'), ('do {', f'}} while (++{k} < {self.random.randint(2, 6)}u);'),
+                                         (f'for (; {k} < (in[3] & 7u); ++{k}) {{', '}')])
+        self.put(1, f'uint {k} = 0u;')
+        self.put(1, f'switch ({self.value()} & 3u) {{')
+        self.put(2, head)
+        self.assign(3)
+        for label in self.random.sample(['case 0u:', 'case 1u:', 'case 2u:', 'default:'], self.random.randint(2, 4)):
+            self.put(3, label + ' {')
+            self.block(4, 2, 2)
+            if self.random.random() < .5:
+                self.way_out(4)
+            self.put(3, '}')
+        self.put(2, tail)
+        self.put(1, '}')
+        self.counters.pop()
+        self.block(1, 1, 2)
+
+
 def functions(kind: str, bodies: list[str]) -> str:
     return ''.join(f'{kind} void f{k}{ARGUMENTS[kind]} {{\n{HEAD}{body}\n    KEEP;\n}}\n' for k, body in enumerate(bodies))
 
@@ -123,9 +154,9 @@ MAIN = f'''int main() {{
 
 
 class RandomControlFlow(unittest.TestCase):
-    def outcomes(self, seed: int, folder: Path) -> list[str]:
+    def outcomes(self, kind: type[Body], seed: int, folder: Path) -> list[str]:
         """'right', 'refused' or what is wrong, for each kernel of SEED"""
-        bodies = ['\n'.join(Body(f'{seed}/{k}').lines) for k in range(KERNELS)]
+        bodies = ['\n'.join(kind(f'{seed}/{k}').lines) for k in range(KERNELS)]
         chance = random.Random(f'input {seed}')
         words = [chance.choice([chance.randrange(10), chance.randrange(10), chance.getrandbits(32)]) for _ in range(THREADS * WORDS)]
         given = struct.pack(f'<{len(words)}I', *words)
@@ -151,14 +182,20 @@ class RandomControlFlow(unittest.TestCase):
         return result
 
     def test_every_kernel_is_right_or_refused(self) -> None:
-        first, count = int(os.environ.get('FL_RANDOM_FROM', '0')), -(-int(os.environ.get('FL_RANDOM_KERNELS', '320')) // KERNELS)
+        self.right_or_refused(Body, 320)
+
+    def test_a_loop_that_is_entered_in_the_middle(self) -> None:
+        self.right_or_refused(EnteredInTheMiddle, 64)
+
+    def right_or_refused(self, kind: type[Body], kernels: int) -> None:
+        first, count = int(os.environ.get('FL_RANDOM_FROM', '0')), -(-int(os.environ.get('FL_RANDOM_KERNELS', kernels)) // KERNELS)
 
         def one(seed: int) -> list[str]:
             with tempfile.TemporaryDirectory(prefix='random-control-flow-') as folder:
-                return self.outcomes(seed, Path(folder))
+                return self.outcomes(kind, seed, Path(folder))
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('FL_RANDOM_JOBS', '2'))) as pool:
             outcomes = [text for texts in pool.map(one, range(first, first + count)) for text in texts]
-        print(f'seeds {first} to {first + count - 1}: {len(outcomes)} kernels, {outcomes.count("right")} right, {outcomes.count("refused")} refused', flush=True)
+        print(f'{kind.__name__}, seeds {first} to {first + count - 1}: {len(outcomes)} kernels, {outcomes.count("right")} right, {outcomes.count("refused")} refused', flush=True)
         wrong = [text for text in outcomes if text not in ('right', 'refused')]
         self.assertFalse(wrong, f'{len(wrong)} of {len(outcomes)} kernels, the first one:\n{wrong[0] if wrong else ""}')
         self.assertGreater(outcomes.count('right'), .8 * len(outcomes), 'most of them must run, or this test looks at nothing')

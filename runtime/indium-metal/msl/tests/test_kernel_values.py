@@ -105,6 +105,28 @@ class KernelValues(unittest.TestCase):
                 self.assertEqual(self.search(name), self.found())
         self.assertEqual(self.search('search_has_two_more_ways_out'), self.found(third=lambda i: sum(at < i for at in self.STOPS)))
 
+    def test_a_loop_that_a_case_enters_in_the_middle(self):
+        def value(entry, s):
+            if entry == 3:
+                return s
+            turn = 0
+            while True:
+                if entry == 0:
+                    s = s * 5 & 0xffffffff
+                if entry <= 1:
+                    s = s + 3 & 0xffffffff
+                    if s & 64:
+                        return s
+                s = s + turn & 0xffffffff
+                turn += 1
+                if turn >= 6:
+                    return s
+                s, entry = s ^ 9, 0
+        entries = [(7 * i + i // 5) & 0xff for i in range(80)]
+        self.assertEqual({x & 3 for x in entries}, {0, 1, 2, 3})
+        _, out = self.run_kernel('case_in_a_loop', len(entries), 8, pack('I', [(x,) for x in entries]), bytes(4 * len(entries)))
+        self.assertEqual([x for x, in unpack('I', out)], [value(x & 3, i) for i, x in enumerate(entries)])
+
     def test_a_search_with_a_pointer_is_refused_or_right(self):
         library, _, _ = FLMSLC.compile_msl((HERE / 'kernel-refusals.metal').read_text(), keep=str(self.dir / 'compile-refusals'))
         (self.dir / 'refusals.metallib').write_bytes(library)

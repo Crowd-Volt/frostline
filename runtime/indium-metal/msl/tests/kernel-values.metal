@@ -108,6 +108,21 @@ kernel void search_in_a_search(SEARCH) {
     out[i] = found >= 0 ? items[found].color : NOT_THERE;
 }
 
+// A `case` inside a loop: a thread enters the loop in the middle, at the place its number picks, or passes by (in[i] & 3 == 3).
+kernel void case_in_a_loop(const device uint *in [[buffer(0)]], device uint *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    uint s = i, t = 0u;
+    switch (in[i] & 3u) {
+        while (++t < 6u) {
+            s ^= 9u;
+            case 0u: s *= 5u;
+            case 1u: s += 3u;
+            if (s & 64u) break;
+            case 2u: s += t;
+        }
+    }
+    out[i] = s;
+}
+
 // Columns first, a float3 takes 16 bytes, and matrix times vector is not vector times matrix.
 struct Turn {
     float3x3 m;

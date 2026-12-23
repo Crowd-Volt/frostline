@@ -9,28 +9,43 @@ jumps into it. LLVM's pass then took that test into the loop and gave the way ba
 search with a `break` or a `return` found the first element or nothing: 6 of 80 threads wrong, without a word.
 
 loop-simplify now runs before it. A loop that still repeats on a constant is refused, with that reason.
+
+structurizecfg also takes only loops with one way in. A `case` inside a loop is a second one. It dropped that way in, and a thread that
+came by it left with an undefined value: 35 of 64 threads wrong, without a word. fix-irreducible now gives such a loop one way in, a
+block that sends each thread to its place.
 ---
- src/iridium/air.cpp | 11 ++++++++++-
- 1 file changed, 10 insertions(+), 1 deletion(-)
+ src/iridium/air.cpp | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
 
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index 0945e69..e3cbeeb 100644
+index 0945e69..5c24be3 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
-@@ -1754,8 +1754,11 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+@@ -1697,7 +1697,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 
+ 	_module = LLVMSupport::Module(moduleRef, DynamicLLVM::LLVMDisposeModule);
+ 
+-	// SPIR-V requires structured control flow, while AIR may contain any reducible CFG and keeps local
++	// SPIR-V requires structured control flow, while AIR may contain any CFG and keeps local
+ 	// aggregates in memory. Promote locals to SSA values and give every selection and loop its own merge
+ 	// block before translating. LLVM has no AIR target, so present the module as the SPIR-V it is being
+ 	// lowered to while the passes run, and restore its triple afterwards.
+@@ -1754,8 +1754,13 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
  	// works from a dominator tree, and RenderBox's fragments (96 to 220 cases a module) translate in milliseconds.
  	auto passError = callsUnlinkedFunction(moduleRef) ? DynamicLLVM::LLVMRunPasses(moduleRef,   // Indium 0102
  		"always-inline,function(sroa,mem2reg,gvn<no-pre;no-load-pre>,sccp,simplifycfg,adce)", nullptr, passOptions) : nullptr;
 +	// Indium 0103: structurizecfg expects a block of its own in front of every loop (LLVM's loop-simplify form). AIR often has none:
 +	// the test in front of a loop jumps into it. It then took that test into the loop and gave the way back a constant condition,
 +	// so the loop ran once: every search that leaves its loop early found at most the first element.
++	// fix-irreducible: a `case` inside a loop is a second way into it, and structurizecfg takes only loops with one. It dropped that
++	// way in, and a thread that came by it left with an undefined value.
  	if (!passError) passError = DynamicLLVM::LLVMRunPasses(moduleRef,
 -		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,structurizecfg)", nullptr, passOptions);
-+		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,loop-simplify,structurizecfg)", nullptr, passOptions);
++		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)", nullptr, passOptions);
  	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
  	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
  
-@@ -6740,6 +6743,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -6740,6 +6745,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  			if (!dominators.contains(latch, header)) {
  				continue;
  			}
@@ -43,3 +58,6 @@ index 0945e69..e3cbeeb 100644
  
  			BlockSet loop { header, latch };
  			std::vector<LLVMBasicBlockRef> pending;
+-- 
+2.43.0
+
