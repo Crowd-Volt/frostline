@@ -4,7 +4,8 @@
 - census-gaps: among others a vector read and written at the place a comparison picks (0101);
 - draw-parameters-sample-mask: 16-bit instance_id and base_instance (0101);
 - written-textures: which textures a kernel writes, asked of the pipeline (0104);
-- wait-until-executed: a wait for the GPU that a completed handler can make (0105); no shader of its own.
+- wait-until-executed: a wait for the GPU that a completed handler can make (0105); no shader of its own;
+- slow-function: a function that takes long to translate is named in the log (0106); no shader of its own.
 
 spirv-val reads every module they make: a driver may draw a module that is not valid as if nothing were wrong.
 
@@ -45,8 +46,8 @@ class TranslatorPrograms(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         return program
 
-    def test_linked_functions_the_census_the_written_textures_and_the_wait(self) -> None:
-        names = ['linked-functions', 'census-gaps', 'written-textures', 'wait-until-executed']
+    def test_the_programs_of_the_translator(self) -> None:
+        names = ['linked-functions', 'census-gaps', 'written-textures', 'wait-until-executed', 'slow-function']
         done = subprocess.run(['sh', self.tree / 'test/run-air-tests.sh', *names], env=dict(os.environ, INDIUM_BUILD=str(self.tools)),
                               capture_output=True, text=True, timeout=300)
         text = done.stdout + done.stderr
@@ -55,12 +56,12 @@ class TranslatorPrograms(unittest.TestCase):
         for name in names:   # "NAME: ok pass=N fail=0 spirv-val=M"
             said = re.search(rf'^{name}: ok pass=(\d+) fail=0 spirv-val=(\d+)$', done.stdout, re.M)
             self.assertIsNotNone(said, text[-3000:])
-            self.assertTrue(int(said[1]) and (int(said[2]) or name == 'wait-until-executed'), text[-3000:])
+            self.assertTrue(int(said[1]) and (int(said[2]) or name in ('wait-until-executed', 'slow-function')), text[-3000:])
 
     def test_a_16_bit_instance_id(self) -> None:
         source = self.tree / 'src/iridium'
         program = self.compile('draw-parameters', f'-DHOST_LLVM_LIBNAME="libLLVM.so.{LLVM}.1"', self.tree / 'test/draw-parameters-sample-mask/draw-parameters-sample-mask.cpp',
-                               source / 'spirv.cpp', source / 'dynamic-llvm.cpp', '-ldl', f'-L{output(f"llvm-config-{LLVM}", "--libdir").strip()}', f'-lLLVM-{LLVM}')
+                               source / 'spirv.cpp', source / 'dynamic-llvm.cpp', source / 'slow-function.cpp', '-ldl', f'-L{output(f"llvm-config-{LLVM}", "--libdir").strip()}', f'-lLLVM-{LLVM}')
         for name in ('base-instance', 'base-vertex', 'ushort-instance', 'sample-mask'):
             with self.subTest(name):
                 module = self.dir / f'{name}.spv'
