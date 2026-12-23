@@ -239,7 +239,7 @@ class KickAfterDown(Fixture):
         self.assertIsNone(out)
         spawn.assert_not_called()
 
-    def test_items_the_pass_records_start_it(self) -> None:
+    def test_items_the_pass_records_are_due(self) -> None:
         items = [
             {
                 "app": self.apps["Old"],
@@ -256,10 +256,13 @@ class KickAfterDown(Fixture):
                 "at": 2,
             },
         ]
+        self.addCleanup(lambda: F.BG_DUE.unlink(missing_ok=True))
         out, spawn = self.kick(items)
-        self.assertEqual(out, {"state": "building", "stale": 1})
-        self.assertEqual(spawn.call_args.args[0], self.apps["Used"])
-        self.assertTrue(spawn.call_args.kwargs["reorder_only"])
+        assert isinstance(out, dict)
+        self.assertEqual(
+            (out["state"], out["apps"]), ("due", [Path(self.apps["Used"]).name])
+        )
+        spawn.assert_not_called()  # the core starts it after a long pause
 
 
 G1, G2 = "8" * 64, "d" * 64

@@ -123,7 +123,7 @@ class Recording(unittest.TestCase):
         self.assertEqual((row["ok"], row["message"]), (False, F.ORDER_TAKEN))
         self.assertEqual(self.did, ["waited"])
 
-    def test_what_gave_way_leaves_the_record_from_before_and_is_tried_again(
+    def test_what_gave_way_leaves_the_record_from_before_and_is_due_again(
         self,
     ) -> None:
         """somebody took a waiting phone: its record says so in `claimed_at` alone"""
@@ -142,13 +142,14 @@ class Recording(unittest.TestCase):
 
         with (
             mock.patch.object(F, "_prewarm_order", side_effect=recorded) as launches,
-            mock.patch.object(F, "_wait_fg_quiet", return_value=True),
+            mock.patch.object(F, "_order_held", side_effect=[None, "x"]) as held,
             mock.patch.object(F, "_bg_cpus", return_value="0"),
         ):
             row = F._bg_record_one(
-                [], {}, self.record, b"from before", Path("/a"), None, [], 0
+                [], {}, self.record, b"from before", Path("/a"), None, []
             )
-        self.assertEqual(launches.call_count, 2)
+        self.assertEqual(launches.call_count, 1)
+        self.assertEqual(held.call_count, 2)  # after it too: it notes the next time
         self.assertIn("discarded", row)
         self.assertEqual(self.record.read_bytes(), b"from before")
 
@@ -201,13 +202,11 @@ class WhatALaunchThatGaveWayLeaves(unittest.TestCase):
             mock.patch.object(F, "RUNS", Path(tmp.name) / "runs"),
             mock.patch.object(F, "stored_sessions", sessions),
             mock.patch.object(F, "down_own", lambda *a: ["true"]),
-            mock.patch.object(F, "_wait_fg_quiet", side_effect=[True, False]),
+            mock.patch.object(F, "_order_held", side_effect=[None, "x"]),
             mock.patch.object(F, "_bg_cpus", return_value="0"),
         ):
-            row = F._bg_record_one(
-                me, dict(os.environ), record, before, app, None, [], 0
-            )
-        self.assertIn("skipped", row)  # the second try waits for a quiet host
+            row = F._bg_record_one(me, dict(os.environ), record, before, app, None, [])
+        self.assertIn("discarded", row)
         self.assertEqual(F._readahead_tracers([record]), [], "its tracer runs on")
         self.assertEqual(record.read_bytes(), before)
         self.assertEqual([x.name for x in ra.glob(".trace-*.stop*")], [])

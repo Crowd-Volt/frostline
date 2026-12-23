@@ -720,6 +720,23 @@ func (s *Stopper) AfterUp(ctx context.Context, as ports.RunAs) {
 	}
 }
 
+// orderDueMax is the latest a recording is ever noted ahead (frostline_core.REORDER_QUIET_S is 300 s); past it the clock went back.
+const orderDueMax = time.Hour
+
+// StartDue implements ports.DueStarter: it reads the noted time (AGENT/bgcache.due, frostline_core.BG_DUE).
+func (s *Stopper) StartDue(ctx context.Context) {
+	if s.Jobs == nil {
+		return
+	}
+	at := readJSON(filepath.Join(s.agent(), "bgcache.due"))["at"]
+	if at == nil {
+		return
+	}
+	if ahead := num(at) - float64(s.now().UnixNano())/1e9; ahead <= 0 || ahead > orderDueMax.Seconds() {
+		s.StartJob(ctx, ports.RunAs{}, ports.JobOrderDue)
+	}
+}
+
 // StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, or a due retention pass, ports.JobRetention), one
 // at a time: while one runs, a second would find the same work (both run the retention pass), so it is skipped (the next stop or
 // launch asks again). The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,

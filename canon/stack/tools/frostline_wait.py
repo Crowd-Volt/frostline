@@ -21,8 +21,6 @@ def background(holder, busy, record, want, now=None):
         out.update(holder_info(holder))
         if (holder or {}).get('waiting'):   # a team box: its turn on the box's one build at a time, or the memory it needs
             out['waiting'] = str(holder['waiting'])
-        if (holder or {}).get('deferred'):   # bg-idle: held by the account's devices; wait.go honours it only while one is up now
-            out['deferred'] = str(holder['deferred'])
         if isinstance((holder or {}).get('progress'), dict):   # its place: wait.go gives the eta from the pass's pace
             return dict(out, progress=holder['progress'])
         typical = _typical(kind, record)
