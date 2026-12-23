@@ -256,7 +256,7 @@ class GcBox(unittest.TestCase):
                 self.assertIn('frostline gc --dry-run --free-to', o['next'])
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 20)]))
                 self.assertEqual([x['name'] for x in o['candidates']], ['r3', 'r2'])   # 26 GB covers the 20 asked: the two oldest
-                self.assertIn('frostline gc --free-to', o['next'])
+                self.assertIn('frostline gc --keep 0 --free-to', o['next'])
                 self.assertNotIn('warning', o)
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 500)]))
                 self.assertEqual(o['count'], 4)

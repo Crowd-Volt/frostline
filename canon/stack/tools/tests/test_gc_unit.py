@@ -190,7 +190,7 @@ class NoLineOfOursDeletesAtOnce(unittest.TestCase):
         root = Path(__file__).resolve().parents[4]
         tools, go = root / "canon/stack/tools", root / "canon/go"
         ours = {
-            tools / "frostline_commands/host_reads.py": 5,  # the list's own last lines
+            tools / "frostline_commands/host_reads.py": 1,  # the list's own last line
             tools
             / "frostline_commands/specs.py": 1,  # an example in the command's own help
         }

@@ -120,7 +120,7 @@ class Remove(Box):
             o = run_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['count']), (True, 3))
             self.assertTrue((self.runs / 'agent-old1').is_dir())
-            self.assertIn('frostline gc --yes', o['next'])
+            self.assertIn('frostline gc --keep 0 --yes', o['next'])
             self.assertIn(BASELINE, o['kept']['pinned_names'])
             self.assertIn('floor_gb', o)
             o = run_gc(p.parse_args(['gc', '--dry-run', '--keep', '0']))

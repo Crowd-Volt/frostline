@@ -370,6 +370,16 @@ def read_copies(tmp, older_than_s=3600, remove=False, now=None):
     return out
 
 
+def going(records: list, caches: dict, snaps: dict, old_saves: bool, orphans: dict, copies: list) -> str:
+    """what `gc --yes` is about to remove, by kind and count, '' for nothing: said before the first is gone, so a wrong command is at least seen"""
+    kinds = [x['kind'] for x in records]
+    each = ', '.join(f'{kinds.count(k)} {k}' for k in sorted(set(kinds)))
+    rows = ((f'records ({each})', len(records)), ('shared caches', caches.get('count')),
+            ('old snapshots of saved data', old_saves and snaps['stale_count']), ('half-made snapshots of saved data', len(snaps['stages'])),
+            ('raw frames whose recorder was killed', orphans['count']), ('private copies of folders whose call is gone', len(copies)))
+    return ', '.join(f'{what}: {n}' for what, n in rows if n)
+
+
 def remove(items, runs_dir, launch_r, pin_names, protected):
     """delete exactly the planned items, each checked again: a direct child of RUNS or LAUNCH/r, not a link, not pinned,
     not in use. -> (removed, refused)"""

@@ -665,7 +665,7 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
             if n:   # `--yes` takes them too, so the list names them
                 lines.append(f'{what}: {n} can go, {gb(size)}')
         if saved.get('stale_count'):
-            lines.append(f"old snapshots of saved data: {saved['stale_count']} stay, {saved.get('next')}")
+            lines.append(f"old snapshots of saved data: {saved['stale_count']} " + (f"stay, {saved['next']}" if saved.get('next') else 'can go'))
     else:
         lines.append(_ok(ui, 'Removed %d records, freed %.2f GB' % (o.get('removed') or 0, o.get('freed_gb') or 0)))
         for x in (o.get('refused') or [])[:10]:
