@@ -131,9 +131,11 @@ flmslc.py serve <cache>                          (host process, outside the app)
   Indium build (upstream `15e3a7b` with `../indium-patches/`) into the check's tool cache, and sets `FLMSL_PLUGIN`,
   `FLMSL_DIAG_MERGER`, `FL_METAL_IRTIME`, `FL_METAL_RUNKERNEL` and lavapipe as the Vulkan driver. A box without LLVM 19,
   spirv-tools, cmake, ninja and Mesa's Vulkan drivers cannot run the suite; the check names the packages.
-- **What a kernel writes** is looked at by `tests/test_kernel_values.py` alone: it runs the kernels of `kernel-values.metal` on
+- **What a kernel writes** is looked at by `tests/test_kernel_values.py`: it runs the kernels of `kernel-values.metal` on
   lavapipe and compares every value. The other tests look at the library or at the SPIR-V. A kernel for something the compiler
   newly promises goes there.
+  `tests/test_random_control_flow.py` does the same for loops, branches and ways out made at random: each body is also compiled as C++,
+  and both must write the same. A kernel there may be refused, never wrong.
 - **`short`/`ushort` are computed as 32-bit integers.** lavapipe's aarch64 JIT (LLVM 20) aborts on 16-bit integer
   vectors ("Cannot select: v4i16 = bitcast", in Rive's fragment shader and in MapLibre's `short2` vertex fetch, M).
   In memory, struct fields and `device`/`constant`/`threadgroup` scalar and vector pointers use 16-bit storage

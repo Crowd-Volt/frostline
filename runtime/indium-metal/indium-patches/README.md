@@ -2,6 +2,8 @@
 
 Applied in name order onto `darlinghq/indium` `15e3a7b` (commit and tree pinned in `canon/stack/kit/ours.lock.json`); `canon/stack/kit/build_ours.py fetch` does it, and `../build.sh` builds the layer from that tree.
 
+A refusal may only become a translation when a test compares values, among them a loop with two ways out, a pointer that stays empty and a choice that differs between threads: a refused shader is seen, a wrong picture is not.
+
 | patch | what |
 |---|---|
 | 0001 | Iridium: load a library without its untranslatable functions |
@@ -105,6 +107,7 @@ Applied in name order onto `darlinghq/indium` `15e3a7b` (commit and tree pinned 
 | 0100 | Iridium: `linkedFunctionReferences` (0098) goes through the embedder's translation cache under its own request, so a warm cache never loads libLLVM to read a pending function's `extern [[visible]]` list. MEASURED: a hosted iconservicesagent on a warm cache mapped libLLVM 19 only for RenderBox's two pending fragments. |
 | 0101 | Iridium: a vector indexed with an i1 (`v[x > 0.5]`) takes 0 or 1 instead of the SPIR-V boolean, which made the module invalid; a `ushort` `instance_id`, `base_instance` or `base_vertex` is converted, as `vertex_id` is. RenderBox's stroke_lines_fragment and stroke_lines_vertex have one form each. Tests: `test/census-gaps` (boolean_index), `test/draw-parameters-sample-mask` (ushort-instance). |
 | 0102 | Iridium: a call to an `extern [[visible]]` function that the pipeline does not link is removed with its branch when a function constant switches it off; the whole function was refused. A reachable call is still refused, and a module without such a call takes the same passes as before. Test: `test/linked-functions` (call_optional). |
+| 0103 | Iridium: `loop-simplify` before `structurizecfg`. Without a block of its own in front of a loop, structurizecfg took the test in front of it into the loop and made the way back constant, so the loop ran once: a search with a `break` or a `return` found the first element or nothing. A loop that still repeats on a constant is refused. Tests: `../msl/tests/test_kernel_values.py` (the searches) and `../msl/tests/test_random_control_flow.py`. |
 
 0010–0014 take Rive's Metal library from 3 to 11 of 17 functions.
 0015–0018: 17 of 17 (all `spirv-val` clean), and Rive's runtime-compiled shaders (through `../msl/`) render in Wikipedia. Not in upstream form yet.
