@@ -168,9 +168,11 @@ def toolchain(cache):
 def go_env(go):
     """The environment every go command of the gate runs in: the pinned toolchain at bin folder `go`, this module's vendor folder, and
     none of the caller's own Go settings. -trimpath keeps the checkout's folder out of what is compiled and out of the key Go keeps it under:
-    without it each worktree of a machine compiled and kept every package, the vendored ones too, for itself."""
+    without it each worktree of a machine compiled and kept every package, the vendored ones too, for itself. -count=1 belongs to it: Go keeps
+    the answer of a passed test too, and now under one key for all folders. MEASURED 2026-12-23: a test that reads `../data.txt` through
+    another program was red in the second folder, and `go test` said `ok (cached)` there."""
     env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
-               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor -trimpath', CGO_ENABLED='1')
+               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor -trimpath -count=1', CGO_ENABLED='1')
     for key in ('GOROOT', 'GOOS', 'GOARCH'):
         env.pop(key, None)
     return env
@@ -802,9 +804,7 @@ def check(mode, paths=()):
                 jail_proved(text)
             Path(f'{built}.sha256').write_text(hashlib.sha256(built.read_bytes()).hexdigest() + '\n')
             names = sorted({name for tests in wanted.values() for name in tests})
-            # (-count=1: never an answer that Go kept from another run or another checkout)
-            _, skipped, ended = go_test('-run', f'^({"|".join(names)})$', '-race', '-count=1', *test_processes(env),
-                                        *('./' + p.removeprefix('frostline/') for p in wanted),
+            _, skipped, ended = go_test('-run', f'^({"|".join(names)})$', '-race', *test_processes(env), *('./' + p.removeprefix('frostline/') for p in wanted),
                                         env=dict(env, **{WORKER: str(built), f'{WORKER}_PROBE': str(probe)}), what='the real worker')
         finally:
             shutil.rmtree(scratch, ignore_errors=True)

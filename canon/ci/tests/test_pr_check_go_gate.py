@@ -732,7 +732,8 @@ class Gate(unittest.TestCase):
         self.assertEqual(build['FROSTLINE_GORU_TEST'], '1')
         self.assertEqual((worker, pin), (b'worker', [hashlib.sha256(b'worker').hexdigest()]))
         self.assertEqual(build['FROSTLINE_GORU_TEST_BINARY'], env['FROSTLINE_TEST_GORU_PROBE'])
-        self.assertLess({'-race', '-count=1'}, set(args))
+        self.assertIn('-race', args)
+        self.assertIn('-count=1', env['GOFLAGS'].split())
         self.assertEqual({a for a in args if a.startswith('./')}, {'./' + p.removeprefix('frostline/') for p in tests})
         self.assertEqual(set(args[args.index('-run') + 1][2:-2].split('|')), {name for names in tests.values() for name in names})
         self.assertIn('skips: 0 of ', self.said)
@@ -1221,8 +1222,10 @@ class OneBuildForAllCheckouts(unittest.TestCase):
                     self.assertNotIn(str(folder).encode(), Path(file).read_bytes())
         self.assertEqual((len(kept[0]), kept[0]), (2, kept[1]))
 
-    def test_no_proof_is_answered_from_gos_cache(self):
-        """with one build for all folders the test program is the same every time, so Go would say `ok (cached)` for a jail nobody tried"""
+    def test_no_test_is_answered_from_gos_cache(self):
+        """with one build for all folders the test program is the same in each, so Go would say `ok (cached)` for a tree or a jail nobody tried"""
+        gate = load('frostline_go_check_no_cached_answer', GATE)
+        self.assertLess({'-trimpath', '-count=1'}, set(gate.go_env(Path('/go/bin'))['GOFLAGS'].split()))
         script = (CI.parent / 'stack/tools/goru-worker/build.sh').read_text()
         runs = [line.split() for line in script.splitlines() if re.search(r'\bgo test\b', line) and not line.lstrip().startswith('#')]
         self.assertEqual(len(runs), 2)
