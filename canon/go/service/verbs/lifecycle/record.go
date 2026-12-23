@@ -743,6 +743,9 @@ func recordLines(m status.Marks, o map[string]any) []string {
 	if delivery, ok := o["frame_delivery"].(map[string]any); ok && number(delivery["longest_gap_ms"]) >= 1000 {
 		lines = append(lines, fmt.Sprintf("  Longest interval without a recorded frame %.2f %v s", number(delivery["longest_gap_ms"])/1000, delivery["time_base"]))
 	}
+	if named, ok := o["navigation"].(string); ok && named != "" {
+		lines = append(lines, fmt.Sprintf("%s Navigation %s", m.Warn, named))
+	}
 	switch video, _ := o["video"].(string); {
 	case video != "":
 		lines = append(lines, "  Video  "+video)

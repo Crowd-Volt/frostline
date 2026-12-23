@@ -66,6 +66,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Video inside a Metal scene can stall at the default 3x screen** (SceneKit or RealityKit video, video run through
   Metal filters): the picture stops or plays a few frames a second while the sound goes on. Start the app at 1x:
   `frostline up APP --scale 1`.
+- **A tap that starts an animation costs more on a full machine.** Pushes, pops, zooms and the tab bar's selection slide as on an
+  iPhone, and each picture of a slide is drawn. Eight devices tapping through a tab bar got 19 % fewer taps a second and used 26 %
+  more CPU a tap than with 4.38.48, which did not slide. `frostline up APP --instant-navigation` starts a device without the slides.
 - **React Native Skia on the Graphite renderer** draws blank canvases. The Ganesh Metal renderer draws.
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and

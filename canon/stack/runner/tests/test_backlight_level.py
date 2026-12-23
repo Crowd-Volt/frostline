@@ -10,6 +10,7 @@ once, and a push, a pop and the zoom transition are one frame. Nobody set that s
    waited for notifyd's own start, which waited for that lock: 4 of 24 cold starts hung (MEASURED).
 No Apple frameworks or Darling: that UIKit slides at this level is a device check. Run:
 python3 canon/ci/pr_check.py --local --suite canon/stack/runner --only test_backlight_level"""
+import os
 import re
 import shutil
 import subprocess
@@ -65,11 +66,17 @@ static int level(void) { int was = me, token; uint64_t state = 0; me = 7; if (no
 static int posts(void) { int i = at(FL_BACKLIGHT_NAME); return i < 0 ? 0 : row[i].posts; }
 static int held(int process) { int n = 0; for (int t = 0; t < registered; t++) n += reg[t].name && reg[t].process == process; return n; }
 static void lock(int on) { static int dark = -1; if (dark < 0 || !reg[dark].name) notify_register_check(FL_BLANKED_NAME, &dark);
-    notify_set_state(dark, on); fl_backlight_set(on ? 0 : FL_BACKLIGHT_ON); }
+    notify_set_state(dark, on); fl_backlight_set(on ? 0 : fl_backlight_on()); }
 enum { APP = 1, NEXT = 2, THIRD = 3 };
 
 int main(void) {
     int uikit; uint64_t state = 9;
+    if (getenv("FROSTLINE_INSTANT_NAVIGATION")) {   /* up --instant-navigation: the whole life of a device */
+        fl_backlight_app_started(); printf("instant %d posts %d locked %d\n", level(), posts(), fl_screen_blanked());
+        lock(1); printf("instant-locked %d locked %d\n", level(), fl_screen_blanked()); lock(0); printf("instant-unlocked %d locked %d\n", level(), fl_screen_blanked());
+        ends(APP); in(NEXT); fl_backlight_app_started(); printf("instant-relaunched %d\n", level());
+        return 0;
+    }
     notify_register_check(FL_BACKLIGHT_NAME, &uikit); notify_get_state(uikit, &state); printf("uikit-first %d", (int)state);
     fl_backlight_app_started(); notify_get_state(uikit, &state); printf(" then %d posts %d\n", (int)state, posts());
     notify_cancel(uikit); printf("held %d registrations %d\n", level(), held(APP));
@@ -129,7 +136,9 @@ class BacklightLevel(unittest.TestCase):
             subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-I', str(d), '-I', str(OBSERVER.parent),
                             '-o', str(d / 'h'), str(d / 'harness.c')], check=True, capture_output=True, text=True)
             ran = subprocess.run([str(d / 'h')], check=True, capture_output=True, text=True, timeout=20)
-        cls.said = dict(line.split(' ', 1) for line in ran.stdout.splitlines())
+            instant = subprocess.run([str(d / 'h')], check=True, capture_output=True, text=True, timeout=20,
+                                     env={**os.environ, 'FROSTLINE_INSTANT_NAVIGATION': '1'})
+        cls.said = dict(line.split(' ', 1) for line in (ran.stdout + instant.stdout).splitlines())
         cls.logged = ran.stderr.splitlines()
 
     def test_the_app_lights_the_screen_and_uikit_hears_it(self) -> None:
@@ -152,10 +161,20 @@ class BacklightLevel(unittest.TestCase):
     def test_a_device_without_notifyd_goes_on(self) -> None:
         self.assertEqual(self.said['no-notifyd'], 'status 9 token -1')
 
+    def test_instant_navigation_keeps_the_level_at_0_and_locks_nothing(self) -> None:
+        self.assertEqual(self.said['instant'], '0 posts 0 locked 0')
+        self.assertEqual((self.said['instant-locked'], self.said['instant-unlocked']), ('0 locked 1', '0 locked 0'))   # a lock is still a lock
+        self.assertEqual(self.said['instant-relaunched'], '0')
+
+    def test_only_the_option_turns_it_on_and_only_in_the_app(self) -> None:
+        launch = (RUNTIME.parent / 'canon/stack/runner/launch.py').read_text()
+        self.assertIn("flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INSTANT_NAVIGATION=1'] if 'instantnav' in tokens else []", launch)
+        self.assertEqual(launch.count('FROSTLINE_INSTANT_NAVIGATION'), 1)
+
     def test_the_parts_are_called(self) -> None:
         observer = OBSERVER.read_text()
         lock = observer[observer.index('static void lock_state('):]
-        self.assertIn('fl_backlight_set(locked ? 0 : FL_BACKLIGHT_ON)', lock[:lock.index('\n}\n')])
+        self.assertIn('fl_backlight_set(locked ? 0 : fl_backlight_on())', lock[:lock.index('\n}\n')])
         install = observer[observer.index('static void frostline_text_input_install(void)'):]
         app_only = install[install.index('    return;\n#endif\n'):]   # a hosted job's build returned above
         self.assertIn('    dispatch_async(dispatch_get_main_queue(), ^{ fl_backlight_app_started(); });', app_only)

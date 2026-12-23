@@ -62,6 +62,7 @@
 - (void)userFirstTapOnKeyboard;
 - (void)pointIsWithinKeyboardContent:(CGPoint)point onCompletion:(void (^)(BOOL))completion;
 - (void)setAllVisibleFrames:(NSArray *)frames;
+- (void)requestDismissalOfFocusedKeyboard;   /* build 24C64 (READ); NSXPC refuses a call its interface does not list */
 @end
 
 static _Atomic long fl_arbiter_calls;
@@ -290,6 +291,8 @@ static Class fl_kb_connection_class(Class base) {
     FL_LOG(([NSString stringWithFormat:@"x=%g y=%g", point.x, point.y])); if (completion) completion(NO);
 }
 - (void)setAllVisibleFrames:(NSArray *)frames { FL_LOG(([NSString stringWithFormat:@"count=%lu", (unsigned long)frames.count])); }
+/* Only noted: this arbiter does not drive its clients, so nobody is told to dismiss. */
+- (void)requestDismissalOfFocusedKeyboard { FL_LOG(nil); }
 @end
 
 static NSXPCListener *fl_listener;

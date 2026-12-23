@@ -211,7 +211,7 @@ func (s *ObservationSession) uprightTree(ctx context.Context, hit bool) (validat
 	return tree, geometry, nil
 }
 
-// TreeCut says the tree the last read used was cut by the observer at its limits (nil when it was not).
+// TreeCut says what the tree of the last read left out (nil for a whole screen).
 func (s *ObservationSession) TreeCut() *observe.TreeCut { return s.cut }
 
 // WaitPresent waits for a new presentation in the pinned resident generation.

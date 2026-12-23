@@ -211,6 +211,7 @@ Flags
   --status-bar-941              a tidy status bar: 9:41, full bars and battery
   --status-bar-time H:MM        show this time in the status bar, e.g. 9:41
   --auto-allow-alerts           answer permission alerts with Allow (CI)
+  --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
   --take-over-data SESSION      end the session that holds the app's data, then start
@@ -1255,6 +1256,10 @@ Arguments
 
 Flags
   --gone              with LABEL: wait until no visible node has the label
+  --allow-unread      with --gone: the label counts as gone although a part of the app was not
+                      read (it answered too slowly, or the screen has more than one read keeps);
+                      without this --gone waits on, and fails at the timeout, because the label
+                      may be in that part
   --contains          with LABEL: the label may be part of a longer one
   --new               match only labels added since the last action
   --still             wait until the screen stops changing (see --ms)
@@ -1290,6 +1295,9 @@ Examples
 Flags
   --visible LABEL    this label is on screen (repeatable)
   --gone LABEL       this label is not on screen (repeatable)
+  --allow-unread     with --gone: the label counts as gone although a part of the app was not read
+                     (it answered too slowly, or the screen has more than one read keeps); without
+                     this --gone fails, because the label may be in that part
   --pixel COND       a colour check, X,Y=RRGGBB (repeatable)
   --change           the screen changes (pixels) from now
   --navigated        another screen than now: most visible labels are different

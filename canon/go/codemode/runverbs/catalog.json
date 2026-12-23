@@ -282,6 +282,7 @@
     "--status-bar-941",
     "--status-bar-time",
     "--auto-allow-alerts",
+    "--instant-navigation",
     "--keychain",
     "--keep-keychain",
     "--force",
@@ -317,6 +318,7 @@
     "-h",
     "--help",
     "--gone",
+    "--allow-unread",
     "--contains",
     "--new",
     "--still",
@@ -824,6 +826,7 @@
     "expect"
    ],
    "flags": {
+    "--allow-unread": "F",
     "--change": "F",
     "--contains": "F",
     "--gone": "T+",
@@ -1426,6 +1429,7 @@
     "--cpus": "N:64",
     "--dev": "F",
     "--device-type": "W",
+    "--instant-navigation": "F",
     "--keep-keychain": "F",
     "--keychain": "F",
     "--label": "W",
@@ -1479,6 +1483,7 @@
     "wait"
    ],
    "flags": {
+    "--allow-unread": "F",
     "--contains": "F",
     "--for": "COND",
     "--gone": "F",

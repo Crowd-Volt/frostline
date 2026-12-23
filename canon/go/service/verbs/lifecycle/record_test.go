@@ -767,6 +767,9 @@ func TestTheHumanLinesAreWhatRCRecordSaid(t *testing.T) {
 	if unfinished != "✓ Recorded 2 frames  (/t)\n  Video  /t/video.unfinished.mp4\n! the MP4 could not be finished" {
 		t.Fatalf("%q", unfinished)
 	}
+	if got := join(recordLines(m, map[string]any{"kept": json.Number("2"), "out": "/t", "navigation": status.InstantNavigation})); got != "✓ Recorded 2 frames  (/t)\n! Navigation "+status.InstantNavigation {
+		t.Fatalf("%q", got)
+	}
 	pace := map[string]any{"kept": json.Number("31"), "out": "/tmp/t", "pace_line": "full", "pace": map[string]any{"full": true}}
 	if got := join(recordLines(m, pace)); strings.Contains(got, "Pace") {
 		t.Fatalf("a take with every frame says nothing of pace: %q", got)

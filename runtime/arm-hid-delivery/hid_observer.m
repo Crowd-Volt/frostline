@@ -20,10 +20,16 @@ static unsigned cv_tolerant_log_count;
 /* Exact erased/extended ABIs are recorded in observer-abi.json. These local
  * declarations provide compiler checking only. The genuine BKS runtime
  * protocols, including the NONEMPTY client protocol, configure BSObjCProtocol.
- * setObservesDeferringChainIdentities: is plain v, NOT Vv (oneway). */
+ * setObservesDeferringChainIdentities: is plain v, NOT Vv (oneway).
+ * Builds 24B8117 and 24C64 renamed all four (READ from their protocol metadata, the same in both): the subscription is
+ * setObservesDeferringChanges: and answers an array of chains, not a set of observations; the void call names reachability
+ * targets; the client side is didUpdateDeferringChains:withReply: and reachableObservedTargetsDidChange:forTargets:. The target
+ * implements both shapes; load accepts one of the two whole shapes and nothing in between. */
 @protocol CVHIDObserverServerABI
 - (NSSet *)setObservesDeferringResolutions:(NSNumber *)observes;
 - (void)setObservesDeferringChainIdentities:(NSArray *)identities;
+- (NSArray *)setObservesDeferringChanges:(NSNumber *)observes;
+- (void)setReachabilityObservationTargets:(NSArray *)targets;
 @end
 @protocol CVHIDObserverClientABI
 - (oneway void)didUpdateDeferringObservations:(NSSet *)observations;
@@ -194,8 +200,13 @@ static NSString *boundedName(Class cls) {
     const char *serverTypes[]={"@24@0:8@16","v24@0:8@16"};
     const char *clientSels[]={"didUpdateDeferringObservations:","didUpdateDeferringChains:"};
     const char *clientTypes[]={"Vv24@0:8@16","Vv24@0:8@16"};
-    if(!exactProtocol(NSProtocolFromString(@"BKSHIDEventObserverServerInterface"),serverSels,serverTypes) ||
-       !exactProtocol(NSProtocolFromString(@"BKSHIDEventObserverClientInterface"),clientSels,clientTypes))return EPROTO;
+    const char *changesServerSels[]={"setObservesDeferringChanges:","setReachabilityObservationTargets:"};
+    const char *changesServerTypes[]={"@24@0:8@16","v24@0:8@16"};
+    const char *changesClientSels[]={"didUpdateDeferringChains:withReply:","reachableObservedTargetsDidChange:forTargets:"};
+    const char *changesClientTypes[]={"Vv32@0:8@16@?24","Vv32@0:8@16@24"};
+    Protocol *server=NSProtocolFromString(@"BKSHIDEventObserverServerInterface"),*client=NSProtocolFromString(@"BKSHIDEventObserverClientInterface");
+    if(!(exactProtocol(server,serverSels,serverTypes) && exactProtocol(client,clientSels,clientTypes)) &&
+       !(exactProtocol(server,changesServerSels,changesServerTypes) && exactProtocol(client,changesClientSels,changesClientTypes)))return EPROTO;
     if(!signature(objc_getClass("BSServiceConnection"),@selector(currentContext),"@16@0:8") ||
        !signature(objc_getClass("BSMutableServiceInterface"),@selector(interfaceWithIdentifier:),"@24@0:8@16") ||
        !signature(objc_getClass("BSObjCProtocol"),@selector(protocolForProtocol:),"@24@0:8@16") ||
@@ -378,6 +389,15 @@ static NSString *boundedName(Class cls) {
     @throw [NSException exceptionWithName:@"CVHIDObserverSubscriptionRefused"
         reason:NSStringFromSelector(_cmd) userInfo:@{@"errno":@(e?:EPROTO)}];
 #endif
+}
+/* The renamed subscription: the same checks and the same owned store. Its answer is the chains; the store that qualifies is empty
+ * (anything else is refused above), so there are none to tell. */
+- (NSArray *)setObservesDeferringChanges:(NSNumber *)observes {
+    NSSet *snapshot=[self setObservesDeferringResolutions:observes];
+    return snapshot?@[]:nil;
+}
+- (void)setReachabilityObservationTargets:(NSArray *)targets {
+    [self setObservesDeferringChainIdentities:targets];
 }
 - (void)setObservesDeferringChainIdentities:(NSArray *)identities {
 #if CV_HID_TOLERANT

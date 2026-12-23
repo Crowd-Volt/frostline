@@ -2349,6 +2349,13 @@ failed:
 
 struct info_reply {mach_msg_header_t h;NDR_record_t ndr;int32_t rc;float w,hgt,scale,reserved;uint32_t external,disabled;};
 _Static_assert(sizeof(struct info_reply)==60,"pinned BKS screen-info response layout");
+/* __BKSDisplayGetMainScreenInfo asks with a bare header (24 bytes). Its number is 6001012 on the default runtime and 6001013 on
+ * builds 24B8117 and 24C64 (READ from BackBoardServices' own stub), where one message was put in before it. The number alone does not
+ * say which message it is: on the default runtime 6001013 is SetCloneRotationDisabled, and on the later builds 6001012 is the
+ * FlipBook setter. Both of those carry an argument, so neither is ever a bare header. */
+static int fl_screen_info_request(int32_t id,uint32_t size,uint32_t bits) {
+ return (id==6001012||id==6001013)&&size==24&&!(bits&MACH_MSGH_BITS_COMPLEX);
+}
 static void *display_main(void *unused) {
  (void)unused;
  for (;;) {
@@ -2356,7 +2363,7 @@ static void *display_main(void *unused) {
   int rc=mach_msg(&request.h,MACH_RCV_MSG|MACH_RCV_LARGE,0,sizeof(request),display,0,0);
   if(rc)die("display-receive",rc);
   fprintf(stderr,"linux-display mach-request id=%d size=%u bits=%x reply=%u\n",request.h.msgh_id,request.h.msgh_size,request.h.msgh_bits,request.h.msgh_remote_port);
-  int known=request.h.msgh_id==6001012 && request.h.msgh_size==24 && !(request.h.msgh_bits&MACH_MSGH_BITS_COMPLEX);
+  int known=fl_screen_info_request(request.h.msgh_id,request.h.msgh_size,request.h.msgh_bits);
   struct info_reply reply={0};reply.h.msgh_bits=MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request.h.msgh_bits),0);
   reply.h.msgh_size=known?sizeof(reply):36;reply.h.msgh_remote_port=request.h.msgh_remote_port;
   reply.h.msgh_id=request.h.msgh_id+100;reply.ndr=NDR_record;reply.rc=known?0:-303;
