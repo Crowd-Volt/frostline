@@ -85,6 +85,14 @@ class Selection(unittest.TestCase):
         rc, keep, kept = select([1] * 3000, [3000], [(0, r) for r in range(1500, 1514)])
         self.assertEqual((rc, keep, kept), (0, list(range(1500, 1514)), 14))
 
+    def test_a_list_of_fifty_reads_only_what_is_on_screen_wherever_it_stands(self):
+        for first in (0, 18, 37):
+            seen = list(range(first, first + 13))
+            self.assertEqual(select([1] * 50, [50], [(0, r) for r in seen]), (0, seen, 13))
+
+    def test_a_table_that_fits_on_the_screen_keeps_every_row(self):
+        self.assertEqual(select([1] * 6, [6], [(0, r) for r in range(6)]), (0, list(range(6)), 6))
+
     def test_a_row_that_the_frames_would_displace_is_still_found_by_its_index_path(self):
         # review P1: 256 elements, viewport rows 0..9, but AX element 240 is a visible row (the table says so): index paths decide, not frames
         rc, keep, _ = select([1] * 256, [256], [(0, r) for r in list(range(0, 10)) + [240]])
@@ -216,11 +224,11 @@ class Frames(unittest.TestCase):
 
 
 class SourcePins(unittest.TestCase):
-    def test_only_a_default_read_of_a_long_list_is_banded(self):
+    def test_every_default_read_of_a_table_is_banded(self):
         elements = body('static NSArray *tree_ax_elements(id container, CGRect clip, tree_state_t *s, BOOL *automation, BOOL *declared) {')
         gate = re.search(r'NSIndexSet \*band = \((.*)\) \? tree_ax_band\(', elements).group(1)
         self.assertIn('!s->all', gate)                       # ui-tree --all reads every element
-        self.assertIn('count >= TREE_AX_BAND_MIN', gate)     # a short list is read whole
+        self.assertIn('count >= TREE_AX_BAND_MIN', gate)
         self.assertIn('tree_ax_band_on()', gate)             # FROSTLINE_TREE_AX_BAND=0 is the old behaviour
         self.assertIn('count <= 4000', elements)             # the old cap is unchanged
 
@@ -261,7 +269,7 @@ class SourcePins(unittest.TestCase):
 
     def test_the_margin_and_the_floor_are_bounded(self):
         self.assertRegex(SRC, r'#define TREE_AX_BAND_MARGIN 64\.0')
-        self.assertRegex(SRC, r'#define TREE_AX_BAND_MIN 128')
+        self.assertRegex(SRC, r'#define TREE_AX_BAND_MIN 2\n')   # a list of 60 rows is not read whole: looking builds its cells
         self.assertIn('FROSTLINE_TREE_AX_MARGIN', body('static double tree_ax_band_margin('))
 
     def test_the_result_reports_the_band_and_the_scrollers(self):
