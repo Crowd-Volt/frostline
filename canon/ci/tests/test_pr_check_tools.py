@@ -416,11 +416,14 @@ class Tools(unittest.TestCase):
             pid = Path(d) / 'sleeper'
             cache, scratch, builder = self.fake_canvaskit(d, f'p = subprocess.Popen(["sleep", "300"])\nopen({str(pid)!r}, "w").write(str(p.pid))\np.wait()')
             kit = TOOLS.fetch_canvaskit()
-            with mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), \
-                    mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), mock.patch.object(TOOLS, 'CANVASKIT_BUILD_SECONDS', 1), \
-                    mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', 'file:///no-release'):
-                with self.assertRaisesRegex(TOOLS.Missing, 'deadline'):
-                    TOOLS.canvaskit(cache, dict(os.environ))
+            for seconds in (1, 4, 16, 64):   # until the build got as far as its sleeper: a busy machine takes its time to start it
+                with mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), \
+                        mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), mock.patch.object(TOOLS, 'CANVASKIT_BUILD_SECONDS', seconds), \
+                        mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', 'file:///no-release'):
+                    with self.assertRaisesRegex(TOOLS.Missing, 'deadline'):
+                        TOOLS.canvaskit(cache, dict(os.environ))
+                if pid.exists() and pid.read_text():
+                    break
             sleeper = int(pid.read_text())
             end = time.monotonic() + 10
             while alive(sleeper) and time.monotonic() < end:
