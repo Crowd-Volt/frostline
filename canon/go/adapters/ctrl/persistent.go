@@ -73,8 +73,16 @@ func NewPersistent(dial Dial) Client {
 // Bind requires the same receiver identity if a persistent connection needs
 // to reconnect before issuing a request.
 func (c Client) Bind(identity Identity) Client {
-	c.expected = identity
+	c.expected = &identity
 	return c
+}
+
+// bound is the identity Bind named, the zero one when there is none.
+func (c Client) bound() Identity {
+	if c.expected == nil {
+		return Identity{}
+	}
+	return *c.expected
 }
 
 // ConnectedIdentity returns the identity of the server on the reusable connection now. Connecting authenticates the peer
@@ -228,7 +236,7 @@ func (c Client) withPersistent(ctx context.Context, method string, run func(conn
 	if err != nil {
 		return nil, err
 	}
-	if c.expected != (Identity{}) && c.expected != p.identity {
+	if bound := c.bound(); bound != (Identity{}) && bound != p.identity {
 		return nil, ErrStale
 	}
 	next := func() uint64 { p.id++; return p.id }

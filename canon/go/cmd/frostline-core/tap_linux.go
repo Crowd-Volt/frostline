@@ -146,8 +146,7 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 			return tap.Call{}, refused
 		}
 	}
-	client := n.connections.Client(device, session.Endpoint, session.Endpoint.Dial)
-	client.Facts = hostfacts.SessionFacts(n.store, device, session.ID)
+	client := session.Client(&n.connections, n.store, device)
 	id, err := client.ConnectedIdentity(ctx)
 	if err != nil || id.Session != session.Endpoint.Key || id.Generation > math.MaxInt64 {
 		return tap.Call{}, journal.Stale()

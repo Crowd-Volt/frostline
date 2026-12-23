@@ -156,6 +156,13 @@ func SessionFacts(book SessionBook, device model.DeviceID, id SessionID) ctrl.Fa
 	}
 }
 
+// Client is the pool's connection to the session's control server, and what the store says of the session with each request.
+func (s *ControlSession) Client(pool *ctrl.Pool[ControlEndpoint], book SessionBook, device model.DeviceID) ctrl.Client {
+	client := pool.Client(device, s.Endpoint, s.Endpoint.Dial)
+	client.Facts = SessionFacts(book, device, s.ID)
+	return client
+}
+
 // withRunOwner sets the session's owner from the ownership store: the owner of the run the record names. A record with no
 // run under STATE/runs (a single-user lab session) has none.
 func withRunOwner(ctx context.Context, state string, session *ControlSession, owners OwnerBook) error {

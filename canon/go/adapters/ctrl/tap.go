@@ -133,7 +133,7 @@ func (d *TapDevice) Observe(ctx context.Context, evidence ports.EvidenceRequest,
 // 1000): the settle samples at the frame that came. presented is false when none came.
 func (d *TapDevice) AwaitPresent(ctx context.Context, after uint64, wait time.Duration) (bool, error) {
 	ms := uint16(min(max(wait.Milliseconds(), 1), 1000)) //nolint:gosec // 1..1000
-	count, err := d.Client.PresentWait(ctx, d.Client.expected, after, ms)
+	count, err := d.Client.PresentWait(ctx, d.Client.bound(), after, ms)
 	if err != nil {
 		return false, fmt.Errorf("wait for a presented frame: %w", err)
 	}

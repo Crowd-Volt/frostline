@@ -44,7 +44,7 @@ type Client struct {
 	// takes it; a server that gets none asks the core for the record itself, with a call of its own for every request.
 	Facts      Facts
 	persistent *persistentConn
-	expected   Identity
+	expected   *Identity // Bind: nil for any
 	// takesFacts is what the server of a client with only Dial said of Facts (Identify).
 	takesFacts bool
 

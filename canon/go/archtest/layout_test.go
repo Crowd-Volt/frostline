@@ -100,7 +100,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/record_session.go":      2349,
 	"cmd/frostline-core/session_store.go":       2584, // +549: the lab route's Down on a tree's state (hostfacts.Stopper with no kit, no background build); +782: a stop's orphan view and the run's record copy
 	"cmd/frostline-core/status_handler.go":      1613,
-	"cmd/frostline-core/tap_linux.go":           17391, // the activity record read beside each settle capture (--expect-change); #2605: its run-record read moved to hostfacts
+	"cmd/frostline-core/tap_linux.go":           17369, // -22: the session makes its own control client (hostfacts.ControlSession.Client)
 	"cmd/frostline-core/tap_locator_linux.go":   9077,
 	"cmd/frostline-core/tap_other.go":           407,
 	"cmd/frostline-core/tap_ready_linux.go":     11525,

@@ -13,9 +13,9 @@ import (
 
 // asking is a control server that asks the core for the session's record whenever a request does not bring it.
 type asking struct {
-	mu       sync.Mutex
-	facts    string // what its ping says of "facts": empty for a server from before it
 	asked    map[string]int
+	facts    string // what its ping says of "facts": empty for a server from before it
+	mu       sync.Mutex
 	requests int
 	dials    int
 }
