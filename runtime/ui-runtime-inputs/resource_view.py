@@ -129,9 +129,12 @@ def _symlink(q, target):
 # them .lproj folders; median 155 bytes), so by the ext4 rule above a first view spent 18 s of its 51 s on them (MEASURED, 4
 # processors, 64 MB journal; the same links with short texts: 0.6 s). They lead into few folders (2,390), so each such folder is
 # one link of its own, FOLDERS/<number>, and an escape is '../../../.d/<number>/<name>'. Only the spelling is shorter: the record
-# keeps the whole text, and after() puts it together again and checks it as before. A link that is no escape keeps its text: the
-# paths of images run through those, and the guest resolves a path without an absolute link in it in one step (D349).
+# keeps the whole text, and after() puts it together again and checks it as before. A guest follows two links then in place of one,
+# and a start pays for that at each of them (MEASURED: +0.16 s of 7.3 s with every escape short), so an escape that every start
+# reads keeps its whole text: the languages a bundle falls back to, and all that is no language. A link that is no escape keeps its
+# text too: the paths of images run through those, and the guest resolves a path without an absolute link in one step (D349).
 FOLDERS = '.d'
+ALWAYS_READ = frozenset(('en.lproj', 'Base.lproj', 'English.lproj'))
 _THROUGH_FOLDER = re.compile(r'((?:\.\./)*)(' + re.escape(FOLDERS) + r'/[0-9]+)/([^/]+)', re.DOTALL)
 
 
@@ -919,6 +922,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     def escape_link(q, target):
         relative = str(q)[root_cut:]
         folder, name = os.path.split(target)
+        if not name.endswith('.lproj') or name in ALWAYS_READ:
+            return _symlink(q, target)
         if folder not in folder_links:
             if not folder_links:
                 (root / FOLDERS).mkdir(mode=0o700)

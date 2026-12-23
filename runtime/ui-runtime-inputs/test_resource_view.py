@@ -1140,22 +1140,27 @@ class ResourceViewTests(unittest.TestCase):
             resource_view.after(record)
 
     def escape_view(self):
-        """A view with escapes: two languages in one framework, one in another."""
+        """A view with escapes: three languages in one framework, two in another."""
         layer, base_layer, (shared, cryptex, _) = self.split_mount_store()
-        write(layer / shared / 'fr.lproj/Localizable.strings', b'SYNTHETIC FRENCH')
-        base_layer['entries'].update({shared + '/fr.lproj': ('d', None), shared + '/fr.lproj/Localizable.strings': ('f', None)})
+        for language in (shared + '/fr.lproj', shared + '/de.lproj', cryptex + '/fr.lproj'):
+            write(layer / language / 'Localizable.strings', b'SYNTHETIC LANGUAGE')
+            base_layer['entries'].update({language: ('d', None), language + '/Localizable.strings': ('f', None)})
         record = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=base_layer)
         return layer, record, Path(record['view_root']), shared, cryptex
 
-    def test_escapes_lead_through_one_short_link_per_folder(self):
+    def test_languages_lead_through_one_short_link_per_folder(self):
         layer, record, view, shared, cryptex = self.escape_view()
         escapes = {x['relative']: x for x in record['base_layer_links'] + record['symlinks'] if x.get('escape')}
-        for language in (shared + '/en.lproj', shared + '/fr.lproj', cryptex + '/en.lproj'):
+        for language in (shared + '/en.lproj', shared + '/fr.lproj', shared + '/de.lproj', cryptex + '/fr.lproj'):
             self.assertEqual(escapes[language]['target'], '/Volumes/SystemRoot' + str(layer / language), 'the record says the whole text')
         folders = {x['relative']: x['target'] for x in record['folder_links']}
         self.assertEqual(len(set(folders.values())), len(folders), 'one link per folder')
+        self.assertEqual(set(folders.values()), {'/Volumes/SystemRoot' + str(layer / f) for f in (shared, cryptex)})
         for relative, link in escapes.items():
             text = os.readlink(view / relative)
+            if PurePosixPath(relative).name not in ('fr.lproj', 'de.lproj'):
+                self.assertEqual(text, link['target'], 'one link to follow, not two, for what every start reads')
+                continue
             folder, name = os.path.split(os.path.normpath(os.path.join(os.path.dirname(relative), text)))
             self.assertLess(len(text), 60, 'ext4 keeps it in the inode')
             self.assertEqual(folders[folder] + '/' + name, link['target'])
@@ -1163,7 +1168,7 @@ class ResourceViewTests(unittest.TestCase):
             here = PurePosixPath('/runtime-resources')
             self.assertEqual(guest_link_target(view.parent, (here / relative).parent, text), view / folder / name)
             self.assertEqual(guest_link_target(view.parent, here / folder, os.readlink(view / folder)) / name, Path(link['resolved']))
-        self.assertEqual(os.readlink(view / shared / 'en.lproj').rpartition('/')[0], os.readlink(view / shared / 'fr.lproj').rpartition('/')[0])
+        self.assertEqual(os.readlink(view / shared / 'de.lproj').rpartition('/')[0], os.readlink(view / shared / 'fr.lproj').rpartition('/')[0])
         for link in record['base_layer_links'] + record['symlinks']:
             if not link.get('escape'):
                 self.assertEqual(os.readlink(view / link['relative']), link['target'], 'any other link keeps its own text')
@@ -1181,7 +1186,7 @@ class ResourceViewTests(unittest.TestCase):
                 _, record, view, shared, cryptex = self.escape_view()
                 resource_view.after(record)
                 away = '/Volumes/SystemRoot' + str(self.work)
-                link = view / shared / 'en.lproj'
+                link = view / shared / 'fr.lproj'
                 text = os.readlink(link)
                 folder = os.path.normpath(os.path.join(shared, text, '..'))
                 if change.startswith('swapped'):
@@ -1190,9 +1195,9 @@ class ResourceViewTests(unittest.TestCase):
                         next(x for x in record['folder_links'] if x['relative'] == folder)['target'] = away
                 elif change == 'other_folder':
                     deeper = cryptex.count('/') - shared.count('/')
-                    swap(link, os.readlink(view / cryptex / 'en.lproj')[3 * deeper:])
+                    swap(link, os.readlink(view / cryptex / 'fr.lproj')[3 * deeper:])
                 elif change == 'unknown_folder':
-                    swap(link, '../' * (shared.count('/') + 1) + resource_view.FOLDERS + '/999/en.lproj')
+                    swap(link, '../' * (shared.count('/') + 1) + resource_view.FOLDERS + '/999/fr.lproj')
                 elif change == 'too_few_steps_up':
                     swap(link, text[3:])
                 elif change.startswith('additional'):
@@ -1229,10 +1234,10 @@ class ResourceViewTests(unittest.TestCase):
 
         self.assertNotEqual(view_cache._donor_links(view), view_cache._donor_links(old))
         self.assertEqual(compared(view, donor)['structure'], 0)
-        moved = old / shared / 'en.lproj'
+        moved = old / shared / 'fr.lproj'
         moved.unlink()
-        moved.symlink_to('/Volumes/SystemRoot/elsewhere/en.lproj')
-        self.assertEqual(compared(view, donor)['structure_sample'], [shared + '/en.lproj'])
+        moved.symlink_to('/Volumes/SystemRoot/elsewhere/fr.lproj')
+        self.assertEqual(compared(view, donor)['structure_sample'], [shared + '/fr.lproj'])
 
 
 if __name__ == '__main__':
