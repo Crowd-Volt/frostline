@@ -56,8 +56,8 @@ kit (the active one, its rollback targets) can use, the one the next view build 
 last hour, and remove the rest.
 
 A shared cache (3.3 GB) is made or taken over only when the disk still holds what every launch asks to find free (10 GB); else
-launches run without it, and `frostline doctor` says so. `frostline gc --yes --free-to GB` removes the caches no installed kit
-uses, then the previous kit's, then the oldest records of ended sessions, until that much is free.
+launches run without it, and `frostline doctor` says so. `frostline gc --yes --free-to 14` removes the caches no installed kit
+uses, then the previous kit's, then the oldest records of ended sessions, until 14 GB are free.
 
 ## Rules
 
