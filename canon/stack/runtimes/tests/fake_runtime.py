@@ -54,6 +54,13 @@ def fake(default=False, status='complete', link=('16.0', '99.0')):
     return d
 
 
+def with_own_cache(d, uuid='c' * 32):
+    """The descriptor of a runtime whose libraries exist only in the cache it brings itself (as 27.2's)."""
+    d['dyld_cache'].update(mode='required', uuid=uuid)
+    d['capabilities']['libdyld_in_prebuilt_cache_only']['value'] = True
+    return d
+
+
 def not_default(d):
     d = copy.deepcopy(d)
     d.pop('default', None)
