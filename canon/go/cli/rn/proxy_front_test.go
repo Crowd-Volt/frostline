@@ -593,8 +593,8 @@ func relayThenReload(t *testing.T, reloadStatus string) {
 				defer func() { _ = c.Close() }()
 				head, rest, _, _ := readHead(c)
 				if bytes.HasPrefix(head, []byte("POST /reload ")) {
+					reloads <- string(head) // before the answer: after it the front opens its next connection, which could be noted first
 					_, _ = c.Write([]byte("HTTP/1.1 " + reloadStatus + "\r\nContent-Length: 0\r\n\r\n"))
-					reloads <- string(head)
 					return
 				}
 				if _, key, found := bytes.Cut(head, []byte("Sec-WebSocket-Key: ")); found { // the front's own broadcast
