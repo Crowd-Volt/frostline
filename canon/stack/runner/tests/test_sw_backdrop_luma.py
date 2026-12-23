@@ -17,7 +17,7 @@ CC = shutil.which("cc")
 
 # build: slot of create_surface, slot of calculate_average_luma, shift of the surface's fields, the gate's bit
 BUILDS = {
-    "ios-26.5-23F77": (91 + 2, 104, 0, 26),
+    "ios-26.5-23F77": (91, 104, 0, 26),
     "ios-27.2-24B8117": (96, 109, 8, 29),
 }
 
@@ -82,7 +82,9 @@ int main(int argc, char **argv) {
     size_t page = (size_t)getpagesize();
     vtable = mmap(0, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     for (int i = 0; i < 200; i++) vtable[i] = (uintptr_t)image + 0x40 + (uintptr_t)i * 4;
-    if (strcmp(mode, "slot")) vtable[ls] = (uintptr_t)image + lu->offset;
+    if (!strcmp(mode, "late")) vtable[120] = (uintptr_t)image + lu->offset;   /* behind 26.5's range, inside 27's */
+    else if (strcmp(mode, "slot")) vtable[ls] = (uintptr_t)image + lu->offset;
+    if (!strcmp(mode, "twice")) vtable[ls + 1] = vtable[ls];
     vtable[cs] = (uintptr_t)image + mk->offset;
     blend = mmap(0, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); blend_at = bt->offset;
     for (int i = 0; i < 60; i++) blend[i] = i == 22 || i == 23 || i == 27 ? 0 : (uintptr_t)image + 0x400 + (uintptr_t)i;
@@ -184,6 +186,18 @@ class SwBackdropLuma(unittest.TestCase):
                     self.assertNotEqual(out["words"][:2], good["words"][:2])
                     luma = [x for x in out["said"] if "sw-backdrop-luma" in x]
                     self.assertTrue(luma and "refused" in luma[0], out["said"])
+
+    def test_two_slots_with_the_function_are_refused(self) -> None:
+        for build in BUILDS:
+            with self.subTest(build=build):
+                out = self.run_build(build, "twice")
+                self.assertEqual((out["installs"][2], out["slots"][1]), ("0", "0"))
+                self.assertIn("two slots hold", " ".join(out["said"]))
+
+    def test_26_5_searches_no_further_than_it_always_did(self) -> None:
+        for build, found in (("ios-26.5-23F77", "0"), ("ios-27.2-24B8117", "1")):
+            with self.subTest(build=build):
+                self.assertEqual(self.run_build(build, "late")["installs"][2], found)
 
     def test_an_unknown_build_is_refused_in_words_by_every_patch(self) -> None:
         for build in BUILDS:

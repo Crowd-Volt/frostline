@@ -8,6 +8,7 @@ swap the table only when every pinned entry matches.
 """
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -282,6 +283,14 @@ class SwMinifyTest(unittest.TestCase):
                     rc, swapped, _, other, _ = install(mode, build)
                     self.assertNotEqual(rc, 0, mode)
                     self.assertEqual((swapped, other), (0, 0), mode)
+
+    def test_every_build_with_a_table_has_its_samplers(self):
+        text = HEADER.read_text()
+        table = text.split('fl_anchor_cvmin_table[] ', 1)[1].split('\n};', 1)[0]
+        samplers = text.split('} cvmin_targets[] = {', 1)[1].split('\n};', 1)[0]
+        builds = re.findall(r'\{"(ios-[^"]+)"', table)
+        self.assertEqual(builds, re.findall(r'\{"(ios-[^"]+)"', samplers))
+        self.assertGreater(len(builds), 1)
 
     def test_downsample_functions_take_the_texture_case(self):
         """glass 12-16 (MEASURED, gdb): the backdrop capture draws with functions 28/29 below scale 0.5; scanline's case table
