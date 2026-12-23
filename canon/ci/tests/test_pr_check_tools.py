@@ -133,8 +133,9 @@ class Tools(unittest.TestCase):
         self.assertNotIn('FL_METAL_IRTIME', env)
         env, built = self.provided([TOOLS.CI_SUITE, TOOLS.MSL_SUITE])
         self.assertIn(Path('/cache'), built)
-        self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FLMSL_DIAG_MERGER']),
-                         ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/merge-diagnostics'))
+        self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FLMSL_DIAG_MERGER'], env['FL_METAL_RUNKERNEL']),
+                         ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/merge-diagnostics', '/msl/runkernel'))
+        self.assertEqual(env['VK_DRIVER_FILES'], str(TOOLS.LAVAPIPE))   # the CPU's driver, whatever else a box has
 
     def test_the_go_gates_nilaway_comes_with_a_run_of_the_canon_ci_suite_only(self):
         env, built = self.provided([TOOLS.MSL_SUITE])
