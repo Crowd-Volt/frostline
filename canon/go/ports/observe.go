@@ -104,8 +104,12 @@ type Observer interface {
 	Geometry() model.Geometry
 	// TimeScale is how many times longer than the app's own time a host second lasts (1: real time).
 	TimeScale() int64
-	// Read reads the whole screen.
+	// Read reads the whole screen, from the top.
 	Read(ctx context.Context, all bool) (Screen, error)
+	// Search reads the screen for a reader that looks for something that is there. reader is a number of its own: when there was no time
+	// for all of the screen, its next Search goes on where that one stopped and holds only the rest (Screen.Cut.IsRest). Whoever
+	// compares two reads, counts what is in one or wants to know that something is not there uses Read.
+	Search(ctx context.Context, reader uint32) (Screen, error)
 	// Hits asks the app's hit test about nodes.
 	Hits(ctx context.Context, ids []observe.NodeID) (map[observe.NodeID]Hit, error)
 	// Activity is the display's activity count, false when there is no record yet.

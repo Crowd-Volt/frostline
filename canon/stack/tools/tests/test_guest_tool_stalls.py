@@ -217,7 +217,93 @@ class HostedAnnouncement(DeviceRoot):
         self.assertTrue(done)
         self.assertEqual([t["process"] for t in out], ["ShareSheet"])
 
-    def test_only_a_bounded_number_of_launch_processes_is_asked(self) -> None:
+    def test_a_process_that_gives_no_tree_is_said(self) -> None:
+        """what it shows may be on the screen; one that shows nothing, or that ended meanwhile, says nothing"""
+        unread = "part of the app was not read: ShareSheet answered too slowly"
+        no_time = (
+            "part of the app was not read: there was no time for all of it in one look"
+        )
+        for reply, ended, want in (
+            (None, False, [unread]),
+            ({"status": "busy"}, False, [unread]),
+            ({"status": "ok", "nodes": []}, False, []),
+            ({"status": "ok", "nodes": [], "ax_budget_hit": True}, False, [no_time]),
+            (None, True, []),
+        ):
+            with self.subTest(reply=reply, ended=ended):
+                self.plant(self.ready, "plain", b"/x/ShareSheet\n")
+                # it is in the launch when it is asked, and after that unless it ended
+                launch = mock.Mock(side_effect=[True, not ended])
+                with (
+                    mock.patch.object(F, "hosted_cmd", mock.Mock(return_value=reply)),
+                    mock.patch("frostline_runs.below_session", launch),
+                ):
+                    done, out = finishes(lambda: F.hosted_trees(self.session))
+                self.assertTrue(done)
+                self.assertEqual([t.get("unread") for t in out], want)
+                self.assertEqual([t["nodes"] for t in out], [[] for _ in want])
+
+    def test_the_app_tree_says_what_a_process_did_not_answer(self) -> None:
+        silent = {"pid": 7, "process": "ShareSheet", "nodes": [], "unread": "not read"}
+        app = {"status": "ok", "nodes": [{"i": 0, "p": -1, "label": "Home"}]}
+        with (
+            mock.patch.object(F, "text_cmd", lambda *a, **k: dict(app)),
+            mock.patch.object(F, "hosted_trees", lambda *a, **k: [silent]),
+            mock.patch.object(F, "system_alert", lambda *a: None),
+        ):
+            tree = F.get_tree(self.session)
+        self.assertEqual(F.H.unread(tree), "not read")
+        self.assertNotIn("hosted", tree)
+
+    def test_a_tree_command_says_how_long_its_reader_waits(self) -> None:
+        self.assertEqual(F.say_wait("tree", "", 10), "wait=10000")
+        self.assertEqual(F.say_wait("tree", "all hit", 4.0), "all hit wait=4000")
+        self.assertEqual(F.say_wait("hitnodes", "1,2", 4.0), "1,2")
+        self.assertEqual(
+            F.say_wait("tree", "noax", 4.0, time.monotonic() - 1), "noax wait=1"
+        )
+        said = F.say_wait("tree", "noax", 60, time.monotonic() + 5)
+        self.assertLessEqual(int(said.removeprefix("noax wait=")), 5000)
+
+    def test_the_app_and_a_hosted_process_are_told_the_wait(self) -> None:
+        s, sent = {**self.session, "id": "stalls"}, list[str]()
+        with (
+            mock.patch.object(
+                F.OA, "write_beneath", lambda _r, _p, body: sent.append(body.decode())
+            ),
+            mock.patch.object(F, "_control_receipt", lambda *a: {"status": "ok"}),
+        ):
+            F.text_cmd(s, "tree", "all", 5, pinned_frames=self.frames)
+            F.hosted_cmd(s, os.getpid(), "tree", "all", 3)
+        self.assertEqual(sent, ["tree\nall wait=5000", "tree\nall wait=3000"])
+
+    def test_a_process_that_answers_does_not_hide_one_that_did_not(self) -> None:
+        node = {"i": 0, "p": -1, "label": "Send", "c": [1, 1], "f": [0, 0, 2, 2]}
+        silent = {"pid": 7, "process": "ShareSheet", "nodes": [], "unread": "not read"}
+        rest = {"pid": 8, "process": "Alert", "nodes": [node], "ax_rest": True}
+        whole = {"pid": 9, "process": "Keyboard", "nodes": [node]}
+        app = {"status": "ok", "nodes": [{"i": 0, "p": -1, "label": "Home"}]}
+        with (
+            mock.patch.object(F, "text_cmd", lambda *a, **k: dict(app)),
+            mock.patch.object(F, "hosted_trees", lambda *a, **k: [silent, rest, whole]),
+            mock.patch.object(F, "place_hosted", lambda *a, **k: None),
+            mock.patch.object(F, "hosted_occlusion", lambda *a, **k: None),
+            mock.patch.object(F, "system_alert", lambda *a: None),
+        ):
+            tree = F.get_tree(self.session)
+        self.assertEqual(tree["hosted_unread"], "not read")
+        self.assertTrue(F.is_rest(tree))
+        self.assertEqual([h["pid"] for h in tree["hosted"]], [8, 9])
+
+    def test_typing_does_not_take_a_silent_process_for_empty_fields(self) -> None:
+        silent = {"pid": 7, "process": "ShareSheet", "nodes": [], "unread": "not read"}
+        with (
+            mock.patch.object(F, "TYPE_SETTLE", True),
+            mock.patch.object(F, "hosted_trees", lambda *a, **k: [silent]),
+        ):
+            self.assertIsNone(F.field_values(self.session, only_pid=7))
+
+    def test_only_a_bounded_number_of_launch_processes_is_asked_at_once(self) -> None:
         kids = [subprocess.Popen(["sleep", "30"]) for _ in range(HOSTED_MAX + 4)]
         for kid in kids:
             self.addCleanup(kid.wait)
@@ -231,6 +317,7 @@ class HostedAnnouncement(DeviceRoot):
             ready = self.frames / f"frostline-hosted-{pid}.ready"
             self.plant(ready, "plain", b"/x/Sheet%d\n" % pid)
         asked: list[int] = []
+        now, most = [0], [0]
         lock = threading.Lock()
 
         def reply(
@@ -238,7 +325,11 @@ class HostedAnnouncement(DeviceRoot):
         ) -> dict[str, Any]:
             with lock:
                 asked.append(pid)
-            time.sleep(0.5)  # a process that answers at the end of its wait
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            time.sleep(0.3)  # a process that answers at the end of its wait
+            with lock:
+                now[0] -= 1
             return {"status": "ok", "nodes": [{"i": 0, "l": "x"}]}
 
         with mock.patch.object(F, "hosted_cmd", reply):
@@ -247,8 +338,9 @@ class HostedAnnouncement(DeviceRoot):
             took = time.monotonic() - started
         self.assertTrue(done)
         self.assertLess(took, 1.5, "every announcement was asked in turn")
-        self.assertLessEqual(len(asked), HOSTED_MAX)
-        self.assertTrue(set(asked) <= set(ours), sorted(set(asked) - set(ours)))
+        self.assertLessEqual(most[0], HOSTED_MAX)
+        # all of them: what a process shows that is not asked would be missing without a word
+        self.assertEqual(sorted(asked), sorted(ours))
         self.assertEqual(len(out), len(asked))
 
 

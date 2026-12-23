@@ -31,11 +31,11 @@ func ValidateHosted(data []byte, pid int, process string) (observe.HostedTree, e
 		slowWire
 	}
 	if len(data) > maxReplyBytes || !utf8.Valid(data) || !strictJSON(data) || json.Unmarshal(data, &wire) != nil ||
-		wire.Status != "ok" || len(wire.Nodes) == 0 || len(wire.Nodes) > maxNodes {
+		wire.Status != "ok" || len(wire.Nodes) > maxNodes {
 		return observe.HostedTree{}, ErrInvalidTree
 	}
 	nodes, _ := decodeNodes(wire.Nodes)
-	if len(nodes) == 0 {
+	if len(nodes) == 0 && len(wire.Nodes) != 0 {
 		return observe.HostedTree{}, ErrInvalidTree
 	}
 	if len(process) > maxHostedProcess {

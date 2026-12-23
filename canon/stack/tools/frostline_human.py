@@ -628,12 +628,14 @@ def unread(reply: Mapping[str, Any]) -> str:
     """What a tree read did not read, in the Go core's words (observe.TreeCut.Unread), or '' for a whole screen."""
     if reply.get('truncated'):
         return 'part of the app was not read: the screen has more than one read keeps'
-    skipped = reply.get('ax_skipped')
-    if not (type(skipped) is int and skipped > 0) and reply.get('ax_budget_hit') not in (1, True):
-        return str(reply.get('hosted_unread') or '')
+    skipped, unread = reply.get('ax_skipped'), 'part of the app was not read: '
+    slow, unfinished = type(skipped) is int and skipped > 0, reply.get('ax_budget_hit') in (1, True)
+    if not slow:
+        rest = unread + 'this look has only what the last one had no time for' if reply.get('ax_rest') in (1, True) else ''
+        return unread + 'there was no time for all of it in one look' if unfinished else str(reply.get('hosted_unread') or rest)
     names = [''.join(c for c in n if c.isprintable())[:80] for n in reply.get('ax_slow') or [] if isinstance(n, str)][:16]
     who = ', '.join(names[:3]) + (f' and {len(names) - 3} more' if len(names) > 3 else '')
-    return f"part of the app was not read: {who or 'it'} answered too slowly"
+    return f"{unread}{who or 'it'} answered too slowly" + (', and there was no time for all of the rest' if unfinished else '')
 
 
 def r_gc(ui, o, cfg):   # tooling lane (audit row 12)

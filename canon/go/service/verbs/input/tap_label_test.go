@@ -3,6 +3,7 @@ package inputverbs_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,10 @@ func (l *labelScreens) Hits(_ context.Context, ids []observe.NodeID) (map[observ
 	return out, nil
 }
 
+func (l *labelScreens) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
+	return l.Read(ctx, false)
+}
+
 func (l *labelScreens) LastChangeAge(context.Context) (time.Duration, bool) {
 	return l.still, l.still >= 0
 }
@@ -191,6 +196,57 @@ func TestTapLabelTapsTheMatchOnceAndRepliesAsPythonDoes(t *testing.T) {
 	}
 	// the same request id again is a repeat: the stored receipt answers
 	has(t, b.run("a", "tap", "General"), `"plan":7,"injector":"done"`)
+}
+
+// A tap that counts the matches needs all of them from one look at the whole screen; one that takes the match that is there does not.
+func TestOnlyATapWithoutAnIndexSearchesTheRestOfAScreen(t *testing.T) {
+	for _, args := range [][]string{{"tap", "Save"}, {"tap", "Save", "--index", "0"}, {"tap", "Save", "--index", "-1"}} {
+		b, screens := labelBox(t, []observe.Node{button(2, "Save", 120, 200), button(3, "Save", 100, 300)})
+		b.run("a", args...)
+		if len(screens.seeks) == 0 || slices.ContainsFunc(screens.seeks, func(q service.SeekQuery) bool { return q.Indexed != (len(args) > 2) }) {
+			t.Errorf("%v: %+v", args, screens.seeks)
+		}
+	}
+}
+
+// "Done" slides when the first look finds it, and the looks after it do not have it: node 1 is another element there, which stands still.
+// Where "Done" stood is no place to tap.
+func TestTapLabelNeverTapsWhereTheTargetWas(t *testing.T) {
+	moving, rest := false, true
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		cut   *observe.TreeCut
+		still time.Duration
+		hits  map[observe.NodeID]ports.Hit
+		says  string
+	}{
+		"the app says it moves": {nil, -1, map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &moving}}, "nothing was tapped"},
+		"only its pixels move":  {nil, -1, map[observe.NodeID]ports.Hit{}, "nothing was tapped"},
+		"a cut look":            {&observe.TreeCut{Unfinished: true}, -1, map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &moving}}, "part of the app was not read"},
+	} {
+		b, screens := labelBox(t)
+		screens.byRead = [][]observe.Node{{button(1, "Done", 100, 700)}, {button(1, "Home", 40, 100)}}
+		screens.still, screens.pending, screens.elsewhere, screens.cut = tc.still, true, &[4]float64{80, 550, 40, 20}, tc.cut
+		screens.hitsBy = func() map[observe.NodeID]ports.Hit {
+			if screens.reads < 2 {
+				return tc.hits
+			}
+			return map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &rest, Held: 1e9}} // the observer answers for its newest read
+		}
+		got := b.run("a", "tap", "Done")
+		if len(b.sent) != 0 || got.outcome.Code != 7 || !strings.Contains(got.raw, tc.says) {
+			t.Errorf("%s: %d plans, outcome %+v: %s", name, len(b.sent), got.outcome, got.raw)
+		}
+	}
+	// it comes back within the second that a transition may hide it
+	b, screens := labelBox(t)
+	screens.byRead = [][]observe.Node{{button(1, "Done", 100, 700)}, {button(1, "Done", 100, 560)}}
+	screens.still, screens.pending, screens.elsewhere = -1, true, &[4]float64{80, 550, 40, 20}
+	if b.run("a", "tap", "Done"); len(b.sent) != 1 {
+		t.Fatalf("%d plans", len(b.sent))
+	}
+	if b.sent[0] == nil || slices.ContainsFunc(screens.seeks[1:], func(q service.SeekQuery) bool { return q.Wait != 1 }) {
+		t.Errorf("looks %+v", screens.seeks)
+	}
 }
 
 func TestTapLabelWithNoMatchSaysWhatIsVisible(t *testing.T) {

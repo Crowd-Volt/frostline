@@ -55,11 +55,6 @@ func (h *treeHistory) swap(key treeHistoryKey, nodes []observe.Node) ([]observe.
 	return previous, found
 }
 
-// optionalTreeKeys are the observer's own counts and limits ui-tree repeats when they are there.
-var optionalTreeKeys = []string{"ax_ms", "ax_skipped", "ax_budget_hit", "ax_slow", "ax_banded", "ax_band_skipped", "ax_band_fallback",
-	"system_alert", "hosted", "hosted_placed", "hosted_occlusion", "hit_ms", "unhittable", "cap_nodes", "cap_visited",
-	"frontmost_nodes", "pruned"}
-
 // uiTreeRead serves `look --raw` from the device's resident control socket: the whole screen's tree.
 func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint32, owners hostfacts.StateBook,
 	history *treeHistory, diff bool) (answered service.Reply) {
@@ -151,7 +146,7 @@ func uiTreeReply(tree *validated.Tree, geometry model.Geometry, report *observe.
 	for _, key := range []string{"visited", "run_ms", "queued_ms", "truncated", "windows"} {
 		reply[key] = nullIfAbsent(resident[key])
 	}
-	for _, key := range optionalTreeKeys {
+	for _, key := range observe.RawTreeKeys() {
 		if raw := resident[key]; len(raw) != 0 && string(raw) != "null" {
 			reply[key] = raw
 		}

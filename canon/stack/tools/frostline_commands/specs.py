@@ -220,7 +220,7 @@ def _rect_arg(v: str) -> list[int]:
     return r
 
 
-ALLOW_UNREAD = "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, or the screen has more than one read keeps); without this "
+ALLOW_UNREAD = "with --gone: the label counts as gone although a part of the app was not read (it answered too slowly, one look had no time for it, or the screen has more than one read keeps); without this "
 
 
 @dataclass(frozen=True, slots=True)

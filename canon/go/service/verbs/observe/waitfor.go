@@ -110,18 +110,21 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 	if timeout == 0 {
 		w.tw.deadline = t0.Add(onceRead * time.Duration(r.scale)) // the one read needs time of its own: bounded by "now" it is never made
 	}
+	if !w.gone && w.evidence == nil { // a label that is there; "gone" and "new" are said of a whole screen
+		w.tw.reader = readerNumber(clock.Now())
+	}
 	base := clock.Now()
 	w.watch = observe.NewWaitWatch(nil, func() float64 { return clock.Now().Sub(base).Seconds() })
 	var stall *stalled
 	seen, echoOnly := false, false
-	var screen ports.Screen
+	var look, screen ports.Screen // the last read, and the last one from the top (treeWait.top)
 	haveScreen := false
 	for {
 		if !haveScreen || clock.Now().Before(deadline) {
 			read, err := w.tw.read(ctx, false, false)
 			switch {
 			case err == nil:
-				screen, haveScreen, stall = read, true, nil
+				look, screen, haveScreen, stall = read, w.tw.top, true, nil
 			case !isTimeout(err):
 				return nil, readFailure(err)
 			default:
@@ -140,24 +143,23 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 				}
 			}
 		}
-		var nodes []observe.Node
+		var nodes, candidates []observe.Node
 		if haveScreen {
-			nodes = screen.Nodes
+			nodes, candidates = screen.Nodes, look.Nodes
 		}
-		candidates := nodes
 		if w.evidence != nil {
-			candidates = observe.FreshNodes(nodes, w.evidence)
+			candidates = observe.FreshNodes(candidates, w.evidence)
 		}
 		hits := observe.MatchNodes(candidates, w.label, w.contains)
 		echoOnly = false
 		if len(hits) != 0 && w.typed != nil && w.typed.TypedScope != nil {
-			upright := observe.ToInterface(nodes, &screen.Geometry, screen.Orientation)
+			upright := observe.ToInterface(look.Nodes, &look.Geometry, look.Orientation)
 			kept := hits[:0:0]
 			for _, i := range hits {
 				if i >= len(candidates) {
 					continue
 				}
-				node := observe.ToInterface([]observe.Node{candidates[i]}, &screen.Geometry, screen.Orientation)
+				node := observe.ToInterface([]observe.Node{candidates[i]}, &look.Geometry, look.Orientation)
 				if !observe.IsTypedEcho(&node[0], w.typed, w.label, w.contains, upright) {
 					kept = append(kept, i)
 				}
@@ -212,7 +214,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 			}
 		}
 		if len(hits) != 0 && !w.gone {
-			return w.found(candidates, hits, &screen, polls), nil
+			return w.found(candidates, hits, &look, polls), nil
 		}
 		if haveScreen && w.gone && len(hits) == 0 && (screen.Cut == nil || flag(w.args.AllowUnread)) {
 			return w.goneAnswer(&screen, seen, polls), nil

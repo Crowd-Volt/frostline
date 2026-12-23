@@ -126,7 +126,7 @@ func (t *typist) hosted(ctx context.Context, argument string, pid int) (ports.Ty
 		index := int(nodes[i].ID)
 		nodes[i].Synthetic, nodes[i].PID, nodes[i].HostedIndex = "hosted", int32(pid), &index //nolint:gosec // a process id
 	}
-	return ports.TypingTree{Nodes: nodes}, nil
+	return ports.TypingTree{Nodes: nodes, Truncated: tree.Cut != nil}, nil
 }
 
 func (t *typist) ForgetPlan(ctx context.Context, plan model.PlanID) {

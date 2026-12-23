@@ -23,15 +23,50 @@ type TreeCut struct {
 	Parts []string
 	// CapNodes and CapVisited are the limits the read ran into, zero when the observer did not say.
 	CapNodes, CapVisited int
+	// RetryS is in how many seconds the observer reads every slow part again, zero when it did not say.
+	RetryS int
 	// Limits says the read ran into those limits.
 	Limits bool
-	// Slow says the observer left out a part of the app: its accessibility took too long (text_input.m, TREE_AX_SLOW_*), or the
-	// time for all of it was spent (TREE_AX_BUDGET_S).
+	// Slow says a part of the app was left out: its accessibility took too long (text_input.m, ax_too_slow), or a view service gave no
+	// answer.
 	Slow bool
+	// Unfinished says that there was no time for all of it (ax_budget).
+	Unfinished bool
+	// Rest says that this is no screen but the rest of one: the read went on where the reader's last one stopped (ports.Observer.Search).
+	Rest bool
 }
 
-// slowRetry is how long, in seconds, the observer leaves out a part that was slow (TREE_AX_SLOW_RETRY_S).
+// IsRest says that the read holds only what the reader's last one had no time for.
+func (c *TreeCut) IsRest() bool { return c != nil && c.Rest }
+
+// With is the cut of a screen that was read in several looks: c of the looks so far (nil: they gave no answer), rest of the one that went
+// on after them. nil: all of it was read.
+func (c *TreeCut) With(rest *TreeCut) *TreeCut {
+	if c == nil {
+		return rest
+	}
+	before := *c
+	before.Unfinished = false
+	both := *before.Join(rest)
+	both.Rest = c.Rest
+	both.Parts = slices.Compact(slices.Sorted(slices.Values(both.Parts)))
+	if !both.Limits && !both.Slow && !both.Unfinished && !both.Rest {
+		return nil
+	}
+	return &both
+}
+
+// slowRetry is the longest the observer leaves out a part that was slow, in seconds (AX_OUT_MOST_S). An observer that does not
+// say when it reads the part again always waits so long.
 const slowRetry = 30
+
+// retry is in how many seconds the part that is missing is read again.
+func (c *TreeCut) retry() int {
+	if c.RetryS > 0 {
+		return c.RetryS
+	}
+	return slowRetry
+}
 
 // Join is the cut of a screen read in two parts: what either of them misses, the screen misses.
 func (c *TreeCut) Join(other *TreeCut) *TreeCut {
@@ -45,7 +80,15 @@ func (c *TreeCut) Join(other *TreeCut) *TreeCut {
 	if !both.Limits && other.Limits {
 		both = *other
 	}
-	both.Slow = c.Slow || other.Slow
+	switch {
+	case c.Slow && other.Slow:
+		both.RetryS = max(c.retry(), other.retry())
+	case other.Slow:
+		both.RetryS = other.RetryS
+	default:
+		both.RetryS = c.RetryS
+	}
+	both.Slow, both.Unfinished, both.Rest = c.Slow || other.Slow, c.Unfinished || other.Unfinished, c.Rest || other.Rest
 	both.Parts = slices.Concat(c.Parts, other.Parts)
 	return &both
 }
@@ -80,7 +123,41 @@ func (c *TreeCut) Unread() string {
 	case c.Limits:
 		return "part of the app was not read: the screen has more than one read keeps"
 	}
-	return "part of the app was not read: " + c.slowParts() + " answered too slowly"
+	const unread = "part of the app was not read: "
+	switch {
+	case c.Rest && !c.Unfinished && !c.Slow:
+		return unread + "this look has only what the last one had no time for"
+	case !c.Unfinished:
+		return unread + c.slowParts() + " answered too slowly"
+	case !c.Slow:
+		return unread + "there was no time for all of it in one look"
+	}
+	return unread + c.slowParts() + " answered too slowly, and there was no time for all of the rest"
+}
+
+// slowAgain is when the slow parts are read again. Several of them take turns, so it is no promise.
+func (c *TreeCut) slowAgain() string {
+	return fmt.Sprintf("the slow part is read again in %d s at the earliest", c.retry())
+}
+
+// again is what a wait for a label reads of a screen that was not read whole, and timeout how many seconds of looks reach it.
+func (c *TreeCut) again() string {
+	const goesOn = "it reads on where a look had no more time"
+	switch {
+	case !c.Unfinished:
+		return c.slowAgain()
+	case !c.Slow:
+		return goesOn
+	}
+	return goesOn + ", and " + c.slowAgain()
+}
+
+func (c *TreeCut) timeout() int {
+	const some = 10 // one look takes up to a few seconds
+	if c.Slow || !c.Unfinished {
+		return c.retry() + some
+	}
+	return 2 * some
 }
 
 // But is Unread as the end of a sentence that says a label was not found: the label may be in the part that was not read.
@@ -97,8 +174,7 @@ func (c *TreeCut) SearchNext(quoted string) string {
 		_, next := c.Words()
 		return next
 	}
-	return fmt.Sprintf("frostline wait %s --timeout %d   (a slow part is left out for %d s, then read again), or frostline look --out PATH to see the screen",
-		quoted, slowRetry+10, slowRetry)
+	return fmt.Sprintf("frostline wait %s --timeout %d   (%s), or frostline look --out PATH to see the screen", quoted, c.timeout(), c.again())
 }
 
 // notProven stands in the unmet entry of a label that was not seen in a screen that was not read whole.
@@ -118,16 +194,32 @@ func (c *TreeCut) GoneNext(check string) string {
 		_, next := c.Words()
 		return next + "; or " + check + " " + AllowUnread + " to accept that part unread"
 	}
-	return fmt.Sprintf("%s --timeout %d   (a slow part is left out for %d s, then read again); if this part is always too slow, %s accepts it unread",
-		check, slowRetry+10, slowRetry, AllowUnread)
+	// a check that a label is gone needs the whole screen in one look
+	why := c.slowAgain()
+	if !c.Slow && c.Unfinished {
+		why = "a look may have time for all of it when the machine is less busy"
+	}
+	return fmt.Sprintf("%s --timeout %d   (%s); if this part is always missing, %s accepts it unread", check, c.timeout(), why, AllowUnread)
 }
 
 // Words returns the plain sentence for a cut tree and the next step. For a cut at the limits the text is the Python reader's
 // (frostline_human.tree_cut), word for word: a cross-language test holds them equal.
 func (c TreeCut) Words() (note, next string) {
-	const slow = "Part of the app answered too slowly and is missing here."
-	if !c.Limits {
-		return slow, fmt.Sprintf("look again in %d s (a slow part is left out for that long), or look --out PATH to see the screen", slowRetry)
+	var missing string
+	switch {
+	case c.Unfinished && c.Slow:
+		missing = "Part of the app answered too slowly and is missing here, and there was no time for all of the rest."
+	case c.Unfinished:
+		missing = "There was no time to read all of the app in one look, so a part of it is missing here."
+	case c.Slow || !c.Limits:
+		missing = "Part of the app answered too slowly and is missing here."
+	}
+	switch {
+	case c.Limits:
+	case c.Unfinished:
+		return missing, "look --out PATH to see the screen, or wait LABEL to search all of it (" + c.again() + ")"
+	default:
+		return missing, fmt.Sprintf("look again later (%s), or look --out PATH to see the screen", c.slowAgain())
 	}
 	nodes, visited := c.CapNodes, c.CapVisited
 	if nodes <= 0 {
@@ -146,10 +238,19 @@ func (c TreeCut) Words() (note, next string) {
 			"the frontmost layer (the top window, a sheet, an alert) last, so those controls may be missing.", limit)
 	}
 	note += " tap LABEL and wait LABEL search this same cut list, so a control that is not listed is not found by them either."
-	if c.Slow {
-		note = slow + " " + note
+	if missing != "" {
+		note = missing + " " + note
 	}
 	next = strings.Join([]string{"take a look --out PATH to see the screen, or narrow it: look lists only what is on screen (look --raw lists ",
 		"off-screen views too and is cut sooner); a very long list is the usual cause, so scroll it or close it first"}, "")
 	return note, next
+}
+
+// RawTreeKeys are the observer's own counts and limits, which the raw tree repeats when they are there.
+func RawTreeKeys() []string {
+	return []string{
+		"ax_ms", "ax_skipped", "ax_budget_hit", "ax_slow", "ax_retry_ms", "ax_held_ms", "ax_banded", "ax_band_skipped", "ax_band_fallback",
+		"system_alert", "hosted", "hosted_placed", "hosted_occlusion", "hit_ms", "unhittable", "cap_nodes", "cap_visited",
+		"frontmost_nodes", "pruned",
+	}
 }

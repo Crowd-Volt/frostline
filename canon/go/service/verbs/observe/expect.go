@@ -159,11 +159,19 @@ func (e *expectation) feed(ctx context.Context) {
 	e.watch.Feed(e.run.clock.Now().Sub(e.epoch).Seconds(), read)
 }
 
-func (e *expectation) unmet(ctx context.Context, screen *ports.Screen, deadline time.Time) []string {
+// searches says that one label is all it wants. Only then may a look go on where the last one stopped: what is wanted together must
+// be there in one look, and "gone" and "another screen" are said of a whole screen.
+func (e *expectation) searches() bool {
+	return len(e.visible) == 1 && len(e.gone) == 0 && len(e.pixels) == 0 && !e.navigated && !e.change
+}
+
+// unmet says what of the labels does not hold. screen is the last look from the top; newest are the nodes of the last look, which of a
+// search may be the rest of that screen.
+func (e *expectation) unmet(ctx context.Context, screen *ports.Screen, newest []observe.Node, deadline time.Time) []string {
 	nodes := screen.Nodes
 	var out []string
 	for _, v := range e.visible {
-		if len(observe.MatchWithSubstring(nodes, v, e.contains)) == 0 {
+		if len(observe.MatchWithSubstring(newest, v, e.contains)) == 0 {
 			out = append(out, "visible "+observe.PyRepr(v))
 		}
 	}
@@ -262,8 +270,11 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	if e.afterInput {
 		tw.quick = inputReads
 	}
+	if e.searches() {
+		tw.reader = readerNumber(clock.Now())
+	}
 	changed := !e.change
-	var nodes []observe.Node
+	var nodes, newest []observe.Node
 	var baseline []observe.Node
 	var unmet []string
 	var screen ports.Screen
@@ -279,7 +290,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			read, err := tw.read(ctx, false, false)
 			switch {
 			case err == nil:
-				screen, nodes, haveScreen = read, read.Nodes, true
+				screen, nodes, newest, haveScreen = tw.top, tw.top.Nodes, read.Nodes, true
 			case ctx.Err() != nil || clock.Now().Before(deadline) || !isTimeout(err):
 				return nil, readFailure(err)
 				// Else the expectation's own deadline cut this read off: the answer is what the last screen read showed.
@@ -288,7 +299,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 				baseline = nodes
 			}
 			if haveScreen {
-				unmet = append(unmet, e.unmet(ctx, &screen, deadline)...)
+				unmet = append(unmet, e.unmet(ctx, &screen, newest, deadline)...)
 			} else {
 				unmet = append(unmet, unreadScreen)
 			}

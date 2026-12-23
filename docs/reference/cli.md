@@ -1263,9 +1263,9 @@ Arguments
 Flags
   --gone              with LABEL: wait until no visible node has the label
   --allow-unread      with --gone: the label counts as gone although a part of the app was not
-                      read (it answered too slowly, or the screen has more than one read keeps);
-                      without this --gone waits on, and fails at the timeout, because the label
-                      may be in that part
+                      read (it answered too slowly, one look had no time for it, or the screen has
+                      more than one read keeps); without this --gone waits on, and fails at the
+                      timeout, because the label may be in that part
   --contains          with LABEL: the label may be part of a longer one
   --new               match only labels added since the last action
   --still             wait until the screen stops changing (see --ms)
@@ -1302,9 +1302,10 @@ Flags
   --visible LABEL    this label is on screen (repeatable)
   --gone LABEL       this label is not on screen (repeatable)
   --allow-unread     with --gone: the label counts as gone although a part of the app was not read
-                     (it answered too slowly, or the screen has more than one read keeps); without
-                     this --gone fails, because the label may be in that part. With --navigated:
-                     the two screens count as different although only that part may differ
+                     (it answered too slowly, one look had no time for it, or the screen has more
+                     than one read keeps); without this --gone fails, because the label may be in
+                     that part. With --navigated: the two screens count as different although only
+                     that part may differ
   --pixel COND       a colour check, X,Y=RRGGBB (repeatable)
   --change           the screen changes (pixels) from now
   --navigated        another screen than now: most visible labels are different
