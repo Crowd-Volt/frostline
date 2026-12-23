@@ -2686,8 +2686,8 @@ def readahead_order_key(app, variant):
     """lab 4 L4-0081: the first-touch order record is keyed to the app and the launch variant (it selects the core and the
     compose paths). The middle slot named a lab file no kit carries; it stays 'none', so the keys kits wrote stay the same."""
     rt = 'none'
-    # lab 2 t175: the device profile only changes which services start early, not which of the app's pages are read
-    variant = '+'.join(t for t in (variant or '').split('+') if t and t != 'lean')
+    # lab 2 t175: the device profile only changes which services start early, not which of the app's pages are read; nor does whose localhost it has
+    variant = '+'.join(t for t in (variant or '').split('+') if t not in ('', 'lean', 'ownlocalhost', 'machinelocalhost'))
     src = json.dumps([str(Path(app).resolve()) if app else 'default', rt, variant])
     return 'o' + hashlib.sha256(src.encode()).hexdigest()[:31]
 

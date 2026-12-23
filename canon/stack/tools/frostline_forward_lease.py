@@ -506,12 +506,15 @@ class LocalWall(Firewall):
         out.append(f'add rule {t} in ct state new {number} jump judge comment "{word}"')
         return '\n'.join(out) + '\n', word
 
-    def _state(self) -> dict[int, tuple[str, int, bool]]:
+    def _state(self) -> dict[int, tuple[str, int, bool]] | None:
+        """None: it is there and cannot be read"""
         try:
             with open(self.state) as f:
                 return {int(i): (str(p), int(n), bool(o)) for i, (p, n, o) in json.load(f).items()}
-        except (OSError, ValueError, TypeError, AttributeError):
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
 
     def there(self) -> tuple[str, dict[str, int]] | None:
         """(the word of the rules, {launch unit: number}) as the kernel has them, or None without the table"""
@@ -529,13 +532,18 @@ class LocalWall(Firewall):
         unit = launch_unit(starting) if starting else None
         if own and not unit:
             raise Refused('own-localhost', f'{starting} is no launch unit')
-        if not unit and all(is_open for _, _, is_open in self._state().values()):
+        if not unit and (state := self._state()) is not None and all(is_open for _, _, is_open in state.values()):
             return False   # nobody asked: a tick has nothing to look after
         fd = self._locked()
         try:
             for left in (2, 1, 0):
-                was = self._state()
+                state = self._state()
+                was = state or {}
                 now = {i: d for i, d in was.items() if FWD.cgroup_id(CG_ROOT + '/' + d[0]) == i}
+                there = self.there() if own or state is None or any(not is_open for _, _, is_open in was.values()) else None
+                for p, n in (there or ('', {}))[1].items():   # a device that the state lost keeps its wall
+                    if p not in {d[0] for d in was.values()} and (i := FWD.cgroup_id(CG_ROOT + '/' + p)) is not None:
+                        now[i] = (p, n, False)
                 if unit and (i := FWD.cgroup_id(CG_ROOT + '/' + unit)) is not None and i not in now:   # the first word stands
                     taken = {d[1] for j, d in now.items() if j != i}
                     number = next(n for k in range(LOCAL_NUMBERS + 1) if (n := LOCAL_MARK | (i + k) & LOCAL_NUMBERS) not in taken)
@@ -544,9 +552,7 @@ class LocalWall(Firewall):
                 if own and unit not in want:
                     raise Refused('own-localhost', 'the device started without one, or is gone')
                 t = 'inet ' + LOCAL_TABLE
-                if all(is_open for _, _, is_open in (*was.values(), *now.values())):   # nobody asks, and nobody did: nftables is not looked at
-                    changed = False
-                elif (there := self.there()) is None and not want:
+                if there is None and not want:   # nobody asks, and nobody did
                     changed = False
                 elif not want:
                     self.run(['delete', 'table', *t.split()])
@@ -567,7 +573,7 @@ class LocalWall(Firewall):
                             raise
                         continue
                     changed = True
-                if now != was:
+                if now != state:
                     new = f'{self.state}.{os.getpid()}'
                     with open(new, 'w') as f:
                         json.dump(now, f)
@@ -580,7 +586,7 @@ class LocalWall(Firewall):
     def asked(self, cgroup: str) -> tuple[bool, list[tuple[str, int, str]]]:
         """(whether the device in CGROUP has its wall, [(protocol, port, ASKED's word)] it was refused although a program of this machine listens there)"""
         unit = launch_unit(cgroup)
-        number = next((n for p, n, is_open in self._state().values() if p == unit and not is_open), None)
+        number = next((n for p, n, is_open in (self._state() or {}).values() if p == unit and not is_open), None)
         if number is None:
             return False, []
         sets = {x['set']['name']: x['set'].get('elem') or [] for x in self._listing(['-j', 'list', 'table', 'inet', LOCAL_TABLE]) if 'set' in x}

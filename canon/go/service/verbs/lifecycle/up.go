@@ -818,7 +818,8 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	if err != nil {
 		return "", uploadFailure(err)
 	}
-	_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID)}) // the LaunchServices prep, not the warm-up launch
+	// the LaunchServices prep, not the warm-up launch
+	_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), OwnLocalhost: isSet(spec.OwnLocalhost)})
 	return added.Path, nil
 }
 

@@ -116,15 +116,18 @@ Examples
   frostline app add MyApp.app --name my-r3 --keep all
 
 Arguments
-  SOURCE       MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS
-               simulator build, or a device build not encrypted by the App Store)
+  SOURCE           MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS
+                   simulator build, or a device build not encrypted by the App Store)
 
 Flags
-  --name NAME  the name to launch it by (default: the .app name)
-  --no-warm    skip the warm-up launch
-  --keep N     older copies to keep for rollback (default 2)
-  --force      copy it again even when this build is already added unchanged
-  --shared     refused on a team box: every member adds their own apps
+  --name NAME      the name to launch it by (default: the .app name)
+  --no-warm        skip the warm-up launch
+  --own-localhost  for an app you do not trust: its first launch, and those that Frostline makes
+                   of it by itself, have a localhost of their own, as with frostline up
+                   --own-localhost
+  --keep N         older copies to keep for rollback (default 2)
+  --force          copy it again even when this build is already added unchanged
+  --shared         refused on a team box: every member adds their own apps
 
 See also
   frostline app add --help-all (every flag in full)

@@ -146,6 +146,8 @@ These are known and accepted for 0.1. Each one is a place where Frostline does n
   development expects its backend at `localhost:3000`. An app you build yourself is as trusted as any other program of your
   account. **For an app you do not trust, shut it:** `frostline up APP --own-localhost` gives one launch a `localhost` of its
   own, and `mkdir -p ~/.config/frostline && touch ~/.config/frostline/own-localhost` does so for every launch of your account.
+  The launches that Frostline makes of the app by itself, to prepare the next start, follow your last one. `frostline app add`
+  starts the app once, so it takes the same word.
   Then the app reaches no service of the box, at loopback or at the box's other addresses, except the ports you forward to it.
   It still reaches the internet, other machines that the box reaches, and a container at the container's own address. It needs
   nftables, and without it such a launch is refused, never started open. Whoever starts a device for somebody else's app should

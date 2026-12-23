@@ -175,6 +175,14 @@ def hold(cgroup: str | None = None, own: bool | None = None) -> bool | str:
         return str(e)
 
 
+def lose(what: str | None = None) -> None:
+    """the file that says what each device was told, gone or with WHAT in it"""
+    os.unlink(wall.state)
+    if what is not None:
+        with open(wall.state, "w") as f:
+            f.write(what)
+
+
 def asked(cgroup: str) -> tuple[bool, list[tuple[str, int, str]]]:
     return wall.asked(cgroup)
 
@@ -198,6 +206,7 @@ VERBS = {
         answer,
         ask,
         forward,
+        lose,
         attach,
         container,
         nft,

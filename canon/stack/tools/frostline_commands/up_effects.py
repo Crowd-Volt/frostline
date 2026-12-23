@@ -712,7 +712,14 @@ def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
         said.append("ownlocalhost")
     if getattr(a, "machine_localhost", False):
         said.append("machinelocalhost")
-    if not FC.own_localhost(said + (a.variant or "").split("+")):
+    app = getattr(a, "app", None)
+    note = localhost_note(host, app) if app else None
+    ours = getattr(a, "_by_frostline", False)
+    own = FC.own_localhost(said + (a.variant or "").split("+"))
+    if not own and not (ours and note and os.path.lexists(note)):
+        if note and not ours:
+            with contextlib.suppress(OSError):  # it stays: a wall too many
+                note.unlink()
         return said
     if not os.access(FL.NFT, os.X_OK):
         raise host.Fail(
@@ -720,7 +727,21 @@ def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
             "A localhost of its own needs nftables, which this machine does not have. The app was not started.",
             next="sudo apt install nftables",
         )
+    if note:
+        note_own_localhost(note)
     return ["ownlocalhost"]
+
+
+def localhost_note(host: Host, app: str) -> Path:
+    """A file that is there when the last launch of APP that somebody asked for had a localhost of its own. Frostline starts apps by itself too
+    (to record their files, for a new shared cache, for the LaunchServices store), and such a launch gives APP no more than that person did."""
+    return Path(host.CFG.protected) / "own-localhost" / host.readahead_key(app)
+
+
+def note_own_localhost(note: Path) -> None:
+    for folder in (note.parent.parent, note.parent):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    note.touch(mode=0o600)
 
 
 def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> int:

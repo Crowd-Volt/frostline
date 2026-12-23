@@ -209,6 +209,10 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   - **Whoever starts a device for somebody else's app** (a hosted device, a preview of a fork's pull request, an editor that runs a stranger's
     project) asks with that one word, `--own-localhost`, or sets the file for the account that does nothing else. A fork of such a device has a
     localhost of its own too, and the session record says it (`ownlocalhost` in `variant`), whoever decided it.
+  - **Frostline starts apps by itself too:** to record the order of their files, for a new shared cache, for the LaunchServices store, and once at
+    `app add`. Such a launch gives an app no more than the last launch did that somebody asked for: a wall is noted with the app
+    (`localhost_note` in `up_effects.py`, below the state's `protected`), and `app add APP --own-localhost` says it for an app that nobody has
+    started yet.
   - **The person reads it where they look:** the table remembers, once a port, what a device was refused although a program listens there.
     `localhost.asked` gives that list and `frostline logs` says it, with the command that opens the port.
   - **`up --machine-localhost`** is the way out for one launch where the account asks for all. Code mode refuses it to scripts; anybody at a shell

@@ -172,12 +172,14 @@ type Observed struct {
 }
 
 // WarmSpec is what `add` leaves to the launch machinery once an app is filed: its path and name, its bundle id, and whether its
-// first (warm-up) launch is asked for (not with --no-warm).
+// first (warm-up) launch is asked for (not with --no-warm). OwnLocalhost: the launch that files the app gives it a localhost of its own, so
+// the launches that Frostline makes of it by itself do too.
 type WarmSpec struct {
-	Path     string
-	Name     string
-	BundleID string
-	Warm     bool
+	Path         string
+	Name         string
+	BundleID     string
+	Warm         bool
+	OwnLocalhost bool
 }
 
 // AppWarmer is the runtime's warm-up of a filed app: one warm-up launch and the LaunchServices prep, answered as the "warm" and

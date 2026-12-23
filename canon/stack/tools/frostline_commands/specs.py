@@ -1113,6 +1113,12 @@ class AddArgs:
     no_warm: bool = flag(
         False, "--no-warm", action="store_true", help="skip the warm-up launch"
     )
+    own_localhost: bool = flag(
+        False,
+        "--own-localhost",
+        action="store_true",
+        help="for an app you do not trust: its first launch, and those that Frostline makes of it by itself, have a localhost of their own, as with frostline up --own-localhost",
+    )
     replace: bool = flag(
         True, "--replace", visibility=Visibility.HIDDEN, action="store_true"
     )

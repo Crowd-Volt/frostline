@@ -272,6 +272,28 @@ class Kernel(unittest.TestCase):
         self.assertIn("started without one", m("hold", b.group))
         self.assertEqual(b("dial", "127.0.0.1", 3000), "connected")
 
+    def test_a_device_keeps_its_wall_when_the_file_about_it_is_lost(self) -> None:
+        """The kernel's table still names it: another device's start, or a tick over a file that cannot be read, learns it from there."""
+        m, a, b = self.machine, self.a, self.b
+        m("serve", "127.0.0.1", 3000)
+        m("hold", a.group)
+        number = m("there")[1]
+        m("lose", "{")
+        self.assertFalse(m("hold"), "the table is as it should be")
+        self.assertEqual(m("asked", a.group), [True, []], "and the file is there again")
+        m("lose")
+        self.assertFalse(m("hold"), "no file: nobody asked, as far as a tick can tell")
+        self.assertEqual(a("dial", "127.0.0.1", 3000), "ConnectionRefusedError")
+        self.assertTrue(m("hold", b.group))
+        for side in (a, b):
+            self.assertEqual(side("dial", "127.0.0.1", 3000), "ConnectionRefusedError")
+        self.assertEqual(m("there")[1] | number, m("there")[1], "with its old number")
+        self.assertEqual(len(set(m("there")[1].values())), 2)
+        m("lose", "[]")
+        b.end()
+        self.assertTrue(m("hold"), "one that ended is not kept")
+        self.assertEqual(m("there")[1], number)
+
     def test_a_port_that_a_container_publishes(self) -> None:
         """Its address translation sends the connection off this machine: to the container's address, not to a program here."""
         m, a = self.machine, self.a
