@@ -1026,12 +1026,17 @@ ASK_FIRST = 'ask the person whose machine this is; after their yes: frostline up
 
 @contextlib.contextmanager
 def ended_like_ctrl_c() -> Generator[None, None, None]:
-    """SIGTERM, as an agent's time limit sends it, ends this process by its `finally` lines too, not on the spot: what it downloads goes"""
-    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    """SIGTERM, as an agent's time limit sends it, and SIGHUP of a terminal that closes end this process by its `finally` lines too, not on
+    the spot: what it downloads goes. A signal that whoever started it had set aside (nohup) stays so."""
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    for s, was in before.items():
+        if was != signal.SIG_IGN:
+            signal.signal(s, lambda got, _: sys.exit(128 + got))
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, before)
+        for s, was in before.items():
+            signal.signal(s, was)
 
 
 def _get_sh(home: str | Path, option: str, env: dict[str, str]) -> list[str]:

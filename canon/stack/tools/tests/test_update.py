@@ -731,7 +731,8 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.assertTrue(out["unchanged"])
 
     def test_a_download_that_is_ended_leaves_nothing_and_ends(self) -> None:
-        """an agent's time limit sends SIGTERM to `frostline update` alone: the folder stayed, and curl went on into it"""
+        """an agent's time limit sends SIGTERM to `frostline update` alone: the folder stayed, and curl went on into it. A terminal that
+        closes sends SIGHUP, which get.sh no longer hears by itself; under nohup nothing ends."""
         self.answer(0)
         self.release("4.38.50", "4.38.49")
         curl, began = self.top / "bin/curl", self.top / "began"
@@ -747,10 +748,16 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             f"U.refuse_devices_up = lambda *_: None\n"
             f"U.installed_update(argparse.Namespace(list=False, rollback=False, src=None, sha256=None, yes=True), {str(self.home)!r})"
         )
-        for sent in (signal.SIGTERM, signal.SIGINT):
+        nohup = "import signal; signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+        for sent, first in (
+            (signal.SIGTERM, ""),
+            (signal.SIGINT, ""),
+            (signal.SIGHUP, ""),
+            (signal.SIGTERM, nohup),
+        ):
             began.unlink(missing_ok=True)
             child = subprocess.Popen(
-                [sys.executable, "-B", "-c", code],
+                [sys.executable, "-B", "-c", first + code],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -759,6 +766,10 @@ class InstalledRouteDevicesUp(unittest.TestCase):
                 time.sleep(0.02)
             pid, work = began.read_text().split()
             self.assertTrue(Path(work).is_dir())
+            if first:
+                child.send_signal(signal.SIGHUP)
+                time.sleep(0.5)
+                self.assertIsNone(child.poll(), "ended under nohup")
             child.send_signal(sent)
             self.assertNotEqual(child.wait(20), 0)
             self.assertFalse(Path(work).exists(), work)
