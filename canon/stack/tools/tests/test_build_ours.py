@@ -578,10 +578,13 @@ class TheLavapipeRoute(unittest.TestCase):
             {p.name for p in here.iterdir() if p.suffix != ".c"},
         )
 
-    def test_only_the_derivative_of_what_a_loop_gives_may_be_anything(self) -> None:
+    def test_only_a_helper_s_derivatives_may_be_anything(self) -> None:
         self.assertEqual(
             {c for c, want in BO.DRIVER_CASES.items() if None in want},
             {"steps", "far", "before", "low", "endless", "again", "vertex"},
+        )
+        self.assertEqual(  # the derivative of the load beside the loop
+            [c for c, want in BO.DRIVER_CASES.items() if want[2] is None], ["low"]
         )
         for case, want in BO.DRIVER_CASES.items():
             self.assertEqual(len(want), 4)

@@ -957,8 +957,9 @@ def lavapipe_host() -> dict[str, str]:
 # What every built driver has to draw before it is taken: a pull request's check builds no driver, so this is the only place
 # that holds runtime/lavapipe/patches/0002.
 DRIVER_TEST = "runtime/lavapipe/tests/loop-pointer-helper"
-# The covered pixel of each case. Where a helper's value counts for it (the derivative of a load beside the loop) it has to be right.
-# ANY: the derivative of what a loop gives, wrong for a pixel whose helper the loop left behind, and not promised.
+# The covered pixel of each case. ANY: a derivative that is not promised. That is the one of what a loop gives, wrong for a pixel
+# whose helper the loop left behind, and in `low`, whose helper reads nothing, also the one of the load beside the loop. In every
+# other case the derivative of the load beside the loop has to be right.
 ANY = None
 DRIVER_CASES = {
     "steps": (10, ANY, 7, 0.5),

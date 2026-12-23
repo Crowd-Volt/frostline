@@ -17,7 +17,7 @@ void main() {
 	float sum = 0.0;
 	for (int i = 0; i < count * 2; ++i) {
 		uvec4 words = material.words;
-		sum += block[(words.z - 1u) * 0x4000000u + 3u];
+		sum += block[(words.z - 1u) * 0x3800000u + 3u];
 	}
 	Pixel row = pixels + 2 * int(gl_GlobalInvocationID.x);
 	row.value = vec4(sum, 0.0, 0.0, 0.5);

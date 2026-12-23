@@ -3,7 +3,7 @@
 //   steps      a loop ends while the helper has steps left, and its pointer is never written
 //   far        the same, and then 10000 elements are added to the pointer
 //   before     the same, and then one element is taken from it
-//   low        the same with a table below 4 GB, where the helper is not let near: the covered pixel has to get its value
+//   low        the same with a table below 4 GB: the covered pixel has to get its value, its helper gets none, not beside the loop either
 //   discarded  the same, and no covered pixel is left when the loop starts
 //   endless    the same, and the helper's loop never ends by itself
 //   alone      the same with a pointer that all pixels share, in a branch that only the helper takes

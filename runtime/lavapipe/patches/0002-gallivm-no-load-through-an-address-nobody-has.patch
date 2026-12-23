@@ -15,7 +15,8 @@ is left out ended the process before, so a shader that ran before gives what it 
 
 What stays, because the address is not near zero: a table that ends with its last page and is read one entry further when the
 last lane has left the loop, and an index that the loop never gave, from which 1 is taken as an unsigned 32-bit number (the
-address is 16 GB further). Both end the process as before. A helper's derivative of what a loop gives is wrong as before.
+address is 16 GB further). Both end the process as before. So does a load at zero that nobody asks for with no branch around it
+and no loop before it: `if (uvec2(q) == uvec2(0)) demote; a = q.v;`. A helper's derivative of what a loop gives is wrong as before.
 
 runtime/lavapipe/tests/loop-pointer-helper is the smallest shader of each. Mesa's main has the same code for both (read at
 0db4b3b3, 2026-12-23, not run).
