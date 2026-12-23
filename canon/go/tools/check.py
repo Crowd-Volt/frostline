@@ -297,11 +297,12 @@ TREE_READER = re.compile(r'"go/(?:parser|ast|build|token)"|golang\.org/x/tools/g
 OUTSIDE_READER = re.compile(r'"\.\./\.\.|"\.\.",\s*"\.\."|"python3"|kitRoot\(')
 
 
-def race_packages(named, listing, root=None):
+def race_packages(named, listing, root=None, tree_readers=True):
     """-> the import paths the race run takes for FROSTLINE_GO_RACE_DIRS=NAMED over `go list -f RACE_LIST ./...`, or None for all of
     them: each named package; every package that imports one whose non-test files changed, at any depth (the reverse of
-    `go list -deps`, tests' imports included); the packages whose tests read the Go tree; with `outside`, those whose tests read
-    outside canon/go or start python3. A named folder that is no package (moved, or not built here) means all."""
+    `go list -deps`, tests' imports included); the packages whose tests read the Go tree (TREE_READERS; any Go change takes those);
+    with `outside`, those whose tests read outside canon/go or start python3. A named folder that is no package (moved, or not built
+    here) means all."""
     if not named.strip():
         return None
     root = Path(root or ROOT).resolve()
@@ -330,7 +331,8 @@ def race_packages(named, listing, root=None):
             if importer not in chosen:
                 chosen.add(importer)
                 grow.append(importer)
-    chosen |= {path for path, text in texts.items() if TREE_READER.search(text)}
+    if tree_readers:
+        chosen |= {path for path, text in texts.items() if TREE_READER.search(text)}
     return sorted(chosen)
 
 
@@ -736,16 +738,22 @@ def check(mode, paths=()):
         # The Code Mode jail's own suite (seccomp table, Landlock and privilege layers, hostile-script corpus) built and run by the
         # worker's build.sh on this runner's architecture. It fails when it cannot run: a missing tool, a kernel without Landlock
         # and a skipped test are failures here, never a pass.
-        # Then the tests of WORKER, with the worker just built: when the suite runs, and whenever the race run takes a package of theirs.
+        # Then the tests of WORKER, with the worker just built: when the suite runs, and whenever a change reaches a package of theirs (not
+        # when the race run takes one only because another test of it reads the Go tree: cmd/frostline has one, so that was every change).
         suite, wanted = env.get('FROSTLINE_GORU_TESTS') != '0', worker_tests()
         if not suite:
             run.say('Go gate: goru suite not run: no input of the Code Mode jail changed (pr_check decides; a release always runs it)\n')
             if env.get(RACE_DIRS, '').strip():
-                chosen = race_packages(env[RACE_DIRS], run('go', 'list', '-f', RACE_LIST, './...', env=env, capture=True))
+                chosen = race_packages(env[RACE_DIRS], run('go', 'list', '-f', RACE_LIST, './...', env=env, capture=True), tree_readers=False)
                 wanted = wanted if chosen is None else {package: names for package, names in wanted.items() if package in chosen}
             if not wanted:
                 run.say("Go gate: the real worker's tests not run: the change reaches no package of theirs\n")
                 return
+        try:   # as run_linux.go starts the worker; without it every one of these tests is red for a reason that does not name it
+            run('systemd-run', '--user', '--scope', '--quiet', 'true', env=env, capture=True)
+        except (OSError, subprocess.CalledProcessError):
+            raise ValueError("the real worker's tests need a systemd user manager, and `systemd-run --user --scope true` fails here: log in as this "
+                             'user, or run `sudo loginctl enable-linger USER` and set XDG_RUNTIME_DIR=/run/user/UID') from None
         scratch = Path(tempfile.mkdtemp(prefix='flg-', dir=short_tmpdir()))
         try:
             built, probe = scratch / 'frostline-goru', scratch / 'goru.test'
