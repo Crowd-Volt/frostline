@@ -235,7 +235,7 @@ func plainOption(word string) bool {
 
 func (e *Env) humanSummary(result map[string]any) {
 	rows, _ := result["forwards"].([]any)
-	if !ok(result) || len(rows) == 0 || e.getenv("FROSTLINE_JSON") == "1" || e.CLI.Getenv("FROSTLINE_JSON") == "1" || e.JSON {
+	if !ok(result) || len(rows) == 0 || !e.forPeople() {
 		return
 	}
 	name := text(result, "session")
@@ -253,11 +253,14 @@ func (e *Env) humanSummary(result map[string]any) {
 	if warning := text(result, "warning"); warning != "" {
 		lines = append(lines, "Warning: "+warning)
 	}
-	stop := "frostline down"
-	if e.Device != "" {
-		stop = "frostline --device " + e.Device + " down"
+	what, stop := "Stop it and its forwards: ", "down"
+	if text(result, "metro_log") != "" {
+		what, stop = "Stop the phone and Metro: ", "rn down"
 	}
-	lines = append(lines, "Stop it and its forwards: "+stop)
+	if e.Device != "" {
+		stop = "--device " + e.Device + " " + stop
+	}
+	lines = append(lines, what+"frostline "+stop)
 	_, _ = fmt.Fprintln(e.IO.Stderr, strings.Join(lines, "\n"))
 }
 
