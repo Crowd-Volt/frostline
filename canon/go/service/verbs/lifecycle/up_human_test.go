@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/api/wire"
 	"frostline/ports"
@@ -11,20 +12,27 @@ import (
 	"frostline/service"
 )
 
-// The first thing a person reads: what is on screen and what to type next. The launch's timings and its cache are for
+// The first thing a person reads: what is on screen, after how many seconds of their own, and what to type next. The launch's timings and its cache are for
 // --json, and the line for agents is one that works where the person is: through a context (the serve origin) `mcp install`,
 // on the box the command that prints it.
 func TestUpTellsAPersonWhatToTypeWhereTheyAre(t *testing.T) {
 	t.Parallel()
 	done := ports.Report{
 		"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`), "app": json.RawMessage(`{"display":"Probe"}`),
-		"up_s":   json.RawMessage(`12.3`),
+		"up_s": json.RawMessage(`9.5`), "boot": json.RawMessage(`{"first_frame":8.1}`), // both count from later than the call
 		"phases": json.RawMessage(`{"prepare_s":0.42,"device_boot_s":3.1,"cache_admitted":true}`),
 		"mcp":    json.RawMessage(`"claude mcp add frostline -- ssh you@box frostline mcp"`),
 	}
 	run := func(origin wire.Origin, output wire.OutputMode) string {
 		var out strings.Builder
 		h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: done}}}
+		called, asked := time.Now(), 0
+		h.Now = func() time.Time { // the call, then 12.3 s later everything after it
+			if asked++; asked == 1 {
+				return called
+			}
+			return called.Add(12300 * time.Millisecond)
+		}
 		c := &service.Request{Caller: service.Caller{Origin: origin}, Output: output, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t)}
 		if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 0 {
 			t.Fatalf("%+v %v %q", r, err, out.String())
