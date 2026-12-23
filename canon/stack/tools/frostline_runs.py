@@ -676,7 +676,15 @@ def fault_at(clean: bytes, pid: int) -> str | None:
     if not (own := next((m for m in calls if not m[3].startswith((b'dyld_sim_shared_cache', b'anon', b'unmapped'))), None)):
         return None
     how = 'at' if own[2] == b'pc' else 'in a call from'
-    return guest_words(f"{how} {own[3].decode('utf-8', 'replace')}+0x{own[4].decode().lower()}")
+    return guest_words(f"{how} {program_name(own[3].decode('utf-8', 'replace'))}+0x{own[4].decode().lower()}")
+
+
+def program_name(name: str) -> str:
+    """NAME of a line that an app can write too: whatever is no plain name is quoted and cut, so that it never reads as words of ours"""
+    if re.fullmatch(r'[A-Za-z0-9._+-]{1,64}', name):
+        return name
+    shown = (name[:64] + '...' * (len(name) > 64)).replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{shown}"'
 
 
 def guest_words(text: str) -> str | None:

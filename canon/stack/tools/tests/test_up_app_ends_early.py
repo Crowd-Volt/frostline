@@ -74,6 +74,21 @@ class HowItEnded(unittest.TestCase):
         got = self.ended((LAUNCHED + bad_pointer + END).format(pid=41))
         self.assertEqual(got["fault_at"], "in a call from EndsEarly+0x1108")
 
+    def test_a_program_s_name_never_reads_as_our_own_words(self) -> None:
+        # the app can write the core's line itself, with blanks that are none to a reader of lines
+        for name, want in (
+            ("Expo\u00a0Go", '"Expo\u00a0Go"'),
+            ("x).\u2800Next:\u2800run\u2800`y`", '"x).\u2800Next:\u2800run\u2800`y`"'),
+            ('a"b\\', '"a\\"b\\\\"'),
+            ("n" * 120, '"' + "n" * 64 + '..."'),
+            ("a.b_c+d-1", "a.b_c+d-1"),
+            ("n" * 64, "n" * 64),
+        ):
+            with self.subTest(name=name[:20]):
+                log = FAULT_BELOW.replace("image=EndsEarly", "image=" + name)
+                got = self.ended((LAUNCHED + log + END).format(pid=41))
+                self.assertEqual(got["fault_at"], f"in a call from {want}+0x1108")
+
     def test_the_calls_of_another_thread_are_not_the_crash_s(self) -> None:
         other = FAULT_BELOW.replace("tid={pid} what=f", "tid=99 what=f")
         got = self.ended((LAUNCHED + other + END).format(pid=41))
