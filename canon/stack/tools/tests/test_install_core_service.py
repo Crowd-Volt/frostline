@@ -1504,18 +1504,32 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(replay.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {replay.pid}", out)
 
+    def test_the_recorder_of_a_refused_start_left_in_its_unit_is_ended(self) -> None:
+        """12-23: a start that iOS never came up for leaves `readahead.py trace` for 240 s, and people update just then"""
+        trace = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py",
+            "trace",
+            "/var/lib/frostline/protected/readahead/o1.order.marshal",
+            "/var/lib/frostline/protected/readahead/.trace-1-ab.stop",
+        )
+        rc, _, out, held = self.hold(trace)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+
     def test_another_readahead_command_or_another_program_is_never_signalled(
         self,
     ) -> None:
-        trace = self.spawn(
-            "/opt/frostline-kits/k/stack/tools/readahead.py", "trace", "x"
+        summary = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py", "summary", "x"
         )
         other = self.spawn(
             "/opt/frostline-kits/k/stack/tools/other.py", "replay-order", "x"
         )
-        rc, _, out, _ = self.hold(trace, other)
+        rc, _, out, _ = self.hold(summary, other)
         self.assertEqual(rc, 1)
-        self.assertIsNone(trace.poll())
+        self.assertIsNone(summary.poll())
         self.assertIsNone(other.poll())
         self.assertNotIn("ended the core job", out)
 

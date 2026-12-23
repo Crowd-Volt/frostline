@@ -2503,9 +2503,11 @@ for pid in pids:
             argv = f.read().split(b"\0")
         signal.pidfd_send_signal(fd, 0)   # still the process the pidfd holds: what was read is its
         ours = len(uids) == 4 and all(int(u) == uid for u in uids)
-        # the core own detached jobs: its cache kick and cache job (frostline.py _cache-kick, _cache-build) and its page prefetch (readahead.py replay-order)
+        # the core own detached jobs: its cache kick and cache job (frostline.py _cache-kick, _cache-build), its page prefetch (readahead.py
+        # replay-order) and its page recorder (readahead.py trace), which goes on for 240 s after a start that was refused: MEASURED 12-23,
+        # 3 of 3 updates after such a start ended with "end it by the pid above (kill PID)"
         job = any(a.endswith(b"/stack/tools/frostline.py") for a in argv) and (b"_cache-kick" in argv or b"_cache-build" in argv) \
-            or any(a.endswith(b"/stack/tools/readahead.py") for a in argv) and b"replay-order" in argv
+            or any(a.endswith(b"/stack/tools/readahead.py") for a in argv) and (b"replay-order" in argv or b"trace" in argv)
         if ours and job:
             signal.pidfd_send_signal(fd, signal.SIGTERM)
             print("ended the core job left in its unit: %d %s" % (pid, b" ".join(argv).decode(errors="replace")[:200]))
