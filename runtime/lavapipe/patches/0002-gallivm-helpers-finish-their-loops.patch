@@ -6,8 +6,9 @@ have given its lane was never written and reads as zero. A derivative of that va
 (buffer device address) and the shader loaded through it, the load went to address zero and the process died.
 
 Helpers now finish the loop when the shader takes derivatives. The loop's end was tied to the covered pixels because a
-helper's loop may never end, so a quad gets at most 1024 such steps, and none when no pixel of it is covered any more. The
-lanes a loop ended without are recorded, and masks "with helpers" leave them out from there on: their loads give zero.
+helper's loop may never end, so a quad gets at most 1024 such steps, for all loops of the shader together, and none when no
+pixel of it is covered any more. The lanes a loop ended without are recorded, and masks "with helpers" leave them out from
+there on: their loads give zero.
 A shader without a loop, and every stage but the fragment one, is built as before.
 
 runtime/lavapipe/tests/loop-pointer-helper is the smallest shader that shows it. Mesa's main ends its loops the same way
@@ -51,9 +52,9 @@ runtime/lavapipe/tests/loop-pointer-helper is the smallest shader that shows it.
 +      LLVMValueRef steps = LLVMBuildLoad2(builder, int32_type, exec_mask->helper_steps, "helper_steps");
 +      LLVMValueRef more = LLVMBuildICmp(builder, LLVMIntULT, steps,
 +                                        lp_build_const_int32(gallivm, LP_MAX_HELPER_LOOP_STEPS), "");
-+      LLVMBuildStore(builder, LLVMBuildAdd(builder, steps, lp_build_const_int32(gallivm, 1), ""),
-+                     exec_mask->helper_steps);
 +      icond = LLVMBuildAnd(builder, LLVMBuildAnd(builder, left, covered, ""), more, "");
++      LLVMBuildStore(builder, LLVMBuildAdd(builder, steps, LLVMBuildZExt(builder, icond, int32_type, ""), ""),
++                     exec_mask->helper_steps);
 +   }
 +
     LLVMBuildCondBr(builder,
@@ -91,8 +92,8 @@ runtime/lavapipe/tests/loop-pointer-helper is the smallest shader that shows it.
  #define LP_MAX_TGSI_NESTING 80
  
 +/**
-+ * How many loop steps a fragment shader that takes derivatives makes for a quad
-+ * when only the lanes of its uncovered pixels are left in the loop.
++ * A fragment shader that takes derivatives: how many steps, in all its loops
++ * together, it makes for a quad only for the lanes of its uncovered pixels.
 + */
 +#define LP_MAX_HELPER_LOOP_STEPS 1024
 +

@@ -27,12 +27,12 @@ Debian 13 all ship `libllvm19`.
 it builds; a driver that dies in it or draws it wrong is refused. No pull request's check builds the driver, so none runs it.
 To run it on another driver, with the program that a build leaves in its work folder:
 
-    WORK/lavapipe/test/loop_pointer_helper_test PATH/libvulkan_lvp.so steps     # or discarded, or endless
+    WORK/lavapipe/test/loop_pointer_helper_test PATH/libvulkan_lvp.so steps     # or discarded, endless, many, plain
 
 ## The build is reproducible
 
-`build_ours.py lavapipe` built the pinned bytes (89c8c574) from two work folders on a lab, in about a minute (MEASURED
-2026-12-23, mesa 25.2.8). Before patch 0002 the bytes were 8117ff53: the same recipe built those from two work folders and on a fresh
-Ubuntu 24.04 VM (MEASURED 2026-12-18, kit 4.38.47). On that kit a
+`build_ours.py lavapipe` built the pinned bytes (5eb8ecd4) from two work folders on a lab, in about a minute (MEASURED
+2026-12-23, mesa 25.2.8). Before patch 0002 the bytes were 8117ff53: the same recipe built those from two work folders and on
+a fresh Ubuntu 24.04 VM (MEASURED 2026-12-18, kit 4.38.47). On that kit a
 Metal app maps only `libLLVM.so.19.1` on Ubuntu 24.04 and 26.04, and Indium's capability receipt is Ubuntu's lavapipe's but
 for the LLVM version in the device name.

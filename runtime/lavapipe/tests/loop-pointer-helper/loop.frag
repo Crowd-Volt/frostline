@@ -9,6 +9,7 @@ layout(push_constant) uniform Push {
 	Stop first;
 	int step_down; // 1; 0 makes the helper's loop endless
 	int kill;      // 1: every covered pixel is discarded before the loop
+	int inner;     // how many other loops, of two steps for both columns, come before it
 };
 layout(location = 0) out vec4 color;
 
@@ -16,6 +17,13 @@ void main() {
 	Stop stop = first;
 	int column = int(gl_FragCoord.x);
 	int left = column * 3;
+	float other = 0.0;
+	for (int i = 0; i < inner; ++i) {
+		int steps = step_down + 1;
+		do {
+			other += first[steps].value.z;
+		} while (--steps > 0);
+	}
 	if (kill != 0) {
 		demote;
 		left = 3;
@@ -28,5 +36,9 @@ void main() {
 	}
 	float stepped = stop.value.x;         // through the pointer the loop gives
 	float beside = first[column].value.y; // through one it does not
-	color = vec4(stepped, dFdx(stepped), dFdx(beside), dFdx(gl_FragCoord.x * 0.5));
+#ifdef NO_DERIVATIVE
+	color = vec4(stepped, beside, other, 0.5);
+#else
+	color = vec4(stepped, dFdx(stepped), dFdx(beside), dFdx(gl_FragCoord.x * 0.5) + other);
+#endif
 }

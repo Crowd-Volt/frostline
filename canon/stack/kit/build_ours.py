@@ -957,7 +957,7 @@ def lavapipe_host() -> dict[str, str]:
 # What every built driver has to draw before it is taken: a pull request's check builds no driver, so this is the only place
 # that holds runtime/lavapipe/patches/0002.
 DRIVER_TEST = "runtime/lavapipe/tests/loop-pointer-helper"
-DRIVER_CASES = ("steps", "discarded", "endless")
+DRIVER_CASES = ("steps", "discarded", "endless", "many", "plain")
 
 
 def run_driver_cases(program: Path, driver: Path, env: dict[str, str]) -> list[str]:
@@ -985,11 +985,13 @@ def prove_driver(work: Path, w: Path, tc_bin: Path, driver: Path, env: dict[str,
     """DRIVER_TEST compiled with the driver build's own tools (its glslang, compiler and sysroot, Mesa's Vulkan headers) in
     W/test and run on DRIVER."""
     here, out = REPO / DRIVER_TEST, fresh(w / "test")
-    for shader in ("full.vert", "loop.frag"):
-        words = out / (shader + ".words")
-        glslang = ["glslangValidator", "--quiet", "--target-env", "vulkan1.3", "-x", "-o", str(words), str(here / shader)]
-        run_build(work, "lavapipe-test-" + shader, [str(w / "tools/usr/bin" / glslang[0]), *glslang[1:]], out, env)
-        (out / (shader + ".h")).write_text("{\n" + words.read_text() + "}\n")
+    glslang = [str(w / "tools/usr/bin/glslangValidator"), "--quiet", "--target-env", "vulkan1.3", "-x"]
+    for shader, macro in (("full.vert", ""), ("loop.frag", ""), ("loop.frag", "NO_DERIVATIVE")):
+        name = shader + ("." + macro if macro else "")
+        words = out / (name + ".words")
+        argv = [*glslang, *(["-D" + macro] if macro else []), "-o", str(words), str(here / shader)]
+        run_build(work, "lavapipe-test-" + name, argv, out, env)
+        (out / (name + ".h")).write_text("{\n" + words.read_text() + "}\n")
     program = out / "loop_pointer_helper_test"
     cc = [str(tc_bin / "clang"), f"--sysroot={w / 'sysroot'}", "-fuse-ld=lld", "-std=c11", "-Wall", "-Werror", "-O1"]
     inputs = ["-I", str(out), "-I", str(w / "src/include"), str(here / (program.name + ".c")), "-ldl"]

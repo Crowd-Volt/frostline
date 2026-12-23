@@ -4815,7 +4815,7 @@
    "mode": 365,
    "origin": "Mesa lavapipe 25.2.8 (MIT), host ELF, built by Frostline (canon/stack/kit/build_ours.py: Ubuntu 24.04's mesa source package with its patches and runtime/lavapipe/patches) against shared LLVM 19 (host needs libllvm19 and libdrm2; the same libLLVM.so.19.1 Iridium uses)",
    "relative": "usr/lib/frostline-vulkan/libvulkan_lvp.so",
-   "sha256": "89c8c574a2007651b3cc0477ed785c5c590b095db6d06e5c6824d6dc97a96ed5",
+   "sha256": "5eb8ecd46ec872724adb0fa651637d17cb05496cdbee5aa98ab218b7a557b08f",
    "size": 10928072
   },
   {

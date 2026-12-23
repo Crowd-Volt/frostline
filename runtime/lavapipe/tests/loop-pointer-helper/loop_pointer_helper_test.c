@@ -1,6 +1,7 @@
 // Draws a full-screen triangle into a 2x2 image with the scissor on pixel column 0, with loop.frag. Column 1 is not covered, so
 // its lanes are helpers. One case per run: "steps" (the helper has three more steps than the covered pixel), "discarded" (no
-// covered pixel is left when the loop starts) and "endless" (the helper's loop never ends by itself).
+// covered pixel is left when the loop starts), "endless" (the helper's loop never ends by itself), "many" (3000 other loops end
+// before this one, and no helper needs a step more in them) and "plain" (the shader takes no derivative).
 //   loop_pointer_helper_test DRIVER.so CASE     exit 0: right, 1: a wrong value, 2: could not run
 // A driver that lets a helper's lane leave the loop early and then loads through its pointer dies in vkQueueWaitIdle.
 // The driver is opened as it is, with no Vulkan loader. build_ours.py lavapipe builds this and runs it on what it built.
@@ -17,6 +18,9 @@ static const uint32_t vert[] =
 ;
 static const uint32_t frag[] =
 #include "loop.frag.h"
+;
+static const uint32_t frag_plain[] =
+#include "loop.frag.NO_DERIVATIVE.h"
 ;
 
 // every call but vkCreateInstance, looked up with the instance
@@ -94,10 +98,11 @@ static VkShaderModule module(const uint32_t* code, size_t size) {
 }
 
 int main(int argc, char** argv) {
-	if (argc != 3) { fprintf(stderr, "usage: %s DRIVER.so steps|discarded|endless\n", argv[0]); return 2; }
+	if (argc != 3) { fprintf(stderr, "usage: %s DRIVER.so steps|discarded|endless|many|plain\n", argv[0]); return 2; }
 	const char* name = argv[2];
 	const int discarded = !strcmp(name, "discarded"), endless = !strcmp(name, "endless");
-	if (!discarded && !endless && strcmp(name, "steps")) { fprintf(stderr, "no case %s\n", name); return 2; }
+	const int many = !strcmp(name, "many"), plain = !strcmp(name, "plain");
+	if (!discarded && !endless && !many && !plain && strcmp(name, "steps")) { fprintf(stderr, "no case %s\n", name); return 2; }
 	VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3 };
 	VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
 	void* driver = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -131,9 +136,10 @@ int main(int argc, char** argv) {
 
 	float* stops;
 	VkBuffer table = buffer(4 * 16, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, (void**)&stops);
+	memset(stops, 0, 4 * 16);
 	for (int i = 0; i < 4; ++i) { stops[4 * i] = 10.0f + (float)i; stops[4 * i + 1] = 7.0f * (float)i; }
 	VkBufferDeviceAddressInfo address_info = { .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = table };
-	struct { VkDeviceAddress first; int step_down, kill; } push = { vkGetBufferDeviceAddress(device, &address_info), !endless, discarded };
+	struct { VkDeviceAddress first; int step_down, kill, inner, pad; } push = { vkGetBufferDeviceAddress(device, &address_info), !endless, discarded, many ? 3000 : 0, 0 };
 	float* pixels;
 	VkBuffer readback = buffer(4 * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void**)&pixels);
 
@@ -159,7 +165,7 @@ int main(int argc, char** argv) {
 	VK(vkCreatePipelineLayout(device, &layout_info, NULL, &layout));
 	VkPipelineShaderStageCreateInfo stages[] = {
 		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = module(vert, sizeof vert), .pName = "main" },
-		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = module(frag, sizeof frag), .pName = "main" },
+		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = plain ? module(frag_plain, sizeof frag_plain) : module(frag, sizeof frag), .pName = "main" },
 	};
 	VkPipelineVertexInputStateCreateInfo vertex_input = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 	VkPipelineInputAssemblyStateCreateInfo assembly = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
@@ -210,7 +216,7 @@ int main(int argc, char** argv) {
 
 	// The covered pixel's own value; the derivative of what the loop gives (the helper reads the fourth element); of a load beside
 	// it; of the position. An endless helper is left out after a while, so there only the pixel itself and the last one count.
-	const float steps[4] = { 10.0f, 3.0f, 7.0f, 0.5f };
+	const float steps[4] = { 10.0f, plain ? 0.0f : 3.0f, plain ? 0.0f : 7.0f, 0.5f };
 	int ok = 1;
 	for (int row = 0; row < 2; ++row) {
 		const float* covered = pixels + 8 * row;
@@ -219,6 +225,6 @@ int main(int argc, char** argv) {
 			ok &= covered[4 + i] == 0.0f; // the helper's own pixel is not written
 		}
 	}
-	printf("%s %g %g %g %g (expected %s)\n", ok ? "PASS" : "FAIL", pixels[0], pixels[1], pixels[2], pixels[3], discarded ? "0 0 0 0" : endless ? "10 any any 0.5" : "10 3 7 0.5");
+	printf("%s %g %g %g %g (expected %s)\n", ok ? "PASS" : "FAIL", pixels[0], pixels[1], pixels[2], pixels[3], discarded ? "0 0 0 0" : plain ? "10 0 0 0.5" : endless ? "10 any any 0.5" : "10 3 7 0.5");
 	return !ok;
 }

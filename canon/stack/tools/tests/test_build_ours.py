@@ -574,7 +574,7 @@ class TheLavapipeRoute(unittest.TestCase):
 
         self.assertEqual(
             run("true"),
-            [f"/d.so {case} true" for case in ("steps", "discarded", "endless")],
+            [f"/d.so {case} true" for case in BO.DRIVER_CASES],
         )
         with self.assertRaisesRegex(BO.Refused, "dies with signal 11.*discarded"):
             run("kill -SEGV $$")
