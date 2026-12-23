@@ -41,6 +41,7 @@
 #include <thread>
 #include <mutex>
 #include <unordered_map>
+#include <map>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -274,6 +275,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     @public id _heap; NSUInteger _heapOffset, _heapBytes; std::atomic<bool> _aliasable;   // L3-0388
     @public MTLTextureSwizzleChannels _swz; BOOL _hasSwz;   // lab 3 v151: the descriptor's swizzle (identity when unset)
     @public std::atomic<uint32_t> _seed;   // metal-batch 12-07: the IOSurface seed this texture's contents were last synced at
+    @public std::atomic<int> _painting;   // committed command buffers whose kernels write this texture and whose copy into the surface is not made yet
 }
 + (Protocol *)fl_protocol { return @protocol(MTLTexture); }
 // lab 3 v139 (Iridium 0063): bindless textures: the slot a shader reads from a buffer (texture2d<T> stored in device memory)
@@ -362,6 +364,8 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     catch (const std::exception& e) { FLLOG("texture view: %s", e.what()); return nil; }
 }
 @end
+// the texture over an IOSurface that t is, or is a view of; nil for any other
+static FLITexture *fl_over_surface(FLITexture *t) { FLITexture *r = t && !t->_surface ? t->_parent : t; return r && r->_surface ? r : nil; }
 
 static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) {
     Indium::TextureDescriptor td {};
@@ -792,6 +796,7 @@ static id<MTLBuffer> fl_vft_buffer(id<MTLVisibleFunctionTable> t) {
 @interface FLICommandBuffer : FLIObject <MTLCommandBuffer>
 - (void)fl_wait;
 - (void)fl_retain:(id)o;
+- (void)fl_paints:(FLITexture *)t;   // a kernel of this buffer writes t, a texture over an IOSurface
 - (void)fl_snap:(id<MTLBuffer>)b offset:(NSUInteger)o length:(NSUInteger)n;
 - (void)fl_submit;         // hands the committed buffer to Indium: its queue, in Metal's execution order; runs no app code
 - (void)fl_afterSubmit;    // the completion that was due before fl_submit returned
@@ -1007,7 +1012,16 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 
 @interface FLIComputeEncoder : FLIObject <MTLComputeCommandEncoder>
 @end
-@implementation FLIComputeEncoder { @public std::shared_ptr<Indium::ComputeCommandEncoder> _e; FLICommandBuffer *_cb; }
+@implementation FLIComputeEncoder {
+    @public std::shared_ptr<Indium::ComputeCommandEncoder> _e; FLICommandBuffer *_cb;
+    FLIComputePipeline *_pipeline; std::map<NSUInteger, FLITexture *> _surfaces;   // the bound textures over an IOSurface, a view as its parent
+}
+// Before each dispatch: what the kernel writes into a texture over an IOSurface is copied into the surface when the command buffer completes, as a
+// render target is. Only what it writes: the app may change a surface that a kernel reads.
+- (void)fl_paint {
+    if (_surfaces.empty() || !_pipeline) return;
+    for (size_t i : _pipeline->_p->writtenTextureIndices()) { auto t = _surfaces.find(i); if (t != _surfaces.end()) [_cb fl_paints:t->second]; }
+}
 // lab 3 v119 (L3-0428): the stage-in region; Iridium 0053 fetches element thread_position_in_grid, i.e. an origin of 0
 - (void)setStageInRegion:(MTLRegion)r {
     if (r.origin.x || r.origin.y || r.origin.z) { static std::atomic<int> n{0}; if (n++ < 4) FLLOG("setStageInRegion origin (%lu,%lu,%lu) is read as 0", (unsigned long)r.origin.x, (unsigned long)r.origin.y, (unsigned long)r.origin.z); }
@@ -1019,22 +1033,25 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)popDebugGroup {}
 - (void)insertDebugSignpost:(NSString *)s {}
 - (MTLDispatchType)dispatchType { return (MTLDispatchType)_e->dispatchType(); }
-- (void)setComputePipelineState:(id<MTLComputePipelineState>)s { FLHIT(); REF(s); _e->setComputePipelineState(s ? ((FLIComputePipeline *)s)->_p : std::shared_ptr<Indium::ComputePipelineState>()); }   // L3-0404: nil clears
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)s { FLHIT(); REF(s); _pipeline = (FLIComputePipeline *)s; _e->setComputePipelineState(s ? ((FLIComputePipeline *)s)->_p : std::shared_ptr<Indium::ComputePipelineState>()); }   // L3-0404: nil clears
 - (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); REF(b); _e->setBuffer(B(b), o, i); }
 - (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atBufferIndex:(NSUInteger)i { FLHIT(); if (id<MTLBuffer> b = fl_vft_buffer(t)) [self setBuffer:b offset:0 atIndex:i]; }   // L3-0396
 - (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained *)ts withBufferRange:(NSRange)r { for (NSUInteger k = 0; k < r.length; k++) [self setVisibleFunctionTable:ts[k] atBufferIndex:r.location + k]; }
 - (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); _e->setBufferOffset(o, i); }
 - (void)setBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setBytes(b, l, i); }
-- (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t); _e->setTexture(T(t), i); }
+- (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i {
+    FLHIT(); REF(t); _e->setTexture(T(t), i);
+    if (FLITexture *root = fl_over_surface((FLITexture *)t)) _surfaces[i] = root; else _surfaces.erase(i);
+}
 - (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setSamplerState(S(s), i); }
 - (void)setThreadgroupMemoryLength:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setThreadgroupMemoryLength(l, i); }
 - (void)setBuffers:(id<MTLBuffer> const *)b offsets:(const NSUInteger *)o withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setBuffer:b[k] offset:o ? o[k] : 0 atIndex:r.location + k]; }
 - (void)setTextures:(id<MTLTexture> const *)t withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setTexture:t[k] atIndex:r.location + k]; }
 - (void)setSamplerStates:(id<MTLSamplerState> const *)s withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setSamplerState:s[k] atIndex:r.location + k]; }
-- (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreadgroups({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
-- (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreads({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
+- (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); [self fl_paint]; _e->dispatchThreadgroups({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
+- (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); [self fl_paint]; _e->dispatchThreads({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
 - (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)ib indirectBufferOffset:(NSUInteger)io threadsPerThreadgroup:(MTLSize)t {   // Indium 0073
-    FLHIT(); REF(ib); _e->dispatchThreadgroups(B(ib), io, { t.width, t.height, t.depth });
+    FLHIT(); REF(ib); [self fl_paint]; _e->dispatchThreadgroups(B(ib), io, { t.width, t.height, t.depth });
 }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s {}
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u { REF(r); }
@@ -1136,7 +1153,7 @@ static bool fl_cb_order(void) {
 }
 @implementation FLICommandBuffer {
     @public std::shared_ptr<Indium::CommandBuffer> _cb; id<MTLCommandQueue> _queue; NSMutableArray *_completed, *_scheduled, *_present;
-    std::atomic<NSUInteger> _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs;
+    std::atomic<NSUInteger> _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs, *_painted;
     @public FLIOrderPlace *_place;   // guarded by the queue
     dispatch_group_t _scheduling;   // entered by commit, left once the scheduled handlers have run
     NSThread *_handlerThread;   // the thread running them, whose waitUntilScheduled does not wait for itself
@@ -1148,6 +1165,7 @@ static bool fl_cb_order(void) {
     @public NSMutableArray *_vsnap;   // L3-0392 diagnostic: [buffer, offset, bytes at encode] of small draws (pass log)
 }
 - (void)fl_retain:(id)o { @synchronized (self) { if (!_refs) _refs = [NSMutableSet set]; [_refs addObject:o]; } }
+- (void)fl_paints:(FLITexture *)t { @synchronized (self) { if (!_painted) _painted = [NSMutableSet set]; [_painted addObject:t]; } }
 - (void)fl_snap:(id<MTLBuffer>)b offset:(NSUInteger)o length:(NSUInteger)n {
     const uint8_t *c = (const uint8_t *)((FLIBuffer *)b)->_b->contents(); if (!c || o + n > ((FLIBuffer *)b)->_length) return;
     @synchronized (self) { if (!_vsnap) _vsnap = [NSMutableArray array]; [_vsnap addObject:@[b, @(o), [NSData dataWithBytes:c + o length:n]]]; }
@@ -1255,7 +1273,7 @@ static bool fl_cb_order(void) {
     [self fl_advance:MTLCommandBufferStatusCompleted];
     NSArray *present, *hs;
     @synchronized (self) { present = [_present copy]; hs = [_completed copy]; [_completed removeAllObjects]; }
-    NSSet *refs; @synchronized (self) { refs = _refs; _refs = nil; }
+    NSSet *refs, *painted; @synchronized (self) { refs = _refs; _refs = nil; painted = _painted; _painted = nil; }
     // lab 3 v54 L3-0305: a texture made with newTextureWithDescriptor:iosurface:plane: is GPU memory of its own, so what
     // this command buffer drew into it is copied into the IOSurface before anyone is told the work completed. Apps that
     // present IOSurfaces themselves (Compose Multiplatform's CMPMetalLayer sets the surface as layer contents from a
@@ -1267,9 +1285,11 @@ static bool fl_cb_order(void) {
         FLITexture *t = (FLITexture *)r;
         if (t->_lastWriter == self && (t->_surface || (t->_parent && t->_parent->_surface))) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
     }
+    for (FLITexture *t in painted) if (![surfaces containsObject:t]) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
     if (surfaces) {
         dispatch_async(fl_present_queue(), ^{
             for (FLITexture *t in surfaces) fl_surface_writeback(t);
+            for (FLITexture *t in painted) t->_painting--;
             [self fl_finishHandlers:present handlers:hs];
             (void)refs;
         });
@@ -1297,8 +1317,10 @@ static bool fl_cb_order(void) {
         _committed = YES;
     }
     fl_rp_begin_work();   // ended once, in fl_finish
-    NSArray *used; @synchronized (self) { used = _refs.allObjects; }
+    NSArray *used; NSSet *painted; @synchronized (self) { used = _refs.allObjects; painted = _painted; }
     for (id r in used) if ([r isKindOfClass:[FLITexture class]]) fl_surface_refresh((FLITexture *)r);   // metal-batch 12-07
+    // after the refresh: a kernel may write a part of the surface or read what it writes, and the whole of it is copied back
+    for (FLITexture *t in painted) t->_painting++;
     [self fl_advance:MTLCommandBufferStatusCommitted]; _commitMs = fl_now_ms();
     if (fl_plog_state.load() == 1) { static std::atomic<long> cn{0}; fl_plog_line("commit cb#%ld present=%lu", ++cn, (unsigned long)_present.count); }
     [(FLICommandQueue *)_queue fl_commit:self];
@@ -2089,9 +2111,9 @@ static void fl_surface_upload(FLITexture *t, IOSurfaceRef s, NSUInteger plane) {
 // refreshed while a command buffer that wrote it is alive: its output may not be written back yet, and the surface would
 // overwrite it (the refresh waits for a later commit; the seed is left as it was).
 static void fl_surface_refresh(FLITexture *t) {
-    FLITexture *root = t->_surface ? t : (t->_parent && t->_parent->_surface ? t->_parent : nil);
+    FLITexture *root = fl_over_surface(t);
     if (!root) return;
-    { FLICommandBuffer *w = root->_lastWriter, *v = t->_lastWriter; if (w || v) return; }
+    { FLICommandBuffer *w = root->_lastWriter, *v = t->_lastWriter; if (w || v || root->_painting.load()) return; }
     uint32_t now = IOSurfaceGetSeed(root->_surface), was = root->_seed.load();
     if (now == was) return;
     fl_surface_upload(root, root->_surface, root->_plane);
