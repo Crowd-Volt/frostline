@@ -4759,6 +4759,7 @@ def main(argv=None):
             f'to the lane that owns the test (a test must not depend on how busy the box is):')
         for suite, name in reruns:
             say(f'  RERUN-PASSED {suite}: {name}')
+        warn_second_tries(reruns)
     if build_route:   # the whole check ran, so the change gets its results; it does not pass without its lab 3 receipt
         say(build_route)
         rc = max(rc, 1)
@@ -4804,6 +4805,30 @@ def record_verdict(path, verdict, seconds, scope, reruns, commit=None):
             ledger.write('\n'.join(lines) + '\n')
     except (OSError, ValueError) as e:
         say(f'PR-CHECK verdict ledger not written: {e}')
+
+
+SECOND_TRIES_SAID = 10
+
+
+def warn_second_tries(reruns):
+    """On GitHub, a warning on the pull request for each test that passed only at its second try. Its part stays green, and the
+    log alone said so: 94 such passes in 400 runs went by unread, one of them a fault of the product (MEASURED 2026-12-23). At most
+    SECOND_TRIES_SAID, then one line with how many more. Never a reason for red."""
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        return
+    for suite, name in reruns[:SECOND_TRIES_SAID]:
+        script = name.removeprefix('script ')
+        path = suite_tests_dir(suite) / (script if script != name else name.partition('.')[0] + '.py')
+        try:
+            lines = path.read_text(errors='replace').splitlines()
+        except OSError:
+            lines = []
+        test = re.compile(rf'\s*(?:async )?def {re.escape(name.rpartition(".")[2])}\(')
+        line = next((n for n, text in enumerate(lines, 1) if test.match(text)), 1)
+        say(f'::warning file={path.relative_to(REPO)},line={line},title=Passed only at the second try::{name} failed, then passed when run '
+            'again alone. The check stays green, but the test has a fault, or the code under it.')
+    if len(reruns) > SECOND_TRIES_SAID:
+        say(f'::warning title=Passed only at the second try::and {len(reruns) - SECOND_TRIES_SAID} more: look for RERUN-PASSED in the log')
 
 
 def terminate(signum, _frame):
