@@ -2,6 +2,7 @@
 
 - linked-functions: a function that a pipeline links, also behind a constant that is on or off (0098, 0102), each value compared;
 - vft-values: function table entries used as values, one of them linked with a constant of its own (0107);
+- pointer-phi-loop: a pointer that has no value on one way into a merge (0108);
 - census-gaps: among others a vector read and written at the place a comparison picks (0101);
 - draw-parameters-sample-mask: 16-bit instance_id and base_instance (0101);
 - written-textures: which textures a kernel writes, asked of the pipeline (0104);
@@ -48,7 +49,7 @@ class TranslatorPrograms(unittest.TestCase):
         return program
 
     def test_the_programs_of_the_translator(self) -> None:
-        names = ['linked-functions', 'vft-values', 'census-gaps', 'written-textures', 'wait-until-executed', 'slow-function']
+        names = ['linked-functions', 'vft-values', 'pointer-phi-loop', 'census-gaps', 'written-textures', 'wait-until-executed', 'slow-function']
         done = subprocess.run(['sh', self.tree / 'test/run-air-tests.sh', *names], env=dict(os.environ, INDIUM_BUILD=str(self.tools)),
                               capture_output=True, text=True, timeout=300)
         text = done.stdout + done.stderr
