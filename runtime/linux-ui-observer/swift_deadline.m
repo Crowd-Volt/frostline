@@ -13,10 +13,15 @@
 // functions) to wrappers that convert an uptime or monotonic dispatch time from 125/3 ticks to this host's ticks. Wall-clock
 // times (dispatch_walltime encoding), DISPATCH_TIME_NOW/FOREVER, intervals and leeways (nanoseconds) pass unchanged. Every
 // other image's dispatch calls are untouched. Done at observer load, or when libswift_Concurrency is loaded (add-image).
+//
+// In iOS 27's prebuilt cache the library has no slots of its own (__got has size 0) and its stubs read slots that many libraries
+// share. There the library's own two stubs are aimed at two slots of ours instead (stub_slot.h). Without that nothing was rebound:
+// MEASURED on 27.2, a Task.sleep of 1 s took 0.01 to 0.2 s, and Settings, which sleeps in a loop, used 0.6 to 0.9 of a core.
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -24,6 +29,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include "entry_patch.h"
+#include "stub_slot.h"
 
 static uint32_t fl_numer, fl_denom;
 static atomic_int fl_done;
@@ -80,13 +87,63 @@ static int fl_rebind(const struct mach_header_64 *mh, intptr_t slide, void *from
     return n;
 }
 
+// two slots of ours, in a page that an adrp at pc reaches (4 GiB either way)
+static void **fl_slots_near(uint64_t pc) {
+    static void **slots;
+    size_t page = (size_t)getpagesize();
+    for (int64_t step = 1; !slots && step < 63; step++)
+        for (int64_t side = -1; !slots && side <= 1; side += 2) {
+            uint64_t want = (pc & ~(uint64_t)(page - 1)) + (uint64_t)(side * step * (64 << 20));
+            void *got = mmap((void *)want, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            uint32_t words[2];
+            if (got == MAP_FAILED)
+                continue;
+            if (fl_stub_aim(words, pc, (uint64_t)got))
+                slots = got;
+            else
+                munmap(got, page);
+        }
+    return slots;
+}
+
+// aim the image's stubs whose slot holds `from` at the slot `mine`, which holds `to`
+static int fl_restub(const struct mach_header_64 *mh, intptr_t slide, void *from, void *to, int mine) {
+    int n = 0;
+    const struct section_64 *se = getsectbynamefromheader_64(mh, SEG_TEXT, "__stubs");
+    if (!se || se->reserved2 != 12)
+        return 0;
+    uint32_t *stub = (uint32_t *)(se->addr + slide), *end = (uint32_t *)(se->addr + slide + se->size);
+    for (; stub + 3 <= end; stub += 3) {
+        uint64_t slot = fl_stub_slot(stub, (uint64_t)stub);
+        void **slots;
+        uint32_t words[2];
+        if (!slot || *(void **)slot != from || !(slots = fl_slots_near((uint64_t)stub)))
+            continue;
+        slots[mine] = to;
+        uintptr_t page = (uintptr_t)getpagesize(), low = (uintptr_t)stub & ~(page - 1), high = ((uintptr_t)(stub + 3) + page - 1) & ~(page - 1);
+        if (!fl_stub_aim(words, (uint64_t)stub, (uint64_t)&slots[mine]) || mprotect((void *)low, high - low, PROT_READ | PROT_WRITE | PROT_EXEC))
+            continue;
+        FL_ENTRY_STORE32(stub, FL_ENTRY_B_SELF);   // a thread that arrives now waits here for the two words
+        FL_ENTRY_FLUSH(stub, 4);
+        FL_ENTRY_STORE32(stub + 1, words[1]);
+        FL_ENTRY_FLUSH(stub + 1, 4);
+        FL_ENTRY_STORE32(stub, words[0]);
+        FL_ENTRY_FLUSH(stub, 4);
+        mprotect((void *)low, high - low, PROT_READ | PROT_EXEC);
+        n++;
+    }
+    return n;
+}
+
 static void fl_try(const struct mach_header *mh, intptr_t slide, const char *name) {
     if (!name || !strstr(name, "/libswift_Concurrency.dylib") || atomic_exchange(&fl_done, 1))
         return;
     int a = fl_rebind((const struct mach_header_64 *)mh, slide, (void *)fl_real_set_timer, (void *)fl_set_timer);
     int b = fl_rebind((const struct mach_header_64 *)mh, slide, (void *)fl_real_after_f, (void *)fl_after_f);
-    fprintf(stderr, "frostline-swift-deadline timebase=%u/%u (runtime assumes 125/3) rebound set_timer=%d after_f=%d in %s\n",
-            fl_numer, fl_denom, a, b, name);
+    int c = a ? 0 : fl_restub((const struct mach_header_64 *)mh, slide, (void *)fl_real_set_timer, (void *)fl_set_timer, 0);
+    int d = b ? 0 : fl_restub((const struct mach_header_64 *)mh, slide, (void *)fl_real_after_f, (void *)fl_after_f, 1);
+    fprintf(stderr, "frostline-swift-deadline timebase=%u/%u (runtime assumes 125/3) rebound set_timer=%d after_f=%d stubs=%d+%d in %s%s\n",
+            fl_numer, fl_denom, a, b, c, d, name, a + c && b + d ? "" : ": NOT REBOUND, every Swift sleep returns at once");
 }
 
 static void fl_image_added(const struct mach_header *mh, intptr_t slide) {
