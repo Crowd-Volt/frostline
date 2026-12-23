@@ -60,9 +60,16 @@ type WebGLDevice struct {
 	Refused string `json:"refused,omitempty"`
 }
 
-// WebGLNoSharedCache is the one Refused: the Metal layer lends its device to WebKit only where Metal's own entry lies in iOS's shared
+// WebGLNoSharedCache is one Refused: the Metal layer lends its device to WebKit only where Metal's own entry lies in iOS's shared
 // cache (FLIndiumMetal.mm, fl_webgl_init), and this launch runs without that cache.
 const WebGLNoSharedCache = "no-shared-cache"
+
+// WebGLNoWebKit is the other Refused: the launcher gives WebGL only to an app that links WebKit, or that is started with the variant webkit.
+const WebGLNoWebKit = "no-webkit"
+
+// WebGLOffNoWebKit is what `status` and `up` say of such a launch. Another plain `up` would leave WebGL out again.
+const WebGLOffNoWebKit = "off in this launch: this app does not link WebKit itself, so WebGL was left out. Run `frostline down`, then " +
+	"`up` it again with `--variant webkit+webgl`"
 
 // WebGLOffNoCache is what `status` and `up` say of such a launch: a page gets a context that is lost at once.
 const WebGLOffNoCache = "off in this launch: iOS runs without its shared cache here, and WebGL needs it. Run `frostline wait --for cache-ready`, " +
@@ -89,6 +96,25 @@ func (s WebGLSetting) Device(on, known bool) WebGLDevice {
 	return d
 }
 
+// WithoutWebKit is d for a launch that was asked for WebGL and left it out: the next plain `up` would do the same.
+func (d WebGLDevice) WithoutWebKit() WebGLDevice {
+	if d.On != nil && !*d.On {
+		d.NextUp, d.Refused = nil, WebGLNoWebKit
+	}
+	return d
+}
+
+// Why says why a launch that was asked for WebGL has it off, and what to do; "" for no such launch.
+func (d WebGLDevice) Why() string {
+	switch d.Refused {
+	case WebGLNoSharedCache:
+		return WebGLOffNoCache
+	case WebGLNoWebKit:
+		return WebGLOffNoWebKit
+	}
+	return ""
+}
+
 // WithoutCache is d for a launch that runs without iOS's shared cache: the WebGL it was started with is refused.
 func (d WebGLDevice) WithoutCache() WebGLDevice {
 	if d.On != nil && *d.On {
@@ -105,7 +131,7 @@ func (d WebGLDevice) Missing() bool { return d.On != nil && !*d.On && d.NextUp !
 func (s WebGLSetting) DeviceSentence(d WebGLDevice) string {
 	switch {
 	case d.Refused != "":
-		return WebGLOffNoCache
+		return d.Why()
 	case d.NextUp == nil:
 		return s.Sentence()
 	case d.Missing():
