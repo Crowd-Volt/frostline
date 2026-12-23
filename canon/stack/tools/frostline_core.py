@@ -4951,6 +4951,28 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     return 0 if stopped and not cleanup_failed else 8
 
 
+def _keep_last_picture(s: dict, run: Path) -> str | None:
+    """The screen as the ended app left it, upright, as RUN/last-picture.png (its path): frames/ goes when the device does. The
+    launch's first picture when nothing is on the screen any more; None without either."""
+    import frostline_runs as FRU
+    try:
+        w, h = screen_size(s)
+        for path in (frames(s) / 'display.rgba', run / 'run/first-presented.rgba'):
+            raw = FRU.read_guest_file(path, w * h * 4 + 1)
+            body = raw[STATUS_ROWS * w * 4:]
+            if len(raw) == w * h * 4 and body != body[:4] * (len(body) // 4):
+                break
+        else:
+            return None
+        rgba, w, h = interface_frame(raw, scene_orientation(s), (w, h))
+        path = run / 'last-picture.png'
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'wb') as f:
+            f.write(png_bytes(rgba, w=w, h=h))
+        return str(path)
+    except (OSError, KeyError, ValueError):   # no picture is no reason to say less about the crash
+        return None
+
+
 def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None], run: Path, pid: int):
     """The app drew its first picture and ended before its start was finished. The session is kept as one whose app ended before any
     picture, and its record says at once how the app ended: `up` reads it when the state changes."""
@@ -4960,8 +4982,8 @@ def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update
         exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid))
     except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
         exit_ = {'pid': pid, 'read_error': type(e).__name__}
-    now, boot = time.time(), boot_breakdown(s, None)
-    update(state='ready', ui=False, ready_at=now, app_exited_before_ui=now, ready_confirm_until=None, boot=boot,
+    now, boot, picture = time.time(), boot_breakdown(s, None), _keep_last_picture(s, run)
+    update(state='ready', ui=False, ready_at=now, app_exited_before_ui=now, **({'last_picture': picture} if picture else {}), ready_confirm_until=None, boot=boot,
            app_exit=dict(exit_, verified=True), reason_ui=FRU.app_ended(pid, exit_, 'right after its first picture')['what'],
            bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or now) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
     SS.boot_write(run.name, boot)
@@ -4973,7 +4995,8 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
     watch = ReadyWatch(s, grace=60.0)
     claim_deadline = deadline if (s.get('standby') or {}).get('claimed_at') else math.inf
     limit = min(time.time() + 120, claim_deadline)
-    gone = _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost, ended=AppEnded(s))
+    gone = _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost,
+                           ended=None if s.get('xct') else AppEnded(s))   # a test runner ends when its tests have run: that is no crash
     if boost:
         boost.end()
     if gone is not None and not stop_file.exists():

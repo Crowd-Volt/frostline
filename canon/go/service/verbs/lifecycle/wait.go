@@ -529,6 +529,10 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 		rep.stop = &waitStop{message: message, extra: extra}
 		return rep
 	}
+	if stop := startFailed(s); stop != nil {
+		rep.stop = stop
+		return rep
+	}
 	firstUI, _ := s.doc["first_ui"].(bool)
 	var upFor any
 	if t, ok := s.doc["t_up"].(float64); ok && t != 0 {
@@ -543,6 +547,29 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 		rep.done = s.state == "ready"
 	}
 	return rep
+}
+
+// startFailed is why a session that is kept will never show its first screen, nil for any other: its app ended before the start was
+// finished, or drew nothing in the time it had. `up` answers that itself; after `up --no-wait` this wait is who says it. A session
+// with a relaunch on its record was made ready by that one.
+func startFailed(s *waitSession) *waitStop {
+	relaunches, _ := s.doc["relaunches"].([]any)
+	if ui, known := s.doc["ui"].(bool); s.state != "ready" || !known || ui || len(relaunches) > 0 {
+		return nil
+	}
+	stop := &waitStop{message: "the app showed no first screen", extra: map[string]any{"why": "no-ui", "next": "frostline autopsy"}}
+	if reason, _ := s.doc["reason_ui"].(string); reason != "" {
+		stop.message = reason
+	}
+	if exited, _ := s.doc["app_exited_before_ui"].(float64); exited != 0 {
+		stop.extra["why"] = "app-exited"
+	}
+	for _, field := range []string{"app_exit", "last_picture"} {
+		if v, ok := s.doc[field]; ok && v != nil {
+			stop.extra[field] = v
+		}
+	}
+	return stop
 }
 
 func stepRefusal(err error) *service.Failure {
@@ -869,6 +896,8 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 	switch why {
 	case "never-started", "down", "minutes", "launch-failed", "ended", "supervisor-gone":
 		class = "no-session"
+	case "app-exited", "no-ui":
+		class = "launch-failed" // as `up` answers it
 	case "stalled":
 		class = "stalled"
 	}

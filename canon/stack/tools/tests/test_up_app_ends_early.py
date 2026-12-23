@@ -203,6 +203,65 @@ class UpLooksForTheApp(unittest.TestCase):
         self.assertIs(said["app_exit"]["verified"], True)
         self.assertEqual(said, updates[-1])
 
+    def test_a_test_runner_that_ends_is_no_crash(self) -> None:
+        self.s["xct"] = "/run/xct.json"
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        self.assertFalse(any("app_exit" in row for row in self.supervise()))
+
+    def picture(self, last: bytes, first: bytes, turned: int = 1) -> list[Any]:
+        """what the record names after the app has ended: [path, (width, height, first pixel of the content)]"""
+        (self.root / "run").mkdir(exist_ok=True)
+        (self.root / "display.rgba").write_bytes(last)
+        (self.root / "run/first-presented.rgba").write_bytes(first)
+        (self.root / "scene-orientation").write_text(str(turned))
+        self.starts, self.dead = [(100.25, 41)], {41: 100.3}
+        said: list[tuple[int, int, bytes]] = []
+
+        def png(raw: bytes, w: int, h: int) -> bytes:
+            said.append((w, h, bytes(raw[-4:])))
+            return b"PNG"
+
+        with (
+            mock.patch.object(core, "screen_size", return_value=(2, 120)),
+            mock.patch.object(core, "png_bytes", side_effect=png),
+        ):
+            updates = self.supervise()
+        path = updates[-1].get("last_picture")
+        if path:
+            self.assertEqual(Path(path).read_bytes(), b"PNG")
+        return [path, *said]
+
+    @staticmethod
+    def screen(last: bytes) -> bytes:
+        return b"\1\1\1\xff" * 239 + last
+
+    def test_the_picture_that_was_seen_stays_in_the_run(self) -> None:
+        seen, first = self.screen(b"SEEN"), self.screen(b"1st.")
+        path = str(self.root / "last-picture.png")
+        self.assertEqual(self.picture(seen, first), [path, (2, 120, b"SEEN")])
+
+    def test_a_screen_that_shows_nothing_any_more_gives_the_first_picture(self) -> None:
+        blank, first = b"\0\0\0\xff" * 240, self.screen(b"1st.")
+        path = str(self.root / "last-picture.png")
+        self.assertEqual(self.picture(blank, first), [path, (2, 120, b"1st.")])
+
+    def test_without_a_picture_the_crash_is_told_all_the_same(self) -> None:
+        self.assertEqual(self.picture(b"", b""), [None])
+
+    def test_a_picture_the_device_put_there_as_a_link_is_not_written_through(
+        self,
+    ) -> None:
+        mine = self.root / "mine"
+        mine.write_text("mine")
+        (self.root / "last-picture.png").symlink_to(mine)
+        screen = self.screen(b"SEEN")
+        self.assertEqual(self.picture(screen, screen)[0], None)
+        self.assertEqual(mine.read_text(), "mine")
+
+    def test_a_landscape_app_s_picture_is_upright(self) -> None:
+        screen = self.screen(b"SEEN")
+        self.assertEqual(self.picture(screen, screen, turned=3)[1][:2], (120, 2))
+
     def test_a_down_meanwhile_is_no_crash(self) -> None:
         self.starts, self.dead = [(100.25, 41)], {41: 100.3}
         self.assertFalse(any("app_exit" in row for row in self.supervise(stop=True)))
@@ -235,6 +294,7 @@ class WhatUpAnswers(unittest.TestCase):
             "ui": False,
             "app_exited_before_ui": 1.0,
             "app_exit": exit_,
+            "last_picture": "/runs/s1/last-picture.png",
             "reason_ui": FRU.app_ended(41, exit_, "right after its first picture")[
                 "what"
             ],
@@ -267,6 +327,8 @@ class WhatUpAnswers(unittest.TestCase):
         self.assertEqual(
             (f.extra["why"], f.extra["state"]), ("app-exited", "app-exited")
         )
+        self.assertEqual(f.extra["app_exit"], exit_)
+        self.assertEqual(f.extra["last_picture"], "/runs/s1/last-picture.png")
         self.assertTrue(
             f.message.endswith("a minute more, for frostline relaunch"), f.message
         )

@@ -1383,8 +1383,12 @@ def finish_launch(
             "app_exit"
         ):  # it drew something first: how it ended is known
             out.update(
-                why="app-exited", next=FRU.app_ended(ended["pid"], ended)["next"]
+                why="app-exited",
+                app_exit=ended,
+                next=FRU.app_ended(ended["pid"], ended)["next"],
             )
+            if s.get("last_picture"):
+                out["last_picture"] = s["last_picture"]
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
         # its state (session_state) because the kept session still answers logs, screenshot and doctor.
         out.update(

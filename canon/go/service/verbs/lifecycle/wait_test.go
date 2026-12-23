@@ -105,6 +105,37 @@ func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) 
 	}
 }
 
+// After `up --no-wait` this wait is who says that the app ended at its start: the kept session is no app that is ready.
+func TestWaitForReadySaysThatTheAppEndedAtItsStart(t *testing.T) {
+	t.Parallel()
+	record := func() map[string]any {
+		return map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7, "t_up": 900.0,
+			"boot_id": "b", "ui": false, "app_exited_before_ui": 950.5, "reason_ui": "the app (pid 41) exited right after its first picture (SIGTRAP)",
+			"app_exit": map[string]any{"pid": 41, "exit_signal": "SIGTRAP"}, "last_picture": "/state/runs/s1/last-picture.png"}
+	}
+	for _, cond := range []string{"ready", "first-ui"} {
+		o, obj, text := newWaitRig(t, record(), nil, nil).run(t, `{"cond":["`+cond+`"],"timeout":60}`)
+		exit, _ := obj["app_exit"].(map[string]any)
+		if o.Code != 8 || obj["error"] != "launch-failed" || obj["why"] != "app-exited" || exit["exit_signal"] != "SIGTRAP" || obj["for"] != cond ||
+			obj["message"] != "the app (pid 41) exited right after its first picture (SIGTRAP)" || obj["next"] != "frostline autopsy" ||
+			obj["last_picture"] != "/state/runs/s1/last-picture.png" {
+			t.Errorf("%s: %+v %q", cond, o, text)
+		}
+	}
+	nothing := record()
+	delete(nothing, "app_exited_before_ui")
+	delete(nothing, "app_exit")
+	nothing["reason_ui"] = "no first UI within 300 s"
+	if o, obj, text := newWaitRig(t, nothing, nil, nil).run(t, `{"cond":["ready"]}`); o.Code != 8 || obj["why"] != "no-ui" || obj["message"] != "no first UI within 300 s" {
+		t.Errorf("%+v %q", o, text)
+	}
+	again := record()
+	again["relaunches"] = []any{map[string]any{"from_pid": 41, "pid": 42}}
+	if o, obj, text := newWaitRig(t, again, nil, nil).run(t, `{"cond":["ready"]}`); o.Err != nil || obj["ok"] != true {
+		t.Errorf("after a relaunch: %+v %q", o, text)
+	}
+}
+
 // A wait beside an `up` gives it the grace to publish its session; past it, nothing running is a refusal that says why.
 func TestWaitForReadySaysWhyNothingIsRunningAfterTheGrace(t *testing.T) {
 	t.Parallel()
