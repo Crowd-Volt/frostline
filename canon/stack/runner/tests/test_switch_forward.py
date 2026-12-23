@@ -61,12 +61,15 @@ class RunnerSwitches(unittest.TestCase):
 
 # lab 3 v176: every rollback switch reaches every consumer.
 # The images a consumer name stands for, as the sources run.py compiles into them (the step names are checked below).
+PIECES = tuple('linux-ui-observer/%s.m' % x for x in   # test_app_code_pieces.py: where each is linked
+               ('log_objects', 'runloop_fairness', 'symbol_names'))
 CONSUMER_SOURCES = {
     'DisplayHost': ('arm-iohid-transport/iohid_touch_injector.m', 'arm-frontboard-provider/host_scene.m',
                     'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-display/glass/glass_ca.c',
                     'arm-display/glass/hint_cache.h'),
-    'app': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),            # LinuxUIObserver.dylib
-    'hosted': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m'),         # FrostlineHostedTree.dylib
+    'app': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),            # LinuxUIObserver.dylib
+    'hosted': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),         # FrostlineHostedTree.dylib
+    'service': ('linux-ui-observer/log_objects.m',),                                                # FrostlineXPCServiceRole.dylib
 }
 CONSUMER_STEPS = {'DisplayHost': ('iohid-touch-compile', 'genuine-ca-compile'), 'app': ('text-input-compile',),
                   'hosted': ('hosted-tree-compile',)}
@@ -208,6 +211,20 @@ class RollbackSwitches(unittest.TestCase):
             for f in files:
                 if f.endswith(('.m', '.c')) and (self.runtime / f).is_file():
                     self.assertTrue(Path(f).name in self.src, '%s: run.py compiles no %s' % (c, f))
+
+    def test_a_piece_in_a_shared_list_has_its_switch_here(self):
+        # else FROSTLINE_CHILD_ENV_NAME=0 switches it off in an app started by hand, and under a UI test it stays on
+        lists = runner_defs(self.src, 'APP_CODE_PIECES', 'APP_SCREEN_PIECES')
+        rows = {name: set(consumers) for name, _, consumers in self.table}
+        without = set()
+        for piece in lists['APP_CODE_PIECES'] | lists['APP_SCREEN_PIECES']:
+            switch = re.search(r'getenv\("(\w+)"\)', (self.runtime / 'linux-ui-observer' / piece).read_text())
+            if switch:
+                places = {'app', 'hosted'} | ({'service'} if piece in lists['APP_CODE_PIECES'] else set())
+                self.assertEqual(rows.get(switch[1]), places, (piece, switch[1]))
+            else:
+                without.add(piece)
+        self.assertEqual(without, {'swift_deadline.m'})   # nobody wants pauses that return at once
 
     def test_the_launcher_hands_displayhost_environment_to_every_child(self):
         launcher = (self.runtime / 'arm-display/launcher.c').read_text(errors='replace')

@@ -32,6 +32,7 @@ import frostline_launch  # noqa: E402
 import frostline_mount  # noqa: E402
 import frostline_nsd as N  # noqa: E402
 import frostline_nsproto  # noqa: E402
+from _own_namespace import enter_own_namespace  # noqa: E402
 
 
 class TheFirstBuildsMounts(unittest.TestCase):
@@ -149,7 +150,7 @@ class TheCloneFlagsOnARealKernel(unittest.TestCase):
                 got = f.read().decode()
             os.waitpid(pid, 0)
         if got.startswith("skip"):
-            self.skipTest(got)
+            self.skipTest(got.removeprefix("skip "))
         self.assertEqual(
             got,
             "file ro,nosuid,nodev exec; folder ro,nosuid,nodev exec",
@@ -157,15 +158,8 @@ class TheCloneFlagsOnARealKernel(unittest.TestCase):
 
     @staticmethod
     def child(t: Path) -> str:
-        uid, gid = os.getuid(), os.getgid()
-        try:
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-        except OSError as e:
-            return f"skip {e.strerror}"
-        Path("/proc/self/setgroups").write_text("deny")
-        Path("/proc/self/uid_map").write_text(f"0 {uid} 1")
-        Path("/proc/self/gid_map").write_text(f"0 {gid} 1")
-        N.mount(None, "/", None, 0x40000 | 0x4000, None)  # MS_PRIVATE | MS_REC
+        if no := enter_own_namespace():
+            return f"skip {no}"
         (t / "store" / "derived").mkdir(parents=True)
         (t / "store" / "machine.json").write_text("{}")
         (t / "state" / "derived").mkdir(parents=True)
@@ -1413,19 +1407,12 @@ class AHeldFuseWalkOnARealKernel(unittest.TestCase):
             got = f.read().decode()
         end_child(pid)
         if got.startswith("skip"):
-            self.skipTest(got)
+            self.skipTest(got.removeprefix("skip "))
         self.assertEqual(got, "kept: refused 4, held 1; aborted: refused 4, held 0")
 
     def child(self, tmp: str) -> str:
-        uid, gid = os.getuid(), os.getgid()
-        try:
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-        except OSError as e:
-            return f"skip {e.strerror}"
-        Path("/proc/self/setgroups").write_text("deny")
-        Path("/proc/self/uid_map").write_text(f"0 {uid} 1")
-        Path("/proc/self/gid_map").write_text(f"0 {gid} 1")
-        N.mount(None, "/", None, 0x40000 | 0x4000, None)  # MS_PRIVATE | MS_REC
+        if no := enter_own_namespace():
+            return f"skip {no}"
         out = []
         for phase, ctl in (("kept", "/nonexistent"), ("aborted", N.FUSECTL)):
             t = Path(tmp) / phase

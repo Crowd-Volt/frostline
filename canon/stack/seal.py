@@ -20,8 +20,9 @@
                                   ran changed)
 
 The inputs file names everything the seal reads besides the tree:
-  core      core.json and fastloop-build-receipt.json of the core, and route_drift.json (canon/darling/route_drift.py's
-            report on the core's series digest: the two routes' artifacts equal), which every seal but a contributor's needs
+  core      core.json and fastloop-build-receipt.json of the core. A release seal also needs core_check.json beside them
+            (canon/darling/core_check.py: the core built twice, and compared with the last release's), and a lab seal
+            route_drift.json (canon/darling/route_drift.py: the two routes' artifacts equal); a contributor seal needs neither
   runtime   the RuntimeRoot of a runtime `frostline setup` sealed: the folder above it holds that setup's receipt.json
             (complete, of the fingerprint the runtime descriptor pins), the recipe's runtime base layer
   derived   derive_inputs.py's output: the additions trees (derived/<tree>/tree/) and, with "xct": "build", the XCTest
@@ -718,8 +719,8 @@ def series_problems(recipe):
     route is the route the core record gives (core_route: a public record whose recipe says nothing is a problem, not a lab
     core); every recipe pins its core record's series digest, in its core entry and in its darling_tree alike; a public
     core's recipe also holds exactly the claim series_claim writes for its own release or mark (an edited, dropped or added
-    mark is a problem) and the core record's series fields, and a lab core's recipe holds no claim; every recipe but a
-    contributor seal's pins its core's route_drift.json, unchanged, and holds it in its darling_tree"""
+    mark is a problem) and the core record's series fields, and a lab core's recipe holds no claim; the recipe pins the
+    report its seal needs (report_of), unchanged, holds it in its darling_tree, and holds no other"""
     entry = recipe['core']
     series = entry.get('series')
     try:
@@ -741,18 +742,20 @@ def series_problems(recipe):
         out.append('the recipe\'s core series_digest is not its core record\'s')
     if (recipe.get('darling_tree') or {}).get('series_digest') != digest:
         out.append('the recipe\'s darling_tree series_digest is not its core series_digest')
-    pin, recorded = entry.get('route_drift'), (recipe.get('darling_tree') or {}).get('route_drift')
-    if pin is None:
-        if route_drift_required(None, series is not None and 'not_a_release' in series):
-            out.append('the recipe pins no %s of its core: every seal but a contributor\'s records one' % ROUTE_DRIFT)
-        if recorded is not None:
-            out.append('the recipe\'s darling_tree route_drift is pinned by no core entry')
-    else:
-        report, problem = pinned_route_drift(pin)
-        if problem:
-            out.append(problem)
-        elif recorded != report:
-            out.append('the recipe\'s darling_tree route_drift is not its core\'s %s' % ROUTE_DRIFT)
+    needed = report_of(route, series is not None and 'not_a_release' in series)
+    for key, name in REPORTS.items():
+        pin, recorded = entry.get(key), (recipe.get('darling_tree') or {}).get(key)
+        if (pin is not None) != (key == needed):
+            out.append('the recipe pins %s %s of its core' % (('no', name) if pin is None else ('a', name + ', which its seal does not take,')))
+        elif pin is None:
+            if recorded is not None:
+                out.append('the recipe\'s darling_tree %s is pinned by no core entry' % key)
+        else:
+            report, problem = pinned_report(pin, name)
+            if problem:
+                out.append(problem)
+            elif recorded != report:
+                out.append('the recipe\'s darling_tree %s is not its core\'s %s' % (key, name))
     if series is None:
         return out
     try:
@@ -791,17 +794,72 @@ def tree_series_digest(root):
         return {'order': [f.name for f in seed + added], 'files': {f.name: sha(f) for f in seed + added}}
 
 
-# the drift report between canon's two core routes (canon/darling/route_drift.py --out), beside the sealed core's core.json:
-# build_canon3.py's seven artifacts against core_public.py's, by exports and imports, for one series digest
+# the reports a core folder holds beside its core.json, by the name the recipe and the kit's darling_tree give them:
+# a release's core against a second build of it and against the last release's (canon/darling/core_check.py --out), and a lab
+# core against core_public.py's of the same series (canon/darling/route_drift.py --out)
+CORE_CHECK = 'core_check.json'
 ROUTE_DRIFT = 'route_drift.json'
+REPORTS = {'core_check': CORE_CHECK, 'route_drift': ROUTE_DRIFT}
 
 
-def route_drift_required(release, not_a_release):
-    """every seal but a contributor's (--not-a-release) needs the drift report: a lab seal (its core is the lab route's,
-    which no public builder can rebuild) and a release seal (the release train's tree seal of a core_public core, whose
-    validation ran on lab route cores) both ship a core as the one both routes build. A contributor builds core_public's
-    route alone, with no lab to run build_canon3 on."""
-    return not not_a_release
+def report_of(route, not_a_release):
+    """which of REPORTS a seal needs. A release ships a core core_public.py built, which anybody can build again: its check
+    compares two such builds. A lab core is another route's, compared with core_public.py's. A contributor's kit is no
+    release and needs none."""
+    return 'route_drift' if route != 'public' else None if not_a_release else 'core_check'
+
+
+def load_report(folder, name, how):
+    """(the report NAME of the core folder FOLDER, its pin {path, sha256}), refused when there is none that can be read"""
+    path = Path(folder) / name
+    if not path.exists() and not os.path.islink(path):
+        raise SystemExit('seal: the core is refused: it has no %s beside its core.json (%s)' % (name, how))
+    try:
+        data = path.read_bytes()
+        report = json.loads(data)
+    except (OSError, ValueError) as error:
+        raise SystemExit('seal: the core is refused: its %s cannot be read: %s' % (name, error))
+    return report, {'path': str(path), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def darling_module(name, series_tree):
+    """canon/darling/NAME.py of SERIES_TREE, the checkout whose series the seal read"""
+    spec = importlib.util.spec_from_file_location('seal_' + name, Path(series_tree) / 'canon/darling' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except (OSError, ImportError) as error:
+        raise SystemExit('seal: %s.py of %s cannot be read: %s' % (name, series_tree, error))
+    return module
+
+
+def core_check(folder, digest, series_tree, release, artifacts):
+    """the core entry's pin of the core check in FOLDER, refused unless it passed for this very core: the series DIGEST, the
+    RELEASE, ARTIFACTS ({recorded path: {sha256}} of the core record), and the changes SERIES_TREE's core-changes.json names"""
+    report, pin = load_report(folder, CORE_CHECK, 'canon/darling/core_check.py --out: the core built twice, and compared with '
+                              'the last release\'s; only a contributor seal (--not-a-release) takes a core without one')
+    cc = darling_module('core_check', series_tree)
+    problems = []
+    if not isinstance(report, dict) or report.get('passed') is not True:
+        problems.append('did not pass')
+    else:
+        if report.get('series_digest_sha256') != cc.canonical_sha(digest):
+            problems.append('was run on another series digest than the core\'s')
+        if report.get('release') != release:
+            problems.append('is for release %s, not %s' % (json.dumps(report.get('release')), release))
+        if report.get('artifacts') != {n: (artifacts.get(rel) or {}).get('sha256') for n, (_, rel) in cc.cp.ARTIFACTS.items()}:
+            problems.append('was run on other artifacts than the core\'s')
+        try:
+            named = cc.changes_file(Path(series_tree) / 'canon/darling' / cc.CHANGES.name)
+        except cc.Missing as error:
+            raise SystemExit('seal: the core is refused: %s' % error)
+        rows = lambda changes: sorted(changes or [], key=lambda c: json.dumps(c, sort_keys=True))  # noqa: E731
+        last = report.get('last') or {}
+        if {k: last.get(k) for k in named['last']} != named['last'] or rows(last.get('changes')) != rows(named['changes']):
+            problems.append('was run with another core-changes.json than this tree has')
+    if problems:
+        raise SystemExit('seal: the core is refused: its %s %s' % (CORE_CHECK, '; it '.join(problems)))
+    return pin
 
 
 def route_drift_problems(report, digest, canonical_sha):
@@ -823,43 +881,26 @@ def route_drift_problems(report, digest, canonical_sha):
     return out
 
 
-def route_drift(folder, digest, series_tree, required):
-    """-> the core entry's pin of the drift report in the core folder FOLDER ({path, sha256}) and the report, or (None, None)
-    when there is none and none is REQUIRED (route_drift_required). The report is held to the core's series digest DIGEST by
-    the canonical JSON route_drift.py of SERIES_TREE (the checkout whose series the seal read) names it by."""
-    path = Path(folder) / ROUTE_DRIFT
-    if not path.exists() and not os.path.islink(path):
-        if required:
-            raise SystemExit('seal: the core is refused: it has no %s beside its core.json (canon/darling/route_drift.py --out: '
-                             "the lab route's seven artifacts against core_public.py's for its series): only a contributor "
-                             'seal (--not-a-release) takes a core without one' % ROUTE_DRIFT)
-        return None, None
-    try:
-        data = path.read_bytes()
-        report = json.loads(data)
-    except (OSError, ValueError) as error:
-        raise SystemExit('seal: the core is refused: its %s cannot be read: %s' % (ROUTE_DRIFT, error))
-    spec = importlib.util.spec_from_file_location('seal_route_drift', Path(series_tree) / 'canon/darling/route_drift.py')
-    rd = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(rd)
-    except (OSError, ImportError) as error:
-        raise SystemExit('seal: the route drift tool of %s cannot be read: %s' % (series_tree, error))
-    problems = route_drift_problems(report, digest, rd.canonical_sha)
+def route_drift(folder, digest, series_tree):
+    """the core entry's pin of the drift report in the lab core's folder FOLDER, held to the core's series digest DIGEST by the
+    canonical JSON route_drift.py of SERIES_TREE names it by"""
+    report, pin = load_report(folder, ROUTE_DRIFT, "canon/darling/route_drift.py --out: the lab route's seven artifacts against "
+                              "core_public.py's for its series")
+    problems = route_drift_problems(report, digest, darling_module('route_drift', series_tree).canonical_sha)
     if problems:
         raise SystemExit('seal: the core is refused: ' + '; '.join(problems))
-    return {'path': str(path), 'sha256': hashlib.sha256(data).hexdigest()}, report
+    return pin
 
 
-def pinned_route_drift(pin):
-    """-> (the drift report the core entry's pin PIN names, None), or (None, why) when its file is gone or not the bytes the
-    seal checked"""
+def pinned_report(pin, name):
+    """-> (the report NAME a core entry's pin PIN names, None), or (None, why) when its file is gone or not the bytes the seal
+    checked"""
     try:
         data = Path(pin['path']).read_bytes()
     except (OSError, KeyError, TypeError) as error:
-        return None, 'missing: the core\'s %s (%s)' % (ROUTE_DRIFT, error)
+        return None, 'missing: the core\'s %s (%s)' % (name, error)
     if hashlib.sha256(data).hexdigest() != pin.get('sha256'):
-        return None, 'differs: %s (the core entry\'s route_drift)' % pin['path']
+        return None, 'differs: %s (the core entry\'s pin)' % pin['path']
     return json.loads(data), None
 
 
@@ -869,8 +910,8 @@ def core_entry(core_path, release=None, not_a_release=False, series_tree=CHECKOU
     was read (release_series false: not the release's pinned series files) and which of the two seals this is
     (series_claim). The core's own records are its builder's statement: the seal refuses one, of either route, that names no
     series_digest or another than the digest it computed, and records its own. What ties a core to a series for anyone else
-    is that sealed digest in a released kit, or a rebuild. Beside it the entry pins the core folder's drift report between
-    the two routes (route_drift), which every seal but a contributor's needs, equal and run on that digest."""
+    is that sealed digest in a released kit, or a rebuild. Beside it the entry pins the report its seal needs (report_of):
+    core_check for a release, route_drift for a lab core, none for a contributor's."""
     core = json.loads(Path(core_path).read_text())
     receipt = Path(core_path).parent / 'fastloop-build-receipt.json'
     try:
@@ -901,9 +942,11 @@ def core_entry(core_path, release=None, not_a_release=False, series_tree=CHECKOU
              'series_digest': digest}
     if route == 'public':
         entry.update(route='public', series=series_claim(tree, release, not_a_release))
-    pin, _report = route_drift(Path(core_path).parent, digest, series_tree, route_drift_required(release, not_a_release))
-    if pin is not None:
-        entry['route_drift'] = pin
+    needed = report_of(route, not_a_release)
+    if needed == 'core_check':
+        entry[needed] = core_check(Path(core_path).parent, digest, series_tree, release, arts)
+    elif needed:
+        entry[needed] = route_drift(Path(core_path).parent, digest, series_tree)
     return entry
 
 
@@ -951,17 +994,20 @@ def build(inputs, release=None, not_a_release=False):
     if problems:
         raise SystemExit('seal: the core is refused: ' + '; '.join(problems))
     entry = core_entry(core_path, release, not_a_release, series_tree=series_tree(inputs, root))
-    drift, problem = pinned_route_drift(entry['route_drift']) if 'route_drift' in entry else (None, None)
-    if problem:
-        raise SystemExit('seal: the core is refused: ' + problem)
+    reports = {}
+    for key, name in REPORTS.items():
+        if key in entry:
+            reports[key], problem = pinned_report(entry[key], name)
+            if problem:
+                raise SystemExit('seal: the core is refused: ' + problem)
     rnskia = rnskia_tree(inputs['cache'])
     return {
         'kind': 'frostline-canon3-recipe',
         'version': 1,
         'core': entry,
         # the series the core was built from, as the seal computed it (S1, both routes): the kit carries it, and the public
-        # route checks a build against it; beside it the drift report that both routes build that series alike
-        'darling_tree': dict(darling, series_digest=entry['series_digest'], **({'route_drift': drift} if drift is not None else {})),
+        # route checks a build against it; beside it the report its seal needed (report_of)
+        'darling_tree': dict(darling, series_digest=entry['series_digest'], **reports),
         'provider_tree': tree_record(root),
         # the lab route's generated entry points (runner/gen_runner.py); a tree seal pins none, since its kit makes its own
         # from runner/entrypoint.py (make_kit412.py) and nothing launches from a tree recipe

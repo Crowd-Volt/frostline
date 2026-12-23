@@ -66,10 +66,14 @@ frames.mkdir(parents=True, exist_ok=True)
 
 
 def number(name, default):
-    try:
-        return int((d / name).read_text())
-    except (OSError, ValueError):
-        return default
+    while True:
+        try:
+            said = (d / name).read_text()
+        except OSError:
+            return default
+        if said:   # empty: the test is writing it at this moment. Taken as DEFAULT, the app from before was seen on the screen again
+            return int(said)
+        time.sleep(0.001)
 
 
 def control_write(cfd, name, body):

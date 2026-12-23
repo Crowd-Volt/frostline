@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"sort"
 	"strconv"
+
+	"frostline/schema"
 )
 
 const (
@@ -23,11 +25,26 @@ type Mask struct {
 	X, Y, W, H int
 }
 
-// StatusBar and HomeIndicator are the named masks of a 402 x 874 phone.
-var (
-	StatusBar     = Mask{"status-bar", 0, 0, 402, 59}
-	HomeIndicator = Mask{"home-indicator", 0, 840, 402, 34}
+// The names of the parts of the screen the system draws.
+const (
+	StatusBar     = "status-bar"
+	HomeIndicator = "home-indicator"
 )
+
+// Bars are the masks of the status bar, where the screen shows one, and of the home indicator, on a screen of w x h points. A picture of
+// a size no device has gets the default device's.
+func Bars(w, h int) []Mask {
+	if _, scale, ok := schema.ScreenOf(w, h); !ok || scale != 1 {
+		screen := schema.DefaultScreen()
+		w, h = screen.Width, screen.Height
+	}
+	status, home := schema.SystemBars(w, h)
+	bars := []Mask{{HomeIndicator, 0, h - home, w, home}}
+	if status > 0 {
+		bars = append(bars, Mask{StatusBar, 0, 0, w, status})
+	}
+	return bars
+}
 
 func (m Mask) covers(x, y int) bool { return m.X <= x && x < m.X+m.W && m.Y <= y && y < m.Y+m.H }
 

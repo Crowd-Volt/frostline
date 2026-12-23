@@ -208,10 +208,15 @@ func (t Tree) names() []string {
 	return out
 }
 
+// barsOf are the masks of the system's bars on the screen a step's picture shows; a step with no picture has the default device's.
+func barsOf(png []byte) []lookdiff.Mask {
+	w, h, _ := lookdiff.PNGSize(png)
+	return lookdiff.Bars(w, h)
+}
+
 // Diff is, per step (the steps b ran, and any a1 had), the tree and picture changes of a1 against b with the noise between
 // a1 and a2 left out. It returns the steps and how many had noise.
 func Diff(a1, a2, b Pass, pixels string) ([]StepResult, int) {
-	masks := []lookdiff.Mask{lookdiff.StatusBar, lookdiff.HomeIndicator}
 	numbers := map[int]bool{}
 	for n := range a1 {
 		numbers[n] = true
@@ -235,6 +240,7 @@ func Diff(a1, a2, b Pass, pixels string) ([]StepResult, int) {
 		if source == nil {
 			continue
 		}
+		masks := barsOf(source.PNG)
 		row := StepResult{N: n, Cmd: source.Cmd, Tree: Tree{Added: []string{}, Removed: []string{}, Moved: []lookdiff.Moved{}}}
 		if x == nil || y == nil {
 			row.Verdict, row.Why = Changed, "the step ran on the base only"

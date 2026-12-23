@@ -33,13 +33,15 @@ jobs:
           # preprocessor (test_flmsl_trust.HostileClang, PrecompiledPrelude). Without them the worker answers "transient".
           packages="zstd python3-pil python3-numpy bubblewrap strace clang-19 llvm-19"
           case "$PR_CHECK_PART" in   # canon/ci/test_tools.py says what each is for, and refuses to run without it
+            # (the Go gate brings its own tools, and lints in the lint part alone. MEASURED 2026-12-23: with these three the same 59 of
+            # 8539 Go tests skip as with all of them, and a part starts 9 s sooner)
+            go-*) packages="zstd bubblewrap strace";;
             # (ffmpeg: the recorder's tests encode real videos; without it they skip, and a skip for that reason fails the part)
-            python-*) packages+=" ffmpeg libnss3 libnspr4 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libdrm2 libxrandr2 libgbm1";;
+            python-*) packages+=" ffmpeg libnss3 libnspr4 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libdrm2 libxrandr2 libgbm1 libatk1.0-0t64 libatspi2.0-0t64 libasound2t64";;
             msl) packages+=" llvm-19-dev libclang1-19 spirv-tools cmake ninja-build libvulkan-dev mesa-vulkan-drivers";;
           esac
           sudo apt-get install -y -q --no-install-recommends $packages || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $packages; }
-          pipx install ruff==0.17.5
-          pipx install uv==0.11.32
+          case "$PR_CHECK_PART" in go-*) ;; *) pipx install ruff==0.17.5; pipx install uv==0.11.32;; esac
           # Ubuntu 24.04 stops unprivileged user namespaces by AppArmor; the sandboxed tests need them (bwrap).
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # The runner image leaves /opt mode 0777; a box's is root's 0755. The installer refuses a kit prefix whose parents others
@@ -54,6 +56,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     env: {PR_CHECK_PART: go-rest}
+    steps: *part
+  go-jail:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-jail}
     steps: *part
   go-pins:
     runs-on: ubuntu-24.04-arm
@@ -124,7 +131,7 @@ jobs:
     # pr_check.py passes it only when every part it knows is listed here and ended in exactly "success".
     name: lint + CLI unit tests
     if: always()
-    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, go-race-5, python-1, python-2, python-3, python-4, msl]
+    needs: [lint, go-rest, go-jail, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, go-race-5, python-1, python-2, python-3, python-4, msl]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:

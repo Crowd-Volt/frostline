@@ -353,6 +353,33 @@ class ExportImport(unittest.TestCase):
         already.assert_called_once()
         run_import.assert_not_called()
 
+    def test_a_runtime_in_apples_folders_is_found_exported_and_not_replaced(self) -> None:
+        # a runtime whose libraries exist only in Apple's cache lies deeper (S.layer_dir); looked for in the plain folder it would
+        # be fetched again (9 GB) at every setup
+        folder = f'{self.key}.simruntime/Contents/Resources'
+        self.enterContext(mock.patch.dict(S.LAYERS, {self.key: folder}))
+        plain, layer = self.a_cache / 'runtimes' / self.key, self.a_cache / 'runtimes' / folder
+        layer.parent.mkdir(parents=True)
+        for suffix in ('', '.tools'):
+            old = Path(f'{plain}{suffix}')
+            old.chmod(0o755)
+            old.rename(f'{layer}{suffix}')
+        self.do_export()
+        b = Path(self.t.name) / 'b'
+        self.do_import(b)
+        self.assertEqual((b / 'runtimes' / folder / 'RuntimeRoot/etc/x.txt').read_bytes(), b'hello\n')
+        self.assertFalse((b / 'runtimes' / self.key).exists())
+        with self.assertRaisesRegex(S.SetupError, 'already set up here'):
+            self.do_import(b)
+        with mock.patch.object(S, 'already_set_up', side_effect=SystemExit('already')) as already, \
+                mock.patch.object(S, 'run_import') as run_import, mock.patch.object(S, 'run_setup') as run_setup:
+            for argv in ([], ['--import', str(self.export)]):
+                with self.assertRaises(SystemExit):
+                    self.run_main(b, *argv, home='')
+        self.assertEqual(already.call_count, 2)
+        run_import.assert_not_called()
+        run_setup.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

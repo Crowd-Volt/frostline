@@ -2,6 +2,7 @@
 FrameStep against the fake DisplayHost of test_frame_step.py; the client half is canon/stack/tools/tests/test_frame_verb.py
 Review1284). Each failed before its fix. Host-only.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/runner --only test_frame_step_r3"""
+import contextlib
 import importlib.util
 import json
 import os
@@ -242,9 +243,10 @@ time.sleep(120)
         note = json.loads((self.note / 'frostline-time-page.warden.json').read_text())
         self.assertEqual((note['clock'], note['display'], note['runner']), ('live', 'released', 'gone'))
         end = time.monotonic() + 3
-        while time.monotonic() < end and os.path.exists('/proc/%d' % warden) and \
-                Path('/proc/%d/stat' % warden).read_text().rsplit(')', 1)[1].split()[0] not in ('Z', 'X'):
-            time.sleep(0.01)
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):   # reaped before the open, or between it and the read (ESRCH)
+            while time.monotonic() < end and \
+                    Path('/proc/%d/stat' % warden).read_text().rsplit(')', 1)[1].split()[0] not in ('Z', 'X'):
+                time.sleep(0.01)
         fd = os.open(self.path, os.O_RDONLY)
         try:   # the warden has gone too: the lock is free, so clients see the runner gone
             import fcntl
