@@ -4,6 +4,7 @@ package run
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -51,12 +52,16 @@ func TestWebGLRestartReachesTheScript(t *testing.T) {
 // An agent adds a new build and calls d.up() while its device still runs the one before: `already: true` alone looks like the new one.
 func TestAnOlderBuildOnTheDeviceReachesTheScript(t *testing.T) {
 	const older = "d1 runs build aaaaaaaaaaaa of My App, and bbbbbbbbbbbb is filed now; to start that one: d.down(), then this up again"
-	reply := map[string]any{"ok": true, "already": true, "newer_build": older}
-	if out := deviceReply("up", reply); out["newer_build"] != older || out["already"] != true {
+	build := map[string]any{"runs": strings.Repeat("a", 64), "filed": strings.Repeat("b", 64), "same": false}
+	reply := map[string]any{"ok": true, "already": true, "newer_build": older,
+		"build": map[string]any{"runs": build["runs"], "filed": build["filed"], "same": false, "path": "/s/x"}}
+	if out := deviceReply("up", reply); out["newer_build"] != older || out["already"] != true || !reflect.DeepEqual(out["build"], build) {
 		t.Fatalf("up reply %v", out)
 	}
-	if _, kept := deviceReply("up", map[string]any{"ok": true, "already": true})["newer_build"]; kept {
-		t.Fatal("named without one")
+	for _, field := range []string{"build", "newer_build"} {
+		if _, kept := deviceReply("up", map[string]any{"ok": true, "already": true})[field]; kept {
+			t.Fatal(field, "named without one")
+		}
 	}
 }
 

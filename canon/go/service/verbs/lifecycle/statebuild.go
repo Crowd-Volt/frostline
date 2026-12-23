@@ -84,11 +84,14 @@ func (h *Up) outdated(rec *atStateRecord) (why, own string) {
 // that one wants to see it at the state. A flow that starts the app anew anyway gets it, as by `relaunch --app`: taken, the app was just
 // started. Else the device keeps its build, as somebody may be in the middle of something. Never silently (reached.newer_build).
 func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.Plan, step int, took *reached) (taken bool, f *service.Failure) {
-	b := h.older(ctx, string(c.Device))
+	b := h.compare(ctx, string(c.Device))
 	if b == nil {
 		return false, nil
 	}
 	defer letGo(b.now)
+	if took.build = &b.builds; b.builds.Same {
+		return false, nil
+	}
 	if step < 1 || !plan.StartsAnew(b.own.Bundle) || h.State.Relaunch == nil {
 		took.NewerBuild = b.runs + b.again()
 		return false, nil
@@ -96,6 +99,7 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 	f = h.State.relaunch(startingOwn(ctx, &b.own), c, b.name)
 	switch {
 	case f == nil:
+		took.build = &builds{Runs: b.builds.Filed, Filed: b.builds.Filed, Same: true}
 		took.NewerBuild = b.device + " ran build " + shortSignature(b.own.Signature) + " of " + b.name + "; started " + b.filed + ", which is filed now"
 		return true, nil
 	case f.Class == service.ClassUsage && !b.dev: // no device host: its services go down with the app

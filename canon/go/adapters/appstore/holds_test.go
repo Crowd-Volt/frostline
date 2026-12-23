@@ -296,3 +296,34 @@ func TestHoldFiledKeepsWhatIsFiledNow(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+// Every up on a device that is up asks for the signature of what is filed: a build is read once, and the next one filed there anew.
+func TestTheSignatureOfABuildIsReadOnce(t *testing.T) {
+	s := testStore(t)
+	first := upload(t, s, "first")
+	first.Release()
+	sig := s.Signature(first.Path)
+	if err := os.WriteFile(filepath.Join(first.Path, "Demo"), []byte("tsrif"), 0o600); err != nil { // no build of the registry is written into
+		t.Fatal(err)
+	}
+	if again := s.Signature(first.Path); sig == "" || again != sig {
+		t.Fatalf("read %q, then %q", sig, again)
+	}
+	upload(t, s, "second").Release()
+	second := s.Signature(first.Path)
+	if second == "" || second == sig {
+		t.Fatalf("the next build has %q, the one before %q", second, sig)
+	}
+	for n := range 2 * maxSigned {
+		s.holds.sign(fmt.Sprint("build ", n), "a")
+	}
+	if kept := len(s.holds.signed); kept > maxSigned {
+		t.Fatalf("%d signatures are kept", kept)
+	}
+	if got := s.Signature(first.Path); got != second {
+		t.Fatalf("read %q anew, not %q", got, second)
+	}
+	if got := s.Signature(filepath.Join(s.apps(), "None.app")); got != "" {
+		t.Fatalf("nothing is filed there, and it has %q", got)
+	}
+}

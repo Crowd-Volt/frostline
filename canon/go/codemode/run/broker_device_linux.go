@@ -462,6 +462,9 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 				out["webgl_note"] = clipRunes(note, 800)
 			}
 		}
+		if build, isObject := reply["build"].(map[string]any); op == "up" && isObject {
+			out["build"] = projectScalars(build, []string{"runs", "filed", "same"})
+		}
 		if older, isText := reply["newer_build"].(string); op == "up" && isText {
 			out["newer_build"] = clipRunes(older, 800)
 		}

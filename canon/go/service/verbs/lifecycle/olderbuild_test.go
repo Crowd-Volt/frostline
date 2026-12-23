@@ -1,6 +1,8 @@
 package lifecycleverbs
 
 import (
+	"cmp"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -18,6 +20,9 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		runs  = "mia-1 runs build aaaaaaaaaaaa of Runner, and bbbbbbbbbbbb is filed now; to start that one: "
 		again = runs + "frostline --device mia-1 down, then this up again"
 		busy  = "Runner is already running on device mia-1."
+
+		differ = `{"runs":"` + sigThen + `","filed":"` + sigNow + `","same":false}`
+		same   = `{"runs":"` + sigThen + `","filed":"` + sigThen + `","same":true}`
 	)
 	for name, tc := range map[string]struct {
 		device         string // "mia-1" for ""
@@ -26,6 +31,7 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		state, variant string // of the session
 		refused        string // the class of the refusal, "busy" for ""
 		want           string
+		build          string // the answer's or refusal's field, `differ` when want is given, `same`, or none
 		ownPath        string // where the app came from, the registry for ""
 		byFolder       bool   // the call gave a folder, which was filed at the app's path
 		script         bool   // a script's call: it is answered `already`
@@ -38,8 +44,8 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		"without --device":           {device: soloKey, want: strings.NewReplacer("mia-1 runs", "the device runs", "--device mia-1 ", "").Replace(again)},
 		"a script":                   {script: true, want: runs + "d.down(), then this up again"},
 		"a script on a --dev device": {script: true, variant: "device", want: runs + "d.down(), then this up again"},
-		"the same build":             {sig: sigThen},
-		"a script, the same build":   {script: true, sig: sigThen},
+		"the same build":             {sig: sigThen, build: same},
+		"a script, the same build":   {script: true, sig: sigThen, build: same},
 		"another app has the name":   {filed: "dev.test.other"},
 		"another app was asked for":  {words: `{"target":"Shop"}`},
 		"the session has ended":      {state: "ended"},
@@ -87,6 +93,10 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 				if said := strings.Contains(out.String(), "\n  Build       "); reply.Err != nil || said != (tc.want != "") || !strings.Contains(out.String(), tc.want) {
 					t.Fatalf("%+v\n%s", reply.Err, out.String())
 				}
+				c.Reply = wire.ReplyTyped // what the script itself is given
+				if reply, err = h.Handle(ctx, c); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				want := busy
 				if tc.want != "" {
@@ -96,9 +106,29 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 					t.Fatalf("%+v", reply.Err)
 				}
 			}
+			field := cmp.Or(tc.build, map[bool]string{true: differ}[tc.want != ""])
+			if got := saidBuild(t, &reply); got != field {
+				t.Fatalf("build %s\nwant  %s", got, field)
+			}
 			if len(store.let) != store.held {
 				t.Fatalf("held %d, let go %v", store.held, store.let)
 			}
 		})
 	}
+}
+
+// saidBuild is the `build` a program reads: of the answer, or of the refusal.
+func saidBuild(t *testing.T, reply *service.Reply) string {
+	t.Helper()
+	doc := reply.Result
+	if reply.Err != nil {
+		doc = reply.Err.Data
+	}
+	var said struct {
+		Build json.RawMessage `json:"build"`
+	}
+	if err := json.Unmarshal(doc, &said); err != nil {
+		t.Fatalf("%v: %s", err, doc)
+	}
+	return string(said.Build)
 }

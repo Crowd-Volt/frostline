@@ -258,6 +258,12 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 			if str(r, "newer_build") != tc.want || started != tc.started {
 				t.Fatalf("started %v, reached %v", started, r)
 			}
+			known := tc.filed == mine.Bundle && tc.sig != ""
+			on := map[bool]string{true: tc.sig, false: sigThen}[tc.started]
+			if got, _ := answer["build"].(map[string]any); (got != nil) != known ||
+				known && (got["runs"] != on || got["filed"] != tc.sig || got["same"] != (on == tc.sig)) {
+				t.Fatalf("build %v", got)
+			}
 			if (str(r, "other_build") != "") != tc.started {
 				t.Fatalf("the run's build: %v", r)
 			}

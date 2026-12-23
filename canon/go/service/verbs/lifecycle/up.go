@@ -425,7 +425,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		f := launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), deviceWords(tgt.Device)+"up ")
 		if f.Class == service.ClassBusy {
-			if older := h.sayOlder(ctx, c, tgt.Device, asked); older != "" {
+			both, older := h.sayBuild(ctx, c, tgt.Device, asked)
+			if both != nil {
+				f.Set("build", mustRaw(both))
+			}
+			if older != "" {
 				f.Message += " " + older + "."
 				f.Set("newer_build", mustRaw(older))
 			}
@@ -440,7 +444,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		}
 		if already, _ := answer["already"].(bool); already {
 			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
-			if older := h.sayOlder(ctx, c, cmp.Or(str(answer, "device"), tgt.Device), asked); older != "" {
+			both, older := h.sayBuild(ctx, c, cmp.Or(str(answer, "device"), tgt.Device), asked)
+			if both != nil {
+				answer["build"] = both
+			}
+			if older != "" {
 				answer["newer_build"] = older
 			}
 		} else if ok, _ := answer["ok"].(bool); ok {
