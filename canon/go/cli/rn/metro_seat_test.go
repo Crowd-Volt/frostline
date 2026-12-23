@@ -285,7 +285,7 @@ func TestAnInterruptWhileMetroStartsLeavesNothing(t *testing.T) {
 func TestNothingThatTheProjectStartsStays(t *testing.T) {
 	x := withExpoGo(t)
 	pids := filepath.Join(t.TempDir(), "pids")
-	x.node(t, "(trap '' TERM; exec 3>&-; echo $(exec sh -c 'echo $PPID') $(basename \"$1\") >> '"+pids+"'; while :; do sleep 1; done) &\n"+
+	x.node(t, "(trap '' TERM; exec 3>&-; while :; do sleep 1; done) &\necho $! $(basename \"$1\") >> '"+pids+"'\n"+
 		"RN_FAKE_FRONT=1 exec '"+os.Args[0]+"' fake-node \"$@\"\n")
 	t.Setenv("RN_FAKE_NATIVE", `,"react-native-mmkv":{"platforms":{"ios":{"podspecPath":"/p/NitroMmkv.podspec"}}}`)
 	started := time.Now()

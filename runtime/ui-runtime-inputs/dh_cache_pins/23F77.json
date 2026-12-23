@@ -56,6 +56,11 @@
    "install": "/usr/lib/system/libsystem_sim_kernel.dylib",
    "sha256": "5075d2ab34708325d55b1c14d2b02d85c68aeae0fdeb45f378960d3b3db9f6eb",
    "uuid": "488d759c27ac35449519c1e4514ffb61"
+  },
+  "IOSurface": {
+   "install": "/System/Library/Frameworks/IOSurface.framework/IOSurface",
+   "sha256": "2b80161587b2b0e2e962d27e441615979540273dd8e59cce374a4a78f6a8e6c2",
+   "uuid": "535ad6ac99aa333693814b6876dd3756"
   }
  },
  "sites": [
@@ -339,6 +344,17 @@
    "bytes": "20013fd6",
    "words": [
     "d63f0120"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
+   "id": "card.search-call",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x28cc4c",
+   "bytes": "70980094",
+   "words": [
+    "94009870"
    ],
    "source": "arm-genuine-ca/genuine_ca_output.m"
   },
@@ -1168,6 +1184,28 @@
     "aa1a03e3"
    ],
    "source": "arm-genuine-ca/sw_vibrant.h"
+  },
+  {
+   "id": "own-surface.create-call",
+   "kind": "text",
+   "image": "IOSurface",
+   "offset": "0x91ac",
+   "bytes": "c1160094",
+   "words": [
+    "940016c1"
+   ],
+   "source": "arm-display/iosurface_remote.c"
+  },
+  {
+   "id": "own-surface.method-call",
+   "kind": "text",
+   "image": "IOSurface",
+   "offset": "0x97f0",
+   "bytes": "30150094",
+   "words": [
+    "94001530"
+   ],
+   "source": "arm-display/iosurface_remote.c"
   }
  ],
  "code": [
@@ -1262,7 +1300,8 @@
     "0x10d2a8",
     "0xe7ed8",
     "0x239ac0",
-    "0x1066c8"
+    "0x1066c8",
+    "0x28cc4c"
    ],
    "sizes": [
     16,
@@ -1271,7 +1310,8 @@
     32,
     48,
     16,
-    88
+    88,
+    16
    ],
    "hosts": [
     "QuartzCore"
@@ -1283,7 +1323,8 @@
     "sw_sdf_memo.h",
     "sw_hidden_skip.h",
     "genuine_ca_output.m cvDemandInstall",
-    "sw_vibrant.h"
+    "sw_vibrant.h",
+    "genuine_ca_output.m cvcard_install"
    ]
   },
   {
@@ -1306,6 +1347,23 @@
    ],
    "users": [
     "sw_fill18.h"
+   ]
+  },
+  {
+   "id": "iosurface",
+   "image": "IOSurface",
+   "sites": [
+    "0x91ac",
+    "0x97f0"
+   ],
+   "sizes": [
+    16
+   ],
+   "hosts": [
+    "IOSurface"
+   ],
+   "users": [
+    "iosurface_remote.c own_install"
    ]
   }
  ]
