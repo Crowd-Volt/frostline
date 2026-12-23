@@ -4,11 +4,37 @@ package main
 // into serve.py --resume-fd for its own finally block (kill, post-checks, result.json).
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
 )
+
+// resolverEvery is how soon a device's DNS daemon takes the machine's new DNS servers, after the namespace service has shown them to
+// the device (30 s at most).
+const resolverEvery = 10 * time.Second
+
+// followResolver sends the daemon a SIGHUP each time the resolver file says something new: mDNSResponder reads it at its start and then
+// only when told to. A file that is gone for a moment changes nothing.
+func followResolver(child int, path string, every time.Duration) {
+	last, _ := os.ReadFile(path)
+	seen, _ := os.Stat(path)
+	for range time.Tick(every) {
+		st, err := os.Stat(path)
+		if err != nil || seen != nil && os.SameFile(seen, st) && seen.ModTime().Equal(st.ModTime()) && seen.Size() == st.Size() {
+			continue
+		}
+		now, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if seen = st; !bytes.Equal(now, last) {
+			last = now
+			_ = syscall.Kill(child, syscall.SIGHUP)
+		}
+	}
+}
 
 func dnssdMain(args []string) int {
 	var resume []string
@@ -63,6 +89,7 @@ func dnssdMain(args []string) int {
 	if remaining < 0.1 {
 		remaining = 0.1
 	}
+	go followResolver(child, "/etc/resolv.conf", resolverEvery)
 	waited := make(chan string, 1)
 	go func() {
 		event := "deadline"

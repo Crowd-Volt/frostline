@@ -2349,7 +2349,7 @@ TREE_DEV_LINKS = {
 TREE_DEV_DIRS = ("mqueue", "pts", "shm")  # empty: the tree mounts its own on them
 Shown = tuple[
     str, str, str
-]  # (kind, name in the place, source): file | node | link (source: its target) | dir (empty)
+]  # (kind, name in the place, source): file | node | folder | link (source: its target) | dir (empty)
 
 
 def run_entries(path: str, run: str = "/run") -> list[Shown]:
@@ -2385,7 +2385,7 @@ def show_only(place: str, entries: list[Shown]) -> None:
     """Cover the folder `place` with an empty read-only one that holds `entries` and nothing else. A name made in the folder below after
     this, or a mount made there, is under the cover and never seen. Each source is opened before the cover is there and must be what
     its kind says, no link followed: a socket is never put back."""
-    kinds = {"file": stat.S_ISREG, "node": stat.S_ISCHR}
+    kinds = {"file": stat.S_ISREG, "node": stat.S_ISCHR, "folder": stat.S_ISDIR}
     held: dict[str, int] = {}
     try:
         for kind, name, source in entries:
@@ -2404,12 +2404,16 @@ def show_only(place: str, entries: list[Shown]) -> None:
         for kind, name, source in entries:
             target = os.path.join(place, name)
             os.makedirs(
-                target if kind == "dir" else os.path.dirname(target), exist_ok=True
+                target if kind in ("dir", "folder") else os.path.dirname(target),
+                exist_ok=True,
             )
             if kind == "link":
                 os.symlink(source, target)
             elif kind in kinds:
-                os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644))
+                if kind != "folder":
+                    os.close(
+                        os.open(target, os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644)
+                    )
                 mount(f"/proc/self/fd/{held[name]}", target, None, MS_BIND)
         set_ro_recursive(place)
     finally:
@@ -2417,10 +2421,58 @@ def show_only(place: str, entries: list[Shown]) -> None:
             os.close(fd)
 
 
+# The machine replaces its resolver file when its DNS servers change (a VPN, another network). A mount of the file would stay the old one, so a
+# device sees a folder of the service's with a copy in it, and the service replaces the copy: before each device starts and on every tick.
+RESOLVER_COPY = os.path.join(proto.RUN_DIR, "resolver", "resolv.conf")
+
+
+def resolver_text(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read(1 << 16)
+    except OSError:
+        return None
+
+
+def resolver_moved() -> bool:
+    now = resolver_text(RESOLVER)
+    return now is not None and now != resolver_text(RESOLVER_COPY)
+
+
+def follow_resolver() -> None:
+    now = resolver_text(RESOLVER)
+    if now is None or now == resolver_text(RESOLVER_COPY):
+        return  # a file that is gone for a moment: the last one stays
+    os.makedirs(os.path.dirname(RESOLVER_COPY), mode=0o755, exist_ok=True)
+    new = f"{RESOLVER_COPY}.{os.getpid()}"
+    with open(new, "wb") as f:
+        os.fchmod(f.fileno(), 0o644)
+        f.write(now)
+    os.replace(new, RESOLVER_COPY)
+
+
+def through_copy(entries: list[Shown]) -> list[Shown]:
+    """The resolver file of `entries` as a link into the service's folder."""
+    out: list[Shown] = []
+    for kind, name, source in entries:
+        if kind == "file" and os.path.isfile(RESOLVER_COPY):
+            folder, copy = os.path.split(RESOLVER_COPY)
+            up = os.path.relpath("resolver", os.path.dirname(name) or ".")
+            out += [
+                ("folder", "resolver", folder),
+                ("link", name, os.path.join(up, copy)),
+            ]
+        else:
+            out.append((kind, name, source))
+    return out
+
+
 def show_tree_places(uid: int) -> list[str]:
     """/run and /dev of a device tree -> the covered places. The empty /run/user/UID is how a kit tool in the tree tells that it is in one
     (frostline_nsguard.inside)."""
-    show_only("/run", [("dir", f"user/{uid}", ""), *run_entries(RESOLVER)])
+    show_only(
+        "/run", [("dir", f"user/{uid}", ""), *through_copy(run_entries(RESOLVER))]
+    )
     show_only(
         "/dev",
         [
@@ -3175,6 +3227,9 @@ def op_spawn(
             (k, tuple(p), *(tuple(m) if isinstance(m, list) else m for m in more))
             for k, p, *more in parent.get("grant") or ()
         ]
+    if kind == "tree":
+        with contextlib.suppress(OSError):  # else the tree shows the machine's own file
+            follow_resolver()
     vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
@@ -3671,6 +3726,7 @@ def tick_due(force: bool = False, now: Callable[[], float] = time.time) -> bool:
         or os.path.exists(ARB.BUILD_LEASE)
         or ARB.pressure_due(now())
         or os.path.exists(ARB.TEAM_SYNC_DUE)
+        or resolver_moved()
     )
 
 
@@ -3679,6 +3735,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
     sampling (whose stamp would then never be touched, so every tick would fork)."""
     for name, step in (
         ("forward guard", guard_forwards),
+        ("resolver file", follow_resolver),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
         ("team sync", lambda: ARB.team_sync_waiting(now())),

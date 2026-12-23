@@ -2200,6 +2200,111 @@ class TreePlaces(unittest.TestCase):
             },
         )
 
+    def test_new_dns_servers_of_the_machine_reach_a_device_that_is_up(self) -> None:
+        """The machine puts a new file in place of the old one; the device, in a mount namespace of its own, reads the new one by the same
+        name, sees nothing else and cannot write it."""
+
+        def body() -> dict[str, object]:
+            N.mount("machine", "/run", "tmpfs", 0)
+            N.mount("none", "/run", None, N.MS_SHARED)
+            os.makedirs("/run/systemd/resolve")
+            stub = Path("/run/systemd/resolve/stub-resolv.conf")
+            stub.write_text("one")
+            with tempfile.TemporaryDirectory() as etc:
+                link = os.path.join(etc, "resolv.conf")
+                os.symlink("/run/systemd/resolve/stub-resolv.conf", link)
+                with mock.patch.object(N, "RESOLVER", link):
+                    N.follow_resolver()
+                    (r, w), (asked, ask) = os.pipe(), os.pipe()
+                    pid = os.fork()
+                    if pid == 0:
+                        try:
+                            os.unshare(os.CLONE_NEWNS)
+                            N.mount("none", "/", None, N.MS_REC | N.MS_SLAVE)
+                            N.show_tree_places(1234)
+                            reads = [Path(link).read_text()]
+                            os.write(w, b".")
+                            os.read(asked, 1)
+                            reads.append(Path(link).read_text())
+                            try:
+                                Path(link).write_text("x")
+                                wrote: object = True
+                            except OSError as e:
+                                wrote = e.errno
+                            seen = {
+                                "run": _names("/run"),
+                                "reads": reads,
+                                "wrote": wrote,
+                            }
+                            os.write(w, json.dumps(seen).encode())
+                        finally:
+                            os._exit(0)
+                    os.close(w)
+                    os.read(r, 1)
+                    due = [N.resolver_moved()]
+                    new = Path("/run/systemd/resolve/new")
+                    new.write_text("two")
+                    new.replace(stub)
+                    due.append(N.resolver_moved())
+                    N.follow_resolver()
+                    due.append(N.resolver_moved())
+                    os.write(ask, b".")
+                    with os.fdopen(r) as f:
+                        device = json.loads(f.read() or "null")
+                    os.waitpid(pid, 0)
+                    kept = os.stat(N.RESOLVER_COPY).st_ino
+                    N.follow_resolver()  # nothing new
+                    stub.unlink()  # gone for a moment
+                    N.follow_resolver()
+                    copy = os.stat(N.RESOLVER_COPY)
+                    return {
+                        "device": device,
+                        "due": due,
+                        "kept": copy.st_ino == kept,
+                        "mode": copy.st_mode & 0o777,
+                        "folder": os.listdir(os.path.dirname(N.RESOLVER_COPY)),
+                    }
+
+        self.assertEqual(
+            _in_own_namespace(body),
+            {
+                "device": {
+                    "run": [
+                        "resolver/",
+                        "resolver/resolv.conf",
+                        "systemd/",
+                        "systemd/resolve/",
+                        "systemd/resolve/stub-resolv.conf -> ../../resolver/resolv.conf",
+                        "user/",
+                        "user/1234/",
+                    ],
+                    "reads": ["one", "two"],
+                    "wrote": errno.EROFS,
+                },
+                "due": [False, True, False],
+                "kept": True,
+                "mode": 0o644,
+                "folder": ["resolv.conf"],
+            },
+        )
+
+    def test_the_resolver_file_is_followed_at_each_start_and_on_every_tick(
+        self,
+    ) -> None:
+        source = Path(N.__file__).read_text()
+        spawn = source[source.index("def op_spawn(") :]
+        self.assertLess(
+            spawn.index("            follow_resolver()"), spawn.index("pid = os.fork()")
+        )
+        with (
+            mock.patch.object(N, "guard_forwards"),
+            mock.patch.object(N, "follow_resolver") as follow,
+            mock.patch.object(N.ARB, "reconcile"),
+            mock.patch.object(N.ARB, "pressure_due", return_value=False),
+        ):
+            N.tick_work()
+        follow.assert_called_once_with()
+
     def test_a_daemons_folder_under_var_is_hidden_by_its_name(self) -> None:
         self.assertEqual(
             [os.path.join(base, *parts) for base, parts in N.HIDDEN_DIRS],
