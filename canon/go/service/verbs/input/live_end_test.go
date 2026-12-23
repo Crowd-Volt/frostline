@@ -56,10 +56,14 @@ func TestALiveSessionAnswersAtOnceWhenItsScreenGoesAndStdinStaysOpen(t *testing.
 }
 
 func TestTheReasonOfALiveSessionThatEndedIsInWords(t *testing.T) {
-	for kind, want := range map[ports.ReadKind]string{ports.ReadRelaunching: "the device is relaunching", ports.ReadNoSession: "the device has ended",
-		ports.ReadFailed: "read the screen: resident"} {
-		if why := endWhy(&ports.ReadError{Kind: kind, Cause: errors.New("resident")}); !strings.HasPrefix(why, want) {
-			t.Errorf("%d: %q", kind, why)
+	for _, c := range []struct {
+		want string
+		kind ports.ReadKind
+	}{
+		{"the device is relaunching", ports.ReadRelaunching}, {"the device has ended", ports.ReadNoSession}, {"read the screen: resident", ports.ReadFailed},
+	} {
+		if why := endWhy(&ports.ReadError{Kind: c.kind, Cause: errors.New("resident")}); !strings.HasPrefix(why, c.want) {
+			t.Errorf("%d: %q", c.kind, why)
 		}
 	}
 }
