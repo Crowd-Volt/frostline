@@ -2557,14 +2557,18 @@ class Add(unittest.TestCase):
             k: [] for k in ("restarted", "skipped", "deferred", "silent")
         }
         self.assertEqual(self.sync_alone(None)[:2], ({"ok": True, **nobody}, []))
+        # what counts is root's own note of the name; how a name looks is no reason to refuse the others
+        reply, _, _ = self.sync_alone(["first.last", "DOM ana", MYNAME])
+        self.assertEqual(reply["restarted"], [MYNAME])
         for accounts, marked in (
             ([MYNAME], None),
             ([MYNAME], "somebody"),
             (["no-such-account"], MYNAME),
+            (["../ana"], MYNAME),
         ):
             reply, calls, _ = self.sync_alone(accounts, marked)
             self.assertEqual((reply["skipped"], calls), (accounts, []))
-        for bad in ("ana", [1], ["../ana"], [["ana"]]):
+        for bad in ("ana", [1], [["ana"]]):
             with self.assertRaises(N.Refused):
                 self.sync_alone(bad)
 

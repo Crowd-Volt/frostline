@@ -3210,8 +3210,7 @@ def op_team_sync(
     }
     named = req.get("accounts") or []
     if team is None and not (
-        isinstance(named, list)
-        and all(isinstance(n, str) and NAME_RE.fullmatch(n) for n in named)
+        isinstance(named, list) and all(isinstance(n, str) for n in named)
     ):
         raise refused("accounts is a list of account names", "bad-request")
     with locked(TEAM_SYNC_LOCK):

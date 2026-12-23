@@ -3,7 +3,9 @@ one of them asks for the devices of all, brings every core to the new kit, and a
 12-23, release 0.2.0: a second account's install stopped the first one's phones. The installer's own lines run here, on made-up
 accounts and folders."""
 
+import fcntl
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -89,9 +91,10 @@ class SeveralAccounts(unittest.TestCase):
         bo = self.account("bo", 1002, installed=False)
         ana, cy = self.account("ana", 1001), self.account("cy", 1003)
         self.assertEqual(
-            self.counted("bo"), [f"bo 1002 {bo}", f"ana 1001 {ana}", f"cy 1003 {cy}"]
+            self.counted("bo"),
+            [f"bo\t1002\t{bo}", f"ana\t1001\t{ana}", f"cy\t1003\t{cy}"],
         )
-        self.assertEqual(self.counted("ana"), [f"ana 1001 {ana}", f"cy 1003 {cy}"])
+        self.assertEqual(self.counted("ana"), [f"ana\t1001\t{ana}", f"cy\t1003\t{cy}"])
 
     def test_an_account_that_uninstalled_or_is_gone_is_not_counted(self) -> None:
         bo = self.account("bo", 1002)
@@ -101,21 +104,73 @@ class SeveralAccounts(unittest.TestCase):
         self.users["other-uid"] = (1006, self.users["other-uid"][1])
         (self.views / ".lock").write_text("")
         cy = self.account("cy", 1007)  # the ones before it do not hide it
-        self.assertEqual(self.counted("bo"), [f"bo 1002 {bo}", f"cy 1007 {cy}"])
+        self.assertEqual(self.counted("bo"), [f"bo\t1002\t{bo}", f"cy\t1007\t{cy}"])
 
     def test_alone_on_the_machine_nothing_changes(self) -> None:
         bo = self.account("bo", 1002)
-        self.assertEqual(self.counted("bo"), [f"bo 1002 {bo}"])
+        self.assertEqual(self.counted("bo"), [f"bo\t1002\t{bo}"])
         for left in self.views.iterdir():
             left.rmdir() if left.is_dir() else left.unlink()
         self.views.rmdir()  # a first install
-        self.assertEqual(self.counted("bo"), [f"bo 1002 {bo}"])
+        self.assertEqual(self.counted("bo"), [f"bo\t1002\t{bo}"])
+
+    def test_a_home_that_root_may_not_look_into_counts(self) -> None:
+        """a home on a server that takes root for nobody: its account may well have phones up, and is asked as itself"""
+        bo, ana = self.account("bo", 1002), self.account("ana", 1001)
+        home = Path(self.users["ana"][1])
+        home.rename(self.t / "elsewhere")
+        self.assertEqual(self.counted("bo"), [f"bo\t1002\t{bo}"])  # it has no home
+        home.symlink_to(home)  # a look that fails for root too
+        self.assertEqual(self.counted("bo"), [f"bo\t1002\t{bo}", f"ana\t1001\t{ana}"])
+
+    ODD = ("first.last", "Ana", "ana@corp.example", "DOM\\\\ana k")
+
+    def test_any_name_an_account_has_goes_through_the_whole_install(self) -> None:
+        self.account("bo", 1002)
+        for uid, name in enumerate(self.ODD, 2001):
+            self.account(name, uid)
+        reads = re.findall(r"while (.*read -r acct uid st)( <&4)?; do", INSTALL)
+        self.assertEqual((len(reads), len({r[0] for r in reads})), (3, 1), reads)
+        rc, out, _ = self.run_lines(
+            f"RUN_ACCOUNT='x y' RUN_UID=1002 RUN_STATE='{self.t}/x y'",
+            f'guard_accounts | while {reads[0][0]}; do echo "$acct|$uid|$st"; done',
+        )
+        want = [("x y", 1002, f"{self.t}/x y")]
+        want += [(n, u, f"{h}/{STATE}") for n, (u, h) in self.users.items() if u > 2000]
+        self.assertEqual(
+            (rc, out.splitlines()), (0, ["|".join(map(str, w)) for w in want])
+        )
+        self.assertEqual(
+            self.end_of_install("bo", team_sync="printf '<%s>' \"$@\"; echo")[-1],
+            "".join(f"<{n}>" for n in self.ODD),
+        )
+
+    def test_a_stopped_first_setup_is_found_by_any_name(self) -> None:
+        record = self.t / "stopped"
+        lines = part("first_setup_stopped() {", "# first_setup_synced SYNC_ANSWER")
+        synced = part("first_setup_synced() {", "team_sync() {")
+        answer = '{"restarted": ["DOM ana"], "deferred": []}'
+        rc, out, err = self.run_lines(
+            f"FIRST_SETUP_STOPPED={record} PREFIX={self.t}",
+            lines,
+            synced,
+            "id() { echo 7; }",
+            'as_user() { case "$*" in *systemd-run*) echo "again $1" ;; esac; }',
+            "systemd_out() { :; }",
+            "first_setup_stopped 'DOM ana' 7; first_setup_stopped 'x y' 7",
+            f"first_setup_synced '{answer}'",
+            f"cat {record}",
+            "exec 3>&1",
+            'as_user() { case "$*" in *systemd-run*) echo "again $1" >&3 ;; esac; }',
+            "first_setup_again",
+        )
+        self.assertEqual((rc, out, err), (0, "x y 7\nagain x y\n", ""))
 
     def test_with_a_team_the_members_are_counted(self) -> None:
         bo = self.account("bo", 1002)
         self.account("ana", 1001)
         self.team.write_text('{"members": {"bo": {}}}')
-        self.assertEqual(self.counted("bo"), [f"bo 1002 {bo}"])
+        self.assertEqual(self.counted("bo"), [f"bo\t1002\t{bo}"])
 
     def test_accounts_that_cannot_be_read_stop_the_install(self) -> None:
         # a home on a server that does not answer: `timeout` ends the question, and devices that were not counted are not taken for none
@@ -135,7 +190,11 @@ class SeveralAccounts(unittest.TestCase):
         self.assertEqual(rc, 1)
 
     def end_of_install(
-        self, me: str, selftest_failed: int = 0, phase: str = "apply"
+        self,
+        me: str,
+        selftest_failed: int = 0,
+        phase: str = "apply",
+        team_sync: str = 'echo "team_sync $*"',
     ) -> list[str]:
         """what the end of ME's install does for the others"""
         steps = part(
@@ -145,7 +204,7 @@ class SeveralAccounts(unittest.TestCase):
             f"ACCOUNT_UID={self.users[me][0]} PHASE={phase} SELFTEST_FAILED={selftest_failed} TEAM=0 WORK={self.t}",
             'warn() { echo "WARN $1: $2"; }',
             'doit() { echo "STEP $1"; shift; "$@"; }',
-            'team_sync() { echo "team_sync $*"; }',
+            f"team_sync() {{ {team_sync}; }}",
             steps.replace("/etc/frostline/team.json", str(self.team)),
         )
         self.assertEqual((rc, err), (0, ""))
@@ -170,6 +229,57 @@ class SeveralAccounts(unittest.TestCase):
             "the systemd of ana did not answer: Frostline tries again for 30 minutes",
             self.end_of_install("bo")[-1],
         )
+
+    def test_one_the_kit_before_cannot_move_and_whose_systemd_is_silent_is_named(
+        self,
+    ) -> None:
+        self.account("bo", 1002)
+        self.account("ana", 1001)
+        (self.t / "asleep").write_text("ana\ncy\n")
+        self.assertEqual(
+            self.end_of_install("bo")[-1],
+            "WARN other accounts: the systemd of ana,cy did not answer: a reboot moves their service to this kit",
+        )
+
+    def test_a_kit_before_that_knows_no_names_leaves_them_to_the_installer(
+        self,
+    ) -> None:
+        """`frostline update --rollback` to 0.3.0 or older: its sync answers for nobody without a team"""
+        kit = self.t / "kit"
+        (kit / "stack/tools").mkdir(parents=True)
+        tool = kit / "stack/tools/frostline_launch.py"
+        none = {"restarted": [], "skipped": [], "deferred": [], "processes": ""}
+        for answer, by_hand in (
+            (none, ["ana", "DOM cy"]),
+            (none | {"restarted": ["ana"], "silent": ["DOM cy"]}, []),
+            (none | {"deferred": ["DOM cy"]}, ["ana"]),
+            (none | {"skipped": ["ana"]}, ["DOM cy"]),
+        ):
+            with self.subTest(answer=answer):
+                tool.write_text(f"import json\nprint(json.dumps({answer!r}))\n")
+                rc, out, err = self.run_lines(
+                    f"PREFIX={kit} WORK={self.t}",
+                    part("team_sync() {", "on_exit() {"),
+                    "first_setup_synced() { :; }; id() { echo 7; }",
+                    'as_user() { echo "$1:${*: -2}" | tee -a "$WORK/asked" >/dev/null; [ "$1" != "DOM cy" ] || return 1; }',
+                    "team_sync ana 'DOM cy'",
+                )
+                self.assertEqual((rc, err), (0, ""))
+                asked = self.t / "asked"
+                said = asked.read_text().splitlines() if asked.exists() else []
+                restart = (
+                    "ana:frostline-mcp-broker.service frostline-forward-broker.service"
+                )
+                want = ["ana:--user daemon-reload", restart] * ("ana" in by_hand)
+                want += ["DOM cy:--user daemon-reload"] * ("DOM cy" in by_hand)
+                self.assertEqual(said, want)
+                asleep = self.t / "asleep"
+                self.assertEqual(
+                    asleep.read_text() if asleep.exists() else "",
+                    "DOM cy\n" * ("DOM cy" in by_hand),
+                )
+                asked.unlink(missing_ok=True)
+                asleep.unlink(missing_ok=True)
 
     def test_a_failed_self_test_moves_nobody_and_says_so(self) -> None:
         self.account("bo", 1002)
@@ -203,6 +313,27 @@ class SeveralAccounts(unittest.TestCase):
             "team_sync ana cy",
         )
         self.assertEqual((rc, out), (0, "['sync', 'ana', 'cy']\n"))
+
+    def test_an_uninstall_waits_for_nobody_and_disturbs_no_install(self) -> None:
+        locks = self.t / "lock"
+        locks.mkdir(mode=0o700)
+        block = part('if [ "$MODE" = uninstall ]; then', "  uninstall_account\n")
+        with open(locks / "lock", "w") as held:
+            for busy in (True, False):
+                fcntl.flock(held, fcntl.LOCK_EX if busy else fcntl.LOCK_UN)
+                rc, out, err = self.run_lines(
+                    f"MODE=uninstall INSTALL_LOCK_DIR={locks}",
+                    'id() { echo 0; }; install_lock_holder() { echo "pid 7"; }',
+                    part("open_install_lock() {", "install_lock_holder() {"),
+                    block + "  echo uninstalls; fi",
+                )
+                said = "a Frostline install or update is running (pid 7): uninstall when it has ended"
+                want = (
+                    (1, "", f"install.sh: {said}\n")
+                    if busy
+                    else (0, "uninstalls\n", "")
+                )
+                self.assertEqual((rc, out, err), want)
 
     def outside_the_team(self, me: str, mode: str = "install") -> tuple[int, str]:
         refusal = part(

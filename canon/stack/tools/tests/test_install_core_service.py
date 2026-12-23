@@ -564,7 +564,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             if team is not None:
                 registry_file.write_text(json.dumps({"members": ["me", *team]}))
             Path(d, "others").write_text(
-                "".join(f"{n} 2000 {d}/home-{n}/s\n" for n in alone or ())
+                "".join(f"{n}\t2000\t{d}/home-{n}/s\n" for n in alone or ())
             )
             for member, member_rows in {**(team or {}), **(alone or {})}.items():
                 Path(d, member).mkdir()
