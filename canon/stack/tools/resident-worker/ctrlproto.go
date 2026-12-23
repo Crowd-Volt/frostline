@@ -16,6 +16,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"slices"
 	"time"
 )
 
@@ -23,6 +24,7 @@ const (
 	ctrlVersion     = 2
 	ctrlPlanMethod  = 1 // the version of "plan" this server takes, as a version-2 ping says
 	ctrlFacts       = 1 // the version of the envelope's "session" it takes, as the same ping says
+	ctrlLooks       = 1 // the version of the tree's "wait_ms" and "reader" it takes, as the same ping says
 	ctrlMinVersion  = ctrlVersion - 1
 	ctrlMaxRequest  = 4 * 1024
 	ctrlMaxResponse = 8 * 1024 * 1024
@@ -144,6 +146,16 @@ func keys(m map[string]json.RawMessage, want ...string) bool {
 	return true
 }
 
+// keysAmong says that m has no key but these.
+func keysAmong(m map[string]json.RawMessage, allowed ...string) bool {
+	for k := range m {
+		if !slices.Contains(allowed, k) {
+			return false
+		}
+	}
+	return true
+}
+
 // parseRequest (the retired frostline_ctrl_sock._request): the exact envelope and per-method parameters.
 func parseRequest(body []byte) (*ctrlRequest, error) {
 	var env map[string]json.RawMessage
@@ -185,7 +197,10 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 	case "tree", "look":
 		_, a := isBool(p["all_nodes"])
 		_, h := isBool(p["hit"])
-		valid = keys(p, "all_nodes", "hit") && a && h
+		// wait_ms and reader: who looks and how long it waits, or neither
+		_, w := isInt(p["wait_ms"], 1, ctrlCallBudget.Milliseconds())
+		_, n := isInt(p["reader"], 1, 1<<31-1)
+		valid = keysAmong(p, "all_nodes", "hit", "wait_ms", "reader") && a && h && (p["wait_ms"] == nil || w) && (p["reader"] == nil || n)
 	case "tap":
 		_, x := isCoord(p["x"])
 		_, y := isCoord(p["y"])
@@ -246,7 +261,7 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 func checkResult(method string, result map[string]any) error {
 	switch method {
 	case "ping":
-		if s, ok := result["session"].(string); !ok || s == "" || (len(result) != 1 && (len(result) != 6 || result["plan"] != ctrlPlanMethod || result["facts"] != ctrlFacts)) {
+		if s, ok := result["session"].(string); !ok || s == "" || (len(result) != 1 && (len(result) != 7 || result["plan"] != ctrlPlanMethod || result["facts"] != ctrlFacts || result["looks"] != ctrlLooks)) {
 			return ctrlRefuse("invalid ping result")
 		}
 	case "frame.capture":

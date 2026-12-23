@@ -595,6 +595,15 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, sessi
 		if hit {
 			arg += " hit"
 		}
+		if reader, ok := isInt(p["reader"], 1, 1<<31-1); ok {
+			arg += fmt.Sprintf(" on=%d", reader)
+		}
+		// the observer ends the look well before the caller gives up, and says what it had no time for (text_input.m, ax_budget)
+		wait := time.Until(deadline)
+		if ms, ok := isInt(p["wait_ms"], 1, ctrlCallBudget.Milliseconds()); ok {
+			wait -= ctrlCallBudget - time.Duration(ms)*time.Millisecond // the deadline is ctrlCallBudget after the request came
+		}
+		arg += fmt.Sprintf(" wait=%d", max(1, wait.Milliseconds()))
 		return d.textCmd(fr, "tree", arg, deadline, cancelled)
 	case "plan":
 		await, _ := isInt(p["await_ms"], 0, ctrlMaxAwaitMS)

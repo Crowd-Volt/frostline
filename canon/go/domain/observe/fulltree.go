@@ -138,6 +138,9 @@ func Compose(nodes []Node, parts *Parts) ([]Node, Report) {
 	out := slices.Clone(nodes)
 	for i := range parts.Hosted {
 		hosted := &parts.Hosted[i]
+		if len(hosted.Nodes) == 0 {
+			continue // it only says what is missing (Cut)
+		}
 		base := len(out)
 		for j := range hosted.Nodes {
 			n := hosted.Nodes[j]

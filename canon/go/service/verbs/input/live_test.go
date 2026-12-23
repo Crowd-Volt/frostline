@@ -150,6 +150,10 @@ func (s *liveScreen) Frame(context.Context) (ports.Pixels, error) {
 	return ports.Pixels{RGBA: s.frames[i], Width: 2, Height: 2, Media: at}, nil
 }
 
+func (s *liveScreen) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
+	return s.Read(ctx, false)
+}
+
 func (s *liveScreen) LastChangeAge(context.Context) (time.Duration, bool) {
 	return 5 * time.Millisecond, true
 }

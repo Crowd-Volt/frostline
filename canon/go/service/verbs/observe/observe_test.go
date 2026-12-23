@@ -41,6 +41,7 @@ type fakeObserver struct {
 	asked       [][]observe.NodeID // the nodes each hit test was asked about
 	screens     []ports.Screen
 	frames      [][]uint32
+	searched    []uint32               // the number of each read of a reader that searches
 	lastAction  []byte                 // the run's last-action record
 	records     []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
 	abortReason string                 // the abort's reason the supervisor recorded with the exit
@@ -103,6 +104,10 @@ func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	o.count++
 	screen.Geometry = o.Geometry()
 	return screen, nil
+}
+func (o *fakeObserver) Search(ctx context.Context, reader uint32) (ports.Screen, error) {
+	o.searched = append(o.searched, reader)
+	return o.Read(ctx, false)
 }
 func (o *fakeObserver) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
 	o.asked = append(o.asked, ids)
@@ -582,8 +587,8 @@ func TestGoneNeedsTheWholeScreen(t *testing.T) {
 		verb, args, message, next string
 		screen                    ports.Screen
 	}{
-		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone "Load \"x\"" --timeout 40   (a slow part is left out for 30 s`, part},
-		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait "Loading" --gone --timeout 40   (a slow part`, part},
+		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone "Load \"x\"" --timeout 40   (the slow part is read again in 30 s`, part},
+		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait "Loading" --gone --timeout 40   (the slow part`, part},
 		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "gone 'Loading' (not proven: " + big + ")", "take a look --out PATH", long},
 		{"wait-for", `{"label":"Loading","gone":true,"contains":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + big, "take a look --out PATH", long},
 	} {
@@ -599,6 +604,12 @@ func TestGoneNeedsTheWholeScreen(t *testing.T) {
 		if read := serve(t, reads(tc.screen, whole), tc.verb, tc.args); !read.flag("ok") || read.flag("truncated") || strings.Contains(read.stdout, "not read") {
 			t.Errorf("read whole the second time, %s %s: %s", tc.verb, tc.args, read.stdout)
 		}
+	}
+	// The observer's own word on when it reads the part again is the one that counts.
+	soon := part
+	soon.Cut = &observe.TreeCut{Slow: true, RetryS: 2}
+	if got := serve(t, reads(soon), "expect", `{"gone":["Loading"],"timeout":1}`); !strings.Contains(got.str("next"), "--timeout 12   (the slow part is read again in 2 s at the earliest)") {
+		t.Errorf("read again soon: %s", got.stdout)
 	}
 	// --allow-unread does not hide a label that is there.
 	for verb, args := range map[string]string{"expect": `{"gone":["9:41"],"allow_unread":true,"timeout":1}`, "wait-for": `{"label":"9:41","gone":true,"allow_unread":true,"timeout":1}`} {

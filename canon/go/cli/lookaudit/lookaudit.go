@@ -111,8 +111,8 @@ func still(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (*sc
 	return checked, problem
 }
 
-// read is one round: what a person sees, the whole tree, and the picture after them. The default look comes first: a slow part of the
-// app that it met is left out of the tree too, and only the tree says so.
+// read is one round: what a person sees, the whole tree, and the picture after them. Both looks must have the whole screen: what only the
+// first one missed would be taken for hidden from VoiceOver.
 func read(ctx context.Context, args schema.RawArgs, front *lookcall.Front, before *lookdiff.Image, last *screen) (*screen, *lookcall.Failure) {
 	yes := true
 	reply, problem := lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{AllLabels: &yes})
@@ -136,7 +136,9 @@ func read(ctx context.Context, args schema.RawArgs, front *lookcall.Front, befor
 	}
 	s := newScreen(&all, &seen, before, after)
 	s.last = last
-	s.unread, s.next = all.unchecked()
+	if s.unread, s.next = all.unchecked(); s.unread == "" && seen.Truncated {
+		s.unread, s.next = notRead, auditAgain
+	}
 	return s, nil
 }
 
@@ -164,14 +166,18 @@ func isSet(flag json.RawMessage) bool {
 	return !slices.Contains([]string{"", "null", "false", "0"}, string(flag))
 }
 
+const (
+	notRead    = "a part of the app was not read, because it answered too slowly or there was no time for it, so it was not checked"
+	auditAgain = "run frostline look --audit again; frostline look says which part it is"
+)
+
 // unchecked says why a part of the screen is not in the tree, and what to do.
 func (t *tree) unchecked() (why, next string) {
 	switch {
 	case isSet(t.Truncated):
 		return "the screen has more elements than one read keeps, so a part of it was not checked", "close or shorten the long list, then run frostline look --audit again"
-	case isSet(t.Skipped) || isSet(t.OutOfTime):
-		// the observer leaves a slow part out for 30 seconds (TREE_AX_SLOW_RETRY_S)
-		return "a part of the app answered too slowly and was not checked", "wait 30 seconds, then run frostline look --audit again"
+	case isSet(t.Skipped) || isSet(t.OutOfTime) || t.Note != "":
+		return notRead, auditAgain
 	}
 	return "", ""
 }
