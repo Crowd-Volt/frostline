@@ -63,7 +63,7 @@ def snapshot(root):
 class RowsStayInTheTree(unittest.TestCase):
     """build_tree writes each row at the path it names, as the person who runs `frostline setup`"""
 
-    def build(self, *rows, link_layer=False) -> list[str]:
+    def build(self, *rows: dict, link_layer: bool = False) -> list[str]:
         with tempfile.TemporaryDirectory() as d:
             top = Path(d)
             (top / 'layer/usr').mkdir(parents=True)
