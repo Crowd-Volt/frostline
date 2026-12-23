@@ -22,7 +22,7 @@ func (r Runtime) WarmApp(ctx context.Context, as ports.RunAs, spec *ports.WarmSp
 	if !spec.Warm {
 		flags = append(flags, "--no-warm")
 	}
-	out, err := r.CLI.CaptureStdin(ctx, stepArgv(as, "_warm-app", "", flags, false), as.Env, nil)
+	out, err := r.CLI.CaptureStdin(ctx, stepArgv(as, "_warm-app", "", flags, false), as.Env, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("the launch step failed: %w", err)
 	}

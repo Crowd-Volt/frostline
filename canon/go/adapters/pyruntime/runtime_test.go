@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func (r *recorder) Detach(_ context.Context, argv []string, env map[string]strin
 	return ports.Started{PID: 42}, r.err
 }
 
-func (r *recorder) CaptureStdin(_ context.Context, argv []string, env map[string]string, stdin io.Reader) ([]byte, error) {
+func (r *recorder) CaptureStdin(_ context.Context, argv []string, env map[string]string, stdin io.Reader, _ func(string)) ([]byte, error) {
 	body, _ := io.ReadAll(stdin)
 	r.argv, r.stdin, r.env = append(r.argv, argv), append(r.stdin, string(body)), append(r.env, env)
 	answer := `{"ok":true}`
@@ -187,11 +188,33 @@ printf '{"launch":{"session":"s1","wait_s":1.5,"pid":7,"token":{"stdin":%s}}}\n'
 	}
 }
 
+// An up that waits in line says so while it waits (its launch step's standard error was kept for a failure and read by nobody), and
+// nothing else of that standard error reaches the caller.
+func TestALaunchStepsOwnLinesReachTheCallerWhileItRuns(t *testing.T) {
+	r := wrapper(t, `cat >/dev/null; echo "some library: a warning" >&2; printf 'frostline up: waiting in ' >&2; echo 'line (starting), 2 s so far' >&2
+head -c 5000 /dev/zero | tr '\0' x >&2; echo >&2
+i=0; while [ ! -e "$0.heard" ]; do i=$((i+1)); [ $i -gt 200 ] && { echo '{"error":"timeout","message":"nobody heard it"}'; exit 5; }; sleep 0.05; done
+echo 'frostline up: no end of line' | tr -d '\n' >&2; echo '{"launch":{"session":"s1","token":{}}}'`)
+	var heard []string
+	got, err := (Runtime{CLI: r}).Boot(t.Context(), ports.RunAs{}, &ports.BootSpec{Say: func(line string) {
+		heard = append(heard, line)
+		if err := os.WriteFile(r.Wrapper+".heard", nil, 0o600); err != nil {
+			t.Error(err)
+		}
+	}})
+	if err != nil || got.Session != "s1" {
+		t.Fatalf("boot: %+v %v", got, err)
+	}
+	if want := []string{"frostline up: waiting in line (starting), 2 s so far"}; !slices.Equal(heard, want) {
+		t.Fatalf("heard %q, want %q", heard, want)
+	}
+}
+
 // REVIEW-1787 B1: a runtime request is the core's own child (it carries the marker), and a caller's own marker never reaches any
 // process the core starts.
 func TestRuntimeRequestsCarryTheCoresMarkerAndACallersNeverArrives(t *testing.T) {
 	r := wrapper(t, `echo "{\"step\":\"${FROSTLINE_CORE_STEP:-none}\"}"`)
-	out, err := r.CaptureStdin(t.Context(), []string{"_runtime", "up"}, map[string]string{CoreStepEnv: "forged"}, strings.NewReader(""))
+	out, err := r.CaptureStdin(t.Context(), []string{"_runtime", "up"}, map[string]string{CoreStepEnv: "forged"}, strings.NewReader(""), nil)
 	if err != nil || strings.TrimSpace(string(out)) != `{"step":"1"}` {
 		t.Fatalf("a step must carry the marker the core sets: %q, %v", out, err)
 	}

@@ -35,6 +35,11 @@ var _ ports.Runtime = Runtime{}
 
 // call asks the runtime for one method on behalf of the verb that serves the call (up, relaunch or down).
 func (r Runtime) call(ctx context.Context, as ports.RunAs, serves, method string, spec any) (map[string]json.RawMessage, error) {
+	return r.callSaying(ctx, as, serves, method, spec, nil)
+}
+
+// callSaying is call, with say told what the runtime says to the person who waits while it runs.
+func (r Runtime) callSaying(ctx context.Context, as ports.RunAs, serves, method string, spec any, say func(string)) (map[string]json.RawMessage, error) {
 	var body bytes.Buffer
 	enc := json.NewEncoder(&body)
 	enc.SetEscapeHTML(false) // a launch secret is the size the budget measured it as
@@ -45,7 +50,7 @@ func (r Runtime) call(ctx context.Context, as ports.RunAs, serves, method string
 	}{Spec: spec, Method: method, V: ProtocolVersion}); err != nil {
 		return nil, fmt.Errorf("the runtime request %s: %w", method, err)
 	}
-	out, runErr := r.CLI.CaptureStdin(ctx, stepArgv(as, "_runtime", serves, nil, as.Solo), as.Env, &body)
+	out, runErr := r.CLI.CaptureStdin(ctx, stepArgv(as, "_runtime", serves, nil, as.Solo), as.Env, &body, say)
 	return decodeStep(out, runErr, method)
 }
 
@@ -93,7 +98,7 @@ func (r Runtime) Boot(ctx context.Context, as ports.RunAs, spec *ports.BootSpec)
 	if err != nil {
 		return ports.Launch{}, err
 	}
-	obj, err := r.call(ctx, as, "up", "boot.launch", &req)
+	obj, err := r.callSaying(ctx, as, "up", "boot.launch", &req, spec.Say)
 	if err != nil {
 		return ports.Launch{}, err
 	}

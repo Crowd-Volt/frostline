@@ -3281,6 +3281,7 @@ UNCACHED_DEVICE_RAM_GB = 2.5   # BUG-cache-build-under-load, MEASURED lab 10 (Wi
 CACHED_BOOT_RAM_GB = 0.75      # what a cached device still starting reserves (0.59-0.63 GB measured; DEVICE_RAM_GB keeps room for heavy apps)
 BUILD_RAM_GB = 6.0             # ... and a shared-cache build: MemAvailable 11.5 -> 6.1 GB at the builder's peak beside 8 devices
 ADMIT_WAIT_S, ADMIT_WAIT_MAX_S, PRESSURE_WAIT_S = 600, 1800, 60   # DESIGN-density-6-admission §9c: how long an up waits in line by default, and at most; SEC-3049 F5: for the box's pressure alone
+ADMIT_ASK_S = 2   # how often an up in line asks again; after the first time it says that it waits
 BOOTING_STATES = ('booting', 'launching', 'launch-pending', 'relaunching')   # domain/lifecycle/document.go, before the first UI
 
 
@@ -3410,11 +3411,22 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, unca
 def admit_wait(app=None, wait_s=None, evict=True, uncached: bool = False):
     """DESIGN-density-6-admission §9c: wait in line up to WAIT_S (--queue, else ADMIT_WAIT_S; at most ADMIT_WAIT_MAX_S), then refuse saying what held it.
     SEC-3049: the ask that admits is the answer (F4); no answer waits and asks again (F1); the box's pressure alone waits at most PRESSURE_WAIT_S (F5)."""
-    t0, limit = time.monotonic(), min(int(wait_s or ADMIT_WAIT_S), ADMIT_WAIT_MAX_S)
-    while (w := ((b := capacity_check(evict, app, hold=True, line=True, uncached=uncached)) or {}).get('admit')) and time.monotonic() - t0 < (min(limit, PRESSURE_WAIT_S) if w['reason'] == 'pressure' else limit):   # memory and the count refuse at once
-        time.sleep(2)
+    t0, limit, said = time.monotonic(), min(int(wait_s or ADMIT_WAIT_S), ADMIT_WAIT_MAX_S), None
+    while True:
+        b = capacity_check(evict, app, hold=True, line=True, uncached=uncached)
+        w, waited = (b or {}).get('admit'), time.monotonic() - t0
+        until = min(limit, PRESSURE_WAIT_S) if w and w['reason'] == 'pressure' else limit
+        if not w or waited >= until:   # memory and the count refuse in capacity_check itself
+            break
+        if not said:
+            time.sleep(max(0.0, ADMIT_ASK_S - waited))   # the ask itself took its second
+        if w['reason'] != said:   # a silent line reads as a hang: say it, and again when what holds it changes
+            print(f"frostline up: waiting in line ({w['reason']}), {int(time.monotonic() - t0)} s so far, at most {until} s: {w['why']}", file=sys.stderr, flush=True)
+        if said:
+            time.sleep(ADMIT_ASK_S)
+        said = w['reason']
     if w and w['reason'] == 'pressure':
-        print('frostline up: starting under the box\'s CPU pressure after %d s in line: %s' % (time.monotonic() - t0, w['why']), file=sys.stderr, flush=True)
+        print('frostline up: starting under the box\'s CPU pressure after %d s in line: %s' % (waited, w['why']), file=sys.stderr, flush=True)
     if not w or w['reason'] == 'pressure':
         return b
     try:
