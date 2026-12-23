@@ -7,11 +7,12 @@ import (
 	"os"
 	"sync"
 	"syscall"
-
-	"frostline/service"
 )
 
-const maxGestureCopies = 32
+const (
+	maxGestureCopies       = 32
+	maxGestureCopiesPerUID = 24 // below the whole, so one account's stuck reads leave others room
+)
 
 var errGestureCopies = errors.New("gesture copy capacity is busy")
 
@@ -25,7 +26,7 @@ type gestureCopies struct {
 func (g *gestureCopies) take(uid uint32) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.total >= maxGestureCopies || g.byUID[uid] >= service.MaxCallShare {
+	if g.total >= maxGestureCopies || g.byUID[uid] >= maxGestureCopiesPerUID {
 		return false
 	}
 	if g.byUID == nil {

@@ -31,7 +31,7 @@ import (
 // Limits (design §3, root's rulings 9).
 const (
 	MaxPerUID     = 8            // calls one uid with up to 4 devices up may hold at once (root is exempt; CallShare)
-	MaxCallShare  = 24           // the most calls one uid's share grows to, two for each device up
+	MaxCallShare  = 64           // the most calls one uid's share grows to, two for each device up: 32 devices, the most a box was tried with
 	MaxStoreConns = 32           // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
 	MaxDiagCalls  = MaxCallShare // `doctor` and `ps` calls one uid may hold besides its share: one for each call that may need one
 	// MaxConnsPerUID is the connections one uid may hold: each lane's ceiling of calls held and waiting (sharewait.go laneCeiling),
