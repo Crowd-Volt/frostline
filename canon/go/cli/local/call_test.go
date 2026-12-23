@@ -72,7 +72,7 @@ func TestCallStreamsAndPassesDescriptors(t *testing.T) {
 
 // A front newer than its core (an update that could not restart it yet, or a front built from a clone): the core's words alone name an
 // argument that nobody typed.
-func TestARefusalOfACoreOfAnotherVersionSaysTheWayOn(t *testing.T) {
+func TestAnotherVersionSaysTheWayOn(t *testing.T) {
 	t.Parallel()
 	for message, other := range map[string]bool{
 		`invalid arguments: unknown up argument "app_logs"`:          true,
@@ -105,7 +105,7 @@ func TestARefusalOfACoreOfAnotherVersionSaysTheWayOn(t *testing.T) {
 }
 
 // The same words under another code are not the core's refusal of a call: a script of the person's own may end with them.
-func TestOnlyAUsageRefusalNamesAnotherVersion(t *testing.T) {
+func TestAnotherVersionOnlyForUsage(t *testing.T) {
 	t.Parallel()
 	socket := filepath.Join(t.TempDir(), "core.sock")
 	listener, err := listenTestSocket(t.Context(), socket)
