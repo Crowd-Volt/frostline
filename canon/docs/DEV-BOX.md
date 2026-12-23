@@ -65,14 +65,37 @@ Then `grep ^shmem .../app-frostline.slice/memory.stat` shows the store's size.
 
 ## Changing the numbers
 
-`MemoryMax` must cover the store (about 18 GB for iOS 26.5 with its cache) plus the devices you run at once, measured per
-device with `frostline stats` or the unit's `memory.peak`. If the host admin raises the container's memory limit, raise
-`MemoryMax` and `MemoryHigh` by the same amount and run `systemctl --user daemon-reload`. A running slice takes the new bound at
-once, with no restart. Keep `MemoryHigh` about 2 GB under `MemoryMax`, so the slice is throttled before anything is killed.
-Keep `CPUQuota` at least 200% under the box's CPU count.
+`MemoryMax` must cover the store (about 18 GB for iOS 26.5, about 23 GB with the views and the shared cache on the same tmpfs, see
+"A container") plus the devices you run at once, measured per device with `frostline stats` or the unit's `memory.peak`. If the host
+admin raises the container's memory limit, raise `MemoryMax` and `MemoryHigh` by the same amount and run
+`systemctl --user daemon-reload`. A running slice takes the new bound at once, with no restart. Keep `MemoryHigh` about 2 GB under
+`MemoryMax`, so the slice is throttled before anything is killed. Keep `CPUQuota` at least 200% under the box's CPU count.
 
 ## A container (incus, LXD)
 
 The container's own limits come first. The walls a container hits are in public issue #3. The host sets
-`fs.inotify.max_user_instances` and `fs.leases-enable`. The store goes on a tmpfs the container mounts itself. ZFS is a local
-file system for the view cache (`LOCAL_FS` in `runtime/ui-runtime-inputs/verdicts.py`).
+`fs.inotify.max_user_instances` and `fs.leases-enable`. ZFS is a local file system for the view cache (`LOCAL_FS` in
+`runtime/ui-runtime-inputs/verdicts.py`), but it cannot carry the store there: the store goes on a tmpfs the container mounts itself.
+
+The launch views and the shared cache then belong on that same tmpfs. iOS takes a framework from the shared cache only when the
+framework's own file is on the file system of iOS's loader, and the loader is in the account's views. One tmpfs, seen at the four
+places Frostline looks:
+
+```sh
+RAM=/var/lib/frostline-ram; OWN=~/.local/state/frostline/protected
+sudo mkdir -p "$RAM" && sudo mount -t tmpfs -o size=40g,mode=755 frostline "$RAM"
+for d in /var/lib/frostline-store /var/lib/frostline-store.a; do
+  sudo install -d "$RAM$d" "$d" && sudo mount --bind "$RAM$d" "$d"
+done
+(umask 077; mkdir -p "$OWN/views" "$OWN/dyld")
+for d in "$OWN/views" "$OWN/dyld"; do
+  sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 700 "$RAM$d" && sudo mount --bind "$RAM$d" "$d"
+done
+```
+
+Run it as the account that uses Frostline, before the first install, and again after every restart of the container: a tmpfs is empty
+then. So keep a copy of the runtime on the disk (`frostline setup --export`, above), and bring it back with the `--import` line above.
+The kit, the apps and their data are on the disk and stay.
+
+The tmpfs holds about 23 GB once the cache is built, for all devices together: 18 GB of store, 3 GB of shared cache, 2 GB of views.
+Check it with `frostline wait --for cache-ready`, then `frostline up settings --json`: `cache_admitted` is `true`.
