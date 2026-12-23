@@ -346,11 +346,15 @@ guard_accounts() {
 # is not a link, the folder not a link either, both the account's own. A move that stopped after the link went is finished on the
 # next run (the old folder is found by its name); one that never had its link is moved too. Both a real STATE/launch and the old
 # folder: left as they are and said (the account sorts its records), not a refusal. Text the account controls is never printed raw.
+# An account that never had Frostline (a second one on this machine) has no STATE yet: there is nothing to move, and that is no
+# fault. One the account cannot look for (a folder above it is shut to it) is refused like any other fault.
 OLD_RUNNER_SHA256=d7170e5cc7c10cbfe4727b3748abdb2a3ea3ddab25404720b0e3654872fb18c2
 MOVE_RUNNER_SH='st=$1 mode=$2 want=$3 new=$1/launch old=""
 shown() { printf %s "$1" | LC_ALL=C tr -c "[:alnum:]._-" "?" | cut -c1-64; }
 refuse() { echo "$new: $1; nothing was moved (fix it as this account, then run the installer again)" >&2; exit 1; }
 named() { [ "$(printf %s "$1" | sha256sum | cut -c1-64)" = "$want" ]; }
+up=$st; while [ ! -e "$up" ] && [ ! -L "$up" ]; do up=$(dirname -- "$up"); done   # what there is of the path
+if [ "$up" != "$st" ]; then [ -d "$up" ] && [ -x "$up" ] || refuse "this account cannot look into $up"; exit 0; fi
 [ -d "$st" ] && [ ! -L "$st" ] && [ -O "$st" ] || refuse "$st is not a folder of this account"
 for e in "$st"/*; do b=${e##*/}; if named "$b"; then old=$b; fi; done
 if [ -L "$new" ]; then
@@ -450,6 +454,7 @@ team_sync() {   # every member's core, serve and brokers on the kit now active, 
   out=$(python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync) || rc=$?
   printf '%s\n' "$out"
   [ "$rc" = 0 ] || return "$rc"
+  printf '%s\n' "$out" | tail -n 1 | python3 -I -c 'import json, sys; sys.stdout.write(", ".join(json.load(sys.stdin).get("silent") or []))' > "$WORK/silent" || true
   first_setup_synced "$out"
 }
 on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a first setup it ended starts again
@@ -744,6 +749,54 @@ case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!'
 LOG=/var/log/frostline-install.log
 if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
 
+# A second account's own install, on a machine where another one has Frostline: refused before anything is written or stopped, --force
+# included. The install replaces the shared store's machine.json under the first account's running core, which holds the old file, so
+# each launch of the first account is refused until its core starts again (MEASURED 12-23 with 0.2.0: also by an install that itself
+# failed after 12 s). `frostline team add` gives a person a place without that. An account that had Frostline here before goes on:
+# this is its update. So does a team's member, and any account when the first one is gone or uninstalled its Frostline.
+FIRST_ACCOUNT_PY='
+import os, pwd, sys
+views, me = sys.argv[1:3]
+STATE = ".local/state/frostline/control-socket/tap-state.sqlite"   # there once the account core ran
+WANTED = ".config/systemd/user/sockets.target.wants/frostline-core.socket"   # gone after its --uninstall
+def has(account, *names):
+    return all(os.path.lexists(os.path.join(account.pw_dir, n)) for n in names)
+def accounts():
+    for f in sorted(os.listdir(views)):
+        uid, dot, rest = f.partition(".")
+        if not (uid.isdigit() and rest == "name"):
+            continue
+        with open(os.path.join(views, f)) as t:
+            name = t.read(256).strip()
+        try:
+            a = pwd.getpwnam(name)
+        except KeyError:
+            continue
+        if a.pw_uid == int(uid):   # not a uid given to somebody else since
+            yield a
+mine = pwd.getpwnam(me)
+if not has(mine, STATE):
+    for a in accounts():
+        if a.pw_uid != mine.pw_uid and has(a, STATE, WANTED):
+            print(a.pw_name)
+            break
+'
+first_account() {   # first_account VIEWS TEAM_JSON: the account whose Frostline this install would stop; nothing when there is none
+  local members
+  if [ -f "$2" ] && members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$2" 2>/dev/null) && grep -qxF -- "$ACCOUNT" <<< "$members"; then return 0; fi
+  python3 -I -c "$FIRST_ACCOUNT_PY" "$1" "$ACCOUNT" 2>/dev/null
+}
+FIRST=$(first_account /var/lib/frostline-store.a "$TEAM_JSON") || FIRST=""   # no such folder: a first install
+if [ -n "$FIRST" ] && [ "$MODE" = install ]; then
+  echo "  ${R}${BADM}${N} ${B}$FIRST has Frostline on this machine${N}, and an install for $ACCOUNT as well would stop $FIRST's phones. Nothing was changed."
+  if [ -f "$TEAM_JSON" ]; then echo "    ${D}Next:${N} this machine has a team: sudo frostline team add $ACCOUNT"
+  else
+    echo "    ${D}Next:${N} make it a machine for several people. $FIRST runs, once:  curl -fsSL https://frostline.sh | bash -s -- --team"
+    echo "          then, for each person:  sudo frostline team add $ACCOUNT   (docs/team.md)"
+  fi
+  exit 1
+fi
+
 # The state, wrappers and units are host-wide: one installer at a time.
 if [ "$MODE" = install ]; then
   open_install_lock || exit 1
@@ -910,7 +963,7 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"
        if [ -s "${DOIT_SAID:-}" ]; then sed 's/^/      /' -- "$DOIT_SAID"; else tail -n 8 "/dev/fd/$LOGFD" | sed 's/^/      /'; fi   # DOIT_SAID: the step's own words
-       printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit "${DOIT_RC:-1}"; fi
+       printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run the same install command again (it resumes)}"; exit "${DOIT_RC:-1}"; fi
 }
 doit_soft() { ( doit "$@" ) || SELFTEST_FAILED=1; }   # doit "what" cmd...: a failure is printed as doit prints it, and the install goes on
 # canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
@@ -1651,7 +1704,7 @@ state_dirs() {   # state_dirs STATE SUB...: STATE and each SUB inside it, made b
   done
 }
 set +e   # doit handles exit codes itself
-trap 'printf "\n  %sStopped.%s Run the installer again to resume.\n" "$Y" "$N"; exit 130' INT
+trap 'printf "\n  %sStopped.%s Run the same install command again (it resumes).\n" "$Y" "$N"; exit 130' INT
 
 echo "${B}Frostline installer${N} ${D}($([ "$MODE" = check ] && echo 'check only: nothing will change' || echo "log: $LOG"))${N}"
 
@@ -1740,6 +1793,7 @@ if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/fr
   elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
+[ -z "$FIRST" ] || bad "another account" "$FIRST has Frostline on this machine: an install for $ACCOUNT is refused"
 KIT_SHA=""; KIT_VER=""; KIT_DIR=0; KIT_FROM=""; KIT_COPY_DIR=""
 # private_kit_copy TAR: the installer reads the kit archive only from its own copy in a folder of its own (0700), made once: the
 # hash, the member list and the unpack all read that copy. An archive that more accounts than root and the caller can change (it or
@@ -2293,7 +2347,7 @@ PKG_MARK=/run/frostline-install-packages.pending; PKG_RC=/run/frostline-install-
 # fresh VM with zstd removed and stale lists: apt-get ended with "has no installation candidate" and no next step. A refresh
 # that fails does not stop the install (one unreachable extra source must not block packages the main archive serves): it is
 # said and logged, and the install goes on with the lists this machine has. A package step that fails names the command to run.
-pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run this installer again (it resumes)"; }
+pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run the same install command again (it resumes)"; }
 if [ ${#missing[@]} -gt 0 ] && [ "$PHASE" = apply ]; then
   log "RUN Package lists: apt-get update -qq"; t_lists=$(date +%s)
   DOIT_EST="usually about 15 s" tick_start "Package lists (apt-get update)"
@@ -2450,9 +2504,11 @@ for pid in pids:
             argv = f.read().split(b"\0")
         signal.pidfd_send_signal(fd, 0)   # still the process the pidfd holds: what was read is its
         ours = len(uids) == 4 and all(int(u) == uid for u in uids)
-        # the core own detached jobs: its cache kick and cache job (frostline.py _cache-kick, _cache-build) and its page prefetch (readahead.py replay-order)
+        # the core own detached jobs: its cache kick and cache job (frostline.py _cache-kick, _cache-build), its page prefetch (readahead.py
+        # replay-order) and its page recorder (readahead.py trace), which goes on for 240 s after a start that was refused: MEASURED 12-23,
+        # 3 of 3 updates after such a start ended with "end it by the pid above (kill PID)"
         job = any(a.endswith(b"/stack/tools/frostline.py") for a in argv) and (b"_cache-kick" in argv or b"_cache-build" in argv) \
-            or any(a.endswith(b"/stack/tools/readahead.py") for a in argv) and b"replay-order" in argv
+            or any(a.endswith(b"/stack/tools/readahead.py") for a in argv) and (b"replay-order" in argv or b"trace" in argv)
         if ours and job:
             signal.pidfd_send_signal(fd, signal.SIGTERM)
             print("ended the core job left in its unit: %d %s" % (pid, b" ".join(argv).decode(errors="replace")[:200]))
@@ -2463,6 +2519,15 @@ for pid in pids:
 core_unit_pids() {   # core_unit_pids CGROUP: the live processes in the core unit's cgroup
   local p
   for p in $(cat -- "/sys/fs/cgroup$1/cgroup.procs" 2>/dev/null); do [ ! -e "/proc/$p" ] || echo "$p"; done
+}
+build_in_core() {   # 0 when the shared-cache build or a hidden phone of the kit's own (KIT_JOBS) runs in the core's unit; setup starts its build outside
+  local cg p
+  cg=$(user_ctl show -P ControlGroup frostline-core.service 2>/dev/null) || cg=''
+  [ -n "$cg" ] || return 1
+  for p in $(core_unit_pids "$cg"); do
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qE '/stack/tools/frostline\.py (_cache-build|_supervise (bgcache|lsprep|kbd|prewarm)-)' && return 0
+  done
+  return 1
 }
 core_jobs_settle() {   # 0 once the stopped core's unit holds no process (its own cache jobs ended after CORE_SETTLE_S), else 1
   local cg ended=0 end
@@ -2516,11 +2581,11 @@ core_unit_left() {
       echo "  core's: if it is not a device you use, end it by the pid above (kill PID), then"
     else echo "the core did not start again (frostline-core.service: ${sub:-unknown}); recovery, as $ACCOUNT:"; fi
     if [ "${1:-}" = held ]; then
-      echo "  run this installer again: the core's switch lock stays until an install finishes, and no start of"\
+      echo "  run the same install command again: the core's switch lock stays until an install finishes, and no start of"\
 " frostline-core.socket or .service runs while it is there"
     else
       echo "  systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket"
-      echo "then run this installer again (it resumes)"
+      echo "then run the same install command again (it resumes)"
     fi
   } >&2
   return 1
@@ -2701,8 +2766,10 @@ if [ "$UPGRADE" = 1 ]; then DOIT_RC=3 DOIT_NEXT="as the account named above, fix
 if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
 # After the standbys' end: each `down` makes the core start the job again for what it still has to record (order records, the first
 # keyboard). It then waits for a quiet machine, up to 30 minutes at no load, or runs a phone of its own, and a core with either in its
-# unit is not held: MEASURED 12-23, an update refused after 58 s with "end it by the pid above (kill PID)".
-if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
+# unit is not held: MEASURED 12-23, an update refused after 58 s with "end it by the pid above (kill PID)". The same kit once more (an
+# install that was cut off) met it too: rc 1 after 45 s, while the build that the first `up` had asked for ran in that unit. A build of this
+# kit outside of it goes on.
+if [ "$UPGRADE" = 1 ] || build_in_core; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
   # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
   # (MEASURED fresh VM, 65-75 s per app). Stop it by the PID in its own holder file, after checking that PID is that job.
@@ -3096,7 +3163,7 @@ if [ "$PHASE" = apply ]; then
     log "RUN frostline_store.py build"
     if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB" \
         ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"} ${IMPORT:+--import "$IMPORT"} | hints_to_log; then
-      held_next; printf '\n  %sNext:%s fix the problem above, then run the installer again (it resumes)\n' "$D" "$N"; exit 1
+      held_next; printf '\n  %sNext:%s fix the problem above, then run the same install command again (it resumes)\n' "$D" "$N"; exit 1
     fi
     [ -z "$XCTEST" ] || ok "Xcode's XCTest files from $XCTEST" "frostline test xctest PATH runs your tests"   # it said nothing (seal audit 12-04)
   fi
@@ -3198,6 +3265,10 @@ WantedBy=default.target
   user_ctl daemon-reload || return 1
   user_ctl enable frostline-core.socket frostline-gc.timer || return 1
   if [ -f /etc/systemd/user/frostline-readahead.service ]; then user_ctl enable frostline-readahead.service || return 1; fi
+  # The questions before the hold (gc, device list) wake the account's core. On an account that is new to this machine it is refused at
+  # every start, as its view of the store is not made yet, until the start limit fails the unit; a failed unit keeps its count, so the
+  # start below would be refused too (MEASURED 12-23: a second account's first install). Fails harmlessly for a unit that never ran.
+  user_ctl reset-failed frostline-core.service frostline-core.socket >/dev/null 2>&1 || true
   # A process left in the core's unit now (the hold ended the core's own jobs): the new kit is in place and its units written, so
   # the lock is released and the core's socket started again (a core left down until a reboot helps no one); what is left and its
   # recovery are printed (12-14).
@@ -3326,7 +3397,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   if ! setup_ok; then
     held_next; [ -n "$PKG_PID" ] && wait "$PKG_PID"
     [ -z "$PKG_STEPS_PID" ] || { : > "$WORK/setup.done"; wait "$PKG_STEPS_PID"; }
-    printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
+    printf '\n  %sNext:%s fix the problem above, then run the same install command again (it resumes)\n' "$D" "$N"; exit 1
   fi
   if [ -n "$PKG_PID" ]; then DOIT_EST="started before the runtime download" tick_start "Packages (${late[*]})"; wait "$PKG_PID"; tick_stop; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$WORK/packages" >&"$LOGFD" 2>/dev/null; rm -f "$WORK/packages" "$PKG_MARK"
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
@@ -3392,7 +3463,7 @@ MEMBERS_MOVE=1
 if [ "${SELFTEST_FAILED:-0}" != 0 ] && [ "$PHASE" = apply ]; then
   MEMBERS_MOVE=0
   if [ -f /etc/frostline/team.json ]; then
-    warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot or a core restart moves them"
+    warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot moves them"
   elif [ "$TEAM" = 1 ] && [ ! -f /etc/frostline/team.json ]; then
     warn "team box" "not made: the self-test failed; run this installer again with --team once it passes"
   fi
@@ -3401,6 +3472,7 @@ fi
 # new kit's views and shared cache in the background. After setup: the installing account's own `frostline setup` holds the cache lock.
 if [ "$MEMBERS_MOVE" = 1 ] && [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
   doit "The members' cores and serves" team_sync
+  [ ! -s "$WORK/silent" ] || warn "team members" "the systemd of $(cat -- "$WORK/silent") did not answer: Frostline tries again for 30 minutes, a reboot helps too"
 fi
 # A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
 # are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.

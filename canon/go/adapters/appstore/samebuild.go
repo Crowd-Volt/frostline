@@ -10,24 +10,30 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"frostline/domain/lifecycle"
 	"frostline/internal/apptree"
 	"frostline/ports"
 )
 
 // SameBuild is the app filed as rel when its files are the staged ones: the same names, permission bits and links, and byte
 // for byte the same contents. Else nil. File times are no part of a build here: unpacking an upload gives every file a new
-// one, so a signature of the staged tree never matches the one an `add` of the same folder recorded.
-func (s Store) SameBuild(rel string, staged ports.StagedApp) *lifecycle.AppInfo {
+// one, so a signature of the staged tree never matches the one an `add` of the same folder recorded. A build replaced while it was
+// compared is no answer.
+func (s Store) SameBuild(rel string, staged ports.StagedApp) *ports.AppAdded {
 	st, ok := staged.(*Staged)
 	if !ok || rel == "" {
 		return nil
 	}
 	dest := filepath.Join(s.apps(), rel+".app")
+	build := buildOf(dest)
 	if !isDir(dest) || !sameTree(dest, st.app) {
+		st.other = build
 		return nil
 	}
-	return readInfo(dest)
+	info := readInfo(dest)
+	if info == nil || buildOf(dest) != build {
+		return nil
+	}
+	return &ports.AppAdded{Info: info, Name: rel, Path: dest, Build: build}
 }
 
 // sameTree says whether two app folders hold the same build. Anything it cannot read makes them different.

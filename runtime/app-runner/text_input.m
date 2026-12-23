@@ -1351,8 +1351,8 @@ static UIWindow *tree_window_over(UIWindow *own, CGPoint p, UIView **view) {
  * software render of the whole screen for every frame it looked at.
  * node "rest": YES = the node is where the read put it, no scroll view above it is moving, and no layer from it up to its window
  * moves. An accessibility element has no layer of its own, so no layer of its host view that overlaps it may move either. NO = one
- * of these moves. Absent = cannot be told here (web content, a hosted view, an engine that draws its own screen, video or Metal under
- * the element); the host then watches the pixels.
+ * of these moves, or none does and UIKit takes no touch there now (node "off": YES). Absent = cannot be told here (web content, a
+ * hosted view, an engine that draws its own screen, video or Metal under the element); the host then watches the pixels.
  * node "held_ms": how long that has been so, in app time: since the read, and for an accessibility element since the layers that
  * overlap it were last seen elsewhere (each hit pass compares them with the one before). */
 static CGRect tree_view_frame(UIView *view);
@@ -1429,6 +1429,25 @@ static BOOL hit_layered_host(UIView *v) {
     const char *image = class_getImageName([v class]);
     return image && strstr(image, "/System/Library/") && strncmp(class_getName([v class]), "WK", 2) != 0;
 }
+/* Whether UIKit drops a touch at a view that stands still, and no code of the app hears of it. It does so for the whole scene while an
+ * alert, a sheet or a page comes or goes (MEASURED: an alert's buttons are in place at once, and count after 0.41 s), for the whole app
+ * between beginIgnoringInteractionEvents and its end, and for a view while UIView.animate changes anything of it, or of a view above it,
+ * without .allowUserInteraction: a button that fades in. v is the view that takes the touch; the views above it that take none are
+ * passed by, whatever is animated on them, as UIKit does on its way down. */
+static BOOL hit_touches_off(UIView *v) {
+    SEL on = NSSelectorFromString(@"_isUserInteractionEnabled"), allows = NSSelectorFromString(@"_allowsUserInteraction");
+    UIScene *scene = v.window.windowScene;
+    if ([scene respondsToSelector:on] && !((BOOL (*)(id, SEL))objc_msgSend)(scene, on)) return YES;
+    if (((BOOL (*)(id, SEL))objc_msgSend)(UIApplication.sharedApplication, NSSelectorFromString(@"isIgnoringInteractionEvents"))) return YES;
+    for (UIView *x = v; x; x = x.superview) {
+        if (!x.userInteractionEnabled) continue;
+        for (NSString *key in x.layer.animationKeys) {
+            id by = [x.layer animationForKey:key].delegate;
+            if ([by respondsToSelector:allows] && !((BOOL (*)(id, SEL))objc_msgSend)(by, allows)) return YES;
+        }
+    }
+    return NO;
+}
 /* 1 at rest, 0 moving, -1 cannot be told */
 static int hit_at_rest(id object, UIView *v, NSDictionary *node, uint64_t *places) {
     NSArray *f = node[@"f"];
@@ -1501,6 +1520,9 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
             uint64_t places = 0;
             int rest = hit_at_rest(o, v, node, &places);
+            BOOL off = NO;
+            @try { off = rest == 1 && hit_touches_off(h && [h isDescendantOfView:v] ? h : v); } @catch (NSException *x) { (void)x; }
+            if (off) { rest = 0; node[@"off"] = @YES; } else [node removeObjectForKey:@"off"];
             if (rest >= 0) node[@"rest"] = rest == 1 ? @YES : @NO;   /* a JSON boolean: the core refuses a number */
             NSNumber *was = node[@"rest_places"], *since = node[@"rest_since"];
             if (rest != 1) [node removeObjectForKey:@"rest_since"];
@@ -1522,7 +1544,7 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
 
 /* lab 2 t115: verb "hitnodes\n<i>,<i>,...": the hit pass for those nodes of the latest tree read, so a selector pays for the
  * nodes it may tap, not the whole tree (MEASURED t115: the full pass took 26-30 ms of Ice Cubes' 105-135 ms read, SwiftUI's
- * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms}}; status stale when
+ * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms, off}}; status stale when
  * there is no read. */
 static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
     if (!tree_last_nodes || !tree_last_objects) { result[@"status"] = @"stale"; return; }
@@ -1537,7 +1559,7 @@ static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
         NSDictionary *node = tree_last_nodes[i];
         if (![node isKindOfClass:[NSDictionary class]] || !node[@"hit"]) return;
         NSMutableDictionary *h = [NSMutableDictionary dictionary];
-        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms"]) if (node[k]) h[k] = node[k];
+        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms", @"off"]) if (node[k]) h[k] = node[k];
         out[[NSString stringWithFormat:@"%lu", (unsigned long)i]] = h;
     }];
     result[@"status"] = @"ok";

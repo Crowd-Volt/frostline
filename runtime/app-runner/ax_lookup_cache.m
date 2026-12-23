@@ -219,8 +219,7 @@ __attribute__((constructor)) static void fl_ax_negcache_init(void) {
 //    FROSTLINE_SEARCHD_HOLD_MS, default 6000) and is tried once more. searchd is a demand job (C172), so an app that never
 //    uses Spotlight pays nothing. Kill switch FROSTLINE_SEARCHD_READY_INDEX=0 (no readying and no hold).
 #import <mach/mach.h>
-#import <mach-o/loader.h>
-#import <mach-o/nlist.h>
+#import "../linux-ui-observer/indirect_names.h"
 #import <objc/message.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -263,21 +262,10 @@ static ssize_t fl_sd_gw(int fd, const void *guard, const void *buf, size_t n) {
 // Rebinds `symbol` (C name) in one image's symbol-pointer sections to `repl`. A slot is changed only while it holds the
 // libsystem_kernel function (dlsym), which is then saved in *real; anything else is left alone and logged.
 static int fl_sd_rebind(const struct mach_header_64 *mh, intptr_t slide, const char *symbol, void *repl, void **real) {
-    const struct load_command *lc = (const void *)(mh + 1);
-    const struct symtab_command *st = NULL; const struct dysymtab_command *dst = NULL; const struct segment_command_64 *le = NULL;
-    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
-        if (lc->cmd == LC_SYMTAB) st = (const void *)lc;
-        else if (lc->cmd == LC_DYSYMTAB) dst = (const void *)lc;
-        else if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)lc)->segname, "__LINKEDIT")) le = (const void *)lc;
-    }
-    void *want = dlsym(RTLD_DEFAULT, symbol);
-    if (!st || !dst || !le || !want) { fprintf(stderr, "frostline-rebind %s not rebound (no symbol tables)\n", symbol); return 0; }
-    uintptr_t base = (uintptr_t)slide + le->vmaddr - le->fileoff;
-    const struct nlist_64 *syms = (const void *)(base + st->symoff);
-    const char *strs = (const char *)(base + st->stroff);
-    const uint32_t *ind = (const uint32_t *)(base + dst->indirectsymoff);
+    struct fl_names names; void *want = dlsym(RTLD_DEFAULT, symbol);
+    if (!want || !fl_names_of(mh, slide, &names)) { fprintf(stderr, "frostline-rebind %s not rebound (no symbol tables)\n", symbol); return 0; }
     int done = 0;
-    lc = (const void *)(mh + 1);
+    const struct load_command *lc = (const void *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
         if (lc->cmd != LC_SEGMENT_64) continue;
         const struct segment_command_64 *sg = (const void *)lc;
@@ -287,10 +275,8 @@ static int fl_sd_rebind(const struct mach_header_64 *mh, intptr_t slide, const c
             if (ty != S_NON_LAZY_SYMBOL_POINTERS && ty != S_LAZY_SYMBOL_POINTERS) continue;
             void **slots = (void **)((uintptr_t)slide + sc[j].addr);
             for (uint64_t k = 0; k < sc[j].size / sizeof(void *); k++) {
-                uint32_t si = ind[sc[j].reserved1 + k];
-                if (si & (INDIRECT_SYMBOL_ABS | INDIRECT_SYMBOL_LOCAL) || si >= st->nsyms) continue;
-                const char *nm = strs + syms[si].n_un.n_strx;
-                if (nm[0] != '_' || strcmp(nm + 1, symbol)) continue;
+                uint32_t room; const char *nm = fl_name_at(&names, sc[j].reserved1 + k, &room);
+                if (!nm || nm[0] != '_' || !fl_name_is(nm + 1, room - 1, symbol)) continue;
                 if (slots[k] != want) {   // the original binding check: anything else (already patched, interposed) is left alone
                     fprintf(stderr, "frostline-rebind %s not rebound (slot holds %p, expected %p)\n", symbol, slots[k], want);
                     continue;

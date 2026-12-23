@@ -65,6 +65,9 @@ type AppAdded struct {
 	Name  string
 	Owner string
 	Path  string
+	// Build names the filed build itself. Another may be filed at Path at any moment, so a launch that copies the app later is
+	// given Build too: it copies that one or refuses.
+	Build string
 	Bytes int64
 	// Shared is how many of Bytes are files another app of the account already held, the same bytes, now shared with it (hard links).
 	Shared int64
@@ -117,7 +120,7 @@ type AppInstaller interface {
 	// Kept is the app filed as rel when it was added from a build with sig and its copy is untouched, else nil.
 	Kept(rel, sig string) *lifecycle.AppInfo
 	// SameBuild is the app filed as rel when its files are the staged ones (times aside), else nil.
-	SameBuild(rel string, st StagedApp) *lifecycle.AppInfo
+	SameBuild(rel string, st StagedApp) *AppAdded
 	// AddedVia is how the app filed as rel arrived ("upload" for a launch's install), "" for an `add`, an older record or none.
 	AddedVia(rel string) string
 	// MarkAdded drops the upload mark of the app filed as rel.
