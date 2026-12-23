@@ -61,7 +61,9 @@ static int run(int size)
     wl_native_kick_create(&w);
     CHECK(w.native_kick_r && w.native_kick_w && guarded == 2);
     int r = w.native_kick_r - 1, wr = w.native_kick_w - 1;
-    CHECK(fcntl(r, F_GETPIPE_SZ) == size);
+    int is = fcntl(r, F_GETPIPE_SZ);
+    CHECK(size ? is == size : is > 0); /* 0: whatever Linux gives, 64 KB or, over fs.pipe-user-pages-soft, 8 */
+    size = is;
     CHECK((fcntl(r, F_GETFL) & O_NONBLOCK) && (fcntl(wr, F_GETFL) & O_NONBLOCK) && fcntl(wr, F_GETFD) == FD_CLOEXEC);
     for (int turn = 0; turn < 3; turn++) {
         CHECK(!waiting(r));
@@ -79,14 +81,11 @@ static int run(int size)
 
 int main(void)
 {
-    int fds[2];
     alarm(30); /* a kick that blocks is a failure, not a hang */
-    CHECK(pipe(fds) == 0);
-    int usual = fcntl(fds[0], F_GETPIPE_SZ);
     if (run((int)sysconf(_SC_PAGESIZE)))
         return 1;
     refuse = 1;
-    if (run(usual))
+    if (run(0))
         return 1;
     puts("PASS a workloop's wake-up pipe holds one page, and works at any size");
     return 0;
