@@ -150,6 +150,24 @@ class OlderKit(Fixture):
             FU.installed_update(args(src=str(tar)), self.home)
         self.assertIn('the previous kit is in %s' % self.prev, str(e.exception))
 
+    def test_an_update_from_a_clones_kit_that_breaks_off_names_the_way_back(self) -> None:
+        # the previous kit was the release before, and stays it (install.sh, no_release): only the active one is another
+        make_home(self.prev, 'b' * 64, release='canon 4.34')
+        (self.prev / 'stack/tools').mkdir()
+        (self.prev / 'stack/tools/frostline_nsd.py').write_text('#\n')
+        tar = make_tar(self.tmp / 'new.tar', 'c' * 64, NEW_INSTALLER, release='canon 4.35')
+        for rc in (2, FU.SELFTEST_FAILED):
+            def installer(argv: list[str], interactive: bool, heard: 'list[str] | None' = None, rc: int = rc) -> int:   # it switched, said the way back and ended with RC
+                make_home(self.home, 'c' * 64, release='canon 4.35')
+                if heard is not None:
+                    heard.append('    Go back: sudo bash install.sh\n')
+                return rc
+            with mock.patch.object(FU, '_root', installer), self.assertRaises(FU.UpdateError) as e:
+                FU.installed_update(args(src=str(tar)), self.home)
+            self.assertIn(f'the previous kit is in {self.prev}', str(e.exception))
+            self.assertEqual(e.exception.next, 'frostline update --rollback')
+            make_home(self.home, 'a' * 64, release='your clone')
+
 
 class NoLabNames(unittest.TestCase):
     def test_user_facing_warm_text_has_no_lab_reference(self):

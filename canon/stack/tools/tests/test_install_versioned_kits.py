@@ -67,6 +67,8 @@ def held(answer: str) -> list[str]:
 def kit(path: Path, tag: str) -> Path:
     (path / "stack" / "tools").mkdir(parents=True)
     (path / "stack" / "tools" / "marker").write_text(tag)
+    files = {"stack/tools/marker": "", "stack/KIT-FILES.json": ""}
+    (path / "stack/KIT-FILES.json").write_text(json.dumps({"files": files}))
     os.chmod(path, 0o755)
     return path
 
@@ -291,6 +293,92 @@ ctypes.CDLL = lambda *a, **k: Libc()
             os.path.join(self.kits, "b-2"),
         )
         self.assertEqual(self.marker(), "c-3")
+
+    def trial(self, kit_id: str) -> Path:
+        path = Path(self.kits) / kit_id
+        (path / "stack/KIT-RELEASE.json").write_text(
+            '{"release": null, "not_a_release": "your clone"}'
+        )
+        return path
+
+    # a contributor's clone under trial (clone_on_phone.py): trial after trial, the release stays the way back
+    def test_a_kit_that_is_no_release_never_takes_the_way_back_from_one(self) -> None:
+        self.install("release-1", "r")
+        prev = os.path.join(self.kits, "prev")
+        for kit_id in ("clone-1", "clone-2", "clone-3"):
+            self.install(kit_id, kit_id)
+            self.trial(kit_id)
+            run("prune", self.prefix, self.kits, "1", str(ME))
+            self.assertEqual(self.marker(), kit_id)
+            self.assertEqual(os.path.basename(os.path.realpath(prev)), "release-1")
+            self.assertEqual(
+                sorted(os.listdir(self.kits)), [kit_id, "prev", "release-1"]
+            )
+        self.install("release-2", "r2")  # an update while the clone is in
+        run("prune", self.prefix, self.kits, "1", str(ME))
+        self.assertEqual(
+            sorted(os.listdir(self.kits)), ["prev", "release-1", "release-2"]
+        )
+        self.install("release-3", "r3")  # releases follow each other as before
+        self.assertEqual(os.path.basename(os.path.realpath(prev)), "release-2")
+
+    # nor when a phone started and the installer was not asked to keep the kit before (prune's 0)
+    def test_a_trial_leaves_the_release_whoever_cleans_up(self) -> None:
+        self.install("release-1", "r")
+        self.install("clone-1", "c")
+        self.trial("clone-1")
+        run("prune", self.prefix, self.kits, "0", str(ME))
+        self.assertEqual(self.back(), "release-1")
+        self.install(
+            "release-2", "r2"
+        )  # a release takes the clone out, and then the way back goes as it always did
+        run("prune", self.prefix, self.kits, "0", str(ME))
+        self.assertEqual(sorted(os.listdir(self.kits)), ["release-2"])
+
+    def test_the_way_back_from_a_clone_leaves_the_clone_to_return_to(self) -> None:
+        self.install("release-1", "r")
+        self.install("clone-1", "c")
+        self.trial("clone-1")
+        run("activate", self.prefix, self.kits, "release-1", str(ME))
+        self.assertEqual((self.marker(), self.back()), ("r", "clone-1"))
+        run("activate", self.prefix, self.kits, "clone-1", str(ME))
+        self.assertEqual((self.marker(), self.back()), ("c", "release-1"))
+
+    def test_what_is_left_of_a_release_is_no_way_back(self) -> None:
+        def half(release: Path) -> None:
+            (release / "stack/tools/marker").unlink()
+
+        def no_list(release: Path) -> None:
+            (release / "stack/KIT-FILES.json").write_text("")
+
+        def empty_list(release: Path) -> None:
+            (release / "stack/KIT-FILES.json").write_text('{"files": {}}')
+
+        def anybodys(release: Path) -> None:
+            release.chmod(0o777)  # check_kits' own rule: not a kit any more
+
+        for n, spoil in enumerate((half, no_list, empty_list, anybodys)):
+            with self.subTest(spoil.__name__):
+                self.prefix = str(self.top / f"frostline{n}")
+                self.kits = self.prefix + "-kits"
+                self.install("release-1", "r")
+                self.install("clone-1", "c")
+                spoil(self.trial("clone-1").parent / "release-1")
+                self.install("clone-2", "c2")
+                self.assertEqual(self.back(), "clone-1")
+
+    def back(self) -> str:
+        return os.path.basename(os.path.realpath(os.path.join(self.kits, "prev")))
+
+    # with no release to keep, the kit before stays the way back, whatever it is
+    def test_a_kit_that_is_no_release_is_the_way_back_when_no_release_is(self) -> None:
+        for kit_id in ("clone-1", "clone-2", "clone-3"):
+            self.install(kit_id, kit_id)
+            self.trial(kit_id)
+        self.assertEqual(
+            os.path.basename(os.path.realpath(os.path.join(self.kits, "prev"))),
+            "clone-2",
+        )
 
     # a kit unpacked for the install that is about to run is neither active nor prev yet
     def test_prune_leaves_the_kit_being_installed(self) -> None:
