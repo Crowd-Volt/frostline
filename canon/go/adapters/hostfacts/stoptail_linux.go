@@ -28,6 +28,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
+	"frostline/internal/kithome"
 	"frostline/internal/statelayout"
 	"frostline/internal/teambox"
 	"frostline/ports"
@@ -512,7 +513,7 @@ func readPoolPolicy(path string) (*string, string) {
 		return nil, dir + " is not a folder"
 	case st.Nlink == 0: // a bind follows the inode: an admin's rm -r and mkdir left the namespace the deleted folder
 		return nil, dir + " was replaced after the core's namespace was made, which still shows the old, deleted one: " +
-			"restart the core (systemctl --user restart frostline-core.service)"
+			"restart the core (" + kithome.RestartCore + ")"
 	case st.Mode&0o022 != 0:
 		return nil, fmt.Sprintf("%s is writable by group or others (mode %03o)", dir, st.Mode&0o777)
 	case st.Uid != 0 && st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid

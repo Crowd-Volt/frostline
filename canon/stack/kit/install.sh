@@ -3451,7 +3451,7 @@ MEMBERS_MOVE=1
 if [ "${SELFTEST_FAILED:-0}" != 0 ] && [ "$PHASE" = apply ]; then
   MEMBERS_MOVE=0
   if [ -f /etc/frostline/team.json ]; then
-    warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot or a core restart moves them"
+    warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot moves them"
   elif [ "$TEAM" = 1 ] && [ ! -f /etc/frostline/team.json ]; then
     warn "team box" "not made: the self-test failed; run this installer again with --team once it passes"
   fi
