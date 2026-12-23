@@ -18,14 +18,15 @@
  * A sampler sees only its own row's step, so the taps down a pixel assume the same scale on both axes: contents stretched
  * unevenly are filtered by their horizontal step.
  * The table is pinned entry by entry; any mismatch leaves QuartzCore unchanged (one log line).
- * Downsample functions. MEASURED (gdb on DisplayHost, Backyard Birds tab bar pocket): the backdrop capture picks its
- * function from the capture scale, 1 (texture) at 0.5 and up, 28 under 0.5 and 29 under 0.25 (tap offsets for the GPU's
- * few-tap box filter), without asking SWContext::function_supported, which has neither. CA::OGL::SW::scanline switches on
- * the function through a per-function case table, and 28 and 29 take the case of every function it does not draw: the
- * sampled span is dropped and the capture stays all zero (the 1/16 luma pocket, 26x10, had no coverage; luma never measured).
- * Here 28 and 29 take function 1's case: the span sampler above already filters the step's footprint, which is what
+ * Downsample functions. MEASURED (the numbers draw_elements gets on a phone; capture_backdrop stores them, +0x201c and +0x20c8):
+ * the backdrop capture picks its function from the capture scale, 1 (texture) at 0.5 and up, 27 under 0.5 and 29 under 0.25 (tap
+ * offsets for the GPU's few-tap box filter), without asking SWContext::function_supported, which has neither. CA::OGL::SW::scanline
+ * switches on the function through a per-function case table, and 27 to 29 take the case of every function it does not draw: the
+ * sampled span is dropped and the capture stays all zero (the 1/16 luma pocket, 26x10, had no coverage; a backdrop captured at 0.35
+ * showed nothing at all). 28 is the six-tap one of the same family (DownsampleState::downsample6); no capture asks for it.
+ * Here 27, 28 and 29 take function 1's case: the span sampler above already filters the step's footprint, which is what
  * those taps approximate. The case table is found through scanline's own adrp/add (pinned) and checked before the write:
- * 1 holds 0 (its case is the adr target) and 28 and 29 hold the no-draw case of functions 30..51. */
+ * 1 holds 0 (its case is the adr target) and 27 to 29 hold the no-draw case of functions 30..51. */
 #ifndef FROSTLINE_SW_MINIFY_H
 #define FROSTLINE_SW_MINIFY_H
 #include <math.h>
@@ -190,11 +191,10 @@ static cvmin_fn cvmin_orig[CVMIN_ROWS][16];
 #define CVMIN_PTRS(r) {cvmin_##r##_0, cvmin_##r##_1, cvmin_##r##_2, cvmin_##r##_3, cvmin_##r##_4, cvmin_##r##_5, cvmin_##r##_6, cvmin_##r##_7, cvmin_##r##_8, cvmin_##r##_9, cvmin_##r##_10, cvmin_##r##_11, cvmin_##r##_12, cvmin_##r##_13, cvmin_##r##_14, cvmin_##r##_15}
 CVMIN_ROW(0) CVMIN_ROW(1) CVMIN_ROW(2) CVMIN_ROW(3) CVMIN_ROW(4) CVMIN_ROW(5) CVMIN_ROW(6) CVMIN_ROW(7) CVMIN_ROW(8) CVMIN_ROW(9)
 static const cvmin_fn cvmin_wrap[CVMIN_ROWS][16] = {CVMIN_PTRS(0), CVMIN_PTRS(1), CVMIN_PTRS(2), CVMIN_PTRS(3), CVMIN_PTRS(4), CVMIN_PTRS(5), CVMIN_PTRS(6), CVMIN_PTRS(7), CVMIN_PTRS(8), CVMIN_PTRS(9)};
-/* scanline's function cases: 28 and 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
- * installs it beside the table swap) */
+enum { CVMIN_SHRINK_FIRST = 27, CVMIN_SHRINK_LAST = 29 };   /* the downsample functions, which take function 1's case */
 enum { CVMIN_NOOP_FIRST = 30, CVMIN_NOOP_LAST = 51 };   /* functions whose case draws nothing (their spans are dropped) */
 /* scanline's case table (halfword word offsets) and the address they count from (the adr), through the pinned adrp/add/adr;
- * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 28 and 29 hold it too, or 1's
+ * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 27 to 29 hold it too, or 1's
  * once cvmin_cases_install has run. 51 (0x33) keeps the no-draw entry: sw_vibrant.h sends 0x33 to its own case before the
  * table is read. */
 static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t *base_out) {
@@ -208,25 +208,27 @@ static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t 
     uint16_t *cases = (uint16_t *)((((uintptr_t)w) & ~(uintptr_t)0xfff) + page + ((w[1] >> 10) & 0xfff));
     int64_t adr = (int64_t)((uint64_t)((((w[2] >> 5) & 0x7ffff) << 2) | ((w[2] >> 29) & 3)) << 43) >> 43;
     uint16_t noop = cases[CVMIN_NOOP_FIRST - 1];
-    int ok = cases[0] == 0 && noop != 0 && (cases[27] == noop || cases[27] == cases[0]) && (cases[28] == noop || cases[28] == cases[0]);
+    int ok = cases[0] == 0 && noop != 0;
+    for (int f = CVMIN_SHRINK_FIRST; ok && f <= CVMIN_SHRINK_LAST; f++) ok = cases[f - 1] == noop || cases[f - 1] == cases[0];
     for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop;
-    if (!ok || ((uintptr_t)&cases[27] & 3)) {
-        fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 28=%u 29=%u)\n", cases[0], cases[27], cases[28]);
+    if (!ok) {
+        fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 27=%u 28=%u 29=%u)\n", cases[0], cases[26], cases[27], cases[28]);
         return EPROTO;
     }
     *cases_out = cases;
     *base_out = (uintptr_t)&w[2] + (uintptr_t)adr;
     return 0;
 }
-/* scanline's function cases: 28 and 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
- * installs it beside the table swap) */
+/* scanline's function cases: 27 to 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
+ * installs it beside the table swap). The table is data, one halfword a function, so the write needs no word alignment. */
 static int cvmin_cases_install(const void *qcBase) {
     uint16_t *cases; uintptr_t base;
     if (cvmin_case_table(qcBase, &cases, &base)) return EPROTO;
-    const uint16_t texture[2] = {cases[0], cases[0]};
-    int e = dh_code_write((uintptr_t)&cases[27], texture, sizeof texture);
+    const uint16_t texture[] = {cases[0], cases[0], cases[0]};
+    _Static_assert(sizeof texture / sizeof *texture == CVMIN_SHRINK_LAST - CVMIN_SHRINK_FIRST + 1, "one entry for each downsample function");
+    int e = dh_code_write((uintptr_t)&cases[CVMIN_SHRINK_FIRST - 1], texture, sizeof texture);
     if (e) { fprintf(stderr, "frostline-sw-minify cases: write failed (%d)\n", e); return e; }
-    fprintf(stderr, "MEASURED frostline-sw-minify cases installed (SW draws downsample functions 28/29 as texture)\n");
+    fprintf(stderr, "MEASURED frostline-sw-minify cases installed (SW draws downsample functions 27 to 29 as texture)\n");
     return 0;
 }
 static int cvmin_install(const void *qcBase) {
