@@ -54,6 +54,10 @@ type Options struct {
 	CheckpointCommits  int
 	CheckpointEvery    time.Duration
 	CheckpointWALBytes int64
+	// ReadThrough is how long Open may first read the file from front to back (readThrough), 0 not at all. It is time of its own: a
+	// reading that needs more of it is given up, and the open goes on. Only for the one open of a process: a second one beside it
+	// would drop the first one's locks.
+	ReadThrough time.Duration
 }
 
 // Store implements ports.StateStore.
@@ -78,6 +82,11 @@ const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, ti
 
 // Open opens or creates the database at path and migrates it.
 func Open(ctx context.Context, path string, opts Options) (*Store, error) {
+	if opts.ReadThrough > 0 {
+		reading, end := context.WithTimeout(ctx, opts.ReadThrough)
+		readThrough(reading, path)
+		end()
+	}
 	s, err := openDB(ctx, path, &opts, migrations, writerPragmas(opts.CheckpointWALBytes))
 	if err != nil {
 		return nil, err
@@ -480,11 +489,7 @@ func (s *Store) CompareAndSwapOperation(ctx context.Context, expected, replaceme
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO operations (device, generation, owner, request_id, phase, payload,
-			gesture, touched) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(touched), 0) + 1 FROM operations))
-			ON CONFLICT (device, generation, owner, request_id)
-			DO UPDATE SET phase = excluded.phase, payload = excluded.payload, gesture = excluded.gesture,
-			touched = excluded.touched`,
+		if _, err := tx.ExecContext(ctx, writeOperation,
 			string(key.Session.DeviceID), int64(key.Session.Generation), string(key.Owner), string(key.RequestID),
 			replacement.Phase().String(), payload, op.Plan.Gesture); err != nil {
 			return fmt.Errorf("sqlite: write operation: %w", err)
@@ -510,6 +515,14 @@ func (s *Store) CompareAndSwapOperation(ctx context.Context, expected, replaceme
 	}
 	return swapped, nil
 }
+
+// writeOperation gives the record the highest touched of its own generation. Only makeRoom reads that number, to order one
+// generation's records, so no write looks at the records of other devices and earlier launches, which are kept.
+const writeOperation = `INSERT INTO operations (device, generation, owner, request_id, phase, payload, gesture, touched)
+	VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+		(SELECT COALESCE(MAX(touched), 0) + 1 FROM operations WHERE device = ?1 AND generation = ?2))
+	ON CONFLICT (device, generation, owner, request_id)
+	DO UPDATE SET phase = excluded.phase, payload = excluded.payload, gesture = excluded.gesture, touched = excluded.touched`
 
 // makeRoom keeps a generation within Capacity live records by turning its least recently written settled record into
 // a tombstone. With nothing settled, or with MaxTombstones tombstones already, it returns ErrJournalFull.

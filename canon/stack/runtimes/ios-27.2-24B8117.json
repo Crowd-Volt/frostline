@@ -38,7 +38,8 @@
   },
   "pins": {
     "base_layer": {
-      "full_manifest_sha256": "5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee"
+      "full_manifest_sha256": "5bbe7e0fa294f72ad1d481224863bfefdcc026c710c5d5bc6eb7e8cd94af9eee",
+      "inventory_sha256": "6d70612dc5a6e77aeb3394998678a958ed957736899a09d6b78119a7630db7d9"
     },
     "additions": {
       "source_full_receipt_sha256": null,
@@ -107,8 +108,9 @@
     }
   },
   "dyld_cache": {
-    "mode": "optional",
-    "note": "launches run without the shared cache; prewarm builds it (canon/docs/SETUP.md, runtime image).",
+    "mode": "required",
+    "note": "the runtime's libraries exist only in the cache it brings; every launch maps it, none starts without it.",
+    "uuid": "c54ad6fa9ff23edb9c8a53a82682d342",
     "root_relative": "System/Library/Caches/com.apple.dyld",
     "builder": "update_dyld_sim_shared_cache",
     "builder_sim": "update_dyld_sim_shared_cache.sim",
@@ -122,12 +124,7 @@
       ".dylddata.D",
       ".symbols",
       ".map"
-    ],
-    "builder_retarget": {
-      "platform": 7,
-      "minos": "0x1a0500",
-      "sdk": "0x1a0500"
-    }
+    ]
   },
   "daemons": {
     "default_route": [],

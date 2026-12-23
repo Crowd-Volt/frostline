@@ -95,6 +95,7 @@ static void CVGCAPublishOrientation(long long o) {
 #include "sw_surface_clear.h"  /* np1 r4: recycled SW surfaces start clear */
 #include "sw_backdrop_luma.h"  /* glass 12-16: SWContext measures backdrop luma (uses sw_surface_clear.h's vtable anchor) */
 #include "sw_minify.h"         /* sharp-1x: area filter for minified samples */
+#include "sw_cut_shadow.h"     /* SW draws shadows that are cut out under their layer (sw_vibrant.h installs it) */
 #include "sw_vibrant.h"        /* glass-2 12-16: SW draws backdrop-aware vibrancy (uses sw_minify.h's case table) */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;

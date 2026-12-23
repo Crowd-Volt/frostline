@@ -1099,15 +1099,21 @@ def apply_resolved(anchor: dict, r: dict, image: dict) -> dict:
     return a
 
 
+SITE = ('library', 'uuid', 'offset_hint', 'pattern_hex', 'pattern_sha256')   # what says that a row is about the same place
+
+
 def rows_to_write(have: list[dict], found: list[dict], order: list[str]) -> list[dict]:
     """A descriptor's rows after a scan: ``have`` are its rows now, ``found`` the resolved ones, ``order`` the ids of the source.
 
     A new row does not name a C consumer (``c``): with a row the patch behind it acts, and most patches count on more of
     the build than the site, a field's place or a register. A person adds ``c`` once that holds, and a later scan keeps it, as it
-    keeps the notes, and the rows of sites that it does not find."""
+    keeps the notes, and the rows of sites that it does not find. A site that the scan now finds somewhere else keeps its notes
+    only: what a person saw (``c``, ``verified``) was seen at the old place."""
     rows = {a['id']: a for a in have}
     for a in found:
-        own = {k: v for k, v in rows.get(a['id'], {}).items() if k in ('c', 'note', 'source', 'verified')}
+        old = rows.get(a['id'], {})
+        keep = ('note', 'source') + (() if any(old.get(k) != a.get(k) for k in SITE) else ('c', 'verified'))
+        own = {k: v for k, v in old.items() if k in keep}
         rows[a['id']] = {**{k: v for k, v in a.items() if k not in ('c', 'note', 'source', 'verified')}, **own}
     return [rows[i] for i in dict.fromkeys([*order, *rows]) if i in rows]
 
@@ -1159,12 +1165,16 @@ def cmd_resolve(args) -> int:
     if args.write:
         path = Path(args.descriptor) if args.descriptor else HERE / ('%s.json' % d['key'])
         doc = json.loads(path.read_text(encoding='utf-8'))
+        seen = {a['id'] for a in doc.get('patch_anchors') or [] if a.get('c') or a.get('verified')}
         doc['patch_anchors'] = rows_to_write(doc.get('patch_anchors') or [], anchors, [a['id'] for a in source['patch_anchors']])
         problems = RD.validate_descriptor(doc)
         if problems:
             raise ScanError('resolved descriptor is invalid: %s' % '; '.join(problems[:5]))
         path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
         rows = doc['patch_anchors']
+        for a in rows:
+            if a['id'] in seen and not (a.get('c') or a.get('verified')):
+                print('MOVED    %s: another place than before, so its patch is off in the C until a person has looked again' % a['id'])
         print('wrote %s: %d anchors, %d of them used by the C' % (path, len(rows), sum(bool(a.get('c')) for a in rows)))
     return 0 if all(r['status'] == 'resolved' for r in results) else 1
 

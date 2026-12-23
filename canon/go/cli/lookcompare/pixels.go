@@ -19,11 +19,11 @@ type Mask struct {
 	H    float64 `json:"h"`
 }
 
-// onScreen is a box cut to the screen. ok is false for a box with no area on it.
-func onScreen(name string, box [4]float64) (Mask, bool) {
+// onScreen is a box cut to a screen of wide x high points. ok is false for a box with no area on it.
+func onScreen(name string, box [4]float64, wide, high int) (Mask, bool) {
 	x, y := max(0, box[0]), max(0, box[1])
-	w := min(box[2]+min(0, box[0]), pointsWide-x)
-	h := min(box[3]+min(0, box[1]), pointsHigh-y)
+	w := min(box[2]+min(0, box[0]), float64(wide)-x)
+	h := min(box[3]+min(0, box[1]), float64(high)-y)
 	if !(w > 0 && h > 0) {
 		return Mask{}, false
 	}
@@ -39,28 +39,44 @@ func (m Mask) pixels(scale int) (x0, y0, x1, y1 int) {
 		int(math.Ceil((m.X+m.W)*k - near)), int(math.Ceil((m.Y+m.H)*k - near))
 }
 
+// namedMasks reads every --mask for a screen of wide x high points.
+func namedMasks(specs []string, wide, high int) ([]Mask, *failure) {
+	masks := make([]Mask, 0, len(specs))
+	for _, spec := range specs {
+		mask, problem := parseMask(spec, wide, high)
+		if problem != nil {
+			return nil, problem
+		}
+		masks = append(masks, mask)
+	}
+	return masks, nil
+}
+
 // parseMask reads one --mask: a named part of the screen, or a rectangle in points.
-func parseMask(spec string) (Mask, *failure) {
-	for _, named := range []lookdiff.Mask{lookdiff.StatusBar, lookdiff.HomeIndicator} {
+func parseMask(spec string, wide, high int) (Mask, *failure) {
+	for _, named := range lookdiff.Bars(wide, high) {
 		if spec == named.Name {
 			return Mask{Name: named.Name, X: float64(named.X), Y: float64(named.Y), W: float64(named.W), H: float64(named.H)}, nil
 		}
 	}
 	const next = "--mask X,Y,W,H (points), status-bar or home-indicator"
+	if spec == lookdiff.StatusBar {
+		return Mask{}, usage("leave out --mask status-bar", "a phone on its side shows no status bar")
+	}
 	box, ok := observe.ParseZoom(spec)
 	if !ok {
 		return Mask{}, usage(next, "--mask %q is not a rectangle or a named mask", spec)
 	}
-	mask, ok := onScreen("rect", box)
+	mask, ok := onScreen("rect", box, wide, high)
 	if !ok {
-		return Mask{}, usage(next, "--mask %s covers nothing of the %dx%d point screen", spec, pointsWide, pointsHigh)
+		return Mask{}, usage(next, "--mask %s covers nothing of the %dx%d point screen", spec, wide, high)
 	}
 	return mask, nil
 }
 
 // labelMasks finds the one element each label names in a `look --raw` reply. A label that names none, or more than one, is refused:
 // a mask that silently went missing would fail a good screen, and a wrong one would pass a bad one.
-func labelMasks(reply []byte, labels []string) ([]Mask, *failure) {
+func labelMasks(reply []byte, labels []string, wide, high int) ([]Mask, *failure) {
 	var tree struct {
 		Nodes     []observe.Node  `json:"nodes"`
 		Truncated json.RawMessage `json:"truncated"`
@@ -74,7 +90,7 @@ func labelMasks(reply []byte, labels []string) ([]Mask, *failure) {
 	}
 	masks := make([]Mask, 0, len(labels))
 	for _, label := range labels {
-		elements := elementsNamed(tree.Nodes, byID, label)
+		elements := elementsNamed(tree.Nodes, byID, label, wide, high)
 		switch {
 		case len(elements) == 0:
 			note := ""
@@ -98,7 +114,7 @@ func labelMasks(reply []byte, labels []string) ([]Mask, *failure) {
 
 // elementsNamed are the elements on screen a label names. A view inside another of the same name (a button and its title), or in
 // the same place as one, is the same element; a button inside a view that is no button (a row and its own button) is its own.
-func elementsNamed(nodes []observe.Node, byID map[observe.NodeID]*observe.Node, label string) []Mask {
+func elementsNamed(nodes []observe.Node, byID map[observe.NodeID]*observe.Node, label string, wide, high int) []Mask {
 	named := map[observe.NodeID]Mask{}
 	var order []observe.NodeID
 	matches := observe.MatchLabels(nodes, label, false, observe.LabelOptions{})
@@ -108,7 +124,7 @@ func elementsNamed(nodes []observe.Node, byID map[observe.NodeID]*observe.Node, 
 		if node == nil || observe.Covered(node) || len(match.Frame) != 4 {
 			continue
 		}
-		if mask, ok := onScreen("label:"+label, [4]float64(match.Frame)); ok {
+		if mask, ok := onScreen("label:"+label, [4]float64(match.Frame), wide, high); ok {
 			named[match.ID] = mask
 			order = append(order, match.ID)
 		}

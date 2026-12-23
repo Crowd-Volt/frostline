@@ -185,13 +185,13 @@ class FrameReadReview(Base):
 
 
 class ParkReview(unittest.TestCase):
-    def test_a_runner_with_a_live_time_page_never_parks(self):
-        """re-cut on B8: the Go worker execs over the runner; the page's only writer (O_CLOEXEC) and the take service would be
-        lost, leaving the page unswitchable and a running take unanswered"""
+    def test_a_runner_whose_live_time_page_is_in_use_never_parks(self):
+        """re-cut on B8: the Go worker execs over the runner, so a running take would go unanswered and a held clock would stay held.
+        A page at rest goes along (test_runner_park_state ParkedTimePage)"""
         fn = RUN[RUN.index('def runner_park_ready(S, L, grace=False):'):]
         fn = fn[:fn.index('\ndef ')]
-        self.assertIn("if TIME_PAGE.get('page') is not None:", fn)
-        self.assertLess(fn.index("TIME_PAGE.get('page')"), fn.index('if grace:'))   # before the grace path returns
+        self.assertIn("page is not None and page.park_busy()", fn)
+        self.assertLess(fn.index("if page is not None and grace:"), fn.index('if grace:'))   # before the grace path returns
 
     def test_the_page_lives_in_the_generation_loop_and_the_runner_end(self):
         gens = RUN[RUN.index('def _generations(S):'):]

@@ -59,12 +59,14 @@ def fingerprint(kit):
 
 
 class Kit:
-    def __init__(self, test, fake_status='opt-in', fake_trees=('font', 'additions-xct')):
+    def __init__(self, test, fake_status='opt-in', fake_trees=('font', 'additions-xct'), fake_folder=FAKE):
         t = tempfile.TemporaryDirectory()
         test.addCleanup(t.cleanup)
         self.root = Path(t.name)
         self.home, self.state, self.cache = self.root / 'kit', self.root / 'state', self.root / 'cache'
         fake = F.fake(status=fake_status)
+        if fake_folder != FAKE:
+            F.with_own_cache(fake)
         self.pins = {DEFAULT: F.doc(F.DEFAULT_KEY)['pins']['base_layer']['inventory_sha256']}
         F.kit_tree(self.home, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: fake})
         for name in ('frostline_derive.py', 'frostline_runtimes.py'):
@@ -76,7 +78,7 @@ class Kit:
                        'dns_upstream': {'commit': 'c0ffee', 'archive_sha256': sha(archive), 'archive_url': 'http://127.0.0.1:9/never'}}
         write(self.home / 'frostline/PROVIDER-HEAD', 'f' * 40 + '\n')
         self.recipe['runtime_base']['inventory_sha256'] = self.layer(DEFAULT)
-        self.fake_pin = self.layer(FAKE)
+        self.fake_pin = self.layer(FAKE, fake_folder)
         fake['pins']['base_layer']['inventory_sha256'] = self.fake_pin   # the opt-in descriptor pins its layer's fingerprint
         (self.home / 'stack/runtimes' / (F.FAKE_KEY + '.json')).write_text(json.dumps(fake))
         self.save_recipe()
@@ -86,9 +88,9 @@ class Kit:
     def save_recipe(self):
         write(self.home / 'stack/core.json', json.dumps(self.recipe))
 
-    def layer(self, key):
-        """A sealed layer under CACHE/runtimes/KEY with one file; returns its inventory fingerprint."""
-        layer = self.cache / 'runtimes' / key
+    def layer(self, key, folder=None):
+        """A sealed layer under CACHE/runtimes/KEY (or folder) with one file; returns its inventory fingerprint."""
+        layer = self.cache / 'runtimes' / (folder or key)
         write(layer / 'RuntimeRoot/usr/lib/marker.txt', 'layer ' + key)
         inv = lzma.compress(json.dumps({'p': 'usr/lib/marker.txt', 'h': sha(('layer ' + key).encode())}).encode() + b'\n')
         write(layer / 'inventory.jsonl.xz', inv)
@@ -162,6 +164,22 @@ class DeriveOptIn(unittest.TestCase):
         kit.save_recipe()
         self.ok(kit.derive())
         self.assertEqual(set(kit.machine()), MAIN_FIELDS)
+
+    def test_an_opt_in_whose_libraries_are_in_apples_cache_is_read_in_apples_folders(self):
+        folder = FAKE + '.simruntime/Contents/Resources'
+        kit = Kit(self, fake_folder=folder)
+        # a kit file with a runtime file's hash taken out (the import-only kit): derive puts it back from the layer's inventory
+        rel = f'derive/runtimes/{FAKE}/font/layout.json'
+        whole = (kit.home / rel).read_bytes()
+        marker = sha(('layer ' + FAKE).encode()).encode()
+        self.assertIn(marker, whole)
+        (kit.home / rel).write_bytes(whole.replace(marker, b'@L0@'))
+        write(kit.home / 'derive/runtimes' / FAKE / 'TOKENS.json', json.dumps({'files': {rel: {'sha256': sha(whole)}}}))
+        self.ok(kit.derive())
+        self.ok(kit.derive('--key', FAKE))
+        e = kit.machine()['runtimes'][FAKE]
+        self.assertEqual(e['runtime_base']['path'], str(kit.cache / 'runtimes' / folder))
+        self.assertEqual((kit.state / 'derived/runtimes' / FAKE / 'font/marker.txt').read_text(), 'layer ' + FAKE)
 
     def test_the_default_path_is_mains(self):   # value for value, not field names only
         kit = Kit(self)

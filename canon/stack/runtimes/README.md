@@ -84,6 +84,10 @@ does not have stops the start, and so does a runtime without the file. Apple's r
 flags' folder the other files in it come along as they are, and all are read as before; when a runtime addition is in it (Liquid Glass on
 iOS 26.5), only the files of `NOFOLLOW_FILES` are read, with or without this field. A runtime without the field keeps its files (`runtime/ui-runtime-inputs/resource_view.py`, `_flag_file`).
 
+`dyld_cache.mode` says where a launch gets its libraries: `optional` (26.5: files, and a cache Frostline builds from them), or `required`
+(27.2: they exist only in the cache the runtime brings, `dyld_cache.uuid`; a launch without that cache is refused). `required` and the
+capability `libdyld_in_prebuilt_cache_only` must agree, and `own_cache()` is what a caller asks.
+
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
 (`--key`) and never prewarmed, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`
 (`base_layer.full_manifest_sha256`, `additions` receipt chain and trampolines file) and `capabilities` (named behavioural

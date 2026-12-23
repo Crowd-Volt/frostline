@@ -160,8 +160,73 @@ static uint64_t fg_now(void) {
 /* ---- hints from the app (glass_hint.m) ---- */
 /* lab 2 glass phase M: P line (glass_hint.m gh_material): the group's glassBackground inputs, read from the app's filter.
  * have = 1 when a P line followed the group's G line. */
-typedef struct { int have, swiftui; float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
+/* fg-empty-begin (compiled by canon/stack/runner/tests/test_glass_empty.py) */
+typedef struct { int have, swiftui, off;   /* off: every value of the P line is one without effect (fg_off_told) */
+                 float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
 typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; uint64_t sgrid[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; int ntr; float tr[FG_MAX_SHAPES][4]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
+/* A glass with every effect off shows its backdrop as it is. Apple's zoom transition (UIKit preferredTransition .zoom, SwiftUI
+ * .navigationTransition(.zoom)) keeps one the size of the growing page over the whole movement. We shaded it like any other: 11 to 13 ms a pass
+ * over the full screen and 28 to 30 when its shape had changed, twice a picture, and it got a shadow, since a shadow of 0 reads as "not
+ * known" further down (MEASURED, full speed, iOS 26.5).
+ * The table is that glass as the render tree carries it, one and the same set in every picture of both zooms, opening and closing. Only
+ * this set is off. An input that is not in the table, one that is missing, one that is there twice, or any other value, however small: the
+ * glass is drawn as before. key: the input's atom (scene_tap_qc.h stq_fp_glass), n: how many numbers it holds (0: a name, not compared). */
+typedef struct { unsigned key; const char *name; unsigned n; double v[2]; } fg_off_input;
+enum { FG_OFF_LIMIT = 0x187, FG_OFF_FACE_FILL = 0x177, FG_OFF_SHADOW_FILL = 0x1a6 };
+static const fg_off_input fg_off[] = {
+    {0x14d, "BleedAmount", 1, {0}}, {0x14e, "BleedBlurRadius", 1, {0}}, {0x14f, "BleedColorMatrixBlack", 1, {0}}, {0x151, "BleedColorMatrixSaturation", 1, {1}},
+    {0x152, "BleedColorMatrixWhite", 1, {1}}, {0x153, "BleedDarkenBlend", 1, {1}}, {0x154, "BleedDistance0", 1, {0}}, {0x155, "BleedDistance1", 1, {0}},
+    {0x156, "BleedHeight", 1, {0}}, {0x157, "BleedOpacity", 1, {0}}, {0x15a, "BlurDistance0", 1, {0}}, {0x15b, "BlurDistance1", 1, {0}},
+    {0x15c, "BlurDistance2", 1, {0}}, {0x15d, "BlurDistance3", 1, {0}}, {0x15e, "BlurDistance4", 1, {0}}, {0x15f, "BlurOpacity0", 1, {0}},
+    {0x160, "BlurOpacity1", 1, {0}}, {0x161, "BlurOpacity2", 1, {0}}, {0x162, "BlurOpacity3", 1, {0}}, {0x163, "BlurOpacity4", 1, {0}},
+    {0x164, "BlurRadius", 1, {0}}, {0x166, "Clamp", 1, {1}}, {0x167, "ClampPreserveHue", 1, {0}}, {0x176, "FaceColorMatrixBlack", 1, {0}},
+    {FG_OFF_FACE_FILL, "FaceColorMatrixFillColor", 5, {0}}, {0x178, "FaceColorMatrixSaturation", 1, {1}}, {0x179, "FaceColorMatrixWhite", 1, {1}},
+    {0x17a, "FaceOpacity", 1, {0}}, {0x182, "InnerRefractionAmount", 1, {0}}, {0x183, "InnerRefractionHeight", 1, {0}},
+    {FG_OFF_LIMIT, "MaxHeadroom", 1, {1}}, {0x18b, "OuterRefractionAmount", 1, {0}}, {0x18c, "OuterRefractionHeight", 1, {0}},
+    {0x195, "RefractionDistance0", 1, {0}}, {0x196, "RefractionDistance1", 1, {0}}, {0x199, "RefractionOpacity", 1, {0}},
+    {0x19b, "SDRGradientDistance0", 1, {0}}, {0x19c, "SDRGradientDistance1", 1, {0}}, {0x19d, "SDRHoldingToneEnabled", 1, {0}},
+    {0x19e, "SDRHoldingToneWhite", 1, {1}}, {0x19f, "SDRShadowOpacity", 1, {0}}, {0x1a1, "ShadowAmount", 1, {0}}, {0x1a2, "ShadowBlurRadius", 1, {0}},
+    {0x1a5, "ShadowColorMatrixBlack", 1, {0}}, {FG_OFF_SHADOW_FILL, "ShadowColorMatrixFillColor", 5, {0}}, {0x1a7, "ShadowColorMatrixSaturation", 1, {1}},
+    {0x1a8, "ShadowColorMatrixWhite", 1, {1}}, {0x1a9, "ShadowDistanceOffset", 1, {0}}, {0x1aa, "ShadowHeight", 1, {0}}, {0x1ab, "ShadowOffset", 2, {0, 8}},
+    {0x1ac, "ShadowOpacity", 1, {0}}, {0x1ad, "ShadowRadius", 1, {0}}, {0x1ae, "ShadowVibrancyContribution", 1, {0}}, {0x1af, "SourceSublayerName", 0, {0}}};
+enum { FG_OFF_N = sizeof(fg_off) / sizeof(fg_off[0]) };
+_Static_assert(FG_OFF_N < 64, "one bit an input");
+static int fg_off_same(const fg_off_input *t, const double *v) {
+    if (t->n == 5) return v[3] == 0;                 /* a colour: clear, whatever its red, green and blue */
+    if (t->key == FG_OFF_LIMIT) return v[0] >= 1;    /* a limit for what is brighter than white; below 1 it would darken */
+    return v[0] == t->v[0] && (t->n < 2 || v[1] == t->v[1]);
+}
+/* the inputs as the render tree has them for this very picture, animations included: a KeyValueArray (count +0x10, items +0x18) of KeyValue
+ * objects (key +0x10, value +0x18), each value a Vector (count +0x10, f64 +0x18) */
+static int fg_off_now(const char *kva) {
+    uint32_t n = kva ? RD(uint32_t, kva, 0x10) : 0; uint64_t seen = 0;
+    if (!n || n > FG_OFF_N) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const char *it = RD(char *, kva, 0x18 + 8 * (size_t)i), *v = it ? RD(char *, it, 0x18) : NULL; unsigned k = 0;
+        while (it && k < FG_OFF_N && fg_off[k].key != RD(uint32_t, it, 0x10)) k++;
+        if (!v || k == FG_OFF_N || (seen >> k & 1)) return 0;
+        seen |= 1ull << k;
+        if (fg_off[k].n && (RD(uint32_t, v, 0x10) != fg_off[k].n || !fg_off_same(&fg_off[k], &RD(double, v, 0x18)))) return 0;
+    }
+    for (unsigned k = 0; k < FG_OFF_N; k++) if (!(seen >> k & 1) && fg_off[k].key != FG_OFF_SHADOW_FILL) return 0;   /* that one the zoom's glass does not carry */
+    return 1;
+}
+/* one word of the app's P line: the value the input has, or is on its way to */
+static int fg_off_told(const char *name, const char *text) {
+    for (unsigned k = 0; k < FG_OFF_N; k++) {
+        double v[5] = {0}; unsigned n = 0; char *end;
+        if (strcmp(fg_off[k].name, name)) continue;
+        for (; n < 5; text = end + 1) { v[n++] = strtod(text, &end); if (end == text) return 0; if (*end != ',') break; }
+        return (n == fg_off[k].n || (fg_off[k].n == 5 && n == 4)) && fg_off_same(&fg_off[k], v);
+    }
+    return !strcmp(name, "src");   /* who made it; not an input */
+}
+static int fg_empty_glass(const fg_hint *g, const char *kva) {
+    if (!g->mat.have || !g->mat.off || g->tinted || g->tintm || g->ktint) return 0;
+    if (!g->highlight || g->lights[0].color[3] != 0 || g->lights[1].color[3] != 0) return 0;   /* no H line: its highlight is not known */
+    return fg_off_now(kva);
+}
+/* fg-empty-end */
 static int fg_style;   /* lab 2 glass phase K: hint "A" line, the app's userInterfaceStyle (1 light, 2 dark, 0 unknown) */
 typedef struct { float x, y, w, h, radius; } fg_vhint;
 static fg_hint fg_hints[24]; static int fg_nhints;
@@ -690,9 +755,10 @@ static void fg_load_hints(uint64_t now) {
             cur->n++;
         } else if (line[0] == 'P' && cur) {
             /* lab 2 glass phase M: "P key=value ..." material inputs of the group above */
-            fg_mat *m = &cur->mat; m->have = 1; m->sat = 1; m->face_op = 1; m->tone = 0; m->clampv = 0;
+            fg_mat *m = &cur->mat; m->have = 1; m->sat = 1; m->face_op = 1; m->tone = 0; m->clampv = 0; m->off = 1;
             for (char *tok = strtok(line + 1, " \n"); tok; tok = strtok(NULL, " \n")) {
                 char *eq = strchr(tok, '='); if (!eq) continue; *eq = 0; const char *v = eq + 1;
+                if (!fg_off_told(tok, v)) m->off = 0;
 #define PF(name, field) if (!strcmp(tok, name)) { m->field = strtof(v, NULL); continue; }
                 PF("BlurRadius", blur) PF("FaceColorMatrixBlack", black) PF("FaceColorMatrixWhite", white) PF("FaceColorMatrixSaturation", sat)
                 PF("FaceOpacity", face_op) PF("InnerRefractionAmount", in_amt) PF("InnerRefractionHeight", in_h) PF("OuterRefractionAmount", out_amt)
@@ -1112,6 +1178,11 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         static int flat_log, flat_nlog;
         if (scale > 1.01f ? flat_nlog++ < 8 : flat_log++ < 16) fprintf(stderr, "frostline-glass-ca flat: coarse=%.0f,%.0f,%.0fx%.0f scale=%.3f hint=%d\n", cx0, cy0, cw, ch, scale, best);
         if (best < 0) return;
+        if (fg_empty_glass(&fg_hints[best], kva)) {
+            static int empty_log;
+            if (empty_log++ < 8) fprintf(stderr, "frostline-glass-ca empty: coarse=%.0f,%.0f,%.0fx%.0f every effect is off, the backdrop stays as it is\n", cx0, cy0, cw, ch);
+            return;
+        }
         float mn = 1e9f;
         for (int q = 0; q < fg_hints[best].n; q++) mn = fminf(mn, fminf(fg_hints[best].sw[q], fg_hints[best].sh[q]));
         H = mn;   /* the geometry height (margins, rim bands) */

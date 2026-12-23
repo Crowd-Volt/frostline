@@ -34,7 +34,7 @@
   "elsewhere": {
    "canon/go": "every package: the Go gate (canon/go/tools/check.py), in the go parts",
    "canon/stack/tools/resident-worker": "canon/stack/tools/tests/test_resident_worker_go.py runs go test there",
-   "canon/stack/tools/goru-worker": "its build.sh runs them, in the go-rest part",
+   "canon/stack/tools/goru-worker": "its build.sh runs them, in the go-jail part",
    "canon/darling/tests": "NOT RUN HERE: each needs a Darling source tree with our patches in it, or a built core and Apple's runtime. A core's build runs them: canon/darling/build_canon3.py runs run_host_probes.sh before it builds, and core_record.py runs run_guest_probes.py and run_dserver_safety_test.sh on what was built",
    "canon/darling/tests/run_dserver_dead_client_test.sh": "RUN BY NOTHING: needs a built arm64 darlingserver, and no build of a core calls it. By hand: run_dserver_dead_client_test.sh DARLINGSERVER",
    "canon/darling/tests/dserver_dead_client_test.c": "RUN BY NOTHING: run_dserver_dead_client_test.sh beside it builds it (see that line)",
