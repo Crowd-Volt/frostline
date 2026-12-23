@@ -538,6 +538,7 @@ def nilaway_args(nilaway, folder):
 def nilaway_step(nilaway, folder, env):
     # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
     # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
+    # MEASURED 2026-12-23: 5.3 GB over this tree with it, so go-rest, which runs it, has a cap of its own (pr_check REST_MEM_MAX).
     run(*nilaway_args(nilaway, folder), cwd=folder, env={**env, 'GOMEMLIMIT': '1800MiB'})
 
 

@@ -2517,6 +2517,9 @@ GATE_MEM_MAX = '5500M'
 # A part that runs suites (PARTS) has a machine of its own, GitHub's with 16 GB. MEASURED 2026-12-23: under MEM_MAX, which five checks
 # share a box by, memory held python-1's jobs back for 130, 184 and 189 s in three runs while CPUs were free.
 PART_MEM_MAX = '6G'
+# go-rest has such a machine too, and runs nilaway. MEASURED 2026-12-23: nilaway takes 5.3 GB (2.0 when GOMEMLIMIT was set for it in check.py),
+# and go-rest held 5.0 GB that the kernel cannot reclaim under GATE_MEM_MAX.
+REST_MEM_MAX = '8G'
 OVERLAP_MEM_MAX = '7G'
 OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
 OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
@@ -2533,7 +2536,7 @@ def go_tools():
 
 def budget_default(argv, env):
     """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: PART_MEM_MAX for a part that runs suites; else
-    MEM_MAX without the Go gate; OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full
+    MEM_MAX without the Go gate; REST_MEM_MAX for go-rest; OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full
     check with it."""
     if PARTS.get(asked_part(argv), ('',))[0] in SUITE_PARTS:
         return PART_MEM_MAX
@@ -2542,6 +2545,8 @@ def budget_default(argv, env):
     plan = go_plan(env, do_lint=True, do_tests=True) if full and (REPO / 'canon/go/tools/check.py').is_file() else None
     if plan is None or plan[0][-1] == 'modules':   # the side modules' lint peaks near 0.4 GiB, nilaway at 0.85 GiB (labctl, 12-08)
         return MEM_MAX
+    if asked_part(argv) == 'go-rest':
+        return REST_MEM_MAX
     if not env.get('FROSTLINE_PR_CHECK_ON_RUNNER'):
         return GATE_MEM_MAX
     try:
@@ -2554,7 +2559,7 @@ def budget_default(argv, env):
 def scratch_default(mem_default):
     """The scratch cap that goes with budget_default's answer: a check with the Go gate gets the larger one, in turn with the
     suites too (go-pins alone passed 1 GB, 2026-12-03)."""
-    return OVERLAP_SCRATCH_MAX if mem_default in (OVERLAP_MEM_MAX, GATE_MEM_MAX) else SCRATCH_MAX
+    return OVERLAP_SCRATCH_MAX if mem_default in (OVERLAP_MEM_MAX, GATE_MEM_MAX, REST_MEM_MAX) else SCRATCH_MAX
 
 
 def overlap_room(headroom):

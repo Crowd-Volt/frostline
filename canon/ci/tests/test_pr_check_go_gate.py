@@ -319,6 +319,11 @@ class Room(Tree):
         self.assertEqual(self.budget(argv=['--part', 'lint']), PC.MEM_MAX)
         self.assertEqual(self.budget(argv=['--part', 'go-race-1']), PC.OVERLAP_MEM_MAX)
         self.assertEqual(PC.scratch_default(PC.PART_MEM_MAX), PC.SCRATCH_MAX)   # nothing it writes grew
+        # nilaway takes 5.3 GB and runs in go-rest: the cap of the other Go parts would leave it none to spare
+        self.assertEqual(self.budget(argv=['--part', 'go-rest']), PC.REST_MEM_MAX)
+        self.assertEqual(self.budget(argv=['--part', 'go-rest'], paths=['README.md']), PC.MEM_MAX)   # it has nothing to run
+        self.assertGreater(PC.size_arg(PC.REST_MEM_MAX), 1.5 * 5.3e9)
+        self.assertEqual(PC.scratch_default(PC.REST_MEM_MAX), PC.OVERLAP_SCRATCH_MAX)
         self.assertGreater(PC.size_arg(PC.PART_MEM_MAX), PC.size_arg(PC.MEM_MAX))
 
     def test_the_side_modules_lint_alone_keeps_the_ordinary_budget(self):
