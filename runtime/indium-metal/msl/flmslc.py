@@ -3326,12 +3326,17 @@ SLEEP_AFTER = 60   # seconds without a request or a compile ahead after which a 
 def _sleep(cache, plugin):
     """An idle service holds 20 MiB for each phone. So it hands its place to the kit's Go helper (frostline-resident
     msl-hold, 1.3 MiB, the same PID), which waits for a request and execs back into `serve ... --woken KEY`. Returns only
-    when that cannot be, and why not. Nothing is carried over: a service with work left does not sleep."""
-    fr = _load_tool('frostline_resident')
-    if fr is None:
-        return 'no helper'
-    return fr.park_box_off() or fr.park('msl-hold', {'cache': os.path.abspath(cache)},
-                                        [sys.executable, '-B', '-I', os.path.abspath(__file__), 'serve', cache, '--plugin', plugin])
+    when that cannot be, and why not: whatever goes wrong here, the service goes on awake. Nothing is carried over: a service
+    with work left does not sleep."""
+    try:
+        fr = _load_tool('frostline_resident')
+        if fr is None:
+            return 'no helper'
+        sys.path.append(os.path.dirname(fr.__file__))   # -I: it reads the kit's other tools when it judges the machine's setting
+        return fr.park_box_off() or fr.park('msl-hold', {'cache': os.path.abspath(cache)},
+                                            [sys.executable, '-B', '-I', os.path.abspath(__file__), 'serve', cache, '--plugin', plugin])
+    except Exception as ex:
+        return f'{type(ex).__name__}: {str(ex)[:200]}'
 
 
 def serve(cache, plugin, woken=None, sleeps=True):

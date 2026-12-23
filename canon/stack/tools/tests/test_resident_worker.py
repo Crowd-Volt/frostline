@@ -952,7 +952,8 @@ class SleepingShaderService(unittest.TestCase):
         self.flmslc = msl / 'flmslc.py'
         text = self.flmslc.read_text()
         self.assertEqual(text.count('SLEEP_AFTER = 60 '), 1)
-        self.flmslc.write_text(text.replace('SLEEP_AFTER = 60 ', 'SLEEP_AFTER = 0.2 '))
+        self.text = text
+        self.sleep_after(0.2)
         self.tools = self.kit / 'stack/tools'
         self.tools.mkdir(parents=True)
         for f in ('frostline_resident.py', 'frostline_watch.py'):
@@ -963,10 +964,16 @@ class SleepingShaderService(unittest.TestCase):
         self.cache.mkdir(mode=0o700)
         self.sent = 0
 
-    def service(self) -> subprocess.Popen[bytes]:
+    def sleep_after(self, seconds: float) -> None:
+        self.flmslc.write_text(self.text.replace('SLEEP_AFTER = 60 ', f'SLEEP_AFTER = {seconds} '))
+
+    def argv(self) -> list[str]:
+        return [sys.executable, '-B', '-I', str(self.flmslc), 'serve', str(self.cache), '--plugin', '/none.so']
+
+    def service(self, *argv: str) -> subprocess.Popen[bytes]:
         env = dict({k: v for k, v in os.environ.items() if k != 'FROSTLINE_HOME'}, FLMSL_CLANG='/bin/false')   # no compiler: only its waits count
-        p = subprocess.Popen([sys.executable, '-B', '-I', str(self.flmslc), 'serve', str(self.cache), '--plugin', '/none.so'],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        with (self.kit / 'flmsl.log').open('ab') as said:
+            p = subprocess.Popen(argv or self.argv(), stdin=subprocess.DEVNULL, stdout=said, stderr=said, env=env, start_new_session=True)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         return p
@@ -983,7 +990,19 @@ class SleepingShaderService(unittest.TestCase):
         return f
 
     def log(self) -> str:
-        return (self.cache / 'serve.log').read_text()
+        log = self.cache / 'serve.log'
+        return log.read_text() if log.exists() else ''
+
+    def starts(self) -> int:
+        return self.log().count('serve pid=')
+
+    def assert_awake(self, p: subprocess.Popen[bytes]) -> None:
+        """P serves a request, and did not sleep before or after it"""
+        f = self.request()
+        self.assertTrue(wait_for(lambda: not f.exists() and 'BADREQ' in self.log(), 30), self.log())
+        time.sleep(0.6)
+        self.assertFalse(self.asleep(p))
+        self.assertEqual((p.poll(), self.starts()), (None, 1), self.log())
 
     def test_it_sleeps_and_every_request_is_served(self) -> None:
         p = self.service()
@@ -1006,13 +1025,13 @@ class SleepingShaderService(unittest.TestCase):
     def test_one_request_wakes_one_of_the_phones_that_share_the_cache(self) -> None:
         ps = [self.service() for _ in range(6)]
         self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 60), 'not all asleep')
-        starts = self.log().count('serve pid=')
+        starts = self.starts()
         f = self.request()
         self.assertTrue(wait_for(lambda: 'BADREQ' in self.log(), 30))
         self.assertFalse(f.exists())
         self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 30))
         # the taker is back within a second on a machine with room; where it is not, one more a second looks after the request
-        self.assertLess(self.log().count('serve pid=') - starts, 4, self.log())
+        self.assertLess(self.starts() - starts, 4, self.log())
         self.assertEqual(self.log().count('BADREQ'), 1)
 
     def test_a_request_is_not_lost_when_the_one_that_took_it_is_stopped(self) -> None:
@@ -1028,20 +1047,99 @@ class SleepingShaderService(unittest.TestCase):
     def test_it_stays_awake_when_it_cannot_sleep(self) -> None:
         (self.tools / 'frostline-resident.sha256').write_text('0' * 64 + '\n')
         p = self.service()
-        self.assertTrue(wait_for(lambda: (self.cache / 'serve.log').exists() and 'AWAKE stays' in self.log(), 60))
+        self.assertTrue(wait_for(lambda: 'AWAKE stays' in self.log(), 60))
         self.assertIn('digest does not match', self.log())
+        self.assert_awake(p)
+        self.assertEqual(self.log().count('AWAKE'), 1)
+
+    def setting(self, word: str) -> None:
+        """the machine's setting for idle devices, a file that is not root's"""
+        resident, setting = self.tools / 'frostline_resident.py', self.kit / 'park'
+        text = resident.read_text()
+        self.assertEqual(text.count("PARK_SETTING = '/etc/frostline/park' "), 1)
+        resident.write_text(text.replace("PARK_SETTING = '/etc/frostline/park' ", f'PARK_SETTING = {str(setting)!r} '))
+        setting.write_text(word)
+        if os.geteuid() == 0:
+            os.chown(setting, 65534, 65534)
+
+    def test_a_question_that_raises_keeps_it_awake(self) -> None:
+        self.setting('on\n')   # whose file it is, a module says that this kit does not have
+        p = self.service()
+        self.assertTrue(wait_for(lambda: 'AWAKE stays' in self.log(), 60), 'the service is gone, or sleeps')
+        self.assertRegex(self.log(), r'AWAKE stays: ModuleNotFoundError: .*frostline_config')
+        self.assert_awake(p)
+
+    def test_it_asks_the_machine_s_setting(self) -> None:
+        self.setting('on\n')
+        shutil.copy2(TOOLS / 'frostline_config.py', self.tools / 'frostline_config.py')
+        trust = self.kit / 'frostline/runtime/ui-runtime-inputs'
+        trust.mkdir(parents=True)
+        shutil.copy2(STACK.parents[1] / 'runtime/ui-runtime-inputs/store_trust.py', trust / 'store_trust.py')
+        p = self.service()
+        self.assertTrue(wait_for(lambda: 'AWAKE stays' in self.log(), 60))
+        self.assertRegex(self.log(), r'AWAKE stays: parking off \(admin: .*is not root-owned')
+        self.assert_awake(p)
+
+    def test_a_helper_that_cannot_wait_gives_the_place_back_for_good(self) -> None:
+        p = self.service(str(self.tools / 'frostline-resident'), 'msl-hold', '--handoff-fd', '99', '--handoff-sha256', '0' * 64, '--', *self.argv())
+        self.assertTrue(wait_for(lambda: self.starts() == 1, 60))
+        self.assertIn('the service stays awake: ', (self.kit / 'flmsl.log').read_text())
+        self.assert_awake(p)
+
+    def test_a_request_that_comes_by_its_rename_alone_wakes_it(self) -> None:
+        self.sleep_after(0.2)
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        (part := self.kit / 'request').write_text('{not json')
+        time.sleep(0.3)
+        part.rename(f := self.cache / 'req' / f'{1:064x}.json')
+        t0 = time.monotonic()
+        self.assertTrue(wait_for(lambda: not self.asleep(p), 30, 0.005))
+        self.assertLess(time.monotonic() - t0, 2.0)   # by the event: the look without one comes every 5 s
+        self.assertTrue(wait_for(lambda: not f.exists(), 30, 0.005))
+
+    def test_a_folder_that_cannot_be_opened_is_said_once(self) -> None:
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        (self.cache / 'req').rename(self.cache / 'req-moved')
+        said = self.kit / 'flmsl.log'
+        self.assertTrue(wait_for(lambda: 'no request can be seen' in said.read_text(), 30))
+        time.sleep(1.2)   # it looks twice a second while it has no watch
+        self.assertEqual(said.read_text().count('no request can be seen'), 1)
+        (self.cache / 'req-moved').rename(self.cache / 'req')
         f = self.request()
-        self.assertTrue(wait_for(lambda: not f.exists() and 'BADREQ' in self.log(), 30))
-        self.assertEqual((p.poll(), self.log().count('AWAKE')), (None, 1))
+        self.assertTrue(wait_for(lambda: not f.exists(), 30))
+
+    def test_a_service_with_requests_or_work_ahead_does_not_sleep(self) -> None:
+        self.sleep_after(2.0)
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.starts() == 1, 60))
+        for _ in range(12):   # 3.6 s, never 2 s without a request
+            f = self.request()
+            self.assertTrue(wait_for(lambda f=f: not f.exists(), 30, 0.005))
+            time.sleep(0.3)
+        self.assertEqual(self.starts(), 1, self.log())
+        self.assertFalse(self.asleep(p))
+
+    def test_what_was_compiled_ahead_is_not_looked_at_again_after_a_sleep(self) -> None:
+        other = self.kit / ('e' * 12)   # the newest other cache of this state, with one request kept
+        other.mkdir(mode=0o700)
+        (other / f'{7:064x}.json').write_text('{not json')
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        self.assertIn('PREWARM 1 requests', self.log())
+        self.assertIn('BADREQ', self.log())   # done before it slept
+        self.request()
+        self.assertTrue(wait_for(lambda: self.starts() == 2 and self.log().count('BADREQ') == 2, 30), self.log())
+        self.assertEqual(self.log().count('PREWARM'), 1)
 
     def test_a_request_that_cannot_be_removed_keeps_it_awake(self) -> None:
         p = self.service()
         self.assertTrue(wait_for(lambda: self.asleep(p), 60))
         (self.cache / 'req' / ('f' * 64 + '.json')).mkdir()   # a guest's trick: it would be woken for it again and again
         self.assertTrue(wait_for(lambda: 'BADREQ ffff' in self.log(), 30), self.log())
-        time.sleep(1.0)
-        self.assertFalse(self.asleep(p))
-        self.assertLessEqual(self.log().count('serve pid='), 2)
+        self.assertFalse(wait_for(lambda: self.asleep(p), 2.5, 0.02), 'it sleeps and is woken again and again')
+        self.assertLessEqual(self.starts(), 2)
 
 
 class ServeResume(unittest.TestCase):

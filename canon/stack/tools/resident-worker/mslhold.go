@@ -19,7 +19,7 @@ import (
 const (
 	mslAwake = 10 * time.Millisecond  // a service that is awake takes a request in this time: then nobody wakes for it
 	mslOther = time.Second            // so long another sleeper's mark holds
-	mslLook  = 30 * time.Second       // a look without an event: an event can be lost, a folder made again
+	mslLook  = 5 * time.Second        // a look without an event (one can be lost, a folder made again): well within the 20 s an app waits
 	mslPoll  = 500 * time.Millisecond // looks without a watch
 	mslBatch = 512                    // names read at a time: a guest may fill the folder, and every request is still found
 	mslMask  = syscall.IN_CREATE | syscall.IN_MOVED_TO | syscall.IN_DELETE_SELF | syscall.IN_MOVE_SELF | inOnlydir
@@ -30,6 +30,7 @@ var mslRequest = regexp.MustCompile(`^([0-9a-f]{64})\.json$`)
 type mslHold struct {
 	req, marks string // CACHE/req (a guest writes it), CACHE/tmp (no guest does)
 	watch      int
+	closed     bool // req cannot be opened, and that is said
 }
 
 func mslHoldMain(args []string) int {
@@ -106,8 +107,13 @@ func (h *mslHold) unwatch() {
 func (h *mslHold) look() (string, time.Duration) {
 	fd, err := openGuestFolder(h.req)
 	if err != nil {
+		if !h.closed {
+			logf("msl-hold: no request can be seen, %s: %v", h.req, err)
+		}
+		h.closed = true
 		return "", mslLook
 	}
+	h.closed = false
 	defer func() { _ = syscall.Close(fd) }()
 	dup, err := syscall.Dup(fd)
 	if err != nil {

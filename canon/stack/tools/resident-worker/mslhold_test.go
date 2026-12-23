@@ -95,3 +95,27 @@ func TestASleeperWithoutRoomForAMarkWakes(t *testing.T) {
 		t.Fatal("nobody would wake")
 	}
 }
+
+// The watch comes before the look: a request that arrives between them is an event, not one that waits for the next look.
+func TestARequestThatComesAtAnyMomentWakesAtOnce(t *testing.T) {
+	for i := range 200 {
+		h, key := mslCache(t), fmt.Sprintf("%064x", i)
+		woken := make(chan string, 1)
+		go func() {
+			k, _ := holdForShader(filepath.Dir(h.req))
+			woken <- k
+		}()
+		wait := time.Duration(i) * 3 * time.Microsecond
+		for t0 := time.Now(); time.Since(t0) < wait; { // (a sleep of microseconds is not to be had)
+		}
+		putFile(t, filepath.Join(h.req, key+".json"))
+		select {
+		case k := <-woken:
+			if k != key {
+				t.Fatalf("woken for %q, want %q", k, key)
+			}
+		case <-time.After(mslLook / 2):
+			t.Fatalf("a request %v after the start waits for the next look", wait)
+		}
+	}
+}
