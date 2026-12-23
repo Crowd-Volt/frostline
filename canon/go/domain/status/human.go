@@ -258,6 +258,9 @@ func statusLines(m Marks, o object) []string {
 		if o.str("profile") == "lean" {
 			lean = ", lean profile"
 		}
+		if o.truthy("navigation") {
+			lean += ", instant navigation"
+		}
 		return []string{m.OK + " Running  (session " + session + dtPart + ", up " + HumanTime(up) + left + lean + ")"}
 	}
 	if o.truthy("app_gone") || o.truthy("server_died") {
