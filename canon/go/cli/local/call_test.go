@@ -668,7 +668,7 @@ func TestTheSwitchLockIsTheInstallers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{`install -o "$1" -g root -m 0644 /dev/null ` + local.SwitchLock + "'", `sh -c "$CORE_HOLD_SH" _ "$ACCOUNT_UID"`} {
+	for _, line := range []string{"lock=" + local.SwitchLock + ";", `chown "$3" "/run/$mine"`, `sh -c "$CORE_HOLD_SH" _ "$$" "$PREFIX" "$ACCOUNT_UID"`} {
 		if !bytes.Contains(installer, []byte(line)) {
 			t.Errorf("install.sh does not make %s for the account whose core it stops: no %s", local.SwitchLock, line)
 		}

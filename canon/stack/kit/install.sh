@@ -831,6 +831,16 @@ open_log() {   # open_log PATH VAR: VAR names a descriptor appending to PATH, a 
   fi
   printf -v "$2" '%s' "$fd"
 }
+# What an installer that was killed left behind goes, about 1 GB each time. No other installer runs beside this one (the install lock), but
+# another `frostline update` may be making its copy right now, before it asks for that lock: a copy goes only when it is over an hour old.
+broken_off_goes() {   # broken_off_goes KITS COPIES
+  local d
+  for d in "$1"/*.partial "$2"/frostline-update.???????? "$2"/frostline-kit.????????; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
+    case "$d" in (*.partial) ;; (*) [ -n "$(find "$d" -maxdepth 0 -mmin +60)" ] || continue ;; esac
+    rm -rf -- "$d" && log "left behind by an install that did not finish, removed: $d"
+  done
+}
 KIT_COPY_DIR=""; PHASE=""; CORE_HELD=0   # on_exit reads them: never a value the caller's environment brought
 trap on_exit EXIT
 WORK=/dev/null; LOGFD=""
@@ -1793,6 +1803,7 @@ if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/fr
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
 [ -z "$FIRST" ] || bad "another account" "$FIRST has Frostline on this machine: an install for $ACCOUNT is refused"
+[ "$MODE" != install ] || broken_off_goes "$KITS" /var/tmp   # before the room is reckoned
 KIT_SHA=""; KIT_VER=""; KIT_DIR=0; KIT_FROM=""; KIT_COPY_DIR=""
 # private_kit_copy TAR: the installer reads the kit archive only from its own copy in a folder of its own (0700), made once: the
 # hash, the member list and the unpack all read that copy. An archive that more accounts than root and the caller can change (it or
@@ -2471,11 +2482,23 @@ fi
 # The core is held for the whole switch by a lock in the name of its account, then stopped, socket included. Both user units carry
 # ConditionPathExists=!/etc/frostline/core-switch.lock and frostline-core refuses to serve while it exists, so no start, by a
 # connection, a dependency or by hand, runs against a half-replaced kit, whether it was running or not. The units step below removes
-# the lock only after the new units are written. A failed install leaves the lock, so the core stays down, across reboots too, until
-# the next install (fail closed). /etc/frostline holds only this lock and the admin's switches (run, ksm, probe-origins).
+# the lock only after the new units are written. The lock counts only while its installer lives: it is a link to a folder in /run that
+# belongs to a unit which ends with this process, however that ends (a kill, a power cut). MEASURED 12-23: a plain file stayed then, and no
+# phone started any more, after a reboot either. Both kits are whole at every moment (KIT_SWITCH_PY on_disk), and until the units are
+# written they name the old one, so the old core comes back. A link that leads nowhere tells `update --rollback` that an update broke off.
+# An active kit without that code (0.2.0) has a core that does not follow the link either: there the unit takes its link away at its end.
+# A plain file is an older installer's: it stays until an install finishes.
+# /etc/frostline holds only this lock and the admin's switches (run, ksm, probe-origins).
 CORE_HOLD_SH='set -e
+lock=/etc/frostline/core-switch.lock; mine=frostline-switch-$1; goes=
+grep -qs "def broke_off_before_the_switch" "$2/stack/tools/frostline_update.py" ||
+  goes="ExecStopPost=/usr/bin/find $lock -maxdepth 0 -lname /run/$mine -delete"
 install -d -o root -g root -m 0755 /etc/frostline
-install -o "$1" -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
+[ -L "$lock" ] || [ ! -e "$lock" ] || exit 0
+systemd-run --quiet --collect --service-type=exec --unit="$mine" -p RuntimeDirectory="$mine" ${goes:+-p "$goes"} \
+  tail -s 0.2 --pid="$1" -f /dev/null
+chown "$3" "/run/$mine"
+ln -sfT "/run/$mine" "$lock.new" && mv -fT "$lock.new" "$lock"'
 # 12-14 (canary lab 9, 4.38.38): a warm start's bgcache up then down had the core start `_cache-kick --retention`, a detached job in the
 # core's own unit (KillMode=process), and the switch stopped the core 0.7 s later: "Unit process 10681 (python3) remains running after
 # unit stopped", the restart refused on that leftover and the switch lock stayed, so the core was down until a reboot. The kit that
@@ -2537,7 +2560,7 @@ core_jobs_settle() {   # 0 once the stopped core's unit holds no process (its ow
 hold_core() {
   local held=0
   [ ! -e /etc/frostline/core-switch.lock ] || held=1   # an earlier install that did not finish: its kit may be half-switched
-  sh -c "$CORE_HOLD_SH" _ "$ACCOUNT_UID" || return 1
+  sh -c "$CORE_HOLD_SH" _ "$$" "$PREFIX" "$ACCOUNT_UID" || return 1
   user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true
   core_jobs_settle && return 0
   if [ "$held" = 1 ]; then core_unit_left held || true; else core_unit_left || true; fi   # what is left, and its recovery

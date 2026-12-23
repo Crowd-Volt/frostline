@@ -975,6 +975,36 @@ def previous_kit(home: str | Path) -> tuple[Path, bool]:
     return Path(str(home) + '.prev'), False
 
 
+SWITCH_LOCK = '/etc/frostline/core-switch.lock'   # install.sh CORE_HOLD_SH: a link that leads nowhere once its installer is gone
+CORE_UNIT = '/etc/systemd/user/frostline-core.service'   # it names the kit's own folder
+
+
+def broke_off_before_the_switch(home: str | Path) -> bool:
+    """an update was killed (a power cut, `kill -9`) while it held the core, and the active kit is still the one the core's unit names"""
+    if not os.path.islink(SWITCH_LOCK) or os.path.exists(SWITCH_LOCK):
+        return False
+    try:
+        return f'={os.path.realpath(home)}/' in Path(CORE_UNIT).read_text()
+    except OSError:
+        return False
+
+
+def killed_copies_go(folder: str = '/var/tmp') -> None:
+    """The archive copies of this account's updates that were killed (about 0.3 GB each) go. One that runs holds its folder's lock; one
+    from before that lock is told by its age."""
+    import shutil
+    for d in Path(folder).glob('frostline-update-????????'):
+        with contextlib.suppress(OSError):
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                st = os.fstat(fd)
+                if st.st_uid == os.geteuid() and time.time() - st.st_mtime > 3600:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(d, ignore_errors=True)
+            finally:
+                os.close(fd)
+
+
 def _account():
     """the account this update is for: the one that runs it (the installer is told it, so it never guesses from sudo)"""
     return subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
@@ -1034,7 +1064,10 @@ def installed_update(a, home):
             raise UpdateError('this install keeps its previous kit as %s.prev (an unversioned kit); install a kit once to move to versioned kits' % home)
         # REVIEW-1430 F4: the active kit's installer re-activates the previous kit's directory (no unpack): it flips PREFIX, prunes
         # what nothing uses and restarts the core. Running devices keep their kit.
-        target = os.path.realpath(prev)
+        target, note = os.path.realpath(prev), None
+        if broke_off_before_the_switch(home):   # MEASURED 12-23: --rollback went to the kit before the active one, two back from the update
+            note = f'the last update broke off before it switched, so {frm} stays; frostline update --rollback once more goes to {to}'
+            target, to = os.path.realpath(home), frm
         argv = ['bash', os.path.join(os.path.realpath(home), 'install/install.sh'), '--yes', '--kit', target, '--keep-prev',
                 '--prefix', str(home), '--user', _account()]
         if getattr(a, 'no_warm', False):
@@ -1053,11 +1086,14 @@ def installed_update(a, home):
             raise UpdateError(f'rollback could not re-activate {target} (see installer output)')
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
-                'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
+                'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev), 'note': note}
     if not a.src:
         raise UpdateError('frostline update --from <tarball> [--sha256 HEX]   (or --rollback / --list)')
+    killed_copies_go()
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))   # 0700, this account's: root reads it through sudo
+    held = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        fcntl.flock(held, fcntl.LOCK_SH)
         archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
         archive_size = archive.stat().st_size
         tar_path = unpack_zstd(archive, work)
@@ -1117,6 +1153,7 @@ def installed_update(a, home):
     finally:
         import shutil
         shutil.rmtree(work, ignore_errors=True)
+        os.close(held)
 
 def installer_failed_message(home, prev, frm, prev_before):
     """canon4.35 (DOGFOOD-4.34 row 15): name PREFIX.prev only when it exists and holds the kit we came from."""
@@ -1207,6 +1244,8 @@ def words(out: dict[str, Any]) -> list[str]:
         return [f"Already on {out.get('to') or 'this kit'}; nothing changed."]
     if cmd == 'rollback':
         lines = [f"Went back to {out.get('to') or out.get('rolled_back_to') or 'the previous kit'}{took}."]
+        if note := out.get('note'):
+            lines = [f'{note[0].upper()}{note[1:]}.']
     elif cmd == 'update' and out.get('to'):
         lines = [f"Updated from {out.get('from') or 'the previous kit'} to {out['to']}{took}.", *after]
     elif cmd == 'list' and 'active_kit' in out:

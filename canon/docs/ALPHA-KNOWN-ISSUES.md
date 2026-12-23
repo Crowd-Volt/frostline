@@ -293,8 +293,9 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
   4.38.12 never removed them.
-- If an update from 4.38.38 or older stops and leaves `/etc/frostline/core-switch.lock`, rerun the installer;
-  starting the socket alone won't bring the core back. Newer installers say so themselves.
+- If an installer of 0.2.0 or older is killed or loses the power, it leaves the plain file `/etc/frostline/core-switch.lock`, and no
+  device starts until the installer has run again; starting the socket alone won't bring the core back. A newer installer's lock is a
+  link that goes with it: the next command works again by itself.
 
 ## What runs in Go, and what is still Python
 

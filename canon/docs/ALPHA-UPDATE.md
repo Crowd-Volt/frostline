@@ -59,7 +59,8 @@ installer that broke off, and prints its own JSON line after the installer's las
 come with the new kit's installer and hold for that update too.
 
 `--rollback` swaps the active and previous kit, then re-runs setup. Like an update, it waits for the shared cache only
-with `--warm`. A second `--rollback` goes forward again.
+with `--warm`. A second `--rollback` goes forward again. After an update that was killed or lost the power before it switched,
+`--rollback` keeps the active kit, puts what is left of that update right, and says so.
 On versioned installs, the rollback target is `/opt/frostline-kits/prev`.
 
 `frostline update` itself lives outside the kit (`/usr/local/lib/frostline/frostline_update.py`, put there by the

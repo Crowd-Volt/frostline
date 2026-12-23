@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -385,7 +386,7 @@ class CoreService(unittest.TestCase):
         # /etc/frostline (root's: the lock and the admin's switches) exists before the lock is made
         self.assertLess(
             hold.index("install -d -o root -g root -m 0755 /etc/frostline"),
-            hold.index(f'install -o "$1" -g root -m 0644 /dev/null {LOCK}'),
+            hold.index('mv -fT "$lock.new" "$lock"'),
         )
         # the lock first, then stopped, socket included, whether it was running or not (no is-active condition)
         stop = shell_function("hold_core")
@@ -403,6 +404,89 @@ class CoreService(unittest.TestCase):
             'doit "Active kit: $PREFIX -> $KITS/$KIT_ID"',
         ):
             self.assertLess(held, pos(later), later)
+
+    def test_the_lock_counts_only_while_its_installer_lives(self) -> None:
+        # MEASURED 12-23: after `kill -9` or a power cut a plain file stayed, and no phone started, after a reboot either
+        with tempfile.TemporaryDirectory() as d:
+            run, lock = Path(d, "run"), Path(d, "etc/core-switch.lock")
+            run.mkdir()
+            unit = Path(d, "systemd-run")
+            unit.write_text(  # what a unit with a RuntimeDirectory does: the folder is there as long as its process
+                "#!/bin/bash\nfor a; do case $a in RuntimeDirectory=*) f=$RUN/${a#*=} ;; --pid=*) p=${a#*=} ;; ExecStopPost=*) e=${a#*=} ;; esac; done\n"
+                'mkdir -- "$f"; (while kill -0 "$p" 2>/dev/null; do sleep 0.05; done; $e; rmdir -- "$f") > /dev/null 2>&1 &\n'
+            )
+            unit.chmod(0o755)
+            code = (
+                code_of("CORE_HOLD_SH")
+                .replace("-o root -g root ", "")
+                .replace("/etc/frostline", f"{d}/etc")
+                .replace("/run/", f"{run}/")
+            )
+            env = {"PATH": f"{d}:{os.environ['PATH']}", "RUN": str(run)}
+            old, new = Path(d, "0.2.0"), Path(d, "new")
+            for kit, code_in_it in (
+                (old, "import os\n"),
+                (new, (KIT.parent / "tools/frostline_update.py").read_text()),
+            ):
+                (kit / "stack/tools").mkdir(parents=True)
+                (kit / "stack/tools/frostline_update.py").write_text(code_in_it)
+            for active in (new, old):
+                installer = self.enterContext(subprocess.Popen(["sleep", "60"]))
+                self.addCleanup(installer.kill)
+                mine = str(os.getuid())
+                hold = ["sh", "-c", code, "_", str(installer.pid), str(active), mine]
+                subprocess.run(hold, env=env, check=True, timeout=20)
+                self.assertTrue(lock.is_symlink() and lock.exists())
+                folder = lock.readlink()
+                installer.kill()
+                installer.wait()
+                end = time.monotonic() + 20
+                while folder.exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertFalse(lock.exists())
+                # `update --rollback` of a kit that knows the link reads there that an update broke off; the core of 0.2.0 does not
+                # follow it (Lstat), so there it goes
+                self.assertEqual(lock.is_symlink(), active is new)
+            # a plain file was left by an older installer: it stays, as before
+            lock.touch()
+            subprocess.run(hold, env=env, check=True, timeout=20)
+            self.assertTrue(lock.is_file() and not lock.is_symlink())
+
+    def test_what_a_killed_installer_left_behind_goes(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            kits, copies = Path(d, "kits"), Path(d, "tmp")
+            names = (
+                (kits / "4.12.0-new.partial", 0, False),
+                (kits / "4.12.0-old", 9999, True),
+                (copies / "frostline-update.AbCdEfGh", 9999, False),
+                (copies / "frostline-kit.AbCdEfGh", 9999, False),
+                (copies / "frostline-update.JustNow1", 0, True),  # another's copy
+                (copies / "frostline-update-account", 9999, True),  # not root's
+            )
+            for path, age, _ in names:
+                (path / "in").mkdir(parents=True)
+                then = time.time() - age
+                os.utime(path, (then, then))
+            link = copies / "frostline-kit.linklink"
+            link.symlink_to(kits / "4.12.0-old")
+            os.utime(link, (1, 1), follow_symlinks=False)
+            script = (
+                'log(){ echo "$*"; }\n'
+                + shell_function("broken_off_goes")
+                + f"broken_off_goes {kits} {copies}\n"
+            )
+            done = subprocess.run(
+                [*BASH, "-euc", script], capture_output=True, text=True, timeout=20
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            for path, _, stays in names:
+                self.assertEqual(path.exists(), stays, path)
+                self.assertEqual(f"removed: {path}\n" in done.stdout, not stays, path)
+            self.assertTrue(link.is_symlink())  # a link is nobody's leftover
+        # under the install lock, before the room is reckoned
+        call = pos('|| broken_off_goes "$KITS" /var/tmp')
+        self.assertLess(pos('if ! flock -n "$install_lock"; then\n    holder='), call)
+        self.assertLess(call, pos('need_gb=0 why_gb=""'))
 
     def test_both_units_and_the_core_refuse_to_start_while_the_lock_exists(
         self,
@@ -1449,10 +1533,11 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "PATH": os.environ["PATH"],
                     "DIR": d,
                     "ACCOUNT": "me",
+                    "PREFIX": "/opt/frostline",
                     "ACCOUNT_UID": str(os.getuid() if uid is None else uid),
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
-                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $1"',
+                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $3"',
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
                 },
                 stdin=subprocess.DEVNULL,

@@ -8,6 +8,7 @@ FROSTLINE_HOME/STATE so the update helpers run without the iOS runtime or a live
 """
 
 from _scratch import scratch_dir
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -352,6 +353,39 @@ class DeviceUpRefusal(unittest.TestCase):
             FU.current_piece = orig
 
 
+class KilledCopies(unittest.TestCase):
+    def test_only_a_killed_updates_copy_goes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            made = {}
+            for name in (
+                "killed01",
+                "young001",
+                "running1",
+                "linked01",
+                "too-long-a-name",
+            ):
+                made[name] = Path(folder, "frostline-update-" + name)
+                if name == "linked01":
+                    Path(folder, "elsewhere").mkdir()
+                    made[name].symlink_to(Path(folder, "elsewhere"))
+                else:
+                    made[name].mkdir()
+                    (made[name] / "kit.tar").write_bytes(b"x")
+                if name != "young001":
+                    os.utime(made[name], (1, 1))
+            running = os.open(made["running1"], os.O_RDONLY)
+            self.addCleanup(os.close, running)
+            fcntl.flock(running, fcntl.LOCK_SH)
+            with unittest.mock.patch.object(FU.os, "geteuid", lambda: os.getuid() + 1):
+                FU.killed_copies_go(folder)
+            self.assertTrue(made["killed01"].is_dir())  # another account's
+            FU.killed_copies_go(folder)
+            left = [name for name, path in made.items() if path.exists()]
+            self.assertEqual(
+                left, ["young001", "running1", "linked01", "too-long-a-name"]
+            )
+
+
 class AtomicSwitch(unittest.TestCase):
     def test_first_switch_points_prev_at_the_old_home(self):
         kit, _ = make_kit("4.30")
@@ -663,6 +697,42 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         )
         # root's own copy of the kit archive is what installs
         self.assertTrue(self.handed[1][4].endswith("/kit.tar"))
+
+    def test_a_rollback_after_an_update_that_never_switched_keeps_the_kit(self) -> None:
+        """MEASURED 12-23: the update was killed before the link moved, and --rollback went to the kit before the active one"""
+        self.answer(0)
+        top = self.home.parent
+        lock, unit = top / "core-switch.lock", top / "frostline-core.service"
+        active, gone = os.path.realpath(self.home), top / "gone"
+        before = os.path.realpath(str(self.home) + "-kits/prev")
+        for leads_to, kit, target in (
+            (gone, active, active),  # broke off, and the units are the active kit's
+            (
+                gone,
+                before,
+                before,
+            ),  # broke off after the link moved: back to the one before
+            (
+                top,
+                active,
+                before,
+            ),  # an installer is at work: it refuses by its own lock
+            (None, active, before),  # nothing broke off
+        ):
+            lock.unlink(missing_ok=True)
+            if leads_to:
+                lock.symlink_to(leads_to)
+            unit.write_text(f"[Service]\nExecStart={kit}/stack/tools/launch.py core\n")
+            self.handed.clear()
+            with (
+                unittest.mock.patch.object(FU, "SWITCH_LOCK", str(lock)),
+                unittest.mock.patch.object(FU, "CORE_UNIT", str(unit)),
+            ):
+                out = self.update(rollback=True)
+            handed = self.handed[0]
+            self.assertEqual(handed[handed.index("--kit") + 1], target)
+            self.assertEqual("broke off" in str(out["note"]), target == active)
+            self.assertEqual("broke off" in FU.words(out)[0], target == active)
 
     def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
         self,
