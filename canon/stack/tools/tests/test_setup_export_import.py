@@ -92,7 +92,8 @@ class ExportImport(unittest.TestCase):
                                                            for n, b in tools.items()})
         self.key = 'test-key'
         self.saved = (dict(S.BUILDS), S.SETUP_DATA)
-        S.BUILDS[self.key] = self.row
+        S.BUILDS[self.key] = self.row   # with its status, as a descriptor gives both
+        S.STATUS[self.key] = 'complete'
         S.SETUP_DATA = setup
         self.files, self.links, self.tools = files, links, tools
         self.bl = str(t / 'base_layer.py')
@@ -120,6 +121,7 @@ class ExportImport(unittest.TestCase):
     def tearDown(self):
         S.BUILDS.clear()
         S.BUILDS.update(self.saved[0])
+        S.STATUS.pop(self.key)
         S.SETUP_DATA = self.saved[1]
         for p in Path(self.t.name).rglob('*'):
             if p.is_dir() and not p.is_symlink():

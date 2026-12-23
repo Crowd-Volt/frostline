@@ -695,9 +695,9 @@ class TheVariant(unittest.TestCase):
         )
 
     def test_only_a_descriptor_an_import_can_use_ships(self) -> None:
-        """io4 M1: the 27.2 descriptor (no fingerprint, so no import) shipped its trampolines file hash, uncounted"""
+        """io4 M1: a descriptor without a fingerprint (no import can use it) shipped its trampolines file hash, uncounted"""
         kept = sorted(p.name for p in (self.stage / "stack/runtimes").glob("*.json"))
-        self.assertNotIn("ios-27.2-24B8117.json", kept)
+        self.assertIn("ios-27.2-24B8117.json", kept)
         self.assertIn("ios-26.5-23F77.json", kept)
         for p in (self.stage / "stack/runtimes").glob("*.json"):
             self.assertTrue(KV.importable(json.loads(p.read_text())), p.name)
@@ -705,6 +705,7 @@ class TheVariant(unittest.TestCase):
         with mock.patch.object(rd, "DESCRIPTOR_DIR", self.stage / "stack/runtimes"):
             self.assertEqual(rd.catalog()["default"], "ios-26.5-23F77")
         d = json.loads((STACK / "runtimes/ios-27.2-24B8117.json").read_text())
+        del d["pins"]["base_layer"]["inventory_sha256"]
         (self.stage / "stack/runtimes/ios-27.2-24B8117.json").write_text(
             json.dumps(KV.descriptor_module(self.stage).strip_download(d))
         )

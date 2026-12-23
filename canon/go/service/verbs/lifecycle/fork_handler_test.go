@@ -10,12 +10,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
 	"frostline/domain/model"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
 	agentsession "frostline/session"
@@ -152,6 +154,11 @@ func (f *forkSaved) CloneLive(_ context.Context, req *ports.LiveClone) (ports.Cl
 
 func (f *forkSaved) DropStages(context.Context) (int, error) {
 	f.w.say("drop stages")
+	return 0, nil
+}
+
+func (f *forkSaved) DropLostStages(context.Context) (int, error) {
+	f.w.say("drop lost stages")
 	return 0, nil
 }
 
@@ -720,6 +727,87 @@ func TestAtStartEndsWhatAnEndedCoreLeft(t *testing.T) {
 	if slices.Contains(w.log, "down phone") {
 		t.Fatalf("a person's device under an old run fork's name was downed: %q", w.log)
 	}
+}
+
+// The look for copies nothing wrote down reads every device's folder: it waits for the core's first up and some minutes more. An up
+// that failed, and one that was refused (which answers without an error, as Up.Handle does), are none.
+func TestTheLookForLostCopiesWaitsForTheFirstUp(t *testing.T) {
+	t.Parallel()
+	w := newForkWorld()
+	failed := errors.New("the core ends")
+	reads := w.reads()
+	refused := reads.refuseLaunch(&service.Request{}, "up", time.Now(), cliFail("no-room", "no room for another device", nil))
+	if refused.Code == 0 {
+		t.Fatalf("a refused up answered with exit code 0: %+v", refused)
+	}
+	reply, answer := service.Reply{}, failed
+	verbs := []service.Native{{Name: "down"}, {Name: "up", Handle: func(context.Context, *service.Request) (service.Reply, error) {
+		return reply, answer
+	}}}
+	h := w.handler(t)
+	h.FirstUp = firstUp(verbs)
+	h.AtStart(t.Context())
+	up := func() {
+		t.Helper()
+		if _, err := verbs[1].Handle(t.Context(), &service.Request{}); !errors.Is(err, answer) {
+			t.Fatal(err)
+		}
+	}
+	up()
+	reply, answer = refused, nil
+	up()
+	time.Sleep(50 * time.Millisecond)
+	w.mu.Lock()
+	early := slices.Contains(w.log, "wait") || slices.Contains(w.log, "drop lost stages")
+	w.mu.Unlock()
+	if early {
+		t.Fatal("the look began before a device was up")
+	}
+	reply = service.Reply{}
+	up()
+	up() // a second up closes nothing again
+	waitFor(t, w, "drop lost stages")
+	if !slices.Equal(w.slept, []time.Duration{lookAfter}) {
+		t.Fatalf("the look waited %v after the first up", w.slept)
+	}
+}
+
+// The family tells its fork of its own up: after the first good answer, and the wait, the look runs.
+func TestTheFamilysFirstUpBeginsTheLookForLostCopies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newForkWorld()
+		ctx, end := context.WithCancel(t.Context())
+		defer end()
+		started := &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: ports.Report{"ok": json.RawMessage(`true`),
+			"already": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}}}
+		reads := w.reads()
+		family := (&Deps{Reads: &reads, Store: &fakeStore{}, Down: &Down{}, Lent: &service.Lent{}, Host: &RuntimeReads{}, Record: &Record{},
+			Runtime: started, Fork: w, Saved: &forkSaved{w: w, fakeSaved: fakeSaved{stores: w.stores}}}).Family()
+		family.Start(ctx)
+		looked := func() bool {
+			synctest.Wait()
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return slices.Contains(w.log, "drop lost stages")
+		}
+		time.Sleep(2 * lookAfter)
+		if looked() {
+			t.Fatal("the look began before a device was up")
+		}
+		i := slices.IndexFunc(family.Verbs, func(v service.Native) bool { return v.Name == "up" })
+		var out statusOut
+		if reply, err := family.Verbs[i].Handle(ctx, memberCall(t, "up", `{"app":"Demo"}`, "", &out, wire.OutputJSON)); err != nil || reply.Code != 0 {
+			t.Fatalf("up answered %+v, %v: %s", reply, err, out.String())
+		}
+		time.Sleep(lookAfter - time.Second)
+		if looked() {
+			t.Fatal("the look began at once")
+		}
+		time.Sleep(2 * time.Second)
+		if !looked() {
+			t.Fatal("no look after the family's first up")
+		}
+	})
 }
 
 func waitFor(t *testing.T, w *forkWorld, line string) {
