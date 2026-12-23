@@ -166,6 +166,9 @@ table says the same. A text counts as the successor of another one when both sta
 
 ## What counts as a change
 
+Every phone starts with a fixed status bar: 9:41, full signal, Wi-Fi and battery. The clock is then the same in both pictures of
+a pair. An iPad's status bar also shows the date, and that stays the real one. The app itself still sees the real time.
+
 Two states are the same when their normalised accessibility trees hash the same. The diff drops the status bar. It replaces
 clock times, dates, weekdays, timestamps, relative times ("5 min ago", a feed's "· 22s"), UUIDs and long hex ids with tokens, plus whatever your
 `ignore` patterns match. It rounds every position to 4 points. A changed label, a new or missing element, and an element

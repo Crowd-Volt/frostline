@@ -234,7 +234,8 @@ run_flow() {   # one side on one device: side()'s words, and on_device()'s
       took[before_$k]=$(since "$t2")
     fi
     t2=$(now)
-    if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" "${up_type[@]}" > "$work/up-$k.json"; then
+    # one clock on every picture (9:41, full bars): a time that differs between before and after is no change of the app
+    if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" --status-bar-941 "${up_type[@]}" > "$work/up-$k.json"; then
       refused=$(grep -o '"message":"[^"]*"' "$work/up-$k.json" | head -1 | cut -d'"' -f4)
       (( try == 2 )) || fail "frostline up for the $s app$on failed: $refused"
       # the first run's bundle is still there: its page shows the step that broke
