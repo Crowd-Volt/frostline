@@ -744,14 +744,15 @@ def _load_xctest(t: Mapping[str, Any], env: dict[str, str], app: Path) -> dict[s
 OWN_DOWN = 'test: the iteration is over'   # why _cmd_test's own `down` says it stops the phone
 # commands that only read: anything else that was done to a phone during a test may be why the test failed
 READS = frozenset(('look', 'uitree', 'scene', 'expect', 'wait', 'logs', 'autopsy', 'status', 'doctor', 'record', 'report', 'net status', 'net probe',
-                   'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device hold', 'device release', 'device ask', 'test'))
+                   'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device release', 'device ask', 'test'))
 MAY_HAVE_LANDED = frozenset(('outcome-unknown', 'timeout', 'device-failed'))   # errors that do not say that nothing reached the phone
 
 
 def done_by_others(run: str | None) -> list[dict[str, Any]]:
     """what somebody else did to the phone while it ran the tests, from the run's record of calls: when, and which command. A command
-    that reached nothing is left out, and so is what a command said: a typed text is nobody's business here. A page that shows the
-    phone is one `live` call for as long as it is open: its row says when it was opened and how many inputs came through it."""
+    that reached nothing is left out, and so is what a command said: a typed text is nobody's business here. Who uses the phone by hand
+    on a page (`frostline view`) takes hold of it first, and again while they do: one row. The page's own call, `live`, ends after the
+    phone, mostly too late for this; when it is there it says how many inputs came."""
     try:
         lines = (Path(run) / 'agent-calls.jsonl').read_text(errors='replace').splitlines() if run else []
     except OSError:
@@ -766,7 +767,9 @@ def done_by_others(run: str | None) -> list[dict[str, Any]]:
             landed = result.get('ok') is not False or result.get('injector') == 'done' or result.get('error') in MAY_HAVE_LANDED
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError):
             continue
-        if verb == 'live':
+        if verb == 'device hold':
+            rows += [{'t': when, 'command': verb}] if landed and verb not in [x['command'] for x in rows] else []
+        elif verb == 'live':
             rows += [{'t': when, 'command': verb, 'inputs': inputs}] if inputs else []
         elif landed and verb not in READS and not verb.startswith('_') and not any(OWN_DOWN in str(x) for x in argv):
             rows.append({'t': when, 'command': verb})
@@ -780,7 +783,8 @@ def others_note(rows: list[dict[str, Any]]) -> str:
         many[x['command']] = many.get(x['command'], 0) + x.get('inputs', 1)
     if not rows:
         return ''
-    said = [f'{n} by hand on a page that shows it' if c == 'live' else f'{n} x {c}' for c, n in many.items()]
+    byhand = {'device hold': 'by hand on a page that shows it', 'live': f"{many.get('live')} inputs on such a page"}
+    said = [byhand.get(c) or f'{n} x {c}' for c, n in many.items()]
     first = min(x['t'] for x in rows)
     return (f"while the tests ran, somebody else used this phone: {', '.join(said[:6])}{' and more' if len(said) > 6 else ''}, "
             f"since {first[11:-1]} UTC. done_by_others in summary.json has each one")

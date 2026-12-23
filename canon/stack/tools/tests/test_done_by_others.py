@@ -71,7 +71,7 @@ class DoneByOthers(unittest.TestCase):
                 row(0, "tap Outside", cmd="tap", ok=False, error="no-session"),
                 row(1, "look", cmd="look", ok=True),
                 row(2, "live", cmd="live", ok=True, frames=40, inputs=0),
-                row(3, "device hold", cmd="device hold", ok=True),
+                row(3, "device release", cmd="device release", ok=True),
                 row(4, "state list", cmd="state list", ok=True),
                 row(70, "down --timeout=300", cmd="down", ok=True).replace(
                     '"--timeout=300"', json.dumps("--why=" + ft.OWN_DOWN)
@@ -83,17 +83,30 @@ class DoneByOthers(unittest.TestCase):
             ([], ""),
         )
 
-    def test_a_page_with_inputs_is_told_and_its_count(self) -> None:
+    def test_a_phone_used_by_hand_on_a_page_is_told(self) -> None:
+        """MEASURED 12-23: the page takes hold of the phone before its first touch; its `live` call ends after the summary is made"""
+        hold = "device hold --seconds=60 --owner=x"
         rows, note = self.said(
-            row(5, "tap Buy", cmd="tap", ok=True),
+            row(3, hold, cmd="device hold", ok=False, error="busy"),
+            row(5, hold, cmd="device hold", ok=True),
+            row(9, "tap Buy", cmd="tap", ok=True),
+            row(35, hold, cmd="device hold", ok=True),
+        )
+        self.assertEqual([x["command"] for x in rows], ["device hold", "tap"])
+        self.assertIn(
+            "used this phone: by hand on a page that shows it, 1 x tap, since 12:00:05 UTC",
+            note,
+        )
+
+    def test_a_pages_own_call_says_how_many_inputs_came(self) -> None:
+        rows, note = self.said(
+            row(5, "device hold", cmd="device hold", ok=True),
             row(2, "live", cmd="live", ok=False, frames=40, inputs=3),
         )
         self.assertEqual(
             rows[1], {"t": "2026-12-23T12:00:02Z", "command": "live", "inputs": 3}
         )
-        self.assertIn(
-            "1 x tap, 3 by hand on a page that shows it, since 12:00:02 UTC", note
-        )
+        self.assertIn("3 inputs on such a page, since 12:00:02 UTC", note)
 
     def test_somebody_elses_down_is_told(self) -> None:
         rows, _ = self.said(row(9, "down --wait", cmd="down", ok=True))
