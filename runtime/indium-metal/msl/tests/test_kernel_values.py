@@ -77,6 +77,11 @@ class KernelValues(unittest.TestCase):
         _, out = self.run_kernel('branches', len(values), 1, pack('i', [(v,) for v in values]), bytes(4 * len(values)))
         self.assertEqual([x for x, in unpack('i', out)], want)
 
+    def test_a_comparison_picks_the_element_of_a_vector(self):
+        rows = [(1.0, 2.0, 0.0), (3.0, 4.0, 1.0), (5.0, 6.0, 0.5), (7.0, 8.0, 0.75)]
+        _, out = self.run_kernel('index_by_a_comparison', len(rows), 1, pack('3f4x', rows), bytes(16 * len(rows)))
+        self.assertEqual(unpack('3f4x', out), [(b, a, 9.0) if z > 0.5 else (a, 9.0, b) for a, b, z in rows])
+
     def test_a_matrix_is_stored_by_columns(self):
         columns, v, s = ((1, 2, 3), (4, 5, 6), (7, 8, 10)), (2, -1, 0.5), 4
         data = b''.join(struct.pack('<3f4x', *c) for c in columns) + struct.pack('<3f4x', *v) + struct.pack('<f12x', s)
