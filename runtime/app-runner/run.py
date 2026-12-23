@@ -4097,7 +4097,8 @@ class TimePage:
     WARDEN = r'''
         import fcntl, json, os, struct, sys, time
         page, ctl, wait, note = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-        fcntl.flock(wait, fcntl.LOCK_EX)   # returns once the runner's own lock is gone: its exit, SIGKILL, the OOM killer, or its close()
+        if wait >= 0:   # -1: flock(1) has waited, and holds it
+            fcntl.flock(wait, fcntl.LOCK_EX)   # returns once the runner's own lock is gone: its exit, SIGKILL, the OOM killer, or its close()
         out = {}
         def pw(fd, data, off):
             if os.pwrite(fd, data, off) != len(data):
@@ -4140,7 +4141,9 @@ class TimePage:
         """review of #1284 (finding 2): a small host process (its own session, so a group kill of the runner spares it) that blocks
         on the page's owner lock. When the runner is gone (the lock is the liveness signal: the kernel drops it however the runner
         ends) it puts a held or pending clock back to live time at the live scale and hands DisplayHost's parked link and the input
-        gate back, then notes it in CONTROL/frostline-time-page.warden.json. On a normal end it finds nothing held and exits."""
+        gate back, then notes it in CONTROL/frostline-time-page.warden.json. On a normal end it finds nothing held and exits.
+        It waits for the phone's whole life, so flock(1) waits (0.1 MiB) and starts the Python part (3.8 MiB) once it has the lock."""
+        import shutil
         import subprocess
         import sys
         import textwrap
@@ -4149,9 +4152,11 @@ class TimePage:
                 return self.warden
             wait = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
             ctl = -1 if self.ctl_fd is None else self.ctl_fd
+            flock = shutil.which('flock', path='/usr/bin:/bin')
             try:
                 self.warden = subprocess.Popen(
-                    [sys.executable, '-I', '-S', '-c', textwrap.dedent(self.WARDEN), str(self.fd), str(ctl), str(wait), str(note_dir or '')],
+                    [*([flock, '--exclusive', f'/proc/self/fd/{wait}'] if flock else []),
+                     sys.executable, '-I', '-S', '-c', textwrap.dedent(self.WARDEN), str(self.fd), str(ctl), str(-1 if flock else wait), str(note_dir or '')],
                     pass_fds=tuple(x for x in (self.fd, ctl, wait) if x >= 0), close_fds=True, start_new_session=True,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             finally:

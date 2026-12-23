@@ -254,6 +254,24 @@ time.sleep(120)
         finally:
             os.close(fd)
 
+    def test_without_flock_the_python_part_waits_itself(self) -> None:
+        with mock.patch('shutil.which', return_value=None):
+            page = TimePage(self.path.with_name('n.page'), 2, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
+            page.open_step_control()
+            w = page.start_warden(self.note)
+        self.assertIn(b'fcntl.flock', Path(f'/proc/{w.pid}/cmdline').read_bytes())
+        time.sleep(0.2)
+        self.assertIsNone(w.poll())
+        page.close()
+        self.assertEqual(w.wait(5), 0)
+
+    def test_the_wait_costs_a_tenth_of_a_python(self) -> None:
+        _, warden = self.runner()
+        time.sleep(0.3)   # its exec
+        self.assertEqual(Path(f'/proc/{warden}/comm').read_text().strip(), 'flock')
+        text = Path(f'/proc/{warden}/smaps_rollup').read_text()
+        self.assertLess(sum(int(line.split()[1]) for line in text.splitlines() if line.startswith('Private_')), 1024)
+
     def test_the_lock_is_held_while_the_runner_lives_and_the_warden_never_holds_it(self):
         import fcntl
         p, warden = self.runner()
