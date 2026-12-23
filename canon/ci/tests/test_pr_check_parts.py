@@ -167,7 +167,7 @@ class PythonParts(unittest.TestCase):
             self.assertEqual(got, want)
 
     def test_a_suite_with_a_part_of_its_own_is_in_that_part_alone(self):
-        self.assertEqual({k for k, _, _ in PC.PARTS.values()}, {'lint', 'go-rest', 'go-pins', 'go-race', *PC.SUITE_PARTS})
+        self.assertEqual({k for k, _, _ in PC.PARTS.values()}, {'lint', 'go-rest', 'go-jail', 'go-pins', 'go-race', *PC.SUITE_PARTS})
         for kind, suite in PC.OWN_PART.items():
             self.assertIn(suite, PC.SUITES)
             self.assertEqual(PC.part_suites(kind, PC.SUITES), [suite])
