@@ -45,6 +45,12 @@
     "digest": "836250af3e5ecaea68354e74601e52d58f36e50ee0a1f01eeabc5c56bfbdd448"
    }
   },
+  "canon/stack/kit/xct-fixtures/build.py": {
+   "version": {
+    "count": 1,
+    "digest": "ee192cf1a436ea9835880a72bcd0ccc68ecfbcb5be5cc4c172eb4d57854df292"
+   }
+  },
   "canon/stack/runner/launch.py": {
    "offset": {
     "count": 2,

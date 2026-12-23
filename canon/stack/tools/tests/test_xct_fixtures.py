@@ -4,6 +4,7 @@ here: its products are ones `frostline test` reads as a logic, a hosted and a UI
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import sys
 import tempfile
@@ -13,6 +14,9 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 FIXTURES = TOOLS.parent / "kit/xct-fixtures"
 sys.path.insert(0, str(TOOLS))
+os.environ.setdefault(
+    "FROSTLINE_HOME", str(TOOLS)
+)  # frostline_test asks for an installed kit when it is imported
 import frostline_test  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
