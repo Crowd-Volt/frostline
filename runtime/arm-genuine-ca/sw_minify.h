@@ -26,11 +26,20 @@
  * showed nothing at all). 28 is the six-tap one of the same family (DownsampleState::downsample6); no capture asks for it.
  * Here 27, 28 and 29 take function 1's case: the span sampler above already filters the step's footprint, which is what
  * those taps approximate. The case table is found through scanline's own adrp/add (pinned) and checked before the write:
- * 1 holds 0 (its case is the adr target) and 27 to 29 hold the no-draw case of functions 30..51. */
+ * 1 holds 0 (its case is the adr target) and 27 to 29 hold the no-draw case of functions 30..51.
+ *
+ * Bent content. Function 44 is Apple's displacementMap filter (CA::OGL::DisplacementMapFilter::texture_function returns it): a layer's
+ * content on unit 0, moved about by a map on unit 1. scanline has no case for it either. MEASURED (iOS 26.5, a glass tab bar): while the
+ * drop moves from tab to tab, the chosen icon and its word are a portal inside _UILiquidLensView, in a layer with this filter, and the
+ * plain ones are cut away under the drop (destOut). All 29 draws of a tab change came to nothing, so the drop was empty until it rested,
+ * 0.77 s after the tap. At rest the content is drawn as any other.
+ * Here 44 takes function 1's case too: the content is drawn STRAIGHT. The map is not read, so it is not bent at the drop's rim, as Apple's
+ * GPU renderer bends it. Off with FROSTLINE_SW_BENT=0. */
 #ifndef FROSTLINE_SW_MINIFY_H
 #define FROSTLINE_SW_MINIFY_H
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -193,10 +202,11 @@ CVMIN_ROW(0) CVMIN_ROW(1) CVMIN_ROW(2) CVMIN_ROW(3) CVMIN_ROW(4) CVMIN_ROW(5) CV
 static const cvmin_fn cvmin_wrap[CVMIN_ROWS][16] = {CVMIN_PTRS(0), CVMIN_PTRS(1), CVMIN_PTRS(2), CVMIN_PTRS(3), CVMIN_PTRS(4), CVMIN_PTRS(5), CVMIN_PTRS(6), CVMIN_PTRS(7), CVMIN_PTRS(8), CVMIN_PTRS(9)};
 enum { CVMIN_SHRINK_FIRST = 27, CVMIN_SHRINK_LAST = 29 };   /* the downsample functions, which take function 1's case */
 enum { CVMIN_NOOP_FIRST = 30, CVMIN_NOOP_LAST = 51 };   /* functions whose case draws nothing (their spans are dropped) */
+enum { CVMIN_BENT = 44 };   /* displacementMap, one of these: drawn straight by cvmin_bent_install */
 /* scanline's case table (halfword word offsets) and the address they count from (the adr), through the pinned adrp/add/adr;
- * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 27 to 29 hold it too, or 1's
- * once cvmin_cases_install has run. 51 (0x33) keeps the no-draw entry: sw_vibrant.h sends 0x33 to its own case before the
- * table is read. */
+ * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 27 to 29 hold it too; 27 to 29 and
+ * 44 may hold 1's instead, once cvmin_cases_install has run (sw_vibrant.h reads the table after it). 51 (0x33) keeps the no-draw
+ * entry: sw_vibrant.h sends 0x33 to its own case before the table is read. */
 static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t *base_out) {
     const fl_anchor_row *at = FL_ANCHOR(cvmin_cases, qcBase);
     if (!at) { fprintf(stderr, "frostline-sw-minify cases refused: no scanline anchor for this QuartzCore LC_UUID\n"); return EPROTO; }
@@ -210,7 +220,7 @@ static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t 
     uint16_t noop = cases[CVMIN_NOOP_FIRST - 1];
     int ok = cases[0] == 0 && noop != 0;
     for (int f = CVMIN_SHRINK_FIRST; ok && f <= CVMIN_SHRINK_LAST; f++) ok = cases[f - 1] == noop || cases[f - 1] == cases[0];
-    for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop;
+    for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop || (f == CVMIN_BENT && cases[f - 1] == cases[0]);
     if (!ok) {
         fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 27=%u 28=%u 29=%u)\n", cases[0], cases[26], cases[27], cases[28]);
         return EPROTO;
@@ -219,8 +229,22 @@ static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t 
     *base_out = (uintptr_t)&w[2] + (uintptr_t)adr;
     return 0;
 }
-/* scanline's function cases: 27 to 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
- * installs it beside the table swap). The table is data, one halfword a function, so the write needs no word alignment. */
+/* 44 (displacementMap) runs function 1's case: its content straight instead of nothing. cases: the table cvmin_case_table has
+ * checked; 44 must still hold the no-draw case, or nothing is written. Its own answer: 27 to 29 stay installed without it. */
+static int cvmin_bent_install(uint16_t *cases) {
+    const char *off = getenv("FROSTLINE_SW_BENT");   /* the runner forwards it (run.py ROLLBACK_SWITCHES) */
+    if (off && !strcmp(off, "0")) { fprintf(stderr, "frostline-sw-bent off (FROSTLINE_SW_BENT=0)\n"); return 0; }
+    if (cases[0] != 0 || cases[CVMIN_BENT - 1] != cases[CVMIN_NOOP_FIRST - 1]) {
+        fprintf(stderr, "frostline-sw-bent refused: function 44 has a case (1=%u 44=%u)\n", cases[0], cases[CVMIN_BENT - 1]);
+        return EPROTO;
+    }
+    int e = dh_code_write((uintptr_t)&cases[CVMIN_BENT - 1], &cases[0], sizeof cases[0]);
+    if (e) { fprintf(stderr, "frostline-sw-bent: write failed (%d)\n", e); return e; }
+    fprintf(stderr, "MEASURED frostline-sw-bent installed (SW draws displacementMap's content, function 44, unbent)\n");
+    return 0;
+}
+/* scanline's function cases: 27 to 29 (downsample) run function 1's (texture) instead of drawing nothing, and 44 as said above
+ * (genuine_ca_output.m installs it beside the table swap). The table is data, one halfword a function: no write needs word alignment. */
 static int cvmin_cases_install(const void *qcBase) {
     uint16_t *cases; uintptr_t base;
     if (cvmin_case_table(qcBase, &cases, &base)) return EPROTO;
@@ -229,7 +253,7 @@ static int cvmin_cases_install(const void *qcBase) {
     int e = dh_code_write((uintptr_t)&cases[CVMIN_SHRINK_FIRST - 1], texture, sizeof texture);
     if (e) { fprintf(stderr, "frostline-sw-minify cases: write failed (%d)\n", e); return e; }
     fprintf(stderr, "MEASURED frostline-sw-minify cases installed (SW draws downsample functions 27 to 29 as texture)\n");
-    return 0;
+    return cvmin_bent_install(cases);
 }
 static int cvmin_install(const void *qcBase) {
     struct dh_img qc;
