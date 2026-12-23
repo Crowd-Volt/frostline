@@ -2020,8 +2020,20 @@ case "$hide" in
   *) bad "proc hiding" "/proc is mounted hidepid=$hide: it hides this kit's own steps from $ACCOUNT's core, which refuses them (setup, up, look, record and down fail): sudo mount --options-source=mtab -o remount,hidepid=invisible /proc and use hidepid=invisible on the /proc line in /etc/fstab, or (not for ptraceable) add $ACCOUNT to the mount's gid= group and restart its user manager (it then sees every process)" ;;
 esac
 ps=$(getconf PAGESIZE); [ "$ps" = 4096 ] && ok "page size" "$ps" || bad "page size" "$ps (needs 4 KiB pages; 16K/64K kernels can't run Darling arm64)"
-ncpu=$(nproc --all)
-if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"
+# cpus_allowed CGROUPS PROC-CGROUP N: how many of N CPUs a limit (cpu.max) of this process's group or of one above it leaves, rounded down.
+# A container that was given two of 32 CPUs shows all 32. `frostline doctor` has the same row (frostline_cgroup.py cpus_allowed).
+cpus_allowed() {
+  local top=$1 n=$3 g q p; g=$(sed -n 's/^0:://p' "$2" 2>/dev/null); case $g in *..*) g= ;; esac; g=$top${g%/}
+  while :; do
+    q= p=; { read -r q p < "$g/cpu.max"; } 2>/dev/null || true
+    case $q/$p in *[!0-9/]*|/*|*/|*/0*) ;; *) [ "$((q / p))" -ge "$n" ] || n=$((q / p)) ;; esac
+    [ "$g" != "$top" ] || break; g=${g%/*}
+  done
+  echo "$n"
+}
+ncpu=$(nproc --all); mcpu=$(cpus_allowed /sys/fs/cgroup /proc/self/cgroup "$ncpu")
+if [ "$ncpu" -ge 2 ] && [ "$mcpu" -lt "$ncpu" ] && [ "$mcpu" -lt 4 ]; then warn "cpus" "$mcpu of the $ncpu this machine shows, a CPU limit (works; launches are faster with 4+)"
+elif [ "$ncpu" -ge 4 ]; then ok "cpus" "$mcpu"
 elif [ "$ncpu" -ge 2 ]; then warn "cpus" "$ncpu (works; launches are faster with 4+)"
 else bad "cpus" "$ncpu (needs 2 or more)"; fi
 # canon4.37.9 (setup 5): the machine floors, in this one block. frostline_hostcheck.py carries the same two memory numbers and
