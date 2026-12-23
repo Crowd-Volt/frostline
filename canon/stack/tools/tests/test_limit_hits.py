@@ -63,6 +63,13 @@ class Record(unittest.TestCase):
         self.assertTrue(text.startswith('NOT STARTED lsd: guest-confinement-setup failed (Linux error 77)'), text)
         self.assertIn('no such service', text)
 
+    def test_a_refused_mach_message_call_says_who_waits(self) -> None:   # D387: mach_traps.c msg2_refused
+        with (self.app / 'stderr.log').open('a') as f:
+            f.write(line('mach-msg2-refused', 1, pid=91, proc='SampleApp', value=0x107004b0a, limit=0, real='none', action='refused'))
+        got = {e['name']: e for e in FRU.run_limits(self.run, self.app)}['mach-msg2-refused']
+        self.assertEqual((got['hit'], got['proc'], got['value']), (True, 'SampleApp', 0x107004b0a))
+        self.assertIn('whoever waits for it waits on', FRU.limit_text(got))
+
     def test_build_logs_do_not_crowd_out_the_app_log(self):   # MEASURED on the test VM: a record holds over 100 *-compile.stderr
         for i in range(150):
             (self.app / ('a%03d-compile.stderr' % i)).write_text('warning\n')
