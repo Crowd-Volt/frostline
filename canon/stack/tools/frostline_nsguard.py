@@ -138,7 +138,7 @@ def hide(lc, uid, home, state):
     # slave, not private: the device's view/prefix mounts made in the account's namespace arrive here; nothing mounted here goes back
     check_errno(lc.mount(b'none', b'/', None, MS_REC | MS_SLAVE, None), 'mount --make-rslave /')
     hidden = []
-    for kind, base, parts, owner in hide_list(uid, home, state):
+    for _kind, base, parts, owner in hide_list(uid, home, state):
         mandatory = (base == state and len(parts) == 1 and parts[0] in MANDATORY_STATE_HIDES)
         fd = open_target(base, parts, owner, True, mandatory=mandatory)
         if fd is None:
