@@ -52,8 +52,9 @@ func (m *memRuns) FlowRun(_ context.Context, id ports.FlowRunID) (doc, tree []by
 }
 
 // flowTar is a flow folder as the front sends it: states.yaml (parityFlow) and a file beside it.
-func flowTar(t *testing.T) []byte {
-	text := parityFlow
+func flowTar(t *testing.T) []byte { t.Helper(); return tarOfFlow(t, parityFlow) }
+
+func tarOfFlow(t *testing.T, text string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := tar.NewWriter(&buf)

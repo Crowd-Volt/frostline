@@ -4,9 +4,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"time"
 
+	"frostline/api/wire"
+	"frostline/domain/flowplan"
+	"frostline/domain/lifecycle"
+	"frostline/schema"
 	"frostline/service"
 )
 
@@ -70,10 +75,75 @@ func (h *Up) outdated(rec *atStateRecord) (why, own string) {
 	if there := bundleOf(now.Info); there != app.Bundle {
 		return "", ownCopySaid(&app, there)
 	}
-	if !now.At.After(time.UnixMicro(int64(rec.Up * 1e6))) {
+	if !now.At.After(time.UnixMicro(int64(rec.Up*1e6))) || app.Signature != "" && h.Add.Store.Signature(app.Path) == app.Signature {
 		return "", ""
 	}
 	return appName(app.Path) + " was filed again since it was launched", ""
+}
+
+// takeFiled looks whether a device that was up already runs another build of its app than the one that is filed now: whoever built and added
+// that one wants to see it at the state. A flow that starts the app anew anyway gets it, as by `relaunch --app`: taken, the app was just
+// started. Else the device keeps its build, as somebody may be in the middle of something. Never silently (reached.newer_build).
+func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.Plan, step int, took *reached) (taken bool, f *service.Failure) {
+	device := string(c.Device)
+	r := h.read(ctx, device)
+	if r == nil || h.Add == nil || h.Add.Store == nil {
+		return false, nil
+	}
+	own := recordedBuild(r.doc)
+	if !own.filedIn(h.AppsDir) || own.Signature == "" {
+		return false, nil
+	}
+	now := h.Add.Store.HoldFiled(own.Path)
+	if now == nil {
+		return false, nil
+	}
+	defer letGo(now)
+	filed := h.Add.Store.Signature(own.Path)
+	if bundleOf(now.Info) != own.Bundle || filed == "" || filed == own.Signature {
+		return false, nil
+	}
+	name, _ := relOf(h.AppsDir, own.Path)
+	runs := device + " runs build " + shortSignature(own.Signature) + " of " + name + ", and " + shortSignature(filed) + " is filed now"
+	if step < 1 || plan.Steps[0].Cmd != "launchApp" || h.State.Relaunch == nil {
+		took.NewerBuild = runs + "; to start that one: frostline --device " + device + " relaunch --app " + lifecycle.ShellQuote(name)
+		return false, nil
+	}
+	own.Filed = now.Build
+	f = h.State.relaunch(startingOwn(ctx, &own), c, name)
+	switch {
+	case f == nil:
+		took.NewerBuild = device + " ran build " + shortSignature(own.Signature) + " of " + name + "; started " + shortSignature(filed) + ", which is filed now"
+		return true, nil
+	case f.Class == service.ClassUsage || f.Class == service.ClassUnsupported || f.Public() == "metal-mismatch": // refused before anything was touched
+		took.NewerBuild = runs + ", which this device cannot be given (" + f.Message + "); to start that one: frostline --device " + device +
+			" down, then this up again"
+		return false, nil
+	}
+	return false, cliFail("launch-failed", "build "+shortSignature(filed)+" of "+name+", which is filed now, did not start on "+device+": "+f.Message,
+		map[string]any{"device": device, "next": cmp.Or(f.Next, "frostline --device "+device+" look")})
+}
+
+// relaunch is `relaunch --app` of the caller's device with the build that ctx names.
+func (u *UpState) relaunch(ctx context.Context, c *service.Request, app string) *service.Failure {
+	raw, err := json.Marshal(&schema.RelaunchArgs{App: &app})
+	var args service.Args
+	if err == nil {
+		args, err = u.DecodeRelaunch(raw)
+	}
+	if err != nil {
+		return failureOf(err)
+	}
+	inner := *c // its answer comes back as the reply's result: this call answers once, with reached
+	inner.Args, inner.Reply, inner.Stdout, inner.InputFile = args, wire.ReplyTyped, io.Discard, nil
+	reply, err := u.Relaunch(ctx, &inner)
+	if err != nil {
+		return failureOf(err)
+	}
+	if reply.Err != nil {
+		return service.FailureOf("relaunch", reply.Err)
+	}
+	return nil
 }
 
 // otherBuild says that app, which the device runs, is not the build the run ran on; "" when it is, or when either is not known.

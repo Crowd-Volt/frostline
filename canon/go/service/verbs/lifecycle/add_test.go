@@ -28,6 +28,7 @@ type fakeStore struct {
 	same       map[string]*ports.AppAdded
 	copies     map[string]string          // the launches' copies: folder to receipt
 	now        map[string]*ports.AppAdded // what is filed at a path
+	sig        string                     // and its signature
 	let        []string                   // and those a launch held and let go
 	noShared   *ports.AppError
 	installErr error
@@ -60,6 +61,7 @@ func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bo
 	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
 }
 func (s *fakeStore) HoldFiled(path string) *ports.AppAdded { return s.now[path] }
+func (s *fakeStore) Signature(string) string               { return s.sig }
 
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
