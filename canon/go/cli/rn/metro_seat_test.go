@@ -306,6 +306,9 @@ func TestAProjectInAFolderWithASpaceOrAnAccent(t *testing.T) {
 			latin = append(latin, byte(letter)) //nolint:gosec // a letter past one byte is no case of the older Expo
 		}
 		headers := []string{(&url.URL{Path: env.Cwd}).EscapedPath()}
+		if name == "a%20b" || name == "100% mine" {
+			headers = append(headers, env.Cwd) // as it is: what looks like a URL's %20 is the name
+		}
 		if name != "日本" {
 			headers = append(headers, string(latin))
 		}
