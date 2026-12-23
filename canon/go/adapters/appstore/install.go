@@ -250,7 +250,7 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	if err != nil {
 		return nil, err
 	}
-	if targetErr := s.checkTarget(st.app, info); targetErr != nil {
+	if targetErr := s.checkTarget(st.app, info, p.Runtime); targetErr != nil {
 		return nil, targetErr
 	}
 	if sigErr := checkSignatures(st.app); sigErr != nil {

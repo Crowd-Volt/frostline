@@ -119,6 +119,53 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 	}
 }
 
+// An `up --runtime` files an app that needs that runtime, and only that one: the default still refuses it, at the install and when it
+// is filed already.
+func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
+	const its = "ios-27.2-24B8117-arm64"
+	for name, c := range map[string]struct { //nolint:govet // a test table
+		minos   uint32
+		runtime string
+		refused string
+	}{
+		"for 27.2 on 27.2":                 {v(27, 2), its, ""},
+		"for 17 on 27.2":                   {v(17, 0), its, ""},
+		"for 28 on 27.2":                   {v(28, 0), its, "Demo.app is built for iOS 28.0 or later; --runtime chose iOS 27.2."},
+		"for 27.2 on the default":          {v(27, 2), "", "Demo.app is built for iOS 27.2 or later; this Frostline runs iOS 26.5."},
+		"a runtime this state never holds": {v(27, 2), "ios-99.0-99Z99-arm64", ""}, // up refused it before; nothing is known here
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			write(t, filepath.Join(s.State, "machine.json"), optIn("k", "k"))
+			st, err := stage(t, s, tarOf(t, []entry{{name: "Info.plist", body: plistXML},
+				{name: "Demo", body: string(thinImage(cpuARM64, platformIOSSim, c.minos, v(27, 2))), mode: 0o755}}), "Demo.app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime})
+			if c.refused != "" {
+				if e := refusal(t, err); e.Class != "usage" || e.What != c.refused {
+					t.Fatalf("got %+v, want %q", e, c.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if e := s.CheckRuns("Demo", c.runtime); e != nil {
+				t.Fatalf("filed and then refused: %+v", e)
+			}
+			if e := s.CheckRuns("Demo", ""); (e != nil) != (c.minos > v(26, 5)) {
+				t.Fatalf("on the default: %+v", e)
+			}
+		})
+	}
+	if e := testStore(t).CheckRuns("Nothing", ""); e != nil {
+		t.Fatalf("an app that is not there: %+v", e)
+	}
+}
+
 func TestPackedVersions(t *testing.T) {
 	for in, want := range map[string]uint32{"26.5": v(26, 5), "26.5.1": v(26, 5) | 1, "27.0": v(27, 0), "18.4": v(18, 4)} {
 		if got, ok := packedVersion(in); !ok || got != want {

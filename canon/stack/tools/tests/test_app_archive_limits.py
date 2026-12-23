@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_human as H
+import frostline_core as F  # before the client, which puts an installed kit's folder first
 import frostline_client as C
 
 
@@ -56,3 +57,50 @@ class RegistryNames(unittest.TestCase):
                 for name in ("demo", "bob/Demo", "../apps/Demo", "Broken", ""):
                     with self.subTest(name=name), self.assertRaises(AssertionError):
                         H.resolve_registry_app(cfg, name)
+
+    def test_settings_is_the_app_of_the_runtime_asked_for(self) -> None:
+        import json
+        import plistlib
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            record = {}
+            for key in ("default", "later", "bare"):
+                app = top / key / "RuntimeRoot" / H.SETTINGS_APP
+                app.mkdir(parents=True)
+                if key != "bare":
+                    (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": key}))
+                record[key] = {"runtime_base": {"path": str(top / key)}}
+            (top / "machine.json").write_text(
+                json.dumps(record["default"] | {"runtimes": {k: record[k] for k in ("later", "bare")}})
+            )
+            cfg = SimpleNamespace(state=top, cache=top)
+            for runtime, want in ((None, "default"), ("later", "later")):
+                for resolve in (H.resolve_registry_app, lambda c, n, r: H.resolve_app(c, n, runtime=r)):
+                    self.assertEqual(resolve(cfg, "settings", runtime), str(top / want / "RuntimeRoot" / H.SETTINGS_APP))
+            fallback = top / "runtimes" / H._runtimes().default_setup_key() / "RuntimeRoot" / H.SETTINGS_APP
+            fallback.mkdir(parents=True)
+            (fallback / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "default"}))
+            for runtime in ("bare", "never set up"):  # never another runtime's app in its place
+                self.assertIsNone(H.resolve_registry_app(cfg, "settings", runtime))
+
+
+class TheRuntimeOfTheCall(unittest.TestCase):
+    def test_the_asked_runtime_or_the_devices_own_is_handed_to_the_lookup(self) -> None:
+        from types import SimpleNamespace
+
+        key = "ios-99.0-99Z99-arm64"
+        for variant, want in (("lean+runtime." + key, key), ("lean", None), (None, None)):
+            self.assertEqual(F._session_runtime({"variant": variant}), want)
+        self.assertIsNone(F._session_runtime(None))
+        up, relaunch = SimpleNamespace(runtime=key), SimpleNamespace()
+        with patch.object(F.H, "resolve_app", return_value="x") as resolve:
+            for args, want in (((up, "settings"), key), ((relaunch, "settings", key), key), ((relaunch, "settings"), None)):
+                F._resolve_caller_app(*args)
+                self.assertEqual(resolve.call_args.kwargs, {"runtime": want})
+        for route in ("up", "relaunch"):
+            up._core_registry_app = route
+            with patch.object(F.H, "resolve_registry_app", return_value="x") as resolve:
+                F._resolve_caller_app(up, "settings")
+                self.assertEqual(resolve.call_args.args[1:], ("settings", key))

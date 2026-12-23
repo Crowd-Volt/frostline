@@ -126,11 +126,14 @@ def connect_host():
     return socket.gethostname()
 
 
-def runtime_layer(cfg):
+def runtime_layer(cfg, runtime: str | None = None):
+    """The sealed files of the default runtime, or of the one this state derived beside it under the setup key RUNTIME; never another's."""
     try:
         m = json.loads((cfg.state / 'machine.json').read_text())
-        return Path(m['runtime_base']['path'])
+        return Path((m['runtimes'][runtime] if runtime else m)['runtime_base']['path'])
     except (OSError, ValueError, KeyError):
+        if runtime:
+            return None
         try:
             key = _runtimes().default_setup_key()
         except SystemExit:
@@ -231,25 +234,25 @@ def norm(s):
     return re.sub(r'[^0-9a-z]+', '', s.casefold())
 
 
-def resolve_app(cfg, name, *, check_path=None):
+def resolve_app(cfg, name, *, check_path=None, runtime: str | None = None):
     """Resolve a literal .app or a registry name. Check filesystem results at the point they are selected."""
     p = Path(name).expanduser()
     if p.suffix == '.app' and p.is_dir():
         path = str(p.resolve())
         return check_path(path) if check_path is not None else path
-    return resolve_registry_app(cfg, name)
+    return resolve_registry_app(cfg, name, runtime)
 
 
-def resolve_registry_app(cfg, name):
+def resolve_registry_app(cfg, name, runtime: str | None = None):
     """NAME among what the registry itself holds for this caller, never a path on disk: the runtime's Settings app, the caller's own apps,
     the shared ones, an exact OWNER/NAME. A result of this function is the registry's answer for the caller; any other path resolve_app
-    returns came from the file system."""
+    returns came from the file system. RUNTIME is the setup key of an iOS runtime other than the default: then its own Settings app."""
     system_app = {
         'settings': SETTINGS_APP, 'preferences': SETTINGS_APP, 'iossettings': SETTINGS_APP,
         'safari': SAFARI_APP,
     }.get(norm(name))
     if system_app is not None:
-        layer = runtime_layer(cfg)
+        layer = runtime_layer(cfg, runtime)
         if layer and (layer / 'RuntimeRoot' / system_app / 'Info.plist').is_file():
             return str(layer / 'RuntimeRoot' / system_app)
         return None

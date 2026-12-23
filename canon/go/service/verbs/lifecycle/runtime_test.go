@@ -10,6 +10,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/service"
 )
 
@@ -122,5 +123,93 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 	// the fold runs on the runtime it needs
 	if _, obj, boot := runtimeUp(t, &reads, `{"target":"Demo","runtime":"99.0","device_type":"Fold"}`); boot.spec == nil || *boot.spec.Runtime != "ios-99.0-99Z99-arm64" {
 		t.Fatalf("fold on 99.0: %v", obj)
+	}
+}
+
+const later = "ios-99.0-99Z99-arm64" // the setup key of the opt-in runtime kitRuntimes has derived
+
+// An app that an `up --runtime` of a later iOS filed is refused by a launch on the default one, by its name as by its folder, with the
+// words of the install, before anything starts.
+func TestAnAppOfALaterIOSRunsOnlyThere(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args string
+		boot bool
+	}{
+		{`{"target":"New","runtime":"99.0"}`, true},
+		{`{"target":"New"}`, false},
+		{`{"target":"New.app","runtime":"26.5"}`, false},
+		{`{"target":"Old"}`, true},
+		{`{"target":"Old","runtime":"99.0"}`, true},
+		{`{"target":"new thing"}`, true}, // a loose name is the launch's to read
+	} {
+		store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"New": {}, "Old": {}}, needs: map[string]string{"New": later}}
+		boot := &specRecorder{}
+		var out strings.Builder
+		up := &Up{Runtime: boot, Add: (&addHarness{store: store}).handler(), Reads: Reads{Runtimes: kitRuntimes, Types: kitTypes}}
+		if _, err := up.Handle(t.Context(), requiresUp(t, tc.args, &out)); err != nil {
+			t.Fatal(err)
+		}
+		if (boot.spec != nil) != tc.boot {
+			t.Fatalf("%s: booted %v: %s", tc.args, boot.spec != nil, out.String())
+		}
+		if !tc.boot && !(strings.Contains(out.String(), "New needs "+later) && strings.Contains(out.String(), "it is too new") &&
+			strings.Contains(out.String(), "a lower target")) {
+			t.Fatalf("%s: %s", tc.args, out.String())
+		}
+	}
+}
+
+// The folder a launch sends is measured against the runtime of that launch, also when the same build is filed already.
+func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
+	key := later
+	for name, tc := range map[string]struct { //nolint:govet // a test table
+		spec    ports.BootSpec
+		filed   bool
+		refused bool
+	}{
+		"new, on the runtime asked":             {ports.BootSpec{Runtime: &key}, false, false},
+		"new, on the default":                   {ports.BootSpec{}, false, false}, // the install itself refuses it (adapters/appstore)
+		"filed already, on the runtime asked":   {ports.BootSpec{Runtime: &key}, true, false},
+		"filed already, on the default runtime": {ports.BootSpec{}, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeStore{needs: map[string]string{"Probe": later}}
+			if tc.filed {
+				store.same = map[string]*ports.AppAdded{"Probe": {Path: "/state/apps/Probe.app"}}
+			}
+			h := &addHarness{store: store}
+			c, _ := folderCall(t, 4<<20)
+			filed, failed := h.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &tc.spec, "/x/Probe.app", "")
+			if (failed != nil) != tc.refused || (filed == nil) != tc.refused {
+				t.Fatalf("%+v %+v", filed, failed)
+			}
+			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "a lower target") {
+				t.Fatalf("%+v", failed)
+			}
+			if !tc.filed && (store.plan == nil || store.plan.Runtime != deref(tc.spec.Runtime)) {
+				t.Fatalf("installed with %+v", store.plan)
+			}
+		})
+	}
+}
+
+// A relaunch brings its app to the runtime the device runs.
+func TestARelaunchIsForTheRuntimeOfItsDevice(t *testing.T) {
+	t.Parallel()
+	for doc, want := range map[string]string{
+		`{"id":"s1","variant":"lean+webgl+runtime.` + later + `"}`: later,
+		`{"id":"s1","variant":"lean+webgl"}`:                       "",
+		`{"id":"s1"}`:                                              "",
+		`{`:                                                        "",
+		"":                                                         "",
+	} {
+		h := &Relaunch{Down: &Down{Sessions: appRecord{doc: doc}}}
+		if got := deref(h.runningOn(t.Context(), "")); got != want {
+			t.Fatalf("%s: %q, want %q", doc, got, want)
+		}
+	}
+	if got := (&Relaunch{}).runningOn(t.Context(), "a"); got != nil {
+		t.Fatalf("without sessions: %q", *got)
 	}
 }

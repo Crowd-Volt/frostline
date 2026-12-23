@@ -387,6 +387,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			return refuse(failed), nil
 		}
 	}
+	if f := h.runsThere(deref(args.Target), deref(spec.Runtime)); f != nil {
+		return h.refuseLaunch(c, "up", started, f), nil
+	}
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
 	if h.ups.wasCancelled(pending) {
 		return refuse(stoppedBeforeLaunch()), nil
@@ -759,7 +762,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	mark := ups.restarting(tgt.Device) // from here a `down` of the device calls a restart off
 	defer ups.restarted(mark, nil)
 	file := func() *service.Failure {
-		upload := ports.BootSpec{App: args.App}
+		upload := ports.BootSpec{App: args.App, Runtime: h.runningOn(ctx, tgt.Device)}
 		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
 		if failed == nil {
 			spec.AppPath, spec.AppBuild = filed.Path, filed.Build
@@ -876,18 +879,59 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	defer func() { _ = staged.Close() }()
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
+		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime)); refusal != nil { // for a later iOS than this launch's
+			return nil, uploadFailure(refusal)
+		}
 		return same, nil
 	}
 	if exists && h.Store.AddedVia(rel) != "upload" { // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
 		return nil, cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
 			map[string]any{"next": "frostline app add " + lifecycle.ShellQuote(selected) + "   (replace it with this build), then the same up again; or rename the .app bundle"})
 	}
-	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload"})
+	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime)})
 	if err != nil {
 		return nil, uploadFailure(err)
 	}
 	_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID)}) // the LaunchServices prep, not the warm-up launch
 	return added, nil
+}
+
+// runsThere refuses the registry app the call names exactly when the chosen runtime (a setup key, "" the default one) cannot load it:
+// an `up --runtime` of a later iOS filed it. A name `up` resolves loosely is left to the launch.
+func (h *Up) runsThere(target, runtime string) *service.Failure {
+	name := strings.TrimSuffix(target, ".app")
+	if h.Add == nil || h.Add.Store == nil || name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+		return nil
+	}
+	if _, found := h.Add.Store.Existing(name); !found {
+		return nil
+	}
+	refusal := h.Add.Store.CheckRuns(name, runtime)
+	if refusal == nil {
+		return nil
+	}
+	return cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+}
+
+// runningOn is the setup key of the runtime the device's session runs, nil for the default one or no session: a relaunch brings its
+// app to that runtime.
+func (h *Relaunch) runningOn(ctx context.Context, device string) *string {
+	if h.Down == nil || h.Down.Sessions == nil {
+		return nil
+	}
+	raw, found, err := h.Down.Sessions.Get(ctx, cmp.Or(device, soloKey))
+	var session struct {
+		Variant string `json:"variant"`
+	}
+	if err != nil || !found || json.Unmarshal(raw, &session) != nil {
+		return nil
+	}
+	for _, tok := range variantTokens(session.Variant) {
+		if key, ok := strings.CutPrefix(tok, "runtime."); ok {
+			return &key
+		}
+	}
+	return nil
 }
 
 // uploadFailure is an error of the install as the launch says it: the refusal of the caller's app in its class, else a
