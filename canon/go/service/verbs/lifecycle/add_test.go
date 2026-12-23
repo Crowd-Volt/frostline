@@ -494,7 +494,7 @@ type warmSpecs []ports.WarmSpec
 
 func (w *warmSpecs) WarmApp(_ context.Context, _ ports.RunAs, spec *ports.WarmSpec) (ports.Report, error) {
 	*w = append(*w, *spec)
-	return nil, nil
+	return ports.Report{}, nil
 }
 
 // An app that is filed with the word has a localhost of its own in each launch that filing it brings, also when its build was there already
