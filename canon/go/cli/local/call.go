@@ -54,7 +54,11 @@ type Client struct {
 	Booted func() time.Time
 	// AfterBoot tells an `up` that waits if a boot is the reason: it gives the reason only then.
 	AfterBoot func(ctx context.Context) bool
-	Socket    string
+	// Ended says why the core is not there when it ended with an error, "" when it did not (nil: not asked).
+	Ended func(ctx context.Context) string
+	// Failed says why the core ended with an error after since, "" when it did not (nil: not asked). A call asks it while it waits.
+	Failed func(since time.Time) string
+	Socket string
 	// Switch is the lock an installer holds the core down with while it puts another kit in ("" is none): a call that meets it waits
 	// for the new core (afterSwitch), as the kit is in after some seconds.
 	Switch string
@@ -107,7 +111,7 @@ func (c Client) dial(ctx context.Context, said io.Writer, interrupts <-chan os.S
 	if since, held := switching(c.Switch); held {
 		return c.afterSwitch(ctx, since, said, interrupts)
 	}
-	return nil, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
+	return nil, c.ended(ctx, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit))
 }
 
 // afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
@@ -162,7 +166,7 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
 func DefaultClient() Client {
-	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted, AfterBoot: AfterBoot}
+	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted, AfterBoot: AfterBoot, Ended: CoreEnded, Failed: coreFailed}
 }
 
 // booted is when the kernel started, the zero time when it does not say. In a container that is the host's start: a lock from before the
@@ -209,7 +213,9 @@ func firstStart(ctx context.Context, up time.Duration) bool {
 func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	said, heard := c.sayWaiting(ctx, call, streams.Stderr)
+	said, answered := c.sayWaiting(ctx, call, streams.Stderr)
+	silent := c.sayFailures(ctx, said, failLook)
+	heard := func(core bool) { silent(); answered(core) }
 	defer heard(false)
 	socket, err := c.dial(ctx, said, interrupts)
 	if err != nil {
@@ -251,21 +257,27 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 		if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			return wire.Exit{}, fmt.Errorf("send Frostline call: %w", err)
 		}
-		return c.whole(receive(ctx, conn, streams, artifacts, heard))
+		exit, cut := receive(ctx, conn, streams, artifacts, heard)
+		return exit, c.whole(ctx, cut)
 	}
 	go pumpInput(done, streams.Stdin, send, conn)
-	return c.whole(receive(ctx, conn, streams, artifacts, heard))
+	exit, err := receive(ctx, conn, streams, artifacts, heard)
+	return exit, c.whole(ctx, err)
 }
 
 // errCut is a connection that ended before the call's exit frame.
 var errCut = errors.New("call ended before exit")
 
-// whole names the reason when an installer stopped the core under a call that ran.
-func (c Client) whole(exit wire.Exit, err error) (wire.Exit, error) {
-	if _, held := switching(c.Switch); held && errors.Is(err, errCut) {
-		return exit, fmt.Errorf("an update of Frostline cut this command off in the middle. Look at what it did already, then run it again: it waits for the new kit (%w)", err)
+// whole names the reason when an installer stopped the core under a call that ran, or when the core ended with an error: systemd holds
+// the socket, so a call reaches a core that does not start as well, and is cut when systemd gives up.
+func (c Client) whole(ctx context.Context, err error) error {
+	if !errors.Is(err, errCut) {
+		return err
 	}
-	return exit, err
+	if _, held := switching(c.Switch); held {
+		return fmt.Errorf("an update of Frostline cut this command off in the middle. Look at what it did already, then run it again: it waits for the new kit (%w)", err)
+	}
+	return c.ended(ctx, err)
 }
 
 func watchInterrupts(done <-chan struct{}, interrupts <-chan os.Signal, send func(wire.Frame, ...*os.File) error, conn *wire.Conn, cancel context.CancelCauseFunc) {

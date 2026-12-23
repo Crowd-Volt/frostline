@@ -500,6 +500,9 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 			}
 			return app.remoteFailure(verb, parsed.JSON, err)
 		}
+		if ended := local.Refusal(verb, err); ended != nil && ended.Write(app.stdout, app.stderr, parsed.JSON) == nil {
+			return ended.Exit
+		}
 		return writeFailure(app.stderr, err)
 	}
 	if carried != nil {

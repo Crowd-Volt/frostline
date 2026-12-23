@@ -33,6 +33,7 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/domain/principal"
+	"frostline/internal/lastwords"
 	"frostline/internal/sampler"
 	"frostline/schema"
 	"frostline/service"
@@ -57,12 +58,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR]")
 		os.Exit(2)
 	}
-	if err := workspace.ProtectProcess(); err != nil {
-		fmt.Fprintln(os.Stderr, "frostline-core:", err)
-		os.Exit(1)
+	err := workspace.ProtectProcess()
+	if err == nil {
+		err = serve(os.Args[2:])
 	}
-	if err := serve(os.Args[2:]); err != nil {
-		fmt.Fprintln(os.Stderr, "frostline-core:", err)
+	if err != nil {
+		lastwords.Leave(os.Stderr, err)
 		os.Exit(1)
 	}
 }
