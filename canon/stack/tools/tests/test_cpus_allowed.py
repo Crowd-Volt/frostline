@@ -1,5 +1,5 @@
-"""How many CPUs the tools count on: not those the machine shows, but those a limit of the container (cpu.max) leaves. One function for
-the Python tools, one in the installer, the same answers; the Go core's own is adapters/hostfacts."""
+"""How many CPUs the tools count on: not those the machine shows, but those a limit leaves, on the container (cpu.max, a list of CPUs) or on
+the phones' own group. One function for the Python tools, one in the installer, the same answers; the Go core's own is adapters/hostfacts."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import frostline_cgroup as cgroup  # noqa: E402
+import frostline_config as config  # noqa: E402
 import frostline_hostcheck as hostcheck  # noqa: E402
 
 INSTALL = HERE.parents[1] / "kit/install.sh"
@@ -56,11 +57,40 @@ class Allowed(unittest.TestCase):
                 top, proc = self.group(name, limits, own)
                 info = top.parent / "mountinfo"
                 info.write_text(f"30 24 0:26 / {top} rw - cgroup2 cgroup2 rw\n")
-                with mock.patch.object(
-                    cgroup.os, "sched_getaffinity", return_value=set(range(8))
+                with (
+                    mock.patch.object(cgroup.os, "cpu_count", return_value=8),
+                    mock.patch.object(
+                        cgroup.os, "sched_getaffinity", return_value=set(range(8))
+                    ),
                 ):
                     self.assertEqual(
                         cgroup.cpus_allowed(str(proc), str(info)), (want, 8)
+                    )
+
+    def test_a_limit_on_the_phones_or_a_list_of_cpus_counts_too(self) -> None:
+        for name, limits, cpuset, runs_on, want in (
+            ("nobody limits", {}, "0-7", 8, 8),
+            ("the phones' slice", {"b": "300000 100000"}, "0-7", 8, 3),
+            ("a list for the phones", {}, "0-1,5", 8, 3),
+            ("one CPU for the phones", {}, "3", 8, 1),
+            ("a list for this process", {}, "0-7", 2, 2),
+            ("the least of all", {"b": "150000 100000"}, "0-3", 6, 1.5),
+            ("an empty list", {}, "", 8, 8),
+            ("a list that is none", {}, "all", 8, 8),
+        ):
+            with self.subTest(name):
+                top, proc = self.group(name, limits, "/a")
+                (top / "b/cpuset.cpus.effective").write_text(cpuset + "\n")
+                info = top.parent / "mountinfo"
+                info.write_text(f"30 24 0:26 / {top} rw - cgroup2 cgroup2 rw\n")
+                with (
+                    mock.patch.object(cgroup.os, "cpu_count", return_value=8),
+                    mock.patch.object(
+                        cgroup.os, "sched_getaffinity", return_value=set(range(runs_on))
+                    ),
+                ):
+                    self.assertEqual(
+                        cgroup.cpus_allowed(str(proc), str(info), top / "b"), (want, 8)
                     )
 
     def test_the_installer_counts_the_same(self) -> None:
@@ -92,6 +122,56 @@ class Allowed(unittest.TestCase):
                     (0, str(int(want))),
                     done.stderr,
                 )
+
+    def test_the_installers_row_and_last_line_say_what_the_function_says(self) -> None:
+        text = INSTALL.read_text()
+        row = re.search(
+            r'^ncpu=\$\(nproc --all\).*?^else bad "cpus"[^\n]*\n', text, re.M | re.S
+        )
+        assert row, "install.sh has no row about the CPUs"
+        ready = re.search(r'^\[ "\$FAIL" = 0 \] && echo .*CPUs.*$', text, re.M)
+        assert ready, "install.sh does not say that the machine is ready"
+        (self.tmp / "nproc").write_text(
+            '#!/bin/sh\n[ "$1" = --all ] && echo 32 && exit; echo "${OMP_NUM_THREADS:-6}"\n'
+        )
+        (self.tmp / "nproc").chmod(0o755)
+        script = (
+            'ok() { echo "ok $*"; }; warn() { echo "warn $*"; }; bad() { echo "bad $*"; }\n'
+            'cpus_allowed() { echo "asked of $3" >&2; echo "$LEAVES"; }\n'
+            + row[0]
+            + "FAIL=0 G= D= N= OKM= PRETTY_NAME= kv= mem= free_gb=\n"
+            + ready[0]
+        )
+        for leaves, said in (
+            ("2", "warn cpus 2 of the 32 this machine shows"),
+            ("1", "warn cpus 1 of the 32 this machine shows"),
+            ("6", "ok cpus 6"),
+        ):
+            with self.subTest(leaves):
+                done = subprocess.run(
+                    ["bash", "--norc", "-euo", "pipefail", "-c", script],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env={
+                        "PATH": f"{self.tmp}:{os.environ['PATH']}",
+                        "LEAVES": leaves,
+                        "OMP_NUM_THREADS": "1",
+                    },
+                )
+                self.assertEqual((done.returncode, done.stderr), (0, "asked of 6\n"))
+                self.assertTrue(done.stdout.startswith(said), done.stdout)
+                self.assertIn(f" {leaves} CPUs", done.stdout)
+
+    def test_doctor_asks_for_the_phones_own_group(self) -> None:
+        with (
+            mock.patch.object(config, "_unit_cgroup_dir", return_value=self.tmp),
+            mock.patch.object(cgroup, "cpus_allowed", return_value=(3.0, 32)) as asked,
+        ):
+            row = hostcheck.cpus_check()
+        asked.assert_called_once_with(phones=self.tmp)
+        self.assertIn("3 of the 32 this machine shows", row["saw"])
 
     def test_doctor_says_a_limit_and_refuses_no_machine_for_it(self) -> None:
         for may, shown, status, saw in (

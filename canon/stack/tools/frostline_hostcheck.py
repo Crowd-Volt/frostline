@@ -82,11 +82,12 @@ KERNEL_FLOORS = {'fs.inotify.max_user_watches': 262144, 'fs.inotify.max_user_ins
 
 
 def cpus_check() -> dict[str, Any]:
-    """the CPUs the phones may use: those a limit of the container leaves, when it has one"""
+    """the CPUs the phones may use: those that a limit leaves, on the container or on the phones' own group, when there is one"""
     import frostline_cgroup
-    cpus, runs_on = frostline_cgroup.cpus_allowed()
-    return _check('cpus', 'ok' if cpus >= 4 else 'warn' if runs_on >= 2 else 'fail',   # a limit makes it slow, not impossible
-                  f'{cpus:.4g} usable' + (f' (a CPU limit: {cpus:.4g} of the {runs_on} this machine shows)' if cpus < runs_on else ''),
+    import frostline_config as FC
+    cpus, shown = frostline_cgroup.cpus_allowed(phones=FC._unit_cgroup_dir())
+    return _check('cpus', 'ok' if cpus >= 4 else 'warn' if shown >= 2 else 'fail',   # a limit makes it slow, not impossible
+                  f'{cpus:.4g} usable' + (f' (a CPU limit: {cpus:.4g} of the {shown} this machine shows)' if cpus < shown else ''),
                   None if cpus >= 4 else 'works on 2-3, but launches are faster with 4 or more')
 
 
