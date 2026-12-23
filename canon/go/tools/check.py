@@ -189,13 +189,14 @@ class Steps:
         self.failed = threading.Event()
         self.lock = threading.Lock()
 
-    def __call__(self, *args, env, capture=False, cwd=None, tee=False):
+    def __call__(self, *args, env, capture=False, cwd=None, tee=False, events=None):
         """Run one step. `capture`: return its output and print it only on a failure. `tee`: print it as a buffered step does
-        (in one block when it ends) and return it too."""
+        (in one block when it ends) and return it too. `events`: a `go test` step, run with -json: what it says goes to EVENTS by
+        the line, and the text EVENTS returns is printed and returned."""
         if Path(str(args[0])).name == 'golangci-lint' and args[1:2] == ('run',) and not self.failed.is_set():
             with self.lint_lock(env, " ".join(map(str, args))):
                 return self.step(args[0], 'run', '--allow-parallel-runners', *args[2:], env=env, capture=capture, cwd=cwd, tee=tee)
-        return self.step(*args, env=env, capture=capture, cwd=cwd, tee=tee)
+        return self.step(*args, env=env, capture=capture, cwd=cwd, tee=tee, events=events)
 
     @contextlib.contextmanager
     def lint_lock(self, env, line):
@@ -225,20 +226,22 @@ class Steps:
                 time.sleep(LOCK_POLL_S)
             yield
 
-    def step(self, *args, env, capture=False, cwd=None, tee=False):
+    def step(self, *args, env, capture=False, cwd=None, tee=False, events=None):
         line = " ".join(map(str, args)) + (f' (in {cwd})' if cwd else '')
         if self.failed.is_set():
             raise Skipped(line)
         self.say(f'Go gate: {line}\n')
         t0 = time.monotonic()
-        keep = self.buffered or tee
+        keep = self.buffered or tee or events
+        if events:
+            args = (*args[:2], '-json', *args[2:])
         with tempfile.TemporaryFile(mode='w+', errors='replace') as log:
             out = subprocess.PIPE if capture else log if keep else None
             result = subprocess.run(args, cwd=cwd or ROOT, env=env, stdout=out,
                                     stderr=subprocess.STDOUT if keep and not capture else None, text=True,
                                     errors='replace')
             log.seek(0)
-            text = log.read()
+            text = events(log) if events else log.read()
         if result.returncode:
             self.failed.set()
             if capture:
@@ -294,11 +297,12 @@ TREE_READER = re.compile(r'"go/(?:parser|ast|build|token)"|golang\.org/x/tools/g
 OUTSIDE_READER = re.compile(r'"\.\./\.\.|"\.\.",\s*"\.\."|"python3"|kitRoot\(')
 
 
-def race_packages(named, listing, root=None):
+def race_packages(named, listing, root=None, tree_readers=True):
     """-> the import paths the race run takes for FROSTLINE_GO_RACE_DIRS=NAMED over `go list -f RACE_LIST ./...`, or None for all of
     them: each named package; every package that imports one whose non-test files changed, at any depth (the reverse of
-    `go list -deps`, tests' imports included); the packages whose tests read the Go tree; with `outside`, those whose tests read
-    outside canon/go or start python3. A named folder that is no package (moved, or not built here) means all."""
+    `go list -deps`, tests' imports included); the packages whose tests read the Go tree (TREE_READERS; any Go change takes those);
+    with `outside`, those whose tests read outside canon/go or start python3. A named folder that is no package (moved, or not built
+    here) means all."""
     if not named.strip():
         return None
     root = Path(root or ROOT).resolve()
@@ -327,7 +331,8 @@ def race_packages(named, listing, root=None):
             if importer not in chosen:
                 chosen.add(importer)
                 grow.append(importer)
-    chosen |= {path for path, text in texts.items() if TREE_READER.search(text)}
+    if tree_readers:
+        chosen |= {path for path, text in texts.items() if TREE_READER.search(text)}
     return sorted(chosen)
 
 
@@ -565,6 +570,79 @@ def lint_modules(lint, cache, host, env):
             nilaway_step(install_nilaway(cache, host, env), folder, goru_env)
 
 
+# A Go test that starts the real Code Mode worker finds it by this variable (and its probe binary by ..._PROBE), and skips where nothing
+# sets it. Until 2026-12-23 no part of the check did, so 20 tests ran nowhere, and no line said so: the jail lane sets it now.
+WORKER = 'FROSTLINE_TEST_GORU'
+TEST_MARK = re.compile(r'=== (?:RUN|PAUSE|CONT|NAME) |\s*--- (?:PASS|SKIP): |PASS$')
+WORKER_MISSING = re.compile(r'requires (?:a built|a pinned) frostline-goru worker|requires the goru-worker test binary')
+
+
+def worker_tests(root=None):
+    """-> {package: its tests that start the real worker}: those that read WORKER, by themselves or through a function of their package's tests"""
+    root, folders, found = Path(root or ROOT), {}, {}
+    for path in sorted(root.rglob('*_test.go')):
+        if 'vendor' not in path.relative_to(root).parts:
+            folders.setdefault(path.parent, []).append(path.read_text(errors='replace'))
+    for folder, texts in folders.items():
+        if not any(f'"{WORKER}' in text for text in texts):
+            continue
+        bodies = {m[1]: part for text in texts for part in re.split(r'^(?=func )', text, flags=re.M)
+                  if (m := re.match(r'func (?:\([^)]*\) )?(\w+)', part))}
+        reach = {name for name, body in bodies.items() if f'"{WORKER}' in body}
+        while more := {name for name, body in bodies.items() if name not in reach and not reach.isdisjoint(re.findall(r'\b\w+(?=\()', body))}:
+            reach |= more
+        found['frostline/' + folder.relative_to(root).as_posix()] = sorted(name for name in reach if re.match(r'Test(?![a-z])', name))
+    return found
+
+
+def read_events(lines):
+    """`go test -json` -> (what `go test` alone prints of it, {(package, test): the words it skipped with}, the (package, test)s that ended).
+    A package that failed, or never ended, shows all it said but the marks of the tests: Go books a race report to whichever test it heard
+    last, one that passed too."""
+    shown, heard, last, skipped, ended = [], {}, {}, {}, set()
+    for line in lines:
+        try:
+            event = json.loads(line)
+            action, package, test = event['Action'], event.get('Package', ''), event.get('Test')
+        except (ValueError, KeyError, TypeError, AttributeError):
+            shown.append(line)   # go's own words
+            continue
+        if action == 'build-output':
+            shown.append(event['Output'])
+        elif action == 'output':
+            heard.setdefault(package, []).append(event['Output'])
+            if told := re.match(r'\s+\S+\.go:\d+: (.*)', event['Output']):
+                last[package, test] = told[1].strip()
+        elif action in ('pass', 'fail', 'skip') and test is None:
+            said = heard.pop(package, [])
+            shown += [w for w in said if not TEST_MARK.match(w)] if action == 'fail' else [w for w in said if re.match(r'(?:ok  |\?   )\t', w)]
+        elif action in ('pass', 'fail', 'skip'):
+            ended.add((package, test))
+            if action == 'skip':
+                skipped[package, test] = last.get((package, test), 'no words')
+    for said in heard.values():   # a test binary that died or ran out of time
+        shown += [w for w in said if not TEST_MARK.match(w)]
+    return ''.join(shown), skipped, ended
+
+
+def go_test(*args, env, what):
+    """`go test ARGS` as run() prints it, then how many tests of WHAT skipped and why, as pr_check says it of the Python parts
+    -> (its text, {(package, test): the words it skipped with}, the (package, test)s that ended)"""
+    skipped, ended = {}, set()
+
+    def events(lines):
+        text, skips, ends = read_events(lines)
+        skipped.update(skips)
+        ended.update(ends)
+        counts = {}
+        for why in skips.values():
+            why = re.sub(r'/[^\s,;:]+|\d+', '…', why)[:140]   # (a path or a number is no reason of its own)
+            counts[why] = counts.get(why, 0) + 1
+        whys = '; '.join(f'{n} x {why}' for why, n in sorted(counts.items(), key=lambda x: (-x[1], x[0])))
+        return f'{text}Go gate: skips: {len(skips)} of {len(ends)} tests of {what} did not run{": " * bool(whys)}{whys}\n'
+    return run('go', 'test', *args, env=env, tee=True, events=events), skipped, ended
+
+
 # Tests that skip on purpose: each runs only as the child of another test, which carries the assertion.
 GORU_CHILD_TESTS = {'TestCloseInheritedHelper', 'TestContainHelper', 'TestPtracePeerHelper'}
 
@@ -660,16 +738,43 @@ def check(mode, paths=()):
         # The Code Mode jail's own suite (seccomp table, Landlock and privilege layers, hostile-script corpus) built and run by the
         # worker's build.sh on this runner's architecture. It fails when it cannot run: a missing tool, a kernel without Landlock
         # and a skipped test are failures here, never a pass.
-        if env.get('FROSTLINE_GORU_TESTS') == '0':
+        # Then the tests of WORKER, with the worker just built: when the suite runs, and whenever a change reaches a package of theirs (not
+        # when the race run takes one only because another test of it reads the Go tree: cmd/frostline has one, so that was every change).
+        suite, wanted = env.get('FROSTLINE_GORU_TESTS') != '0', worker_tests()
+        if not suite:
             run.say('Go gate: goru suite not run: no input of the Code Mode jail changed (pr_check decides; a release always runs it)\n')
-            return
+            if env.get(RACE_DIRS, '').strip():
+                chosen = race_packages(env[RACE_DIRS], run('go', 'list', '-f', RACE_LIST, './...', env=env, capture=True), tree_readers=False)
+                wanted = wanted if chosen is None else {package: names for package, names in wanted.items() if package in chosen}
+            if not wanted:
+                run.say("Go gate: the real worker's tests not run: the change reaches no package of theirs\n")
+                return
+        try:   # as run_linux.go starts the worker; without it every one of these tests is red for a reason that does not name it
+            run('systemd-run', '--user', '--scope', '--quiet', 'true', env=env, capture=True)
+        except (OSError, subprocess.CalledProcessError):
+            raise ValueError("the real worker's tests need a systemd user manager, and `systemd-run --user --scope true` fails here: log in as this "
+                             'user, or run `sudo loginctl enable-linger USER` and set XDG_RUNTIME_DIR=/run/user/UID') from None
         scratch = Path(tempfile.mkdtemp(prefix='flg-', dir=short_tmpdir()))
         try:
-            text = run('bash', ROOT.parent / 'stack/tools/goru-worker/build.sh', scratch / 'frostline-goru',
-                       env={**env, 'TMPDIR': str(scratch), 'GOFLAGS': '-v', 'FROSTLINE_GORU_TEST': '1'},
+            built, probe = scratch / 'frostline-goru', scratch / 'goru.test'
+            text = run('bash', ROOT.parent / 'stack/tools/goru-worker/build.sh', built,
+                       env={**env, 'TMPDIR': str(scratch), 'GOFLAGS': '-v', 'FROSTLINE_GORU_TEST': '1' if suite else '0',
+                            'FROSTLINE_GORU_TEST_BINARY': str(probe)},
                        capture=True)
+            if suite:
+                jail_proved(text)
+            Path(f'{built}.sha256').write_text(hashlib.sha256(built.read_bytes()).hexdigest() + '\n')
+            names = sorted({name for tests in wanted.values() for name in tests})
+            _, skipped, ended = go_test('-run', f'^({"|".join(names)})$', '-race', *test_processes(env), *('./' + p.removeprefix('frostline/') for p in wanted),
+                                        env=dict(env, **{WORKER: str(built), f'{WORKER}_PROBE': str(probe)}), what='the real worker')
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+        lost = {(package, name): 'it did not run' for package, tests in wanted.items() for name in tests if (package, name) not in ended}
+        lost |= {test: why for test, why in skipped.items() if '/' not in test[1] or WORKER_MISSING.search(why)}
+        if lost:
+            raise ValueError("the real worker's tests must all run here: " + '; '.join(f'{p}.{name}: {why}' for (p, name), why in sorted(lost.items())))
+
+    def jail_proved(text):
         skipped = sorted({m[1] for m in re.finditer(r'^\s*--- SKIP: (\w+)', text, re.M)} - GORU_CHILD_TESTS)
         if skipped:
             raise ValueError(f'goru suite skipped {", ".join(skipped)}: the jail was not proved on this runner')
@@ -711,7 +816,12 @@ def check(mode, paths=()):
             run.say(f'Go gate: race: part {k} of {n}: {len(packages)} of {len(whole)} packages\n')
         ran = ''
         if packages or mode != 'race':   # a part of a small change can be empty, and `go test` with no package named tests this folder
-            ran = run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']), env=tests, tee=True)
+            ran, skipped, _ = go_test('-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']), env=tests, what='the race run')
+            theirs = worker_tests()
+            lost = sorted(f'{p}.{name}' for (p, name), why in skipped.items() if WORKER_MISSING.search(why) and name.split('/')[0] not in theirs.get(p, ()))
+            if lost:
+                raise ValueError(f'{", ".join(lost)} skipped for want of the Code Mode worker, and the jail lane does not know it as a test of the '
+                                 f'worker: it must read {WORKER} by itself or through a function of its package (worker_tests)')
         seconds.record(ran)
         if mode == 'race' and env.get(RACE_RAN):
             Path(env[RACE_RAN]).write_text(json.dumps({'all': whole, 'ran': raced(ran)}))

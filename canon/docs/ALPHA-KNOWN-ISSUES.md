@@ -170,7 +170,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   `waiting`; short memory, or the admin's `FROSTLINE_MAX_DEVICES=N` (at most N devices), refuses
   `full` at once and lists the holders. The CPU pressure reads the whole box, so any heavy process on it, any account's, can
   raise it: pressure alone (your devices' demand under the knee) makes an `up` wait at most 60 s, then it starts with a
-  one-line warning naming the pressure; it never refuses. If the core does not answer, `up` waits and asks again, then
+  one-line warning naming the pressure; it never refuses. It counts only while at least 80 % of the CPUs are in use (in a
+  container with a CPU limit: of that limit), or while your devices themselves wait for CPU as much: a build held back by its own
+  CPU limit beside idle CPUs holds no device. If the core does not answer, `up` waits and asks again, then
   falls back to the box's own memory check. Earlier kits count devices instead (1.5 per CPU; 4.38.35 and earlier, 1).
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).

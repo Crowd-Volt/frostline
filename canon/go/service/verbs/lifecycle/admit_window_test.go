@@ -22,27 +22,32 @@ type windowBox struct {
 	h            *Admit
 	minute       map[string]*load.Minute
 	cores        map[string]float64
-	psi          float64
+	psi, busy    float64 // the box's CPU pressure, and the share of its CPUs in use that a window measures
+	own          float64 // the CPU pressure of the devices alone
 	free         int64
 	windows, now int
 }
 
 func newWindowBox(t *testing.T, vcpus int, docs map[string]string, cost float64) *windowBox {
 	t.Helper()
-	b := &windowBox{h: &Admit{}, minute: map[string]*load.Minute{}, cores: map[string]float64{}, psi: 10, free: 24 << 30}
+	b := &windowBox{h: &Admit{}, minute: map[string]*load.Minute{}, cores: map[string]float64{}, psi: 10, busy: 1, free: 24 << 30}
 	at := time.Unix(1100, 0)
 	burstBox(t, b.h, docs, vcpus, cost, &at)
 	read := func(window bool) func(context.Context, []load.Unit) (load.Sample, error) {
 		return func(_ context.Context, units []load.Unit) (load.Sample, error) {
 			s := quietBox(units)
 			s.Host.VCPUs, s.Host.CPUSome, s.Host.MemAvailable, s.Host.WindowS = vcpus, b.psi, b.free, 0
+			s.Host.DevicesCPUSome, s.Host.Busy = b.own, 0
+			if window {
+				s.Host.Busy, s.Host.WindowS = b.busy, 1
+			}
 			for i := range s.Units {
 				u := &s.Units[i]
 				if u.Minute = b.minute[u.Device]; u.Minute != nil {
 					u.Predicted = &load.Prediction{Source: load.FromApp, DemandCores: cost}
 				}
 				if window {
-					u.Cores, s.Host.WindowS = b.cores[u.Device], 1
+					u.Cores = b.cores[u.Device]
 				}
 			}
 			if window {
@@ -64,7 +69,8 @@ func windowDoc(i int, state string) (dev, doc string) {
 }
 
 // An up waited a second for a window that could not change its answer (and a second time under the lock its session is written with).
-// The window is taken only when a wait for CPU rests on a device that nobody has measured yet.
+// The window is taken only when a wait for CPU rests on a device that nobody has measured yet, or on a pressure that counts only
+// while the CPUs are busy.
 func TestAStartIsJudgedWithNoWindowUnlessOneCouldChangeTheAnswer(t *testing.T) {
 	up := func(n int, state string) map[string]string {
 		docs := map[string]string{}
@@ -81,6 +87,8 @@ func TestAStartIsJudgedWithNoWindowUnlessOneCouldChangeTheAnswer(t *testing.T) {
 		state   string
 		cores   float64
 		psi     float64
+		busy    float64
+		own     float64
 		cost    float64
 		devices int
 		windows int
@@ -95,11 +103,13 @@ func TestAStartIsJudgedWithNoWindowUnlessOneCouldChangeTheAnswer(t *testing.T) {
 		"twenty just up and busy":                 {devices: 20, cores: 0.7, windows: 1, reason: "cpu"},
 		"twenty just up, the box's pressure over": {devices: 20, psi: 90, windows: 1, reason: "pressure"},
 		// 5.6 + 5.6 cores of 10.96, though an active device nobody has priced counts for 0.79
-		"one of a heavy app starting":          {devices: 1, state: "launching", cost: 5.6, windows: 1, reason: "cpu"},
-		"one just up, the box's pressure over": {devices: 1, psi: 90, reason: "pressure"},
+		"one of a heavy app starting":                              {devices: 1, state: "launching", cost: 5.6, windows: 1, reason: "cpu"},
+		"one just up, the box's pressure over":                     {devices: 1, psi: 90, windows: 1, reason: "pressure"},
+		"the pressure of a group under a CPU limit, the CPUs idle": {devices: 1, psi: 90, busy: 0.4, own: 2, windows: 1, admit: true},
+		"the devices themselves under a CPU limit":                 {devices: 1, psi: 90, busy: 0.4, own: 88, reason: "pressure"},
 	} {
 		b := newWindowBox(t, 8, up(tc.devices, cmp.Or(tc.state, "ready")), cmp.Or(tc.cost, 0.8))
-		b.psi = max(b.psi, tc.psi)
+		b.psi, b.busy, b.own = max(b.psi, tc.psi), cmp.Or(tc.busy, 1), tc.own
 		for i := range tc.devices {
 			dev, _ := windowDoc(i, "")
 			b.minute[dev], b.cores[dev] = tc.minute, tc.cores
@@ -122,6 +132,7 @@ func TestAStartIsJudgedWithNoWindowUnlessOneCouldChangeTheAnswer(t *testing.T) {
 // Whatever the box, an answer given with no window is the one a window would have given: the same start let in or the same reason.
 func TestAnAnswerWithNoWindowIsTheWindowsAnswer(t *testing.T) {
 	r := rand.New(rand.NewPCG(20261223, 1)) //nolint:gosec // a repeatable test
+	c := rand.New(rand.NewPCG(20261223, 2)) //nolint:gosec // whose CPU limit it is, drawn apart
 	states := []string{"ready", "ready", "ready", "booting", "launching", "relaunching", "launch-pending"}
 	atOnce, answers := 0, map[string]int{}
 	for range 600 {
@@ -136,6 +147,7 @@ func TestAnAnswerWithNoWindowIsTheWindowsAnswer(t *testing.T) {
 		}
 		b := newWindowBox(t, vcpus, docs, cost)
 		b.psi, b.free = []float64{10, 82.9, 83}[r.IntN(3)], int64(8+r.IntN(17))<<30
+		b.busy, b.own = []float64{0.3, load.BusyFull, 1}[c.IntN(3)], []float64{0, 82.9, 83, 90}[c.IntN(4)]
 		for _, dev := range devs {
 			b.minute[dev] = []*load.Minute{nil, nil, {Active: true}, {}}[r.IntN(4)]
 			b.cores[dev] = []float64{0, 0.02, load.ActiveCores, 0.7}[r.IntN(4)]
