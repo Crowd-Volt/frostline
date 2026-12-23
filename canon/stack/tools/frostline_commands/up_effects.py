@@ -857,7 +857,10 @@ def stage_launch(
         else:
             d, digest, rc = host.stage_app(a.app)
         s["app"] = {
-            "display": (host.H.app_info(a.app) or {}).get("display"),
+            # of the copy: another build may be filed at a.app by now
+            "display": (
+                host.H.app_info(Path(d) / "expanded" / rc["app_name"]) or {}
+            ).get("display"),
             "source": str(Path(a.app).resolve()),
             "dir": str(d),
             "receipt_sha256": digest,
