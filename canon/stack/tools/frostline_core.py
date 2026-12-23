@@ -2162,7 +2162,7 @@ def rmtree_staged(path, *, private: bool = False):
 # .stage-PID[-PIDFSINODE] while a copy is made, -old for a broken one on its way out; .prune-<bundle id>-<d12>-PID for one the cleanup took;
 # .<bundle id>-live-<device>.next-PID while a live slot of `up --dev` is made, and that name or .old-PID for the copy it replaced (swap_slot). A
 # bundle id may begin with any of these words.
-_UNFINISHED = re.compile(r'\.stage-(?P<pid>\d+)(-(?P<ino>\d+))?(-old)?|\.prune-.+-[0-9a-f]{12}-\d+|\.(?P<slot>.+-live-.+)\.(next|old)-(?P<maker>\d+)')
+_UNFINISHED = re.compile(r'\.stage-(?P<pid>\d+)(-(?P<ino>\d+))?(-old)?|\.prune-.+-[0-9a-f]{12}-\d+|\.(?P<slot>.+-live-.+)\.(?P<word>next|old)-(?P<maker>\d+)')
 
 
 def _there(pid: int) -> bool:
@@ -2176,14 +2176,16 @@ def _there(pid: int) -> bool:
     return True
 
 
-def _still_run(left: Path, slot: Path, copies: set[tuple[str, str]]) -> bool:
-    """Whether a phone runs from LEFT, which an edit that was killed had taken out of SLOT: the phone follows the folder, not its name.
-    It goes back to SLOT when that is not there, and stays where it is beside the copy the edit put there."""
-    from frostline_appstage import holds, one_at_a_time
-    if not any(holds(left, sha) for d, sha in copies if d == os.path.realpath(slot)):
+def _still_run(left: Path, slot: Path, moved_out: bool, dirs: set[str]) -> bool:
+    """Whether a phone may run from LEFT, which an edit that was killed left beside SLOT: the phone follows the folder, not its name. Each
+    finished copy counts while a phone that is up has SLOT (DIRS), whatever build: its record names the last edit that came to its end, and
+    the phone may be shown a later one. What was MOVED_OUT of a slot that is empty goes back there."""
+    from frostline_appstage import one_at_a_time
+    if os.path.realpath(slot) not in dirs or not (left / 'receipt.json').is_file():   # written last: without it, it never was in the slot
         return False
-    with one_at_a_time(slot.parent), contextlib.suppress(OSError):   # refused when a copy is there
-        os.rename(left, slot)
+    if moved_out:
+        with one_at_a_time(slot.parent), contextlib.suppress(OSError):   # refused when a copy is there
+            os.rename(left, slot)
     return True
 
 
@@ -2192,10 +2194,10 @@ def _sweep_unfinished() -> int:
     of one that was made, .prune-NAME of one that was removed, .SLOT.next-PID and .SLOT.old-PID of a live slot that was swapped. Whoever
     still works on one has it locked. A stager is also told by a pidfd and its pidfs inode, never by /proc (#2134 B'): one of a kit before
     the lock has only that. A slot's two names have the number alone, and stay while there is any process of it: such a kit locks neither, and
-    a swap that fails puts the old one back. They also stay while a phone runs from them (_still_run), or nobody can say whether one does.
+    a swap that fails puts the old one back. They also stay while a phone may run from them (_still_run), or nobody can say whether one does.
     What cannot be opened, locked or removed (another account's) stays, and is no error of this launch. Finished copies have other names.
     Answers how many went."""
-    n, copies = 0, None
+    n, dirs = 0, None
     try:
         left = [(e.path, m) for e in os.scandir(APPS) if (m := _UNFINISHED.fullmatch(e.name))]
     except OSError:
@@ -2207,13 +2209,13 @@ def _sweep_unfinished() -> int:
             if m['maker']:
                 if _there(int(m['maker'])):
                     continue
-                copies = _session_copies() if copies is None else copies   # asked with nothing locked
+                dirs = _session_app_dirs() if dirs is None else dirs   # asked with nothing locked
             fd = os.open(old, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
             continue
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if _is_at(fd, old) and not (m['slot'] and _still_run(Path(old), APPS / m['slot'], copies or set())):
+            if _is_at(fd, old) and not (m['slot'] and _still_run(Path(old), APPS / m['slot'], m['word'] == 'old', dirs or set())):
                 _force_rmtree(old)
                 n += 1
         except OSError:   # BlockingIOError: somebody works on it
@@ -2378,15 +2380,14 @@ def _remove_replaced(slot: Path) -> None:
             _force_rmtree(APPS / ('.%s.%s-%d' % (slot.name, word, os.getpid())))
 
 
-def _session_copies() -> set[tuple[str, str]]:
-    """(folder, its receipt's sha256) of the staged app each live session on any device (solo and d1..dN) was given last"""
-    apps = [x.get('app') or {} for _, x in _sessions_reserving()]   # with the ones whose supervisor has not named itself yet
-    return {(os.path.realpath(a['dir']), a.get('receipt_sha256') or '') for a in apps if a.get('dir')}   # the state folder can have two names
-
-
 def _session_app_dirs():
     """staged app dirs used by a live session on any device (solo and d1..dN)"""
-    return {d for d, _ in _session_copies()}
+    out = set()
+    for _, x in _sessions_reserving():   # with the ones whose supervisor has not named itself yet
+        d = (x.get('app') or {}).get('dir')
+        if d:
+            out.add(os.path.realpath(d))   # the state folder can have two names
+    return out
 
 
 def _file_bytes(p: Path) -> int:

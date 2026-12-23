@@ -7,7 +7,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
-import hashlib
 import importlib.util
 import json
 import multiprocessing as mp
@@ -49,14 +48,12 @@ def core() -> ModuleType:
 
 F: ModuleType
 SESSION_APP_DIRS: Callable[[], set[str]]
-SESSIONS_RESERVING: Callable[[], list[tuple[str, dict[str, object]]]]
 
 
 def setUpModule() -> None:
-    global F, SESSION_APP_DIRS, SESSIONS_RESERVING
+    global F, SESSION_APP_DIRS
     F = core()
     SESSION_APP_DIRS = F._session_app_dirs
-    SESSIONS_RESERVING = F._sessions_reserving
 
 
 def whole(d: Path) -> bool:
@@ -82,14 +79,12 @@ class OneCopy(unittest.TestCase):
         self.apps.mkdir()
         self.ctx = mp.get_context("fork")
         self.sessions: set[str] = set()
-        self.phones: list[tuple[str, dict[str, object]]] = []
         self.addCleanup(self.let_go)
         for name, value in {
             "APPS": self.apps,
             "CFG": SimpleNamespace(state=self.root),
             "_verdict_helper": lambda: None,
             "_session_app_dirs": lambda: self.sessions,
-            "_sessions_reserving": lambda: self.phones,
         }.items():
             patch = mock.patch.object(F, name, value)
             patch.start()
@@ -569,7 +564,6 @@ class OneCopy(unittest.TestCase):
         young = {"id": "s", "t_up": time.time(), "app": {"dir": str(d)}}
         with (
             mock.patch.object(F, "_session_app_dirs", SESSION_APP_DIRS),
-            mock.patch.object(F, "_sessions_reserving", SESSIONS_RESERVING),
             mock.patch.object(F, "stored_sessions", lambda _: {"d1": young}),
         ):
             F.prune_staged(BID)  # its supervisor has not named itself yet
@@ -748,8 +742,7 @@ class OneCopy(unittest.TestCase):
         """a phone that runs from D: what it sees of its copy"""
         fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, fd)
-        sha = hashlib.sha256((d / "receipt.json").read_bytes()).hexdigest()
-        self.phones[:] = [("d1", {"app": {"dir": str(d), "receipt_sha256": sha}})]
+        self.sessions = {os.path.realpath(d)}
         return Path(f"/proc/self/fd/{fd}")
 
     def edit(self, app: Path, shown: Callable[..., None] = lambda *_: None) -> None:
@@ -804,7 +797,7 @@ class OneCopy(unittest.TestCase):
                         mock.patch.object(F_stage(), "exchange", lambda _a, _b: False)
                     )
                 for step in range(1, 1000):
-                    self.phones.clear()
+                    self.sessions.clear()
                     F.stage_live(old)
                     self.let_go()
                     before = self.phone(d)
@@ -818,7 +811,7 @@ class OneCopy(unittest.TestCase):
                         self.assertTrue(whole(sees), at)
                         F.prune_staged("com.example.another")
                     self.assertTrue(whole(d), at)
-                    self.phones.clear()  # the phone is down
+                    self.sessions.clear()  # the phone is down
                     F.prune_staged("com.example.another")
                     self.assertEqual(
                         self.names(), sorted((d.name, f".{d.name}.ids.json")), at
@@ -828,25 +821,43 @@ class OneCopy(unittest.TestCase):
             self.assertEqual(seen.count("shown"), 1, seen)
             self.assertIn("os.remove shown", seen)
 
-    def test_a_copy_that_a_phone_runs_from_stays_only_as_long_as_it_does(self) -> None:
+    def test_a_copy_beside_a_slot_stays_only_while_its_phone_is_up(self) -> None:
+        """whatever build it is: a relaunch that failed or was stopped has shown the phone a build that no record names"""
         d = self.slot("a")
-        self.phone(d)
-        left = self.apps / f".{d.name}.next-999999999"
-        shutil.copytree(d, left)
+        finished = [
+            shutil.copytree(self.slot(mark), self.apps / f".{d.name}.{word}-999999999")
+            for mark, word in (("b", "next"), ("c", "old"))
+        ]
         half = self.half(f".{d.name}.next-999999998")
+        self.phone(d)
         F.prune_staged("com.example.another")
-        self.assertEqual((left.exists(), half.exists()), (True, False))
-        other = shutil.copytree(d, self.apps / f"{BID}-live-d2")
-        self.phone(other)  # the same build in a slot of its own, and D's phone is down
+        self.assertEqual([whole(p) for p in finished], [True, True])
+        self.assertFalse(half.exists(), "it never was in the slot")
+        self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), "c")
+        self.phone(shutil.copytree(d, self.apps / f"{BID}-live-d2"))  # D's is down
         F.prune_staged("com.example.another")
-        self.assertFalse(left.exists())
+        self.assertEqual([p.exists() for p in finished], [False, False])
+
+    def test_only_what_was_moved_out_of_a_slot_goes_back(self) -> None:
+        """killed between the two renames: .next- is the build that no phone has seen"""
+        d = self.slot("a")
+        self.let_go()
+        self.phone(d)
+        old = d.rename(self.apps / f".{d.name}.old-999999999")
+        new = self.apps / f".{d.name}.next-999999999"
+        shutil.copytree(old, new)
+        (new / "expanded/Runner.app/Runner").write_text("b")
+        with mock.patch.object(os, "rename", side_effect=OSError(errno.EIO, "no")):
+            F.prune_staged("com.example.another")
+        self.assertEqual((old.exists(), new.exists(), d.exists()), (True, True, False))
+        F.prune_staged("com.example.another")
+        self.assertEqual((old.exists(), new.exists()), (False, True))
+        self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), "a")
 
     def test_nothing_goes_while_nobody_can_say_what_the_phones_run(self) -> None:
         left = self.half(f".{BID}-live-d1.old-999999999")
-        with mock.patch.object(
-            F, "_sessions_reserving", side_effect=OSError("no core")
-        ):
-            self.assertEqual(F.prune_staged(BID)["errors"], 0)
+        with mock.patch.object(F, "_session_app_dirs", side_effect=OSError("no core")):
+            self.assertEqual(F._sweep_unfinished(), 0)
         self.assertTrue(left.exists())
 
     def test_an_edit_beside_a_sweep_that_puts_a_copy_back(self) -> None:
@@ -930,7 +941,7 @@ class OneCopy(unittest.TestCase):
                 self.assertEqual(show.call_args.args[1], [("apps", d.name)])
                 self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), mark)
                 self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
-                self.phones.clear()
+                self.sessions.clear()
 
     def test_two_names_are_swapped_in_one_step_or_not_at_all(self) -> None:
         exchange, a, b = F_stage().exchange, self.half("a"), self.half("b")
