@@ -1350,6 +1350,10 @@ static bool fl_cb_order(void) {
     dispatch_group_wait(_scheduling, DISPATCH_TIME_FOREVER);
 }
 - (void)waitUntilCompleted { FLHIT(); [self fl_wait]; }
+// SPI: commit, and return once the GPU has the work. RenderBox can end a picture drawn into an IOSurface this way and hand the surface
+// to another process at once; a GPU's own fence makes that reader wait. Our surfaces have no fence and get the pixels by a copy after
+// completion, so this returns when the copy is done. Unimplemented, it answered 0 and the work was never committed.
+- (void)commitAndWaitUntilSubmitted { FLHIT(); [self commit]; [self fl_wait]; }
 @end
 
 @implementation FLICommandQueue { @public std::shared_ptr<Indium::CommandQueue> _q; NSMutableArray *_order; BOOL _draining; }
