@@ -336,6 +336,26 @@ class Who(unittest.TestCase):
             self.allowed("mount", peer(device=True))
         )  # a launch's own mounts: the supervisor
 
+    def test_the_kit_befores_cache_goes_only_when_that_is_asked_for(self) -> None:
+        import frostline_store
+
+        conn, other = socket.socketpair()
+        self.addCleanup(conn.close)
+        self.addCleanup(other.close)
+        for asked, want in (
+            ({}, False),
+            ({"active_only": "yes"}, False),
+            ({"active_only": True}, True),
+        ):
+            with (
+                mock.patch.object(N, "store_root", lambda: "/store"),
+                mock.patch.object(
+                    frostline_store, "prune_published", return_value={}
+                ) as prune,
+            ):
+                N.op_store_prune(conn, peer(), dict(asked, dry_run=False), [])
+            self.assertIs(prune.call_args.kwargs["active_only"], want, asked)
+
     def test_root_may_only_look_and_forget_a_namespace(self) -> None:
         root = peer(uid=0)
         self.assertTrue(self.allowed("hello", root))

@@ -107,6 +107,18 @@ class NamesFirst(unittest.TestCase):
                 self.assertEqual(commands(self.main.read_bytes()[place:])[0], (ID, command(ID, '/A')))
                 check_signature(self, self.main)
 
+    def test_a_build_asks_for_the_room_of_its_copies_before_it_makes_one(self):
+        lib = self.d / 'view/usr/lib/libx.dylib'
+        lib.parent.mkdir(parents=True)
+        lib.write_bytes(image('/usr/lib/libx.dylib').ljust(8192, b'\0'))
+
+        def full(need):
+            self.assertEqual(need, 8192)
+            raise ValueError('full')
+        with self.assertRaisesRegex(ValueError, 'full'):
+            cache._input_tree(self.d / 'view', self.d / 'input', full)
+        self.assertEqual(list((self.d / 'input').iterdir()), [])
+
     def test_a_new_build_moves_the_names_and_says_so(self):
         """generate() with a builder that leaves the cache Apple's would: the names behind the segments."""
         self.build(*[(n, BASE + 0x4000 * (i + 1), image(n)) for i, n in enumerate(('/A', '/B', *cache.NAME_STAYS))])
@@ -128,8 +140,14 @@ class NamesFirst(unittest.TestCase):
             return 0, 0
         with mock.patch.multiple(cache, _input_tree=inputs, _capped=builder, link_host=mock.DEFAULT,
                                  _add_aliases=lambda *_: [], identity_problems=lambda *_: ([], 0, 0)):
-            result = cache.generate(self.d / 'generations', gen, sha, lambda *_: None, [], prefix, self.d / 'view',
-                                    self.d / 'tools', 'not-executed', {}, self.d / 'log')
+            def build():
+                return cache.generate(self.d / 'generations', gen, sha, lambda *_: None, [], prefix, self.d / 'view',
+                                      self.d / 'tools', 'not-executed', {}, self.d / 'log')
+            # a disk that filled up during the build: nothing is published, and nothing of it stays
+            with mock.patch.dict(os.environ, {cache.store_carry.FLOOR_ENV: '1e9'}), self.assertRaisesRegex(ValueError, cache.store_carry.NO_ROOM):
+                build()
+            self.assertEqual([p.name for p in (self.d / 'generations').iterdir() if cache.key(gen) in p.name], [])
+            result = build()
         published = Path(result['directory'])
         receipt = json.loads((published / 'receipt.json').read_text())
         self.assertEqual((receipt['names_first'], receipt['images']), (2, 4))

@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -282,14 +283,23 @@ def core_floor() -> str:
                               capture_output=True, text=True, timeout=5, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ''
-    found = re.search(r'(?:^|\s)FROSTLINE_MIN_FREE_GB=(\d+(?:\.\d+)?)(?=\s|$)', unit)
+    found = re.search(r'(?:^|\s)FROSTLINE_MIN_FREE_GB=(\S+)', unit)
     return found[1] if found else ''
+
+
+@functools.cache
+def floor_number(said: str) -> float | None:
+    """the floor that was set, 0 included; None, said once, when it is no number (the floor is then the usual one)"""
+    if re.fullmatch(r'\d{1,6}(?:\.\d+)?', said):
+        return float(said)
+    print(f'frostline: FROSTLINE_MIN_FREE_GB={said[:24]!r} is no number of GB: a launch asks for the usual room', file=sys.stderr)
+    return None
 
 
 def min_free_gb(cfg):
     said = os.environ.get('FROSTLINE_MIN_FREE_GB') or (core_floor() if cfg.installed else '')
-    if said:
-        return float(said)
+    if said and (floor := floor_number(said)) is not None:
+        return floor
     if cfg.installed and image_profile(cfg):
         return 1.0
     return LAUNCH_FLOOR_GB if cfg.installed else 50.0

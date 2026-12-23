@@ -13690,6 +13690,18 @@ def _launch_caches(app_run):
             'dyld_cache_build_s': (r.get('dyld_cache_generation') or {}).get('total_s')}
 
 
+def _prewarm_up(me: list[str], *argv: object, **kw: Any) -> dict[str, Any]:  # noqa: ANN401
+    """one launch of `prewarm`: up's own answer, or what stands for one that gave none"""
+    try:
+        p = _run_up(me, *argv, capture_output=True, **kw)
+    except subprocess.TimeoutExpired as e:
+        return {'ok': False, 'error': 'timeout', 'message': 'the launch gave no answer within %d s' % e.timeout}
+    try:
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+
+
 def cmd_prewarm(a):
     """canon4.12 (lab 4 L4-0060, B16): do every first-on-state job before a user's first `up`. One ordinary launch per app
     to its first screen, then down: on a new state root that is the base-layer fingerprint and custody record, the runtime
@@ -13723,15 +13735,11 @@ def cmd_prewarm(a):
             # canon4.12 r7: only an installed layout can admit the cache (lab route: tmpfs view, generation always refused)
             gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now' and not _cache_impossible()
             wait = a.timeout + (900 if gen else 0)
-            p = _run_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
-                        '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
-                        capture_output=True, env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
-                                                      **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
-                        timeout=wait + 120)
-            try:
-                up = json.loads(p.stdout.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                up = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+            up = _prewarm_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
+                             '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
+                             env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
+                                      **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
+                             timeout=wait + 120)
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))
             shot = None
@@ -13744,6 +13752,7 @@ def cmd_prewarm(a):
             rows.append(dict({'app': str(path), 'attempt': attempt, 'ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
                               'first_frame_s': (up.get('boot') or {}).get('first_frame'), 'screenshot': shot,
                               'message': None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'),
+                              'error': None if up.get('ok') else up.get('error'),   # its kind: setup tells the machine's reasons from the kit's
                               'down_ok': d.returncode == 0},   # a launch refused before iOS: what that means, what to run
                              **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], 'next': up.get('next')} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))
             # base-layer cache 'custody' = custody used, 'hit' = a verify-cache hit, 'miss' = this launch walked the layer and

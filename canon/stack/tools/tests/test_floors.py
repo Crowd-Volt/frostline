@@ -179,7 +179,7 @@ class UpdateFloor(unittest.TestCase):
         at = INSTALL.index('doit_soft "Self-test"')
         self.assertEqual(INSTALL.count('"Self-test"'), 1)
         self.assertNotIn('\n  doit "Self-test"', INSTALL)
-        for step in ('MEMBERS_MOVE=1', 'prune_retired_kits "$(( KEEP_PREV', 'prune_shared_caches "$(readlink -f -- "$PREFIX")"'):
+        for step in ('MEMBERS_MOVE=1', 'prune_retired_kits "$keep"', 'prune_shared_caches "$(readlink -f -- "$PREFIX")"'):
             self.assertLess(at, INSTALL.index(step), step)
         end = INSTALL.index('[ "${SELFTEST_FAILED:-0}" = 0 ] || { selftest_end; exit 4; }')
         self.assertLess(INSTALL.index('prune_shared_caches "$(readlink -f -- "$PREFIX")"'), end)
@@ -242,12 +242,15 @@ class SelfTestGate(unittest.TestCase):
         self.assertIn('Do not roll back: the previous kit predates per-user cores', moving.stdout)
 
     def test_a_failed_self_test_keeps_the_previous_kit_and_fails_the_install(self) -> None:
-        start = INSTALL.index('if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then\n  prune_retired_kits')
+        start = INSTALL.index('if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then\n  # a failed Self-test keeps')
         block = INSTALL[start : INSTALL.index('ELAPSED=', start)]
         with tempfile.TemporaryDirectory() as top:
-            env = f'RUN_SETUP=1 KITS={top} PREFIX={top}\nselftest_end(){{ echo "THE WAY BACK"; }}\n'
-            cases = {(keep, failed): self.run_block(block, env + f'KEEP_PREV={keep} SELFTEST_FAILED={failed}\n')
+            env = f'RUN_SETUP=1 KITS={top} PREFIX={top}\nselftest_end(){{ echo "THE WAY BACK"; }}\nfirst_start_said(){{ [ "$1" = ever ]; echo "$EVER"; }}\n'
+            cases = {(keep, failed): self.run_block(block, env + f'EVER= KEEP_PREV={keep} SELFTEST_FAILED={failed}\n')
                      for keep in (0, 1) for failed in (0, 1)}
+            unproven = self.run_block(block, env + 'EVER=its-unit-stopped KEEP_PREV=0 SELFTEST_FAILED=0\n')
+        self.assertIn('PRUNE keep_prev=1\n', unproven.stdout)   # no start of this kit has worked since one failed
+        self.assertEqual(unproven.returncode, 0, unproven.stderr)
         for (keep, failed), done in cases.items():
             self.assertIn(f'PRUNE keep_prev={int(keep or failed)}\n', done.stdout, (keep, failed, done.stderr))
             self.assertEqual(done.returncode, 4 if failed else 0, (keep, failed, done.stderr))

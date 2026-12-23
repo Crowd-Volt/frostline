@@ -1052,7 +1052,9 @@ def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.Pat
 
 def floor_check(free_gb, floor_gb, margin_gb=5.0):
     """(status, saw, fix) for doctor: free space against the launch floor"""
-    saw = '%.0f GB free; launches refuse below %.0f GB' % (free_gb, floor_gb)
+    near = abs(free_gb - floor_gb) < 1   # 9.6 GB free is not "10 GB free; launches refuse below 10 GB"
+    free = f'{int(free_gb * 10) / 10}' if near else f'{free_gb:.0f}'
+    saw = f'{free} GB free; launches refuse below {floor_gb:.0f} GB'
     if free_gb < floor_gb:
         to = f'--free-to {int(floor_gb) + 2}'
         return 'fail', saw, f'frostline gc --dry-run {to}   (what can go and how much it frees), then frostline gc --yes {to}'

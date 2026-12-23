@@ -515,8 +515,17 @@ class Prune(unittest.TestCase):
             return out["accounts"][0]["removed"]
 
         self.assertEqual(removed(False), [SPARE])
+        # the active kit has admitted none yet: the newest is kept for it to carry forward, but not on a machine short of room
+        self.record({old: {"key": OLD}})
+        self.assertEqual(removed(False), [ADMITTED, SPARE])
+        os.utime(self.own / SPARE, (2e9, 2e9))
+        self.record({})
+        self.assertEqual(removed(False), [ADMITTED, OLD])
+        self.record({self.kid: {"key": ADMITTED}, old: {"key": OLD}})
         self.assertEqual(removed(True), [OLD, SPARE])
         self.assertEqual(self.left(), [ADMITTED])
+        self.record({})
+        self.assertEqual(removed(True), [ADMITTED])
 
     def test_a_dry_run_lists_and_changes_nothing(self) -> None:
         self.record({self.kid: {"key": ADMITTED}})

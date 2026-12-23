@@ -728,6 +728,58 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.assertEqual(len(self.handed), 1, kw)
             self.assertTrue(e.exception.said)
 
+    def step_after(self, rc: int, said: list[str], per_user: bool) -> str:
+        """the next step an update names whose installer switched the kit, said SAID and ended with RC; PER_USER: the kit before has
+        per-user cores"""
+        prev = Path(self.home.parent, "switched")
+        nsd = prev / "stack/tools/frostline_nsd.py"
+        nsd.parent.mkdir(parents=True, exist_ok=True)
+        nsd.unlink(missing_ok=True)
+        if per_user:
+            nsd.touch()
+        (prev / "stack/KIT-FILES.json").write_text("{}")
+        labels = iter(["before", "after", "after", "after"])
+
+        def root(_argv: list[str], _interactive: bool, heard: list[str]) -> int:
+            heard.extend(said)
+            return rc
+
+        with (
+            unittest.mock.patch.object(FU, "_root", root),
+            unittest.mock.patch.object(FU, "first_setup_again", lambda *_: None),
+            unittest.mock.patch.object(FU, "previous_kit", lambda _: (prev, True)),
+            unittest.mock.patch.object(
+                FU, "installer_failed_message", lambda *_: "failed"
+            ),
+            unittest.mock.patch.object(
+                FU, "_kit_label", lambda p: next(labels) if p == prev else "k"
+            ),
+            self.assertRaises(FU.UpdateError) as e,
+        ):
+            self.update(src=self.guardless_target())
+        return str(e.exception.next)
+
+    def test_the_way_back_is_named_only_when_it_helps_and_can_be_gone(self) -> None:
+        """a disk that is too full is no fault of the new kit; and a kit from before per-user cores is no way back"""
+        self.answer(0)
+        room = [
+            "  \u2717 The kit is in, but no phone starts: 9 GB free",
+            "    Next:    frostline gc --yes --free-to 12",
+        ]
+        bad = [
+            "  \u2717 The kit is in, but its self-test failed: x",
+            "    Next:    look",
+            "    Go back: frostline update --rollback",
+        ]
+        half = ["  \u2717 step", "    Next: look"]
+        back = "frostline update --rollback"
+        self.assertEqual(
+            self.step_after(4, room, True), "frostline gc --yes --free-to 12"
+        )
+        self.assertEqual(self.step_after(4, bad, True), back)
+        self.assertEqual(self.step_after(1, half, True), back)
+        self.assertEqual(self.step_after(1, half, False), "look")
+
     def test_a_hand_off_that_works_leaves_them_to_its_installer(self) -> None:
         self.answer(0)
         self.update(rollback=True)

@@ -74,8 +74,7 @@ class PruneSharedCaches(unittest.TestCase):
         first = INSTALL.index('then prune_shared_caches "$KIT"; fi')
         self.assertLess(first, INSTALL.index("free_gb=$(df --output=avail"))
         self.assertIn(
-            '  prune_retired_kits "$(( KEEP_PREV || ${SELFTEST_FAILED:-0} ))"   # a failed Self-test keeps the previous kit for a rollback\n'
-            "  prune_shared_caches",
+            '  prune_retired_kits "$keep"\n  prune_shared_caches',
             INSTALL,
         )
 

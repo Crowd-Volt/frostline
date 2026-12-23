@@ -28,8 +28,11 @@ if your sudo does.
    on the core as `FROSTLINE_MIN_FREE_GB`), the kit, and a shared cache when none of this kit is there (3.3 GB), about 15 GB in
    all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
    at the moment the update really starts; that kit itself stays, so `--rollback` still works. Else the refusal names both
-   numbers, what can go, and the command that removes it. A rollback is never refused for room.
-2. Stages the new kit in `/opt/frostline-kits` and points `/opt/frostline` at it. The installer stops
+   numbers, what can go, and the command that removes it. A rollback is never refused for room. Only the disk that holds the
+   account's state folder is asked; a store or a kit folder on another disk is not. All of this comes before the service is held for the
+   switch, so a refusal leaves everything running as it was.
+2. Stages the new kit in `/opt/frostline-kits` and points `/opt/frostline` at it. The kit is written out to the disk before the link
+   moves, so a power cut leaves either the old kit or a whole new one. The installer stops
    the background cache worker and runtime prefetch for the switch. Running devices keep their kit after the one-time
    migration to versioned installs. Setup reuses the sealed iOS runtime from the shared store and keeps each account's apps and app data in `~/.local/state/frostline`.
 3. Setup prepares the shared launch inputs for the active kit. The cache worker launches Settings with those inputs to
@@ -38,8 +41,14 @@ if your sudo does.
    900 seconds (`FROSTLINE_UPDATE_WARM_S` changes that); `--no-warm` skips setup's first launch. There is no separate
    team path: on a team box the installer moves every member's core to the new kit the same way.
 4. Prints the old and new kit (release and kit hash) and the time taken: words on a terminal, one JSON object with `--json`
-   or off a terminal. When the installer's self-test fails after the switch, the new kit stays active, the failed checks are
-   named, and the last line is the way back (`frostline update --rollback`).
+   or off a terminal. When the installer's self-test fails after the switch (exit 4), the new kit stays active, the failed checks are
+   named, and the last line is the way back (`frostline update --rollback`). The first start of iOS on the new kit is part of the
+   self-test when it began and ended without a home screen. A start that got no place, no memory or no time on a busy machine is not
+   held against the kit. When only the disk is too full for a phone, the exit is 4 as well, and the last line is what makes room.
+
+The updater that runs is the one the active kit installed. An update that starts from 0.2.0 or older therefore takes any failure for an
+installer that broke off, and prints its own JSON line after the installer's last line. The room check, the flush and the self-test
+come with the new kit's installer and hold for that update too.
 
 `--rollback` swaps the active and previous kit, then re-runs setup. Like an update, it waits for the shared cache only
 with `--warm`. A second `--rollback` goes forward again.

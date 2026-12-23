@@ -148,6 +148,16 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         self.assertFalse(row["ok"])
         self.assertEqual((row["refused"], row["next"]), (WORDS, NEXT))
 
+    def test_a_row_names_the_kind_and_a_launch_without_an_answer_is_out_of_time(
+        self,
+    ) -> None:
+        full = {"ok": False, "error": "full", "message": "no room for another device"}
+        self.assertEqual(self.row(full)["error"], "full")
+        self.assertIsNone(self.row({"ok": True})["error"])
+        late = subprocess.TimeoutExpired("up", 720)
+        with mock.patch.object(core, "_run_up", side_effect=late):
+            self.assertEqual(core._prewarm_up(["f"], timeout=720)["error"], "timeout")
+
     def test_another_failure_carries_no_words(self) -> None:
         row = self.row({"ok": False, "error": "launch-failed", "step": "app-before"})
         self.assertFalse(row["ok"])

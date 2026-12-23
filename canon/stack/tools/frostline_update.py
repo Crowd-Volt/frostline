@@ -30,7 +30,9 @@ Both .tar and .tar.zst kits are supported. No Frostline code hosts or distribute
 ever created here, and the runtime is never copied into a tarball.
 """
 import argparse
+import codecs
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -41,7 +43,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -771,19 +772,27 @@ def _root(argv: list[str], interactive: bool, heard: list[str] | None = None) ->
     stdin = None if interactive else subprocess.DEVNULL
     if heard is None or sys.stderr.isatty():
         return subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, stdin=stdin).returncode
-    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=stdin, text=True, errors='replace')
-
-    def pass_on() -> None:
-        for line in p.stdout or ():
-            heard.append(line.rstrip())
-            print(line, end='', file=sys.stderr, flush=True)
-    reader = threading.Thread(target=pass_on, daemon=True)
-    reader.start()
-    rc = p.wait()
-    reader.join(5)   # a service the installer started may still hold the pipe: the installer's own lines are here by now
-    if p.stdout and not reader.is_alive():
-        p.stdout.close()
-    return rc
+    # The installer writes into a file in memory that this follows, never into a pipe of ours: it must end what it began when this command is
+    # killed (a time limit, an agent that gives up). MEASURED 12-23: with a pipe it stopped at its next line, half-way through a switch.
+    said, text, at = os.memfd_create('frostline-update'), codecs.getincrementaldecoder('utf-8')('replace'), 0
+    fcntl.fcntl(said, fcntl.F_SETFL, os.O_APPEND)
+    try:
+        p, ended, rest = subprocess.Popen(command, stdout=said, stderr=said, stdin=stdin), False, ''
+        while not ended:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(0.1)
+            ended = p.returncode is not None   # read once more after its end
+            while chunk := os.pread(said, 1 << 16, at):
+                at += len(chunk)
+                new = text.decode(chunk)
+                *lines, rest = (rest + new).split('\n')
+                heard.extend(line.rstrip() for line in lines)
+                with contextlib.suppress(OSError):   # nobody reads us any more: the installer still runs to its end
+                    print(new, end='', file=sys.stderr, flush=True)
+        heard.extend([rest.rstrip()] if rest else [])
+    finally:
+        os.close(said)
+    return p.returncode
 
 
 def installer_said(heard: list[str]) -> tuple[str, str]:
@@ -1070,7 +1079,9 @@ def installed_update(a, home):
                 first_setup_again(home, interactive)
             message, step = installer_failed_message(home, prev, frm, prev_before), 'the installer named it (see above)'
             why, named = installer_said(heard)
-            if _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
+            # an installer that ran to its end names the way back itself, or the room that is missing: a disk that is too full is no fault of the kit
+            own = rc == SELFTEST_FAILED and bool(named) and not any(line.startswith('    Go back:') for line in heard)
+            if not own and _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
                 step = 'frostline update --rollback'   # the kit was switched: the way back, whatever the installer named
             elif named:
                 step = named

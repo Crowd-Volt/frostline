@@ -456,7 +456,14 @@ on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a firs
   [ "$BASHPID" = "$$" ] || return 0   # a background child that a signal ends just after its fork still holds this trap
   [ -z "${KIT_COPY_DIR:-}" ] || rm -rf -- "$KIT_COPY_DIR"
   case "${WORK:-}" in (/run/frostline-install.*) rm -rf -- "$WORK" ;; esac   # the background package job's private folder
+  [ "${CORE_HELD:-0}" = 0 ] || core_let_go
   [ "${PHASE:-}" != apply ] || first_setup_again   # only an install (root) ran the guard
+}
+core_let_go() {   # an install that ends while it holds the core, with the kit still the old one: that core comes back
+  local now=''; [ ! -e "$PREFIX" ] || now=$(readlink -f -- "$PREFIX" 2>/dev/null) || now=''
+  [ "$now" = "$old_kit" ] || { [ "$LEGACY" = 1 ] && [ "$now" = "$KITS/$OLD_ID" ]; } || return 0   # switched: held until an install finishes
+  rm -f /etc/frostline/core-switch.lock
+  user_ctl start frostline-core.socket >/dev/null 2>&1 || true
 }
 first_setup_ended() {   # first_setup_ended UID: 0 once the account's first-setup unit holds no process (at most 10 s)
   local c="/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/frostline-first-setup.service/cgroup.events" i
@@ -772,7 +779,7 @@ open_log() {   # open_log PATH VAR: VAR names a descriptor appending to PATH, a 
   fi
   printf -v "$2" '%s' "$fd"
 }
-KIT_COPY_DIR=""; PHASE=""   # on_exit reads both: never a value the caller's environment brought
+KIT_COPY_DIR=""; PHASE=""; CORE_HELD=0   # on_exit reads them: never a value the caller's environment brought
 trap on_exit EXIT
 WORK=/dev/null; LOGFD=""
 if [ "$MODE" = install ]; then
@@ -806,35 +813,48 @@ if not rows:
     print(" ".join(str(d.get("message") or "frostline doctor gave no answer").split())[:300])
 with open(sys.argv[2], "w") as f:
     f.write((rows and rows[0].get("fix") or "frostline doctor   (it names what failed)") + "\n")
+if rows and all(c.get("name") in ("disk", "disk floor") for c in rows):   # only the room: nothing the kit did, and nothing the kit before would mend
+    with open(sys.argv[3], "w") as f:
+        f.write(" ".join(str(rows[-1].get("saw")).split())[:300] + "\n")
 '
-# What setup noted when the first start of the kit that just went in failed (frostline_setup.first_start_failed); nothing otherwise.
+# What setup noted when the first start of the kit that is in failed (frostline_setup.first_start_failed); nothing otherwise. With "ever"
+# also an earlier one, when no start has worked since.
 FIRST_START_PY='
 import json, sys
-state, prefix = sys.argv[1:3]
+state, prefix, *ever = sys.argv[1:]
 try:
     with open(state + "/prewarm-core.json") as f, open(prefix + "/stack/KIT-FILES.json") as g:
-        failed, kit = json.load(f).get("failed") or {}, json.load(g).get("content_sha256")
+        noted, kit = json.load(f), json.load(g).get("content_sha256")
+        failed = noted.get("failed") or ever and noted.get("failed_before")
 except (OSError, ValueError, AttributeError):
     sys.exit()
 if isinstance(failed, dict) and kit and failed.get("kit") == kit:
     print("the first start of iOS on it did not reach the home screen: " + " ".join(str(failed.get("why")).split())[:200])
 '
+first_start_said() { as_account python3 -I -c "$FIRST_START_PY" "$STATE" "$PREFIX" "$@" 2>/dev/null | tr -cd '[:print:]'; }
 selftest() {
   local rc=0 said
-  rm -f -- "$WORK/selftest" "$WORK/selftest.fix"
+  rm -f -- "$WORK/selftest" "$WORK/selftest.fix" "$WORK/selftest.room"
   as_account "$WRAP" doctor --json > "$WORK/doctor" || rc=$?
   cat -- "$WORK/doctor"
-  [ "$rc" = 0 ] || python3 -I -c "$SELFTEST_PY" "$WORK/doctor" "$WORK/selftest.fix" > "$WORK/selftest"
-  # An update only: there is a kit to go back to, and it started. MEASURED 12-23: a kit none of whose phones started was "installed".
-  if [ "$rc" = 0 ] && [ "$UPGRADE" = 1 ]; then
-    said=$(as_account python3 -I -c "$FIRST_START_PY" "$STATE" "$PREFIX" 2>/dev/null | tr -cd '[:print:]')
+  [ "$rc" = 0 ] || python3 -I -c "$SELFTEST_PY" "$WORK/doctor" "$WORK/selftest.fix" "$WORK/selftest.room" > "$WORK/selftest"
+  # Only with a kit to go back to, also when this one is installed a second time, and only the start this install made.
+  # MEASURED 12-23: a kit none of whose phones started was "installed".
+  if [ "$rc" = 0 ] && [ "${PREWARM:-1}" = 1 ] && [ -f "$KITS/prev/stack/KIT-FILES.json" ]; then
+    said=$(first_start_said)
     [ -z "$said" ] || { rc=1; echo "$said" > "$WORK/selftest"; echo "frostline up settings   (it says what stops it)" > "$WORK/selftest.fix"; }
   fi
   return "$rc"
 }
 # selftest_end: the last lines of an install whose self-test failed: what failed, the fix, and as the very last one the way back. No way
-# back from a rollback (its previous kit is the one just left), nor to a kit from before per-user cores.
+# back from a rollback (its previous kit is the one just left), nor to a kit from before per-user cores. A disk that is too full is no
+# fault of the kit: the last line is what makes room.
 selftest_end() {
+  if [ -s "$WORK/selftest.room" ]; then
+    printf '  %s%s%s %sThe kit is in, but no phone starts until the disk has room:%s %s\n' "$R" "$BADM" "$N" "$B" "$N" "$(cat -- "$WORK/selftest.room")"
+    printf '    %sNext:%s    %s\n' "$D" "$N" "$(cat -- "$WORK/selftest.fix")"
+    return 0
+  fi
   printf '  %s%s%s %sThe kit is in, but its self-test failed:%s %s\n' "$R" "$BADM" "$N" "$B" "$N" "$(head -n 1 -- "$WORK/selftest" 2>/dev/null || echo "see $LOG")"
   printf '    %sNext:%s    %s\n' "$D" "$N" "$(cat -- "$WORK/selftest.fix" 2>/dev/null || echo "frostline doctor")"
   if [ "$OLD_LAYOUT" != 1 ] && [ "${KIT_DIR:-0}" != 1 ] && [ -f "$KITS/prev/stack/tools/frostline_nsd.py" ]; then
@@ -1415,6 +1435,7 @@ prune_retired_kits() {   # prune_retired_kits KEEP_PREV [KEEP_ID]: removes the r
   local answer line
   answer=$(python3 -I -c "$KIT_SWITCH_PY" prune "$PREFIX" "$KITS" "$1" "$ROOT_UID" "${2:-}" 2>&1)
   log "upgrade: $answer"
+  case "$answer" in (*'"removed": []'*) ;; (*'"removed": ['*) GONE=1 ;; esac
   while IFS= read -r line; do
     [ -z "$line" ] || warn "retired kit" "$line"
   done < <(printf '%s\n' "$answer" | python3 -I -c "$KIT_SWITCH_PY" held)
@@ -1445,6 +1466,7 @@ prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR [PRUNE_OPTION...]
   if answer=$(run_cache_prune "$@"); then
     [ -n "$answer" ] || return 0
     log "shared caches: $answer"
+    case "$answer" in (*'"count": 0,'*) ;; (*'"count": '*) GONE=1 ;; esac
     printf '%s\n' "$answer" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["count"] and print("%d %s removed, %s GB" % (d["count"], sys.argv[1], d["gb"]))' "$whose" |
       while IFS= read -r answer; do ok "shared caches" "$answer"; done || true
   else log "shared caches: $answer"; warn "shared caches" "the unused ones could not be removed (see the log)"; fi
@@ -1459,8 +1481,9 @@ prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR [PRUNE_OPTION...]
 ROOM_PY='
 import json, os, sys
 state, kit = sys.argv[1:3]
-size, said, was, new, cache, copies = (float(x or 0) for x in sys.argv[3:9])
-floor = said if said and said != (was or 10) else new or said or 10
+said = float(sys.argv[4]) if sys.argv[4] else None   # 0 is a floor too
+size, was, new, cache, copies = (float(x or 0) for x in [sys.argv[3], *sys.argv[5:9]])
+floor = said if said is not None and said != (was or 10) else new or said or 10
 top = state + "/protected/dyld"
 try:
     row = json.load(open(top + "/kit-generations.json")).get("manifest:" + kit) or {}
@@ -1486,18 +1509,22 @@ kit_number() {   # kit_number KIT_DIR_OR_TAR FILE NAME: the number NAME one of t
   { if [ -d "$1" ]; then cat -- "$1/stack/tools/$2"; else tar -xOf "$1" "./stack/tools/$2"; fi; } 2>/dev/null |
     sed -n "s/^$3 = \([0-9][0-9._]*\).*/\1/p" | head -n 1 | tr -d _
 }
-FLOOR_SAID=""
+FLOOR_SAID="" FLOOR_BAD=""
 as_owner() { if [ "$(id -u)" = 0 ]; then as_account "$@"; else "$@"; fi; }   # `--check` runs without root, as the account itself
+ask_floor() {   # FLOOR_SAID: the floor this account's launches keep; FLOOR_BAD: what was set and is no number
+  # what its administrator set on its core first: the gc of a kit up to 4.38.48 runs beside the core and does not see it
+  FLOOR_SAID=$(as_owner timeout 10 systemctl --user show frostline-core.service -p Environment --value 2>/dev/null |
+    tr ' ' '\n' | sed -n 's/^FROSTLINE_MIN_FREE_GB=//p' | tail -n 1) || FLOOR_SAID=""
+  if [ -n "$FLOOR_SAID" ] && ! grep -qxE '[0-9]{1,6}(\.[0-9]+)?' <<< "$FLOOR_SAID"; then FLOOR_BAD=$(printf %s "$FLOOR_SAID" | tr -cd '[:alnum:]._-' | cut -c1-24) FLOOR_SAID=""; fi
+  [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 60 "$WRAP" gc --dry-run --json 2>/dev/null | tail -n 1 | json_word floor_gb) || FLOOR_SAID=""
+}
 kit_room() {   # kit_room KIT_DIR_OR_TAR: ROOM_PY's answer
   local id size=0 copies=0   # copies: of the archive, made by this update on the same file system (this one; `frostline update` made two before it)
   if [ -d "$1" ]; then id=$(sha256sum < "$1/KIT-MANIFEST.sha256" 2>/dev/null); else id=$(tar -xOf "$1" ./KIT-MANIFEST.sha256 2>/dev/null | sha256sum); size=$(stat -c %s -- "$1"); fi
   if [ -n "$KIT_COPY_DIR" ] && [ "$(stat -c %d -- "$KIT_COPY_DIR")" = "$(as_owner stat -c %d -- "$STATE" 2>/dev/null)" ]; then
     copies=1; case "$0" in (/var/tmp/frostline-update.*) copies=3 ;; esac
   fi
-  # what its administrator set on its core first: the gc of a kit up to 4.38.48 runs beside the core and does not see it
-  [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 10 systemctl --user show frostline-core.service -p Environment --value 2>/dev/null |
-    tr ' ' '\n' | sed -n 's/^FROSTLINE_MIN_FREE_GB=\([0-9][0-9.]*\)$/\1/p' | tail -n 1)
-  [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 60 "$WRAP" gc --dry-run --json 2>/dev/null | tail -n 1 | json_word floor_gb)
+  [ -n "$FLOOR_SAID" ] || ask_floor
   as_owner python3 -I -c "$ROOM_PY" "$STATE" "${id%% *}" "$size" "$FLOOR_SAID" "$(kit_number "$PREFIX" frostline_config.py LAUNCH_FLOOR_GB)" \
     "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$(kit_number "$1" frostline_bgbuild.py CACHE_BYTES)" "$copies"
 }
@@ -1527,15 +1554,24 @@ else:
 # update_room KIT_TAR: the disk check of an update. Short of room, the kits no process uses go first, never the active one nor the one
 # before it. The shared cache of the kit before goes only when that is enough, and only once this update really goes on: PREV_CACHE
 # holds what room_from_prev then asks for. Else the update is refused here: ROOM_CAN says what can go, ROOM_NEXT how.
-ROOM_NEXT="" ROOM_CAN="" PREV_CACHE=""
+# GONE: something was removed (prune_retired_kits, prune_shared_caches).
+ROOM_NEXT="" ROOM_CAN="" PREV_CACHE="" GONE=""
+no_reckoning() { ok "disk" "${free_gb} GB free for $STATE (what this update needs could not be reckoned)"; }
+room_after() {   # room_after KIT SECONDS: kit_room after a removal; ZFS counts what was freed only later (MEASURED 12-23: 0 of 419 MB at once, all after 0.3 to 2.5 s)
+  local room end=$((SECONDS + $2))
+  while room=$(kit_room "$1") && [ -n "$room" ] && ! room_ok "$room" && [ -n "$GONE" ] && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+  printf '%s\n' "$room"
+}
 update_room() {
   local room need free want can had gb kept="Nothing was changed."
-  room=$(kit_room "$1") && [ -n "$room" ] || { ok "disk" "${free_gb} GB free for $STATE (what this update needs could not be reckoned)"; return 0; }
+  ask_floor
+  [ -z "$FLOOR_BAD" ] || warn "disk" "FROSTLINE_MIN_FREE_GB on the core ($FLOOR_BAD) is no number: launches ask for 10 GB free"
+  room=$(kit_room "$1") && [ -n "$room" ] || { no_reckoning; return 0; }
   if ! room_ok "$room" && [ "$MODE" = install ] && [ "$FAIL" -eq 0 ]; then
-    had=$room
+    had=$room GONE=""
     prune_retired_kits 1 "$KIT_ID"
     prune_shared_caches "$1"   # the caches of the kits just removed
-    room=$(kit_room "$1")
+    room=$(room_after "$1" 10) && [ -n "$room" ] || { no_reckoning; return 0; }
     free=$(json_word free <<< "$room")
     if [ "$(( $(json_word free_bytes <<< "$room") - $(json_word free_bytes <<< "$had") ))" -gt 50000000 ]; then
       # said on the terminal: a team update runs again in its own unit and starts the log afresh
@@ -1554,12 +1590,12 @@ update_room() {
   can=$({ as_owner timeout 60 "$WRAP" gc --dry-run --free-to "$want" --json 2>/dev/null || true; } | python3 -I -c "$CAN_GO_PY" "$need" "$free" "$want" "$STATE") || can=""
   ROOM_CAN=$(head -n 1 <<< "$can") ROOM_NEXT=$(tail -n 1 <<< "$can")
 }
-room_from_prev() {   # after every refusal, before the kit goes in: the previous kit's cache makes room, and the room is asked for once more
+room_from_prev() {   # after every other refusal, before the core is held: the previous kit's cache makes room, and the room is asked for once more
   [ -n "$PREV_CACHE" ] || return 0
-  prune_shared_caches "$KIT" --active-only --want-free "$PREV_CACHE"
-  local room; room=$(kit_room "$KIT")
+  GONE=""; prune_shared_caches "$KIT" --active-only --want-free "$PREV_CACHE"
+  local room; room=$(room_after "$KIT" 30) && [ -n "$room" ] || { no_reckoning; return 0; }
   room_ok "$room" && return 0
-  bad "disk" "The disk filled up meanwhile: this update needs about $(json_word need <<< "$room") GB free and there are $(json_word free <<< "$room"). Your kit is as it was."
+  bad "disk" "The disk filled up meanwhile: this update needs about $(json_word need <<< "$room") GB free and there are $(json_word free <<< "$room"). Your kit is as it was; only the shared cache of the kit before it went."
   printf '    %sNext:%s frostline gc --dry-run, then this update again\n' "$D" "$N"
   return 1
 }
@@ -2668,6 +2704,9 @@ fi
 if [ "$UPGRADE" = 1 ]; then DOIT_RC=3 DOIT_NEXT="as the account named above, fix its runner folder, then this installer again (the core was not touched)" doit "Check each account's runner folder" move_runner_state check; fi
 [ "$PHASE" != apply ] || trap on_exit EXIT   # SEC-3084: from the guard on, any exit starts the first setups it ended again
 if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
+# The room is the last refusal: a way out from the hold on must bring the core back (core_let_go), unless an earlier install left the hold
+if [ "$PHASE" = apply ] && [ "$RESUME" = 0 ]; then room_from_prev || exit 1; fi
+if [ "$PHASE" = apply ] && [ ! -e /etc/frostline/core-switch.lock ]; then CORE_HELD=1; fi
 doit "Hold the Frostline core for the switch" hold_core
 if [ "$UPGRADE" = 1 ]; then doit "Move the runner folder to STATE/launch" move_runner_state move; fi
 if [ "$UPGRADE" = 1 ]; then
@@ -2696,7 +2735,6 @@ if [ "$PHASE" != apply ]; then
   :
 elif [ "$RESUME" = 0 ]; then
   if [ -L "$PREFIX" ] || [ ! -e "$PREFIX" ]; then   # versioned: unpack beside the active kit, then flip PREFIX
-    room_from_prev || exit 1
     stage_kit
     if [ -L "$PREFIX" ]; then apps_for_old_kit "$(readlink -f -- "$PREFIX")" "$KITS/$KIT_ID"; fi
     # SEC-2425-r2 M1: a kit that does not lend memory (a rollback) would never lower a borrower's raised ceiling; the active kit puts
@@ -2939,7 +2977,7 @@ exec \"\$K/libexec/frostline-client/frostline-linux-arm64\" \"\$@\"
 write_wrapper(){
   local t; t=$(mktemp "$WRAP.tmp.XXXXXX") || return 1
   if printf '%s' "$WRAPPER" > "$t" && chmod 0755 "$t" && sh -n "$t" && ours "$t" && [ "$(cat -- "$t"; printf x)" = "${WRAPPER}x" ] \
-     && mv -f -- "$t" "$WRAP"; then return 0; fi
+     && sync -- "$t" && mv -f -- "$t" "$WRAP"; then return 0; fi
   rm -f -- "$t"; echo "install.sh: could not write $WRAP" >&2; return 1
 }
 doit "The frostline command" write_wrapper
@@ -2949,7 +2987,8 @@ if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_commands/defa
     install -m 0644 '$PREFIX/stack/tools/frostline_commands/__init__.py' '$PREFIX/stack/tools/frostline_commands/defaults.py' /usr/local/lib/frostline/frostline_commands"
 fi
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_update.py" ]; then
-  doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && install -m 0644 '$PREFIX/stack/tools/frostline_update.py' /usr/local/lib/frostline/frostline_update.py"
+  doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && cd /usr/local/lib/frostline &&
+    install -m 0644 '$PREFIX/stack/tools/frostline_update.py' .frostline_update.new && sync .frostline_update.new && mv -f .frostline_update.new frostline_update.py"
 fi
 
 # A switch to a kit older than this one (`frostline update --rollback` runs THIS installer over it) leaves the units this
@@ -3166,6 +3205,9 @@ else
   doit "Release the Frostline core switch lock" rm -f /etc/frostline/core-switch.lock
   warn "systemd" "the kit has no frostline-core units: the core is not installed"
 fi
+CORE_HELD=0
+# The command, the updater and the units, written since the kit's own flush: an updater that is empty after a power cut says nothing and ends 0
+[ "$PHASE" != apply ] || doit "All of it on the disk" sync -f -- /etc /usr/local/bin "$PREFIX/"
 # SEC-2425-r2 HIGH-1 (a team box): what an account leaves in a tmpfs or in SysV IPC stays charged to it after its processes end, and
 # with no swap nothing takes it back, so a member's borrowed memory turned into that would never return to the others. Bounded at
 # every boot before logind starts any account's manager, and now: SysV segments end with their last process; 65,536 semaphores and
@@ -3381,7 +3423,9 @@ if [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
   doit "Remove the unversioned rollback directory" rm -rf -- "$PREFIX.prev"
 fi
 if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
-  prune_retired_kits "$(( KEEP_PREV || ${SELFTEST_FAILED:-0} ))"   # a failed Self-test keeps the previous kit for a rollback
+  # a failed Self-test keeps the previous kit for a rollback, and so does a kit whose first start failed and none has worked since
+  keep=$(( KEEP_PREV || ${SELFTEST_FAILED:-0} )); [ -z "$(first_start_said ever)" ] || keep=1
+  prune_retired_kits "$keep"
   prune_shared_caches "$(readlink -f -- "$PREFIX")"
 fi
 [ "${SELFTEST_FAILED:-0}" = 0 ] || { selftest_end; exit 4; }

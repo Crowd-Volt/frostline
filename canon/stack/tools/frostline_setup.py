@@ -1685,14 +1685,28 @@ def _prewarm_kits():
 
 
 def first_start_failed(why: str) -> None:
-    """Noted beside the kits whose first start worked, until one works: an update's self-test reads it (install.sh FIRST_START_PY)."""
+    """Noted beside the kits whose first start worked: an update's self-test reads it (install.sh FIRST_START_PY). '' = a new first start
+    begins: what an earlier one left is no answer to it, and stays as failed_before until one works (the kit before is kept for so long)."""
     marker = _prewarm_core()[0]
     try:
         noted = json.loads(marker.read_text())
     except (OSError, ValueError):
         noted = {}
+    noted = noted if isinstance(noted, dict) else {}
+    before = noted.pop('failed', None)
+    if before:
+        noted['failed_before'] = before
+    if why:
+        noted['failed'] = {'kit': _prewarm_kits()[0], 'why': why[:200]}
+    elif not before:
+        return
     with contextlib.suppress(OSError):
-        marker.write_text(json.dumps({**(noted if isinstance(noted, dict) else {}), 'failed': {'kit': _prewarm_kits()[0], 'why': why[:200]}}) + '\n')
+        marker.write_text(json.dumps(noted) + '\n')
+
+
+# what `up` answers when the machine had no place, no memory, no disk or no time for a phone: that says nothing about the kit. MEASURED
+# 12-23: "all 4 devices in use" ended an update with "go back"
+MACHINE_KINDS = ('busy', 'full', 'disk', 'timeout')
 
 
 def prewarm(a, ui, layer):
@@ -1707,6 +1721,7 @@ def prewarm(a, ui, layer):
                 if (Path(layer) / 'RuntimeRoot/Applications' / p / 'Info.plist').is_file()), None)
     if app is None:
         return {'skipped': 'no probe app in this runtime'}
+    first_start_failed('')
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     apps = [str(app)] + [str(Path(x).resolve()) for x in (getattr(a, 'prewarm_app', None) or [])]
     out = {'app': str(app), 'apps': apps}
@@ -1768,6 +1783,8 @@ def prewarm(a, ui, layer):
                     pass
         elif r.get('error') == 'busy':
             stg.warn('skipped: another session is running')
+        elif isinstance(first, dict) and first.get('error') in MACHINE_KINDS:
+            stg.warn(f"no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:450])
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
             first_start_failed(str(first['refused']))
             stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))

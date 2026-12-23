@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,14 @@ def function(name: str) -> str:
 def bash(script: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", "set -eu\n" + script], capture_output=True, text=True, timeout=60
+    )
+
+
+def first_start_said() -> str:
+    return next(
+        line
+        for line in INSTALL.splitlines(True)
+        if line.startswith("first_start_said() ")
     )
 
 
@@ -210,11 +219,14 @@ class Installer(unittest.TestCase):
         caches: float = 0,
         prev: float = 0,
         mode: str = "install",
+        fail: int = 0,
+        late: bool = False,
     ) -> str:
-        """update_room against a disk whose answers change with each prune; prev: what the previous kit's cache would bring"""
+        """update_room against a disk whose answers change with each prune; prev: what the previous kit's cache would bring; fail: another
+        check has refused already; late: the answers change with each question after a prune that removed something"""
         with tempfile.TemporaryDirectory() as d:
             for n, answer in enumerate(answers):
-                Path(d, str(n)).write_text(json.dumps(answer))
+                Path(d, str(n)).write_text(json.dumps(answer) if answer else "")
             can = {
                 "count": 3,
                 "would_free_gb": records + caches,
@@ -222,19 +234,26 @@ class Installer(unittest.TestCase):
             }
             Path(d, "gc").write_text(json.dumps(can) + "\n")
             script = (
-                f"cd {d}; MODE={mode} FAIL=0 KIT_ID=new KIT=/kit.tar STATE=/s WRAP=w free_gb=13 D= N=\n"
+                f"cd {d}; MODE={mode} FAIL={fail} KIT_ID=new KIT=/kit.tar STATE=/s WRAP=w free_gb=13 D= N= GONE= FLOOR_BAD= LATE={int(late)}\n"
+                'sleep(){ echo "waits" >> asked; echo $(($(cat next) + 1)) > next; }; ask_floor(){ :; }\n'
                 'ok(){ echo "ok $*"; }; warn(){ echo "warn $*"; }; bad(){ echo "bad $*"; FAIL=1; }\n'
-                'prune_retired_kits(){ echo "retired $*"; }; prune_shared_caches(){ echo "caches $*"; echo 1 > next; }\n'
+                'prune_retired_kits(){ echo "retired $*"; }; prune_shared_caches(){ echo "caches $*"; echo $(($(cat next 2>/dev/null || echo 0) + 1)) > next; [ $LATE = 0 ] || GONE=1; }\n'
                 f'run_cache_prune(){{ echo \'{{"count": 1, "gb": {prev}}}\'; echo "$*" >> asked; }}\n'
-                'kit_room(){ cat "$(cat next 2>/dev/null || echo 0)"; }; as_owner(){ cat gc; }\n'
+                'kit_room(){ n=$(cat next 2>/dev/null || echo 0); while [ ! -e "$n" ]; do n=$((n - 1)); done; cat "$n"; }; as_owner(){ cat gc; }\n'
                 + "".join(
                     line
                     for line in INSTALL.splitlines(True)
                     if line.startswith(("json_word()", "room_ok()"))
                 )
                 + f"CAN_GO_PY='\n{snippet('CAN_GO_PY')}'\n"
-                + function("update_room")
-                + function("room_from_prev")
+                + "".join(
+                    line
+                    for line in INSTALL.splitlines(True)
+                    if line.startswith("no_reckoning()")
+                )
+                + "".join(
+                    map(function, ("room_after", "update_room", "room_from_prev"))
+                )
                 + 'ROOM_NEXT="" ROOM_CAN="" PREV_CACHE=""; update_room /kit.tar; echo "can: $ROOM_CAN"; echo "next: $ROOM_NEXT"\n'
                 'echo "GOES ON"; room_from_prev || echo "stopped"; cat asked 2>/dev/null || true\n'
             )
@@ -309,16 +328,112 @@ class Installer(unittest.TestCase):
         self.assertIn("bad disk", refused)
         self.assertNotIn("caches /kit.tar --active-only", refused)
 
-    def test_that_removal_is_the_last_thing_before_the_kit_goes_in(self) -> None:
-        call = INSTALL.index("    room_from_prev || exit 1\n    stage_kit\n")
+    def test_a_short_update_never_takes_the_kit_before(self) -> None:
+        said = self.room([self.disk(13), self.disk(13)])
+        self.assertIn("retired 1 new\n", said)  # 1: the previous kit stays
+        self.assertNotIn("retired 0", said)
+
+    def test_nothing_goes_when_another_check_refused_already(self) -> None:
+        said = self.room([self.disk(13), self.disk(40)], prev=3.3, fail=1)
+        self.assertNotIn("retired ", said)
+        self.assertNotIn("caches /kit.tar", said)
+        self.assertIn("bad disk This update needs", said)
+
+    def test_a_reckoning_that_fails_says_so_and_the_update_goes_on(self) -> None:
+        words = (
+            "ok disk 13 GB free for /s (what this update needs could not be reckoned)\n"
+        )
+        for answers, prev in (
+            ([{}], 0.0),  # at once
+            ([self.disk(13), {}], 0.0),  # after the retired kits went
+            ([self.disk(13), self.disk(13), {}], 3.3),  # after the previous cache went
+        ):
+            said = self.room(answers, prev=prev)
+            self.assertIn(words, said)
+            self.assertNotIn("needs about  GB", said)
+            self.assertNotIn("bad ", said)
+            self.assertNotIn("stopped", said)
+
+    def test_room_that_the_disk_counts_late_is_waited_for(self) -> None:
+        # MEASURED 12-23, ZFS: 0 of 419 MB at once, all of it 0.3 to 2.5 s later
+        said = self.room([self.disk(13), self.disk(13), self.disk(16)], late=True)
+        self.assertEqual(said.count("waits"), 1)
+        self.assertIn("ok disk 16.0 GB free", said)
+        self.assertNotIn("bad ", said)
+        # nothing went, so there is nothing to wait for
+        self.assertNotIn("waits", self.room([self.disk(13), self.disk(13)]))
+
+    def test_that_removal_is_the_last_refusal_and_the_core_is_not_held_yet(
+        self,
+    ) -> None:
+        call = INSTALL.index("room_from_prev || exit 1")
         self.assertEqual(
             INSTALL.count("room_from_prev"), 3
         )  # the comment, the function and this call
-        for refusal in (
-            'doit "End the free warm-pool standbys" stop_free_standbys',
-            'doit "Hold the Frostline core for the switch"',
+        standbys = 'doit "End the free warm-pool standbys" stop_free_standbys'
+        self.assertLess(INSTALL.index(standbys), call)
+        self.assertLess(call, INSTALL.index('doit "Hold the Frostline core'))
+        self.assertLess(call, INSTALL.index("\n    stage_kit\n"))
+
+    def test_a_way_out_before_the_switch_lets_the_core_go(self) -> None:
+        # MEASURED 12-23: an install refused after the hold left the lock in /etc, so no phone started, after a reboot either
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            for kit in ("old", "new"):
+                (top / "kits" / kit).mkdir(parents=True)
+            lock = top / "core-switch.lock"
+            script = (
+                f"PREFIX={d}/active KITS={d}/kits OLD_ID=old PHASE=preflight KIT_COPY_DIR= WORK=\n"
+                f'user_ctl(){{ echo "$*" > {d}/asked; }}\n'
+                + function("core_let_go").replace("/etc/frostline/", f"{d}/")
+                + function("on_exit")
+                + "trap on_exit EXIT\nexit 7\n"
+            )
+            for link, held, legacy, goes in (
+                ("old", 1, 0, True),
+                ("new", 1, 0, False),  # switched: held until an install finishes
+                ("old", 0, 0, False),  # an earlier install left the hold
+                ("old", 1, 1, True),  # an unversioned kit, adopted and not replaced yet
+                (None, 1, 0, True),  # a first install
+            ):
+                (top / "active").unlink(missing_ok=True)
+                if link:
+                    (top / "active").symlink_to(top / "kits" / link)
+                lock.touch()
+                asked = top / "asked"
+                asked.write_text("")
+                was = f"{d}/active" if legacy else f"{d}/kits/old" if link else ""
+                done = bash(f"CORE_HELD={held} LEGACY={legacy} old_kit={was}\n{script}")
+                self.assertEqual(done.returncode, 7, done.stderr)
+                case = (link, held, legacy, done.stdout, done.stderr)
+                self.assertEqual(lock.exists(), not goes, case)
+                started = asked.read_text() == "start frostline-core.socket\n"
+                self.assertEqual(started, goes, case)
+        # it counts from the hold until the units of the new kit are in
+        held_at = INSTALL.index('CORE_HELD=1; fi\ndoit "Hold the Frostline core')
+        self.assertIn(
+            "[ ! -e /etc/frostline/core-switch.lock ]",
+            INSTALL[INSTALL.rindex("\n", 0, held_at) : held_at],
+        )
+        self.assertLess(
+            INSTALL.index('doit "Frostline core service'),
+            INSTALL.index("\nCORE_HELD=0\n"),
+        )
+
+    def test_the_command_the_updater_and_the_units_reach_the_disk_too(self) -> None:
+        # an updater that is empty after a power cut says nothing and ends 0
+        flush = INSTALL.index('doit "All of it on the disk" sync -f -- /etc ')
+        for written in (
+            'doit "The frostline command"',
+            'doit "The frostline update command"',
+            'doit "Frostline core service',
         ):
-            self.assertLess(INSTALL.index(refusal), call)
+            self.assertLess(INSTALL.index(written), flush)
+        self.assertIn('sync -- "$t" && mv -f -- "$t" "$WRAP"', INSTALL)
+        self.assertIn(
+            "sync .frostline_update.new && mv -f .frostline_update.new frostline_update.py",
+            INSTALL,
+        )
 
     def test_a_check_removes_nothing(self) -> None:
         said = self.room([self.disk(13)], mode="check")
@@ -346,22 +461,26 @@ class Installer(unittest.TestCase):
     def test_a_failed_self_test_is_said_in_words_and_ends_with_the_way_back(
         self,
     ) -> None:
-        answer = {
-            "message": "a",
-            "checks": [
-                {"name": "arch", "saw": "aarch64", "status": "ok"},
-                {
-                    "name": "disk floor",
-                    "saw": "9 GB free",
-                    "status": "fail",
-                    "fix": "frostline gc --yes --free-to 12",
-                },
-            ],
+        disk = {
+            "name": "disk floor",
+            "saw": "9 GB free; launches refuse below 10 GB",
+            "status": "fail",
+            "fix": "frostline gc --yes --free-to 12",
         }
+        kit = {
+            "name": "kit",
+            "saw": "3 files differ",
+            "status": "fail",
+            "fix": "reinstall the kit",
+        }
+        arch = {"name": "arch", "saw": "aarch64", "status": "ok"}
+        answer: dict[str, Any] = {"message": "a", "checks": [arch, kit, disk]}
         with tempfile.TemporaryDirectory() as d:
             Path(d, "prev/stack/tools").mkdir(parents=True)
             Path(d, "prev/stack/tools/frostline_nsd.py").touch()
             Path(d, "answer").write_text(json.dumps(answer) + "\n")
+            full = {**answer, "checks": [arch, disk]}
+            Path(d, "full").write_text(json.dumps(full) + "\n")
             quoted = re.search(r"^SELFTEST_PY='.*?^'\n", INSTALL, re.S | re.M)
             assert quoted is not None
             head = (
@@ -375,11 +494,22 @@ class Installer(unittest.TestCase):
             )
             forward = bash(step + "selftest_end\n")
             back = bash(step + "KIT_DIR=1; selftest_end\n")
+            room = bash(step.replace("/answer;", "/full;") + "selftest_end\n")
         self.assertEqual(forward.returncode, 0, forward.stderr)
         lines = forward.stdout.strip().splitlines()
         self.assertEqual(lines[-1].split(None, 2)[2], "frostline update --rollback")
-        self.assertIn("frostline gc --yes --free-to 12", lines[-2])
-        self.assertIn("disk floor: 9 GB free", lines[-3])
+        self.assertIn("reinstall the kit", lines[-2])
+        self.assertIn("kit: 3 files differ", lines[-3])
+        # a disk that is too full is no fault of the kit, and the kit before would not start a phone either
+        said = room.stdout.strip().splitlines()
+        self.assertEqual(
+            said[-1].split(None, 1), ["Next:", "frostline gc --yes --free-to 12"]
+        )
+        self.assertIn(
+            "no phone starts until the disk has room: 9 GB free; launches refuse below 10 GB",
+            said[-2],
+        )
+        self.assertNotIn("--rollback", room.stdout)
         for said in (forward.stdout, back.stdout):
             self.assertNotIn("{", said)
         self.assertNotIn(
@@ -393,26 +523,46 @@ class Installer(unittest.TestCase):
             script = (
                 f"FIRST_START_PY='\n{snippet('FIRST_START_PY')}'\nWORK={d} STATE={d} PREFIX={d} WRAP=w\n"
                 'as_account(){ if [ "$1" = w ]; then echo "{}"; else "$@"; fi; }\n'
+                + first_start_said()
                 + function("selftest")
                 + "selftest && echo passed || cat $WORK/selftest $WORK/selftest.fix\n"
             )
-            for kit, upgrade, passed in (
-                ("new", 1, False),
-                ("new", 0, True),  # a first install has no kit to go back to
-                ("old", 1, True),  # a rollback from the kit that failed
-                (None, 1, True),
+            Path(d, "kits/prev/stack").mkdir(parents=True)
+            Path(d, "kits/prev/stack/KIT-FILES.json").touch()
+            for kit, kits, prewarm, passed in (
+                ("new", "kits", 1, False),  # installed over another, or once more
+                ("new", "none", 1, True),  # a first install has no kit to go back to
+                ("new", "kits", 0, True),  # this install made no first start
+                ("old", "kits", 1, True),  # a rollback from the kit that failed
+                (None, "kits", 1, True),
             ):
                 noted = {"kit": kit, "why": "its unit\n stopped"} if kit else None
                 Path(d, "prewarm-core.json").write_text(
                     json.dumps({"kits": ["old"], "failed": noted})
                 )
-                done = bash(f"UPGRADE={upgrade}\n{script}")
+                done = bash(f"UPGRADE=0 KITS={d}/{kits} PREWARM={prewarm}\n{script}")
                 self.assertEqual(done.stdout.endswith("passed\n"), passed, (kit, done))
                 if not passed:
                     self.assertIn(
                         "did not reach the home screen: its unit stopped\nfrostline up settings",
                         done.stdout,
                     )
+
+    def test_an_earlier_first_start_that_failed_keeps_the_kit_before(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "stack").mkdir()
+            Path(d, "stack/KIT-FILES.json").write_text('{"content_sha256": "new"}')
+            failed = {"failed_before": {"kit": "new", "why": "its unit stopped"}}
+            Path(d, "prewarm-core.json").write_text(json.dumps(failed))
+            script = (
+                f"FIRST_START_PY='\n{snippet('FIRST_START_PY')}'\nSTATE={d} PREFIX={d}\n"
+                'as_account(){ "$@"; }\n'
+                + first_start_said()
+                + 'echo "now: $(first_start_said)"; echo "ever: $(first_start_said ever)"\n'
+            )
+            lines = bash(script).stdout.splitlines()
+        self.assertEqual(lines[0], "now: ")
+        self.assertIn("its unit stopped", lines[1])
 
     def test_a_floor_set_on_the_core_is_everyones(self) -> None:
         # MEASURED 12-23: with 1 GB set on the core's unit, gc (which runs beside the core) and the installer still asked for 10
@@ -433,14 +583,45 @@ class Installer(unittest.TestCase):
             ):
                 self.assertEqual(FC.min_free_gb(cfg), floor)
         script = (
-            "KIT_COPY_DIR= FLOOR_SAID= PREFIX=/none WRAP=false STATE=/tmp ROOM_PY=\n"
+            "KIT_COPY_DIR= FLOOR_SAID= FLOOR_BAD= PREFIX=/none WRAP=false STATE=/tmp ROOM_PY=\n"
             'as_owner(){ case "$*" in (*frostline-core.service*) echo "A=b FROSTLINE_MIN_FREE_GB=1.5 C=d" ;; esac; }\n'
             + function("json_word")
             + function("kit_number")
+            + function("ask_floor")
             + function("kit_room")
         )
         done = bash(f'{script}kit_room /none || true; echo "$FLOOR_SAID"')
         self.assertEqual(done.stdout.strip(), "1.5", done.stderr)
+        for said, floor, bad in (
+            ("0", "0", ""),
+            ("ten", "", "ten"),
+            ("1e3", "", "1e3"),
+        ):
+            ask = script.replace("FREE_GB=1.5", f"FREE_GB={said}")
+            done = bash(f'{ask}ask_floor; echo "$FLOOR_SAID/$FLOOR_BAD"')
+            self.assertEqual(done.stdout.strip(), f"{floor}/{bad}", done.stderr)
+
+    def test_no_floor_at_all_is_a_floor_and_words_are_none(self) -> None:
+        cfg = SimpleNamespace(installed=True, state="/nonexistent")
+        self.addCleanup(FC.floor_number.cache_clear)
+        for said, floor in (
+            ("0", 0),
+            ("0.5", 0.5),
+            ("ten", 10),
+            ("-3", 10),
+            ("nan", 10),
+        ):
+            FC.floor_number.cache_clear()
+            err = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"FROSTLINE_MIN_FREE_GB": said}),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(
+                    [FC.min_free_gb(cfg)] * 2, [floor, FC.min_free_gb(cfg)]
+                )
+            told = "is no number of GB" in err.getvalue()
+            self.assertEqual(told, said in ("ten", "-3", "nan"), said)
 
 
 class CacheRoom(unittest.TestCase):
@@ -609,6 +790,32 @@ class UpdaterWords(unittest.TestCase):
                     ["sh", "-c", "echo one; echo two >&2; exit 4"], False, heard
                 )
         self.assertEqual((rc, heard, err.getvalue()), (4, ["one", "two"], "one\ntwo\n"))
+
+    def test_an_updater_that_is_killed_leaves_the_installer_running(self) -> None:
+        # MEASURED 12-23: the installer wrote into the updater's pipe and stopped at its next line, half-way through a switch
+        steps = 'for i in 1 2 3 4 5 6; do echo step $i; echo $i >> "$0"; sleep 0.1; done; echo done >> "$0"'
+        with tempfile.TemporaryDirectory() as d:
+            sudo, log = Path(d, "sudo"), Path(d, "log")
+            sudo.write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
+            sudo.chmod(0o755)
+            run = (
+                f"import sys; sys.path.insert(0, {str(TOOLS)!r}); import frostline_update as U; "
+                f"U.SUDO = {str(sudo)!r}; U._root(['sh', '-c', {steps!r}, {str(log)!r}], False, [])"
+            )
+            updater = subprocess.Popen(
+                [sys.executable, "-B", "-c", run],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            until = time.monotonic() + 30
+            while not log.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            updater.kill()
+            updater.communicate()
+            self.assertNotIn("done", log.read_text())
+            while "done" not in log.read_text() and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertIn("done", log.read_text())
 
 
 if __name__ == "__main__":

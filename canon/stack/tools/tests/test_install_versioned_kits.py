@@ -102,7 +102,7 @@ class Switch(unittest.TestCase):
         self.install("old-1", "old")
         kit(Path(self.kits) / "new-2.partial", "new")
         flushed = self.top / "flushed"
-        watch = f'''
+        watch = f"""
 import ctypes, os
 class Libc:
     def syncfs(self, fd):
@@ -111,7 +111,7 @@ class Libc:
                 os.path.exists({self.kits + "/new-2"!r}), os.path.basename(os.path.realpath({self.prefix!r}))))
         return int(os.environ.get("NO_DISK", "0"))
 ctypes.CDLL = lambda *a, **k: Libc()
-'''
+"""
 
         def verb(*args: str, **env: str) -> "subprocess.CompletedProcess[str]":
             return subprocess.run(
