@@ -57,8 +57,6 @@ class GoParts(unittest.TestCase):
                 return ''.join(f'{GATE.ROOT / p.removeprefix("frostline/")}\t{p}\t\t\n' for p in PACKAGES)
             if args[:3] == ['go', 'test', '-race']:
                 return ''.join(f'ok  \t{p}\t1.0s\n' for p in args if p.startswith('frostline/'))
-            if '-list=^Fuzz' in args:
-                return '{"Action":"output","Package":"frostline/p1","Output":"FuzzOne\\n"}\n'
             if 'goru-worker/build.sh' in ' '.join(args):
                 Path(args[2]).write_bytes(b'worker')
                 return '--- PASS: TestRVGORU (0.1s)\n'
@@ -67,6 +65,9 @@ class GoParts(unittest.TestCase):
                 mock.patch.object(GATE, 'memory_headroom', return_value=room), \
                 mock.patch.object(GATE, 'norace_tests', return_value=NORACE), mock.patch.object(GATE, 'ruling_packages', return_value=RULINGS), \
                 mock.patch.object(GATE, 'run', mock.MagicMock(side_effect=run)), mock.patch.object(GATE, 'worker_tests', return_value=WORKER_TESTS), \
+                mock.patch.object(GATE, 'install_nilaway', return_value=Path('/cache/nilaway')), \
+                mock.patch.object(GATE, 'goru_source', return_value=Path('/cache/goru-source-x')), \
+                mock.patch.object(GATE, 'fuzz_targets', return_value=[('frostline/p1', 'FuzzOne')]), \
                 mock.patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.tmp / mode)}):
             for knob in KNOBS:
                 os.environ.pop(knob, None)
@@ -83,15 +84,17 @@ class GoParts(unittest.TestCase):
             if args[:3] == ['go', 'test', '-race']:
                 packages.update(a for a in args if a.startswith('frostline/'))
                 args = [a for a in args if not a.startswith('frostline/') and a != './...']
-            rest[re.sub(r'\S*/flg-\w+', 'SCRATCH', ' '.join(args))] += 1
+            rest[re.sub(r'\S*/(?:flg-|goru-lint-)\w+', 'SCRATCH', ' '.join(args))] += 1
         return rest, packages
 
     def of_the_parts(self, env=None):
         steps, packages = Counter(), Counter()
-        for name in (n for n in PC.PARTS if n.startswith('go-')):
+        for name in (n for n in PC.PARTS if n.startswith('go-') or n == 'lint'):
             kind, k, n = PC.PARTS[name]
             more = {'FROSTLINE_GO_RACE_SHARD': f'{k}/{n}'} if kind == 'go-race' else {}
-            got = self.pieces(self.steps(kind.removeprefix('go-'), {**(env or {}), **more}))
+            with mock.patch.object(PC, 'changed_paths', return_value=None):   # what pr_check itself asks for the part
+                mode = PC.go_plan({}, do_lint=kind == 'lint', do_tests=kind != 'lint', part=name)[0][-1]
+            got = self.pieces(self.steps(mode, {**(env or {}), **more}))
             steps, packages = steps + got[0], packages + got[1]
         return steps, packages
 
@@ -99,13 +102,14 @@ class GoParts(unittest.TestCase):
         for env in ({}, {'FROSTLINE_KIT_RELEASE': '1'}, {'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0'}):
             for room in (64 << 30, 3 << 30):
                 with self.subTest(env=env, room=room):
-                    whole, _ = self.pieces(self.steps('tests', env, room))
+                    whole, _ = self.pieces(self.steps('all', env, room))
                     steps, packages = self.of_the_parts(env)
                     race = next(s for s in whole if s.startswith('go test -race'))
                     listing = next(s for s in whole if s.startswith('go list'))
                     self.assertEqual(steps[race], PC.RACE_PARTS)
-                    self.assertEqual(steps[listing], PC.RACE_PARTS)
-                    self.assertEqual({**steps, race: 1, listing: 1}, dict(whole))
+                    self.assertEqual((whole[listing], steps[listing]), (2, PC.RACE_PARTS + 1))   # for the race run, and for the fuzz targets
+                    self.assertEqual({**steps, race: 1, listing: 2}, dict(whole))
+                    self.assertTrue(any('nilaway -include-pkgs=frostline ' in s for s in whole) and any('-fuzz=^FuzzOne$' in s for s in whole), whole)
                     self.assertEqual(packages, Counter(PACKAGES))   # each of what ./... holds, once
 
     def test_a_selection_of_packages_is_dealt_whole_and_an_empty_part_tests_nothing(self):
@@ -143,6 +147,7 @@ class GoParts(unittest.TestCase):
         with mock.patch.object(PC, 'changed_paths', return_value=['README.md']), contextlib.redirect_stdout(out):
             for name in (n for n in PC.PARTS if n.startswith('go-')):
                 self.assertEqual(PC.go_check({}, do_lint=False, do_tests=True, part=name), 0)
+            self.assertEqual(PC.go_check({}, do_lint=True, do_tests=False, part='lint'), 0)   # says nothing: it has more to do than Go
         self.assertEqual(out.getvalue().count('nothing to do: no input of the Go gate changed'), len([n for n in PC.PARTS if n.startswith('go-')]))
 
     def test_each_go_part_asks_the_gate_for_its_own_share(self):
