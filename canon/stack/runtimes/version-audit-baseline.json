@@ -657,8 +657,8 @@
     "digest": "df69c2674cb5805278c3f0b697a4bd963695b0c086662ff4471a4e4b07e8e4d3"
    },
    "version": {
-    "count": 1,
-    "digest": "cb4839b47fc2686cb2fd784be2fa7108dbeb40e2df6b4fad9ef371df78d2c70e"
+    "count": 2,
+    "digest": "ee1edb936d350bbb9a0538b23ae5aeaa107e89c574505d4e531ecaa3907d40bc"
    }
   },
   "runtime/arm-genuine-ca/sw_fill18.h": {
@@ -743,12 +743,12 @@
   },
   "runtime/arm-genuine-ca/sw_vibrant.h": {
    "offset": {
-    "count": 31,
-    "digest": "c0f5a8c571d15c0d3dd730893a71022fd15f6abb97fd2bb9b20b83e3d4644b1f"
+    "count": 33,
+    "digest": "a0ada563cebe9d8a6e2cac371509966e221f64b6d129fb9249c94b9c489dac21"
    },
    "version": {
-    "count": 1,
-    "digest": "98498b2e7edade45f6809731dc76e2149f6f14a7a7d763c40d3f178e6bdf8617"
+    "count": 4,
+    "digest": "d38a1c5cc1b8588ff82f2f4e48595821108e2a0e266d82cf197d193f5780d278"
    }
   },
   "runtime/arm-hello/hello.py": {

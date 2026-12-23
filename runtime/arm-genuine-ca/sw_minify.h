@@ -150,8 +150,10 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 #endif
 /* quartzcore.swcontext.scanline-function-cases: CA::OGL::SW::scanline +0x774 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvmin_cases_23F77 = 0x1066a8 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvmin_cases_24B8117 = 0x144ac4 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvmin_cases[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x1066a8, 4, {0xf0000dca,0x9108994a,0x100000eb,0x78697948}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x144ac4, 4, {0xb0000e8a,0x9123a94a,0x100000eb,0x78697948}, 0, {0}},
 };
 /* quartzcore.swcontext.sampler-table: SWContext span sampler table (29 formats x 16 variants) in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvmin_table_23F77 = 0x336170 };   /* compile-time only: the dh cache pin declaration asserts against it */
@@ -210,10 +212,11 @@ CVMIN_ROW(0) CVMIN_ROW(1) CVMIN_ROW(2) CVMIN_ROW(3) CVMIN_ROW(4) CVMIN_ROW(5) CV
 static const cvmin_fn cvmin_wrap[CVMIN_ROWS][16] = {CVMIN_PTRS(0), CVMIN_PTRS(1), CVMIN_PTRS(2), CVMIN_PTRS(3), CVMIN_PTRS(4), CVMIN_PTRS(5), CVMIN_PTRS(6), CVMIN_PTRS(7), CVMIN_PTRS(8), CVMIN_PTRS(9)};
 enum { CVMIN_SHRINK_FIRST = 27, CVMIN_SHRINK_LAST = 29 };   /* the downsample functions, which take function 1's case */
 enum { CVMIN_NOOP_FIRST = 30, CVMIN_NOOP_LAST = 51 };   /* functions whose case draws nothing (their spans are dropped) */
+static int cvmin_noop_last(const char *runtime) { return dh_row_27(runtime) ? CVMIN_NOOP_LAST + 1 : CVMIN_NOOP_LAST; }   /* iOS 27 has one function more */
 /* scanline's case table (halfword word offsets) and the address they count from (the adr), through the pinned adrp/add/adr;
  * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 27 to 29 hold it too, or 1's
- * once cvmin_cases_install has run. 51 (0x33) keeps the no-draw entry: sw_vibrant.h sends 0x33 to its own case before the
- * table is read. */
+ * once cvmin_cases_install has run. 51 (0x33; iOS 27: 52) keeps the no-draw entry: sw_vibrant.h sends it to its own case before
+ * the table is read. */
 static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t *base_out) {
     const fl_anchor_row *at = FL_ANCHOR(cvmin_cases, qcBase);
     if (!at) { fprintf(stderr, "frostline-sw-minify cases refused: no scanline anchor for this QuartzCore LC_UUID\n"); return EPROTO; }
@@ -227,7 +230,7 @@ static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t 
     uint16_t noop = cases[CVMIN_NOOP_FIRST - 1];
     int ok = cases[0] == 0 && noop != 0;
     for (int f = CVMIN_SHRINK_FIRST; ok && f <= CVMIN_SHRINK_LAST; f++) ok = cases[f - 1] == noop || cases[f - 1] == cases[0];
-    for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop;
+    for (int f = CVMIN_NOOP_FIRST; ok && f <= cvmin_noop_last(at->runtime); f++) ok = cases[f - 1] == noop;
     if (!ok) {
         fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 27=%u 28=%u 29=%u)\n", cases[0], cases[26], cases[27], cases[28]);
         return EPROTO;

@@ -366,6 +366,146 @@
       }
     },
     {
+      "id": "quartzcore.swcontext.scanline-function-cases",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1916,
+      "symbol_offset_hex": "0x77c",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329860,
+      "offset_hint_hex": "0x144ac4",
+      "pattern_hex": "b0000e8a 9123a94a 100000eb 78697948",
+      "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr). One function more than 26.5's: 30..52 share the no-draw case, and so do the backdrop capture's downsample functions 27 and 29 (sw_minify.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_minify.h",
+        "name": "cvmin_cases",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-unit1-test",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1456,
+      "symbol_offset_hex": "0x5b0",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329400,
+      "offset_hint_hex": "0x1448f8",
+      "pattern_hex": "d101f3a8 b8500108 36080528 39405128 7100111f 540004c0 39404929 7100a93f",
+      "note": "scanline samples texture unit 1 only when bit 1 of the unit word (frame -0x17c) is set and the unit's coordinate function (ScanState +0x14) is not 4 (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_unit1",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-unit1-buffer",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1496,
+      "symbol_offset_hex": "0x5d8",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329440,
+      "offset_hint_hex": "0x144920",
+      "pattern_hex": "d10243a9 f8500129 f90007e9 b90007f3 390003e8 d10103a8 f8500100 d10263a8",
+      "note": "unit 1's span buffer (frame -0x190) and length (w19) handed to sample_texture, with the SWContext slot (frame -0x140) (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_buffer",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-function-load",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1892,
+      "symbol_offset_hex": "0x764",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329836,
+      "offset_hint_hex": "0x144aac",
+      "pattern_hex": "d10143a8 f8500108 39404108 51000509",
+      "note": "the texture function scanline switches on: ScanState (frame -0x150) +0x10 (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_load",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-case-branch",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1932,
+      "symbol_offset_hex": "0x78c",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329876,
+      "offset_hint_hex": "0x144ad4",
+      "pattern_hex": "8b08096b f0000e68 f0000e69 b0000e8a d61f0160",
+      "note": "the indirect branch to the function's case (br x11 at +0x10); sw_vibrant.h sends functions 0x34, 0x35 and 0x0e to cases of its own through an island there.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_branch",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-plain-vibrant-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 8428,
+      "symbol_offset_hex": "0x20ec",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1336372,
+      "offset_hint_hex": "0x146434",
+      "pattern_hex": "f8500115 9102c2a4 aa1703e0 d10183a8 f8500101 d101e3a8 f8500102 aa1303e3",
+      "note": "function 0x35's case: tex_vibrant_color_matrix(span x23, destination (frame -0x160), unit 0 (frame -0x178), length x19, SWContext +0xb0); 0x34's case (sw_vibrant.h) reads the same slots with unit 1 for the destination.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_case",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-inverted-alpha-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 4948,
+      "symbol_offset_hex": "0x1354",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1332892,
+      "offset_hint_hex": "0x14569c",
+      "pattern_hex": "d101b3a8 b8500108 34005348 aa1703e8 d10223a9 f8500129 aa1303ea d101e3ab",
+      "note": "function 0x0c's case: the colour times 256 minus unit 0's alpha, over 256. It names the slots of the colour (frame -0x16c: a word for each pixel or one for all; -0x188: the words) and of unit 0's span (-0x178) that the cut-out shadow's case reads (sw_cut_shadow.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_cut_shadow.h",
+        "name": "cvcs_case",
+        "const": true
+      }
+    },
+    {
       "id": "quartzcore.swcontext.sampler-table",
       "library": "QuartzCore.framework/QuartzCore",
       "symbol": "SWContext span sampler table (29 formats x 16 variants)",

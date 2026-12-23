@@ -48,6 +48,7 @@ FIXTURE = r'''
 #define DH_CACHE_TEXT(id, install, expr, off, len) _Static_assert((expr) == (off), "pin " id)
 struct dh_img { char why[8]; };
 static uintptr_t *fake_table;
+static int dh_row_27(const char *runtime) { return !strncmp(runtime, "ios-27.", 7); }
 static int dh_img_row(struct dh_img *im, const void *base, const char *runtime) { (void)im; (void)base; (void)runtime; return 0; }
 static void *dh_img_addr(const struct dh_img *im, uint64_t rel, size_t len) { (void)im; (void)rel; (void)len; return fake_table; }
 static int dh_code_write(uintptr_t at, const void *code, size_t len) { memcpy((void *)at, code, len); return 0; }
@@ -125,30 +126,34 @@ static int install(const char *mode, const char *build) {
     return 0;
 }
 
-/* cases MODE: a fake QuartzCore image holding 23F77's scanline adrp/add (+0x1066a8) and the case table it addresses
- * (+0x2c1226); prints rc, cases 1 / 27 / 28 / 29 after the install, and whether every other case is unchanged */
-static const uint16_t real_cases[59] = {0x0000,0x039b,0x03e2,0x0449,0x041b,0x0310,0x03e9,0x02d6,0x0340,0x0278,0x0404,0x02e4,0x001e,0x001e,0x02fd,0x04be,0x03c8,0x001e,0x001e,0x001e,0x04d6,0x001e,0x001e,0x001e,0x036d,0x0299,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x047b,0x03d8,0x03fa,0x01d4,0x0485,0x018a,0x001e,0x0236};
+/* cases MODE IOS: a fake QuartzCore image holding scanline's adrp/add and the case table it addresses; prints rc, cases 1 / 27 / 28 / 29 after the install, and whether every other case is unchanged */
+/* scanline's case table of iOS 26.5 and of iOS 27, and where each lies in the image */
+static const uint16_t real_cases[2][60] = {{0x0000,0x039b,0x03e2,0x0449,0x041b,0x0310,0x03e9,0x02d6,0x0340,0x0278,0x0404,0x02e4,0x001e,0x001e,0x02fd,0x04be,0x03c8,0x001e,0x001e,0x001e,0x04d6,0x001e,0x001e,0x001e,0x036d,0x0299,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x047b,0x03d8,0x03fa,0x01d4,0x0485,0x018a,0x001e,0x0236},
+    {0x0000,0x03a7,0x03f2,0x045a,0x042c,0x031a,0x03f9,0x02df,0x034a,0x0280,0x0415,0x02ed,0x001e,0x001e,0x0306,0x04d2,0x03d6,0x001e,0x001e,0x001e,0x04eb,0x001e,0x001e,0x001e,0x0377,0x02a1,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x048e,0x03e7,0x040a,0x01dc,0x0499,0x0190,0x001e,0x023e}};
+static const uint32_t table_at[2] = {0x2c1226, 0x3158ea};
+static int ios;   /* the row of every table here: 0 iOS 26.5, 1 iOS 27 */
 static int cases(const char *mode) {
-    size_t len = 0x2c2000;
+    size_t len = 0x316000;
     unsigned char *image = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     uint32_t h[8] = {0xfeedfacfu, 0, 0, 0, 1, 24}, lc[2] = {0x1b, 24};
     memcpy(image, h, sizeof h); memcpy(image + 32, lc, sizeof lc);
-    memcpy(image + 40, fl_anchor_cvmin_cases[0].uuid, 16);
-    memcpy(image + fl_anchor_cvmin_cases[0].offset, fl_anchor_cvmin_cases[0].words, 4 * fl_anchor_cvmin_cases[0].nwords);
-    uint16_t *t = (uint16_t *)(image + 0x2c1226);
-    memcpy(t, real_cases, sizeof real_cases);
-    if (!strcmp(mode, "word")) image[fl_anchor_cvmin_cases[0].offset + 4] ^= 1;
+    memcpy(image + 40, fl_anchor_cvmin_cases[ios].uuid, 16);
+    memcpy(image + fl_anchor_cvmin_cases[ios].offset, fl_anchor_cvmin_cases[ios].words, 4 * fl_anchor_cvmin_cases[ios].nwords);
+    uint16_t *t = (uint16_t *)(image + table_at[ios]);
+    memcpy(t, real_cases[ios], sizeof real_cases[ios]);
+    if (!strcmp(mode, "word")) image[fl_anchor_cvmin_cases[ios].offset + 4] ^= 1;
+    if (!strcmp(mode, "last")) t[ios ? 51 : 50] = 0x047b;   /* the last function that draws nothing has a case: 51, and 52 on iOS 27 */
     if (!strcmp(mode, "drawn27")) t[26] = 0x047b;   /* 27 has a case of its own: not the pinned table */
     if (!strcmp(mode, "table")) t[40] += 1;   /* a no-draw function that now draws: the table is not the pinned one */
-    uint16_t was[59]; memcpy(was, t, sizeof was);
+    uint16_t was[60]; memcpy(was, t, sizeof was);
     int rc = cvmin_cases_install(image), same = 1;
-    for (int i = 0; i < 59; i++) if ((i < 26 || i > 28) && t[i] != was[i]) same = 0;
+    for (int i = 0; i < 60; i++) if ((i < 26 || i > 28) && t[i] != was[i]) same = 0;
     printf("%d %u %u %u %u %d\n", rc, t[0], t[26], t[27], t[28], same);
     return 0;
 }
 
 int main(int argc, char **argv) {
-    if (argc > 2 && !strcmp(argv[1], "cases")) return cases(argv[2]);
+    if (argc > 3 && !strcmp(argv[1], "cases")) { ios = atoi(argv[3]); return cases(argv[2]); }
     if (argc > 3 && !strcmp(argv[1], "install")) return install(argv[2], argv[3]);
     if (argc > 9 && !strcmp(argv[1], "span")) return span(argc - 2, argv + 2);
     return 2;
@@ -296,16 +301,17 @@ class SwMinifyTest(unittest.TestCase):
     def test_downsample_functions_take_the_texture_case(self):
         """MEASURED: the backdrop capture draws with function 27 below scale 0.5 and with 29 below 0.25; scanline's case table sent
         both to its no-draw case, so a 1/16 luma capture stayed all zero and a backdrop at 0.35 showed nothing. They and 28 take
-        function 1's case, only when the pinned adrp/add and the table's no-draw cases are what 23F77 holds."""
-        def cases(mode):
-            run = subprocess.run([str(self.exe), 'cases', mode], capture_output=True, text=True, timeout=60)
+        function 1's case, only when the pinned adrp/add and the table's no-draw cases are what this build holds."""
+        def cases(mode, ios):
+            run = subprocess.run([str(self.exe), 'cases', mode, str(ios)], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
             return [int(v) for v in run.stdout.split()]
-        self.assertEqual(cases('match'), [0, 0, 0, 0, 0, 1])
-        for mode in ('word', 'table', 'drawn27'):
-            rc, one, c27, c28, c29, same = cases(mode)
-            self.assertNotEqual(rc, 0, mode)
-            self.assertEqual((one, c27, c28, c29, same), (0, 0x47b if mode == 'drawn27' else 0x1e, 0x1e, 0x1e, 1), mode)
+        for ios in (0, 1):   # iOS 26.5 and 27.2
+            self.assertEqual(cases('match', ios), [0, 0, 0, 0, 0, 1])
+            for mode in ('word', 'table', 'drawn27', 'last'):
+                rc, one, c27, c28, c29, same = cases(mode, ios)
+                self.assertNotEqual(rc, 0, (mode, ios))
+                self.assertEqual((one, c27, c28, c29, same), (0, 0x47b if mode == 'drawn27' else 0x1e, 0x1e, 0x1e, 1), (mode, ios))
 
 
 @unittest.skipUnless(platform.system() == 'Linux' and CC, 'requires Linux and a C compiler')
