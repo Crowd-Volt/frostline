@@ -145,15 +145,29 @@ func (e *Env) expoFor(app string) (*expoProject, error) {
 	return p, nil
 }
 
-// tool runs one of the project's own Expo programs (a file under node_modules/expo/bin) and returns what it prints.
+// tool runs one of the project's own Expo programs (a file under node_modules/expo/bin) and returns what it prints. It has a process
+// group of its own, which ends with its answer: a helper that the project's files start in it neither stays nor holds the answer up.
 func (p *expoProject) tool(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, err := os.CreateTemp("", "frostline-rn-") // a file and not a pipe: a pipe would wait for every helper that holds it
+	if err != nil {
+		return nil, fmt.Errorf("rn: %w", err)
+	}
+	defer func() { _ = out.Close(); _ = os.Remove(out.Name()) }()
 	cmd := exec.CommandContext(ctx, "node", append([]string{filepath.Join(p.expo, "bin", name)}, args...)...) //nolint:gosec // the project's own Expo
-	cmd.Dir, cmd.WaitDelay = p.dir, 5*time.Second
-	out, err := cmd.Output()
+	cmd.Dir, cmd.Stdout, cmd.SysProcAttr = p.dir, out, &syscall.SysProcAttr{Setpgid: true}
+	endGroup := func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = endGroup
+	err = cmd.Run()
+	if cmd.Process != nil {
+		_ = endGroup() // nothing left is no error
+	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil, errNoNode
 	}
-	return out, err //nolint:wrapcheck // the caller says what it asked for
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller says what it asked for
+	}
+	return io.ReadAll(io.NewSectionReader(out, 0, expoAnswerBytes)) //nolint:wrapcheck // the same
 }
 
 var errNoNode = &nextError{msg: "node is not installed here (or not on PATH), and an Expo project needs it", next: "install Node.js, then frostline rn up"}

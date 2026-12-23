@@ -17491,7 +17491,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "skip the first launch that does this machine's one-time work",
+     "help": "skip the first launch that does this machine's one-time work. The first start of an app then does it: it reads all of iOS once, about 30 s, and again at each start until an app without saved data was started",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -18276,7 +18276,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "installed box: skip setup's prewarm launch after the switch (the first app then seeds LaunchServices and builds the view)",
+     "help": "installed box: skip setup's prewarm launch after the switch. The first start of an app then builds the view and, when the new kit needs it, reads all of iOS once, about 30 s, and again at each start until an app without saved data was started",
      "metavar": null,
      "const": true,
      "reach": "none"

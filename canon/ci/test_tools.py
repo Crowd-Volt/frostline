@@ -69,7 +69,8 @@ INDIUM_BASE = '15e3a7ba071f2ffc4df542a6e7c76783fd350441'   # runtime/indium-meta
 LLVM = '19'
 # What the msl tests run: the LLVM 19 toolchain and development files, and spirv-val. The check runners have these packages; a box
 # without them cannot run the suite.
-MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev'
+MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev mesa-vulkan-drivers'
+LAVAPIPE = Path('/usr/share/vulkan/icd.d/lvp_icd.json')   # Mesa's Vulkan driver for the CPU: test_kernel_values.py runs kernels on it
 # the suites given a tool of their own: a change to this file runs them whole (pr_check.py check_scope)
 TOOLED_SUITES = (CI_SUITE, REVIEW_SUITE, MSL_SUITE)
 
@@ -314,10 +315,10 @@ def indium_source(cache, env):
 
 
 def msl(cache, env):
-    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics and irtime.
+    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel.
     Keyed by everything they are built from, so a change to the patch series, the plugin or the test programs rebuilds them."""
     missing = [t for t in (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'cmake', 'ninja', 'git')
-               if not shutil.which(t)]
+               if not shutil.which(t)] + ([] if LAVAPIPE.is_file() else [str(LAVAPIPE)])
     if missing:
         raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y {MSL_PACKAGES})')
     config = f'llvm-config-{LLVM}'
@@ -325,15 +326,15 @@ def msl(cache, env):
     patches = sorted((METAL / 'indium-patches').glob('*.patch'))
     astc = METAL / 'third_party/astcenc'
     inputs = [*patches, *sorted(astc.iterdir()), msl_dir / 'flmsl-plugin.cpp', msl_dir / 'merge-diagnostics.cpp',
-              tests / 'irtime.cpp']
+              tests / 'irtime.cpp', tests / 'runkernel.cpp']
     version = _run([config, '--version'], env=env).strip()
     key = hashlib.sha256(f'{INDIUM_BASE}\0{version}\0'.encode() + Path(__file__).read_bytes() + b'\0' + b''.join(
         str(p.relative_to(METAL)).encode() + b'\0' + p.read_bytes() + b'\0' for p in inputs if p.is_file())).hexdigest()[:16]
     target = cache / f'msl-{key}'
     if target.is_dir():
         return mark_used(target)
-    print('PR-CHECK tools: build the msl tools (Indium with the patch series, irtime, the plugin)', flush=True)
-    jobs = str(max(1, (os.cpu_count() or 2) // 2))   # irtime needs iridium alone; indium is built to see that the patched tree compiles
+    print('PR-CHECK tools: build the msl tools (Indium with the patch series, irtime, runkernel, the plugin)', flush=True)
+    jobs = str(max(1, (os.cpu_count() or 2) // 2))
     with tempfile.TemporaryDirectory(prefix='.msl-', dir=cache) as tmp:
         tmp = Path(tmp)
         built, src, build = tmp / 'out', tmp / 'indium', tmp / 'build'
@@ -357,6 +358,8 @@ def msl(cache, env):
             shutil.copy2(build / lib, built / lib)
         _run([cxx, '-std=c++20', '-O2', *include, str(tests / 'irtime.cpp'), '-L', str(built), *rpath, '-liridium',
               '-o', str(built / 'irtime')], env=env, what='irtime', tree=True)
+        _run([cxx, '-std=c++20', '-O2', *include, str(tests / 'runkernel.cpp'), '-L', str(built), *rpath, '-lindium', '-lpthread',
+              '-o', str(built / 'runkernel')], env=env, what='runkernel', tree=True)
         flags = _run([config, '--cxxflags'], env=env).split()
         _run([cxx, '-shared', '-fPIC', '-O2', *flags, str(msl_dir / 'flmsl-plugin.cpp'), '-o', str(built / 'flmsl-plugin.so')],
              env=env, what='the flmsl plugin', tree=True)
@@ -422,7 +425,8 @@ def provide(env, suites=()):
                 what = 'the msl tools'
                 tools = msl(cache, env)
                 out.update(FLMSL_PLUGIN=str(tools / 'flmsl-plugin.so'), FLMSL_DIAG_MERGER=str(tools / 'merge-diagnostics'),
-                           FL_METAL_IRTIME=str(tools / 'irtime'))
+                           FL_METAL_IRTIME=str(tools / 'irtime'), FL_METAL_RUNKERNEL=str(tools / 'runkernel'),
+                           VK_DRIVER_FILES=str(LAVAPIPE))
     except (Missing, OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit) as error:
         raise Missing(f'required test tool {what}: {error}') from error
     return out

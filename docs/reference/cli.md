@@ -65,7 +65,9 @@ Flags
   -v, --verbose           show every step
   -q, --quiet             print only the result and errors
   -y, --yes               never ask (setup asks nothing today; accepted for scripts)
-  --no-prewarm            skip the first launch that does this machine's one-time work
+  --no-prewarm            skip the first launch that does this machine's one-time work. The first
+                          start of an app then does it: it reads all of iOS once, about 30 s, and
+                          again at each start until an app without saved data was started
   --log FILE              write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)
   --derive                only (re)build the launch inputs from the installed runtime
   --xctest-platform PATH  your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its
@@ -2410,8 +2412,10 @@ Flags
   --force-derive          re-derive even if the recipe did not change
   --xctest-platform PATH  with --derive: Xcode 26.6 iPhoneSimulator.platform/Developer copy
   --warm                  wait for the background warm-up after the switch
-  --no-warm               installed box: skip setup's prewarm launch after the switch (the first
-                          app then seeds LaunchServices and builds the view)
+  --no-warm               installed box: skip setup's prewarm launch after the switch. The first
+                          start of an app then builds the view and, when the new kit needs it,
+                          reads all of iOS once, about 30 s, and again at each start until an app
+                          without saved data was started
   --no-gc                 keep every cached resource view
   -v, --verbose           show the tarball sha256
   --json                  accepted for symmetry with every other verb: the result is always one

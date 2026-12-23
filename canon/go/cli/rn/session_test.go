@@ -113,7 +113,7 @@ func fakeFront(args []string) int {
 			appAskWait, _ = time.ParseDuration(os.Getenv("RN_FAKE_ASK_WAIT"))
 			startsNowWait = appAskWait
 		}
-		env := &Env{IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
+		env := &Env{JSON: true, IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
 			CLI: CLI{Argv: []string{os.Args[0]}, Env: os.Environ()}}
 		code, err := Run(context.Background(), env, args[1:])
 		if err != nil {
@@ -214,6 +214,7 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	t.Cleanup(func() { endWhatItStarted(t, state) })
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("HOME", state)
 	t.Setenv("GORACE", "atexit_sleep_ms=0") // under the race detector every call of the fake front would end a second later
@@ -246,8 +247,32 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 		environ = append(environ, "RN_FAKE_PROBE=1")
 	}
 	return &fakeBox{dir: dir, metro: metro, backend: backend, metroTCP: metroPort, backTCP: backPort,
-		env: &Env{Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
+		env: &Env{JSON: true, Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
 			CLI: CLI{Argv: []string{os.Args[0], "--device", "d1"}, Env: environ}}}
+}
+
+// endWhatItStarted ends what a test left running, known by the state folder in its environment. A failed test may leave its session, as it
+// did not reach its rn down; one that passed may not.
+func endWhatItStarted(t *testing.T, state string) {
+	t.Helper()
+	left := func() (all []string) {
+		environs, _ := filepath.Glob("/proc/[0-9]*/environ")
+		for _, environ := range environs {
+			if strings.Contains(readAll(environ), "XDG_STATE_HOME="+state+"\x00") {
+				all = append(all, filepath.Dir(environ))
+			}
+		}
+		return all
+	}
+	for end := time.Now().Add(5 * time.Second); !t.Failed() && len(left()) > 0 && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond) // a program that was told to end takes a moment
+	}
+	for _, process := range left() {
+		if !t.Failed() {
+			t.Errorf("still running at the test's end: %s", strings.ReplaceAll(readAll(filepath.Join(process, "cmdline")), "\x00", " "))
+		}
+		_ = syscall.Kill(pidOf(filepath.Join(process, "environ")), syscall.SIGKILL)
+	}
 }
 
 func (b *fakeBox) run(t *testing.T, args ...string) (map[string]any, int) {

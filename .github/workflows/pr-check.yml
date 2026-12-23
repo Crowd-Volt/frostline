@@ -13,8 +13,10 @@ defaults:
 permissions:
   contents: read
 concurrency:
-  group: pr-check-${{ github.ref }}
-  cancel-in-progress: true   # a new run on a branch replaces the old one
+  # A new run on a pull request replaces the old one. A commit on main keeps its run, whatever lands after it: each run checks what its
+  # own commit changed, so one that is cancelled leaves that commit unchecked.
+  group: pr-check-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 jobs:
   lint:
     runs-on: ubuntu-24.04-arm
@@ -31,8 +33,9 @@ jobs:
           # preprocessor (test_flmsl_trust.HostileClang, PrecompiledPrelude). Without them the worker answers "transient".
           packages="zstd python3-pil python3-numpy bubblewrap strace clang-19 llvm-19"
           case "$PR_CHECK_PART" in   # canon/ci/test_tools.py says what each is for, and refuses to run without it
-            python-*) packages+=" libnss3 libnspr4 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libdrm2 libxrandr2 libgbm1";;
-            msl) packages+=" llvm-19-dev libclang1-19 spirv-tools cmake ninja-build libvulkan-dev";;
+            # (ffmpeg: the recorder's tests encode real videos; without it they skip, and a skip for that reason fails the part)
+            python-*) packages+=" ffmpeg libnss3 libnspr4 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libdrm2 libxrandr2 libgbm1";;
+            msl) packages+=" llvm-19-dev libclang1-19 spirv-tools cmake ninja-build libvulkan-dev mesa-vulkan-drivers";;
           esac
           sudo apt-get install -y -q --no-install-recommends $packages || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $packages; }
           pipx install ruff==0.17.5
@@ -81,6 +84,12 @@ jobs:
     env: {PR_CHECK_PART: go-race-4}
     steps: *part
     outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
+  go-race-5:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env: {PR_CHECK_PART: go-race-5}
+    steps: *part
+    outputs: {ran: "${{ steps.run.outputs.ran }}"}   # what it ran: the last job adds the parts up
   python-1:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
@@ -109,7 +118,7 @@ jobs:
     # pr_check.py passes it only when every part it knows is listed here and ended in exactly "success".
     name: lint + CLI unit tests
     if: always()
-    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, python-1, python-2, python-3, msl]
+    needs: [lint, go-rest, go-pins, go-race-1, go-race-2, go-race-3, go-race-4, go-race-5, python-1, python-2, python-3, msl]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:

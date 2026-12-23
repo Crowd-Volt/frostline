@@ -32,21 +32,6 @@
    "max": 1
   },
   {
-   "reason": "no ffmpeg/ffprobe here",
-   "why": "ffmpeg is not installed on the pool; the case checks a real encode",
-   "max": 1
-  },
-  {
-   "reason": "no ffmpeg/ffprobe for the take's MP4",
-   "why": "ffmpeg is not installed on the pool; the killed-encoder, device-audio and H.264-level cases need a real encode, and Finishing checks the remux's outcomes without it",
-   "max": 3
-  },
-  {
-   "reason": "no ffmpeg/ffprobe for the colour round trip",
-   "why": "ffmpeg is not installed on the pool (installing it changes every lane's check: root's call); the encode and decode run where ffmpeg is, and EncoderArgv checks the matrix and tags without it",
-   "max": 4
-  },
-  {
    "reason": "RLIMIT_NOFILE too low for fd >= 1024",
    "why": "the runner's open-file limit is 1024",
    "max": 1

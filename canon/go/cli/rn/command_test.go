@@ -154,7 +154,7 @@ func TestEverySubcommandTakesTheGlobalSwitches(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		// the front `down` calls is this test binary as the fake front; stdin is the adapter's request
-		e := &Env{Home: t.TempDir(), Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader("{}"), Stdout: &out, Stderr: io.Discard},
+		e := &Env{JSON: true, Home: t.TempDir(), Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader("{}"), Stdout: &out, Stderr: io.Discard},
 			CLI: CLI{Argv: []string{os.Args[0]}, Env: append(os.Environ(), "RN_FAKE_FRONT=1", "RN_FAKE_DIR="+t.TempDir())}, Step: true}
 		if _, err := Run(t.Context(), e, args); err != nil {
 			t.Fatalf("%v: %v", args, err)

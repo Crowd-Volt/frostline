@@ -1071,7 +1071,14 @@ static void write_result(int plan_index, const char *status, int error) {
 __attribute__((weak)) int cv_system_alert_consume(double down_x, double down_y, double up_x, double up_y) {
     (void)down_x; (void)down_y; (void)up_x; (void)up_y; return 0;
 }
+/* The device's own settings travel as plans too, and no finger is in them: Settings, Control Center and a turned phone change
+ * the appearance and the orientation under an alert on a device as well. */
+static int plan_is_setting(const struct cv_plan *plan) {
+    return plan->header.step_count == 1
+        && (plan->steps[0].kind == CV_STEP_APPEARANCE || plan->steps[0].kind == CV_STEP_DEVICE_ORIENTATION);
+}
 static int system_alert_takes(const struct cv_plan *plan) {
+    if (plan_is_setting(plan)) return 0;
     double dx = -1, dy = -1, ux = -1, uy = -1;
     for (uint32_t k = 0; k < plan->header.step_count; ++k) {
         const struct cv_plan_step *s = &plan->steps[k];

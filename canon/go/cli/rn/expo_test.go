@@ -315,16 +315,19 @@ func TestFindExpoProject(t *testing.T) {
 func TestRnUpIsNotOkWhenNothingOfTheProjectShows(t *testing.T) {
 	const killMetro = "kill -9 $(cat $RN_FAKE_DIR/metro.pid)"
 	label := []string{"--wait-for", "Home"}
-	for _, c := range []struct{ name, setting, kind, message, next string }{
-		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=" + killMetro, "no-metro", "has ended", "Why it ended: "},
-		{"Metro ends while rn up waits for the label", "RN_FAKE_WHILE_WAITING=" + killMetro, "no-metro", "has ended", "Why it ended: "},
-		{"Expo Go never asks for it", "RN_FAKE_ASKS=/status", "not-ready", "has not asked Metro for this project's JavaScript", "frostline --device d1 look says"},
-		{"Expo Go gets an error for it", "RN_FAKE_ASKS=/?broken", "not-ready", "got an error, so nothing of the project shows. Metro answered 500: JsonFileError: Error parsing app.json", "frostline --device d1 look says"},
+	for _, c := range []struct {
+		name, setting, kind, message, next string
+		first                              []string
+	}{
+		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=" + killMetro, "no-metro", "has ended", "Why it ended: ", nil},
+		{"Metro ends while rn up waits for the label", "RN_FAKE_WHILE_WAITING=" + killMetro, "no-metro", "has ended", "Why it ended: ", label},
+		{"Expo Go never asks for it", "RN_FAKE_ASKS=/status", "not-ready", "has not asked Metro for this project's JavaScript", "frostline --device d1 look says", nil},
+		{"Expo Go gets an error for it", "RN_FAKE_ASKS=/?broken", "not-ready", "got an error, so nothing of the project shows. Metro answered 500: JsonFileError: Error parsing app.json", "frostline --device d1 look says", nil},
 	} {
 		x := withExpoGo(t)
 		x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_ASK_WAIT=300ms", c.setting)
 		again := "frostline --device d1 rn down, then frostline --device d1 rn up"
-		for _, args := range [][]string{label, nil, label} { // the first starts it, the others find it
+		for _, args := range [][]string{c.first, nil, label} { // the first starts it, the others find it
 			result, code := x.up(t, args...)
 			if code != 1 || result["error"] != c.kind ||
 				!strings.Contains(text(result, "message"), c.message) || !strings.Contains(text(result, "next"), c.next) || !strings.Contains(text(result, "next"), again) {

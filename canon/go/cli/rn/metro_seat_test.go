@@ -280,20 +280,60 @@ func TestAnInterruptWhileMetroStartsLeavesNothing(t *testing.T) {
 	}
 }
 
-// A helper of Metro's that ignores the first signal and has let go of Metro's lock ends with it all the same.
-func TestDownEndsWhatMetroStarted(t *testing.T) {
+// Every program of the project's may start a helper that ignores the first signal, lets go of Metro's lock and holds its output. The
+// helpers of the check end with it, before rn up answers and without holding it up; Metro's ends with rn down.
+func TestNothingThatTheProjectStartsStays(t *testing.T) {
 	x := withExpoGo(t)
-	pid := filepath.Join(t.TempDir(), "pid")
-	x.node(t, "(trap '' TERM; exec 3>&-; echo $(exec sh -c 'echo $PPID') > '"+pid+"'; while :; do sleep 1; done) &\nRN_FAKE_FRONT=1 exec '"+os.Args[0]+"' fake-node \"$@\"\n")
-	if result, code := x.up(t); code != 0 {
+	pids := filepath.Join(t.TempDir(), "pids")
+	x.node(t, "(trap '' TERM; exec 3>&-; while :; do sleep 1; done) &\necho $! $(basename \"$1\") >> '"+pids+"'\n"+
+		"RN_FAKE_FRONT=1 exec '"+os.Args[0]+"' fake-node \"$@\"\n")
+	t.Setenv("RN_FAKE_NATIVE", `,"react-native-mmkv":{"platforms":{"ios":{"podspecPath":"/p/NitroMmkv.podspec"}}}`)
+	started := time.Now()
+	if result, _ := x.up(t); !strings.Contains(text(result, "message"), "native code of react-native-mmkv, and") || time.Since(started) > 4*time.Second {
+		t.Errorf("the check with helpers: %v after %s", result, time.Since(started))
+	}
+	helpers := func(of string) (all []int) {
+		for line := range strings.Lines(readAll(pids)) {
+			if words := strings.Fields(line); len(words) == 2 && words[1] == of {
+				pid, _ := strconv.Atoi(words[0])
+				all = append(all, pid)
+			}
+		}
+		return all
+	}
+	checks := helpers("autolinking")
+	if len(checks) != 2 {
+		t.Errorf("%d helpers of the check, want 2", len(checks))
+	}
+	for _, pid := range checks {
+		untilTrue(t, func() bool { return ended(pid) })
+	}
+	if result, code := x.up(t, "ExpoGo-58"); code != 0 {
 		t.Fatalf("answer %v (%d)", result, code)
 	}
-	helper, err := strconv.Atoi(strings.TrimSpace(readAll(pid)))
-	if err != nil || ended(helper) {
-		t.Fatalf("no helper: %v", err)
+	metros := helpers("cli")
+	if len(metros) != 1 || ended(metros[0]) {
+		t.Fatalf("no helper of Metro's: %v", metros)
 	}
 	x.run(t, "down")
-	untilTrue(t, func() bool { return ended(helper) })
+	untilTrue(t, func() bool { return ended(metros[0]) })
+}
+
+// nothingRunsFrom fails a test that leaves a program of its folder running.
+func nothingRunsFrom(t *testing.T, dir string) {
+	t.Helper()
+	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, command := range commands {
+		if words := strings.ReplaceAll(readAll(command), "\x00", " "); strings.Contains(words, dir+"/") && !ended(pidOf(command)) {
+			t.Errorf("still running at the test's end: %s", words)
+			_ = syscall.Kill(pidOf(command), syscall.SIGKILL)
+		}
+	}
+}
+
+func pidOf(command string) int {
+	pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(command)))
+	return pid
 }
 
 // Since SDK 54 Expo names the project's folder as a URL holds it; before, as it is, one byte for a letter such as é.
@@ -306,6 +346,9 @@ func TestAProjectInAFolderWithASpaceOrAnAccent(t *testing.T) {
 			latin = append(latin, byte(letter)) //nolint:gosec // a letter past one byte is no case of the older Expo
 		}
 		headers := []string{(&url.URL{Path: env.Cwd}).EscapedPath()}
+		if name == "a%20b" || name == "100% mine" {
+			headers = append(headers, env.Cwd) // as it is: what looks like a URL's %20 is the name
+		}
 		if name != "日本" {
 			headers = append(headers, string(latin))
 		}
@@ -387,4 +430,5 @@ func (x *fakeExpo) node(t *testing.T, script string) {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	x.env.CLI.Env = append(x.env.CLI.Env, "PATH="+os.Getenv("PATH"))
+	t.Cleanup(func() { nothingRunsFrom(t, bin) })
 }
