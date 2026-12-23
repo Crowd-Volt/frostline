@@ -46,7 +46,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'extkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'nosecd', 'cpu45', 'cpuall', 'frameprobe',
-                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'nopark', 'guestroot',
+                      'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'instantnav', 'nopark', 'guestroot',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'swkbd', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs',
                       'nol3v27', 'notccd',
                       'pace30', 'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
@@ -1132,6 +1132,7 @@ def main():
     # jobs.
     flags += [] if 'norelaunch' in tokens else ['--relaunch-requests']
     flags += ['--no-park'] if 'nopark' in tokens else []   # the runner stays Python; relaunch requests stay on
+    flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INSTANT_NAVIGATION=1'] if 'instantnav' in tokens else []   # up --instant-navigation: the app's backlight level stays 0 (backlight_level.h)
     # D355: guest uid 501/20 as on the Mac; guestroot (or root in /etc/frostline/guest-ids) keeps uid 0: no privilege separation between guests
     flags += ['--guest-root'] if 'guestroot' in tokens or guest_ids_box_setting() == 'root' else []
     # canon4.7 H09/P73: variant keepserver = one darlingserver across relaunch generations

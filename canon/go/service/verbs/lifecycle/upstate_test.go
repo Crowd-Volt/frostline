@@ -666,7 +666,7 @@ func TestUpStateTakesACopyForTheCLIsPlainCall(t *testing.T) {
 	w.copyAt("mia-1-c1", "c1", "success", 6, "", rampHash(false))
 	cli := `{"app":null,"app_arg":[],"appearance":null,"auto_allow_alerts":false,"clear_state":false,"cpus":null,"deadline":null,` +
 		`"dev":false,"device_type":null,"ephemeral":false,"exec_host":false,"fixture_route":[],"force":false,"from_device":null,` +
-		`"idle":null,"keep_keychain":false,"keychain":false,"label":null,"language":null,"locale":null,"location":null,"minutes":60,` +
+		`"idle":null,"instant_navigation":false,"keep_keychain":false,"keychain":false,"label":null,"language":null,"locale":null,"location":null,"minutes":60,` +
 		`"name":null,"no_recipe":false,"no_wait":false,"no_warm":false,"paused":false,"posture":null,"profile":null,"queue":null,` +
 		`"requires":null,"scale":null,"secret_env":[],"secrets":null,"sigtrace":false,"slots":null,"standby":false,"standby_idle":null,` +
 		`"state":"0123456789ab:success","status_bar_941":false,"status_bar_time":null,"take_over_data":null,"target":null,` +

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
+from . import up_plan as plan
 from .host import Host
 from .schema import Result
 from .specs import RECORD as RECORD
@@ -557,6 +558,9 @@ def _record(
             msg = f"the take has {int(summ.get('frames', 0)):d} frames, fewer than --min-frames {int(min_frames):d}"
         failure = {"kind": "still", "message": msg}
         summ["failure"] = failure
+        (out / "summary.json").write_text(json.dumps(redact(summ), indent=1))
+    if navigation := plan.navigation(s.get("variant")):
+        summ["navigation"] = navigation
         (out / "summary.json").write_text(json.dumps(redact(summ), indent=1))
     if quality_note:
         summ["quality_note"] = quality_note

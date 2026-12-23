@@ -218,6 +218,10 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     if on != ([a.runtime] if getattr(a, "runtime", None) else []):  # not this runtime
         why = f"{running} is up on {on[0] if on else 'the default runtime'}, not the one asked for"
         raise host.Fail("busy", why + ": frostline down first.", running_app=running)
+    navigation = plan.navigation(session.get("variant"))
+    if getattr(a, "instant_navigation", False) and not navigation:
+        why = f"{running} is up with sliding pushes, not --instant-navigation"
+        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
     if session.get("state") != "ready":
         raise host.Fail("busy", f"{running} is still starting on this device.")
     return {
@@ -227,6 +231,7 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         "session": session.get("id"),
         "device": host.DEVICE,
         "ready_by": session.get("ready_by"),
+        **({"navigation": navigation} if navigation else {}),
     }
 
 

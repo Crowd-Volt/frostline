@@ -369,6 +369,30 @@ class Fit(unittest.TestCase):
                 capture.record(parsed, F.CommandHost(vars(F), entry_file=F.CLI_FILE), session=session)
         self.assertEqual(given['max_frames'], 3230 - REC.HELD_BESIDE_FRAMES)
 
+    def test_a_take_of_instant_navigation_says_so_in_its_own_summary(self) -> None:
+        taken = {'frames': 3, 'kept': 3, 'scale': 1, 'clock': 'present', 'fps': 30}
+        for variant, named in (('lean+instantnav', True), ('lean', False)):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                out, frames = root / 'take', root / 'frames'
+                frames.mkdir()
+                session = {'id': 'take-session', 'run': str(root / 'run'), 'frames': str(frames), 'variant': variant}
+                parsed = F.parser().parse_args(['record', str(out), '--seconds', '0.1', '--quiet'])
+
+                def run(_seconds: object = None, *, summary: Path = out / 'summary.json') -> dict[str, object]:   # the recorder writes it itself
+                    summary.write_text(json.dumps(taken))
+                    return dict(taken)
+
+                with (
+                    mock.patch.object(F, 'R', root),
+                    mock.patch.object(F, 'pixel_lease', return_value=nullcontext()),
+                    mock.patch.object(REC, '_free_mb', return_value=12000),
+                    mock.patch.object(REC.Recorder, 'run', side_effect=run),
+                ):
+                    answer = F.cmd_record(parsed, session=session)
+                self.assertEqual(str(answer.get('navigation')).startswith('instant: '), named)
+                self.assertEqual(json.loads((out / 'summary.json').read_text()).get('navigation'), answer.get('navigation'))   # what a later stop reads
+
     def test_native_encoder_failure_retains_partial_frames_without_completing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
