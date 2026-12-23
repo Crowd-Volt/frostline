@@ -183,12 +183,10 @@ ONE_FILE_SYSTEM = (
 NO_ROOM = (
     "no room for the shared cache"  # how dyld_store_carry.leaves_room's refusal begins
 )
-CACHE_BYTES = (
-    3_300_000_000  # MEASURED 12-23, iOS 26.5: 3.28 GB, what a finished one takes
-)
-# What a build has to find: it copies its input first, and the finished cache takes the place of the copies. MEASURED 12-23, iOS 26.5: 5.5 GB. While
+CACHE_BYTES = 3_300_000_000  # MEASURED 12-23, iOS 26.5: 3.28 GB; install.sh reads it, as text, for the room an update needs
+# What a build has to find: it copies its input first, and the finished cache takes the place of the copies. MEASURED 12-23: 5.5 GB. While
 # only CACHE_BYTES was asked for, each `up` with 13.3 to 15.5 GB free started a build that refused itself after a minute. install.sh reads
-# this one, as text, for the room an update needs.
+# this one first, and the finished size only from a kit that does not have it.
 CACHE_BUILD_BYTES = 5_600_000_000
 
 
