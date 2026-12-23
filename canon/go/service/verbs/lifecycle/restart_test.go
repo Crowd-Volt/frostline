@@ -607,6 +607,8 @@ func TestARelaunchSaysWhatItReplaced(t *testing.T) {
 		{map[string]any{"relaunch_s": 2.0, "replaced": "services", "why": "Info.plist or a translation of it changed"},
 			" Relaunched the app and the device's services  (2 s)\n  Info.plist or a translation of it changed"},
 		{map[string]any{"relaunch_s": 9.0, "replaced": "device", "restarted": true, "why": "WebGL"}, " Restarted the device  (9 s)"},
+		{map[string]any{"relaunch_s": 5.0, "replaced": "app", "app_ended": "the app (pid 7) exited at its start (SIGTRAP); it runs again"},
+			" Relaunched the app  (5 s)\n  the app (pid 7) exited at its start (SIGTRAP); it runs again\n  frostline logs --native   (what the first one said)"},
 	} {
 		if got := strings.Join(relaunchLines(status.Marks{}, c.answer), "\n"); got != c.want {
 			t.Errorf("got %q, want %q", got, c.want)

@@ -82,6 +82,8 @@ class Watch:   # the new generation reaches home only when the test says so (a `
     def __init__(self, *a, **k):
         self.first_ui, self.deferred_candidate, self.by = None, None, None
         self.frame_wait, self.ready_wait_ms, self.reason, self.tree, self.pixel = None, None, None, 1.0, None
+        with (d / 'watches').open('a') as seen:   # one for each app the relaunch waits for
+            seen.write('.')
 
     def _find(self):
         pass
@@ -108,7 +110,7 @@ F.live_session = lambda need_ready=True: F.read_session_raw()
 F.frames = lambda s: frames
 F.counter_path = lambda s, name: d / ('counter-' + name)
 F._generation = lambda fr: number('gen', 1)
-F.app_pid = lambda s: number('app-pid', 4242)
+F.app_pid = lambda s: number('app-pid', 4242) or None   # 0: it is gone
 F.expire_rows = lambda s: None
 F.frame_bytes = lambda s, **k: None
 F.context_id = lambda fr: 'ctx-2' if (d / 'home').exists() else None
@@ -121,11 +123,12 @@ ns = F.parser().parse_args(['relaunch', *argv])   # the caller's words, as the c
 import argparse
 step = argparse.Namespace(argv=json.dumps(argv), app_path=None)
 lifecycle.RELAUNCH_CLEANUP_S = float(os.environ.get('FL_TEST_CLEANUP_S') or lifecycle.RELAUNCH_CLEANUP_S)
+lifecycle.EXIT_RECEIPT_S = float(os.environ.get('FL_TEST_RECEIPT_S') or lifecycle.EXIT_RECEIPT_S)
 disarm = F.G.arm('_runtime', F.G.limit_s(ns, 1), True, ())   # the core's limit on the step is the caller's
 try:
     lifecycle.relaunch_step(step, Host(vars(F), entry_file=F.CLI_FILE))
 except F.Fail as e:
-    print(json.dumps({'error': e.kind, 'message': e.message, 'next': e.extra.get('next')}), flush=True)
+    print(json.dumps({'error': e.kind, 'message': e.message, **{k: e.extra.get(k) for k in ('next', 'app_ended')}}), flush=True)
     sys.exit(3)
 finally:
     disarm()

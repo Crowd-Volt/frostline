@@ -480,7 +480,7 @@ class RelaunchReplacesTheApp(TRI.RelaunchCase):
         (self.d / "app-pid").write_text("0")
         out, err = child.communicate(timeout=8)
         self.assertEqual(child.returncode, 3, (out, err))
-        self.assertIn("the relaunched app exited", out)
+        self.assertIn("the app (pid 5555) exited at its start", out)
 
 
 if __name__ == "__main__":
