@@ -54,7 +54,7 @@ func (w *labelView) before(now time.Time) *tapservice.Screen {
 		return nil
 	}
 	return &tapservice.Screen{Nodes: w.screen.App.LocatorNodes(), Named: w.screen.App.Named(), Signature: w.screen.App.Signature(),
-		Orientation: model.Portrait}
+		Orientation: model.Portrait, Cut: w.screen.Cut}
 }
 
 func viewOf(screen *ports.Screen) *labelView {

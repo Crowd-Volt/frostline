@@ -10286,6 +10286,22 @@ def nav_changed(before_nodes, after_nodes, ignore_motion=None, min_label_changes
     return None
 
 
+def nav_proven(before: dict[str, Any], after: dict[str, Any]) -> str | None:
+    """nav_changed of two whole replies, for `back`: what a screen lacks may only be unread, so when a part of one was not read, only what that
+    part cannot explain counts (Go's locator.NavProven)"""
+    was, now = before.get('nodes', []), after.get('nodes', [])
+    lacks_was, lacks_now = H.unread(before), H.unread(after)
+    if not lacks_was and not lacks_now:
+        return nav_changed(was, now)
+    pairs = [*zip(nav_sig(was), nav_sig(now), strict=True), *zip(nav_ids(was), nav_ids(now), strict=True)]
+    if lacks_was and lacks_now:   # both lack the same part: of two looks at one screen the shorter has nothing that the longer lacks
+        same = H.unread_parts(before)
+        proven = same is not None and same == H.unread_parts(after) and any(a - b and b - a for a, b in pairs)
+    else:   # a title or a back control that the whole one does not have
+        proven = any((b - a) if lacks_now else (a - b) for a, b in pairs[:2])
+    return 'navigation' if proven else None
+
+
 
 
 def back_edge(o, size=None):
@@ -10969,8 +10985,8 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             if isinstance(when, dict):   # YAML 1.1 reads the key `true:` as a boolean
                 when = {('true' if k is True else k): v for k, v in when.items()}
             if when is not None:
-                if not isinstance(when, dict) or not when or set(when) - {'visible', 'notVisible', 'platform', 'true'}:
-                    raise FlowSpecError('%s: runFlow when takes visible, notVisible, platform and true' % where)
+                if not isinstance(when, dict) or not set(when) - {'allowUnread'} or set(when) - {'visible', 'notVisible', 'platform', 'true', 'allowUnread'}:
+                    raise FlowSpecError('%s: runFlow when takes visible, notVisible (with allowUnread), platform and true' % where)
                 when = dict(when)
                 for k in ('visible', 'notVisible'):
                     if k in when:
@@ -11527,7 +11543,7 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
         hits = _enabled_hits(s, m, sel, nodes)
         if hits:
             k = int(sel.get('index', 0))
-            if k < len(hits):
+            if 0 <= k < len(hits) or -len(hits) <= k < 0 and not H.unread(tree):   # the last one may be in a part that was not read
                 return hits[k], nodes
         if time.time() >= deadline:
             if not tw.goes_on() or late and not is_rest(tree) or time.time() >= deadline + FLOW_REST_S:
@@ -11536,6 +11552,18 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
             time.sleep(tw.run_s)
             continue
         tw.pause()
+
+
+def flow_pass(s: dict[str, Any], sel: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """the matches of SEL in one pass over the whole screen, in as many looks as that takes (for up to FLOW_REST_S), and what was not read"""
+    tw, end = TreeWait(s, 0.3, search='index' not in sel), time.time() + FLOW_REST_S
+    tree, first = tw.read(), True
+    while True:
+        hits = flow_matches(tree.get('nodes', []), sel)
+        if hits or not tw.goes_on() or not first and not is_rest(tree) or time.time() >= end:
+            return hits, H.unread(dict(tree, ax_rest=0))
+        time.sleep(tw.run_s)
+        tree, first = tw.read(True), False
 
 
 def describe(nd):
@@ -12899,10 +12927,10 @@ def _flow_step(s, st, out_dir, state):
         speed = max(1, min(100, int(a.get('speed', 40))))
         duration = int(1000 - speed * 7)   # Maestro speed 0..100 (default 40) -> 993..300 ms per swipe
         deadline = time.time() + float(a.get('timeout', 20000)) / 1000.0 * session_time_scale(s)   # lab 5 r5: app time
-        swipes = 0
+        swipes, missed = 0, ''
         while True:
-            nodes = get_tree(s).get('nodes', [])
-            hits = flow_matches(nodes, a['element'])
+            hits, unread = flow_pass(s, a['element'])   # all of the screen, before a swipe takes it away
+            missed = unread or missed
             full = [h for h in hits if 0 <= h['f'][1] and h['f'][1] + h['f'][3] <= sh and 0 <= h['f'][0] + h['f'][2] / 2 <= sw] \
                 if int(a.get('visibilityPercentage', 100)) >= 100 else hits
             if full:
@@ -12916,7 +12944,8 @@ def _flow_step(s, st, out_dir, state):
                     out['centered'] = round(dy)
                 return out
             if time.time() >= deadline:
-                raise StepFailed('scrollUntilVisible: %s not visible after %d swipes' % (flow_diagnostic(state, a['element']), swipes))
+                raise StepFailed('scrollUntilVisible: %s not visible after %d swipes%s' % (
+                    flow_diagnostic(state, a['element']), swipes, missed and f', but it may have been passed: {missed}'))
             flow_swipe(s, swipe_dir, duration)
             swipes += 1
             flow_settle(s, 400, 2.0)
@@ -13028,8 +13057,11 @@ def flow_open_link(s, a, state):
 
 
 def _flow_when(s, when, env, scope, state=None):
-    """runFlow when: every condition must hold (Maestro); visible / notVisible are looked up briefly"""
+    """runFlow when: every condition must hold (Maestro); visible / notVisible are looked up briefly. When a part of the app was not read, visible
+    reads the rest of the screen, and notVisible, which nobody can tell then, fails the step (allowUnread: true takes it for not visible)"""
     for k, v in when.items():
+        if k == 'allowUnread':
+            continue
         if k == 'platform':
             if str(MAE.substitute(v, env, scope)).lower() != 'ios':
                 return False, 'platform %s' % v
@@ -13041,15 +13073,25 @@ def _flow_when(s, when, env, scope, state=None):
             s = live_session() if s is None else s   # an empty session stub is still a session (test_flow_redaction_review8)
             sel = MAE.substitute(v, env, scope)
             deadline = time.time() + FLOW_WHEN_S * session_time_scale(s)   # lab 5 r5: app time
-            tw = TreeWait(s, 0.25)   # lab 5 r5
+            want, late = k == 'visible', False
+            tw = TreeWait(s, 0.25, search=want and 'index' not in sel)   # lab 5 r5
             while True:
-                nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
-                hits, nodes = flow_visible_hits(s, nodes, sel)   # lab 4 t127
-                if bool(hits) == (k == 'visible'):
+                tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
+                hits, _ = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
+                unread = '' if hits else H.unread(dict(tree, ax_rest=0))
+                if hits and want or not hits and not want and (not unread or when.get('allowUnread') is True):
                     break
                 if time.time() >= deadline:
-                    return False, '%s %s' % (k, flow_diagnostic(state or {'_redact': lambda value: MAE.redact_values(value, env.secret_values())},
-                                                              {x: y for x, y in sel.items() if x in ('text', 'id')}))
+                    # it may be in the part that was not read: visible reads on to the end of the screen, notVisible waits for a whole look
+                    if unread and time.time() < deadline + FLOW_REST_S and (tw.goes_on() and (not late or is_rest(tree)) if want else True):
+                        late = True
+                        time.sleep(max(tw.run_s, 0.0 if want else 0.25))
+                        continue
+                    what = flow_diagnostic(state or {'_redact': lambda value: MAE.redact_values(value, env.secret_values())},
+                                           {x: y for x, y in sel.items() if x in ('text', 'id')})
+                    if unread and not want:
+                        raise StepFailed(f'when: cannot say that {what} is not visible: {unread} (allowUnread: true in the when takes it for not visible)')
+                    return False, f'{k} {what}' + (unread and f', but {unread}')
                 tw.pause()
     return True, None
 

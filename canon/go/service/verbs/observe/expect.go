@@ -387,7 +387,7 @@ func (e *expectation) notMoved(screen *ports.Screen) string {
 // notProven says that what was not read of the two screens may be all that is different.
 func (e *expectation) notProven(screen *ports.Screen) bool {
 	was, now := e.places(screen)
-	return locator.NavProven(&was, &now, expectNavChanges, e.baseCut == nil, screen.Cut == nil) == ""
+	return locator.NavProven(&was, &now, expectNavChanges, service.NavEvidence(e.baseCut, screen.Cut)) == ""
 }
 
 func (e *expectation) places(screen *ports.Screen) (was, now locator.NavSnapshot) {

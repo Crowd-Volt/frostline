@@ -212,7 +212,17 @@ func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service
 	}
 	view := viewOf(&found.Screen)
 	view.at = began
+	if r.index != nil && *r.index < 0 && len(found.Hits) != 0 && found.Screen.Cut != nil {
+		return found, nil, r.notLast(found.Screen.Cut)
+	}
 	return found, view, nil
+}
+
+// notLast refuses an index that counts from the end on a screen that was not read whole: the last match may be in the part that is
+// missing, and another one would get the tap.
+func (r *labelRun) notLast(cut *observe.TreeCut) error {
+	return notTyped("not-found", service.ClassNotFound, "frostline tap "+quoted(r.label)+" --index 0   (counted from the start), or frostline look, then tap the reference of the one you mean",
+		"cannot say which %s is number %d from the end: %s; nothing was tapped", observe.PyRepr(r.label), -*r.index, cut.Unread())
 }
 
 // waitFor is --wait, in app seconds, spelled as Python echoes it: the default "0", a number as a float.

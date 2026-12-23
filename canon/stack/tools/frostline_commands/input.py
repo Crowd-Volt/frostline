@@ -126,7 +126,8 @@ def back(a: argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
     # density-6: a push sliding in hides its back control or lies over it: read again when quiet
     for quiet in (False, True):
-        nodes = host.get_tree(s).get("nodes", [])
+        before = host.get_tree(s)
+        nodes = before.get("nodes", [])
         try:
             hit, kind = host.back_choice(s, nodes)
         except host.Fail as e:
@@ -141,7 +142,7 @@ def back(a: argparse.Namespace, host: Host) -> Result:
             if (cur := host.present_count(s)) != last:
                 last, at = cur, time.time()
     hits = [hit] if hit else []
-    before_nodes = nodes
+    missing = [""]  # what the newest look did not read
     # active-density r7: the activity signal (prepared CA updates that damaged the screen), never a frame
     before_count = host.present_count(s)
     seen_px = [0.0]
@@ -183,10 +184,15 @@ def back(a: argparse.Namespace, host: Host) -> Result:
         rows = max(0, y + h - y0)
         return (w * rows) / float(sz[0] * max(1, sz[1] - host.STATUS_ROWS))
 
+    def navigated() -> str | None:
+        tree = host.get_tree(s)
+        missing[0] = host.H.unread(tree) or host.H.unread(before)
+        return host.nav_proven(before, tree)
+
     def changed() -> tuple[str | None, float]:
         px = damage_share()
         seen_px[0] = max(seen_px[0], px)
-        return host.nav_changed(before_nodes, host.get_tree(s).get("nodes", [])), px
+        return navigated(), px
 
     def wait_change(limit: float) -> tuple[str | None, float]:
         deadline = time.time() + limit
@@ -198,10 +204,7 @@ def back(a: argparse.Namespace, host: Host) -> Result:
                 px = damage_share()
                 seen_px[0] = max(seen_px[0], px)
                 read_sha, read_at = sha, time.time()
-                last = (
-                    host.nav_changed(before_nodes, host.get_tree(s).get("nodes", [])),
-                    px,
-                )
+                last = (navigated(), px)
                 if last[0]:
                     return last
                 continue  # the tree read took a while: sample the screen again at once
@@ -238,6 +241,15 @@ def back(a: argparse.Namespace, host: Host) -> Result:
                 break
             time.sleep(step)
         out["settled_s"] = round(time.time() - t0, 2)
+    if not by and missing[0]:
+        raise host.Fail(
+            "timeout",
+            f"cannot say whether the app went back: {missing[0]}; the back input had been sent: check the screen before "
+            "you repeat it",
+            screen_changed=seen_px[0] >= host.BACK_CHANGE_SHARE,
+            truncated=True,
+            **(out | {"navigated": None}),
+        )
     if not by and seen_px[0] >= host.BACK_CHANGE_SHARE:
         raise host.Fail(
             "not-navigated",

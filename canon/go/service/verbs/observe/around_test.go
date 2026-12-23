@@ -86,7 +86,8 @@ func TestAnUnreadPartIsNotAnotherScreen(t *testing.T) {
 	}{
 		{"only the unread part is missing now", whole, cut(navTo("9 items", "Pay")), false, "now"},
 		{"only the unread part was missing before", cut(navTo("9 items", "Pay")), navTo("Tea", "Coffee", "Milk"), false, "before"},
-		{"both miss a part", cut(titled("Shop", "Tea")), cut(titled("Cart", "Sum")), false, "now"},
+		{"both miss the same part, and the labels differ", cut(navTo("Tea", "Coffee", "Milk")), cut(navTo("9 items", "Pay")), false, "now"},
+		{"both miss the same part, and one title went and another came", cut(titled("Shop", "Tea")), cut(titled("Cart", "Sum")), false, ""},
 		{"a new title, and all was read before", whole, cut(titled("Cart", "Sum")), false, ""},
 		{"the title is gone, and all is read now", cut(titled("Shop", "Tea")), titled("Cart", "Sum"), false, ""},
 		{"the same labels", cut(whole), cut(whole), false, "same"},

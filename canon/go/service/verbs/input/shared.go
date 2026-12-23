@@ -159,7 +159,7 @@ func KeepTypedAction(ctx context.Context, device *tapservice.Call, before *tapse
 	if before != nil {
 		names = before.Named
 	}
-	_ = device.Records.KeepAction(ctx, typedRecord(names, before != nil, echo, randomSalt()))
+	_ = device.Records.KeepAction(ctx, withUnread(typedRecord(names, before != nil, echo, randomSalt()), before))
 }
 
 // typedRecord is the bytes json.dump writes for a type's record.

@@ -44,6 +44,8 @@ type appScreen struct { //nolint:govet // read order
 	// pushed, when set, is the screen a tap just before back pushed: the first read still sees screens[0], later reads before
 	// any input see it.
 	pushed []locator.Node
+	// cuts is what was not read of the screen after n inputs, as screens has it.
+	cuts []*observe.TreeCut
 	// firstAfter and lastAfter are the host times of the first and the last read after the first input.
 	firstAfter, lastAfter time.Time
 }
@@ -96,7 +98,11 @@ func (a *appScreen) Read(context.Context, bool) (ports.Screen, error) {
 	if a.fail != nil && a.sent() > 0 {
 		return ports.Screen{}, a.fail
 	}
-	return ports.Screen{Locator: a.screen(), Nodes: guestNodes(a.screen()), Orientation: model.Portrait,
+	var cut *observe.TreeCut
+	if len(a.cuts) != 0 {
+		cut = a.cuts[min(a.sent(), len(a.cuts)-1)]
+	}
+	return ports.Screen{Locator: a.screen(), Nodes: guestNodes(a.screen()), Orientation: model.Portrait, Cut: cut,
 		Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}, nil
 }
 
@@ -641,5 +647,43 @@ func TestABackReadBeforeThePushedScreenArrivedReadsItAgain(t *testing.T) {
 	has(t, got, `"ok":true`)
 	if strings.Contains(got.raw, `"how":"edge-swipe"`) {
 		t.Fatalf("swiped from the edge on the screen the push replaced: %s", got.raw)
+	}
+}
+
+// Two looks at one screen that both run out of time can end at different places. For `back` that is no other screen: it says that it
+// cannot tell, and that its input went out.
+func TestBackNeedsMoreThanAPartOfTheScreen(t *testing.T) {
+	ranOut, slow := &observe.TreeCut{Unfinished: true}, &observe.TreeCut{Slow: true, Parts: []string{"Shop.Map"}}
+	about := append(aboutScreen(), named("Copyright", 201, 388, true), named("Legal", 201, 432, true), named("Licence", 201, 476, true))
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		before, after       []locator.Node
+		cutBefore, cutAfter *observe.TreeCut
+		says                string // why it cannot tell, "" when the app went back
+	}{
+		"the same screen, and the second look ends sooner": {about, about[:2], ranOut, ranOut, "there was no time for all of it in one look"},
+		"the same screen, and the first look ended sooner": {about[:2], about, ranOut, nil, "there was no time for all of it in one look"},
+		"the same screen without its slow part":            {about, about[1:], nil, slow, "Shop.Map answered too slowly"},
+		"another title, both cut":                          {about, generalScreen(), ranOut, ranOut, ""},
+		"another title, all read before":                   {aboutScreen(), generalScreen()[:1], nil, ranOut, ""},
+		"the back control is gone, all read now":           {aboutScreen(), generalScreen(), slow, nil, ""},
+	} {
+		b := newBox(t)
+		b.app = &appScreen{screens: [][]locator.Node{tc.before, tc.after}, cuts: []*observe.TreeCut{tc.cutBefore, tc.cutAfter}}
+		got := b.run("one", "key", "back")
+		if tc.says == "" {
+			if got.outcome.Code != 0 || !strings.Contains(got.raw, `"navigated":true`) {
+				t.Errorf("%s: %+v %s", name, got.outcome, got.raw)
+			}
+			continue
+		}
+		if got.outcome.Code != 5 || !got.outcome.Started || got.outcome.Err.Effect != "applied" {
+			t.Errorf("%s: %+v %s", name, got.outcome, got.raw)
+		}
+		for _, want := range []string{"cannot say whether the app went back: part of the app was not read: " + tc.says, "the back input had been sent",
+			`"navigated":null`, `"truncated":true`} {
+			if !strings.Contains(got.raw, want) {
+				t.Errorf("%s: no %q in %s", name, want, got.raw)
+			}
+		}
 	}
 }
