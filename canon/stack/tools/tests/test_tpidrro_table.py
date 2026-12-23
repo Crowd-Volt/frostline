@@ -92,9 +92,12 @@ class TpidrroTable(unittest.TestCase):
             self.skipTest("canon/darling is not in this copy of the tree")
 
     def test_the_series_holds_what_the_tool_writes(self) -> None:
-        self.assertEqual(
-            steps()[-1], emitted(sorted(p.stem for p in PINS.glob("*.json")))
-        )
+        """in the table's own order: a new build goes to the end of it, wherever its name sorts"""
+        table = steps()[-1]
+        name = '#define TPIDRRO_GEN_BUILDS "'
+        builds = next(t for t in table if t.startswith(name))[len(name) : -1].split()
+        self.assertEqual(sorted(builds), sorted(p.stem for p in PINS.glob("*.json")))
+        self.assertEqual(table, emitted(builds))
 
     def test_a_new_build_leaves_the_older_rows_alone(self) -> None:
         def tables(block: list[str]) -> tuple[list[str], list[str]]:
