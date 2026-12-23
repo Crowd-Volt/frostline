@@ -1102,7 +1102,7 @@ class Stream:
         was_off = name in self.paused
         self.paused.discard(name)
         if slow:
-            self.slow.setdefault(name, 0.0)
+            self.slow.setdefault(name, float('-inf'))   # none has gone yet (0.0 is a time: the clock starts with the machine)
         elif self.slow.pop(name, None) is None and not was_off:
             return
         dev = self.hub.devices.get(name)

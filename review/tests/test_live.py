@@ -477,6 +477,7 @@ class LiveTests(unittest.TestCase):
 
     def test_a_page_that_cuts_only_a_sliver_gets_a_picture_now_and_then(self):
         self.addCleanup(setattr, live, 'SLOW_PICTURE_S', live.SLOW_PICTURE_S)
+        live.SLOW_PICTURE_S = 1e9                                               # longer than any machine is up: the test says when the time has come
         req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
         r = urllib.request.urlopen(req, timeout=10)
         self.addCleanup(r.close)
@@ -494,7 +495,6 @@ class LiveTests(unittest.TestCase):
         code, _, body = self.call('POST', '/v1/stream/%s/pictures' % sid, {'device': 'alpha', 'on': True, 'slow': True})
         self.assertEqual((code, json.loads(body)['pictures']), (200, 'slow'))
         until(lambda g: any(h.get('source') == 'frames' for _, h in g))       # the newest picture, at once
-        live.SLOW_PICTURE_S = 3600.0                                            # until the test says that the time has come
         lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
         for _ in range(3):                                                      # three pictures inside one interval
             self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, 'kind': 'tap', 'x': 1, 'y': 2})[0], 202)
