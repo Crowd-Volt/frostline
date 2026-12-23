@@ -16,7 +16,11 @@ PROGRAM = r'''
 #include "screen_geometry.h"
 int main(int argc, char **argv) {
     (void)argv;
-    if (argc > 1) return printf("%d\n", fl_screen_is_pad()) < 0;
+    if (argc > 1) {   // the switch, may it stand on its head after an upright and after an upside down start, its insets on its side
+        typedef struct { double top, left, bottom, right; } insets;
+        insets i = FL_SIDE_INSETS(insets, 62, 20);
+        return printf("%d %d %d %g %g %g %g\n", fl_screen_is_pad(), fl_upside_down(1), fl_upside_down(2), i.top, i.left, i.bottom, i.right) < 0;
+    }
     printf("%d %d %g %g %d %d %d\n", FL_SCREEN_PT_W, FL_SCREEN_PT_H, FL_SAFE_TOP, FL_SAFE_BOTTOM,
            fl_screen_geometry_valid(), FL_SCREEN_ROW_BYTES, (int)((FL_SCREEN_CA_MODE >> 14) & 0x3fff));
     return 0;
@@ -55,12 +59,13 @@ class ScreenGeometry(unittest.TestCase):
         self.assertEqual(self.run_with(FROSTLINE_SCREEN_SAFE='47.5,34')[2:5], ['47.5', '34', '1'])
 
     def test_only_the_word_pad_is_an_ipad(self):
-        for word, pad in [(None, '0'), ('', '0'), ('phone', '0'), ('pa', '0'), ('pads', '0'), ('Pad', '0'), ('pad', '1')]:
+        phone, pad = '0 0 1 0 62 20 62', '1 1 1 62 0 20 0'
+        for word, want in [(None, phone), ('', phone), ('phone', phone), ('pa', phone), ('pads', phone), ('Pad', phone), ('pad', pad)]:
             e = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_SCREEN_IDIOM'}
             if word is not None:
                 e['FROSTLINE_SCREEN_IDIOM'] = word
             said = subprocess.run([str(self.exe), 'pad'], env=e, capture_output=True, text=True, check=True).stdout.strip()
-            self.assertEqual(said, pad, word)
+            self.assertEqual(said, want, word)
 
     def test_malformed_size_is_zero_and_invalid(self):
         for bad in ['402', '402,', ',874', '402x874', '402,874,1', '-402,874', '402.5,874', '874,402', '100,200', '402,1401',

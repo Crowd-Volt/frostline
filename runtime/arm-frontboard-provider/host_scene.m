@@ -357,7 +357,7 @@ static long CVBundleLaunchOrientation(NSString *bundle) {
     NSDictionary *info=[NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]];
     NSArray *names=@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationPortraitUpsideDown",
                      @"UIInterfaceOrientationLandscapeRight",@"UIInterfaceOrientationLandscapeLeft"];
-    id list=info[@"UISupportedInterfaceOrientations~iphone"];
+    id list=info[fl_screen_is_pad()?@"UISupportedInterfaceOrientations~ipad":@"UISupportedInterfaceOrientations~iphone"];
     if(![list isKindOfClass:[NSArray class]])list=info[@"UISupportedInterfaceOrientations"];
     if(![list isKindOfClass:[NSArray class]])return 1;
     BOOL listed[5]={NO,NO,NO,NO,NO};
@@ -970,7 +970,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                             if (!signature(settings,sides[k],"v48@0:8{UIEdgeInsets=dddd}16")) {
                                 fprintf(stderr,"frostline-scene-safe-area landscape abi-differs %s\n",sel_getName(sides[k]));continue;
                             }
-                            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,sides[k],(CVSceneInsets){0,top,lbottom,top});
+                            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,sides[k],FL_SIDE_INSETS(CVSceneInsets,top,lbottom));
                         }
                         fprintf(stderr,"frostline-scene-safe-area landscape left=right=%g bottom=%g\n",top,lbottom);
                     }
@@ -988,7 +988,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                     BOOL okH=signature(settings,setH,"v24@0:8d16"), okD=signature(settings,setD,"v32@0:8d16q24");
                     if (okH) ((void (*)(id,SEL,double))objc_msgSend)(settings,setH,height);
                     /* UIInterfaceOrientationPortrait 1, PortraitUpsideDown 2 (this host is portrait-only) */
-                    if (okD) for (long o=1;o<=2;o++) ((void (*)(id,SEL,double,long))objc_msgSend)(settings,setD,height,o);
+                    if (okD) for (long o=1;o<=(fl_screen_is_pad()?4:2);o++) ((void (*)(id,SEL,double,long))objc_msgSend)(settings,setD,height,o);
                     double back=[settings respondsToSelector:@selector(statusBarHeight)]?((double (*)(id,SEL))objc_msgSend)(settings,@selector(statusBarHeight)):-1;
                     fprintf(stderr,"frostline-scene-status-bar set %g height=%d default=%d readback %g\n",height,okH,okD,back);
                 } else if (sbh && *sbh) fprintf(stderr,"frostline-scene-status-bar ignored '%s'\n",sbh);
@@ -1459,7 +1459,7 @@ static void CVApplyLandscapeInsets(id next, long want) {
         typedef struct { double top,left,bottom,right; } CVSceneInsets;
         SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
         for (int k=0;k<2;k++) if (signature(next,sides[k],"v48@0:8{UIEdgeInsets=dddd}16"))
-            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],(CVSceneInsets){0,top,lbottom,top});
+            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],FL_SIDE_INSETS(CVSceneInsets,top,lbottom));
         CVApplyHomeAffordanceAllowance(next,lbottom,"rotation");
     }
 }
@@ -1648,7 +1648,7 @@ static long CVReadDeviceOrientation(void) {
     unsigned long mask=signature(client,@selector(supportedInterfaceOrientations),"Q16@0:8") ?
         ((unsigned long (*)(id,SEL))objc_msgSend)(client,@selector(supportedInterfaceOrientations)) : 0;
     long want=fl_interface_for_device(device);
-    if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && launch!=2))) want=0;   /* the app does not support it: keep */
+    if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && !fl_upside_down(launch)))) want=0;   /* the app does not support it: keep */
     if (want==current) want=0;
     /* only a foreground scene turns (on the UI-test route the runner is backgrounded while the target runs); a background one
      * still learns the device orientation */
@@ -2587,12 +2587,12 @@ typedef int (*cv_flag_fn)(void);
                 requestAction=a; requestMask=((unsigned long (*)(id,SEL))objc_msgSend)(a,@selector(requestedInterfaceOrientationMask));
             }
     }
-    #define CV_ALLOWED(o) ((o)>=1 && (o)<=4 && (!mask || (mask & (1UL<<(o)))) && ((o)!=2 || launch==2))
+    #define CV_ALLOWED(o) ((o)>=1 && (o)<=4 && (!mask || (mask & (1UL<<(o)))) && ((o)!=2 || fl_upside_down(launch)))
     long want=0;
     if (requestAction) {   /* the requested mask, within the app's: keep the current orientation if it is in it */
         unsigned long m=requestMask & (mask ? mask : ~0UL);
         if (!(m & (1UL<<current))) { const long order[]={1,3,4,2};
-            for (int k=0;k<4 && !want;k++) if ((m & (1UL<<order[k])) && (order[k]!=2 || launch==2)) want=order[k]; }
+            for (int k=0;k<4 && !want;k++) if ((m & (1UL<<order[k])) && (order[k]!=2 || fl_upside_down(launch))) want=order[k]; }
         fprintf(stderr,"frostline-scene-rotation geometry-request mask=0x%lx app-mask=0x%lx current=%ld -> %ld\n",requestMask,mask,current,want?want:current);
     }
     /* lab 2 C99: act on a CHANGE of the client's requested orientation. The client settings keep the last request (UIKit

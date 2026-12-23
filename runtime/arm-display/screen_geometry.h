@@ -67,6 +67,11 @@ static inline int fl_screen_is_pad(void) {
     const char *e = getenv("FROSTLINE_SCREEN_IDIOM");
     return e && e[0] == 'p' && e[1] == 'a' && e[2] == 'd' && !e[3];
 }
+/* May the scene stand upside down? An iPhone's only when the app started so (LAUNCH, UIInterfaceOrientation), an iPad's always. */
+static inline int fl_upside_down(long launch) { return launch == 2 || fl_screen_is_pad(); }
+/* The safe area of a scene on its side, as the struct TYPE {top, left, bottom, right}: an iPhone's housing and corners take TOP from both
+ * ends, an iPad keeps its status bar at the top. */
+#define FL_SIDE_INSETS(TYPE, TOP, BOTTOM) (fl_screen_is_pad() ? (TYPE){(TOP), 0, (BOTTOM), 0} : (TYPE){0, (TOP), (BOTTOM), (TOP)})
 #define FL_SCREEN_PT_W (fl_screen_pt_w())
 #define FL_SCREEN_PT_H (fl_screen_pt_h())
 #ifndef FL_SCREEN_SCALE
