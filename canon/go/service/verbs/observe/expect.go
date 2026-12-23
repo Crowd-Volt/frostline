@@ -70,8 +70,6 @@ type expectation struct { //nolint:govet // read order
 	baseLocator []locator.Node
 	baseCut     *observe.TreeCut
 	moving      *model.Rect
-	// there are the visible labels that one pass over the screen has shown, in one look or in several.
-	there       map[string]bool
 	timeout     float64
 	width       int
 	height      int
@@ -161,26 +159,19 @@ func (e *expectation) feed(ctx context.Context) {
 	e.watch.Feed(e.run.clock.Now().Sub(e.epoch).Seconds(), read)
 }
 
-// searches says that all it wants of the tree is there to be found; "gone" and "another screen" are said of a whole screen.
-func (e *expectation) searches() bool { return len(e.visible) != 0 && len(e.gone) == 0 && !e.navigated }
-
-// notes the wanted labels that a look shows. rest: it goes on where the last one stopped, so what that one showed stands.
-func (e *expectation) notes(nodes []observe.Node, rest bool) {
-	if !rest || e.there == nil {
-		e.there = map[string]bool{}
-	}
-	for _, v := range e.visible {
-		if len(observe.MatchWithSubstring(nodes, v, e.contains)) != 0 {
-			e.there[v] = true
-		}
-	}
+// searches says that one label is all it wants. Only then may a look go on where the last one stopped: what is wanted together must
+// be there in one look, and "gone" and "another screen" are said of a whole screen.
+func (e *expectation) searches() bool {
+	return len(e.visible) == 1 && len(e.gone) == 0 && len(e.pixels) == 0 && !e.navigated && !e.change
 }
 
-func (e *expectation) unmet(ctx context.Context, screen *ports.Screen, deadline time.Time) []string {
+// unmet says what of the labels does not hold. screen is the last look from the top; newest are the nodes of the last look, which of a
+// search may be the rest of that screen.
+func (e *expectation) unmet(ctx context.Context, screen *ports.Screen, newest []observe.Node, deadline time.Time) []string {
 	nodes := screen.Nodes
 	var out []string
 	for _, v := range e.visible {
-		if !e.there[v] {
+		if len(observe.MatchWithSubstring(newest, v, e.contains)) == 0 {
 			out = append(out, "visible "+observe.PyRepr(v))
 		}
 	}
@@ -280,10 +271,10 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 		tw.quick = inputReads
 	}
 	if e.searches() {
-		tw.reader = readerNumber()
+		tw.reader = readerNumber(clock.Now())
 	}
 	changed := !e.change
-	var nodes []observe.Node
+	var nodes, newest []observe.Node
 	var baseline []observe.Node
 	var unmet []string
 	var screen ports.Screen
@@ -299,8 +290,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			read, err := tw.read(ctx, false, false)
 			switch {
 			case err == nil:
-				e.notes(read.Nodes, read.Cut.IsRest())
-				screen, nodes, haveScreen = tw.top, tw.top.Nodes, true
+				screen, nodes, newest, haveScreen = tw.top, tw.top.Nodes, read.Nodes, true
 			case ctx.Err() != nil || clock.Now().Before(deadline) || !isTimeout(err):
 				return nil, readFailure(err)
 				// Else the expectation's own deadline cut this read off: the answer is what the last screen read showed.
@@ -309,7 +299,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 				baseline = nodes
 			}
 			if haveScreen {
-				unmet = append(unmet, e.unmet(ctx, &screen, deadline)...)
+				unmet = append(unmet, e.unmet(ctx, &screen, newest, deadline)...)
 			} else {
 				unmet = append(unmet, unreadScreen)
 			}

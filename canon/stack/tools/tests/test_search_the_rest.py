@@ -69,7 +69,10 @@ class Screen:
             flow_visible_hits=lambda s, nodes, sel: (F.flow_matches(nodes, sel), nodes),
             flow_wait_detail=lambda *a: None,
             time=mock.Mock(
-                time=lambda: self.t, monotonic=lambda: self.t, sleep=self.sleep
+                time=lambda: self.t,
+                monotonic=lambda: self.t,
+                time_ns=lambda: int(self.t * 1e9),
+                sleep=self.sleep,
             ),
         )
 
@@ -162,14 +165,26 @@ class Expect(unittest.TestCase):
                 return screen, failed, said
 
     def test_a_label_that_should_be_there_is_searched(self) -> None:
-        # what one look showed and the next one goes on from counts together
-        for visible in (["Save"], ["Home", "Middle", "Save"]):
-            screen, met, _ = self.check(visible, [])
-            self.assertTrue(screen.searched())
-            self.assertIs(met, True)
+        screen, met, _ = self.check(["Save"], [])
+        self.assertTrue(screen.searched())
+        self.assertIs(met, True)
+
+    def test_what_is_wanted_together_must_be_in_one_look(self) -> None:
+        screen, met, _ = self.check(["Home", "Save"], [])
+        self.assertFalse(screen.searched())
+        self.assertIsInstance(met, F.Fail)
+        self.assertIn("not read", str(met))
+        screen, met, _ = self.check(["Home", "Loading"], [])
+        self.assertIs(met, True)
+
+    def test_a_whole_pass_leaves_nothing_unread(self) -> None:
+        """a label that a whole pass over the screen did not show is not there; that a look was a rest says nothing about it"""
+        screen, failed, _ = self.check(["Nope"], [])
+        self.assertEqual(len(screen.extras), 3)
+        self.assertNotIn("not read", str(failed))
 
     def test_what_is_said_of_the_screen_is_said_of_the_top(self) -> None:
-        _, failed, said = self.check(["Home", "Nope"], [])
+        _, failed, said = self.check(["Nope"], [])
         self.assertEqual(failed.extra["unmet"], ["visible 'Nope'"])
         self.assertEqual(
             [n["label"] for n in said.call_args.args[0]], ["Home", "Loading"]
@@ -215,10 +230,15 @@ class Polling(unittest.TestCase):
         self.assertIsInstance(met, F.Fail)
         self.assertLessEqual(len(screen.extras) * 4.0, screen.t - 1000 + 2)
 
-    def test_a_search_is_said_once_for_all_its_reads(self) -> None:
-        self.assertNotEqual(F.search_word(), F.search_word())
-        for _ in range(200):
-            self.assertIn(int(F.search_word().removeprefix(" on=")), range(1, 1 << 31))
+    def test_the_number_of_a_search_says_when_it_began(self) -> None:
+        """as Go's readerNumber, so that the phone can tell which of two commands is the younger one"""
+        for ns, number in (
+            (1_798_000_000_000_000_000, 179_800_000_000_000 % (1 << 31)),
+            (1_798_000_007_201_000_000, 179_800_000_720_100 % (1 << 31)),
+            ((1 << 31) * 10_000, 1),
+        ):
+            with mock.patch.object(F, "time", mock.Mock(time_ns=lambda ns=ns: ns)):
+                self.assertEqual(F.search_word(), f" on={number}")
 
 
 if __name__ == "__main__":

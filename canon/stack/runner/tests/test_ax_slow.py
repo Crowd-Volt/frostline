@@ -341,6 +341,46 @@ def walked(parts: list[Part]) -> list[str]:
 BUDGET = 2.0
 
 
+def root(own: list[Element], *inside: Part) -> Part:
+    """a view with elements of its own, and then one for each part inside it"""
+    items = [Element(f"h{k}", part=p) for k, p in enumerate(inside)]
+    return Part("Root", [*own, *items, Element("Save")])
+
+
+class Heavy(unittest.TestCase):
+    """A screen that needs more than one look is not a slow part."""
+
+    def test_a_healthy_root_is_never_left_out(self) -> None:
+        heavy = [Part(f"cell {k}", row(f"c{k}", 5, cpu=0.008)) for k in range(60)]
+        small = [Part(f"cell {k}", row(f"c{k}", 5, cpu=0.002)) for k in range(200)]
+        for name, whole in (
+            ("0.4 s of its own and heavy cells", root(row("r", 80, cpu=0.005), *heavy)),
+            ("300 small ones and small cells", root(row("r", 310, cpu=0.001), *small)),
+            ("0.4 s of its own alone", root(row("r", 400, cpu=0.001))),
+            ("answers of another process", root(row("r", 80, peer=0.004))),
+        ):
+            for share in (1.0, 0.5, 0.25, 0.2, 0.18, 0.15, 0.1):
+                with self.subTest(name, share=share):
+                    phone = Phone([quick("9:41"), whole], Machine(share))
+                    looks = phone.play(120, every=2, wait=25)
+                    self.assertEqual({p for x in looks for p in x.left_out}, set())
+                    self.assertGreater(min(len(x.names) for x in looks), 40)
+
+    def test_one_stuck_child_is_left_out_and_not_the_root(self) -> None:
+        cells = [Part(f"cell {k}", row(f"c{k}", 5, cpu=0.002)) for k in range(5)]
+        for waits in (0.06, 7.0):
+            for share in (1.0, 0.5, 0.25):
+                with self.subTest(waits=waits, share=share):
+                    stuck = Part("Stuck", row("S", 300, waits=waits))
+                    whole = root(row("r", 80, cpu=0.002), *cells, stuck)
+                    phone = Phone([quick("9:41"), whole], Machine(share))
+                    looks = phone.play(120, every=2, wait=25)
+                    left_out = {p for x in looks for p in x.left_out}
+                    self.assertEqual(left_out, {"Stuck"})
+                    saved = [x.shows("Save", "r 0", "c4 4") for x in looks]
+                    self.assertGreater(sum(saved), 0.8 * len(looks))
+
+
 class Stuck(unittest.TestCase):
     """A part that is stuck does not make every look slow, and does not hide what comes after it."""
 
@@ -560,6 +600,30 @@ class Spread(unittest.TestCase):
                 self.assertEqual(list(dict.fromkeys(seen)), everything)
             self.assertLess(max(x.took for x in phone.play(130, reader=7)), 2.1)
 
+    def test_a_command_reads_on_right_after_another_one(self) -> None:
+        """`wait Save` finds it in its third look and does not come back for the rest of the screen; then `tap Save` looks for it"""
+        cells = [Part(f"Cell {k}", row(f"C{k}", waits=0.06)) for k in range(80)]
+        more = [Part(f"More {k}", row(f"M{k}", waits=0.06)) for k in range(80)]
+        phone = Phone([*cells, quick("Save"), *more])
+        # the clock in the number comes round
+        for began in (2**31 - 16, 2**31 - 1, 3, 8):
+            looks = [phone.look(reader=began) for _ in range(3)]
+            self.assertEqual([x.rest for x in looks], [False, True, True])
+            self.assertEqual([x.shows("Save") for x in looks], [False, False, True])
+            self.assertFalse(looks[-1].whole)
+            phone.t += 0.5
+
+    def test_two_readers_do_not_throw_each_other_out(self) -> None:
+        cells = [Part(f"Cell {k}", row(f"C{k}", waits=0.06)) for k in range(80)]
+        phone = Phone([*cells, quick("Save")])
+        phone.look(reader=7)
+        looks = [(phone.look(reader=8), phone.look(reader=7)) for _ in range(3)]
+        self.assertEqual([x.rest for x, _ in looks], [False, True, True])
+        self.assertEqual(sum((x.names for x, _ in looks), []), walked(phone.parts))
+        self.assertFalse(any(x.rest for _, x in looks))
+        # now the older one is alone
+        self.assertEqual([phone.look(reader=7).rest for _ in range(2)], [True, True])
+
     def test_nobody_else_moves_a_reader_that_searches(self) -> None:
         cells = [Part(f"Cell {k}", row(f"C{k}", waits=0.06)) for k in range(80)]
         phone = Phone([*cells, quick("Save")])
@@ -567,7 +631,7 @@ class Spread(unittest.TestCase):
         for _ in range(3):
             seen += phone.look(reader=7).names
             # one that does not search, one that does, and one that wants all nodes: they begin at the top
-            others += [phone.look(), phone.look(reader=8), phone.look(reader=8)]
+            others += [phone.look(), phone.look(reader=6), phone.look(reader=6)]
             self.assertFalse(phone.look(all_nodes=True, reader=7).rest)
         self.assertEqual(seen, walked(phone.parts))
         self.assertFalse(any(x.rest for x in others[:6]))
@@ -579,12 +643,11 @@ class Spread(unittest.TestCase):
         phone = Phone([*cells, quick("Save")])
         phone.look(reader=7)
         phone.t += 5
-        self.assertEqual([phone.look(reader=8).rest for _ in range(2)], [False, False])
+        self.assertEqual([phone.look(reader=6).rest for _ in range(2)], [False, False])
         phone.t += 11
-        self.assertEqual([phone.look(reader=8).rest for _ in range(2)], [False, True])
-        self.assertFalse(phone.look(reader=7).rest)
+        self.assertEqual([phone.look(reader=6).rest for _ in range(2)], [False, True])
         phone.t = 50.0  # the phone goes on on a host that started later
-        self.assertEqual([phone.look(reader=9).rest for _ in range(2)], [False, True])
+        self.assertEqual([phone.look(reader=5).rest for _ in range(2)], [False, True])
 
     def test_views_without_elements_take_time_too(self) -> None:
         """1500 of them, of which each needs 0.5 ms on a twentieth of a processor: 15 s"""
@@ -779,28 +842,21 @@ class Starved(unittest.TestCase):
         )
         self.assertTrue(all(x.whole and not x.left_out for x in looks))
 
-    def test_a_stuck_part_in_a_busy_app_is_still_found(self) -> None:
-        """the app's other threads use up a quota, so the whole phone stands still nine tenths of the time: that shortens the judgement,
-        it does not cancel it"""
-        phone = Phone(
-            [quick("Home"), Part("Stuck", row("S", 3000, waits=0.06)), quick("Save")],
-            Machine(1.0, capped=0.95),
-        )
-        looks = phone.play(120)
-        self.assertLessEqual(sum(x.took > 0.5 for x in looks), 7)
-        self.assertEqual([x.left_out for x in looks[:3]], [[], ["Stuck"], ["Stuck"]])
-        self.assertTrue(all(x.shows("Save") for x in looks[2:] if x.took < 0.5))
-
-    def test_a_part_that_uses_up_two_looks(self) -> None:
-        """a view service has 4 s and so a budget of 1.3 s: in a busy app one look alone never has enough against a stuck part"""
-        phone = Phone(
-            [quick("Home"), Part("Stuck", row("S", 3000, waits=0.06)), quick("Save")],
-            Machine(1.0, capped=0.95),
-        )
-        looks = phone.play(120, wait=4)
-        self.assertEqual([x.left_out for x in looks[:3]], [[], ["Stuck"], ["Stuck"]])
-        self.assertTrue(all(x.shows("Save") for x in looks[2:] if x.took < 0.5))
-        self.assertLessEqual(sum(x.took > 0.5 for x in looks), 7)
+    def test_a_stuck_part_in_a_busy_app(self) -> None:
+        """the app's other threads use up a quota, so the whole phone stands still nearly all the time, and a stuck part looks as a healthy
+        one does on a full machine. A look has a limit and says that it was cut; a reader that searches gets past the part, which is named
+        then"""
+        for wait, budget in ((10, 2.0), (4, 4 / 3)):
+            stuck = Part("Stuck", row("S", 3000, waits=0.06))
+            screen = [quick("Home"), stuck, quick("Save")]
+            for x in Phone(screen, Machine(1.0, capped=0.95)).play(60, wait=wait):
+                self.assertLess(x.took, budget + 0.1)
+                self.assertTrue(x.shows("Home") and not x.whole)
+            phone = Phone(screen, Machine(1.0, capped=0.95))
+            looks = [phone.look(wait, reader=7) for _ in range(3)]
+            self.assertTrue(any(x.shows("Save") for x in looks))
+            self.assertEqual(looks[-1].left_out, ["Stuck"])
+            self.assertTrue(phone.look(wait).shows("Home", "Save"))
 
     def test_a_search_keeps_the_account_of_a_part(self) -> None:
         """each of its looks at a stuck part goes on where the last one stopped, and has too little against it alone"""
@@ -823,9 +879,10 @@ class Starved(unittest.TestCase):
     def test_the_wait_is_real_time(self) -> None:
         """what is left out follows what the part costs the caller, not what is left of it after the judgement"""
         phone = Phone(
-            [Part("Stuck", row("S", 3000, waits=0.06))], Machine(1.0, capped=0.95)
+            [Part("Stuck", row("S", 3000, waits=0.06))], Machine(1.0, capped=0.5)
         )
         costs = [x for x in phone.play(120) if x.took > 0.5]
+        self.assertGreater(len(costs), 3)
         for a, b in pairwise(costs[1:]):
             self.assertGreaterEqual(b.at - a.at - a.took, min(30, 10 * a.took) - 0.6)
 

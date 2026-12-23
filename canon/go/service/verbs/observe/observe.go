@@ -6,8 +6,6 @@ package observeverbs
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"frostline/api/wire"
@@ -529,11 +528,20 @@ func newTreeWait(obs ports.Observer, clock Clock, period time.Duration) *treeWai
 	return &treeWait{obs: obs, clock: clock, period: period}
 }
 
-// readerNumber is a new number for a wait that searches.
-func readerNumber() uint32 {
-	var raw [4]byte
-	_, _ = rand.Read(raw[:]) // it never fails
-	return binary.BigEndian.Uint32(raw[:])>>1 | 1
+// lastReader is the number of the reader that began last, in this process.
+var lastReader atomic.Int64 //nolint:gochecknoglobals // two readers of one process must not have the same number
+
+// readerNumber is a new number for a wait that searches: the time in tens of microseconds, in 31 bits, and of two that begin together
+// the second one's is higher. Of two readers at the same time the observer lets the one read on that began last (text_input.m,
+// ax_tour_t), so a command never waits for the one before it.
+func readerNumber(now time.Time) uint32 {
+	for {
+		last := lastReader.Load()
+		next := max(last+1, now.UnixMicro()/10)
+		if lastReader.CompareAndSwap(last, next) {
+			return max(1, uint32(next&math.MaxInt32)) //nolint:gosec // 31 bits
+		}
+	}
 }
 
 // held is how long the last read kept the app's main thread: the app has as long for itself before the next one. 0 for a short one, which

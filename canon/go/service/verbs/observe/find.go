@@ -62,7 +62,7 @@ func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *fi
 	label, contains := deref(args.Label), flag(args.Contains)
 	tw := newTreeWait(obs, r.clock, 300*time.Millisecond)
 	if !args.Indexed && !flag(args.Unique) {
-		tw.reader = readerNumber()
+		tw.reader = readerNumber(r.clock.Now())
 	}
 	out := searched{drawn: map[observe.NodeID]bool{}}
 	late := false // a look after the deadline, for the rest of a screen

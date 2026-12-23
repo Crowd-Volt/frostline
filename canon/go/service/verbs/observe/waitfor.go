@@ -111,7 +111,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 		w.tw.deadline = t0.Add(onceRead * time.Duration(r.scale)) // the one read needs time of its own: bounded by "now" it is never made
 	}
 	if !w.gone && w.evidence == nil { // a label that is there; "gone" and "new" are said of a whole screen
-		w.tw.reader = readerNumber()
+		w.tw.reader = readerNumber(clock.Now())
 	}
 	base := clock.Now()
 	w.watch = observe.NewWaitWatch(nil, func() float64 { return clock.Now().Sub(base).Seconds() })

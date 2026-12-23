@@ -23,7 +23,9 @@ class Ready(unittest.TestCase):
     def tap(self, target, nodes, age, later=None):
         settles, taps = [], []
         with (
-            patch.object(F, "flow_find", side_effect=lambda s, sel, t: (target, nodes)),
+            patch.object(
+                F, "flow_find", side_effect=lambda s, sel, t, *top: (target, nodes)
+            ),
             patch.object(F, "_last_present_age", return_value=age),
             patch.object(
                 F, "get_tree", side_effect=lambda s: {"nodes": later or nodes}
@@ -59,7 +61,7 @@ class Ready(unittest.TestCase):
         ):
             with (
                 patch.object(
-                    F, "flow_find", side_effect=lambda s, sel, t: (sell, [sell])
+                    F, "flow_find", side_effect=lambda s, sel, t, *top: (sell, [sell])
                 ),
                 patch.object(F, "_last_present_age", return_value=1.5),
                 patch.object(F, "get_tree", side_effect=lambda s: {"nodes": [sell]}),

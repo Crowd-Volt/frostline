@@ -9885,8 +9885,9 @@ class Expect:
         need_tree = bool(self.visible or self.gone or self.navigated)
         changed, nodes, unmet, seen = not self.change, [], [], {}
         baseline, unread, rest = self.base_nodes, '', 0.3
-        word: dict[str, Any] = {'extra': search_word()} if self.visible and not self.gone and not self.navigated else {}
-        missing: list[str] | None = None
+        # one label and nothing beside it (Go's expectation.searches): what is wanted together must be there in one look
+        alone = len(self.visible) == 1 and not (self.gone or self.navigated or self.change or self.pixels)
+        word: dict[str, Any] = {'extra': search_word()} if alone else {}
         while True:
             if not changed and self.base_sha is not None:
                 changed = self.base_sha.feed(time.monotonic()).changed
@@ -9894,15 +9895,13 @@ class Expect:
             if need_tree:
                 tree = get_tree(self.s, **word)
                 rest = max(0.3, float(tree.get('run_ms') or 0) / 1000)
-                if is_rest(tree):   # only searched: what the looks before it showed stands
-                    unmet = [u for u in self._unmet(tree.get('nodes', [])) if missing is None or u in missing]
-                    unread = H.unread(dict(tree, ax_rest=0))
+                if is_rest(tree):   # only searched: what is said of the screen is said of its top
+                    unmet, unread = self._unmet(tree.get('nodes', [])), H.unread(dict(tree, ax_rest=0))
                 else:
                     nodes, unread = tree.get('nodes', []), H.unread(tree)
                     unmet = self._unmet(nodes, unread)
                 if baseline is None:
                     baseline = nodes
-                missing = list(unmet)
             if self.pixels:
                 raw = frame_bytes(self.s)
                 for p in self.pixels:
@@ -10644,6 +10643,7 @@ FLOW_WHEN_S = 1.0         # runFlow when visible / notVisible: looked up for thi
 FLOW_LONG_PRESS_MS = 3000
 FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape': 'escape', 'space': 'space'}
 FLOW_BUTTONS = ('home', 'lock', 'power')   # Maestro's device buttons: the app goes to the background (not `frostline key home`)
+FLOW_REST_S = 10.0       # after that they still read the rest of a screen that one look had no time for, this long
 FLOW_LOOKUP_S = 10.0     # tapOn / assertVisible wait for their element this long (Maestro also retries for several s)
 
 
@@ -11254,8 +11254,8 @@ def screen_activity(s):
 def search_word() -> str:
     """the word of a reader that looks for something that is there: when there was no time for all of the screen, its next read goes on
     where that one stopped (text_input.m, ax_tour_t) and is only the rest (is_rest). Whoever compares or counts, or wants to know that
-    something is not there, reads without it."""
-    return f' on={int.from_bytes(os.urandom(4), "big") >> 1 | 1}'
+    something is not there, reads without it. The number is the time, as Go's readerNumber: the reader that began last may read on."""
+    return f' on={max(1, time.time_ns() // 10_000 % (1 << 31))}'
 
 
 def is_rest(tree: dict[str, Any]) -> bool:
@@ -11268,7 +11268,7 @@ class TreeWait:
     SEARCH: for something that is there (search_word); then TOP is the last read that began at the top of the screen"""
 
     def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None, *, search: bool = False):
-        self.s, self.period = s, period
+        self.s, self.period, self.search = s, period, search
         self.capture_deadline = None
         extra: dict[str, Any] = {'extra': search_word()} if search else {}
         self._read = read or (lambda: get_tree(s, **extra, deadline=self.capture_deadline)
@@ -11283,12 +11283,16 @@ class TreeWait:
         self.reads = self.checks = 0
         self.fresh = False
 
+    def goes_on(self) -> bool:
+        """the next read has the rest of a screen that the last one had no time for"""
+        return self.search and bool((self.tree or {}).get('ax_budget_hit'))
+
     def _due(self, now, count):
         if self.tree is None or not self.on or count is None or self.seen is None:
             return True
         if now - self.at >= max(TREE_WAIT_FORCE_S, self.run_s):
             return True
-        return count != self.seen and now - self.at >= self._gap()
+        return (count != self.seen or self.goes_on()) and now - self.at >= self._gap()
 
     def _gap(self):   # the app has its main thread for itself for at least as long as the last read held it
         return max(self.run_s, min(TREE_WAIT_MAX_S, max(self.period, self.run_s / TREE_WAIT_BUDGET)))
@@ -11487,11 +11491,21 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
         tw.pause()
 
 
-def flow_find(s, sel, timeout):
+def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[str, Any] | None = None):
+    """the element of SEL and the nodes of the look that has it, or None and the last look from the top. At the end of TIMEOUT it still reads the
+    rest of a screen that one look had no time for (Go's search). TOP gets the last look from the top: to compare, and never a rest"""
     deadline = time.time() + timeout * session_time_scale(s)   # lab 5 r5: flow timeouts are app time, like every other wait
-    tw = TreeWait(s, 0.3, search='index' not in sel)   # lab 5 r5
+    tw, late = TreeWait(s, 0.3, search='index' not in sel), False   # lab 5 r5
     while True:
-        nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
+        try:
+            tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
+        except Fail:
+            if not late:
+                raise
+            return None, tw.top.get('nodes', [])   # the look from the top is the answer
+        nodes = tree.get('nodes', [])
+        if top is not None:
+            top.update(nodes=tw.top.get('nodes', []))
         m = flow_matches(nodes, sel)
         if m and 'index' not in sel:   # lab 2 t115: a hittable match first (stable: the selector's own order otherwise)
             hit_annotate(s, nodes, m[:8])
@@ -11502,7 +11516,11 @@ def flow_find(s, sel, timeout):
             if k < len(hits):
                 return hits[k], nodes
         if time.time() >= deadline:
-            return None, tw.top.get('nodes', [])
+            if not tw.goes_on() or late and not is_rest(tree) or time.time() >= deadline + FLOW_REST_S:
+                return None, tw.top.get('nodes', [])
+            late = True
+            time.sleep(tw.run_s)
+            continue
         tw.pause()
 
 
@@ -12587,13 +12605,14 @@ def _flow_step(s, st, out_dir, state):
             if focused:
                 out['_already_focused'] = True
             return out
-        nd, nodes = flow_find(s, arg, FLOW_LOOKUP_S)
+        top: dict[str, Any] = {}
+        nd, nodes = flow_find(s, arg, FLOW_LOOKUP_S, top)
         if not nd:
             raise StepFailed('no visible element matches %s within %.0f s; visible: %s'
                              % (flow_diagnostic(state, {k: v for k, v in arg.items() if k in ('text', 'id', 'index')}), FLOW_LOOKUP_S,
                                 flow_diagnostic(state, [x['label'] for x in compact(nodes)][:40])))
         ready, scope, paid, target, keep, frame_reads = None, None, None, None, ({} if lazy else None), None
-        t_ready = time.monotonic()
+        t_ready, lost = time.monotonic(), False   # LOST: the newest read does not have the target
         if not _transient_target(nd, nodes):
             timeout = float(arg.get('waitToSettleTimeoutMs', 2000)) / 1000.0
             pend = state.get('_pending_settle')
@@ -12610,21 +12629,30 @@ def _flow_step(s, st, out_dir, state):
                     frame_reads = 1 if ready['quiet'] and not _frame_moved(nd, again) else 0
                     if frame_reads and not _frame_moved(again, again2 := _refind(later := get_tree(s).get('nodes', []), arg, None)):
                         frame_reads, nodes, again = 2, later, again2
+                    top.update(nodes=nodes)
                     if frame_reads < 2:   # not still there, or it moved: the whole screen decides
                         target = dict(ready, moved=_frame_moved(nd, again) or frame_reads == 1, frame_stable_reads=frame_reads)
                         ready, scope, region = None, None, None
-                    nd = again or nd
+                    nd, lost = again or nd, again is None
             if ready is None:
                 paid = _pay_pending_settle(s, state)
                 ready, scope = _ready_to_tap(s, max(0.0, timeout - (time.monotonic() - t_ready)) if target else timeout,
                                              same=_pixel_seed(s, state), keep=keep), 'screen'
-                if ready['waited']:
+                if ready['waited'] or lost:
                     nodes = get_tree(s).get('nodes', [])
-                    nd = _refind(nodes, arg, nd)
+                    top.update(nodes=nodes)
+                    nd = _refind(nodes, arg, None)
+                    if nd is None:   # it may stand in the part that one look had no time for; where it stood before is no place to tap
+                        nd, nodes = flow_find(s, arg, FLOW_LOOKUP_S, top)
+                    if nd is None:
+                        what = flow_diagnostic(state, {k: v for k, v in arg.items() if k in ('text', 'id', 'index')})
+                        raise StepFailed(f'{what} was on the screen, and was not found again once that came to rest: nothing was tapped')
         else:
             paid = _pay_pending_settle(s, state)
         ready_ms = round((time.monotonic() - t_ready) * 1000)
         nd, nodes, uncovered_s = flow_uncovered(s, arg, nd, nodes, state)   # lab 5 r8: never the keyboard instead of the element
+        if uncovered_s is not None:
+            top.update(nodes=nodes)
         x, y = nd['c']
         focused = (state.get('strict') and not arg.get('optional')
                    and not arg.get('allowOccluded') and flow_field_already_focused(s, nd))
@@ -12678,7 +12706,7 @@ def _flow_step(s, st, out_dir, state):
             # lazy tap: a target-local ready proved only its box still, as a tap sent while the screen drew: the tree decides
             moving = bool(ready and (ready.get('moving') or scope == 'target')) and settled
             unchanged = before.base is not None and (moving or not before.changed and not before.restarts)
-            if unchanged and _tree_signature(after) == _tree_signature(nodes):
+            if unchanged and _tree_signature(after) == _tree_signature(top.get('nodes', nodes)):   # two looks from the top
                 again, _ = flow_find(s, arg, 0)
                 if again:
                     x, y = again['c']

@@ -209,6 +209,46 @@ func TestOnlyATapWithoutAnIndexSearchesTheRestOfAScreen(t *testing.T) {
 	}
 }
 
+// "Done" slides when the first look finds it, and the looks after it do not have it: node 1 is another element there, which stands still.
+// Where "Done" stood is no place to tap.
+func TestTapLabelNeverTapsWhereTheTargetWas(t *testing.T) {
+	moving, rest := false, true
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		cut   *observe.TreeCut
+		still time.Duration
+		hits  map[observe.NodeID]ports.Hit
+		says  string
+	}{
+		"the app says it moves": {nil, -1, map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &moving}}, "nothing was tapped"},
+		"only its pixels move":  {nil, -1, map[observe.NodeID]ports.Hit{}, "nothing was tapped"},
+		"a cut look":            {&observe.TreeCut{Unfinished: true}, -1, map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &moving}}, "part of the app was not read"},
+	} {
+		b, screens := labelBox(t)
+		screens.byRead = [][]observe.Node{{button(1, "Done", 100, 700)}, {button(1, "Home", 40, 100)}}
+		screens.still, screens.pending, screens.elsewhere, screens.cut = tc.still, true, &[4]float64{80, 550, 40, 20}, tc.cut
+		screens.hitsBy = func() map[observe.NodeID]ports.Hit {
+			if screens.reads < 2 {
+				return tc.hits
+			}
+			return map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &rest, Held: 1e9}} // the observer answers for its newest read
+		}
+		got := b.run("a", "tap", "Done")
+		if len(b.sent) != 0 || got.outcome.Code != 7 || !strings.Contains(got.raw, tc.says) {
+			t.Errorf("%s: %d plans, outcome %+v: %s", name, len(b.sent), got.outcome, got.raw)
+		}
+	}
+	// it comes back within the second that a transition may hide it
+	b, screens := labelBox(t)
+	screens.byRead = [][]observe.Node{{button(1, "Done", 100, 700)}, {button(1, "Done", 100, 560)}}
+	screens.still, screens.pending, screens.elsewhere = -1, true, &[4]float64{80, 550, 40, 20}
+	if b.run("a", "tap", "Done"); len(b.sent) != 1 {
+		t.Fatalf("%d plans", len(b.sent))
+	}
+	if b.sent[0] == nil || slices.ContainsFunc(screens.seeks[1:], func(q service.SeekQuery) bool { return q.Wait != 1 }) {
+		t.Errorf("looks %+v", screens.seeks)
+	}
+}
+
 func TestTapLabelWithNoMatchSaysWhatIsVisible(t *testing.T) {
 	b, _ := labelBox(t, []observe.Node{pt(1, "General", "UILabel", 100, 200), pt(2, "About", "UILabel", 100, 300)})
 	got := b.run("a", "tap", "Nothing")

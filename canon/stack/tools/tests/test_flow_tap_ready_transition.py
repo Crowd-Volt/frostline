@@ -151,7 +151,7 @@ class RetryAfterTapWhileMoving(unittest.TestCase):
             patch.object(
                 F,
                 "flow_find",
-                side_effect=lambda s, sel, t: (btn("Open: closed"), same),
+                side_effect=lambda s, sel, t, *top: (btn("Open: closed"), same),
             ),
             patch.object(F, "get_tree", side_effect=lambda s: {"nodes": same}),
             patch.object(F, "screen_activity", side_effect=Sequence(frames).read),

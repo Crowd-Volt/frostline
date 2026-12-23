@@ -596,12 +596,11 @@ static NSString *tree_hosted(UIView *v) {
  *  - A look starts at the top of the screen, so two looks at a still screen say the same. Only a reader that searches for something that is
  *    there gives itself a number ("on=NUMBER"): when its last look was cut, the next one of that number goes on where that one stopped, lists
  *    only the REST and says so (ax_rest); after the end of the screen it starts at the top again. So every part is reached, however
- *    slow the others are. One reader at a time can go on (ax_tour_t).
+ *    slow the others are. One reader at a time can go on, the one that began last: a command that follows another one never waits
+ *    for the place of the one before (ax_tour_t).
  *  - A part (a container of accessibility elements) is judged by its own answers, never by its children's, and without the time in
  *    which the phone was ready and had no processor (ax_held_in). It is too slow with two answers of AX_SLOW_ANSWER_S, with
- *    AX_SLOW_PART_S for all answers but the slowest, or when two reads in turn had an answer of AX_SLOW_PART_S or used up the look
- *    (ax_used_up: on a phone without a processor to spare a stuck part shows a fifth of its time, too little for the rest of the
- *    rule). L4-0133: one slow answer
+ *    AX_SLOW_PART_S for all answers but the slowest, or when two reads in turn had an answer of AX_SLOW_PART_S. L4-0133: one slow answer
  *    alone is not: the first question to a SwiftUI hosting view builds its accessibility once (MEASURED Dime's onboarding sheet:
  *    one element >= 50 ms, then fast; the whole sheet was missing for 30 s).
  *  - A part that is too slow is left out of the next looks: for 1 s, then for twice as long each time and for at least AX_OUT_SHARE
@@ -612,8 +611,6 @@ static NSString *tree_hosted(UIView *v) {
 /* BEGIN ax_slow_pure (plain C: canon/stack/runner/tests/test_ax_slow.py compiles this region and plays looks with it) */
 #define AX_SLOW_ANSWER_S 0.05
 #define AX_SLOW_PART_S 0.5
-#define AX_SLOW_LOOK_S 1.0
-#define AX_SLOW_SHARE 0.15
 #define AX_OUT_FIRST_S 1.0
 #define AX_OUT_MOST_S 30.0
 #define AX_OUT_SHARE 10.0
@@ -630,12 +627,13 @@ enum { AX_NOTHING, AX_VIEW, AX_ASK, AX_FULL };   /* what stands at a place of a 
  * not all read), or AX_DONE: read whole; its account so far: SLOW answers, and the seconds of all but the slowest; and how much was
  * SHOWN of the container that it was read in (ax_part_t) */
 typedef struct { long tour, next, shown; int inside, slow; double took; } ax_place_t;
-/* what is remembered of a part: left out SINCE when and for how long (0: it is not); ONCE: its last read had an answer of AX_SLOW_PART_S
- * or used up the look; COSTLY: that took half a budget */
+/* what is remembered of a part: left out SINCE when and for how long (0: it is not); ONCE: its last read had an answer of AX_SLOW_PART_S;
+ * COSTLY: that took half a budget */
 typedef struct { double since, wait; int once, costly; ax_place_t place; } ax_memory_t;
-/* a tour goes over the screen once, in one look or in several of one READER; 0: none is on its way. LAST: when its last look ended; a
- * reader that did not come back for AX_TOUR_KEPT_S has lost it to the next. TIRED: the last look asked a costly part; TURN: the SINCE of
- * the costly part that is asked next, 0: any */
+/* a tour goes over the screen once, in one look or in several of one READER; 0: none is on its way. A reader's number is the time at
+ * which it began, so a younger one takes the tour over at once. An older one gets it when the younger did not come back for
+ * AX_TOUR_KEPT_S after LAST, the end of its last look: two readers at a time do not take it from each other in turn. TIRED: the last look
+ * asked a costly part; TURN: the SINCE of the costly part that is asked next, 0: any */
 typedef struct { long number, reader; double last; int tired; double turn; } ax_tour_t;
 
 /* one part in one read: its elements FROM (the first to ask), and what its own questions cost */
@@ -838,12 +836,6 @@ static int ax_not_now(ax_read_t *r, ax_part_t *p, const ax_memory_t *m) {
     return 0;
 }
 
-/* the look ended in this part, and a share of it was the part's own: of a stuck one that is at least what ax_held_in leaves, of a healthy one
- * whatever share of a processor the phone has. A look of a reader in a hurry proves nothing. */
-static int ax_used_up(const ax_read_t *r, const ax_part_t *p) {
-    return !p->resumed && r->budget >= AX_SLOW_LOOK_S && p->took - p->largest >= r->budget * AX_SLOW_SHARE;
-}
-
 /* nothing more is asked of this part in this look */
 static void ax_done(ax_read_t *r, ax_part_t *p) {
     ++r->news;
@@ -852,7 +844,7 @@ static void ax_done(ax_read_t *r, ax_part_t *p) {
 
 /* the look ends in this part, before its element NEXT or INSIDE it: its reader's next look goes on there */
 static void ax_stop(ax_read_t *r, ax_part_t *p, long next, int inside) {
-    int bad = !r->all && (p->slowest >= AX_SLOW_PART_S || ax_used_up(r, p));
+    int bad = !r->all && p->slowest >= AX_SLOW_PART_S;
     ax_memory_t *m = r->reader || bad ? r->ops->memory(r->look, p->walk, 1) : NULL;
     r->stopped = 1;
     r->resumed = p->resumed;
@@ -929,7 +921,14 @@ static void ax_part_read(ax_read_t *r, ax_part_t *p) {
     ax_finish(r, p);
 }
 
-/* READER: the number that the reader of this look goes on with, or 0. One that finds another on its way starts at the top and cannot go on. */
+/* whether the reader A began after B: tens of microseconds in 31 bits, which come round every six hours */
+static int ax_younger(long a, long b) {
+    long after = (a - b) & INT_MAX;
+    return after && after <= INT_MAX / 2;
+}
+
+/* READER: the number that the reader of this look goes on with, or 0. One that finds a younger one on its way starts at the top and cannot
+ * go on. */
 static void ax_read_begin(ax_read_t *r, const ax_ops_t *ops, void *look, ax_tour_t *tour, int all, double budget, long reader) {
     memset(r, 0, sizeof(*r));
     r->ops = ops;
@@ -940,7 +939,7 @@ static void ax_read_begin(ax_read_t *r, const ax_ops_t *ops, void *look, ax_tour
     r->start = r->now = ops->now(look);
     if (all || !reader) return;
     r->rest = tour->reader == reader;
-    if (!r->rest && tour->reader && r->now >= tour->last && r->now - tour->last < AX_TOUR_KEPT_S) return;
+    if (tour->reader && ax_younger(tour->reader, reader) && r->now >= tour->last && r->now - tour->last < AX_TOUR_KEPT_S) return;
     if (!r->rest) ++tour->number;   /* from 1: 0 stands in a new memory */
     r->reader = reader;
 }
@@ -1040,7 +1039,7 @@ static NSArray *tree_ax_automation(id element) {
 /* perf(ax): the visible band of a table. MEASURED (a lab, canon4.37.11, a UITableView of 3000 rows, AXListLab): the first
  * tree read (and so the first `look`, `wait-for` and `tap-label` of a session) read the label of every
  * UITableViewCellAccessibilityElement, and each label makes the cell: 318 cells, 967 ms of the app's main thread, 767 ms of it in
- * this walk, before the slow-container rule cut it off; the container then sat out TREE_AX_SLOW_RETRY_S and the next read after that
+ * this walk, before the slow-container rule cut it off; the container then sat out 30 s and the next read after that
  * paid again. A default read lists only what is on screen (the nodes' vis), so the elements of rows far off screen were read to be
  * dropped. A fast read must never drop an element that is on screen, so it is limited to what can be proven:
  *  - only a UITableView whose element list is exactly its rows (UITableViewCellAccessibilityElement, one per row of

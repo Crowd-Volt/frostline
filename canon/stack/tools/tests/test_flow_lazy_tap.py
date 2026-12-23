@@ -340,7 +340,9 @@ class LazyTapOn(unittest.TestCase):
         with (
             patch.dict(os.environ, {"FROSTLINE_FLOW_LAZY_TAP": env}),
             patch.object(
-                F, "flow_find", side_effect=lambda s, sel, t: (trees[0][0], trees[0])
+                F,
+                "flow_find",
+                side_effect=lambda s, sel, t, *top: (trees[0][0], trees[0]),
             ),
             patch.object(F, "get_tree", side_effect=tree),
             patch.object(F, "screen_activity", side_effect=activity or (lambda: None)),
