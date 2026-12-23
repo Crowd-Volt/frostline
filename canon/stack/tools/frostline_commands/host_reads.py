@@ -221,7 +221,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         "count"
     ]:  # the raw frames of a killed native take: 12.6 MB a frame, written until the session ends
         out["native_raw"] = orphans
-    if apps["count"] or apps["left"]:
+    if apps["count"] or apps["left"] or apps.get("error"):
         out["app_copies"] = apps
     if stale:
         out["read_copies"] = {

@@ -684,6 +684,8 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
             lines.append(f"  with {apps['count']} copies of apps that no phone needed, {gb(apps['bytes'])}")
         for x in [*(o.get('refused') or []), *(apps.get('left') or [])][:10]:
             lines.append('  left alone: %s  (%s)' % (x.get('path'), x.get('why')))
+    if why := (o.get('app_copies') or {}).get('error'):
+        lines.append(f"copies of apps: {why}")
     c = o.get('shared_caches') or {}
     if c:
         lines.append('shared caches no installed kit or device uses: %s' % (c.get('error') or '%d %s, %.2f GB' % (

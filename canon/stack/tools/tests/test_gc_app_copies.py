@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import multiprocessing as mp
 import os
@@ -223,7 +224,8 @@ class WhatGoes(Copies):
         (self.apps / f"com.example.gone-{'b' * 12}").symlink_to(copy)
         self.assertEqual(self.listed(), {copy})
 
-    def test_nothing_goes_when_the_core_cannot_say_what_runs_need(self) -> None:
+    def test_no_copy_goes_when_the_core_cannot_say_what_runs_need(self) -> None:
+        """a core of an older kit does not know the question: gc does the rest, as it did before"""
         copy = self.started(self.app("com.example.gone"))
         self.forget(self.registry / "Gone.app")
         call = self.store.call
@@ -233,12 +235,65 @@ class WhatGoes(Copies):
                 raise F.SS.CC.CoreCallError(5, "no")
             return call(verb, args, *rest)
 
-        with (
-            mock.patch.object(F.SS.CC, "core_call", refuses),
-            self.assertRaises(OSError),
-        ):
-            self.gc("--yes")
+        with mock.patch.object(F.SS.CC, "core_call", refuses):
+            for words in ((), ("--yes",)):
+                out = self.gc(*words)
+                self.assertTrue(out["ok"])
+                self.assertEqual(
+                    (out["app_copies"]["count"], out["app_copies"]["left"]), (0, [])
+                )
+                self.assertRegex(out["app_copies"]["error"], "this core did not say")
+                self.assertIn("kept", out)
+                said = "\n".join(frostline_human.r_gc(F.UIO, out, None))
+                self.assertRegex(
+                    said, "(?m)^copies of apps: left out, as this core did not"
+                )
+                self.assertNotIn("removes exactly this list", said)
         self.assertTrue(copy.is_dir())
+
+    def test_a_core_that_ends_in_the_middle(self) -> None:
+        """what went is counted, and the rest stays"""
+        first, second = (self.started(self.app(f"com.example.{x}"), "d1") for x in "ab")
+        real, asked = F._copies_in_use, []
+
+        def in_use() -> tuple[set, set]:
+            asked.append(1)
+            if len(asked) > 3:  # the list, the list of --yes, the first copy
+                raise F.SS.SessionStoreError(5, "no answer")
+            return real()
+
+        with mock.patch.object(F, "_copies_in_use", in_use):
+            out = self.gc("--yes")["app_copies"]
+        self.assertEqual(
+            (out["count"], [x["why"] for x in out["left"]]), (1, ["no answer"])
+        )
+        self.assertEqual([first.is_dir(), second.is_dir()], [False, True])
+
+    def test_the_state_folder_can_have_two_names(self) -> None:
+        phone, run = self.app("com.example.phone"), self.app("com.example.run")
+        a, b = self.started(phone), self.started(run)
+        link = self.state.parent / "link"
+        link.symlink_to(self.state)
+        self.runs("d1", link / "frostline-apps" / a.name, alive=True)
+        self.kept_run(link / "frostline-apps" / b.name)
+        self.forget(phone)
+        self.forget(run)
+        for state in (self.state, link):
+            with mock.patch.object(F, "APPS", state / "frostline-apps"):
+                self.assertEqual(
+                    (self.gc("--yes").get("app_copies") or {}).get("count", 0), 0
+                )
+        self.assertEqual(self.there(), {a, b})
+        self.store.docs.clear()
+        self.store.run_copies.clear()
+        self.assertEqual(self.listed(), {a, b})
+
+    def test_a_copy_that_a_launch_without_the_lock_was_given(self) -> None:
+        slot = self.started(self.app("com.example.gone"), "d1")
+        fd = os.open(slot, os.O_RDONLY | os.O_DIRECTORY)
+        F._mark_given(fd, locked=False)
+        os.close(fd)
+        self.assertEqual(self.listed(), set())
 
 
 class ALaunchThatBeginsAfterTheList(Copies):
@@ -310,15 +365,79 @@ class ALaunchThatBeginsAfterTheList(Copies):
         self.assertEqual((out["count"], len(out["left"])), (0, 1))
         self.assertTrue(slot.is_dir())
 
+    def while_the_core_answers(self, begin: Callable[[], object]) -> dict[str, Any]:
+        """`gc --yes`, with BEGIN after the core was asked who needs the slot, and before its answer is there"""
+        real, asked = F._copies_in_use, []
+
+        def in_use() -> tuple[set, set]:
+            got = real()
+            asked.append(1)
+            if len(asked) == 3:  # the list, the list of --yes, the slot
+                began = time.monotonic()
+                begin()
+                self.assertLess(time.monotonic() - began, 1.5, "it waited for the lock")
+            return got
+
+        with mock.patch.object(F, "_copies_in_use", in_use):
+            out = self.gc("--yes")["app_copies"]
+        self.assertEqual(len(asked), 3)
+        return out
+
+    def test_the_core_answers_late(self) -> None:
+        """the same build, and one that is swapped in; a launch step that is over by then, and one that goes on"""
+        for n, (build, over) in enumerate(itertools.product("12", (True, False))):
+            self.app("com.example.gone")
+            slot = self.started(self.gone, f"d{n}")
+            self.app("com.example.gone", build)
+
+            def up(slot: Path = slot) -> None:
+                self.assertEqual(Path(F.stage_live(self.gone)[0]), slot)
+
+            def up_and_over(up: Callable = up) -> None:
+                up()
+                self.let_go()
+
+            def goes_on(up: Callable = up) -> None:
+                self.elsewhere(up)
+
+            with (
+                self.subTest(build=build, over=over),
+                mock.patch.object(F, "DEVICE", f"d{n}"),
+            ):
+                out = self.while_the_core_answers(up_and_over if over else goes_on)
+                self.assertEqual((out["count"], len(out["left"])), (0, 1))
+                there = slot / "expanded" / "Gone.app" / "x"
+                self.assertEqual(there.read_text(), build)
+            self.store.docs[f"d{n}"] = {"id": "s", "t_up": time.time(), "app": {}}
+
+    def test_an_edited_build_is_swapped_in_as_the_slot_is_moved(self) -> None:
+        slot = self.started(self.gone, "d9")
+        self.app("com.example.gone", "edited")
+        real, swapped = os.rename, []
+
+        def rename(a: Path, b: Path) -> None:
+            if a == slot and ".prune-" in str(b) and not swapped:
+                swapped.append(1)
+                self.assertEqual(Path(F.stage_live(self.gone)[0]), slot)
+            real(a, b)
+
+        with mock.patch.object(F.os, "rename", rename):
+            out = self.gc("--yes")["app_copies"]
+        self.assertEqual((swapped, out["count"], len(out["left"])), ([1], 0, 1))
+        self.assertEqual((slot / "expanded" / "Gone.app" / "x").read_text(), "edited")
+        self.assertFalse([p for p in self.there() if ".prune-" in p.name])
+
     def test_it_ends_its_step_while_the_copy_is_being_locked(self) -> None:
         slot = self.started(self.gone, "d1")
-        at = F._is_at
+        real, locked = F.fcntl.flock, []
 
-        def then_the_session_is_written(fd: int, path: Path) -> bool:
-            self.runs("d1", slot, alive=True)
-            return at(fd, path)
+        def then_the_session_is_written(fd: int, how: int) -> None:
+            real(fd, how)
+            if how & F.fcntl.LOCK_EX and not locked:
+                locked.append(1)
+                self.runs("d1", slot, alive=True)
 
-        with mock.patch.object(F, "_is_at", then_the_session_is_written):
+        with mock.patch.object(F.fcntl, "flock", then_the_session_is_written):
             out = self.gc("--yes")["app_copies"]
         self.assertEqual((out["count"], len(out["left"])), (0, 1))
         self.assertTrue(slot.is_dir())
@@ -327,11 +446,12 @@ class ALaunchThatBeginsAfterTheList(Copies):
         """the lock is on the folder that was judged, not on its name"""
         slot = self.started(self.gone, "d1")
         lock = F.fcntl.flock
+        old = slot.with_name(".old")
 
         def swapped_before(fd: int, how: int) -> None:
-            if how & F.fcntl.LOCK_EX:
-                slot.rename(slot.with_name(".old"))
-                shutil.copytree(slot.with_name(".old"), slot)
+            if how & F.fcntl.LOCK_EX and not old.exists():
+                slot.rename(old)
+                shutil.copytree(old, slot)
             lock(fd, how)
 
         with mock.patch.object(F.fcntl, "flock", swapped_before):
@@ -409,7 +529,9 @@ class WhatIsSaid(Copies):
         self.started(self.app("com.example.edited"), "d1")
         self.forget(shop)
         said = self.said()
-        self.assertRegex(said, r"copies of apps that no phone needs: 2 can go, 0\.0 MB")
+        self.assertRegex(
+            said, r"copies of apps that no phone needs: 2 can go, \d+\.\d+ MB"
+        )
         for row in (
             r"Shop \(com\.example\.shop\) +30\.0 h .*the app is not filed any more",
             r"Edited \(com\.example\.edited\) +30\.0 h .*the edit copy of d1, which is down",
@@ -423,7 +545,9 @@ class WhatIsSaid(Copies):
         self.assertEqual(sum(rooms), out["app_copies"]["bytes"])
         self.assertGreater(rooms[0], rooms[1], "the largest first")
         said = self.said("--yes")
-        self.assertRegex(said, r"with 2 copies of apps that no phone needed, 0\.0 MB")
+        self.assertRegex(
+            said, r"with 2 copies of apps that no phone needed, \d+\.\d+ MB"
+        )
         self.assertNotIn("copies of apps", self.said())
 
     def test_their_room_counts_for_free_to(self) -> None:

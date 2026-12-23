@@ -374,8 +374,9 @@ def read_copies(tmp, older_than_s=3600, remove=False, now=None):
 
 
 COPIES_RULE = (
-    'a copy that no phone uses, no launch holds and no pinned run or kept flow run points to: of an app that is not filed any more, or the '
-    'edit copy (`up --dev`, `relaunch --app`) of a phone that has been down for 15 minutes. The next start makes it again')
+    'a copy that no phone uses, no launch holds and no kept flow run points to, nor the last run of a phone when that is pinned: of an app that '
+    'is not filed any more, or the edit copy (`up --dev`, `relaunch --app`) of a phone that has been down for 15 minutes. The next start makes it again')
+NO_COPIES = {'count': 0, 'bytes': 0, 'gb': 0.0, 'copies': [], 'left': [], 'rule': COPIES_RULE}
 
 
 def app_copies(apps: Path, registry: Path, filed: Collection[str], in_use: Callable[[], tuple[set, set]], take: Callable,
@@ -384,8 +385,8 @@ def app_copies(apps: Path, registry: Path, filed: Collection[str], in_use: Calla
     app it starts alone, so those of an app that was removed stayed for good, and so did every live slot.
     FILED has the bundle ids of the filed apps (REGISTRY is their folder). A copy of an app from another place (iOS's own Settings) stays while
     that app is there. IN_USE answers what phones, launches and runs need (frostline_core._copies_in_use). ONLY has the
-    paths of an earlier list: those go, by TAKE, and no other. TAKE answers None when somebody holds one by now, and each is judged once more
-    under its lock, as a launch may begin after the list was made.
+    paths of an earlier list: those go, by TAKE, and no other. TAKE answers None when somebody has one by now, and judges each once more, as a
+    launch may begin after the list was made. An error of IN_USE is one here: nobody knows then what is needed.
     -> {'count', 'bytes', 'gb', 'copies': [{app, bundle_id, device, age_h, bytes, path, why}], 'left': [...], 'rule'}, the largest first"""
     ours = [os.path.realpath(p) + '/' for p in (apps, registry)]
 
@@ -401,7 +402,8 @@ def app_copies(apps: Path, registry: Path, filed: Collection[str], in_use: Calla
             bid, app, source = receipt['bundle_id'], receipt['app_name'], receipt['app']
         except (OSError, ValueError, KeyError, TypeError):
             return None   # no launch's copy: a test run's products, or one that is being made
-        if copies & {(str(d), ''), (str(d), hashlib.sha256(body).hexdigest())}:
+        here = os.path.realpath(d)
+        if copies & {(here, ''), (here, hashlib.sha256(body).hexdigest())} or 0 < made - time.time() <= 3600:   # frostline_core._mark_given
             return None
         name, device = re.sub(r'[^0-9A-Za-z.-]', '_', bid), None
         if d.name.startswith(name + '-live-'):
@@ -442,7 +444,7 @@ def app_copies(apps: Path, registry: Path, filed: Collection[str], in_use: Calla
         rows.append(row)
     rows.sort(key=lambda x: -x['bytes'])
     size = sum(x['bytes'] for x in rows)
-    return {'count': len(rows), 'bytes': size, 'gb': round(size / 1e9, 2), 'copies': rows, 'left': left, 'rule': COPIES_RULE}
+    return dict(NO_COPIES, count=len(rows), bytes=size, gb=round(size / 1e9, 2), copies=rows, left=left)
 
 
 def going(records: list, caches: dict, snaps: dict, old_saves: bool, orphans: dict, copies: list, apps: dict) -> str:
