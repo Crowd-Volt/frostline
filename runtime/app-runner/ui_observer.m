@@ -1115,6 +1115,51 @@ static unsigned fl_labelled(UIView *v, CGRect screen, unsigned depth, unsigned *
     return n;
 }
 static double fl_deferred_last_walk;
+/* An app that registers one of those classes can still show a screen of its own (MEASURED, a public app that opens other people's
+ * projects, 4 starts: its home screen, which asks for no script, stood after 15 s; ui-ready came 45 s later and `up` answered after
+ * 85-91 s). What the wait is for is a
+ * root VIEW of that stack, which such an app puts into its window before its script is there: with none in the key window's tree,
+ * something labelled on the screen and both so for FL_OWN_SCREEN_S, the app's own screen is what there is to see. An app that ships
+ * its script keeps the whole wait: its launch picture stands before its root view does. */
+#define FL_OWN_SCREEN_S 2
+static double fl_own_screen_s;        /* since when the app shows a screen of its own (0 = it does not) */
+static int fl_ships_script = -1;      /* -1 unknown, 0 no, 1 yes */
+static int fl_stack_view(UIView *v, unsigned depth, unsigned *budget) {   /* 1 = a root view of the stack is under v, or the walk ran out before it could tell */
+    if (!v) return 0;
+    if (depth > 80 || !*budget) return 1;
+    (*budget)--;
+    for (unsigned g = 0; g < fl_deferred_n; g++) {
+        const char *p = fl_deferred[g].classes;
+        char name[128];
+        while (*p) {
+            size_t len = strcspn(p, ",");
+            if (len && len < sizeof name) {
+                memcpy(name, p, len); name[len] = 0;
+                Class c = objc_getClass(name);
+                if (c && [v isKindOfClass:c]) return 1;
+            }
+            p += len; if (*p == ',') p++;
+        }
+    }
+    for (UIView *c in v.subviews) if (fl_stack_view(c, depth + 1, budget)) return 1;
+    return 0;
+}
+static int fl_own_screen(UIWindow *key, UIView *root) {
+    if (fl_ships_script < 0) fl_ships_script = [[NSBundle mainBundle] pathForResource:@"main" ofType:@"jsbundle"] != nil;
+    if (fl_ships_script || atomic_load(&fl_deferred_shown)) return 0;
+    double now = fl_now_s();
+    if (now - fl_deferred_last_walk >= 0.15) {
+        fl_deferred_last_walk = now;
+        unsigned views = 4000, labels = 4000;
+        if (fl_stack_view(key, 0, &views) || !fl_labelled(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;
+        else if (!fl_own_screen_s) {
+            fl_own_screen_s = now;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, FL_OWN_SCREEN_S * NSEC_PER_SEC + 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* wakes the run loop to look again */
+        }
+        return fl_own_screen_s && now - fl_own_screen_s >= FL_OWN_SCREEN_S;
+    }
+    return 0;
+}
 /* canon4.23 (diagnostic, first app <= 15 s): why ui-ready waited. Each BeforeWaiting pass after arming is counted with the
  * first condition that held it (inactive, no key window in a foreground-active scene, root view not loaded/attached, pending
  * layout, deferred content); the ui-ready detail reports the counts, the first pass and the marker relative to arming.
@@ -1176,6 +1221,7 @@ static void fl_ready_check(void) {
             if (!found) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* poll again */
         } else if (atomic_load(&fl_deferred_shown)) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});
         if (found) content = "content";
+        else if (fl_own_screen(key, root.view)) content = "own-screen";
         else if (fl_now_s() - fl_deferred_native_s >= FL_DEFERRED_WAIT_S) content = "timeout";
         else { fl_ready_held[4]++; return; }
     }
