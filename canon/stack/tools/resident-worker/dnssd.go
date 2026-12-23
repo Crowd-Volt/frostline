@@ -4,32 +4,41 @@ package main
 // into serve.py --resume-fd for its own finally block (kill, post-checks, result.json).
 
 import (
-	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
 )
 
-// resolverEvery is how soon a device's DNS daemon takes the machine's new DNS servers, after the namespace service has shown them to
-// the device (30 s at most).
-const resolverEvery = 10 * time.Second
+const (
+	// resolverEvery is how soon a device's DNS daemon takes the machine's new DNS servers, after the namespace service has shown them to
+	// the device (30 s at most).
+	resolverEvery = 10 * time.Second
+	// resolverSettles is the time between the two reads that must say the same.
+	resolverSettles = 50 * time.Millisecond
+)
 
 // followResolver sends the daemon a SIGHUP each time the resolver file says something new: mDNSResponder reads it at its start and then
-// only when told to. A file that is gone for a moment changes nothing.
-func followResolver(child int, path string, every time.Duration) {
-	last, _ := os.ReadFile(path)
-	seen, _ := os.Stat(path)
-	for range time.Tick(every) {
-		st, err := os.Stat(path)
-		if err != nil || seen != nil && os.SameFile(seen, st) && seen.ModTime().Equal(st.ModTime()) && seen.Size() == st.Size() {
-			continue
-		}
-		now, err := os.ReadFile(path)
+// only when told to. last is the SHA-256 of what serve.py found there just before it started the daemon ("" for no file), so a change since
+// is told too. A file that is gone for a moment, or that a program is writing anew in its place (two reads differ), changes nothing yet.
+func followResolver(child int, path, last string, every time.Duration) {
+	sum := func() string {
+		text, err := os.ReadFile(path)
 		if err != nil {
+			return last
+		}
+		s := sha256.Sum256(text)
+		return hex.EncodeToString(s[:])
+	}
+	for ; ; time.Sleep(every) {
+		now := sum()
+		if now == last {
 			continue
 		}
-		if seen = st; !bytes.Equal(now, last) {
+		time.Sleep(resolverSettles)
+		if now == sum() {
 			last = now
 			_ = syscall.Kill(child, syscall.SIGHUP)
 		}
@@ -89,7 +98,8 @@ func dnssdMain(args []string) int {
 	if remaining < 0.1 {
 		remaining = 0.1
 	}
-	go followResolver(child, "/etc/resolv.conf", resolverEvery)
+	before, _ := rec["before"].(map[string]any) // serve.py's dns_input
+	go followResolver(child, "/etc/resolv.conf", rStr(before, "sha256"), resolverEvery)
 	waited := make(chan string, 1)
 	go func() {
 		event := "deadline"

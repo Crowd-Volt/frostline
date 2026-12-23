@@ -191,7 +191,7 @@ may open it, and a list of what is hidden misses the ones nobody thought of. Eac
 
 | Shown | Why a device needs it |
 |---|---|
-| the file `/etc/resolv.conf` leads to, when that is in `/run`: a copy, `/run/resolver/resolv.conf`, which the service keeps new | the device's DNS daemon and its network state read the machine's DNS servers |
+| the file `/etc/resolv.conf` leads to, when that is in `/run`: a copy, `/run/frostline-resolver/resolv.conf`, which the service keeps new | the device's DNS daemon and its network state read the machine's DNS servers |
 | an empty `/run/user/UID` | a kit tool in the tree tells by it that it is in one |
 | `/dev/null`, `zero`, `random`, `urandom` | the runner links them into the device's own `/dev`; apps open them by name |
 | `/dev/fd`, `stdin`, `stdout`, `stderr` | links to a process's own descriptors |
@@ -202,7 +202,8 @@ reach. One more entry needs its reason in the table there and a line in `tests/t
 
 - **DNS servers that change while a device runs reach it within 45 seconds**, as when a laptop joins another network or a VPN. The machine puts a new file
   in place of the old one, so the service copies it (at each device's start and on every tick, 30 s), the device's network state reads the copy every
-  5 s, and its DNS daemon is told within 10 s (`dnssd.go` `followResolver`).
+  5 s, and its DNS daemon is told within 10 s (`dnssd.go` `followResolver`). The daemon then asks the new servers and no other, and forgets the answers of the
+  ones that are gone (`arm-dnssd/patches/0005`, `0006`). A device of a dev overlay has no such holder: start it again.
 - **A resolver file that leads nowhere** is said in the service's journal (`journalctl -u frostline-nsd`), with where it led. The device starts and has no DNS
   servers, so it finds no name on the internet.
 - **Nothing in a tree can be asked who an account is** when the answer comes over a socket in `/run` (systemd-homed, LDAP, Active Directory). The

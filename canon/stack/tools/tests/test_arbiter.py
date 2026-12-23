@@ -114,6 +114,9 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
                     mock.patch.object(N, "STANDIN_DIR", os.path.join(d, "standin"))
                 )
                 more.enter_context(
+                    mock.patch.object(N, "RESOLVER_COPY", os.path.join(d, "conf"))
+                )
+                more.enter_context(
                     mock.patch.object(N, "forwards_guarded", return_value=False)
                 )
                 bounds(d)

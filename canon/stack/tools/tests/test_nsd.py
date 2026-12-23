@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -2214,7 +2215,9 @@ class TreePlaces(unittest.TestCase):
                 link = os.path.join(etc, "resolv.conf")
                 os.symlink("/run/systemd/resolve/stub-resolv.conf", link)
                 with mock.patch.object(N, "RESOLVER", link):
-                    N.follow_resolver()
+                    N.follow_resolver()  # a tick before the first device: nothing to follow
+                    due = [os.path.exists(N.RESOLVER_COPY), N.resolver_moved()]
+                    N.follow_resolver(starting=True)
                     (r, w), (asked, ask) = os.pipe(), os.pipe()
                     pid = os.fork()
                     if pid == 0:
@@ -2241,7 +2244,7 @@ class TreePlaces(unittest.TestCase):
                             os._exit(0)
                     os.close(w)
                     os.read(r, 1)
-                    due = [N.resolver_moved()]
+                    due.append(N.resolver_moved())
                     new = Path("/run/systemd/resolve/new")
                     new.write_text("two")
                     new.replace(stub)
@@ -2270,23 +2273,69 @@ class TreePlaces(unittest.TestCase):
             {
                 "device": {
                     "run": [
-                        "resolver/",
-                        "resolver/resolv.conf",
+                        "frostline-resolver/",
+                        "frostline-resolver/resolv.conf",
                         "systemd/",
                         "systemd/resolve/",
-                        "systemd/resolve/stub-resolv.conf -> ../../resolver/resolv.conf",
+                        "systemd/resolve/stub-resolv.conf -> ../../frostline-resolver/resolv.conf",
                         "user/",
                         "user/1234/",
                     ],
                     "reads": ["one", "two"],
                     "wrote": errno.EROFS,
                 },
-                "due": [False, True, False],
+                "due": [False, False, False, True, False],
                 "kept": True,
                 "mode": 0o644,
                 "folder": ["resolv.conf"],
             },
         )
+
+    def resolver(self, text: str) -> Path:
+        """the machine's resolver file and the copy, in a folder of the test's"""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, path in (("RESOLVER", "machine"), ("RESOLVER_COPY", "copy/conf")):
+            patch = mock.patch.object(N, name, os.path.join(d, path))
+            patch.start()
+            self.addCleanup(patch.stop)
+        Path(N.RESOLVER).write_text(text)
+        return Path(N.RESOLVER_COPY)
+
+    def test_a_resolver_file_that_is_being_written_is_not_taken(self) -> None:
+        copy = self.resolver("nameserver 192.0.2.1\n")
+        N.follow_resolver(starting=True)
+        for half in ("", "nameserver 198.51.100.7"):
+            with self.subTest(half):
+                Path(N.RESOLVER).write_text(half)
+
+                def go_on(seconds: float) -> None:
+                    Path(N.RESOLVER).write_text("nameserver 198.51.100.77\n")
+
+                with mock.patch.object(N.time, "sleep", side_effect=go_on):
+                    N.follow_resolver()
+                    self.assertEqual(copy.read_text(), "nameserver 192.0.2.1\n")
+                    self.assertTrue(N.resolver_moved(), "the next tick takes it")
+        Path(N.RESOLVER).write_text("")
+        with mock.patch.object(N.time, "sleep", side_effect=go_on):
+            N.follow_resolver(starting=True)  # a start looks again
+        self.assertEqual(copy.read_text(), "nameserver 198.51.100.77\n")
+        Path(N.RESOLVER).write_text("# no servers\n")  # a machine that went offline
+        N.follow_resolver()
+        self.assertEqual(copy.read_text(), "# no servers\n")
+
+    def test_a_copy_that_cannot_be_renewed_stays_and_leaves_nothing(self) -> None:
+        copy = self.resolver("one")
+        N.follow_resolver(starting=True)
+        Path(N.RESOLVER).write_text("two")
+        for name in ("replace", "fchmod"):
+            with (
+                mock.patch.object(N.os, name, side_effect=OSError(errno.ENOSPC, "x")),
+                self.assertRaises(OSError),
+            ):
+                N.follow_resolver()
+            self.assertEqual(copy.read_text(), "one")
+            self.assertEqual(os.listdir(copy.parent), ["conf"])
 
     def test_the_resolver_file_is_followed_at_each_start_and_on_every_tick(
         self,
@@ -2294,7 +2343,8 @@ class TreePlaces(unittest.TestCase):
         source = Path(N.__file__).read_text()
         spawn = source[source.index("def op_spawn(") :]
         self.assertLess(
-            spawn.index("            follow_resolver()"), spawn.index("pid = os.fork()")
+            spawn.index("            follow_resolver(starting=True)"),
+            spawn.index("pid = os.fork()"),
         )
         with (
             mock.patch.object(N, "guard_forwards"),

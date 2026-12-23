@@ -1,15 +1,17 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
 
-// The daemon is told of new DNS servers once each, and of nothing else: not of the same text in a new file, not of a file that is gone.
+// The daemon is told of new DNS servers once each, and of nothing else: not of the same text in a new file, not of a file that is gone. A
+// change between its own first read and the holder's start is told too.
 func TestTheDaemonIsToldOfNewDNSServers(t *testing.T) {
 	dir := t.TempDir()
 	conf, told := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "told")
@@ -22,7 +24,7 @@ func TestTheDaemonIsToldOfNewDNSServers(t *testing.T) {
 		}
 	}
 	put("nameserver 192.0.2.1\n")
-	daemon := exec.Command("sh", "-c", `trap 'cat "$0" >> "$1"' HUP; echo up > "$1"; while :; do sleep 0.02; done`, conf, told) //nolint:gosec,noctx // a stand-in of the test's own
+	daemon := exec.Command("sh", "-c", `trap '{ printf "told "; cat "$0"; } >> "$1"' HUP; echo up > "$1"; while :; do sleep 0.02; done`, conf, told) //nolint:gosec,noctx // a stand-in of the test's own
 	if err := daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -37,10 +39,12 @@ func TestTheDaemonIsToldOfNewDNSServers(t *testing.T) {
 		}
 	}
 	until("up\n")
-	go followResolver(daemon.Process.Pid, conf, 20*time.Millisecond)
-	time.Sleep(100 * time.Millisecond)
+	read := sha256.Sum256([]byte("nameserver 192.0.2.1\n")) // what the daemon read at its start
+	put("nameserver 192.0.2.7\n")
+	go followResolver(daemon.Process.Pid, conf, hex.EncodeToString(read[:]), 20*time.Millisecond)
+	until("up\ntold nameserver 192.0.2.7\n")
 	put("nameserver 192.0.2.2\n")
-	until("up\nnameserver 192.0.2.2\n")
+	until("up\ntold nameserver 192.0.2.7\ntold nameserver 192.0.2.2\n")
 	put("nameserver 192.0.2.2\n") // a new file, nothing new in it
 	time.Sleep(100 * time.Millisecond)
 	if err := os.Remove(conf); err != nil {
@@ -48,8 +52,5 @@ func TestTheDaemonIsToldOfNewDNSServers(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	put("nameserver 192.0.2.3\n")
-	until("up\nnameserver 192.0.2.2\nnameserver 192.0.2.3\n")
-	if strings.Count(said(), "nameserver") != 2 {
-		t.Fatal(said())
-	}
+	until("up\ntold nameserver 192.0.2.7\ntold nameserver 192.0.2.2\ntold nameserver 192.0.2.3\n")
 }

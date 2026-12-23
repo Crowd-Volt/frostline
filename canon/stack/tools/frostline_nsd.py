@@ -2424,6 +2424,8 @@ def show_only(place: str, entries: list[Shown]) -> None:
 # The machine replaces its resolver file when its DNS servers change (a VPN, another network). A mount of the file would stay the old one, so a
 # device sees a folder of the service's with a copy in it, and the service replaces the copy: before each device starts and on every tick.
 RESOLVER_COPY = os.path.join(proto.RUN_DIR, "resolver", "resolv.conf")
+RESOLVER_PLACE = "frostline-resolver"  # that folder in a device's /run
+RESOLVER_SETTLES = 0.05  # seconds between the two reads that must say the same
 
 
 def resolver_text(path: str) -> bytes | None:
@@ -2435,20 +2437,37 @@ def resolver_text(path: str) -> bytes | None:
 
 
 def resolver_moved() -> bool:
-    now = resolver_text(RESOLVER)
-    return now is not None and now != resolver_text(RESOLVER_COPY)
+    """Whether the copy that a start has made is behind the machine's file."""
+    copy, now = resolver_text(RESOLVER_COPY), resolver_text(RESOLVER)
+    return copy is not None and now is not None and now != copy
 
 
-def follow_resolver() -> None:
-    now = resolver_text(RESOLVER)
-    if now is None or now == resolver_text(RESOLVER_COPY):
-        return  # a file that is gone for a moment: the last one stays
+def follow_resolver(starting: bool = False) -> None:
+    """The copy says what the machine's file says. A device's start makes the first one. A file that is gone for a moment, or that a program is
+    writing anew in its place (two reads differ), leaves the copy as it is until the next tick."""
+    if not starting and not resolver_moved():
+        return
+    now = None
+    for _ in range(5 if starting else 1):
+        now = resolver_text(RESOLVER)
+        if now is None or now == resolver_text(RESOLVER_COPY):
+            return
+        time.sleep(RESOLVER_SETTLES)
+        if now == resolver_text(RESOLVER):
+            break
+    else:
+        return
     os.makedirs(os.path.dirname(RESOLVER_COPY), mode=0o755, exist_ok=True)
     new = f"{RESOLVER_COPY}.{os.getpid()}"
-    with open(new, "wb") as f:
-        os.fchmod(f.fileno(), 0o644)
-        f.write(now)
-    os.replace(new, RESOLVER_COPY)
+    try:
+        with open(new, "wb") as f:
+            os.fchmod(f.fileno(), 0o644)
+            f.write(now)
+        os.replace(new, RESOLVER_COPY)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(new)
+        raise
 
 
 def through_copy(entries: list[Shown]) -> list[Shown]:
@@ -2457,9 +2476,9 @@ def through_copy(entries: list[Shown]) -> list[Shown]:
     for kind, name, source in entries:
         if kind == "file" and os.path.isfile(RESOLVER_COPY):
             folder, copy = os.path.split(RESOLVER_COPY)
-            up = os.path.relpath("resolver", os.path.dirname(name) or ".")
+            up = os.path.relpath(RESOLVER_PLACE, os.path.dirname(name) or ".")
             out += [
-                ("folder", "resolver", folder),
+                ("folder", RESOLVER_PLACE, folder),
                 ("link", name, os.path.join(up, copy)),
             ]
         else:
@@ -3228,8 +3247,14 @@ def op_spawn(
             for k, p, *more in parent.get("grant") or ()
         ]
     if kind == "tree":
-        with contextlib.suppress(OSError):  # else the tree shows the machine's own file
-            follow_resolver()
+        try:
+            follow_resolver(starting=True)
+        except OSError as e:  # it starts with the older copy, which a tick renews, or without one with the machine's own file
+            print(
+                f"frostline-nsd: the machine's DNS servers were not copied for a device: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
     vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
