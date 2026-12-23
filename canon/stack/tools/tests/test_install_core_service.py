@@ -267,7 +267,19 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
         )
         self.assertEqual(calls, [])
 
-    def units(self, arbiter: bool) -> tuple[list[str], list[str]]:
+    # what systemd does with a unit that used up its starts: every start is refused until its count is cleared, and there is
+    # nothing to clear on a unit that never ran
+    MANAGER = (
+        'user_ctl() { echo "user $*" >> "$log"; case "$*" in\n'
+        '  "reset-failed "*) [ -e "$limit" ] || return 1\n'
+        '    case "$* " in *" frostline-core.service "*) rm -- "$limit" ;; esac ;;\n'
+        '  "start "*|"restart "*) case "$* " in *" frostline-core.service "*) [ ! -e "$limit" ] ;; esac ;;\n'
+        "esac; }\n"
+    )
+
+    def units(
+        self, arbiter: bool, limit_hit: bool = False
+    ) -> tuple[list[str], list[str]]:
         """run install_user_units over a scratch kit -> (the user units written, the manager calls)"""
         body = INSTALL[pos("install_user_units() {") :]
         body = body[: body.index("\n}\n") + 3]
@@ -292,12 +304,14 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             )
             script = (
                 "install() { :; }\ncore_unit_left() { :; }\n"
-                'user_ctl() { echo "user $*" >> "$log"; }\n'
+                + self.MANAGER
                 + body
-                + "log=$1 PREFIX=$2 STATE=$3 USERNS_OK=1; install_user_units\n"
+                + "log=$1 PREFIX=$2 STATE=$3 limit=$3/limit USERNS_OK=1; install_user_units\n"
             )
             log = root / "log"
             log.write_text("")
+            if limit_hit:
+                (root / "limit").write_text("")
             done = subprocess.run(
                 [
                     *BASH,
@@ -343,6 +357,18 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             "user try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service",
             calls,
         )
+
+    def test_a_core_refused_until_its_start_limit_is_started_again(self) -> None:
+        # 12-23, a second account's first install: `gc` and `device list` woke its core before its view of the store was made,
+        # five starts were refused, and the start at the end was refused for that count
+        _, calls = self.units(arbiter=True, limit_hit=True)
+        self.assertLess(
+            calls.index(
+                "user reset-failed frostline-core.service frostline-core.socket"
+            ),
+            calls.index("user start frostline-core.socket frostline-gc.timer"),
+        )
+        self.units(arbiter=True)  # nothing to clear: the step goes on
 
     def test_they_are_ended_before_the_active_kits_setup_runs(self) -> None:
         self.assertLess(
@@ -2377,6 +2403,44 @@ class TheRunnerFolderMovesOnce(unittest.TestCase):
             (st / "launch" / "r").mkdir(parents=True)
             self.assertEqual(self.run_move(st).returncode, 0)
             self.assertTrue((st / "launch" / "r").is_dir())
+
+    def test_an_account_that_never_had_frostline_has_nothing_to_move(self) -> None:
+        # 12-23: a second account's first install was refused with "is not a folder of this account"
+        with tempfile.TemporaryDirectory() as d:
+            for st in (Path(d) / "frostline", Path(d) / ".local/state/frostline"):
+                for mode in ("check", "move"):
+                    with self.subTest(st=st, mode=mode):
+                        out = self.run_move(st, mode)
+                        self.assertEqual((out.returncode, out.stderr), (0, ""))
+                        self.assertEqual(os.listdir(d), [], "nothing is made")
+
+    def test_a_state_that_is_there_and_not_the_accounts_folder_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / "file").write_text("x")
+            (top / "gone").symlink_to("nowhere")
+            (top / "real").mkdir()
+            (top / "link").symlink_to("real")
+            (top / "shut" / "frostline").mkdir(parents=True)
+            (top / "shut").chmod(0)
+            states = [
+                top / "file",
+                top / "file" / "frostline",
+                top / "gone",
+                top / "gone" / "frostline",
+                top / "link",
+            ]
+            if os.getuid() != 0:  # root may look anywhere, and owns /etc
+                states += [top / "shut" / "frostline", Path("/etc")]
+            try:
+                for st in states:
+                    for mode in ("check", "move"):
+                        with self.subTest(st=st, mode=mode):
+                            out = self.run_move(st, mode)
+                            self.assertEqual(out.returncode, 1)
+                            self.assertIn("nothing was moved", out.stderr)
+            finally:
+                (top / "shut").chmod(0o700)
 
     def test_a_link_to_anything_but_the_old_folder_is_refused_and_nothing_moves(
         self,
