@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/internal/sampler"
 )
 
 const stdinChunkSize = 32 * 1024
@@ -84,26 +85,22 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 	}
 	ctx, cancel := context.WithTimeout(ctx, switchWait)
 	defer cancel()
-	look := time.NewTicker(switchLook)
-	defer look.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, unfinished
-		case <-look.C:
-		}
+	var socket net.Conn
+	err := sampler.Until(ctx, sampler.Retry, switchLook, func(ctx context.Context) (bool, error) {
 		if _, held := switching(c.Switch); held {
-			continue
+			return false, nil
 		}
 		var dialer net.Dialer
-		socket, err := dialer.DialContext(ctx, "unix", c.Socket)
-		if err == nil {
-			return socket, nil
-		}
-		if c.Wake != nil {
+		var err error
+		if socket, err = dialer.DialContext(ctx, "unix", c.Socket); err != nil && c.Wake != nil {
 			_ = c.Wake(ctx) // the installer starts the socket itself a moment later; the next look dials again
 		}
+		return err == nil, nil
+	})
+	if err != nil {
+		return nil, unfinished
 	}
+	return socket, nil
 }
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
