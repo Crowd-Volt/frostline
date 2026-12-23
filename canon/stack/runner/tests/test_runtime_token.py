@@ -29,7 +29,7 @@ def kit_catalog(root, status='opt-in'):
     s = importlib.util.spec_from_file_location('rd_kit_%s' % status.replace('-', '_'), Path(root) / 'stack/runtimes/runtime_descriptor.py')
     rd = importlib.util.module_from_spec(s)
     s.loader.exec_module(rd)
-    return types.SimpleNamespace(loader=lambda: rd)
+    return types.SimpleNamespace(loader=lambda: rd, own_lists=lambda d, kit: {})   # the kit has a folder for the runtime
 
 
 RECIPE = {'runtime_base': {'runtime_version': '26.5', 'runtime_build': '23F77', 'inventory_sha256': 'a' * 64},

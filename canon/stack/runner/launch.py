@@ -1997,7 +1997,8 @@ def xct_label(xct, label):
 
 def runtime_bound(recipe, m, key):
     """ios27 R1c: (recipe, record) of opt-in runtime KEY: machine.json runtimes[KEY] (setup --key derives it; never a partial
-    runtime), its descriptor's base layer and the kit's derive/runtimes/KEY pins. A tree with no spec there is left out."""
+    runtime), its descriptor's base layer and the kit's derive/runtimes/KEY pins, or the pins of the lists made from the
+    descriptor (frostline_runtimes.own_lists). A tree with no spec there is left out."""
     if key not in (m.get('runtimes') or {}):
         raise SystemExit('frostline: the %s runtime is not set up on this box for this kit: run `frostline setup --key %s`.' % (key, key))
     import frostline_runtimes   # stack/tools, on the path for trust_roots
@@ -2007,10 +2008,12 @@ def runtime_bound(recipe, m, key):
     rt = d['runtime']
     recipe = dict(recipe, runtime_base=dict(recipe['runtime_base'], runtime_version=rt['version'], runtime_build=rt['build'],
                                             inventory_sha256=d['pins']['base_layer']['inventory_sha256']))
+    own = frostline_runtimes.own_lists(d, FL_HOME)
     for k, name in ADDITION_TREES:
-        layout = FL_HOME / 'derive/runtimes' / key / name / 'layout.json'
-        if k in recipe and layout.is_file():
-            recipe[k] = dict(recipe[k], receipt_sha256=json.loads(layout.read_text())['receipt_sha256'])
+        path = FL_HOME / 'derive/runtimes' / key / name / 'layout.json'
+        layout = own.get(name) or (json.loads(path.read_text()) if path.is_file() else None)
+        if k in recipe and layout is not None:
+            recipe[k] = dict(recipe[k], receipt_sha256=layout['receipt_sha256'])
         else:
             recipe.pop(k, None)
     return recipe, m['runtimes'][key]

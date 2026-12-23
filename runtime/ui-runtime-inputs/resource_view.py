@@ -177,23 +177,33 @@ def _within(path, root):
     return path == root or path.startswith(root + '/' if root != '/' else '/')
 
 
+def _font_pins(record):
+    """(pins row, sha256, size) of the font for the record's own runtime build. A runtime that brings every file itself has its font in
+    its descriptor (pins.font); its row says null for a receipt that no Mac captured, and the record must say the same."""
+    row = _PINS.ADDITIONS.get(record.get('runtime_build')) or {}
+    if row.get('font') and row['runtime_version'] == record.get('runtime_version'):
+        return row, row['font']['sha256'], row['font']['size']
+    return _pinned_runtime(record), FONT_SHA, FONT_SIZE
+
+
 def verify(directory, digest):
     directory = Path(directory).resolve(strict=True)
     receipt = directory / 'receipt.json'
     assert sha(receipt) == digest, 'font receipt differs from launch pin'
     r = json.loads(receipt.read_text())
     assert r['kind'] == 'pinned-runtime-additive-file-input'
-    assert (pins := _pinned_runtime(r)), 'runtime is not a pinned build'
+    pins, font_sha, font_size = _font_pins(r)
+    assert pins, 'runtime is not a pinned build'
     assert r['source_full_manifest_sha256'] == pins['source_full_manifest_sha256']
     assert r['source_full_receipt_sha256'] == pins['source_full_receipt_sha256']
     e = r['entry']
     assert e['path'] == 'Contents/Resources/RuntimeRoot/' + RELATIVE
     assert e['type'] == 'file' and e['mode'] == 0o100644
-    assert e['sha256'] == FONT_SHA and e['size'] == FONT_SIZE
+    assert e['sha256'] == font_sha and e['size'] == font_size
     assert {p.name for p in directory.iterdir()} == {'receipt.json', 'SFUI.ttf'}
     f = directory / 'SFUI.ttf'
     assert not f.is_symlink() and f.is_file()
-    assert f.stat().st_size == FONT_SIZE and sha(f) == FONT_SHA
+    assert f.stat().st_size == font_size and sha(f) == font_sha
     return {'directory': str(directory), 'receipt_sha256': digest,
             'source': str(f), 'entry': e}
 
@@ -1319,7 +1329,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 q.chmod(0o444)
                 image.update(destination=str(q), mode=0o100444)
             else:
-                assert not os.path.lexists(original), kind + ' already exists in base runtime'
+                assert not os.path.lexists(original) or (   # a runtime that brings its font itself: the very same bytes, or refused
+                    kind == 'font' and original.is_file() and sha(original) == r['entry']['sha256']
+                ), kind + ' already exists in base runtime'
                 if kind == 'extra_font':
                     font = extra_sources[str(q.relative_to(root))]
                     with os.fdopen(os.open(font['source'], os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f, q.open('xb') as out:
@@ -1349,7 +1361,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     with open(r['source'], 'rb') as f, q.open('xb') as out:
                         shutil.copyfileobj(f, out)
                     q.chmod(0o444)
-                    assert sha(q) == FONT_SHA
+                    assert sha(q) == r['entry']['sha256']
                 else:
                     # A relative escape above the process vchroot is clamped
                     # when NSBundle reopens the bare /runtime-resources path.
@@ -1404,7 +1416,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
 
 def after(r):
     _CANONICAL_DIRS.clear()
-    verify(r['directory'], r['receipt_sha256'])
+    assert verify(r['directory'], r['receipt_sha256'])['entry'] == r['entry'], 'font input entry changed'
     root = Path(r['view_root'])
     assert root.lstat().st_mode == 0o40700, 'resource view root type or mode changed'
     assert str(root.resolve(strict=True)) == r['view_root_resolved'], 'resource view root moved'
@@ -1548,7 +1560,7 @@ def after(r):
     for directory in directories:
         assert actual[directory] == 0o40700, 'resource view branch type or mode changed'
     assert actual[RELATIVE] == 0o100444, 'installed font type or mode changed'
-    assert sha(root / RELATIVE) == FONT_SHA
+    assert sha(root / RELATIVE) == r['entry']['sha256']
     if extra_fonts:
         copies = {font['relative']: font for font in r['extra_font_copies']}
         for font in extra_fonts['fonts']:

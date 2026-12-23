@@ -77,6 +77,13 @@ A change that adds or edits such a line renews the baseline, once each new numbe
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
 
+`pins.font` (optional, `relative`, `sha256`, `size` of `SFUI.ttf`) says that a runtime brings every file of Apple's itself. Such a runtime
+needs only Frostline's own files from the kit, and no list of its own in the repository: `own_lists` in `canon/stack/tools/frostline_runtimes.py`
+makes its two launch inputs, `font` and `additions-glass`, from the default runtime's list and this descriptor. `frostline setup --key` derives
+them and the launch asks for the same two digests. Nothing is composed for it (`runtime`, `runtime-transfer`): its sealed layer is the whole
+runtime. A new build of our libraries is therefore pinned once, in `canon/stack/derive-spec`. `frostline test` has no list for it yet, so
+`--xctest-platform` is refused with this key.
+
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
 (`--key`) and never prewarmed, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`
 (`base_layer.full_manifest_sha256`, `additions` receipt chain and trampolines file) and `capabilities` (named behavioural
