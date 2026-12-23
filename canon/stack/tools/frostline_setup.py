@@ -1772,8 +1772,8 @@ def prewarm(a, ui, layer):
             limit = f"{first.get('limit_s') or 0:.0f} s"
             slow = f'iOS began and showed no home screen in {limit}' if first.get('began') else f'iOS had not begun after {limit}'
             slow += f"{', twice' if last else ''}; {_machine_was()}"
-            stg.extra = '' if last else slow + '; once more'
-        stg.extra = ''
+            if not last:   # MEASURED 12-23: such an update took 8 min 49 s, and into a pipe nobody was told why
+                ui.say(f'  {slow}. Starting it once more')
         out['up'] = {'ok': bool(first.get('ok')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
         out['first_frame_s'] = first.get('first_frame_s')
         out['custody'] = first.get('custody')
@@ -1782,7 +1782,7 @@ def prewarm(a, ui, layer):
         out['seconds'] = round(time.monotonic() - t, 1)
         out['shared_cache'] = r.get('shared_cache')
         if first.get('ok'):
-            stg.ok('Settings reached its first screen in %s' % _ht(out['first_frame_s'] or out['seconds']))
+            stg.ok('Settings reached its first screen in %s%s' % (_ht(out['first_frame_s'] or out['seconds']), ', on the second try' if slow else ''))
             if (out.get('shared_cache') or {}).get('state') == 'building':
                 ui.detail('the shared cache builds in the background (about 3 min); apps launch meanwhile, a little slower')
             marker, core, _ = _prewarm_core()
