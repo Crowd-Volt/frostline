@@ -7,13 +7,12 @@ systemd user manager (/run/user/<uid>/systemd/private, the session bus) starts a
 
 hide(): an empty read-only tmpfs over each entry of hide_list() that exists (the targets come from this file, the account's uid,
 its passwd home and the state folder, never from a message). Account-owned targets are opened one component at a time with
-O_NOFOLLOW, checked on the descriptor and mounted through /proc/self/fd/N; socket files get the inaccessible socket bound over
-them. isolate(): a Landlock domain. ABI 6 and newer scope signals; older ABIs also need a file-read rule to establish the process
+O_NOFOLLOW, checked on the descriptor and mounted through /proc/self/fd/N. isolate(): a Landlock domain. ABI 6 and newer scope signals; older ABIs also need a file-read rule to establish the process
 boundary; from ABI 2 cross-directory rename and link beneath / stay allowed so guest confinement can stack its own restrictions.
 Linux disallows creating or changing mounts inside the domain.
 
-Hiding is a snapshot (REVIEW-7 N5): a target created after a tree started is not hidden in it. /run/user/<uid> always exists
-before a launch.
+/run and /dev, where the machine's sockets and device nodes are, are not hidden name by name: a tree sees a short list of their
+entries and nothing else (frostline_nsd.py show_tree_places).
 """
 import ctypes
 import os
@@ -26,7 +25,6 @@ LANDLOCK_READ_FILE, LANDLOCK_REFER, LANDLOCK_SIGNAL_SCOPE = 1 << 2, 1 << 13, 1 <
 CLONE_NEWNS, MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND, MS_REC, MS_PRIVATE, MS_SLAVE = (
     0x20000, 1, 2, 4, 8, 4096, 16384, 1 << 18, 1 << 19)
 PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = 24, 38, 47, 4
-INACCESSIBLE_SOCK = '/run/systemd/inaccessible/sock'
 
 
 class Refused(Exception):
@@ -34,14 +32,9 @@ class Refused(Exception):
 
 
 def hide_list(uid: int, home: str, state: str) -> list[tuple[str, str, tuple[str, ...], int | None]]:
-    """(kind, base, relative parts, owner) for every target; owner None = a system path. The user manager and buses, the core's
-    socket folder, the state's private folders. The account's home folder and the core's staging were hidden by the supervisor
-    (frostline_nsd.py), whose namespace the tree's copies."""
-    out = [('dir', '/run/user', (str(uid),), uid),
-           ('dir', '/run', ('dbus',), None),
-           ('dir', '/run', ('frostline',), None),
-           ('sock', '/run', ('snapd.socket',), None),
-           ('sock', '/run', ('snapd-snap.socket',), None)]
+    """(kind, base, relative parts, owner) for every target; owner None = a system path. The state's private folders. The account's home
+    folder and the core's staging were hidden by the supervisor (frostline_nsd.py), whose namespace the tree's copies."""
+    out: list[tuple[str, str, tuple[str, ...], int | None]] = []
     if state:   # core-io is masked once, by the supervisor, before the tree's namespace is made
         for rel in (('dispatch',), ('view',), ('control-socket',)):
             out.append(('dir', state, rel, uid))
@@ -147,18 +140,13 @@ def hide(lc, uid, home, state):
     hidden = []
     for kind, base, parts, owner in hide_list(uid, home, state):
         mandatory = (base == state and len(parts) == 1 and parts[0] in MANDATORY_STATE_HIDES)
-        fd = open_target(base, parts, owner, kind == 'dir', mandatory=mandatory)
+        fd = open_target(base, parts, owner, True, mandatory=mandatory)
         if fd is None:
             continue
         try:
             tgt = ('/proc/self/fd/%d' % fd).encode()
-            if kind == 'dir':
-                check_errno(lc.mount(b'frostline-nsguard', tgt, b'tmpfs', MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
-                                     b'size=4k,nr_inodes=2,mode=0555'), 'hide ' + os.path.join(base, *parts))
-            else:
-                if not os.path.exists(INACCESSIBLE_SOCK):
-                    raise Refused('no %s to cover %s' % (INACCESSIBLE_SOCK, os.path.join(base, *parts)))
-                check_errno(lc.mount(INACCESSIBLE_SOCK.encode(), tgt, None, MS_BIND, None), 'hide ' + os.path.join(base, *parts))
+            check_errno(lc.mount(b'frostline-nsguard', tgt, b'tmpfs', MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                                 b'size=4k,nr_inodes=2,mode=0555'), 'hide ' + os.path.join(base, *parts))
             hidden.append(os.path.join(base, *parts))
         finally:
             os.close(fd)
