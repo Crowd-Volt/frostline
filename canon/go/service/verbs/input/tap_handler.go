@@ -183,6 +183,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 				}
 			}
 		}
+		device.SentAt = time.Now()
 		res, err := runner.Run(ctx, &device)
 		res.DeviceNS += baselineNS
 		call.Stages.Mark()

@@ -386,7 +386,13 @@ type opened struct { //nolint:govet // read order
 	// refine finishes what a settle watched after the call's reply, where the verb's own call would have (swipe's note on
 	// a swipe that moved nothing, type's record of the typed text on the settled screen).
 	refine func(context.Context, *Watched)
+	// coming is asked last, when everything before the input is done (the baseline of a settle takes 20 to 30 ms): true, and nothing is
+	// sent (errComing). nil: not asked.
+	coming func(context.Context) bool
 }
+
+// errComing is an input that was not sent because its target is on its way out of reach (opened.coming).
+var errComing = errors.New("the target is on its way out of reach; nothing was sent")
 
 func (o *opened) scale() int64 { return max(1, int64(o.device.Call.Snapshot.TimeScale)) }
 
@@ -517,7 +523,12 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	case o.device.Held == nil:
 		o.before = screenBefore(ctx, device) // wait --new compares with the screen before the input
 	}
+	stay := o.coming != nil && o.coming(ctx)
 	lap("arm")
+	if stay {
+		return out, errComing
+	}
+	device.SentAt = v.now()
 	res, err := v.runner.Run(ctx, device)
 	out.deviceNS += res.DeviceNS
 	call.Stages.Mark()

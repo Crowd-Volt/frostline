@@ -326,6 +326,9 @@ static BOOL tree_extended(void) { return ax_runtime && [ax_runtime[@"enabled"] b
 
 #include "ax_saved_switch.h"
 #include "ax_drawn_notes.h"
+#if !FROSTLINE_HOSTED_TREE
+#include "press_answer.h"
+#endif
 static void ax_runtime_switch_on(void);
 
 /* Off for this app process whatever the device saved, where run.py writes it off (FROSTLINE_AX_START_OFF=1, accessibility_seed): a UI
@@ -1520,7 +1523,11 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
         if (![node[@"vis"] boolValue] || ![c isKindOfClass:[NSArray class]] || c.count < 2) continue;
         id o = objects[i];
         UIView *v = [o isKindOfClass:[UIView class]] ? o : [ax_hosts objectForKey:o];
-        if (!v || !v.window) continue;
+        if (!v) continue;
+        if (!v.window) {   /* on the screen when it was read, and off it now: the page it was on has gone */
+            if (only) { node[@"hit"] = @NO; [node removeObjectsForKeys:@[@"rest", @"hit_by", @"hit_by_cls", @"hit_win", @"press"]]; ++covered; }
+            continue;
+        }
         CGPoint p = CGPointMake([c[0] doubleValue], [c[1] doubleValue]);
         UIView *h = nil;
         UIWindow *hw = v.window;
@@ -1556,6 +1563,9 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             else if (!since || was.unsignedLongLongValue != places) node[@"rest_since"] = since = @(o == v ? tree_last_at : now);
             node[@"rest_places"] = @(places);
             node[@"held_ms"] = @(rest == 1 ? (NSInteger)llround((now - since.doubleValue) * 1000.0) : 0);
+#if !FROSTLINE_HOSTED_TREE
+            node[@"press"] = fl_press_answer(o, h, now - tree_last_at);   /* nil: no ledger, no answer */
+#endif
         }
         if (over) node[@"hit_win"] = @(class_getName([over class])); else [node removeObjectForKey:@"hit_win"];
         if (!hit) ++covered;
@@ -1571,7 +1581,7 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
 
 /* lab 2 t115: verb "hitnodes\n<i>,<i>,...": the hit pass for those nodes of the latest tree read, so a selector pays for the
  * nodes it may tap, not the whole tree (MEASURED t115: the full pass took 26-30 ms of Ice Cubes' 105-135 ms read, SwiftUI's
- * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms, off}}; status stale when
+ * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms, off, press}}; status stale when
  * there is no read. */
 static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
     if (!tree_last_nodes || !tree_last_objects) { result[@"status"] = @"stale"; return; }
@@ -1586,7 +1596,7 @@ static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
         NSDictionary *node = tree_last_nodes[i];
         if (![node isKindOfClass:[NSDictionary class]] || !node[@"hit"]) return;
         NSMutableDictionary *h = [NSMutableDictionary dictionary];
-        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms", @"off"]) if (node[k]) h[k] = node[k];
+        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms", @"off", @"press"]) if (node[k]) h[k] = node[k];
         out[[NSString stringWithFormat:@"%lu", (unsigned long)i]] = h;
     }];
     result[@"status"] = @"ok";
@@ -5178,6 +5188,7 @@ __attribute__((constructor)) static void frostline_text_input_install(void) {
 #if !FROSTLINE_HOSTED_TREE
     dispatch_async(dispatch_get_main_queue(), ^{ fl_backlight_app_started(); });   /* the main queue runs only after every initializer */
     lg_install();   /* density-budget: the display-link governor (FROSTLINE_LINK_GOVERNOR=1) */
+    fl_press_install();   /* did the last press start anything? (FROSTLINE_PRESS_LEDGER=0 = off) */
 #endif
     const char *config = getenv("LINUX_UI_OBSERVER_HW_KEYBOARD");
     hardware_keyboard_configured = config && config[0] == '1';

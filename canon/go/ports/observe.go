@@ -42,12 +42,29 @@ type Hit struct {
 	Hit *bool
 	By  *int64
 	// Rest says whether the node stands still where the screen read put it: nothing that holds it moves. nil: the app cannot tell.
-	Rest  *bool
+	Rest *bool
+	// Press is what the app knows of the last finger on its screen. nil: it keeps no ledger of it.
+	Press *Press
 	ByCls string
 	// Held is how long the node has been at rest, in app time, as far as the app has watched it.
 	Held time.Duration
 	// Off says that the node stands still and the app takes no touches there now: Rest is false for that reason alone.
 	Off bool
+}
+
+// Press is the app's word on the last finger it got: whether everything that finger started is done, so that nothing it did can
+// still change the screen (runtime/app-runner/press_answer.h).
+type Press struct {
+	// Why is the first thing that keeps the app from saying so, "" when it says so.
+	Why string
+	// Coming is what that finger started and what is not there yet: page, request, timer or work. "": nothing that the app knows of.
+	Coming string
+	// X and Y are where the finger went down, in points of the portrait display; Down is how long before the answer that was.
+	X, Y  float64
+	Down  time.Duration
+	Clear bool
+	// Page says that a page is coming or going in one of the app's windows now, whatever Why says.
+	Page bool
 }
 
 // ReadKind says why a read of the screen did not answer.

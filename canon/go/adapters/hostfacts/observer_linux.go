@@ -112,13 +112,25 @@ func decodeHits(reply []byte) (map[observe.NodeID]ports.Hit, error) {
 			Hit   *bool  `json:"hit"`
 			By    *int64 `json:"hit_by"`
 			Rest  *bool  `json:"rest"`
+			Press *struct {
+				X      *float64 `json:"x"`
+				Y      *float64 `json:"y"`
+				Down   *float64 `json:"down_ms"`
+				Why    string   `json:"why"`
+				Coming string   `json:"coming"`
+				Clear  bool     `json:"clear"`
+				Page   bool     `json:"page"`
+			} `json:"press"`
 			ByCls string `json:"hit_by_cls"`
 			Held  int64  `json:"held_ms"`
 			Off   bool   `json:"off"`
 		}
 		if convErr == nil && json.Unmarshal(raw, &hit) == nil {
-			out[observe.NodeID(id)] = //nolint:gosec // a node index of one tree
-				ports.Hit{Hit: hit.Hit, By: hit.By, ByCls: hit.ByCls, Rest: hit.Rest, Held: time.Duration(max(hit.Held, 0)) * time.Millisecond, Off: hit.Off}
+			answer := ports.Hit{Hit: hit.Hit, By: hit.By, ByCls: hit.ByCls, Rest: hit.Rest, Held: time.Duration(max(hit.Held, 0)) * time.Millisecond, Off: hit.Off}
+			if p := hit.Press; p != nil && p.X != nil && p.Y != nil && p.Down != nil {
+				answer.Press = &ports.Press{X: *p.X, Y: *p.Y, Down: time.Duration(*p.Down * float64(time.Millisecond)), Why: p.Why, Clear: p.Clear && p.Why == "" && !p.Page, Page: p.Page, Coming: p.Coming}
+			}
+			out[observe.NodeID(id)] = answer //nolint:gosec // a node index of one tree
 		}
 	}
 	return out, nil

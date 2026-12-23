@@ -101,7 +101,7 @@ func keepAction(ctx context.Context, device *tapservice.Call, kind string, targe
 		names = before.Named
 	}
 	body := actionRecord(names, before != nil, device.Records.LastAction(ctx), target, kind, randomSalt)
-	body = withUnread(body, before)
+	body = withSent(withUnread(body, before), device.SentAt)
 	_ = device.Records.KeepAction(ctx, body)
 }
 
@@ -181,6 +181,17 @@ func withUnread(record []byte, before *tapservice.Screen) []byte {
 	out.WriteString(`, "before_unread": `)
 	observe.WritePyString(out, before.Cut.Unread())
 	out.WriteString("}")
+	return out.Bytes()
+}
+
+// withSent adds to a record when the input was handed to the device, in ms of the host's clock: the next `tap LABEL` on the same
+// place asks the app whether that finger's work is done, and must know that the app speaks of that finger (labelRun.pressOver).
+func withSent(record []byte, at time.Time) []byte {
+	if at.IsZero() {
+		return record
+	}
+	out := bytes.NewBuffer(slices.Clone(bytes.TrimSuffix(record, []byte("}"))))
+	out.WriteString(`, "sent_ms": ` + strconv.FormatInt(at.UnixMilli(), 10) + "}")
 	return out.Bytes()
 }
 
