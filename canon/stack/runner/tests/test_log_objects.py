@@ -178,8 +178,11 @@ int main(void) {
             "['-lobjc', '-framework', 'Foundation'], [xl_obj])",
             run[run.index("xl_obj = log_objects(") :][:600],
         )
-        hosted = run.index("ht_objs.append(log_objects(")
-        self.assertLess(hosted, run.index("command('hosted-tree-link'"))
+        # and there it is linked in, in front of what starts threads while the library loads
+        self.assertIn("objs = [*more, obj]", run)
+        self.assertIn("'/bin/' + name, *objs, '-o', lib", run)
+        self.assertIn("ht_objs, ht_fw = [log_objects('hosted_log_objects.o'", run)
+        self.assertIn("FrostlineHostedTree.dylib', *ht_objs, '-o', ht_lib", run)
         source = (OBS / "log_objects.m").read_text()
         self.assertIn('getenv("FROSTLINE_LOG_OBJECTS")', source)
         self.assertLess(
