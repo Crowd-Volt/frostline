@@ -856,9 +856,14 @@ def _stamp(state_dir: Path) -> tuple[float, bool]:
     """(when the last pass ran, whether it left work)"""
     try:
         stamp = json.loads((state_dir / AUTO_STAMP).read_text())
-        return float(stamp.get('t') or 0), bool(stamp.get('more'))
+        return 0.0 if stamp.get('put_off') else float(stamp.get('t') or 0), bool(stamp.get('more'))
     except (OSError, ValueError, AttributeError, TypeError):
         return 0.0, False
+
+
+def put_off(state_dir: str | os.PathLike, why: str) -> None:
+    """a pass that cannot be made: the core starts none at each launch (retentionDue), but after the usual wait. It holds up no pass that can"""
+    _write_json(Path(state_dir) / AUTO_STAMP, {'t': time.time(), 'more': False, 'put_off': True, 'last': {'ran': False, 'error': why[:300]}})
 
 
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,

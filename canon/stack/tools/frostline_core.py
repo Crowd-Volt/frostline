@@ -2534,7 +2534,12 @@ def auto_gc(budget_s=20.0, force=False):
     Soak lab 6: 207 launches held 10.4 GiB of records in two hours, and the daily timer only removes records older than 7 days."""
     try:
         import frostline_gc as GC
-        sessions, pins = stored_sessions(), GC.pins(R)
+        try:
+            pins = GC.pins(R)
+        except GC.PinsUnreadable as e:
+            GC.put_off(R, str(e))
+            return {'ran': False, 'error': str(e)}
+        sessions = stored_sessions()
         protected, live, devices = GC.held_records(sessions), [], set()   # as `frostline gc` reads them
         for k, s in sessions.items():
             alive = s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
