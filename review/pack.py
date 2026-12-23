@@ -248,10 +248,13 @@ def flow_plan(text: str) -> list[dict] | None:
 
 
 def checkpoint_id(name: str, n, taken: list[str]) -> str:
-    """the id of the state a takeScreenshot step names: its file name as a slug, with the step number when the flow named it twice"""
-    cid = slug(Path(name).name)
-    if cid in taken:
-        cid = '%s-%s' % (cid[:40], n)
+    """the id of the state a takeScreenshot step names: its file name as a slug, with the step number when the flow named it twice (and a
+    number more when that is another state's name): an id has one state, or a page shows one of them and not the other"""
+    first = cid = slug(Path(name).name)
+    more = 1
+    while cid in taken:
+        cid = '%s-%s' % (first[:40], n) + ('-%d' % more if more > 1 else '')
+        more += 1
     return cid
 
 
