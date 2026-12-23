@@ -97,6 +97,7 @@ VERBS: dict[str, str | tuple[str, ...]] = {
     "device privacy": "drive",
     "device location": "drive",
     "device keyboard": "drive",
+    "device accessibility": "drive",
     "device media": "drive",
     "device shake": "drive",
     "device motion": "drive",

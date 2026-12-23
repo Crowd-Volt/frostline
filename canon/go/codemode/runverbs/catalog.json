@@ -38,6 +38,7 @@
   "device clipboard",
   "device push",
   "device keyboard",
+  "device accessibility",
   "device media",
   "device location",
   "device privacy",
@@ -351,6 +352,7 @@
   "app-add": "app add",
   "app-list": "app list",
   "app-remove": "app remove",
+  "device-accessibility": "device accessibility",
   "device-appearance": "device appearance",
   "device-ask": "device ask",
   "device-bluetooth": "device bluetooth",
@@ -462,6 +464,20 @@
     "install"
    ],
    "writes": true
+  },
+  "device-accessibility": {
+   "cli": [
+    "device",
+    "accessibility"
+   ],
+   "flags": {
+    "--contrast": "W",
+    "--reduce-motion": "W",
+    "--text-size": "W"
+   },
+   "min_pos": 0,
+   "pos": [],
+   "scope": "drive"
   },
   "device-appearance": {
    "cli": [

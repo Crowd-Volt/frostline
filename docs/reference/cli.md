@@ -311,39 +311,65 @@ Examples
   frostline device open-url 'myapp://fixture/list'
 
 Commands
-  list        devices, apps and time left
-  types       device models and screen sizes
-  rotate      turn the device
-  posture     fold or unfold a foldable device
-  pause       stop the device where it is
-  resume      start a paused device again
-  appearance  switch light or dark
-  open-url    open a URL on the device
-  clipboard   read or set the clipboard
-  push        deliver a simulated push notification
-  privacy     grant, revoke or reset a permission
-  location    set a location or a route
-  keyboard    use another app's keyboard
-  media       add photos, videos or contacts
-  shake       shake the device
-  motion      hold the device at an attitude, or move it, for the app's motion sensors
-  camera      show the app's camera a picture, a QR code or a test pattern
-  bluetooth   give the device a Bluetooth LE radio with virtual peripherals
-  conditions  slow the network or the CPU down, or cut the network
-  home        send the app to the background
-  foreground  bring the app back
-  lock        lock the device
-  unlock      unlock the device
-  hold        hold the device for a person
-  release     end a hold, answer the ask
-  ask         ask a person for help
-  spawn       run one simulator tool
-  trust       trust a root certificate
-  untrust     stop trusting a certificate
+  list           devices, apps and time left
+  types          device models and screen sizes
+  rotate         turn the device
+  posture        fold or unfold a foldable device
+  pause          stop the device where it is
+  resume         start a paused device again
+  appearance     switch light or dark
+  open-url       open a URL on the device
+  clipboard      read or set the clipboard
+  push           deliver a simulated push notification
+  privacy        grant, revoke or reset a permission
+  location       set a location or a route
+  keyboard       use another app's keyboard
+  accessibility  text size, contrast, less motion
+  media          add photos, videos or contacts
+  shake          shake the device
+  motion         hold the device at an attitude, or move it, for the app's motion sensors
+  camera         show the app's camera a picture, a QR code or a test pattern
+  bluetooth      give the device a Bluetooth LE radio with virtual peripherals
+  conditions     slow the network or the CPU down, or cut the network
+  home           send the app to the background
+  foreground     bring the app back
+  lock           lock the device
+  unlock         unlock the device
+  hold           hold the device for a person
+  release        end a hold, answer the ask
+  ask            ask a person for help
+  spawn          run one simulator tool
+  trust          trust a root certificate
+  untrust        stop trusting a certificate
 
 See also
   frostline up
   frostline status
+```
+
+#### `frostline device accessibility`
+
+```text
+Text size, contrast, less motion
+
+Usage
+  frostline device accessibility [flags]
+
+Examples
+  frostline device accessibility --text-size accessibility-extra-large
+  frostline device accessibility --contrast on --reduce-motion on
+  # as they are now
+  frostline device accessibility
+  # as on a new device
+  frostline device accessibility --text-size large --contrast off --reduce-motion off
+
+Flags
+  --text-size SIZE          the size of text: extra-small, small, medium, large (a new device),
+                            extra-large, extra-extra-large, extra-extra-extra-large, then
+                            accessibility-medium, -large, -extra-large, -extra-extra-large and
+                            -extra-extra-extra-large; the names xcrun simctl ui content_size takes
+  --contrast {on,off}       Increase Contrast
+  --reduce-motion {on,off}  Reduce Motion
 ```
 
 #### `frostline device appearance`
