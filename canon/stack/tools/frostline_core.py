@@ -6357,6 +6357,8 @@ def cmd_status_config():
 
 
 CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'
+CACHE_BUILD = 'frostline wait --for cache-ready   (starts the build, also beside running devices, and waits for it)'
+CACHE_REPORT = 'frostline report --out /tmp   (a bundle to send us: this should not happen)'   # two builds helped no launch: a third is no advice
 CACHE_TOOLS_REPAIR = 'frostline setup --runtime-tools --runtime-tools-dmg /path/to/runtime.dmg'
 CACHE_GC = 'frostline gc --yes   (drops the published shared cache whose view was built again), then frostline wait --for cache-ready'
 CACHE_WARNING_PREFIX = 'frostline: launching uncached ('
@@ -6539,6 +6541,56 @@ def _uncached_views():
         return {}
 
 
+def _cache_refusal(dc: dict[str, Any]) -> str:
+    """why a launch did not take the shared cache: of the one it wanted when there is one, else of the published one it tried to take over"""
+    return ' '.join(str((dc.get('carry') or {}).get('reason') or dc.get('reason') or 'its record gives no reason').split())[:300]
+
+
+def _refused_shared_cache() -> dict[str, Any] | None:
+    """The last ordinary launch on this kit when it was refused the published shared cache, {device, at, key, reason}, else None. Its word counts
+    until the generation it wanted is published after it, or a build for the ordinary phone succeeds after it: what a launch wants may have
+    changed since. `given_up`: two builds gave no launch a cache. Launches that need another view say nothing here: a test's (_uncached_views), and
+    one without the services (`--variant noservices`), whose view has no app bundles as folders. A launch is judged by its start, also when
+    it waited as a standby and was claimed later. MEASURED 12-23: `status`, `doctor` and
+    `wait --for cache-ready` said ready for a cache that not one of eight phones took."""
+    import frostline_runs as FRU
+    for x in sorted(stored_sessions().values(), key=lambda x: x.get('t_up') or 0, reverse=True):
+        if x.get('device') in (BG_DEVICE, LS_DEVICE) or x.get('xct') or x.get('supervisor_cli') != str(Path(CLI_FILE).resolve()):
+            continue
+        run = own_app_run(x)
+        r = (FRU.read_guest_json(run / 'result.json') if run else None) or {}
+        dc = r.get('dyld_cache') or {}
+        if not (r.get('resource_view') or {}).get('ls_bundle_dirs') or not dc.get('key') or 'CacheBusy' in str(dc.get('reason')):
+            continue
+        if dc.get('state') != 'not-admitted':
+            return None
+        with contextlib.suppress(OSError):
+            if (CFG.protected / 'dyld' / dc['key'] / 'receipt.json').stat().st_mtime > (x.get('t_up') or 0):
+                return None
+        rec = _bg_record()
+        if (not rec.get('variant') and _bg_record_is_current(rec) and (rec.get('finished') or 0) > (x.get('t_up') or 0)
+                and ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted'):
+            return None
+        return {'device': x.get('device'), 'at': x.get('t_up'), 'key': dc['key'], 'reason': _cache_refusal(dc),
+                **({'given_up': True} if _cache_given_up(dc['key']) else {})}
+    return None
+
+
+def _cache_given_up(key: str) -> bool:
+    """two builds of this generation on this kit gave no launch a cache: launches ask for no third"""
+    return _cache_tries(dict(_bg_record())).get(key, 0) >= 2
+
+
+def _cache_refused_next(refused: dict[str, Any]) -> str:
+    """the one command after a refused cache: what makes a cache possible here, a failed build's own fix, another build, or, when two did not
+    help, a report. Never a command that leads back here."""
+    if no := _cache_impossible():
+        return no[1]
+    rec = _bg_record()
+    other = CACHE_REPORT if refused.get('given_up') else CACHE_BUILD
+    return _cache_fix(rec, other) if rec.get('state') == 'failed' else other
+
+
 def _shared_cache_state(s=None):
     """Current admission and historical launch state, alongside background job status."""
     if not INSTALLED:
@@ -6548,7 +6600,7 @@ def _shared_cache_state(s=None):
         runs = [s] if s else []
         if not runs:
             for x in sorted(stored_sessions().values(), key=_session_touched, reverse=True):
-                if x.get('device') != BG_DEVICE and x.get('app_run'):
+                if x.get('device') not in (BG_DEVICE, LS_DEVICE) and x.get('app_run'):
                     runs = [x]
                     break
         dc = ((_launch_caches(own_app_run(runs[0])) or {}).get('dyld_cache') or {}) if runs else {}
@@ -6569,11 +6621,16 @@ def _shared_cache_state(s=None):
         if (miss := _uncached_views().get('xct')) is not None:   # the plain view's admission says nothing of XCUITest launches
             out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next='frostline test xctest PRODUCTS   (the next XCUITest launch tries again; its record keeps the reason)',
                        note='XCUITest and hosted-test launches run without the shared cache (%s)' % str(miss.get('reason'))[:200])
-        if out['background'] == 'failed':   # the build published its key, then failed: launches are cached, its passes did not run
+        if refused := _refused_shared_cache():
+            out.update(uncached=True, refused=refused, reason=refused['reason'], next=_cache_refused_next(refused), note=(
+                'two builds of the shared cache did not help: phones work, but each one starts slower and takes about four times the memory' if refused.get('given_up') else
+                'phones work, but each one starts slower and takes about four times the memory: a shared cache is there, and the last launch could not take it')
+                + f" ({refused['reason'][:200]})")
+        elif out['background'] == 'failed':   # the build published its key, then failed: launches are cached, its passes did not run
             out.update(reason=_cache_failure(rec), next=_cache_fix(rec))
             out['note'] = 'the shared cache is admitted, but its build failed (%s): its load-order and keyboard passes did not run' % out['reason']
     elif no := _cache_impossible():
-        out.update(background='failed', uncached=True, reason=no[0], note=f'launches run without the shared cache (slower, and about four times the memory): {no[0]}',
+        out.update(background='failed', uncached=True, reason=no[0], note=f'phones work, but each one starts slower and takes about four times the memory, without the shared cache: {no[0]}',
                    next=no[1])
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
@@ -6650,7 +6707,7 @@ def _background_state():
 def _cache_ready(sc):
     if sc.get('state') == 'lab route':
         return None
-    return bool(sc.get('admitted_key')) and not sc.get('uncached_views')
+    return bool(sc.get('admitted_key')) and not sc.get('uncached_views') and not sc.get('refused')
 
 WAIT_GRACE_S = 8.0   # how long `wait --for first-ui|ready` lets an `up` started beside it publish its session
 
@@ -13833,7 +13890,7 @@ def _launch_caches(app_run):
     dc = r.get('dyld_cache') or {}
     return {'custody': lc.get('cache'), 'custody_established': lc.get('custody_established'), 'view': vc.get('state'),
             'view_mounted': bool(vc.get('mount')),
-            'dyld_cache': {k: dc.get(k) for k in ('state', 'key', 'reason', 'generated', 'images')} if dc else None,
+            'dyld_cache': {k: dc.get(k) for k in ('state', 'key', 'reason', 'generated', 'images', 'carry')} if dc else None,
             'dyld_cache_build_s': (r.get('dyld_cache_generation') or {}).get('total_s')}
 
 
@@ -13953,7 +14010,7 @@ def cmd_prewarm(a):
         lease.release()
     out = {'ok': all(r['ok'] for r in rows), 'apps': rows, **({'box_turn': turn} if turn else {})}
     if getattr(a, 'cache', 'now') == 'later' and out['ok'] and INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off':
-        out['shared_cache'] = _cache_spawn(a.app[0], a.variant or '', why='setup')   # canon4.15
+        out['shared_cache'] = _cache_ask(a.app[0], a.variant or '', why='setup')   # canon4.15
     return out
 
 
@@ -14169,12 +14226,26 @@ def _cache_spawn(app, variant, why, reorder_only=False, ls_only=False, _after_re
             'cpus': _bg_cpus() if reorder_only or ls_only else cpu_text(_bg_build_cpus())}
 
 
+def _cache_tries(rec: dict[str, Any]) -> dict[str, int]:
+    """REC's builds per generation key that gave no launch a cache. They say something only about the kit and the place they were made with:
+    another kit, or the runtime and the views on one file system now, begins at zero. MEASURED 12-23: two failures from before a machine's
+    change of layout kept every later phone from asking for a cache that could now be built."""
+    where = {'kit': Path(os.path.realpath(str(CFG.home))).name, 'apart': bool(_cache_apart())}
+    if rec.get('tries_where') != where:
+        rec.update(tries={}, tries_where=where)
+    return rec.setdefault('tries', {})
+
+
 def _cache_lazy(s, a):
     """canon4.15: after an installed launch is ready: no generation matched this launch's view and none is being built ->
-    start the background build for that view (Settings, this launch's variant), at most twice per generation key."""
+    start the background build for that view (Settings, this launch's variant), until two of them gave no launch a cache."""
     if not INSTALLED or os.environ.get('FROSTLINE_DYLD_CACHE', 'on') == 'off':
         return None
     dc = (_launch_caches(own_app_run(s)) or {}).get('dyld_cache') or {}
+    if dc.get('state') == 'admitted' and dc.get('key') in (_bg_record().get('tries') or {}):   # it works: what failed before it is over
+        rec = _bg_record()
+        _cache_tries(rec).pop(dc['key'], None)
+        _bg_write(rec)
     if dc.get('state') != 'not-admitted' or not dc.get('key'):
         return None
     if s.get('xct') and _admitted_shared_cache():   # xct-dyld-cache: a plain build would admit at once and hold the cache lock
@@ -14186,8 +14257,19 @@ def _cache_lazy(s, a):
         return {'state': 'building', 'uncached': True, 'note': 'this launch ran without the shared cache (slower) while it builds'}
     # #2174: a member whose setup started no build has no app in its record: the runtime's Settings, as doctor promises
     app = rec.get('app') if rec.get('app') and Path(rec['app']).is_dir() else _runtime_settings_app()
-    if (rec.get('tries') or {}).get(dc['key'], 0) >= 2 or not app or not Path(app).is_dir():
+    if not app or not Path(app).is_dir():
         return None
+    tries, last = _cache_tries(rec), (rec.get('result') or {}).get('dyld_cache') or {}
+    built = rec.get('finished') or 0
+    if (last.get('key'), last.get('state')) == (dc['key'], 'admitted') and (s.get('t_up') or 0) > built and rec.get('built_for_nobody') != built and tries.get(dc['key'], 0) < 2:
+        rec['built_for_nobody'] = built   # each build once, however many phones started after it
+        tries[dc['key']] = tries.get(dc['key'], 0) + 1   # built, and the launch after it could not take it: no better than a failed one
+        _bg_write(rec)
+    if tries.get(dc['key'], 0) >= 2:
+        refused = {'key': dc['key'], 'reason': _cache_refusal(dc), 'given_up': True}
+        return {'state': 'uncached', 'uncached': True, 'next': _cache_refused_next(refused),
+                'note': 'two builds of the shared cache did not help: phones work, but each one starts slower and takes about four times the memory '
+                        f"({refused['reason']})"}
     return dict(_cache_spawn(str(app), s.get('variant') or '', why='no generation for key %s' % dc['key'][:12]), key=dc['key'][:12])
 
 
@@ -14206,13 +14288,15 @@ def cmd_warm_wait(a):
         raise Fail('usage', '_warm-wait --timeout must be a positive finite number of seconds')
     t0 = time.time()
     deadline = time.monotonic() + a.timeout
-    if _admitted_shared_cache():
+    if _admitted_shared_cache() and not _refused_shared_cache():
         return {'ok': True, 'state': 'done', 'dyld_cache': 'admitted', 'seconds': 0}
     problem = 'the shared cache is disabled (FROSTLINE_DYLD_CACHE=off)' if _cache_disabled() else _cache_tools_problem()
     if problem:
         return {'ok': False, 'state': 'failed', 'message': problem}
     if no := _cache_impossible():
         return {'ok': False, 'state': 'failed', 'message': no[0], 'next': no[1]}
+    if (refused := _refused_shared_cache()) and refused.get('given_up'):
+        return {'ok': False, 'state': 'failed', 'message': f"two builds of the shared cache did not help: {refused['reason']}", 'next': _cache_refused_next(refused)}
     if not (app := _runtime_settings_app()):
         return {'ok': False, 'state': 'failed', 'message': 'no derived runtime'}
     since = a.since or t0
@@ -14228,7 +14312,7 @@ def cmd_warm_wait(a):
     last = 0
     while (remaining := deadline - time.monotonic()) > 0:
         d = _bg_record()
-        if _admitted_shared_cache():
+        if _admitted_shared_cache() and not _refused_shared_cache():
             return {'ok': True, 'state': 'done', 'seconds': round(time.time() - t0, 1), 'dyld_cache': 'admitted',
                     'kick': kick}
         pid, started = d.get('pid'), d.get('started') or 0
@@ -14276,7 +14360,17 @@ def cmd_cache_kick(a):
 def _cache_kick_app(app):   # start a build (or queue it behind an order pass); a built generation admits at once and records it
     if not INSTALLED or os.environ.get('FROSTLINE_DYLD_CACHE', 'on') == 'off':
         return {'ok': True, 'skipped': 'shared cache off'}
-    return {'ok': True, 'shared_cache': _cache_spawn(app, _bg_record().get('variant') or '', why='setup (already set up)')}
+    # the ordinary phone's, never the last build's variant. MEASURED 12-23: a phone once started with `noservices` made every install after it
+    # build for a view no ordinary phone has: 2 minutes, "admitted", and every phone ran without it (2.0 GiB each)
+    return {'ok': True, 'shared_cache': _cache_ask(app, '', why='setup (already set up)')}
+
+
+def _cache_ask(app: str, variant: str, why: str) -> dict[str, Any]:
+    """setup's request for the shared cache. Where another one has no place, the one that is there and that launches take is the answer: a disk
+    that became full after the build takes nothing from the phones. Two disks do: no launch takes the one that is there any more."""
+    if not _cache_apart() and (full := _cache_no_room()) and _admitted_shared_cache() and not _refused_shared_cache():
+        return {'state': 'admitted', 'note': f'the shared cache is there; another has no place: {full}'}
+    return _cache_spawn(app, variant, why=why)
 
 
 def _after_down():
@@ -14532,8 +14626,8 @@ def cmd_cache_build(a):
             n = 0
         if n or lost:
             rec['core_lost'] = dict(lost, **({kit: n} if n else {}))
-        if dc.get('key') and not stopped and not 0 < n <= CORE_LOST_RETRIES:   # lab 4 t95: a stopped build is no try
-            tries = rec.setdefault('tries', {})
+        if dc.get('key') and not ok and not stopped and not 0 < n <= CORE_LOST_RETRIES:   # lab 4 t95: a stopped build is no try
+            tries = _cache_tries(rec)   # one that was admitted counts only when no launch can take it (_cache_lazy)
             tries[dc['key']] = tries.get(dc['key'], 0) + 1
         if silent and not ok:
             reason = 'frostline-core did not answer for %d s during this build; warm-up %s was %s. %s' % (SS.RESUME_WAIT_S, name, 'taken down' if down_exit == 0 else 'not taken down (its `down` failed): it ends by itself within its 23 minutes', reason or '')

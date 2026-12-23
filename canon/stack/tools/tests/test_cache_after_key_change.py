@@ -3,6 +3,7 @@ launches take turns on a team box instead of running past the launch bound toget
 
 import argparse
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -78,8 +79,11 @@ class UpStartsTheBuild(unittest.TestCase):
         (self.root / "bgcache.json").write_text(json.dumps({"app": str(own)}))
         F._cache_lazy({}, None)
         self.assertEqual(self.spawned[0][0], str(own))
-        (self.root / "bgcache.json").write_text(json.dumps({"tries": {KEY: 2}}))
-        self.assertIsNone(F._cache_lazy({}, None))
+        here = {"kit": Path(os.path.realpath(str(F.CFG.home))).name, "apart": False}
+        (self.root / "bgcache.json").write_text(
+            json.dumps({"tries": {KEY: 2}, "tries_where": here})
+        )
+        self.assertEqual((F._cache_lazy({}, None) or {})["state"], "uncached")
         self.assertEqual(len(self.spawned), 1)
 
     def test_no_runtime_no_build(self) -> None:
@@ -185,6 +189,18 @@ class SetupTakesTurns(unittest.TestCase):
         )
         self.assertEqual(self.events, ["launch held=0", "build"])
         self.assertFalse(out["box_turn"]["taken"])
+
+    def test_a_disk_without_room_for_another_keeps_the_cache_it_has(self) -> None:
+        with mock.patch.multiple(
+            F,
+            _cache_apart=lambda: None,
+            _cache_no_room=lambda: "no room",
+            _admitted_shared_cache=lambda: "c" * 64,
+            _refused_shared_cache=lambda: None,
+        ):
+            out = self.prewarm(FakeLease(answer=None))
+        self.assertEqual(self.events, ["launch held=0"])
+        self.assertEqual(out["shared_cache"]["state"], "admitted")
 
     def test_a_personal_box_or_no_service_has_no_turn(self) -> None:
         out = self.prewarm(FakeLease(answer=None))

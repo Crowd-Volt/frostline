@@ -1758,6 +1758,29 @@ def _machine_was() -> str:
     return f"the machine was {'busy' if load > 0.75 * cpus else 'calm'} (load {load:.1f} on {cpus} CPUs)"   # 0.75: ORDER_LOAD_MAX
 
 
+def cache_asked(out: dict[str, Any], layer: str | Path) -> str:
+    """asks for the shared cache without a first start (there was no place for one), and says whether it is being built"""
+    out['shared_cache'] = asked = kick_shared_cache(layer)
+    return {'building': 'the shared cache is being built', 'queued': 'the shared cache is being built', 'admitted': 'the shared cache is there',
+            'unknown': 'it is not known whether the shared cache is being built'}.get(str(asked.get('state')), 'the shared cache is NOT being built')
+
+
+def cache_lines(asked: dict[str, Any] | None) -> list[str]:
+    """setup's last lines when no shared cache is being built: what that means for the person, why, and each command alone on a line. [] when one is, or
+    the first start itself had it built, or the person switched it off. No line begins with `Next:`: the installer keeps those for its log."""
+    if asked is None or asked.get('state') in ('building', 'queued', 'admitted') or 'skipped' in asked:
+        return []
+    why = asked.get('note') or asked.get('error') or 'no answer'
+    first, _, then = str(asked.get('next') or 'frostline wait --for cache-ready').partition(', then ')
+    steps = [step.partition('   (')[0] for step in (first, then) if step.startswith('frostline ')]   # a command without its remark
+    remark = first.partition('   (')[2].removesuffix(')')
+    means = ('  Phones work here, but each one starts slower and takes about four times the memory until the shared cache is there.' if asked.get('state') == 'unknown' else
+             "  Phones work here, but each one starts slower and takes about four times the memory: the shared cache, one prepared copy of iOS's code for "
+             'all phones, is missing.')
+    change = f'  To change it, {first}' + (', then:' if steps else '') if not first.startswith('frostline ') else f'  To change it ({remark}):' if remark else '  To change it:'
+    return [means, f'  Why: {why}', change, *(f'    {step}' for step in steps)]
+
+
 @contextlib.contextmanager
 def overheard(tell: Callable[[str], None]) -> Generator[tuple[list[str], int]]:
     """A command's error output while it runs: `tell` hears each line as it comes, the list has them all after the block."""
@@ -1865,9 +1888,13 @@ def prewarm(a, ui, layer):
                 except OSError:
                     pass
         elif r.get('error') == 'busy':
-            stg.warn(f'{slow}; the second try found another session running' if slow else 'skipped: another session is running')
+            asked = cache_asked(out, layer)
+            stg.warn((f'{slow}; the second try found another session running' if slow else 'skipped: another session is running') + '; ' + asked)
         elif isinstance(first, dict) and first.get('error') in NOT_THE_KITS:
-            stg.warn(f"no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:450])
+            # MEASURED 12-23: `status` advised `frostline setup` for a missing shared cache; beside three phones it ended after 31 s, exit 0,
+            # and had asked for none. The build is a device of its own and needs no empty machine
+            asked = cache_asked(out, layer)
+            stg.warn(f"{asked}; no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:600])
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
             first_start_failed(f"iOS did not reach the home screen: {first['refused']}")
             stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))
@@ -2523,9 +2550,12 @@ def kick_shared_cache(layer):
     try:
         p = subprocess.run([sys.executable, '-B', str(Path(home) / 'stack/tools/frostline.py'), '_cache-kick', '--app', str(app)],
                            capture_output=True, text=True, env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=60)
-        return json.loads(p.stdout.strip().splitlines()[-1]).get('shared_cache')
+        said = json.loads(p.stdout.strip().splitlines()[-1])
+        return said.get('shared_cache') or {k: said[k] for k in ('skipped',) if k in said} or {'error': said.get('message') or 'no answer'}
+    except subprocess.TimeoutExpired:
+        return {'state': 'unknown', 'note': 'the machine did not answer within 60 s; it is not known whether the build started'}
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
-        return {'error': repr(e)[:200]}
+        return {'state': 'unknown', 'note': 'the request got no answer; it is not known whether the build started', 'detail': repr(e)[:200]}
 
 
 # How root copies a runtime folder it is given: links as links, times and hard links kept; owner, group, xattrs, ACLs and file
@@ -2986,12 +3016,16 @@ def main(argv=None):
             res['shared_cache'] = kick_shared_cache(prov.get('path') or str(layer_dir(cache, key)))   # canon4.24 (lab 3 v52)
         res['seconds'] = round(ui.elapsed(), 1)
         res['log'] = ui.log_path
-        shot = (res['prewarm'] or {}).get('screenshot')
+        prewarmed: dict[str, Any] = res['prewarm'] or {}
+        shot = prewarmed.get('screenshot')
+        uncached = cache_lines(res.get('shared_cache') or prewarmed.get('shared_cache'))
         if prov.get('already'):
             first = res['prewarm'] or {'skipped': 1}
             up = first.get('up')
-            human = ['%s iOS %s is %s%s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'set up', '. Nothing to do.' if first.get('skipped') else
+            human = ['%s iOS %s is %s%s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'set up',
+                                            ('.' if uncached else '. Nothing to do.') if first.get('skipped') else
                                             ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up')]
+            human += uncached
             human += [] if partial else ['  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
         else:
             human = ['', '%s iOS %s is %s  %s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'ready',
@@ -3000,6 +3034,7 @@ def main(argv=None):
             human += [f"  runtime: {prov['route']}"] if prov.get('route') else []
             if shot:
                 human.append('  First screen: %s' % shot)
+            human += uncached
             human += [] if partial else [
                 '', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
                 '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]

@@ -11,6 +11,7 @@ from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_bgbuild as bgbuild  # noqa: E402
 import frostline_errors as ERR  # noqa: E402
 import frostline_setup as FS  # noqa: E402
 
@@ -61,6 +62,8 @@ class PrewarmKits(unittest.TestCase):
         os.environ['FROSTLINE_SETUP_PREWARM_PER_KIT'] = '0'
         self.assertEqual(FS._prewarm_kits(), (None, []))
 
+    asked: dict[str, Any] = {'state': 'building'}   # what becomes of the request for the shared cache
+
     def first_start(self, *answers: dict[str, Any], load: float = 0.0, meanwhile: str = '') -> tuple[dict[str, Any], str]:
         """setup's first start with these ANSWERS from `frostline prewarm`, all of them asked for, each after it wrote MEANWHILE on its
         error output -> (the marker after it, what the person reads)"""
@@ -76,7 +79,7 @@ class PrewarmKits(unittest.TestCase):
             os.write(stderr, meanwhile.encode())
             return subprocess.CompletedProcess([], 0, json.dumps(next(done)) + '\n')
 
-        with (mock.patch.object(FS.subprocess, 'run', side_effect=prewarm) as run,
+        with (mock.patch.object(FS.subprocess, 'run', side_effect=prewarm) as run, mock.patch.object(FS, 'kick_shared_cache', return_value=self.asked) as self.kick,
               mock.patch.object(FS.os, 'getloadavg', return_value=(0.0, load, 0.0)), mock.patch.object(FS.os, 'cpu_count', return_value=8)):
             self.answer = FS.prewarm(SimpleNamespace(no_prewarm=False), ui, layer)
         self.assertEqual(run.call_count, len(answers))
@@ -93,8 +96,58 @@ class PrewarmKits(unittest.TestCase):
                 after, said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': kind, 'message': 'why it was'}]})
                 self.assertEqual(after, {**before, 'failed': {'kit': 'r7', 'why': 'iOS did not reach the home screen: why it was'}} if noted else before)
                 self.assertIn('why it was', said)
+                self.assertEqual(self.kick.call_count, not noted)   # no place for this start: the shared cache is asked for without it
         after, said = self.first_start({'ok': False, 'error': 'busy', 'message': 'A session is live'})
         self.assertIn('another session is running', said)
+        self.assertEqual(self.kick.call_count, 1)
+        self.first_start({'ok': True, 'apps': [{'ok': True}], 'shared_cache': {'state': 'building'}})
+        self.assertEqual(self.kick.call_count, 0)   # a start that worked has asked for it itself
+
+    def test_setup_says_what_became_of_the_shared_cache_without_a_first_start(self) -> None:
+        """MEASURED 12-23: beside three phones `setup` ended with exit 0, had asked for no cache, and said nothing about it"""
+        for self.asked, words in (({'state': 'queued'}, 'the shared cache is being built'), ({'state': 'admitted'}, 'the shared cache is there'),
+                                  ({'state': 'unavailable', 'note': 'two file systems'}, 'the shared cache is NOT being built'),
+                                  ({'state': 'unknown'}, 'it is not known whether the shared cache is being built'),
+                                  ({'error': 'the core is gone'}, 'the shared cache is NOT being built')):
+            for answer in ({'ok': False, 'error': 'busy', 'message': 'm'}, {'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'm' * 400}]}):
+                with self.subTest(words, answer=answer):
+                    self.marker.write_text('{}')
+                    self.assertIn(words, self.first_start(answer)[1])
+
+    def test_the_last_lines_say_what_a_missing_shared_cache_means_and_the_one_command(self) -> None:
+        for quiet in (None, {'state': 'building'}, {'state': 'queued'}, {'state': 'admitted'}, {'skipped': 'shared cache off'}):
+            self.assertEqual(FS.cache_lines(quiet), [])
+        for asked, why, change in (
+                ({'state': 'unavailable', 'note': 'no room', 'next': bgbuild.make_room(10)}, 'no room',
+                 ['  To change it (lists the oldest run records that can go, and how to delete them):', '    frostline gc --free-to 14', '    frostline wait --for cache-ready']),
+                ({'state': 'unavailable', 'note': 'two', 'next': bgbuild.ONE_FILE_SYSTEM}, 'two',
+                 ['  To change it, put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system), then:',
+                  '    frostline wait --for cache-ready']),
+                ({'state': 'unavailable', 'note': 'x', 'next': 'ask the owner'}, 'x', ['  To change it, ask the owner']),
+                ({'state': 'unknown', 'note': 'no answer in 60 s'}, 'no answer in 60 s', ['  To change it:', '    frostline wait --for cache-ready']),
+                ({'error': 'the core is gone'}, 'the core is gone', ['  To change it:', '    frostline wait --for cache-ready'])):
+            means, because, *rest = FS.cache_lines(asked)
+            self.assertIn('Phones work here', means)
+            self.assertIn('about four times the memory', means)
+            self.assertEqual((because, rest), ('  Why: ' + why, change))   # the command alone on its line, whole
+            self.assertEqual('is missing' in means, asked.get('state') != 'unknown')
+            self.assertNotIn('  Next:', means + because + str(rest))   # install.sh hints_to_log would keep it from the person
+            self.assertNotIn('--yes', str(rest))   # that deletes without a question
+
+    def test_the_request_answers_what_it_heard(self) -> None:
+        layer = Path(self.tmp.name, 'layer')
+        app = layer / 'RuntimeRoot/Applications' / FS.PROBES[0]
+        app.mkdir(parents=True)
+        (app / 'Info.plist').touch()
+        for answer, heard in (({'ok': True, 'shared_cache': {'state': 'building'}}, {'state': 'building'}), ({'ok': True, 'skipped': 'shared cache off'}, {'skipped': 'shared cache off'}),
+                              ({'ok': False, 'message': 'the core is gone'}, {'error': 'the core is gone'}), ({}, {'error': 'no answer'})):
+            with mock.patch.object(FS.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '')):
+                self.assertEqual(FS.kick_shared_cache(layer), heard)
+        for failure, words in ((subprocess.TimeoutExpired('x', 60), 'did not answer within 60 s'), (OSError('x'), 'got no answer')):
+            with mock.patch.object(FS.subprocess, 'run', side_effect=failure):
+                heard = FS.kick_shared_cache(layer)
+            self.assertEqual(heard['state'], 'unknown')
+            self.assertIn(words + '; it is not known whether the build started', heard['note'])   # not a Python error
 
     def test_a_persons_phone_that_was_first_checks_the_kit(self) -> None:
         """An `up` that waited for the update gets in before setup's own first start: the update ended without a word on the new kit"""
