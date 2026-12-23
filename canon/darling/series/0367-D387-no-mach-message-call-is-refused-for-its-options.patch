@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 09:01:29 +0000
+Subject: [PATCH] fix(emulation): no Mach message call is refused for its
+ options (D387)
+
+What: mach_msg2 takes every option word. The bits user space may not pass are cleared by the server, as XNU clears them
+(ipc_current_msg_options, osfmk/ipc/ipc_policy.c); the ones it keeps have XNU's own code behind them. MACH_RCV_SYNC_WAIT on a
+receive takes the port to boost from the header's remote port, as mach_msg2_trap does. What is still refused (auxiliary data
+over 128 bytes, a voucher that is neither copied nor moved, a destination that cannot be looked up) is said once per process and
+option word: "darling: mach-msg2-refused options=0x..." and frostline-limit-hit name=mach-msg2-refused.
+A header in memory that differs from the arguments is refused as before, without that line (MACH_SEND_INVALID_HEADER).
+
+Why: a list of the options known so far was admitted and everything else answered with MACH_SEND_INVALID_OPTIONS. Two callers
+of iOS 26.5 were outside it:
+- libdispatch, when a message does not fit. It takes messages in with a kevent call that has 32 KB of room; one that does not fit
+  is announced with its size and stays queued, and libdispatch receives it alone with mach_msg2, asking for a trailer and, for the
+  answer to an XPC message, for strict replies (_dispatch_kevent_mach_msg_drain, libdispatch src/event/event_kevent.c). Refused,
+  it drops the event and does not ask again, so the answer was lost for good. Any program that gets XPC answers of more than 32 KB
+  at once could meet it; HTTPS calls made together right after an app's start did, because the certificate check answers with up to 7 KB.
+  This mends lost answers only: calls that all stand still behind one connection that is not answered are another change.
+- IOKit, whose calls to the kernel say so (MACH64_SEND_KOBJECT_CALL). They are sent now, and get MACH_SEND_INVALID_DEST where no such
+  service runs.
+
+A trailer is counted in the room (ipc_mqueue_receive_on_thread) and written (ipc_kmsg_add_trailer) by the server as for mach_msg.
+Strict replies change nothing at a receive while enforce_strict_reply is off, its default in XNU and here.
+
+Evidence: guest probe mach_msg2_large_receive, and the pull request.
+
+Origin: written for this tree.
+---
+ .../duct-tape/xnu/osfmk/ipc/mach_msg.c        |  7 +--
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 59 ++++++++++++-------
+ 2 files changed, 39 insertions(+), 27 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+index a3397f8..cd9dd5b 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -930,11 +930,8 @@ mach_msg_fetch_filter_policy(
+ /* Bounded auxiliary-vector send. Contract: modern XNU f6217f891ac0,
+  * ipc_kmsg_get_from_user()/ipc_kmsg_put_to_user()/filt_machportprocess(). */
+ mach_msg_return_t mach_msg_send_aux(struct mach_msg_send_aux_args *args) {
+-    mach_msg_option_t option=args->option;
+-    const mach_msg_option_t allowed=MACH_SEND_MSG|MACH_SEND_TIMEOUT|MACH_SEND_INTERRUPT|
+-        MACH_SEND_OVERRIDE|MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE|
+-        MACH_SEND_NOTIFY;   /* L3 0188: XNU MACH_SEND_USER; ipc_kmsg_copyin below arms send-possible as the legacy trap does */
+-    if (!(option&MACH_SEND_MSG) || (option&~allowed) || args->aux_size>128)
++    mach_msg_option_t option=args->option&MACH_MSG_OPTION_USER; /* D387: as mach_msg_overwrite_internal; nothing is refused */
++    if (!(option&MACH_SEND_MSG) || args->aux_size>128)
+         return (mach_msg_return_t)0x10000013;
+     if (args->aux_size<8)return (mach_msg_return_t)0x10000018;
+     ipc_kmsg_t kmsg;ipc_space_t space=current_space();vm_map_t map=current_map();
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 072561a..2095f19 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1793,25 +1793,40 @@ static int msg2_copyin(void *local, const void *remote, unsigned long bytes)
+     return __linux_syscall(__NR_process_vm_readv,pid,&a,1,&b,1,0)==(long)bytes;
+ }
+ 
++/* D387: a refused call may be a lost message (libdispatch does not ask twice), so it is said, once per process and option word
++ * (the first 16 words): the word, a size and the process, nothing of the message. */
++static mach_msg_return_t msg2_refused(uint64_t options, uint32_t size)
++{
++    static uint64_t said[16]; /* ~options, so that 0 is an empty place */
++    static unsigned long long words;
++    for (unsigned i=0;i<sizeof(said)/sizeof(said[0]);i++) {
++        uint64_t there=0;
++        if (__atomic_compare_exchange_n(&said[i],&there,~options,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) {
++            __simple_fprintf(2,"darling: mach-msg2-refused options=0x%llx size=%u\n",(unsigned long long)options,size);
++            __frostline_limit_hit("mach-msg2-refused",options,0,"none","refused",__atomic_add_fetch(&words,1,__ATOMIC_RELAXED));
++            break;
++        }
++        if (there==~options) break;
++    }
++    return MSG2_INVALID_OPTIONS;
++}
++
+ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options,
+     uint64_t bits_size, uint64_t remote_local, uint64_t voucher_id,
+     uint64_t descriptors_receive, uint64_t receive_priority, uint64_t timeout)
+ {
+-    const uint64_t low_allowed=MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|
+-        MACH_RCV_TIMEOUT|MACH_SEND_INTERRUPT|MACH_RCV_INTERRUPT|MACH_RCV_LARGE|
+-        MACH_RCV_LARGE_IDENTITY|MACH_SEND_OVERRIDE|MACH_RCV_VOUCHER|
+-        MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE|
+-        /* L3 0188: MACH_SEND_NOTIFY (arm send-possible) is in XNU MACH_SEND_USER; libdispatch sets it on every
+-         * manager-queue send (_dispatch_mach_msg_send). The backend honours it in ipc_kmsg_copyin
+-         * (ipc_port_request_sparm on a full queue, otherwise MACH_SEND_ALWAYS). */
+-        MACH_SEND_NOTIFY;
+-    const uint64_t allowed=low_allowed|MSG2_VECTOR|MSG2_MQ_CALL;
+-    if ((options & ~allowed) || !(options & (MACH_SEND_MSG|MACH_RCV_MSG)) ||
+-        timeout > UINT32_MAX) return MSG2_INVALID_OPTIONS;
+-    /* Only send-side strict/synchronous operations are admitted here. The
+-     * server applies reply-port policy and SRP turnstile linkage. */
+-    if ((options&(MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE)) &&
+-        (!(options&MACH_SEND_MSG) || (options&MACH_RCV_MSG))) return MSG2_INVALID_OPTIONS;
++    /* D387: no call is refused for its options. XNU clears the bits user space may not pass (ipc_current_msg_options,
++     * osfmk/ipc/ipc_policy.c); here the server does (MACH_MSG_OPTION_USER in mach_msg_overwrite_internal and mach_msg_send_aux),
++     * and the bits it keeps have XNU's own code behind them. The upper half says what kind of port a caller expects. XNU does not
++     * hold a simulator to that; only the vector and the queue bit mean something here. */
++    if (!(options&(MACH_SEND_MSG|MACH_RCV_MSG))) return MACH_MSG_SUCCESS;
++    mach_port_name_t priority=receive_priority>>32;
++    if (options&MACH_RCV_SYNC_WAIT) {
++        /* mach_msg2_trap: the port whose owner a waiting receive boosts is the header's remote port. The server has one argument
++         * for it and for the priority of a send, so a call that also sends goes without the boost. */
++        if (options&MACH_SEND_MSG) options&=~(uint64_t)MACH_RCV_SYNC_WAIT;
++        else priority=(mach_port_name_t)remote_local;
++    }
+     uint64_t aux_send_addr=0;uint32_t aux_send_size=0;
+     uint64_t aux_receive_addr=0;
+     uint32_t aux_receive_size=0;
+@@ -1838,7 +1853,7 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+         }
+         if(sn>1 && v[1].send_size) {
+             if(v[1].send_size<8)return (mach_msg_return_t)0x10000018;
+-            if(v[1].send_size>128)return MSG2_INVALID_OPTIONS;
++            if(v[1].send_size>128)return msg2_refused(options,v[1].send_size);
+             if(!v[1].data || v[1].data>UINT64_MAX-v[1].send_size)return MACH_SEND_INVALID_DATA;
+             aux_send_addr=v[1].data;aux_send_size=v[1].send_size;
+         }
+@@ -1875,7 +1890,7 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+             unsigned kind=~0U, opaque_address=0;
+             kern_return_t kr=mach_port_kernel_object(mach_task_self(),header.msgh_remote_port,&kind,&opaque_address);
+             if(kr==KERN_INVALID_NAME || kr==KERN_INVALID_RIGHT)return MACH_SEND_INVALID_DEST;
+-            if(kr!=KERN_SUCCESS)return MSG2_INVALID_OPTIONS;
++            if(kr!=KERN_SUCCESS)return msg2_refused(options,send_size);
+             /* A regular (non-queue) port is a valid destination for the
+              * ordinary send path; MQ_CALL is only a hint. */
+             if(kind!=0)options&=~MSG2_MQ_CALL;
+@@ -1883,7 +1898,7 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+         if (header.msgh_voucher_port || MACH_MSGH_BITS_VOUCHER(header.msgh_bits)) {
+             mach_msg_type_name_t disposition=MACH_MSGH_BITS_VOUCHER(header.msgh_bits);
+             if(!header.msgh_voucher_port ||
+-               (disposition!=MACH_MSG_TYPE_COPY_SEND && disposition!=MACH_MSG_TYPE_MOVE_SEND))return MSG2_INVALID_OPTIONS;
++               (disposition!=MACH_MSG_TYPE_COPY_SEND && disposition!=MACH_MSG_TYPE_MOVE_SEND))return msg2_refused(options,send_size);
+             /* Preserve voucher bytes/rights. Existing server preprocessing
+              * creates a task-bound value; redemption remains owner checked.
+              * A queue's receive right may legitimately be in transit. */
+@@ -1895,8 +1910,8 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+         }
+         if (count!=(uint32_t)descriptors_receive) return MACH_SEND_INVALID_HEADER;
+     }
+-    /* Receive-side strict modes, trailers and new policy classes not enumerated
+-     * above remain refused, not silently discarded. */
++    /* D387: no option bit is refused at a receive. The server clears the bits
++     * user space may not pass, as XNU does, and has XNU's code for the rest. */
+     mach_msg_return_t mr;
+     mach_msg_option_t legacy=(mach_msg_option_t)options;
+ retry_msg2:
+@@ -1905,7 +1920,7 @@ retry_msg2:
+     if (aux_send_size && (legacy&MACH_SEND_MSG)) {
+         int result=dserver_rpc_mach_msg_send_aux((uint64_t)(uintptr_t)send,legacy&~(MACH_RCV_MSG|
+             MACH_RCV_TIMEOUT|MACH_RCV_INTERRUPT|MACH_RCV_LARGE|MACH_RCV_LARGE_IDENTITY|MACH_RCV_VOUCHER),
+-            send_size,(uint32_t)timeout,(uint32_t)(receive_priority>>32),aux_send_addr,aux_send_size);
++            send_size,(uint32_t)timeout,priority,aux_send_addr,aux_send_size);
+         if (result==-LINUX_EINTR) mr=MACH_SEND_INTERRUPTED;
+         else if (result<0) {__simple_printf("aux Mach send RPC failed: %d\n",result);__simple_abort();}
+         else mr=(mach_msg_return_t)result;
+@@ -1918,7 +1933,7 @@ retry_msg2:
+         mach_msg_option_t call_options=invalid_receive?legacy&~MACH_RCV_MSG:legacy;
+         mr=mach_msg_overwrite_with_vector(send,call_options,
+             send_size,receive_size,(mach_port_name_t)(descriptors_receive>>32),
+-            (mach_msg_timeout_t)timeout,(mach_port_name_t)(receive_priority>>32),
++            (mach_msg_timeout_t)timeout,priority,
+             receive,(options&MSG2_VECTOR) && (call_options&MACH_RCV_MSG),
+             aux_receive_addr,aux_receive_size);
+         if (mr==MACH_MSG_SUCCESS && invalid_receive)

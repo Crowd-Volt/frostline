@@ -812,6 +812,8 @@ LIMITS = {
     'unit-memory': ('canon', 'memory of the whole device (#12)', 'the device hit its memory budget: something was killed'),
     'app-address-space': ('canon', 'address space of the app (#10)', 'a large mapping was refused'),
     'app-descriptors': ('canon', 'open descriptors of the app (#20)', 'open, socket or thread creation fails with "too many open files"'),
+    'mach-msg2-refused': ('lab 3', 'kinds of Mach message calls the core refused, one per option word, not one per call (the native log line mach-msg2-refused has the word in hex)',
+                          'the caller got an error where iOS serves it: a message may be lost, and whoever waits for it waits on'),
     'guest-confinement-setup': ('lab 3', 'confinement setup of a process DisplayHost starts (the nested Landlock domain; proc names the '
                                 'program, value the Linux error)', 'that process was not started: the app stops the launch; a hosted '
                                 'job\'s services answer "no such service" for the rest of the launch, so its callers get an error at once'),
