@@ -176,6 +176,15 @@ frostline --device my-device rn up MyApp --forward 3000 --wait-for "Home"
 creates the device. A backend that is already on your private network or the internet needs no `--forward`; the device
 reaches those hosts itself.
 
+An app that must ask for `localhost:3000` itself, because its address is built in, gets the machine's port there too:
+
+```sh
+frostline --device my-device net forward 3000 --localhost      # where the backend runs: on the box, or on your laptop
+frostline --device my-device net forward 3000 --end            # end it
+```
+
+Start it when the device is up, or at most two minutes before. Leave out `--forward 3000` then: a device takes each port once.
+
 Before it touches the device, `rn up` checks that Metro and every `--forward` port answer on `127.0.0.1`. If one does not, it
 stops and names the port. It carries only your own servers: the listener must belong to your account, or be a port that
 Docker publishes. On a shared machine, a published port can belong to another account's container.

@@ -5987,7 +5987,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "==SUPPRESS==",
+     "help": "the running app reaches it at its own localhost:PORT too",
      "metavar": null,
      "const": true,
      "reach": "none"
