@@ -94,6 +94,14 @@ func metroAt(ctx context.Context, port int) (root string, answers bool) {
 func servedAt(ctx context.Context, port int) (root string, what served) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	_ = sampler.Until(ctx, sampler.ForeignServer, metroProbe, func(ctx context.Context) (bool, error) {
+		root, what = askPort(ctx, port)
+		return what != silence, nil // a Metro that is ending takes a connection and drops it
+	})
+	return root, what
+}
+
+func askPort(ctx context.Context, port int) (root string, what served) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(loopbackHost, strconv.Itoa(port))+"/status", http.NoBody)
 	if err != nil {
 		return "", nothing
@@ -103,6 +111,8 @@ func servedAt(ctx context.Context, port int) (root string, what served) {
 	switch {
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "", nothing
+	case err != nil && strings.Contains(err.Error(), "malformed HTTP"):
+		return "", stranger
 	case err != nil:
 		return "", silence
 	}
@@ -326,20 +336,33 @@ func metroGone(ctx context.Context, port int, project string) string {
 // appAskWait is how long Expo Go has, once it is up, to ask Metro for the project's JavaScript. A variable so a test can lower it.
 var appAskWait = time.Minute
 
-// asked says whether Expo Go came for the project's JavaScript. An app of the caller's own may have a first screen that is not
-// React Native's, so it is not asked of one.
-func (s *session) asked(ctx context.Context, o *Options) bool {
-	if o.Project == "" || metroGone(ctx, o.Port, o.Project) != "" { // no reason to wait: trouble says what is wrong
-		return true
+// appAsked is what the app asked Metro for, once Expo Go has come for the project's JavaScript, has got an error instead, or had its
+// time.
+func (s *session) appAsked(ctx context.Context, o *Options) map[string]any {
+	if o.Project != "" && metroGone(ctx, o.Port, o.Project) == "" {
+		bounded, cancel := context.WithTimeout(ctx, appAskWait)
+		defer cancel()
+		s.front.BundleAsked(bounded)
 	}
-	bounded, cancel := context.WithTimeout(ctx, appAskWait)
-	defer cancel()
-	return s.front.BundleAsked(bounded) || ctx.Err() != nil
+	app, _ := s.front.Status()["app"].(map[string]any)
+	return app
+}
+
+// notShown says why Expo Go shows nothing of the project, from what it asked Metro for; "" when it came for its JavaScript.
+func notShown(app map[string]any) string {
+	if bundle, _ := app["bundle"].(map[string]any); bundle != nil {
+		return ""
+	}
+	if manifest, _ := app["manifest"].(map[string]any); text(manifest, "state") == "failed" {
+		return "Expo Go asked Metro for this project and got an error, so nothing of the project shows. " + cut(strings.Join(strings.Fields(text(manifest, "error")), " "), 400)
+	}
+	return "Expo Go has not asked Metro for this project's JavaScript, so nothing of the project shows"
 }
 
 // trouble says why nothing of the project shows, or no edit will, though the app is up: nil when nothing is wrong. The session is
-// kept, so what is there can be looked at. metroLog is "" for a Metro of the caller's own.
-func (e *Env) trouble(ctx context.Context, o *Options, project, metroLog string, asked bool) map[string]any {
+// kept, so what is there can be looked at. app is what the app asked Metro for; metroLog is "" for a Metro of the caller's own. An app
+// of the caller's own may have a first screen that is not React Native's, so only Expo Go must have asked.
+func (e *Env) trouble(ctx context.Context, o *Options, project, metroLog string, app map[string]any) map[string]any {
 	gone := ""
 	if o.Host == loopbackHost {
 		gone = metroGone(ctx, o.Port, project)
@@ -351,12 +374,12 @@ func (e *Env) trouble(ctx context.Context, o *Options, project, metroLog string,
 	case gone != "":
 		return map[string]any{"error": "no-metro", "message": gone,
 			"next": "start your packager again on port " + strconv.Itoa(o.Port) + "; the app connects to it by itself (or frostline rn reload)"}
-	case !asked:
+	}
+	if why := notShown(app); project != "" && why != "" {
 		if metroLog != "" {
 			again = "Metro's output is in " + metroLog + ". To start over: " + again
 		}
-		return map[string]any{"error": "not-ready", "message": "Expo Go has not asked Metro for this project's JavaScript, so nothing of the project shows",
-			"next": "frostline look says what the phone shows instead. " + again}
+		return map[string]any{"error": "not-ready", "message": why, "next": "frostline look says what the phone shows instead. " + again}
 	}
 	return nil
 }

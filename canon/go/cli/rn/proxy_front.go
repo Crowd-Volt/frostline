@@ -307,7 +307,8 @@ func (f *Front) WaitBundle(ctx context.Context, since float64) (Answer, bool) {
 	}
 }
 
-// BundleAsked says whether the app has asked for a bundle, waiting for a first request until ctx ends.
+// BundleAsked says whether the app has asked for a bundle, waiting for a first request until ctx ends, or until the app did not get
+// the manifest it asks for first: it then shows that error and asks for nothing more.
 func (f *Front) BundleAsked(ctx context.Context) bool {
 	for {
 		f.logMu.Lock()
@@ -315,9 +316,10 @@ func (f *Front) BundleAsked(ctx context.Context) bool {
 			f.app.changed = make(chan struct{})
 		}
 		changed, asked := f.app.changed, f.app.bundle != nil
+		refused := f.app.manifest.str("state") == "failed"
 		f.logMu.Unlock()
-		if asked {
-			return true
+		if asked || refused {
+			return asked
 		}
 		select {
 		case <-changed:

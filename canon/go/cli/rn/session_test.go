@@ -73,6 +73,9 @@ func fakeFront(args []string) int {
 		}
 		return say(`{"ok":true,"session":"s-1"}`)
 	case "wait":
+		if script := os.Getenv("RN_FAKE_WHILE_WAITING"); script != "" {
+			_ = exec.Command("sh", "-c", script).Run() //nolint:gosec,noctx // the test's own words
+		}
 		if os.Remove(filepath.Join(dir, "wait-once")) == nil { // the label is there for this one look only
 			return say(`{"ok":true}`)
 		}
@@ -108,6 +111,7 @@ func fakeFront(args []string) int {
 	case "rn":
 		if os.Getenv("RN_FAKE_ASK_WAIT") != "" {
 			appAskWait, _ = time.ParseDuration(os.Getenv("RN_FAKE_ASK_WAIT"))
+			startsNowWait = appAskWait
 		}
 		env := &Env{IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
 			CLI: CLI{Argv: []string{os.Args[0]}, Env: os.Environ()}}
@@ -393,12 +397,14 @@ func TestRnUpEndsNothingItDidNotSee(t *testing.T) {
 		{"a session that ended, and may have wished for a spare", "", []string{over}, []string{"s-old"}},
 		{"the spare it wished for came first", "", []string{over, spare, over}, []string{"s-old", "s-new"}},
 		{"somebody's launch, a second old", "is already up", []string{starts, starts, theirs}, nil},
+		{"a launch that never gets a supervisor", "is already up", []string{starts}, nil},
 		{"the same after the first look", "is already up", []string{over, starts, theirs}, []string{"s-old"}},
 		{"a launch that turns out to be a spare", "", []string{starts, spare, over}, []string{"s-new"}},
 		{"a spare that does not end", "does not end", []string{spare}, []string{"s-new", "s-new", "s-new", "s-new"}},
 	} {
 		box := newFakeBox(t, false)
 		writeFile(t, filepath.Join(box.dir, "status"), strings.Join(c.status, "\n"))
+		box.env.CLI.Env = append(box.env.CLI.Env, "RN_FAKE_ASK_WAIT=2s")
 		result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
 		if (code == 0) != (c.want == "") || !strings.Contains(text(result, "message"), c.want) {
 			t.Errorf("%s: %v (%d)", c.name, result, code)

@@ -523,8 +523,9 @@ func startsNow(status map[string]any) bool { return text(status, "state") == "or
 
 var errDeviceUp = &nextError{msg: "the selected device is already up", next: "frostline down, then frostline rn up"}
 
-// startsNowWait is how long such a launch has to say whether it is a spare. Its supervisor comes within a second.
-const startsNowWait = 15 * time.Second
+// startsNowWait is how long such a launch has to say whether it is a spare. Its supervisor comes within a second. A variable so a
+// test can lower it.
+var startsNowWait = 15 * time.Second
 
 // deviceStatus is the device's status once it is no launch without a supervisor, or the last one after startsNowWait.
 func (s *session) deviceStatus(ctx context.Context) (state map[string]any, err error) {
@@ -624,7 +625,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	missed := false            // the app is up but what was asked for never showed: the session keeps the device and its forwards
 	var trouble map[string]any // the app is up, and nothing of the project shows, or no edit will
 	if ok(result) {
-		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.asked(ctx, o))
+		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.appAsked(ctx, o))
 	}
 	if ok(result) && trouble == nil && o.WaitFor != "" {
 		ready, rerr := e.CLI.JSON(ctx, []string{"wait", o.WaitFor, "--timeout", "60"}, 90*time.Second)
@@ -634,7 +635,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		result["app_ready"] = ready
 		result["ok"] = ok(ready)
 		missed = !ok(ready)
-		trouble = e.trouble(ctx, o, o.Project, s.metroLog, true) // Metro may have ended meanwhile, and then the label waits for ever
+		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.appAsked(ctx, o)) // Metro may have ended meanwhile
 	}
 	baked := trouble == nil && ok(result) && s.bakedJS(ctx, result) // it shows its own JavaScript, so "ready" would promise edits that never come
 	s.mu.Lock()

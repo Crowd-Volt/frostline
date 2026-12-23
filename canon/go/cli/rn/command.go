@@ -602,7 +602,7 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". Or show both: frostline --device second rn up --port " + strconv.Itoa(freePortAfter(ctx, o))}
 	}
 	shown, _ := live["app"].(map[string]any)
-	if trouble := e.trouble(ctx, o, text(live, "project"), text(live, "metro_log"), o.Project == "" || shown["bundle"] != nil); trouble != nil {
+	if trouble := e.trouble(ctx, o, text(live, "project"), text(live, "metro_log"), shown); trouble != nil {
 		trouble["ok"], trouble["next"] = false, e.typed(o, text(trouble, "next"))
 		return trouble
 	}

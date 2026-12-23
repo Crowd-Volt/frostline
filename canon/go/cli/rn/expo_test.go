@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -49,6 +50,10 @@ func fakeNode(dir string, args []string) int {
 
 func fakeProjectMetro(root string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "broken" {
+			http.Error(w, "JsonFileError: Error parsing\n app.json", http.StatusInternalServerError)
+			return
+		}
 		if r.URL.Path == "/status" {
 			w.Header().Set("X-React-Native-Project-Root", root)
 			_, _ = io.WriteString(w, "packager-status:running")
@@ -308,16 +313,20 @@ func TestFindExpoProject(t *testing.T) {
 
 // The phone comes up and nothing of the project shows: rn up must not say ok, and neither must the next one, which finds the session.
 func TestRnUpIsNotOkWhenNothingOfTheProjectShows(t *testing.T) {
+	const killMetro = "kill -9 $(cat $RN_FAKE_DIR/metro.pid)"
+	label := []string{"--wait-for", "Home"}
 	for _, c := range []struct{ name, setting, kind, message, next string }{
-		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=kill -9 $(cat $RN_FAKE_DIR/metro.pid)", "no-metro", "has ended", "Why it ended: "},
+		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=" + killMetro, "no-metro", "has ended", "Why it ended: "},
+		{"Metro ends while rn up waits for the label", "RN_FAKE_WHILE_WAITING=" + killMetro, "no-metro", "has ended", "Why it ended: "},
 		{"Expo Go never asks for it", "RN_FAKE_ASKS=/status", "not-ready", "has not asked Metro for this project's JavaScript", "frostline --device d1 look says"},
+		{"Expo Go gets an error for it", "RN_FAKE_ASKS=/?broken", "not-ready", "got an error, so nothing of the project shows. Metro answered 500: JsonFileError: Error parsing app.json", "frostline --device d1 look says"},
 	} {
 		x := withExpoGo(t)
 		x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_ASK_WAIT=300ms", c.setting)
 		again := "frostline --device d1 rn down, then frostline --device d1 rn up"
-		for _, args := range [][]string{nil, nil, {"--wait-for", "Home"}} { // the first starts it, the others find it
+		for _, args := range [][]string{label, nil, label} { // the first starts it, the others find it
 			result, code := x.up(t, args...)
-			if code != 1 || result["error"] != c.kind || result["session_kept"] == nil && args == nil && result["keeper_pid"] != nil ||
+			if code != 1 || result["error"] != c.kind ||
 				!strings.Contains(text(result, "message"), c.message) || !strings.Contains(text(result, "next"), c.next) || !strings.Contains(text(result, "next"), again) {
 				t.Errorf("%s, rn up %v: %v (%d)", c.name, args, result, code)
 			}
@@ -494,6 +503,26 @@ func TestRnUpKnowsWhichRevenueCatOpens(t *testing.T) {
 		}
 		x.run(t, "down")
 	}
+}
+
+// One rn up of this account fetches at a time: a second one waits for it, and finds the app.
+func TestTwoRnUpsFetchExpoGoOnce(t *testing.T) {
+	x := newFakeExpo(t)
+	if _, err := x.env.stateDirectory(); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := os.OpenFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "frostline", "rn", "expo-go.lock"), os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // the test's own state
+	if err != nil || !tryLock(turn, syscall.LOCK_EX) {
+		t.Fatal(err)
+	}
+	time.AfterFunc(500*time.Millisecond, func() {
+		_ = appendFile(filepath.Join(x.dir, "apps.json"), `{"name":"ExpoGo-58"}`)
+		_ = turn.Close()
+	})
+	if result, code := x.up(t); code != 0 || x.fetched != 0 {
+		t.Errorf("answer %v (%d), %d downloads", result, code, x.fetched)
+	}
+	x.run(t, "down")
 }
 
 // Another rn up adds Expo Go between this one's look and its turn to fetch: it is not fetched again.

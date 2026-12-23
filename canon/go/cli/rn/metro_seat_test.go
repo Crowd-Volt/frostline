@@ -194,6 +194,9 @@ func TestRnUpSaysThatTheSessionsMetroHasEnded(t *testing.T) {
 		t.Fatalf("answer %v (%d)", result, code)
 	}
 	killMetro(t, x.port)
+	if _, err := x.metroFor(t.Context(), x.beside(t, "other")); err == nil || !strings.Contains(err.Error(), "the Metro of another project ("+x.env.Cwd+")") {
+		t.Errorf("another project on the port of a session whose Metro has ended: %v", err)
+	}
 	result, code := x.up(t)
 	if code != 1 || result["error"] != "no-metro" || !strings.HasPrefix(text(result, "next"), "frostline --device d1 rn down, then frostline --device d1 rn up --port ") {
 		t.Errorf("answer %v (%d)", result, code)
@@ -277,10 +280,26 @@ func TestAnInterruptWhileMetroStartsLeavesNothing(t *testing.T) {
 	}
 }
 
+// A helper of Metro's that ignores the first signal and has let go of Metro's lock ends with it all the same.
+func TestDownEndsWhatMetroStarted(t *testing.T) {
+	x := withExpoGo(t)
+	pid := filepath.Join(t.TempDir(), "pid")
+	x.node(t, "(trap '' TERM; exec 3>&-; echo $(exec sh -c 'echo $PPID') > '"+pid+"'; while :; do sleep 1; done) &\nRN_FAKE_FRONT=1 exec '"+os.Args[0]+"' fake-node \"$@\"\n")
+	if result, code := x.up(t); code != 0 {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	helper, err := strconv.Atoi(strings.TrimSpace(readAll(pid)))
+	if err != nil || ended(helper) {
+		t.Fatalf("no helper: %v", err)
+	}
+	x.run(t, "down")
+	untilTrue(t, func() bool { return ended(helper) })
+}
+
 // Since SDK 54 Expo names the project's folder as a URL holds it; before, as it is, one byte for a letter such as é.
 func TestAProjectInAFolderWithASpaceOrAnAccent(t *testing.T) {
 	x := withExpoGo(t)
-	for _, name := range []string{"My App", "café", "100% mine", "日本"} {
+	for _, name := range []string{"My App", "café", "100% mine", "a%20b", "日本"} {
 		env := x.beside(t, name)
 		latin := make([]byte, 0, len(env.Cwd))
 		for _, letter := range env.Cwd {
