@@ -23,6 +23,7 @@ sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-own-"))
 sys.argv = ["frostline"]
+import frostline_appstage  # noqa: E402
 import frostline_core as F  # noqa: E402
 from frostline_commands import lifecycle, up_effects  # noqa: E402
 from test_runtime_protocol import ask  # noqa: E402
@@ -141,6 +142,49 @@ class OwnCopy(unittest.TestCase):
             said = self.refused()
         self.assertEqual(said.kind, "busy")
         self.assertIn("another build while its app was copied", str(said))
+
+    def test_a_slot_that_is_swapped_once_its_receipt_was_read_starts_nothing(
+        self,
+    ) -> None:
+        self.file(MINE)
+        slot, digest, *_ = F.stage_live(self.app)
+        F.H.OWN_COPY = str(slot), digest
+        self.file(MINE, "a newer build")
+        read = frostline_appstage.own_copy
+
+        def then_swapped(*args: Any) -> tuple[Path, dict[str, Any]]:  # noqa: ANN401
+            got = read(*args)
+            with patch.object(F.H, "OWN_COPY", None):  # `relaunch --app`
+                self.assertEqual(F.stage_live(self.app)[0], slot)
+            return got
+
+        with (
+            patch.object(frostline_appstage, "own_copy", then_swapped),
+            self.assertRaises(F.Fail) as said,
+            patch.object(F, "live_slot", lambda _: slot),
+            patch.object(F, "DEVICE", "d2"),
+        ):
+            F.stage_app(self.app)
+        self.assertEqual(said.exception.kind, "busy")
+        self.assertEqual([p for p in self.copies.iterdir() if p.is_dir()], [slot])
+
+    def test_what_a_phone_runs_is_asked_by_its_own_build(self) -> None:
+        """`up` of an app that runs already: under its name another one may lie by now"""
+        self.file(MINE)
+        copy, digest, _ = F.stage_app(self.app)
+        self.file(OTHER)
+        session = {"id": "s", "state": "ready", "app": {"bundle_id": MINE}}
+        host = MagicMock(H=F.H, Fail=F.Fail, DEVICE="d1")
+        host.read_session.return_value = session
+        host._holder.return_value = {"app": "Mine"}
+        host._resolve_caller_app.return_value = str(self.app)
+        a = argparse.Namespace(target=str(self.app))
+        F.H.OWN_COPY = str(copy), digest
+        said = up_effects.running_app_reply(a, host)
+        self.assertTrue(said and said["already"])
+        F.H.OWN_COPY = None
+        with self.assertRaises(F.Fail):
+            up_effects.running_app_reply(a, host)
 
     def test_the_cleanup_leaves_a_copy_that_is_held(self) -> None:
         made = []
