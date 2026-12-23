@@ -236,11 +236,13 @@ def sentence(result: dict) -> str:
     return ' '.join(parts)
 
 
-# --- markdown (untrusted text shown as typed: every ASCII punctuation escaped, as canon/ci/action/md.sh does) ---------
+# --- markdown (untrusted text shown as typed, by the rule of canon/ci/action/md.sh: every ASCII punctuation escaped, and a
+# zero-width space in what GitHub reads all the same: @name, #1, GH-1, $5 … $6) ----------------------------------------
 def md(t) -> str:
     t = re.sub(r'[\r\n\t]', ' ', str(t))
     t = re.sub(r'([!-/:-?\[-`{-~])', r'\\\1', t)
-    return t.replace('@', '@&#8203;')
+    t = re.sub(r'@|\\#|gh\\-(?=\d)', r'\g<0>&#8203;', t, flags=re.I | re.A)
+    return t.replace('\\$', '&#8203;\\$&#8203;')
 
 
 def clip(t: str, n: int = 80) -> str:
