@@ -34,6 +34,7 @@ import shutil
 import stat
 import sys
 import time
+from collections.abc import Generator
 from pathlib import Path
 
 if __name__ == '__main__':
@@ -265,7 +266,7 @@ COPIES = '.copies'   # STATE/appdata/.copies/BUNDLE,DEVICE: a copy into that sto
 
 
 @contextlib.contextmanager
-def _noted(dst, stage):
+def _noted(dst: Path, stage: Path) -> Generator[None, None, None]:
     """Write down that a copy into the store DST begins, whose lock the caller holds, before its half-made STAGE is there; struck
     out once no STAGE is left. A core that starts reads these notes to remove what a copy that was killed left. The notes lie beside
     the stores, on one file system, whose journal keeps their order through a power cut. A snapshot needs none: gc looks for its halves."""
