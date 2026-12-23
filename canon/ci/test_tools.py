@@ -68,10 +68,10 @@ STACK_SUITE = 'canon/stack/tools'
 INDIUM_URL = 'https://github.com/darlinghq/indium'
 INDIUM_BASE = '15e3a7ba071f2ffc4df542a6e7c76783fd350441'   # runtime/indium-metal/UPSTREAM.md
 LLVM = '19'
-# What the msl tests run: the LLVM 19 toolchain and development files, and spirv-val. The check runners have these packages; a box
-# without them cannot run the suite.
-MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev mesa-vulkan-drivers'
-MSL_COMMANDS = (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'cmake', 'ninja', 'git')
+# What the msl tests run: the LLVM 19 toolchain and development files, spirv-val, and xxd for the translator's own programs. The check
+# runners have these packages; a box without them cannot run the suite.
+MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools xxd cmake ninja-build libvulkan-dev mesa-vulkan-drivers'
+MSL_COMMANDS = (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'xxd', 'cmake', 'ninja', 'git')
 LAVAPIPE = Path('/usr/share/vulkan/icd.d/lvp_icd.json')   # Mesa's Vulkan driver for the CPU: test_kernel_values.py runs kernels on it
 # the suites given a tool of their own: a change to this file runs them whole (pr_check.py check_scope)
 TOOLED_SUITES = (CI_SUITE, REVIEW_SUITE, MSL_SUITE)
@@ -294,7 +294,8 @@ def msl_lacks():
 
 
 def msl(cache, env):
-    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel.
+    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel, and
+    indium/, the patched sources with the translator's own test programs (test_translator_programs.py builds three of them).
     Keyed by everything they are built from, so a change to the patch series, the plugin or the test programs rebuilds them."""
     if missing := msl_lacks():
         raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y --no-install-recommends {MSL_PACKAGES})')
@@ -329,6 +330,8 @@ def msl(cache, env):
               f'-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath,{target}'],
              env=build_env, what='cmake of Indium')
         _run(['ninja', '-C', str(build), '-j', jobs, 'indium', 'iridium'], env=build_env, what='the Indium build', tree=True)
+        for folder in ('include', 'private-include', 'src', 'test'):
+            shutil.copytree(src / folder, built / 'indium' / folder)
         include = ['-I', str(src / 'include'), '-I', str(src / 'private-include')]
         rpath = [f'-Wl,-rpath,{target}']   # where the libraries end up; libindium finds libiridium there by its own rpath
         for lib in ('libindium.so', 'libiridium.so'):
