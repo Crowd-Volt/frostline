@@ -89,7 +89,7 @@ func TestAnUpInLineIsListedWithItsReason(t *testing.T) {
 	}
 	now, line := time.Unix(1100, 0), &Line{}
 	h := &Admit{Line: line, Inode: func(p int) (uint64, bool) { return ino, p == pid }, Runs: func(int, uint64) bool { return true }}
-	burstBox(t, h, map[string]string{}, 8, 0.8, &now)
+	burstBox(t, h, map[string]string{}, 4, 0.8, &now)
 	askAs := func(args string, as int) map[string]any {
 		t.Helper()
 		var out statusOut
@@ -108,7 +108,7 @@ func TestAnUpInLineIsListedWithItsReason(t *testing.T) {
 	askAs(`{"for_device":"w4"}`, pid) // only looks
 	for range 5 {
 		if obj := askAs(`{"for_device":"w3","hold":true}`, pid); obj["admit"] != false {
-			t.Fatalf("the start pace is 2: %v", obj)
+			t.Fatalf("the start pace on 4 vCPUs is 2: %v", obj)
 		}
 		now = now.Add(2 * time.Second)
 	}
