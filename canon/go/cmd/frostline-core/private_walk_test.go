@@ -65,7 +65,7 @@ func threeDevices(t *testing.T) *gateBox {
 		must(t, book.MarkRun(run, mark))
 		dir := filepath.Join(g.state, "runs", run)
 		must(t, os.MkdirAll(filepath.Join(dir, "app"), 0o700))
-		must(t, os.WriteFile(filepath.Join(dir, "run-sh.log"), []byte("prefix=/x\n"+hushedApp+"\nwrapper-exit=1\n"), 0o600))
+		must(t, os.WriteFile(filepath.Join(dir, "run-sh.log"), []byte(hushedApp+"\nwrapper-exit=1\n"), 0o600))
 		must(t, os.WriteFile(filepath.Join(dir, "app", "stderr.log"), []byte("signed in to "+hushedApp+"\n"), 0o600))
 	}
 	for device, run := range map[string]string{forked: forkedRun, bygone: bygoneRun} {

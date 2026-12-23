@@ -24,6 +24,9 @@ type State struct {
 	Saved ports.SavedData
 	// Forget takes the record of a private device's last session away as its word ends (nil in a handler's test: none is kept).
 	Forget func(ctx context.Context, key string) error
+	// Stop is the core's `down`, and DecodeDown makes its words: it ends what the last session of a private device left before its data goes.
+	Stop       service.Handler
+	DecodeDown service.ArgsDecoder
 	Reads
 }
 

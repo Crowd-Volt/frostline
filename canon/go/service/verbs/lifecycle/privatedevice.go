@@ -80,15 +80,43 @@ func (h *Up) openAfterAll(ctx context.Context, c *service.Request, res map[strin
 		return nil
 	}
 	did, next := "it runs on, and any command reaches it", "frostline --device "+device+" down"
-	if run != "" && h.Stop != nil && h.DecodeDown != nil {
-		words, _ := json.Marshal(map[string]any{"session": run, "why": "up --private: the device was not private", "wait": true}) //nolint:errchkjson // plain values
-		if down, err := h.DecodeDown(words); err == nil {
-			if reply, err := h.Stop(context.WithoutCancel(ctx), lentCall(c, device, "down", down)); err == nil && reply.Err == nil && reply.Code == 0 {
-				did, next = "it was ended", "the same up again"
-			}
-		}
+	if run != "" && endsSession(context.WithoutCancel(ctx), c, h.Stop, h.DecodeDown, device, run, "up --private: the device was not private") {
+		did, next = "it was ended", "the same up again"
 	}
 	return cliFail("launch-failed", "device "+device+" started, but it is not private: "+did, map[string]any{"next": next, "session": run})
+}
+
+// endsSession lends the core's `down` to end the session run of device, and says whether nothing of it is left. Without a `down` to lend it
+// is false.
+func endsSession(ctx context.Context, c *service.Request, stop service.Handler, decode service.ArgsDecoder, device, run, why string) bool {
+	if stop == nil || decode == nil {
+		return false
+	}
+	words, _ := json.Marshal(map[string]any{"session": run, "why": why, "wait": true}) //nolint:errchkjson // plain values
+	down, err := decode(words)
+	if err != nil {
+		return false
+	}
+	sub := lentCall(c, device, "down", down)
+	sub.Reply = wire.ReplyTyped
+	reply, err := stop(ctx, sub)
+	if err != nil {
+		return false
+	}
+	said, answer := reply.Result, map[string]any{}
+	if reply.Err != nil {
+		said = reply.Err.Data
+	}
+	return json.Unmarshal(said, &answer) == nil && nothingLeft(answer)
+}
+
+// nothingLeft says whether a stop's answer shows that no process, tool or mount of the session is left. One that is not ok may: a run from
+// before the machine started again, or whose folder `gc` took, has no receipt that says which shared cache it used, so its stop can never be
+// verified in full (hostfacts.receiptIdentity). A stop that could not look says so with other values, or with none.
+func nothingLeft(answer map[string]any) bool {
+	resources, _ := answer["shutdown_resources"].(map[string]any)
+	left, told := answer["remaining_resources"].([]any)
+	return answer["ok"] == true || told && len(left) == 0 && resources["runtime_stopped"] == true && resources["private_mounts"] == "clean"
 }
 
 // openSession says whether the call may read a stored session record: its device and the run it is of are both open to it. A record
@@ -258,9 +286,16 @@ func (h *State) endPrivate(ctx context.Context, c *service.Request, started time
 		if s.device() != device {
 			continue
 		}
-		if last = s.key; s.alive && !terminal(str(s.doc, "state")) {
+		last = s.key
+		if s.alive && !terminal(str(s.doc, "state")) {
 			return h.refuseLaunch(c, cmd, started, cliFail("busy", "device "+device+" is running; end it first",
 				map[string]any{"next": "frostline --device " + device + " down"})), nil
+		}
+		// A session whose supervisor was killed may have left its app running, over or not, and its record is what a `down` and the next `up`
+		// find the processes and mounts by: they end before the data goes, and before the record does.
+		if !endsSession(ctx, c, h.Stop, h.DecodeDown, device, str(s.doc, "id"), "state clear --all --private") {
+			return h.refuseLaunch(c, cmd, started, cliFail("cleanup-failed", "what the last session of device "+device+" left running could not be ended, so nothing is erased and the device stays private",
+				map[string]any{"next": "frostline --device " + device + " down   (it says what is left), then the same command again"})), nil
 		}
 	}
 	stores, err := h.Saved.Stores(ctx)

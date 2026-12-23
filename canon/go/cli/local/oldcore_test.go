@@ -104,6 +104,7 @@ func TestAKeyMeetsACoreThatDoesNotKnowIt(t *testing.T) {
 		says       string // in the error
 		calls      int
 		tells      bool // on stderr, that it went without the key
+		installs   bool // the lock of an installer is there by the time the core closes the connection
 	}{
 		"a command with its input":       {how: old, verb: "type", args: `{}`, key: madeUpKey, calls: 2, tells: true},
 		"an ordinary start":              {how: old, verb: "up", args: `{"target":"Demo"}`, key: madeUpKey, calls: 2, tells: true},
@@ -111,16 +112,24 @@ func TestAKeyMeetsACoreThatDoesNotKnowIt(t *testing.T) {
 		"a core that knows it":           {how: func(*wire.Call) (bool, bool) { return true, true }, verb: "type", args: `{}`, key: madeUpKey, calls: 1},
 		"a core that ends every call":    {how: func(*wire.Call) (bool, bool) { return false, false }, verb: "type", args: `{}`, key: madeUpKey, calls: 2, says: "call ended before exit"},
 		"one that ends it with no key":   {how: func(*wire.Call) (bool, bool) { return false, false }, verb: "type", args: `{}`, calls: 1, says: "call ended before exit"},
+		"one that an installer stops":    {how: func(*wire.Call) (bool, bool) { return false, false }, verb: "type", args: `{}`, key: madeUpKey, calls: 1, says: "call ended before exit", installs: true},
 		"one that took it and then died": {how: func(*wire.Call) (bool, bool) { return true, false }, verb: "type", args: `{}`, key: madeUpKey, calls: 1, says: "call ended before exit"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			core := &coreOf{}
-			socket := core.serve(t, tc.how)
+			lock, core := filepath.Join(t.TempDir(), "switch"), &coreOf{}
+			socket := core.serve(t, func(call *wire.Call) (accepts, answers bool) {
+				if tc.installs {
+					if err := os.WriteFile(lock, nil, 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return tc.how(call)
+			})
 			var stderr bytes.Buffer
-			_, err := local.Client{Socket: socket}.Call(ctx, &wire.Call{V: wire.Version, ID: "test", Verb: wire.VerbName(tc.verb), Cwd: "/", Args: json.RawMessage(tc.args), Device: "mine",
+			_, err := local.Client{Socket: socket, Switch: lock}.Call(ctx, &wire.Call{V: wire.Version, ID: "test", Verb: wire.VerbName(tc.verb), Cwd: "/", Args: json.RawMessage(tc.args), Device: "mine",
 				Reply: wire.ReplyText, Output: wire.OutputJSON, DeviceKey: tc.key}, nil, local.Streams{Stdin: strings.NewReader("some words"), Stderr: &stderr}, nil, nil)
 			if (err != nil) != (tc.says != "") || err != nil && !strings.Contains(err.Error(), tc.says) || errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("%v, want %q", err, tc.says)

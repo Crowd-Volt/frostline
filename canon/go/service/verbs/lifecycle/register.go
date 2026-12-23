@@ -191,7 +191,7 @@ func (d *Deps) Family() service.Family {
 		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Line: line, Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
 		(&Status{Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
-	state := &State{Reads: reads, Saved: d.Saved}
+	state := &State{Reads: reads, Saved: d.Saved, Stop: down.Handle, DecodeDown: relaunch.DecodeDown}
 	if d.Sessions != nil && d.Sessions.Store != nil {
 		state.Forget = d.Sessions.Store.ForgetSession
 	}

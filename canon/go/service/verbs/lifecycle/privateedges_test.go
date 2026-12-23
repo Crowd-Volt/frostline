@@ -105,21 +105,17 @@ func TestUpPrivateNeverSaysOkOfAnOpenDevice(t *testing.T) {
 		c := privateCall(t, book, "up", wordArgs, "mine", testKey, &out)
 		h := upOf(tc.run, func() error { tc.boot(t, book); return nil })
 		var downed []string
-		h.DecodeDown = func(raw json.RawMessage) (service.Args, error) { return decoded(t, "down", string(raw)), nil }
-		h.Stop = func(_ context.Context, sub *service.Request) (service.Reply, error) {
-			args, _ := typedArgs[schema.DownArgs](sub.Args)
-			downed = append(downed, string(sub.Device)+" "+deref(args.Session))
-			if tc.downBad {
-				return service.Reply{Code: 20}, nil
-			}
-			return service.Reply{}, nil
+		says := `{"ok":true}`
+		if tc.downBad {
+			says = `{"ok":false,"error":"timeout"}`
 		}
+		h.Stop, h.DecodeDown = lentDown(t, says, func(what string) { downed = append(downed, what) })
 		reply, err := h.Handle(t.Context(), c)
 		answer := jsonOut(t, &out)
 		if err != nil || reply.Code == 0 || answer["ok"] != false || !strings.Contains(str(answer, "message"), tc.says) {
 			t.Errorf("%s: exit %d %v %v", name, reply.Code, err, answer)
 		}
-		if want := tc.run != ""; want != slices.Equal(downed, []string{"mine " + run}) || !want && len(downed) > 0 {
+		if want := tc.run != ""; want != slices.Equal(downed, []string{"down mine " + run}) || !want && len(downed) > 0 {
 			t.Errorf("%s: ended %v", name, downed)
 		}
 	}
@@ -317,6 +313,74 @@ func TestTheWordOfAForkThatDidNotStart(t *testing.T) {
 	}
 }
 
+// lentDown is the core's `down` as a handler borrows it: it tells asked which device and session it is to end, and answers the object says,
+// as `down` does (one that is not ok is a refusal).
+func lentDown(t *testing.T, says string, asked func(what string)) (service.Handler, service.ArgsDecoder) {
+	t.Helper()
+	return func(_ context.Context, sub *service.Request) (service.Reply, error) {
+			args, _ := typedArgs[schema.DownArgs](sub.Args)
+			asked(string(sub.Verb) + " " + string(sub.Device) + " " + deref(args.Session))
+			var answer map[string]any
+			if err := json.Unmarshal([]byte(says), &answer); err != nil {
+				return service.Reply{}, err
+			}
+			return (&Down{}).answer(sub, time.Now(), answer)
+		}, func(raw json.RawMessage) (service.Args, error) {
+			return decoded(t, "down", string(raw)), nil
+		}
+}
+
+// A supervisor that was killed may have left its app running, and only the record finds its processes: before the data and the record go,
+// that session is ended as `down` ends it, whatever its record says of it. What cannot be ended keeps everything.
+func TestAnAppThatOutlivedItsSupervisorEndsBeforeTheWord(t *testing.T) {
+	t.Parallel()
+	for name, record := range map[string]string{
+		"killed, not over":           `{"id":"r1","state":"ready","device":"mine","supervisor_pid":4242,"supervisor_ino":7,"prefix":"fl-r1"}`,
+		"closed by a core that came": `{"id":"r1","state":"failed","orphaned":true,"device":"mine","supervisor_pid":4242,"supervisor_ino":7,"prefix":"fl-r1"}`,
+		"a down that left something": `{"id":"r1","state":"ended","leftover":[{"pid":4243}],"device":"mine","supervisor_pid":4242,"supervisor_ino":7,"prefix":"fl-r1"}`,
+		"over":                       `{"id":"r1","state":"ended","device":"mine"}`,
+	} {
+		for says, ended := range map[string]bool{
+			`{"ok":true,"already":true,"remaining_resources":[]}`: true,
+			// a run from before the machine started again, or whose folder is gone: nothing says which shared cache it used, and nothing is left
+			`{"ok":false,"error":"cleanup-failed","remaining_resources":[],"shutdown_resources":{"runtime_stopped":true,"private_mounts":"clean","errors":["run-receipt-or-cache-identity-unverified"]}}`: true,
+			`{"ok":false,"error":"cleanup-failed","remaining_resources":[{"kind":"runtime-processes"}],"shutdown_resources":{"runtime_stopped":false,"private_mounts":"clean"}}`:                          false,
+			`{"ok":false,"error":"cleanup-failed","remaining_resources":[{"kind":"private-mounts"}],"shutdown_resources":{"runtime_stopped":true,"private_mounts":"remaining"}}`:                          false,
+			`{"ok":false,"error":"cleanup-failed","remaining_resources":[{"kind":"exec"}],"shutdown_resources":{"runtime_stopped":true,"private_mounts":"clean"}}`:                                        false,
+			`{"ok":false,"error":"cleanup-failed","remaining_resources":[],"shutdown_resources":{"runtime_stopped":null,"private_mounts":"clean"}}`:                                                       false,
+			`{"ok":false,"error":"cleanup-failed","remaining_resources":[],"shutdown_resources":{"runtime_stopped":true,"private_mounts":"unknown"}}`:                                                     false,
+			`{"ok":false,"error":"cleanup-failed","shutdown_resources":{"runtime_stopped":true,"private_mounts":"clean"}}`:                                                                                false,
+			`{"ok":false,"error":"timeout","stopping":true,"remaining_resources":[{"kind":"supervisor","pid":4242}]}`:                                                                                     false,
+			`{"ok":false,"error":"no-session"}`: false,
+		} {
+			book := private.Open(t.TempDir())
+			if _, err := book.Give("mine", testKey, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			reads := savedReads()
+			reads.Judge = func() service.Judge { return service.Judge{Runs: func(int, uint64) bool { return false }} }
+			reads.Sessions = func(context.Context) (map[string]json.RawMessage, error) {
+				return map[string]json.RawMessage{"mine": json.RawMessage(record), "yours": json.RawMessage(`{"id":"r2","state":"ready","device":"yours","supervisor_pid":5}`)}, nil
+			}
+			saved := &fakeSaved{stores: []appdata.Store{{Key: "mine", Bundle: "com.demo.App", Saved: true}}}
+			var asked, gone []string
+			stop, decode := lentDown(t, says, func(what string) {
+				if len(saved.cleared) > 0 || len(gone) > 0 {
+					t.Errorf("%s: %s after the data or the record went", name, what)
+				}
+				asked = append(asked, what)
+			})
+			h := &State{Reads: reads, Saved: saved, Stop: stop, DecodeDown: decode, Forget: func(_ context.Context, key string) error { gone = append(gone, key); return nil }}
+			var out statusOut
+			_, err := h.clear(t.Context(), privateCall(t, book, "state clear", `{"all":true,"private":true}`, "mine", "", &out))
+			if answer := jsonOut(t, &out); err != nil || answer["ok"] != ended || !slices.Equal(asked, []string{"down mine r1"}) ||
+				(len(saved.cleared) == 1) != ended || (len(gone) == 1) != ended || isPrivate(t, book, "mine") == ended {
+				t.Errorf("%s, down says %s: asked %v, erased %v, records gone %v, private %v, %v %v", name, says, asked, saved.cleared, gone, isPrivate(t, book, "mine"), err, answer)
+			}
+		}
+	}
+}
+
 // The end of a word takes the record of the device's last session with it, before the word goes: one that stays keeps the word.
 func TestTheLastSessionGoesWithTheWord(t *testing.T) {
 	t.Parallel()
@@ -330,7 +394,8 @@ func TestTheLastSessionGoesWithTheWord(t *testing.T) {
 			return map[string]json.RawMessage{"mine": json.RawMessage(`{"id":"r1","state":"ended","device":"mine"}`), "yours": json.RawMessage(`{"id":"r2","state":"ended","device":"yours"}`)}, nil
 		}
 		var gone []string
-		h := &State{Reads: reads, Saved: &fakeSaved{}, Forget: func(_ context.Context, key string) error {
+		stop, decode := lentDown(t, `{"ok":true}`, func(string) {})
+		h := &State{Reads: reads, Saved: &fakeSaved{}, Stop: stop, DecodeDown: decode, Forget: func(_ context.Context, key string) error {
 			if !isPrivate(t, book, "mine") {
 				t.Error("the word went first: until the record is gone, anybody reads it")
 			}
@@ -340,6 +405,37 @@ func TestTheLastSessionGoesWithTheWord(t *testing.T) {
 		_, err := h.clear(t.Context(), privateCall(t, book, "state clear", `{"all":true,"private":true}`, "mine", "", &statusOut{}))
 		if (err != nil) != (fails != nil) || !slices.Equal(gone, []string{"mine"}) || isPrivate(t, book, "mine") != (fails != nil) {
 			t.Errorf("%s: %v, gone %v, private %v", name, err, gone, isPrivate(t, book, "mine"))
+		}
+	}
+}
+
+// A device that was private and whose last record stayed (an end that was cut short) has started nothing for whoever waits on it: not when,
+// not for how long, not that it was ready.
+func TestAWaitOnADeviceThatWasPrivateHearsOfNoSession(t *testing.T) {
+	t.Parallel()
+	for _, marked := range []bool{true, false} {
+		book := private.Open(t.TempDir())
+		if _, err := book.Give("mine", testKey, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "mine", "state": "booting", "supervisor_pid": 7,
+			"t_up": 900.0, "boot_id": "b", "app": map[string]any{"app_name": "Diary.app"}}, nil, nil)
+		r.h.Sleep = func(_ context.Context, d time.Duration) bool { r.clock = r.clock.Add(d); return true }
+		if marked {
+			if err := privateCall(t, book, "_session", `{"action":"list"}`, "", "", &statusOut{}).MarkPrivateRun("mine", "s1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := book.Drop("mine"); err != nil {
+			t.Fatal(err)
+		}
+		var out statusOut
+		c := privateCall(t, book, "wait", `{"cond":["ready"],"timeout":60}`, "mine", "", &out)
+		if _, err := r.h.Handle(t.Context(), through(&r.h.Reads, false, c)); err != nil {
+			t.Fatal(err)
+		}
+		if none := strings.Contains(out.String(), "never-started"); none != marked { // unmarked is the control: an ordinary session is waited for
+			t.Errorf("its run is a private device's = %v: %.400s", marked, out.String())
 		}
 	}
 }
