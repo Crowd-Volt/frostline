@@ -34,6 +34,8 @@ type Admit struct {
 	// place ends when its up does.
 	Inode func(pid int) (uint64, bool)
 	Runs  func(pid int, ino uint64) bool
+	// Line is where the ups told to wait are noted, for `device list`; nil notes none.
+	Line *Line
 	Reads
 	mu sync.Mutex
 }
@@ -57,7 +59,6 @@ const startingHold = 10 * time.Minute
 
 // startedAt is when a starting device's current start began: the latest of its up (t_up), a relaunch (relaunch_t0) and a
 // warm-pool claim (standby.claimed_at), each when it is a positive number. A relaunch and a claim keep the old t_up
-// 
 func startedAt(doc map[string]any) float64 {
 	at := max(num(doc, "t_up"), num(doc, "relaunch_t0"))
 	if sb, ok := doc["standby"].(map[string]any); ok {
@@ -107,7 +108,9 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 	w, stuck := h.want(ctx, args, &sample, mine, started)
 	h.pending(&w, self, mine, started)
 	d := load.Admit(&sample, &w)
-	if d.Admit && args != nil && args.Hold != nil && *args.Hold {
+	hold := args != nil && args.Hold != nil && *args.Hold // an up in line; any other ask only looks
+	if d.Admit && hold {
+		h.Line.leave(self)
 		g := grant{at: started, cost: w.Predicted, pid: int(c.Principal.PID)}
 		if ino, ok := h.inode(g.pid); ok {
 			g.ino = ino
@@ -130,6 +133,11 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 	}
 	if w.Cap > 0 {
 		res["max_devices"] = w.Cap
+	}
+	if !d.Admit && hold {
+		in := inLine{asked: started, reason: d.Reason, why: str(res, "why"), pid: int(c.Principal.PID)}
+		in.ino, _ = h.inode(in.pid)
+		h.Line.wait(self, &in)
 	}
 	return h.reply(c, "_admit", started, res, admitLines(res))
 }

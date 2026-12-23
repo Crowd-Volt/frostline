@@ -79,6 +79,24 @@ func TestNavBackControlAppearingIsNavigation(t *testing.T) {
 	}
 }
 
+func TestNavABackControlProvesAnotherScreenOnlyWhenTheOtherWasReadWhole(t *testing.T) {
+	first := welcome()
+	pushed := append([]Node{navNode("Back", 40, 70, backItem)}, first...)
+	was, now := NavOf(first), NavOf(pushed)
+	for _, tc := range []struct { //nolint:govet // read order
+		before, after           *NavSnapshot
+		beforeWhole, afterWhole bool
+		want                    string
+	}{
+		{&was, &now, true, true, "navigation"}, {&was, &now, true, false, "navigation"}, {&was, &now, false, true, ""}, {&was, &now, false, false, ""},
+		{&now, &was, true, true, "navigation"}, {&now, &was, true, false, ""}, {&now, &was, false, true, "navigation"}, {&now, &was, false, false, ""},
+	} {
+		if got := NavProven(tc.before, tc.after, 2, tc.beforeWhole, tc.afterWhole); got != tc.want {
+			t.Errorf("before whole %v, after whole %v: %q, want %q", tc.beforeWhole, tc.afterWhole, got, tc.want)
+		}
+	}
+}
+
 func TestNavBarTitleChangeIsNavigation(t *testing.T) {
 	before := []Node{navNode("Settings", 200, 80, nil), navNode("General", 200, 300, nil)}
 	after := []Node{navNode("General", 200, 80, nil), navNode("General", 200, 300, nil)}

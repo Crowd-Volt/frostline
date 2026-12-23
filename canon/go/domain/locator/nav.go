@@ -146,6 +146,24 @@ func Outside(nodes []Node, region *model.Rect) []Node {
 	return kept
 }
 
+// NavProven is NavChanged for screens of which a part may not have been read: what is missing in such a screen may only be unread,
+// so it holds only for a difference that stays whatever that part shows. That is a back control or a title that the other screen,
+// which was read whole, does not have.
+func NavProven(before, after *NavSnapshot, minLabelChanges int, beforeWhole, afterWhole bool) string {
+	switch {
+	case beforeWhole && afterWhole:
+		return NavChanged(before, after, minLabelChanges)
+	case beforeWhole && (!within(after.Back, before.Back) || !within(after.Titles, before.Titles)),
+		afterWhole && (!within(before.Back, after.Back) || !within(before.Titles, after.Titles)):
+		return "navigation"
+	}
+	return ""
+}
+
+func within[T comparable](items, all []T) bool {
+	return !slices.ContainsFunc(items, func(item T) bool { return !slices.Contains(all, item) })
+}
+
 // swapped says each list has an item the other lacks: one screen's id went and another's came. One that only appears or goes,
 // as a list scrolled into view or a bar that hid, is no other screen.
 func swapped(a, b []Identifier) bool {

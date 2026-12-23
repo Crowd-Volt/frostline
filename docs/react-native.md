@@ -1,8 +1,10 @@
 # React Native and Expo
 
-Build your app once as a development build. After that, edit JavaScript, save, and check the screen, with no new native
-build. `frostline rn` connects the device to Metro and your backends, on the box or on your laptop.
+Edit JavaScript, save, and check the screen, with no new native build. `frostline rn` connects the device to Metro and your
+backends, on the box or on your laptop. An Expo project with no native code of its own needs [no build and no
+Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
+- [Expo Go: no build](#expo-go-no-build)
 - [The loop](#the-loop)
 - [Two ways to set it up](#two-ways-to-set-it-up)
 - [Before the first run](#before-the-first-run)
@@ -14,6 +16,46 @@ build. `frostline rn` connects the device to Metro and your backends, on the box
 - [When a launch fails](#when-a-launch-fails)
 - [Release builds without a Mac](#release-builds-without-a-mac)
 - [Limits](#limits)
+
+## Expo Go: no build
+
+Newer than release 0.2.0. It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
+
+```sh
+npx create-expo-app@latest my-app && cd my-app     # no project yet: this makes one in the folder you are in
+frostline rn up                                    # the device starts, and your project is on it
+# edit a file and save it: the screen changes (in a new project: src/app/index.tsx)
+frostline wait "new text"                          # the edit is on screen: the whole label, or a part with --contains
+frostline look --out screen.png                    # a picture, in points; --scale native: the phone's full 3x size
+frostline rn down                                  # stop the device and Metro
+```
+
+`frostline look` without `--out` prints the labels on the screen. `frostline rn status` names the file with Metro's output
+(`metro_log`): your `console.log` lines are there. After an app's first runs, Frostline may work on its shared cache in the
+background for some minutes; it ends by itself.
+
+For that, `rn up` without an app name does three things:
+
+1. It fetches [Expo Go](https://expo.dev/go) for your project's SDK from Expo, once: about 160 MB. Expo Go is Expo's app, and
+   Frostline does not contain it. `frostline app list` shows it as `ExpoGo-58` for SDK 58. To get a newer one, run
+   `frostline app remove ExpoGo-58`, then `frostline rn up`.
+2. It starts your project's Metro on port 8081 (`--port` for another) with the settings a device needs, and stops it with the
+   device. A Metro of this project that you started yourself is used, and left running.
+3. It opens the project.
+
+**Two at once.** A device shows one project. For a second project, or a second copy of the same one, name another device and
+another port: `frostline --device second rn up --port 8082`. To see one project on two devices, name only the device: both use
+the same Metro, and it stops with the last of them.
+
+**Who it is not for.** Expo Go contains a fixed set of native packages: most of Expo's own, and well-known ones such as
+Reanimated, Gesture Handler, Screens, SVG, Maps and Skia. A project with other native code (`react-native-mmkv`, Firebase, your own
+module) needs a [development build](#before-the-first-run), which a Mac or a macOS CI runner makes once. You do not have to
+find that out by trying: `rn up` compares your project's native packages with what Expo builds that Expo Go from. When one is
+missing, it says which, downloads nothing and starts no device. Packages known to run without their native code there, such as
+Sentry's, are named in the answer's `warning` and stop nothing. If your app also runs without another one, name the app, and it opens:
+`frostline rn up ExpoGo-58`.
+
+The app's name, icon and permissions are Expo Go's, not yours.
 
 ## The loop
 
@@ -95,7 +137,8 @@ how to fix it, and the last step of `app add` fails (the app is still added). ME
 
 You need a new build only when native code changes: a new native package or config plugin, an SDK upgrade, or a new icon.
 
-**2. Start Metro on `127.0.0.1`.** Frostline never starts Metro or a backend. For an Expo development client:
+**2. Start Metro on `127.0.0.1`.** Frostline starts neither Metro nor a backend for an app of your own. For an Expo
+development client:
 
 ```sh
 EXPO_UNSTABLE_BONJOUR=0 NODE_OPTIONS=--dns-result-order=ipv4first npx expo start --dev-client --host localhost --port 8081
@@ -188,6 +231,9 @@ execute({device: "dev", script: `d.tap("Sign in", {expect: {visible: "Welcome"}}
 rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"})
 ```
 
+This tool starts none of your project's programs, so that an agent with no shell does not get one through it. Start Metro
+first. In an [Expo project with no build](#expo-go-no-build), run `frostline rn up` in a shell.
+
 ## Expo and bare React Native
 
 **Expo development builds** are the main path. `rn up` fetches the first bundle from Metro before it launches the app, then
@@ -198,7 +244,7 @@ from it and open it from a script with `d.device.openUrl({url})`.
 **Bare React Native debug builds** take the same commands: Metro's address goes in as `RCT_jsLocation`. The first bundle is not
 fetched ahead, because bare Metro has no Expo manifest, so the app waits for it on its first launch.
 
-**Expo Go** is not covered here. Use a development build of your own app.
+**Expo Go** opens an Expo project with no build: [Expo Go: no build](#expo-go-no-build).
 
 ## Project defaults
 
@@ -220,15 +266,18 @@ of yours that other accounts cannot write. Frostline never changes it.
 
 Each launch keeps a run folder under `~/.local/state/frostline/rn/`; the ten newest stay. A failed `rn up` names it in `run`,
 and so does `frostline rn status` when nothing is running. `result.json` has the last answer, `front.log` what the app asked
-Metro for, and `forward.log` what the box said.
+Metro for, and `forward.log` what the box said. The output of a Metro that `rn up` started is in `metro-PORT/metro.log` there.
 
 | What you see | What to do |
 |---|---|
 | `preflight`, naming a port | start that server on `127.0.0.1`, or drop the port. The device was not touched |
+| `busy`, naming another project | the device or the port serves that project: `next` has the commands for both ways out |
+| `no-metro` | the app is up, but its Metro has ended, or another server has its port: `next` says how to start it, and where its last words are |
+| `not-ready`, "has not asked Metro" | Expo Go is up and shows nothing of your project after a minute: `frostline look` says what it shows instead |
 | "is a release build" | add a development build, or use [`rn push`](#release-builds-without-a-mac) |
-| `cold-bundle` | Metro could not build the bundle: read Metro's own output, then run `rn up` again |
+| `cold-bundle` | Metro could not build the bundle: read Metro's own output, then `frostline rn up` |
 | a red error screen after an edit | `frostline look` prints its text, with the file, the line and the code. Fix it and save; if the red screen stays, run `rn reload` |
-| the device is already up | `frostline down`, then `rn up` again |
+| the device is already up | `frostline down`, then `frostline rn up` |
 | the device forward closed before startup | read the reason after it, and the `next` line |
 
 If the answer says `"device_started": true`, run `frostline down` before you try again.

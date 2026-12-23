@@ -362,7 +362,8 @@ class ExpectArgs:
         False,
         "--allow-unread",
         action="store_true",
-        help=ALLOW_UNREAD + "--gone fails, because the label may be in that part",
+        help=ALLOW_UNREAD
+        + "--gone fails, because the label may be in that part. With --navigated: the two screens count as different although only that part may differ",
     )
     pixel: tuple[str, ...] | None = flag(
         None,

@@ -44,7 +44,7 @@ Type=notify
 NotifyAccess=main
 User=$me
 ExecStart=$work/frostline-core serve --home $work/home --state $work/state --callers $policy
-WatchdogSec=30
+WatchdogSec=300
 TimeoutStopSec=15
 KillMode=process
 UNIT

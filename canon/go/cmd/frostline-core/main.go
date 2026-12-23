@@ -239,6 +239,7 @@ func serve(args []string) error {
 	go func() { served <- srv.Serve(l) }()
 	if notify != nil {
 		go sampler.Heartbeat(h, sampler.Watchdog, 10*time.Second, func() { notify("WATCHDOG=1") })
+		go srv.EndWhenStuck(h)
 	}
 	select {
 	case <-sigs:

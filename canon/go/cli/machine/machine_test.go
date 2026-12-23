@@ -30,8 +30,8 @@ func TestArgvIsTheCommandAPersonWouldType(t *testing.T) {
 		dev  string
 	}{
 		{codemode.ToolRN, map[string]any{"action": "up", "app": "RnShell", "port": number("8081"), "forward": []any{number("18990"), number("3000")}, "waitFor": "Home"},
-			[]string{"rn", "up", "RnShell", "--port", "8081", "--forward", "18990", "--forward", "3000", "--wait-for", "Home", "--json"}, ""},
-		{codemode.ToolRN, map[string]any{"action": "up"}, []string{"rn", "up", "--json"}, ""},
+			[]string{"rn", "up", "--running-metro", "RnShell", "--port", "8081", "--forward", "18990", "--forward", "3000", "--wait-for", "Home", "--json"}, ""},
+		{codemode.ToolRN, map[string]any{"action": "up"}, []string{"rn", "up", "--running-metro", "--json"}, ""},
 		{codemode.ToolRN, map[string]any{"action": "down", "device": "d2"}, []string{"rn", "down", "--json"}, "d2"},
 		{codemode.ToolRN, map[string]any{"action": "status"}, []string{"rn", "status", "--json"}, ""},
 		{codemode.ToolNet, map[string]any{"action": "status"}, []string{"net", "status", "--json"}, ""},
@@ -190,7 +190,7 @@ func TestACallThatNamesNoDeviceRunsOnTheSessionsDevice(t *testing.T) {
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	if got := lines(t, log); len(got) != 1 || got[0] != "--context box --device rowan-2 rn up RnShell --json [|]" {
+	if got := lines(t, log); len(got) != 1 || got[0] != "--context box --device rowan-2 rn up --running-metro RnShell --json [|]" {
 		t.Fatalf("the front ran %q", got)
 	}
 	// The box names a device too: the one the session was given stays.
@@ -225,7 +225,7 @@ func TestAnAnonymousSessionLearnsItsDeviceFromTheBox(t *testing.T) {
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	if got := lines(t, log); len(got) != 2 || got[0] != "--context box --device a-s1 device claim s1 --json [|]" || got[1] != "--context box --device a-s1 rn up RnShell --json [|]" {
+	if got := lines(t, log); len(got) != 2 || got[0] != "--context box --device a-s1 device claim s1 --json [|]" || got[1] != "--context box --device a-s1 rn up --running-metro RnShell --json [|]" {
 		t.Fatalf("the front ran %q", got)
 	}
 	// Once named, a later line cannot rename it.
@@ -412,7 +412,7 @@ func TestTheFirstRNOnTheSessionsOwnDeviceClaimsItFirst(t *testing.T) {
 	session.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "status"}))
 	want := []string{
 		"--context box --device a-s1 device claim s1 --json [|]",
-		"--context box --device a-s1 rn up RnShell --json [|]",
+		"--context box --device a-s1 rn up --running-metro RnShell --json [|]",
 		"--context box --device a-s1 net forward 18992 --json [|]",
 		"--context box --device a-s1 net status --json [|]",
 	}
@@ -461,7 +461,7 @@ func TestARefusedClaimIsTheAnswerAndArmsNothing(t *testing.T) {
 	if again := session.Call(t.Context(), codemode.ToolRN, upCall()); !again.IsTrue("ok") {
 		t.Fatalf("%s", again.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	want := []string{"--context box --device a-s1 device claim s1 --json [|]", "--context box --device a-s1 device claim s1 --json [|]", "--context box --device a-s1 rn up RnShell --json [|]"}
+	want := []string{"--context box --device a-s1 device claim s1 --json [|]", "--context box --device a-s1 device claim s1 --json [|]", "--context box --device a-s1 rn up --running-metro RnShell --json [|]"}
 	if all := lines(t, log); !slices.Equal(all, want) {
 		t.Fatalf("the front ran %q, want %q", all, want)
 	}

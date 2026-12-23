@@ -105,7 +105,7 @@ func newPushFixture(t *testing.T, hermes, catalog bool) *pushFixture {
 
 	front := t.TempDir()
 	f := &pushFixture{t: t, out: &bytes.Buffer{}, err: &bytes.Buffer{}, project: project, shell: shell, front: front}
-	f.e = &Env{Home: filepath.Join(root, "home"), Cwd: project, IO: IO{Stdout: f.out, Stderr: f.err},
+	f.e = &Env{JSON: true, Home: filepath.Join(root, "home"), Cwd: project, IO: IO{Stdout: f.out, Stderr: f.err},
 		CLI: CLI{Argv: []string{os.Args[0]}, Env: append(os.Environ(), "RN_FAKE_FRONT=1", "RN_FAKE_DIR="+front)}}
 	return f
 }

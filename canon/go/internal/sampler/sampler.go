@@ -51,6 +51,8 @@ var (
 	WriteBehind = Reason{"write-behind", "changes are coalesced into one write per period; nothing waits for anything"}
 	// Watchdog: systemd's liveness ping while the process runs.
 	Watchdog = Reason{"watchdog", "systemd's watchdog wants a ping every period while the process lives"}
+	// Stalled: a lock that is never given back raises no event; only asking for it, and getting no answer, shows it.
+	Stalled = Reason{"stalled", "a deadlock announces nothing: it shows only as a question the process itself never answers"}
 	// Retry: a failed try is repeated later; the failure (no descriptors, a box that is not answering) has no event for "now it works".
 	Retry = Reason{"retry", "a failed try has no event for the failure having passed: it is tried again after a growing delay"}
 	// NoInotify: the user has no inotify instance left (or the platform has none), so a watch that would have woken the wait is replaced by looking again.
@@ -194,6 +196,55 @@ func Heartbeat(ctx context.Context, why Reason, period time.Duration, beat func(
 			return
 		}
 	}
+}
+
+// ErrStuck is Stuck's answer: the process ran, and its probe did not come back.
+var ErrStuck = errors.New("the process ran and made no progress")
+
+// Stuck asks probe a question every period and returns ErrStuck once one question has stayed unanswered for `patience` ticks that
+// the process was there for; it returns ctx's error when ctx ends. A process that gets no CPU (a cgroup's quota, memory
+// throttling, a stopped machine) lives through no ticks, or late ones, and those do not count: only a process that had its turns
+// and still did not answer is stuck. probe is never run twice at once.
+func Stuck(ctx context.Context, why Reason, period time.Duration, patience int, probe func()) error {
+	if why == (Reason{}) {
+		return ErrNoReason
+	}
+	answered := make(chan struct{}, 1)
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+	asked, wait := false, unanswered{last: time.Now(), period: period}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-answered:
+			asked, wait.ticks = false, 0
+		case <-ticker.C:
+			lived := wait.tick(time.Now())
+			if !asked {
+				asked, wait.ticks = true, 0
+				go func() { probe(); answered <- struct{}{} }()
+			} else if lived >= patience {
+				return ErrStuck
+			}
+		}
+	}
+}
+
+// unanswered counts the ticks a question has waited while the process ran.
+type unanswered struct {
+	last   time.Time
+	period time.Duration
+	ticks  int
+}
+
+// tick counts one, unless it came more than half a period late: then the process was held back, and the wait says nothing about it.
+func (u *unanswered) tick(now time.Time) int {
+	if now.Sub(u.last) <= u.period+u.period/2 {
+		u.ticks++
+	}
+	u.last = now
+	return u.ticks
 }
 
 // Backoff is the delay before the next try of something that failed. Steps are the delays in order; the last repeats. The

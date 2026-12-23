@@ -1166,6 +1166,14 @@ def pid_identity(source_root):
     return load('pid_identity', source_root / 'app-runner/pid_identity.py')
 
 
+def early_children(args):
+    """Whether DisplayHost starts its daemons and the app before its own initialization. Never the device host: it serves the
+    registry and the device's jobs, and starts an app when this runner asks. Asked for early children it ran the app itself and
+    never answered, and the whole device ended 30 s later (`up --dev --variant noservices`: with the services the registration
+    wait drops the request, so only a device without them showed it)."""
+    return bool(args.uis_initialization and not args.device_host)
+
+
 def relaunch_flush_prefs(prefix, err):   # the kill ends cfprefsd with what its 10 s tick had not written: ask it to write now
     home = os.environ.get('FROSTLINE_HOME')   # as run.sh's `down`; the core waits 3 s at most, and nothing here stops the relaunch
     if home and os.environ.get('FROSTLINE_CFPREFS_FLUSH') != 'off':
@@ -9404,7 +9412,7 @@ def main(config=DEFAULT_CONFIG):
                     record['daemon_logs']['debug'] = args.daemon_debug_logs.split(',')
         # lab 4 L4-0056: DisplayHost starts its daemons and the app before its own initialization and holds their
         # bootstrap requests until it is ready (launcher.c early children).
-        if args.uis_initialization:
+        if early_children(args):
             env['LINUX_DISPLAY_EARLY_CHILDREN'] = '1'
             record['early_children'] = {'env': 'LINUX_DISPLAY_EARLY_CHILDREN=1', 'scope': 'stage-two provider with the adopted registry',
                                         'held': 'bootstrap requests from other PIDs until the provider initialized and published the app'}
