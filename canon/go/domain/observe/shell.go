@@ -22,6 +22,15 @@ func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
+// ShellWords is a whole call's words, each as ShellQuote writes it.
+func ShellWords(words []string) string {
+	written := make([]string, len(words))
+	for i, word := range words {
+		written[i] = ShellQuote(word)
+	}
+	return strings.Join(written, " ")
+}
+
 func shellSpecial(r rune) bool {
 	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("@%+=:,./-_", r)
 }

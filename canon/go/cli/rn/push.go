@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"frostline/domain/observe"
 )
 
 // errPush is a push that stopped for a reason of the caller's: its text says what to do.
@@ -129,7 +131,7 @@ func (e *Env) pushFailure(ctx context.Context, err error) int {
 	var changed *nativeChangedError
 	if errors.As(err, &changed) {
 		answer["error"], answer["changes"] = "native-changed", changed.changes
-		answer["next"] = "if you know the shell still fits, record that: frostline rn stamp " + shellWord(changed.shell)
+		answer["next"] = "if you know the shell still fits, record that: frostline rn stamp " + observe.ShellQuote(changed.shell)
 	}
 	printJSON(e.IO.Stdout, answer)
 	return 1
