@@ -737,11 +737,13 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
  * gone) the message is sent as before. Other processes are not touched: the pages patched are this process's copy. */
 struct own_ask { xpc_object_t m, r; };
 static unsigned long long own_answered;
+static unsigned own_made;
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *);
 static void own_on_q(void *p) {
     struct own_ask *a = p;
     if (!self_conn || !xpc_connection_get_context(self_conn)) return;
+    if (method_of(a->m) == 2 && ++own_made % 16 == 0) return;   /* this one by message: it waits behind the releases sent before it */
     void *pool = objc_autoreleasePoolPush();   /* the caller's thread runs this: what the request autoreleases goes with it */
     if ((a->r = xpc_dictionary_create(NULL, NULL, 0))) { answer(self_conn, a->m, a->r); own_answered++; stats_tick(0); }
     objc_autoreleasePoolPop(pool);
