@@ -29,12 +29,13 @@ NAMES = {
     "stage_app",
     "_stage_app",
     "_hold_copy",
+    "_is_at",
     "rmtree_staged",
     "_force_rmtree",
     "_sweep_unfinished",
 }
 HELD: dict[str, int] = {}
-CONSTS = {"GENERIC_KIND", "STAGE_APP_TREE"}
+CONSTS = {"GENERIC_KIND", "STAGE_APP_TREE", "_UNFINISHED"}
 
 
 def verdicts_module() -> ModuleType:

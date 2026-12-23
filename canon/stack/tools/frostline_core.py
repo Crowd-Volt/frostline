@@ -2035,6 +2035,14 @@ def unreadable_why(path):
 _HELD: dict[str, int] = {}   # the copies this launch step gave out, each under a shared lock until the step ends
 
 
+def _is_at(fd, path) -> bool:
+    """whether PATH still names the folder open as FD: one that was removed and made again has a lock of its own"""
+    try:
+        return os.path.samestat(os.fstat(fd), os.stat(path, follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
 def _hold_copy(d, digest) -> bool:
     """Hold the copy at D against prune_staged until this launch step ends: by then its session's record names it. False when the
     cleanup, or a launch of an older kit, took it away first."""
@@ -2050,7 +2058,7 @@ def _hold_copy(d, digest) -> bool:
             locked = True
         except BlockingIOError:
             locked = False
-        if not holds(Path(d), digest):   # a cleanup that has it locked moves it away at once
+        if not _is_at(fd, d) or not holds(Path(d), digest):   # a cleanup that has it locked moves it away at once
             os.close(fd)
             return False
         if locked or time.monotonic() > until:   # a lock that stays is not a cleanup's (an app can lock its own folder), and keeps one off too
@@ -2112,6 +2120,11 @@ def rmtree_staged(path, *, private: bool = False):
         _sweep_unfinished()
 
 
+# .stage-PID[-PIDFSINODE] while a copy is made, -old for a broken one on its way out; .prune-<bundle id>-<d12>-PID for one the cleanup took. The
+# live slot of `up --dev` is made as .<bundle id>-live-<device>.next-PID, and a bundle id may begin with any of these words.
+_UNFINISHED = re.compile(r'\.stage-\d+(-\d+)?(-old)?|\.prune-.+-[0-9a-f]{12}-\d+')
+
+
 def _sweep_unfinished() -> int:
     """Remove the copies that launches which ended in the middle left behind (killed, a full disk, the machine stopped): .stage-PID-INO
     of one that was made, .prune-NAME of one that was removed. Whoever still works on one has it locked. A stager is also told by a
@@ -2119,7 +2132,7 @@ def _sweep_unfinished() -> int:
     or removed (another account's) stays, and is no error of this launch. Finished copies have other names. Answers how many went."""
     n = 0
     try:
-        left = [e.path for e in os.scandir(APPS) if e.name.startswith(('.stage-', '.prune-'))]
+        left = [e.path for e in os.scandir(APPS) if _UNFINISHED.fullmatch(e.name)]
     except OSError:
         return 0
     for old in left:
@@ -2133,8 +2146,9 @@ def _sweep_unfinished() -> int:
             continue
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            _force_rmtree(old)
-            n += 1
+            if _is_at(fd, old):
+                _force_rmtree(old)
+                n += 1
         except OSError:   # BlockingIOError: somebody works on it
             pass
         finally:
@@ -2279,7 +2293,7 @@ def _stage_live(path):
 def _session_app_dirs():
     """staged app dirs used by a live session on any device (solo and d1..dN)"""
     out = set()
-    for _, x in live_sessions():
+    for _, x in _sessions_reserving():   # with the ones whose supervisor has not named itself yet
         d = (x.get('app') or {}).get('dir')
         if d:
             out.add(str(Path(d)))
@@ -2328,7 +2342,7 @@ def prune_staged(bid=None, keep=2, also_keep=()):
             try:
                 fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # held: a launch was given it (_hold_copy)
-                if str(d) in _session_app_dirs():   # and one that has let go since USED was read has a session by now
+                if not _is_at(fd, d) or str(d) in _session_app_dirs():   # and one that has let go since USED was read has a session by now
                     continue
                 tmp = APPS / ('.prune-%s-%d' % (d.name, os.getpid()))
                 os.rename(d, tmp)

@@ -174,9 +174,7 @@ def stage_app(
     digest = hashlib.sha256(body).hexdigest()
     safe_bundle = re.sub(r"[^0-9A-Za-z.-]", "_", bid)
     d = staging / f"{safe_bundle}-{digest[:12]}"
-    if (d / "receipt.json").is_file() and hashlib.sha256(
-        (d / "receipt.json").read_bytes()
-    ).hexdigest() == digest:
+    if holds(d, digest):  # read once: a cleanup may take it between a look and a read
         remember(d, digest)
         return d, digest, receipt
     import frostline_sessions as SS
@@ -197,14 +195,18 @@ def stage_app(
             q = tmp / "expanded" / src.name / e["path"]
             assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
         (tmp / "receipt.json").write_bytes(body)
-        put_copy(tmp, d, digest, remove)
+        over = put_copy(tmp, d, digest)
     except BaseException:
         with contextlib.suppress(OSError):  # a full disk gets its room back
             remove(tmp)
         raise
     finally:
+        # before the slow part: the lock went with the folder to D, where the launches that share the copy want to hold it
         fcntl.flock(making, fcntl.LOCK_UN)
         os.close(making)
+    if over.exists():
+        with contextlib.suppress(FileNotFoundError):  # a sweep was first
+            remove(over)
     remember(d, digest)
     return d, digest, receipt
 
@@ -233,25 +235,22 @@ def holds(d: Path, digest: str) -> bool:
     return hashlib.sha256(body).hexdigest() == digest
 
 
-def put_copy(tmp: Path, d: Path, digest: str, remove: Callable[[Path], None]) -> None:
+def put_copy(tmp: Path, d: Path, digest: str) -> Path:
     """Move the finished copy TMP to its place D. Launches of one build finish theirs together: the first stays and the others use it.
     A copy that holds is never touched, as another launch's device starts from it. One that does not (its receipt was lost) is moved
-    out of the way whole, never emptied in its place. One launch at a time does this, for as long as two renames take."""
+    out of the way whole, never emptied in its place. One launch at a time does this, for as long as two renames take. Answers what is
+    left to remove: TMP, or where the broken copy is now."""
     gone = tmp.with_name(tmp.name + "-old")
     place = os.open(d.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(place, fcntl.LOCK_EX)
-        put = not holds(d, digest)
-        if put:
-            if d.exists():
-                os.rename(d, gone)
-            os.rename(tmp, d)
+        if holds(d, digest):
+            return tmp
+        if d.exists():
+            os.rename(d, gone)
+        os.rename(tmp, d)
+        return gone
     finally:
         # not by the close alone: a process that was forked meanwhile has the descriptor too
         fcntl.flock(place, fcntl.LOCK_UN)
         os.close(place)
-    if not put:
-        remove(tmp)
-    if gone.exists():
-        with contextlib.suppress(FileNotFoundError):  # a sweep was first
-            remove(gone)

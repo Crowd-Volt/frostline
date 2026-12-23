@@ -47,11 +47,13 @@ def core() -> ModuleType:
 
 
 F: ModuleType
+SESSION_APP_DIRS: Callable[[], set[str]]
 
 
 def setUpModule() -> None:
-    global F
+    global F, SESSION_APP_DIRS
     F = core()
+    SESSION_APP_DIRS = F._session_app_dirs
 
 
 def whole(d: Path) -> bool:
@@ -165,9 +167,8 @@ class OneCopy(unittest.TestCase):
         first = Path(d).stat().st_ino
         late = self.apps / ".stage-999999999-1"
         shutil.copytree(d, late)
-        F_stage().put_copy(late, Path(d), digest, F.rmtree_staged)
+        self.assertEqual(F_stage().put_copy(late, Path(d), digest), late)
         self.assertEqual(Path(d).stat().st_ino, first)
-        self.assertEqual(self.names(), [Path(d).name])
 
     def test_two_that_finish_together_do_not_meet(self) -> None:
         app = self.build("a")
@@ -198,12 +199,13 @@ class OneCopy(unittest.TestCase):
         app, holds, forked = self.build("a"), F_stage().holds, []
 
         def fork(d: Path, digest: str) -> bool:
-            if not forked:
+            if not forked and list(self.apps.glob(".stage-*/receipt.json")):
                 forked.append(self.child(lambda say: say.recv()))
             return holds(d, digest)
 
         with mock.patch.object(F_stage(), "holds", fork):
             d = Path(F.stage_app(app)[0])
+        self.assertEqual(len(forked), 1, "while its copy was put in its place")
         for path in (self.apps, d):
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
             self.addCleanup(os.close, fd)
@@ -219,6 +221,9 @@ class OneCopy(unittest.TestCase):
 
         def remove(path: Path) -> None:
             seen.append((Path(path).name.endswith("-old"), len(os.listdir(files))))
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)  # the new copy is free
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            os.close(fd)
             F.rmtree_staged(path)
             F.rmtree_staged(path)  # another launch's sweep was first: no error
 
@@ -299,6 +304,80 @@ class OneCopy(unittest.TestCase):
                 self.assertEqual([d], taken)
                 self.assertTrue(whole(d))
 
+    def test_a_copy_that_goes_while_a_launch_looks_is_made_again(self) -> None:
+        app = self.build("a")
+        d = Path(F.stage_app(app)[0])
+        self.let_go()
+        read, taken = Path.read_bytes, []
+
+        def read_bytes(path: Path) -> bytes:
+            if path == d / "receipt.json" and not taken:
+                taken.append(path)
+                F._force_rmtree(d)
+            return read(path)
+
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            self.assertEqual(Path(F.stage_app(app)[0]), d)
+        self.assertTrue(taken and whole(d))
+
+    def made_again_before(
+        self, how: int, d: Path, also: Callable[[], object]
+    ) -> contextlib.AbstractContextManager[object]:
+        """fcntl.flock, before whose first lock of the kind HOW on D the copy is taken away and made again by others, who do ALSO"""
+        lock, did = fcntl.flock, []
+
+        def flock(fd: int, asked: int) -> None:
+            if asked & how and not did and os.path.samestat(os.fstat(fd), os.stat(d)):
+                did.append(d)
+                shutil.copytree(d, self.root / "again")
+                F._force_rmtree(d)
+                (self.root / "again").rename(d)
+                also()
+            lock(fd, asked)
+
+        self.addCleanup(lambda: self.assertTrue(did))
+        return mock.patch.object(fcntl, "flock", flock)
+
+    def test_a_launch_holds_the_copy_that_is_there(self) -> None:
+        app = self.build("mine")
+        d = Path(F.stage_app(app)[0])
+        self.let_go()
+        with self.made_again_before(fcntl.LOCK_SH, d, lambda: None):
+            self.assertEqual(Path(F.stage_app(app)[0]), d)
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with self.assertRaises(BlockingIOError):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_the_cleanup_takes_only_the_copy_it_has_locked(self) -> None:
+        d, digest, _ = F.stage_app(self.build("mine"))
+        for mark in "ab":
+            F.stage_app(self.build(mark))
+        self.let_go()
+        with self.made_again_before(
+            fcntl.LOCK_EX, Path(d), lambda: F._hold_copy(d, digest)
+        ):
+            self.assertEqual(F.prune_staged(BID)["staged_removed"], 0)
+        self.assertTrue(whole(Path(d)), "another launch holds the new one")
+
+    def test_a_launch_that_was_killed_after_it_started_its_device_keeps_its_copy(
+        self,
+    ) -> None:
+        d = Path(F.stage_app(self.build("mine"))[0])
+        for mark in "ab":
+            F.stage_app(self.build(mark))
+        self.let_go()
+        young = {"id": "s", "t_up": time.time(), "app": {"dir": str(d)}}
+        with (
+            mock.patch.object(F, "_session_app_dirs", SESSION_APP_DIRS),
+            mock.patch.object(F, "stored_sessions", lambda _: {"d1": young}),
+        ):
+            F.prune_staged(BID)  # its supervisor has not named itself yet
+            self.assertTrue(whole(d))
+            young["t_up"] -= 3600
+            F.prune_staged(BID)
+            self.assertFalse(d.exists(), "it never came up")
+
     def test_a_lock_that_stays_does_not_stop_a_launch(self) -> None:
         app = self.build("a")
         d = Path(F.stage_app(app)[0])
@@ -368,6 +447,21 @@ class OneCopy(unittest.TestCase):
         with mock.patch.object(os, "unlink", second):
             F.prune_staged(BID)
         self.assertEqual((len(others), self.names()), (1, []))
+
+    def test_a_live_slot_of_an_app_with_such_a_name_stays(self) -> None:
+        """the slot of `up --dev` while it is made: .<bundle id>-live-<device>.next-<pid>"""
+        slots = [
+            self.half(f".{bid}-live-d1.next-4711")
+            for bid in ("stage-tool", "prune-tool", "stage-12", "prune-0123456789ab")
+        ]
+        F.prune_staged(BID)
+        self.assertTrue(all(s.exists() for s in slots), self.names())
+
+    def test_a_sweep_removes_only_the_folder_it_has_locked(self) -> None:
+        half = self.half(".stage-999999999-7")
+        with mock.patch.object(F, "_is_at", lambda fd, path: False):
+            F.prune_staged(BID)
+        self.assertTrue(half.exists())
 
     def test_a_copy_of_an_older_kit_that_is_still_written_stays(self) -> None:
         ino = F.SS.pidfs_inode(os.getppid())
