@@ -111,12 +111,17 @@ class SoloRefusedWhileOthersRun(_Box):
         try:
             # A just-started process can show an empty /proc/PID/environ for a moment (seen on GitHub's runner, kernel 7.0:
             # 0 bytes on the first read, the full environment 0.2 s later). A real stray mldr has been running for a while.
+            named = b'__mldr_vchroot=' + s['prefix'].encode()
+
+            def environ() -> list[bytes]:
+                return Path('/proc/%d/environ' % p.pid).read_bytes().split(b'\0')
             t_end = time.time() + 5
-            while time.time() < t_end and not Path('/proc/%d/environ' % p.pid).read_bytes():
+            while time.time() < t_end and named not in environ():
                 time.sleep(0.05)
             f = self.refusal(F.busy_another_launch, 'mldr', str(p.pid))
+            now = environ()   # red once in 400 runs of the check (12-23), never in 4900 repeats: this says what was there
             self.assertIn('A launch that did not shut down cleanly is still running (device d3 S-d3, its mldr process is pid %d)'
-                          % p.pid, f.message)
+                          % p.pid, f.message, f'{len(now)} names in its environ, the prefix among them: {named in now}')
             self.assertIn('run `frostline --device d3 down`', f.message)
             self.assertEqual(f.extra['next'], 'frostline --device d3 down')
         finally:
