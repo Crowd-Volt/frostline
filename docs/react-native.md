@@ -19,18 +19,20 @@ Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
 ## Expo Go: no build
 
-Newer than release 0.2.0. On the box, in your project's folder:
+Newer than release 0.2.0. It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
 
 ```sh
-npx create-expo-app@latest my-app && cd my-app     # no project yet: this makes one, with its packages installed
+npx create-expo-app@latest my-app && cd my-app     # no project yet: this makes one in the folder you are in
 frostline rn up                                    # the device starts, and your project is on it
-# edit a file and save it: the screen changes
-frostline wait "new text"                          # the edit is on screen
-frostline look --out screen.png                    # a picture; without --out: the labels on the screen
+# edit a file and save it: the screen changes (in a new project: src/app/index.tsx)
+frostline wait "new text"                          # the edit is on screen: the whole label, or a part with --contains
+frostline look --out screen.png                    # a picture, in points; --scale native: the phone's full 3x size
 frostline rn down                                  # stop the device and Metro
 ```
 
-`frostline rn status` names the file with Metro's output (`metro_log`): your `console.log` lines are there.
+`frostline look` without `--out` prints the labels on the screen. `frostline rn status` names the file with Metro's output
+(`metro_log`): your `console.log` lines are there. After an app's first runs, Frostline may work on its shared cache in the
+background for some minutes; it ends by itself.
 
 For that, `rn up` without an app name does three things:
 
