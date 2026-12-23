@@ -28,6 +28,7 @@ sys.path.insert(0, str(TOOLS))
 import frostline_arbiter as ARB  # noqa: E402
 import frostline_nsd as N  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
+from _own_namespace import enter_own_namespace  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -2397,15 +2398,8 @@ def _in_own_namespace(body: Callable[[], object]) -> object:
     if pid == 0:
         os.close(r)
         out: object
-        try:
-            uid, gid = os.getuid(), os.getgid()
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-            Path("/proc/self/setgroups").write_text("deny")
-            Path("/proc/self/uid_map").write_text(f"0 {uid} 1")
-            Path("/proc/self/gid_map").write_text(f"0 {gid} 1")
-            N.mount("none", "/", None, N.MS_REC | N.MS_PRIVATE)
-        except OSError as e:
-            out = {"skip": str(e)}
+        if no := enter_own_namespace():
+            out = {"skip": no}
         else:
             try:
                 out = {"ok": body()}
@@ -2418,7 +2412,7 @@ def _in_own_namespace(body: Callable[[], object]) -> object:
         got = json.loads(f.read() or '{"error": "no answer"}')
     os.waitpid(pid, 0)
     if "skip" in got:
-        raise unittest.SkipTest(f"no user namespace here: {got['skip']}")
+        raise unittest.SkipTest(got["skip"])
     if "error" in got:
         raise AssertionError(got["error"])
     return got["ok"]
