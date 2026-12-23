@@ -817,32 +817,38 @@ if rows and all(c.get("name") in ("disk", "disk floor") for c in rows):   # only
     with open(sys.argv[3], "w") as f:
         f.write(" ".join(str(rows[-1].get("saw")).split())[:300] + "\n")
 '
-# What setup noted when the first start of the kit that is in failed (frostline_setup.first_start_failed); nothing otherwise. With "ever"
-# also an earlier one, when no start has worked since.
+# What setup noted of the first start of the kit that is in (frostline_setup.prewarm). "failed": why it did not reach the home screen, nothing
+# otherwise; "slow": the same, when it only ran out of time. "worked": "yes" when one did; nothing when none was made, ran out of time, or
+# found no place.
 FIRST_START_PY='
 import json, sys
-state, prefix, *ever = sys.argv[1:]
+state, prefix, asked = sys.argv[1:]
 try:
     with open(state + "/prewarm-core.json") as f, open(prefix + "/stack/KIT-FILES.json") as g:
         noted, kit = json.load(f), json.load(g).get("content_sha256")
-        failed = noted.get("failed") or ever and noted.get("failed_before")
+        failed, worked = noted.get("failed"), noted.get("kits")
 except (OSError, ValueError, AttributeError):
     sys.exit()
-if isinstance(failed, dict) and kit and failed.get("kit") == kit:
-    print("the first start of iOS on it did not reach the home screen: " + " ".join(str(failed.get("why")).split())[:200])
+if asked == "worked":
+    print("yes" if kit and isinstance(worked, list) and kit in worked else "")
+elif isinstance(failed, dict) and kit and failed.get("kit") == kit and (asked == "failed" or failed.get("slow")):
+    print(" ".join(str(failed.get("why")).split())[:300])
 '
-first_start_said() { as_account python3 -I -c "$FIRST_START_PY" "$STATE" "$PREFIX" "$@" 2>/dev/null | tr -cd '[:print:]'; }
+first_start() { as_account python3 -I -c "$FIRST_START_PY" "$STATE" "$PREFIX" "$1" 2>/dev/null | tr -cd '[:print:]'; }   # first_start failed|slow|worked
 selftest() {
   local rc=0 said
-  rm -f -- "$WORK/selftest" "$WORK/selftest.fix" "$WORK/selftest.room"
+  rm -f -- "$WORK/selftest" "$WORK/selftest.fix" "$WORK/selftest.room" "$WORK/selftest.slow"
   as_account "$WRAP" doctor --json > "$WORK/doctor" || rc=$?
   cat -- "$WORK/doctor"
   [ "$rc" = 0 ] || python3 -I -c "$SELFTEST_PY" "$WORK/doctor" "$WORK/selftest.fix" "$WORK/selftest.room" > "$WORK/selftest"
   # Only with a kit to go back to, also when this one is installed a second time, and only the start this install made.
   # MEASURED 12-23: a kit none of whose phones started was "installed".
   if [ "$rc" = 0 ] && [ "${PREWARM:-1}" = 1 ] && [ -f "$KITS/prev/stack/KIT-FILES.json" ]; then
-    said=$(first_start_said)
-    [ -z "$said" ] || { rc=1; echo "$said" > "$WORK/selftest"; echo "frostline up settings   (it says what stops it)" > "$WORK/selftest.fix"; }
+    said=$(first_start failed)
+    if [ -n "$said" ]; then
+      rc=1; echo "$said" > "$WORK/selftest"; echo "frostline up settings   (it says what stops it)" > "$WORK/selftest.fix"
+      first_start slow > "$WORK/selftest.slow"
+    fi
   fi
   return "$rc"
 }
@@ -850,12 +856,14 @@ selftest() {
 # back from a rollback (its previous kit is the one just left), nor to a kit from before per-user cores. A disk that is too full is no
 # fault of the kit: the last line is what makes room.
 selftest_end() {
+  local what="its self-test failed"
+  [ ! -s "$WORK/selftest.slow" ] || what="no phone has started on it yet"   # the machine's fault or the kit's: nobody knows yet
   if [ -s "$WORK/selftest.room" ]; then
     printf '  %s%s%s %sThe kit is in, but no phone starts until the disk has room:%s %s\n' "$R" "$BADM" "$N" "$B" "$N" "$(cat -- "$WORK/selftest.room")"
     printf '    %sNext:%s    %s\n' "$D" "$N" "$(cat -- "$WORK/selftest.fix")"
     return 0
   fi
-  printf '  %s%s%s %sThe kit is in, but its self-test failed:%s %s\n' "$R" "$BADM" "$N" "$B" "$N" "$(head -n 1 -- "$WORK/selftest" 2>/dev/null || echo "see $LOG")"
+  printf '  %s%s%s %sThe kit is in, but %s:%s %s\n' "$R" "$BADM" "$N" "$B" "$what" "$N" "$(head -n 1 -- "$WORK/selftest" 2>/dev/null || echo "see $LOG")"
   printf '    %sNext:%s    %s\n' "$D" "$N" "$(cat -- "$WORK/selftest.fix" 2>/dev/null || echo "frostline doctor")"
   if [ "$OLD_LAYOUT" != 1 ] && [ "${KIT_DIR:-0}" != 1 ] && [ -f "$KITS/prev/stack/tools/frostline_nsd.py" ]; then
     printf '    %sGo back:%s frostline update --rollback\n' "$D" "$N"
@@ -1595,7 +1603,7 @@ room_from_prev() {   # after every other refusal, before the core is held: the p
   GONE=""; prune_shared_caches "$KIT" --active-only --want-free "$PREV_CACHE"
   local room; room=$(room_after "$KIT" 30) && [ -n "$room" ] || { no_reckoning; return 0; }
   room_ok "$room" && return 0
-  bad "disk" "The disk filled up meanwhile: this update needs about $(json_word need <<< "$room") GB free and there are $(json_word free <<< "$room"). Your kit is as it was; only the shared cache of the kit before it went."
+  bad "disk" "The disk filled up meanwhile: this update needs about $(json_word need <<< "$room") GB free and there are $(json_word free <<< "$room"). Your kit is as it was${GONE:+; only the shared cache of the kit before it went}."
   printf '    %sNext:%s frostline gc --dry-run, then this update again\n' "$D" "$N"
   return 1
 }
@@ -3423,10 +3431,14 @@ if [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
   doit "Remove the unversioned rollback directory" rm -rf -- "$PREFIX.prev"
 fi
 if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
-  # a failed Self-test keeps the previous kit for a rollback, and so does a kit whose first start failed and none has worked since
-  keep=$(( KEEP_PREV || ${SELFTEST_FAILED:-0} )); [ -z "$(first_start_said ever)" ] || keep=1
+  # the previous kit stays for a rollback until a phone has started on this one: a first start that failed, ran out of time, found no place
+  # or was not asked for (--no-prewarm) proves nothing
+  keep=$(( KEEP_PREV || ${SELFTEST_FAILED:-0} )); [ -n "$(first_start worked)" ] || keep=1
   prune_retired_kits "$keep"
   prune_shared_caches "$(readlink -f -- "$PREFIX")"
+  if [ "${PREWARM:-1}" = 0 ] && [ -n "$(first_start failed)" ]; then
+    warn "first start" "the first start of this kit failed last time, and this install made none: frostline up settings   (it shows whether a phone starts)"
+  fi
 fi
 [ "${SELFTEST_FAILED:-0}" = 0 ] || { selftest_end; exit 4; }
 ELAPSED=$(( $(date +%s) - T0 ))

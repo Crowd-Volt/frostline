@@ -718,10 +718,13 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.answer(0)
         for kw in ({"rollback": True}, {"src": self.guardless_target()}):
             self.handed.clear()
-            with unittest.mock.patch.object(
-                FU,
-                "_root",
-                lambda argv, *_: self.handed.append(argv) or FU.SELFTEST_FAILED,
+            with (
+                unittest.mock.patch.object(FU, "doctor_said", lambda _: ("", "")),
+                unittest.mock.patch.object(
+                    FU,
+                    "_root",
+                    lambda argv, *_: self.handed.append(argv) or FU.SELFTEST_FAILED,
+                ),
             ):
                 with self.assertRaises(FU.UpdateError) as e:
                     self.update(**kw)
@@ -771,12 +774,40 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             "    Next:    look",
             "    Go back: frostline update --rollback",
         ]
+        slow = [
+            "  \u2717 The kit is in, but no phone has started on it yet: iOS did not reach the home screen in 420 s, twice",
+            "    Next:    frostline up settings   (it says what stops it)",
+            "    Go back: frostline update --rollback",
+        ]
         half = ["  \u2717 step", "    Next: look"]
         back = "frostline update --rollback"
         self.assertEqual(
             self.step_after(4, room, True), "frostline gc --yes --free-to 12"
         )
         self.assertEqual(self.step_after(4, bad, True), back)
+        self.assertEqual(
+            self.step_after(4, slow, True),
+            "frostline up settings   (or go back: frostline update --rollback)",
+        )
+        self.assertEqual(
+            self.step_after(4, slow[:2], False),
+            "frostline up settings   (it says what stops it)",
+        )
+        with unittest.mock.patch.object(FU, "_as_account") as doctor:
+            # --json with the installer on a terminal: nothing is heard, so the doctor is asked, and the way back is never the guess
+            doctor.return_value = {
+                "checks": [
+                    {"status": "ok", "name": "core"},
+                    {"status": "fail", "name": "disk", "saw": "9 GB", "fix": "gc"},
+                ]
+            }
+            self.assertEqual(self.step_after(4, [], True), "gc")
+            doctor.return_value = {"ok": True, "checks": []}
+            self.assertEqual(
+                self.step_after(4, [], True), "the installer named it (see above)"
+            )
+            self.assertEqual(doctor.call_count, 2)
+            self.assertEqual(self.step_after(1, [], True), back)
         self.assertEqual(self.step_after(1, half, True), back)
         self.assertEqual(self.step_after(1, half, False), "look")
 

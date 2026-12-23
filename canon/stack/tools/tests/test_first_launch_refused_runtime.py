@@ -101,12 +101,14 @@ class UpOnTheRunnerEndedRoute(unittest.TestCase):
 
 
 class PrewarmPassesTheWordsOn(unittest.TestCase):
-    def row(self, answer: dict[str, Any]) -> dict[str, Any]:
+    def row(
+        self, answer: dict[str, Any], down: Exception | None = None
+    ) -> dict[str, Any]:
         app = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Preferences.app"
         app.mkdir()
         (app / "Info.plist").write_bytes(b"")
         up = subprocess.CompletedProcess([], 1, json.dumps(answer) + "\n", "")
-        down = subprocess.CompletedProcess([], 0, "", "")
+        ended = down or subprocess.CompletedProcess([], 0, "", "")
         with contextlib.ExitStack() as stack:
             for name, value in (
                 ("read_session", None),
@@ -121,7 +123,7 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
                     else mock.patch.object(core, name, value)
                 )
             stack.enter_context(
-                mock.patch.object(core.subprocess, "run", return_value=down)
+                mock.patch.object(core.subprocess, "run", side_effect=[ended] * 3)
             )
             out = core.cmd_prewarm(
                 Namespace(
@@ -156,7 +158,23 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         self.assertIsNone(self.row({"ok": True})["error"])
         late = subprocess.TimeoutExpired("up", 720)
         with mock.patch.object(core, "_run_up", side_effect=late):
-            self.assertEqual(core._prewarm_up(["f"], timeout=720)["error"], "timeout")
+            answer = core._prewarm_up(["f"], timeout=720)
+        self.assertEqual(
+            (answer["error"], self.row(answer)["limit_s"]), ("timeout", 720)
+        )
+        self.assertEqual(self.row({"ok": False, "error": "timeout"})["limit_s"], 60)
+        self.assertNotIn("limit_s", self.row(full))
+        for stage, began in (("app-main", True), ("prepare", False), (None, False)):
+            slow = {"ok": False, "error": "timeout", "stage": stage}
+            self.assertEqual(self.row(slow)["began"], began)
+        ended = {"ok": False, "error": "launch-failed", "stopped_by": {"why": "down"}}
+        self.assertEqual(self.row(ended)["error"], "stopped")
+
+    def test_a_launch_whose_end_takes_too_long_keeps_its_own_answer(self) -> None:
+        late = subprocess.TimeoutExpired("down", 180)
+        row = self.row({"ok": False, "error": "timeout"}, down=late)
+        self.assertEqual((row["error"], row["down_ok"]), ("timeout", False))
+        self.assertTrue(self.row({"ok": True})["down_ok"])
 
     def test_another_failure_carries_no_words(self) -> None:
         row = self.row({"ok": False, "error": "launch-failed", "step": "app-before"})

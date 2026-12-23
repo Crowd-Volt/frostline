@@ -13697,7 +13697,7 @@ def _prewarm_up(me: list[str], *argv: object, **kw: Any) -> dict[str, Any]:  # n
     try:
         p = _run_up(me, *argv, capture_output=True, **kw)
     except subprocess.TimeoutExpired as e:
-        return {'ok': False, 'error': 'timeout', 'message': 'the launch gave no answer within %d s' % e.timeout}
+        return {'ok': False, 'error': 'timeout', 'message': 'the launch gave no answer within %d s' % e.timeout, 'limit_s': e.timeout}
     try:
         return json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -13749,13 +13749,19 @@ def cmd_prewarm(a):
                 subprocess.run([KIT_FRONT, 'look', '--out', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
                 shot = a.shot if Path(a.shot).exists() else None
             lsd_wait = _prewarm_lsd_store(s.get('app_run')) if up.get('ok') else None   # canon4.12 r18
-            d = subprocess.run(down_own(me, name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180)
+            try:
+                down = subprocess.run(down_own(me, name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180).returncode == 0
+            except subprocess.TimeoutExpired:   # on a machine that busy the launch's own answer still counts
+                down = False
             caches['lsd_store'] = lsd_wait
             rows.append(dict({'app': str(path), 'attempt': attempt, 'ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
                               'first_frame_s': (up.get('boot') or {}).get('first_frame'), 'screenshot': shot,
                               'message': None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'),
-                              'error': None if up.get('ok') else up.get('error'),   # its kind: setup tells the machine's reasons from the kit's
-                              'down_ok': d.returncode == 0},   # a launch refused before iOS: what that means, what to run
+                              # its kind: setup tells the machine's reasons, and somebody's `frostline down`, from the kit's
+                              'error': None if up.get('ok') else 'stopped' if up.get('stopped_by') else up.get('error'),
+                              'down_ok': down},
+                             **({'limit_s': up.get('limit_s') or wait, 'began': up.get('stage') in ERR.IOS_BEGAN} if up.get('error') == 'timeout' else {}),
+                             # a launch refused before iOS: what that means, what to run
                              **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], 'next': up.get('next')} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))
             # base-layer cache 'custody' = custody used, 'hit' = a verify-cache hit, 'miss' = this launch walked the layer and
             # recorded it; a view 'fallback' (no mount right) is reported, not retried. Anything else (no record yet, a

@@ -43,11 +43,9 @@ def bash(script: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def first_start_said() -> str:
+def first_start() -> str:
     return next(
-        line
-        for line in INSTALL.splitlines(True)
-        if line.startswith("first_start_said() ")
+        line for line in INSTALL.splitlines(True) if line.startswith("first_start() ")
     )
 
 
@@ -324,6 +322,19 @@ class Installer(unittest.TestCase):
         self.assertIn("caches /kit.tar --active-only --want-free 15000000000\n", after)
         self.assertIn("/kit.tar --active-only --dry-run --want-free 15000000000", after)
         self.assertIn("stopped", after)  # the disk still says 13: nothing goes in
+
+    def test_a_late_refusal_names_only_what_really_went(self) -> None:
+        script = (
+            'KIT=/k PREV_CACHE=1 N= D=; bad(){ echo "$2"; }; room_ok(){ false; }; json_word(){ echo 9.0; }\n'
+            "prune_shared_caches(){ GONE=$WENT; }; room_after(){ echo room; }\n"
+            + function("room_from_prev")
+            + "GONE=before; room_from_prev\n"
+        )
+        cache = "; only the shared cache of the kit before it went"
+        for went, words in (("", ""), ("1", cache)):
+            done = bash(f"WENT={went}\n{script}")
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn(f"Your kit is as it was{words}.\n", done.stdout)
         refused = self.room([self.disk(9), self.disk(9)])
         self.assertIn("bad disk", refused)
         self.assertNotIn("caches /kit.tar --active-only", refused)
@@ -523,12 +534,16 @@ class Installer(unittest.TestCase):
             script = (
                 f"FIRST_START_PY='\n{snippet('FIRST_START_PY')}'\nWORK={d} STATE={d} PREFIX={d} WRAP=w\n"
                 'as_account(){ if [ "$1" = w ]; then echo "{}"; else "$@"; fi; }\n'
-                + first_start_said()
+                "R= N= B= D= BADM=x OLD_LAYOUT=0 KIT_DIR=0\n"
+                + first_start()
                 + function("selftest")
-                + "selftest && echo passed || cat $WORK/selftest $WORK/selftest.fix\n"
+                + function("selftest_end")
+                + "selftest && echo passed || selftest_end\n"
             )
             Path(d, "kits/prev/stack").mkdir(parents=True)
             Path(d, "kits/prev/stack/KIT-FILES.json").touch()
+            Path(d, "kits/prev/stack/tools").mkdir()
+            Path(d, "kits/prev/stack/tools/frostline_nsd.py").touch()
             for kit, kits, prewarm, passed in (
                 ("new", "kits", 1, False),  # installed over another, or once more
                 ("new", "none", 1, True),  # a first install has no kit to go back to
@@ -536,33 +551,56 @@ class Installer(unittest.TestCase):
                 ("old", "kits", 1, True),  # a rollback from the kit that failed
                 (None, "kits", 1, True),
             ):
-                noted = {"kit": kit, "why": "its unit\n stopped"} if kit else None
-                Path(d, "prewarm-core.json").write_text(
-                    json.dumps({"kits": ["old"], "failed": noted})
-                )
-                done = bash(f"UPGRADE=0 KITS={d}/{kits} PREWARM={prewarm}\n{script}")
-                self.assertEqual(done.stdout.endswith("passed\n"), passed, (kit, done))
-                if not passed:
-                    self.assertIn(
-                        "did not reach the home screen: its unit stopped\nfrostline up settings",
-                        done.stdout,
+                for slow, what in (
+                    (False, "its self-test failed"),
+                    (True, "no phone has started on it yet"),
+                ):
+                    noted = {"kit": kit, "why": "its unit\n stopped"}
+                    Path(d, "prewarm-core.json").write_text(
+                        json.dumps(
+                            {
+                                "kits": ["old"],
+                                "failed": {**noted, "slow": slow} if kit else None,
+                            }
+                        )
                     )
+                    done = bash(
+                        f"UPGRADE=0 KITS={d}/{kits} PREWARM={prewarm}\n{script}"
+                    )
+                    self.assertEqual(
+                        done.stdout.endswith("passed\n"), passed, (kit, done)
+                    )
+                    if not passed:
+                        self.assertEqual(
+                            [line.split() for line in done.stdout.splitlines()[-3:]],
+                            [
+                                f"x The kit is in, but {what}: its unit stopped".split(),
+                                "Next: frostline up settings (it says what stops it)".split(),
+                                "Go back: frostline update --rollback".split(),
+                            ],
+                        )
 
-    def test_an_earlier_first_start_that_failed_keeps_the_kit_before(self) -> None:
+    def test_only_a_first_start_that_worked_proves_the_kit(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             Path(d, "stack").mkdir()
             Path(d, "stack/KIT-FILES.json").write_text('{"content_sha256": "new"}')
-            failed = {"failed_before": {"kit": "new", "why": "its unit stopped"}}
-            Path(d, "prewarm-core.json").write_text(json.dumps(failed))
             script = (
                 f"FIRST_START_PY='\n{snippet('FIRST_START_PY')}'\nSTATE={d} PREFIX={d}\n"
                 'as_account(){ "$@"; }\n'
-                + first_start_said()
-                + 'echo "now: $(first_start_said)"; echo "ever: $(first_start_said ever)"\n'
+                + first_start()
+                + 'echo "worked: $(first_start worked)"\n'
             )
-            lines = bash(script).stdout.splitlines()
-        self.assertEqual(lines[0], "now: ")
-        self.assertIn("its unit stopped", lines[1])
+            for noted, worked in (
+                ('{"kits": ["new", "old"]}', "yes"),
+                ('{"kits": ["old"]}', ""),  # none made, no place, or out of time
+                ('{"core_sha256": "c"}', ""),  # by a kit that kept no list
+                ("{", ""),
+                (None, ""),
+            ):
+                Path(d, "prewarm-core.json").unlink(missing_ok=True)
+                if noted:
+                    Path(d, "prewarm-core.json").write_text(noted)
+                self.assertEqual(bash(script).stdout, f"worked: {worked}\n", noted)
 
     def test_a_floor_set_on_the_core_is_everyones(self) -> None:
         # MEASURED 12-23: with 1 GB set on the core's unit, gc (which runs beside the core) and the installer still asked for 10
@@ -786,10 +824,12 @@ class UpdaterWords(unittest.TestCase):
                 mock.patch.object(U, "SUDO", str(sudo)),
                 contextlib.redirect_stderr(err),
             ):
-                rc = U._root(
-                    ["sh", "-c", "echo one; echo two >&2; exit 4"], False, heard
-                )
-        self.assertEqual((rc, heard, err.getvalue()), (4, ["one", "two"], "one\ntwo\n"))
+                said = "echo one; echo two >&2; echo three >> /dev/stderr; echo four; exit 4"
+                rc = U._root(["sh", "-c", said], False, heard)
+                with mock.patch.object(U.os, "memfd_create", side_effect=OSError):
+                    self.assertEqual(U._root(["echo", "five"], False, heard), 0)
+        lines = ["one", "two", "three", "four", "five"]
+        self.assertEqual((rc, heard, err.getvalue().split()), (4, lines, lines))
 
     def test_an_updater_that_is_killed_leaves_the_installer_running(self) -> None:
         # MEASURED 12-23: the installer wrote into the updater's pipe and stopped at its next line, half-way through a switch

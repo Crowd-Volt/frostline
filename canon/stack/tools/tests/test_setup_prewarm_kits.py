@@ -60,29 +60,32 @@ class PrewarmKits(unittest.TestCase):
         os.environ['FROSTLINE_SETUP_PREWARM_PER_KIT'] = '0'
         self.assertEqual(FS._prewarm_kits(), (None, []))
 
-    def first_start(self, answer: dict[str, Any]) -> tuple[dict[str, Any], str]:
-        """setup's first start with ANSWER from `frostline prewarm` -> (the marker after it, what the person reads)"""
+    def first_start(self, *answers: dict[str, Any], load: float = 0.0) -> tuple[dict[str, Any], str]:
+        """setup's first start with these ANSWERS from `frostline prewarm`, all of them asked for -> (the marker after it, what the
+        person reads)"""
         layer = Path(self.tmp.name, 'layer')
         app = layer / 'RuntimeRoot/Applications' / FS.PROBES[0]
         app.mkdir(parents=True, exist_ok=True)
         (app / 'Info.plist').touch()
         stage = mock.MagicMock()
         ui = SimpleNamespace(stage=lambda *_, **__: stage, detail=lambda *_: None)
-        done = subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '')
-        with mock.patch.object(FS.subprocess, 'run', return_value=done):
+        done = [subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n', '') for answer in answers]
+        with (mock.patch.object(FS.subprocess, 'run', side_effect=done) as run,
+              mock.patch.object(FS.os, 'getloadavg', return_value=(0.0, load, 0.0)), mock.patch.object(FS.os, 'cpu_count', return_value=8)):
             FS.prewarm(SimpleNamespace(no_prewarm=False), ui, layer)
+        self.assertEqual(run.call_count, len(answers))
         return json.loads(self.marker.read_text()), str(stage.__enter__.return_value.mock_calls)
 
     def test_only_a_start_that_ended_without_a_home_screen_is_the_kits(self) -> None:
         """MEASURED 12-23: "all 4 devices in use" and "no room for another device now" ended a good update with the way back"""
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
         before = {'core_sha256': 'c', 'kits': ['r5']}
-        for kind, noted in (('busy', False), ('full', False), ('disk', False), ('timeout', False),
+        for kind, noted in (('busy', False), ('full', False), ('disk', False), ('stopped', False), ('service_restarting', False),
                             ('launch-failed', True), ('internal', True), (None, True)):
             with self.subTest(kind):
                 self.marker.write_text(json.dumps(before))
                 after, said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': kind, 'message': 'why it was'}]})
-                self.assertEqual(after, {**before, 'failed': {'kit': 'r7', 'why': 'why it was'}} if noted else before)
+                self.assertEqual(after, {**before, 'failed': {'kit': 'r7', 'why': 'iOS did not reach the home screen: why it was'}} if noted else before)
                 self.assertIn('why it was', said)
         after, said = self.first_start({'ok': False, 'error': 'busy', 'message': 'A session is live'})
         self.assertIn('another session is running', said)
@@ -91,12 +94,37 @@ class PrewarmKits(unittest.TestCase):
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
         failed = {'kit': 'r7', 'why': 'its unit stopped'}
         self.marker.write_text(json.dumps({'kits': ['r5'], 'failed': failed}))
-        for _ in range(2):   # kept as the earlier one, so that the kit before is not removed, until a start works
-            after, _said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'm'}]})
-            self.assertEqual(after, {'kits': ['r5'], 'failed_before': failed})
+        after, _said = self.first_start({'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'm'}]})
+        self.assertEqual(after, {'kits': ['r5']})   # and r7 is not among those that worked, so the kit before stays
+        self.marker.write_text(json.dumps({'kits': ['r5'], 'failed': failed}))
         after, _said = self.first_start({'ok': True, 'apps': [{'ok': True}]})
         self.assertEqual(after['kits'], ['r7', 'r5'])
-        self.assertFalse({'failed', 'failed_before'} & set(after))
+        self.assertNotIn('failed', after)
+
+    def test_a_first_start_that_ran_out_of_time_is_tried_once_more(self) -> None:
+        """root 12-23: a timeout says "we do not know", so one more start asks again, and only a second one is noted"""
+        self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
+        self.marker.write_text(json.dumps({'kits': ['r5']}))
+        for began, load, words in ((True, 31.0, 'iOS began and showed no home screen in 420 s, twice; the machine was busy (load 31.0 on 8 CPUs)'),
+                                   (False, 0.6, 'iOS had not begun after 420 s, twice; the machine was calm (load 0.6 on 8 CPUs)')):
+            slow = {'ok': False, 'apps': [{'ok': False, 'error': 'timeout', 'message': 'home not ready within 420 s', 'limit_s': 420.0, 'began': began}]}
+            self.marker.write_text(json.dumps({'kits': ['r5']}))
+            after, _said = self.first_start(slow, {'ok': True, 'apps': [{'ok': True}]})
+            self.assertEqual((after['kits'], after.get('failed')), (['r7', 'r5'], None))
+            self.marker.write_text(json.dumps({'kits': ['r5']}))
+            after, said = self.first_start(slow, slow, load=load)
+            self.assertEqual(after, {'kits': ['r5'], 'failed': {'kit': 'r7', 'why': words, 'slow': True}})
+            self.assertIn(f'{words}. The last start: home not ready within 420 s', said)
+
+    def test_a_second_try_that_finds_no_place_is_the_machines(self) -> None:
+        self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
+        slow = {'ok': False, 'apps': [{'ok': False, 'error': 'timeout', 'message': 'm', 'limit_s': 420.0}]}
+        for second, words in (({'ok': False, 'error': 'busy', 'message': 'A session is live'}, 'after 420 s; the machine was calm'),
+                              ({'ok': False, 'apps': [{'ok': False, 'error': 'full', 'message': 'no room'}]}, 'not for the kit: no room')):
+            self.marker.write_text(json.dumps({'kits': ['r5']}))
+            after, said = self.first_start(slow, second)
+            self.assertEqual(after, {'kits': ['r5']})
+            self.assertIn(words, said)
 
     def test_a_first_start_that_failed_is_noted_beside_the_kits_that_started(self) -> None:
         """12-23: an update to a kit none of whose phones started ended with "Frostline is installed"; install.sh's self-test reads this"""

@@ -224,6 +224,7 @@ PHASE_WORDS = (   # the launcher's phases.jsonl names, in boot order, as a sente
     ('home', 'the home screen is drawn'), ('first-ui', 'the app drew its first frame'), ('app-main', 'the app process started'),
     ('app-spawn', 'the app process was spawned'), ('launch-start', 'the device services are starting'),
     ('prepare', 'launch inputs are being prepared'))
+IOS_BEGAN = {name for name, _ in PHASE_WORDS} - {'prepare'}
 
 
 def boot_stage(ph):

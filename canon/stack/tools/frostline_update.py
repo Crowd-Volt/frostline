@@ -774,7 +774,12 @@ def _root(argv: list[str], interactive: bool, heard: list[str] | None = None) ->
         return subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, stdin=stdin).returncode
     # The installer writes into a file in memory that this follows, never into a pipe of ours: it must end what it began when this command is
     # killed (a time limit, an agent that gives up). MEASURED 12-23: with a pipe it stopped at its next line, half-way through a switch.
-    said, text, at = os.memfd_create('frostline-update'), codecs.getincrementaldecoder('utf-8')('replace'), 0
+    try:
+        said = os.memfd_create('frostline-update')
+    except OSError:   # vm.memfd_noexec=2 refuses one: a file without a name does the same
+        said, name = tempfile.mkstemp()
+        os.unlink(name)
+    text, at = codecs.getincrementaldecoder('utf-8')('replace'), 0
     fcntl.fcntl(said, fcntl.F_SETFL, os.O_APPEND)
     try:
         p, ended, rest = subprocess.Popen(command, stdout=said, stderr=said, stdin=stdin), False, ''
@@ -800,6 +805,13 @@ def installer_said(heard: list[str]) -> tuple[str, str]:
     bad = [line[4:] for line in heard if re.match(r'  [\u2717x] \S', line)]   # its own mark: a program's line is indented further, or not at all
     step = [line.split('Next:', 1)[1].strip() for line in heard if re.match(r'    Next: +\S', line)]
     return ' '.join(bad[-1].split()) if bad else '', step[-1] if step else ''
+
+
+def doctor_said(home: Path) -> tuple[str, str]:
+    """(the first failed check, its fix) from the active kit's doctor, for an agent whose installer spoke to the terminal alone ('' = none)"""
+    found = _as_account(home, ['doctor', '--json'], interactive=False)
+    bad = [c for c in found.get('checks') or [] if c.get('status') == 'fail']
+    return (f"{bad[0].get('name')}: {bad[0].get('saw')}", str(bad[0].get('fix') or '')) if bad else ('', '')
 
 
 def _as_account(home, args, interactive, capture=True):
@@ -1078,10 +1090,14 @@ def installed_update(a, home):
             if rc != SELFTEST_FAILED:   # one that ran to its end has started them itself, and its last line is the way back
                 first_setup_again(home, interactive)
             message, step = installer_failed_message(home, prev, frm, prev_before), 'the installer named it (see above)'
-            why, named = installer_said(heard)
+            # nothing heard: the terminal got the installer's lines, an agent's answer gets the doctor's, and never the way back unasked
+            why, named = installer_said(heard) if heard or rc != SELFTEST_FAILED else doctor_said(home)
             # an installer that ran to its end names the way back itself, or the room that is missing: a disk that is too full is no fault of the kit
-            own = rc == SELFTEST_FAILED and bool(named) and not any(line.startswith('    Go back:') for line in heard)
-            if not own and _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
+            back = any(line.startswith('    Go back:') for line in heard)
+            own = rc == SELFTEST_FAILED and not back and bool(named or not heard)
+            if back and named and 'no phone has started on it yet' in why:   # it may be the machine: first try again, then go back
+                step = named.split('   ')[0] + '   (or go back: frostline update --rollback)'
+            elif not own and _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
                 step = 'frostline update --rollback'   # the kit was switched: the way back, whatever the installer named
             elif named:
                 step = named
