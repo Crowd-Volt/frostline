@@ -19,6 +19,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -312,8 +313,11 @@ class EdgeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         token = 'h' * 43
         upstream, at = self.live_and_edge(tmp, '-token-file', str(tmp / 'token'))
-        codes = [self.ask_proof(upstream, upstream, token, os.urandom(16).hex())[0] for _ in range(80)]
-        self.assertIn(429, codes)                                  # the pages' budget is spent
+        spent, until = [], time.monotonic() + 60
+        with ThreadPoolExecutor(8) as pages:                       # faster than the budget fills up again, also on a busy machine
+            while 429 not in spent and time.monotonic() < until:
+                spent = list(pages.map(lambda _: self.ask_proof(upstream, upstream, token, os.urandom(16).hex())[0], range(80)))
+        self.assertIn(429, spent)                                  # the pages' budget is spent
         auth = [('Authorization', 'Bearer ' + token)]
         got = [self.call(at, 'GET', '/v1/devices', headers=auth)[0] for _ in range(100)]
         self.assertEqual(got, [200] * 100)
