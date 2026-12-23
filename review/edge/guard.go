@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
+	"regexp"
 	"strings"
 )
 
@@ -102,6 +104,41 @@ func (s *server) hostOK(request *head) bool {
 func refuseHost(c net.Conn) {
 	_, _ = c.Write([]byte("HTTP/1.1 421 Misdirected Request\r\nContent-Type: text/plain\r\nContent-Length: 39\r\nConnection: close\r\n\r\n" +
 		"This server does not answer that host.\n"))
+}
+
+// bearer is the one way a request names its token, here and in the canvas server (live.py BEARER): the characters RFC 6750 gives a
+// token, which ours are made of. The edge counts connections by this field's words, and the canvas server judges the token: read
+// in two ways, one token would be another one here than there.
+var bearer = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/-]+=*$`)
+
+// misspelled is the status a request is refused with for how it is written, 0 for none: 400 when a line has a carriage return inside
+// (the canvas server's parser ends the line there), 401 when it names a token in any way but the one, or two.
+func misspelled(h *head) int {
+	named := 0
+	for i, line := range strings.Split(string(h.raw), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.Contains(line, "\r") {
+			return http.StatusBadRequest
+		}
+		name, value, _ := strings.Cut(line, ":")
+		if i == 0 || !strings.EqualFold(strings.TrimSpace(name), "Authorization") {
+			continue
+		}
+		if named++; named > 1 || !bearer.MatchString(strings.TrimLeft(value, " \t")) {
+			return http.StatusUnauthorized
+		}
+	}
+	return 0
+}
+
+// refuseSpelling answers a request with the status of misspelled, before any of it goes on; a 401 in the canvas server's own words.
+func refuseSpelling(c net.Conn, status int) {
+	said := ""
+	if status == http.StatusUnauthorized {
+		said = `{"error": "token", "message": "This link has no valid token."}`
+	}
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		status, http.StatusText(status), len(said), said)
 }
 
 // rewrite is a head as it came, without the fields named (lowercase), and with host as its Host when host is not "". A field

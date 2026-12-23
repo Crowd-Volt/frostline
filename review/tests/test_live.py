@@ -1378,6 +1378,28 @@ class LiveTests(unittest.TestCase):
         got = self.raw('GET /v1/devices HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer \u00e9\u00e9\r\n\r\n'.encode('latin-1'))
         self.assertTrue(got.startswith(b'HTTP/1.1 401'), got[:60])
 
+    def test_a_token_has_one_spelling_and_one_way_in(self):
+        grant = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
+
+        def code(fields, path='/v1/devices'):
+            got = self.raw(('GET %s HTTP/1.1\r\nHost: x\r\n%s\r\n' % (path, fields)).encode())
+            return int(got.split(b' ', 2)[1])
+        for tok in ('h' * 32, grant):
+            good = 'Authorization: Bearer %s\r\n' % tok
+            for fields in (good, 'authorization:Bearer %s\r\n' % tok, 'Authorization: \t Bearer %s\r\n' % tok):
+                self.assertEqual(code(fields), 200, fields)
+            for fields in ('Authorization: Bearer  %s\r\n' % tok, 'Authorization: Bearer\t%s\r\n' % tok, 'Authorization: Bearer %s \r\n' % tok,
+                           'Authorization: bearer %s\r\n' % tok, 'Authorization: Bearer "%s"\r\n' % tok, 'Authorization: %s\r\n' % tok,
+                           'Authorization: Bearer \r\n %s\r\n' % tok, good + good, good + 'Authorization: Bearer other\r\n',
+                           'Authorization: Bearer other\r\n' + good, 'X-Other: a\r' + good + 'Authorization: Bearer other\r\n',
+                           'Cookie: token=%s\r\n' % tok, 'Cookie: Authorization=Bearer %s\r\n' % tok, 'Proxy-Authorization: Bearer %s\r\n' % tok):
+                for path in ('/v1/devices', '/v1/stream?d=alpha'):
+                    self.assertEqual(code(fields, path), 401, (fields, path))
+            for name in ('token', 't', 'access_token', 'authorization'):
+                self.assertEqual(code('', '/v1/devices?%s=%s' % (name, tok)), 401, name)
+        for _ in range(200):   # every token this server makes can be spelled
+            self.assertTrue(live.BEARER.fullmatch('Bearer ' + live.secrets.token_urlsafe(live.TOKEN_BYTES)))
+
     def test_input_runs_in_order_with_a_bounded_queue_and_bounded_processes(self):
         os.environ['FAKE_TYPE_S'] = '0.3'
         self.addCleanup(os.environ.pop, 'FAKE_TYPE_S', None)
@@ -1663,6 +1685,12 @@ class LiveTests(unittest.TestCase):
         old.write_text('o' * 23)
         with self.assertRaises(SystemExit):
             live.read_token(old)
+        old.write_text('o' * 32 + '+/._~==')                            # one somebody made with another tool
+        self.assertEqual(live.read_token(old), 'o' * 32 + '+/._~==')
+        for held in ('o' * 24 + ' ' + 'o' * 24, '"%s"' % ('o' * 32), 'o' * 32 + '\u00e9'):   # no request could name it
+            old.write_text(held)
+            with self.assertRaisesRegex(SystemExit, 'holds a character that no token has'):
+                live.read_token(old)
 
     def test_a_token_file_that_is_not_this_accounts_alone_is_refused(self):
         good = self.tmp / 'conf' / 'token'

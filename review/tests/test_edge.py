@@ -10,6 +10,7 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -316,6 +317,26 @@ class EdgeTests(unittest.TestCase):
         auth = [('Authorization', 'Bearer ' + token)]
         got = [self.call(at, 'GET', '/v1/devices', headers=auth)[0] for _ in range(100)]
         self.assertEqual(got, [200] * 100)
+
+    def test_the_edge_and_live_py_read_a_token_the_same_way(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        upstream, at = self.live_and_edge(tmp, '-token-file', str(tmp / 'token'))
+        tok = (tmp / 'token').read_text()
+
+        def code(to, fields):
+            host, _, port = to.rpartition(':')
+            with socket.create_connection((host, int(port)), timeout=10) as c:
+                c.sendall(('GET /v1/devices HTTP/1.1\r\nHost: %s\r\n%sConnection: close\r\n\r\n' % (to, fields)).encode())
+                return int(c.makefile('rb').readline().split()[1])
+        good = 'Authorization: Bearer %s\r\n' % tok
+        for fields, want in ((good, 200), ('authorization:Bearer %s\r\n' % tok, 200), ('Authorization: Bearer %s\r\n' % ('x' * 32), 401),
+                             ('', 401), ('Authorization: Bearer  %s\r\n' % tok, 401), ('Authorization: Bearer %s \r\n' % tok, 401),
+                             ('Authorization: Bearer\t%s\r\n' % tok, 401), ('Authorization: bearer %s\r\n' % tok, 401), (good + good, 401),
+                             ('Authorization: Bearer other\r\n' + good, 401)):
+            self.assertEqual((code(upstream, fields), code(at, fields)), (want, want), fields)
+        # a line that the two would end at different places goes no further than the edge
+        self.assertEqual(code(at, 'X-Other: a\r' + good + 'Authorization: Bearer other\r\n'), 400)
 
     def test_the_pages_proof_passes_through_the_edge_only_with_the_token_file(self):
         tmp = Path(tempfile.mkdtemp())

@@ -370,6 +370,10 @@ func (s *server) conn(ctx context.Context, c net.Conn) error {
 			refuseHost(c)
 			return errors.New("a request for another host")
 		}
+		if status := misspelled(request); status != 0 { // of every kind too, before anything is counted by its token
+			refuseSpelling(c, status)
+			return errors.New("a request that is not spelled as the canvas server reads it")
+		}
 		s.touch(c)
 		if strings.HasPrefix(request.first, "GET /v1/pictures ") {
 			return s.pictures(c, from, request)

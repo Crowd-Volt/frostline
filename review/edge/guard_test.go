@@ -224,6 +224,67 @@ func TestOnlyAGoodTokenTrustsAConnection(t *testing.T) {
 	}
 }
 
+// A token has one spelling: any other is refused here, on every kind of connection, before the canvas server is asked or a connection is
+// counted by it.
+func TestATokenHasOneSpelling(t *testing.T) {
+	c, s, at := start(t)
+	good := "Authorization: Bearer " + token + "\r\n"
+	kinds := map[string]string{
+		"a file":          "GET / HTTP/1.1\r\nHost: %s\r\n%s\r\n",
+		"a call":          "GET /v1/devices HTTP/1.1\r\nHost: %s\r\n%s\r\n",
+		"an input":        "POST /v1/d/phone/input HTTP/1.1\r\nHost: %s\r\n%sContent-Length: 2\r\n\r\n{}",
+		"a page's stream": "GET /v1/stream?d=phone:frames&tiles=1 HTTP/1.1\r\nHost: %s\r\n%s\r\n",
+		"a WebSocket": "GET /v1/pictures HTTP/1.1\r\nHost: %[1]s\r\n%[2]sOrigin: http://%[1]s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: YWJj\r\n\r\n",
+	}
+	for name, one := range map[string]struct {
+		fields string
+		want   int
+	}{
+		"a blank more":               {"Authorization: Bearer  " + token + "\r\n", 401},
+		"a tab":                      {"Authorization: Bearer\t" + token + "\r\n", 401},
+		"a blank after it":           {"Authorization: Bearer " + token + " \r\n", 401},
+		"another case":               {"Authorization: bearer " + token + "\r\n", 401},
+		"in quotes":                  {"Authorization: Bearer \"" + token + "\"\r\n", 401},
+		"no token":                   {"Authorization: Bearer \r\n", 401},
+		"only a token":               {"Authorization: " + token + "\r\n", 401},
+		"on a second line":           {"Authorization: Bearer\r\n " + token + "\r\n", 401},
+		"twice":                      {good + good, 401},
+		"twice, the other one first": {"Authorization: Bearer other\r\n" + good, 401},
+		"inside another field":       {"X-Other: a\r" + good + "Authorization: Bearer other\r\n", 400},
+		"a carriage return after it": {"Authorization: Bearer " + token + "\r\r\n", 400},
+	} {
+		for kind, raw := range kinds {
+			reply, conn := ask(t, at, fmt.Sprintf(raw, at, one.fields))
+			if h, _ := heldOf(s, conn); reply.code != one.want || h.trusted {
+				t.Errorf("%s, %s: %d, trusted %v", name, kind, reply.code, h.trusted)
+			}
+		}
+	}
+	if n := c.asked(); n != 0 {
+		t.Errorf("the canvas server was asked %d times", n)
+	}
+	for _, fields := range []string{good, "authorization:Bearer " + token + "\r\n", "Authorization:  \t Bearer " + token + "\r\n"} { // what is no part of a value
+		reply, conn := ask(t, at, fmt.Sprintf(kinds["a call"], at, fields))
+		if h, _ := heldOf(s, conn); reply.code != http.StatusOK || !h.trusted || h.key != "Bearer "+token {
+			t.Errorf("%q: %d, trusted %v as %q", fields, reply.code, h.trusted, h.key)
+		}
+	}
+}
+
+// The first message of a page's other connections names the token too: in the very letters its stream was opened with.
+func TestAPagesConnectionSpellsTheTokenAsItsStream(t *testing.T) {
+	_, s, at := start(t)
+	p := open(t, at)
+	for _, spelled := range []string{" " + token, token + " ", "\t" + token, token + "\r", "Bearer " + token, token + "="} {
+		if _, err := hear(p.dial(p.hello.Viewer, spelled, false)); err == nil || counted(s) != 0 {
+			t.Errorf("%q joined the page", spelled)
+		}
+	}
+	p.dial(p.hello.Viewer, token, false)
+	eventually(t, "the page's own connection", func() bool { return counted(s) == 1 })
+}
+
 // A stream the canvas server did not say it found the token good for is passed through: it is no page others may join.
 func TestAStreamTheCanvasServerDidNotVouchForIsNoPage(t *testing.T) {
 	c, s, at := start(t)
