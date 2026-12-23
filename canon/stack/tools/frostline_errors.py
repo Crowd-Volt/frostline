@@ -222,9 +222,9 @@ def permission(e, cmd, service_user=None, state_dir=None):
 
 PHASE_WORDS = (   # the launcher's phases.jsonl names, in boot order, as a sentence fragment
     ('home', 'the home screen is drawn'), ('first-ui', 'the app drew its first frame'), ('app-main', 'the app process started'),
-    ('app-spawn', 'the app process was spawned'), ('launch-start', 'the device services are starting'),
+    ('app-spawn', 'the app process was spawned'), ('launch-returned', 'iOS was started'), ('launch-start', 'the device services are starting'),
     ('prepare', 'launch inputs are being prepared'))
-IOS_BEGAN = {name for name, _ in PHASE_WORDS} - {'prepare'}
+IOS_BEGAN = {name for name, _ in PHASE_WORDS} - {'prepare', 'launch-start'}   # launch-start: the launcher may still wait for a place
 
 
 def boot_stage(ph):

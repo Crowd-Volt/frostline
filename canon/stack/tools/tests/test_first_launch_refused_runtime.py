@@ -10,6 +10,7 @@ status 1: RuntimeError('runtime-before failed') ...); your apps may still work".
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -164,9 +165,16 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         )
         self.assertEqual(self.row({"ok": False, "error": "timeout"})["limit_s"], 60)
         self.assertNotIn("limit_s", self.row(full))
-        for stage, began in (("app-main", True), ("prepare", False), (None, False)):
+        # MEASURED 12-23: a phone that hung 3 s after iOS had started was said to have "not begun": every phase run.sh writes is told apart
+        run_sh = (TOOLS.parent / "runner/run.sh").read_text()
+        stages: list[str | None] = [
+            None,
+            *re.findall(r"^ *phase ([a-z-]+)$", run_sh, re.M),
+        ]
+        self.assertIn("launch-returned", stages)
+        for stage in stages:
             slow = {"ok": False, "error": "timeout", "stage": stage}
-            self.assertEqual(self.row(slow)["began"], began)
+            self.assertEqual(self.row(slow)["began"], stage == "launch-returned", stage)
         ended = {"ok": False, "error": "launch-failed", "stopped_by": {"why": "down"}}
         self.assertEqual(self.row(ended)["error"], "stopped")
 
