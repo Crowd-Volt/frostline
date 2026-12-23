@@ -40,6 +40,7 @@ type fakeStore struct {
 	filed      string
 	marked     []string
 	entries    int // what Stage tells of a folder before it writes it: 0, nothing
+	held       int // how often HoldFiled held one
 	closed     bool
 }
 
@@ -60,8 +61,13 @@ func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append
 func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
 	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
 }
-func (s *fakeStore) HoldFiled(path string) *ports.AppAdded { return s.now[path] }
-func (s *fakeStore) Signature(string) string               { return s.sig }
+func (s *fakeStore) HoldFiled(path string) *ports.AppAdded {
+	if s.now[path] != nil {
+		s.held++
+	}
+	return s.now[path]
+}
+func (s *fakeStore) Signature(string) string { return s.sig }
 
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]

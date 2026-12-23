@@ -48,6 +48,18 @@ func TestWebGLRestartReachesTheScript(t *testing.T) {
 	}
 }
 
+// An agent adds a new build and calls d.up() while its device still runs the one before: `already: true` alone looks like the new one.
+func TestAnOlderBuildOnTheDeviceReachesTheScript(t *testing.T) {
+	const older = "d1 runs build aaaaaaaaaaaa of My App, and bbbbbbbbbbbb is filed now; to start that one: d.down(), then this up again"
+	reply := map[string]any{"ok": true, "already": true, "newer_build": older}
+	if out := deviceReply("up", reply); out["newer_build"] != older || out["already"] != true {
+		t.Fatalf("up reply %v", out)
+	}
+	if _, kept := deviceReply("up", map[string]any{"ok": true, "already": true})["newer_build"]; kept {
+		t.Fatal("named without one")
+	}
+}
+
 func TestWebGLStatusAndUpSayTheRunningLaunch(t *testing.T) {
 	reply := map[string]any{"ok": true, "webgl": map[string]any{"on": false, "next_up": true, "by": "set"}}
 	for _, op := range []string{"inspect", "up"} {

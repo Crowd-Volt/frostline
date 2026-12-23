@@ -50,6 +50,9 @@ frostline up MyApp --dev
 frostline relaunch --app ./MyApp.app
 ```
 
+`up` never swaps the app on a device that is up. When that device runs an older build than the one you just made, the answer says so and
+names the command that starts the new one.
+
 **Choose the device.** iPhone 17 is the default. There is no iPad.
 
 ```sh

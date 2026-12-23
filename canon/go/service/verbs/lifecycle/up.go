@@ -408,6 +408,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if prog != nil {
 		spec.Say = prog.say
 	}
+	asked := cmp.Or(spec.AppPath, deref(args.App), deref(args.Target))
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	letGo(filed) // the launch has its copy, or starts nothing
 	prepared()
@@ -422,7 +423,14 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
-		return refuse(launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), deviceWords(tgt.Device)+"up ")), nil
+		f := launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), deviceWords(tgt.Device)+"up ")
+		if f.Class == service.ClassBusy {
+			if older := h.sayOlder(ctx, c, tgt.Device, asked); older != "" {
+				f.Message += " " + older + "."
+				f.Set("newer_build", mustRaw(older))
+			}
+		}
+		return refuse(f), nil
 	}
 	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
 	if begun.Done != nil {
@@ -432,6 +440,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		}
 		if already, _ := answer["already"].(bool); already {
 			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
+			if older := h.sayOlder(ctx, c, cmp.Or(str(answer, "device"), tgt.Device), asked); older != "" {
+				answer["newer_build"] = older
+			}
 		} else if ok, _ := answer["ok"].(bool); ok {
 			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, uploaded, len(c.LaunchSecrets))
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
@@ -717,6 +728,9 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 				lines = append(lines, "  Build       "+note)
 			}
 		}
+	}
+	if older := str(o, "newer_build"); older != "" {
+		lines = append(lines, "  Build       "+older)
 	}
 	if shot := str(o, "screenshot"); shot != "" {
 		lines = append(lines, "  Screenshot  "+shot)

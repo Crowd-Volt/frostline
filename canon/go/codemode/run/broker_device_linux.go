@@ -462,6 +462,9 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 				out["webgl_note"] = clipRunes(note, 800)
 			}
 		}
+		if older, isText := reply["newer_build"].(string); op == "up" && isText {
+			out["newer_build"] = clipRunes(older, 800)
+		}
 		if op == "down" {
 			for k, v := range teardownReply(reply) {
 				out[k] = v
