@@ -133,9 +133,8 @@ class Tools(unittest.TestCase):
         self.assertNotIn('FL_METAL_IRTIME', env)
         env, built = self.provided([TOOLS.CI_SUITE, TOOLS.MSL_SUITE])
         self.assertIn(Path('/cache'), built)
-        self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FL_METAL_MSLRUN'], env['FLMSL_DIAG_MERGER']),
-                         ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/mslrun', '/msl/merge-diagnostics'))
-        self.assertEqual(env['VK_ICD_FILENAMES'], str(TOOLS.LAVAPIPE))
+        self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FLMSL_DIAG_MERGER']),
+                         ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/merge-diagnostics'))
 
     def test_the_go_gates_nilaway_comes_with_a_run_of_the_canon_ci_suite_only(self):
         env, built = self.provided([TOOLS.MSL_SUITE])
@@ -448,8 +447,8 @@ class Tools(unittest.TestCase):
         self.assertEqual(PC.OWN_PART['msl'], TOOLS.MSL_SUITE)   # the one part that builds its tools
 
     def test_a_tree_step_that_fails_is_the_tree_not_the_box(self):
-        with self.assertRaisesRegex(TOOLS.Broken, 'mslrun failed'):
-            TOOLS._run(['false'], what='mslrun', tree=True)
+        with self.assertRaisesRegex(TOOLS.Broken, 'irtime failed'):
+            TOOLS._run(['false'], what='irtime', tree=True)
         with self.assertRaisesRegex(TOOLS.Missing, 'git fetch of Indium failed'):
             TOOLS._run(['false'], what='git fetch of Indium')
 

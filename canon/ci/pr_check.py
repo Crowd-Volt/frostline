@@ -85,7 +85,7 @@ folders in /tmp when it is interrupted.
 Nothing is skipped quietly (2026-12-03). Go, node, the Code Mode worker, and for the review suite headless Chrome and the
 pinned CanvasKit come with the check (canon/ci/test_tools.py: pinned, in the Go gate's cache), so no test lacks them;
 without one the check exits 2. So do the msl suite's shader tools
-(the LLVM pass plugin, irtime and mslrun on a host Indium build with this tree's patches), built from this tree on the
+(the LLVM pass plugin and irtime on a host Indium build with this tree's patches), built from this tree on the
 runner's LLVM 19 into the same cache when the run includes runtime/indium-metal/msl. Every test that skips is counted
 with its reason, and in a pull request's check (--part) and on a check runner a reason that canon/ci/expected_skips.json does not
 list fails the check. Every folder of the tree that holds tests is a suite here or is named with what runs it (canon/ci/suites.json).
