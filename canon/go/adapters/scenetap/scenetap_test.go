@@ -431,3 +431,70 @@ func TestARingWithoutItsSizeIsLookedAtAgain(t *testing.T) {
 	}
 	waits("a ring that is cut in the middle of a record")
 }
+
+// A look at the ring's header can meet the tap in the middle of writing it. That is no reason to start everybody over: the next look
+// is right. A header or a record that stays wrong still is one.
+func TestHalfAHeaderIsLookedAtAgain(t *testing.T) {
+	dir, d := openDir(t)
+	w := newRing(t, dir, 1<<16, 5)
+	s, err := Open(t.Context(), d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	w.put(t, frame(tagHello, 1))
+	w.put(t, seqFrame(tagSnapshot, 1, 10))
+	next(t, s)
+	next(t, s)
+	was, _ := page(t, dir)
+	reopen := time.Time{}
+	look := func() []byte {
+		t.Helper()
+		f, err := s.step(t.Context(), &reopen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	half := func() { // the new head, and the check of the old one
+		if _, err := w.f.WriteAt([]byte{1, 2, 3}, 16); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k := range 3 { // each time anew, not once for good
+		half()
+		if f := look(); f != nil {
+			t.Fatalf("time %d: a frame: %x", k, f)
+		}
+		w.header(t)
+		w.put(t, seqFrame(tagCommit, 2, 10))
+		if f := look(); len(f) < 5 || f[4] != tagCommit {
+			t.Fatalf("time %d: the next look finds %x", k, f)
+		}
+	}
+	if want, _ := page(t, dir); want != was || s.Resyncs() != 0 {
+		t.Fatalf("%d SNAPSHOTs asked for, %d resyncs", want-was, s.Resyncs())
+	}
+	half()
+	look()
+	look()
+	w.header(t)
+	look()
+	if want, _ := page(t, dir); want != was+1 || s.Resyncs() != 1 {
+		t.Fatalf("a header that stays wrong: %d SNAPSHOTs asked for, %d resyncs", want-was, s.Resyncs())
+	}
+	w.put(t, frame(tagHello, 1))
+	look()
+	bad := frame(tagClock, 1, 2, 3)
+	binary.BigEndian.PutUint32(bad, 99)
+	w.put(t, bad)
+	w.put(t, frame(tagClock, 4, 5, 6))
+	for range 3 {
+		if f := look(); f != nil {
+			t.Fatalf("a frame from after a record that is none: %x", f)
+		}
+	}
+	if s.Resyncs() != 2 {
+		t.Fatalf("a record that is none: %d resyncs", s.Resyncs())
+	}
+}
