@@ -719,7 +719,8 @@ class ShippedScanner(unittest.TestCase):
         self.assertEqual(
             (r['new'], r['changed']),
             ([], []),
-            'version/offset drift against %s: new=%s changed=%s'
+            'version/offset drift against %s: new=%s changed=%s. Is each new number or build name right to have? Then '
+            'python3 canon/stack/runtimes/runtime_anchor_scan.py audit --write'
             % (S.BASELINE_NAME, [x['file'] for x in r['new']], [x['file'] for x in r['changed']]),
         )
         with contextlib.redirect_stdout(io.StringIO()):

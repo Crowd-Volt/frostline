@@ -85,9 +85,10 @@ folders in /tmp when it is interrupted.
 Nothing is skipped quietly (2026-12-03). Go, node, the Code Mode worker, and for the review suite headless Chrome and the
 pinned CanvasKit come with the check (canon/ci/test_tools.py: pinned, in the Go gate's cache), so no test lacks them;
 without one the check exits 2. So do the msl suite's shader tools
-(the LLVM pass plugin, irtime and mslrun on a host Indium build with this tree's patches), built from this tree on the
+(the LLVM pass plugin and irtime on a host Indium build with this tree's patches), built from this tree on the
 runner's LLVM 19 into the same cache when the run includes runtime/indium-metal/msl. Every test that skips is counted
-with its reason, and on a check runner a reason that canon/ci/expected_skips.json does not list fails the check.
+with its reason, and in a pull request's check (--part) and on a check runner a reason that canon/ci/expected_skips.json does not
+list fails the check. Every folder of the tree that holds tests is a suite here or is named with what runs it (canon/ci/suites.json).
 
 What it runs
 - Lint: ruff correctness rules across all lint roots. The CLI tree also runs locked Ruff lint and format checks and ty
@@ -1811,7 +1812,7 @@ def test_tools():
 
 def skip_report(skipped, enforce):
     """skipped: {(suite, test id): reason}. Says how many tests did not run and why; a reason that EXPECTED_SKIPS does not list
-    is a tool the box lacks or a new skip nobody agreed to -> 1 on a check runner (`enforce`), a warning elsewhere."""
+    is a tool the box lacks or a new skip nobody agreed to -> 1 in a part of the check and on a check runner (`enforce`), a warning elsewhere."""
     if not EXPECTED_SKIPS.is_file():
         return 0
     rows = json.loads(EXPECTED_SKIPS.read_text())['skips']
@@ -1841,7 +1842,7 @@ def skip_report(skipped, enforce):
     return int(enforce)
 
 
-def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None):
+def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None, enforce_skips=False):
     """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)]). only: test file stems for every suite, or
     {suite: stems or None (the whole suite)}."""
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
@@ -1880,7 +1881,7 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
         say(line)
     skipped = {(sr.suite, test): why for sr in runs for job in sr.jobs + sr.retries if job.kind == 'units'
                for test, why in (job.res.get('rec') or {}).get('skipped', [])}
-    rc = max(rc, skip_report(skipped, bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
+    rc = max(rc, skip_report(skipped, enforce_skips or bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
     SHORT_OF_DISK.clear()
     failing = [sr for sr in runs if sr.done[0]]
     short = short_of_disk([run_dir, SHORT_PARENT], build=[Path.home()]) if failing and not rc and all(sr.space_only for sr in failing) else None
@@ -1919,13 +1920,17 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 # so .github/workflows/pr-check.yml runs each part as a job of its own: `--part NAME`. Between them the parts run what `--lint` and
 # `--tests` run, each step in exactly one part; tests/test_pr_check_parts.py holds them, and the workflow's jobs, to that.
 RACE_PARTS = 4
-PYTHON_PARTS = 2
+PYTHON_PARTS = 3
+# A suite whose tools take minutes to build (the Metal compiler's: canon/ci/test_tools.py msl) has a part of its own, so no other part builds them.
+OWN_PART = {'msl': 'runtime/indium-metal/msl'}
+SUITE_PARTS = ('python', *OWN_PART)   # the kinds of part that run suites
 PARTS = {   # name -> (kind, this part's number, how many share the kind's work)
     'lint': ('lint', 1, 1),             # --lint, then the fast pre-check that --tests starts with (gofmt, and Ruff outside the lint roots)
     'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, the jail's own suite, every fuzz target
     'go-pins': ('go-pins', 1, 1),       # canon/stack/kit/go-pins.sh
     **{f'go-race-{k}': ('go-race', k, RACE_PARTS) for k in range(1, RACE_PARTS + 1)},     # go test -race, dealt by package
-    **{f'python-{k}': ('python', k, PYTHON_PARTS) for k in range(1, PYTHON_PARTS + 1)},   # the suites, dealt by test file
+    **{f'python-{k}': ('python', k, PYTHON_PARTS) for k in range(1, PYTHON_PARTS + 1)},   # the other suites, dealt by test file
+    **{kind: (kind, 1, 1) for kind in OWN_PART},
 }
 RAN = []   # the test files the suites of this run ran (tests), as `suite/file`
 
@@ -1938,6 +1943,11 @@ def asked_part(argv):
         if word == '--part':
             return ''.join(argv[i + 1:i + 2])
     return ''
+
+
+def part_suites(kind, suites):
+    """Those of SUITES that the parts of KIND share: the one an OWN_PART is for, or every other one."""
+    return [s for s in suites if (s == OWN_PART[kind] if kind in OWN_PART else s not in OWN_PART.values())]
 
 
 def deal_files(suites, scoped, k, n):
@@ -2588,6 +2598,12 @@ DOCS_CHECK = ('canon/ci', 'test_docs_check')
 DOCS_CHECK_INPUTS = ('canon/ci/export/WHITELIST', 'canon/ci/docs_check.py', 'canon/stack/kit/alpha_doc_check.py')
 
 
+# A test file in a folder that no suite names runs nowhere (2026-12-21 to 23: 99 files of runtime/, review/ and canon/stack/runtimes), and a
+# change that only adds one touches no suite: this test file says so, for every change to a test.
+FOLDERS_CHECK = ('canon/ci', 'test_suites_file')
+TEST_FILE = re.compile(r'(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go|sh|c|cpp)|[^/]+\.test\.[cm]?[jt]sx?)$')
+
+
 def docs_check_due(paths) -> bool:
     return any(p.endswith('.md') or p in DOCS_CHECK_INPUTS for p in paths)
 
@@ -2617,8 +2633,9 @@ def check_scope(paths: list[str] | None, suites: list[str]) -> tuple[str, dict[s
         named = [f.stem for f in sorted(suite_tests_dir(s).glob('test_*.py')) if any(n in f.read_text(errors='replace') for n in names)]
         if named:
             picked[s] = sorted({*(picked.get(s) or []), *named})
-    if docs_check_due(paths) and DOCS_CHECK[0] in suites and picked.get(DOCS_CHECK[0], []) is not None:
-        picked[DOCS_CHECK[0]] = sorted({*(picked.get(DOCS_CHECK[0]) or []), DOCS_CHECK[1]})
+    for (suite, name), due in ((DOCS_CHECK, docs_check_due(paths)), (FOLDERS_CHECK, any(map(TEST_FILE.search, paths)))):
+        if due and suite in suites and picked.get(suite, []) is not None:
+            picked[suite] = sorted({*(picked.get(suite) or []), name})
     why = (f'{len(go)} Go paths and {len(paths) - len(go)} docs, tests, CI or tool paths' if go else
            f'all {len(paths)} changed paths are docs, tests, CI or tools outside the kit')
     return ('go' if go else 'light'), picked, why
@@ -4530,8 +4547,8 @@ def main(argv=None):
         return 2
     only = [re.sub(r'\.py$', '', os.path.basename(o)) for o in a.only or []]
     if a.inventory is not None:
-        if kind == 'python':
-            mine, _whole = deal_files(suites, None, share, shares)
+        if kind in SUITE_PARTS:
+            mine, _whole = deal_files(part_suites(kind, suites), None, share, shares)
             suites, only = list(mine), mine
         inv = inventory(suites, only)
         text = json.dumps({'suites': inv, 'tests': sum(len(v) for d in inv.values() for v in d['unittest'].values()),
@@ -4590,7 +4607,7 @@ def main(argv=None):
         if brc is not None:
             return brc
     scope, scoped = None, None
-    if full and do_tests and kind in ('', 'python') and a.record_durations is None and a.record_impact is None and not os.environ.get('FROSTLINE_KIT_RELEASE'):
+    if full and do_tests and kind in ('', *SUITE_PARTS) and a.record_durations is None and a.record_impact is None and not os.environ.get('FROSTLINE_KIT_RELEASE'):
         name, sel, why = check_scope(changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE')), suites)   # fast_check's base
         if sel is None:
             say(f'PR-CHECK scope full: {why}')
@@ -4602,8 +4619,8 @@ def main(argv=None):
             say(f'PR-CHECK scope {scope}: {why}; whole suites: {", ".join(whole) or "none"}; by name: '
                 + (', '.join(f'{s} {len(v)}' for s, v in named.items()) or 'none'))
     whole, ran = [], []                           # what the parts that share this one's work have between them, and what this one ran of it
-    if kind == 'python':
-        scoped, whole = deal_files(suites, scoped, share, shares)
+    if kind in SUITE_PARTS:
+        scoped, whole = deal_files(part_suites(kind, suites), scoped, share, shares)
         suites = list(scoped)
         say(f'PR-CHECK part {a.part}: {sum(map(len, scoped.values()))} of {len(whole)} test files'
             + ('' if suites else ': nothing to do, the other parts have them all' if whole else ': nothing to do: this change needs no Python test'))
@@ -4649,7 +4666,7 @@ def main(argv=None):
         env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)
         env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '0'   # this run passed the floor: a fixture check a test starts is not the box's to refuse
         test_env = env
-        tools = test_tools() if do_tests and kind in ('', 'python') else None   # (the Go gate brings its own)
+        tools = test_tools() if do_tests and kind in ('', *SUITE_PARTS) else None   # (the Go gate brings its own)
         if tools:
             try:
                 test_env = tools.provide(env, suites)   # before the Go gate: a check that cannot run says so at once
@@ -4669,7 +4686,7 @@ def main(argv=None):
             if raced.is_file():
                 got = json.loads(raced.read_text())
                 whole, ran = got['all'], got['ran']
-        elif (do_lint or do_tests) and kind != 'python' and not (a.suite or a.only or a.changed or a.affected):
+        elif (do_lint or do_tests) and kind not in SUITE_PARTS and not (a.suite or a.only or a.changed or a.affected):
             plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None
             if plan and overlap_room(go_tools().memory_headroom()):
                 say('PR-CHECK Go gate runs beside the suites')
@@ -4681,7 +4698,7 @@ def main(argv=None):
         if kind == 'lint':
             fast = fast_check(SUITES)
             rc = max(rc, 0 if fast == 124 else fast)   # 124: it ran out of its 15 s, and the Python parts run those modules
-        if do_tests and not kind.startswith('go') and share == 1 and not (a.suite or a.only or a.changed or a.affected):
+        if do_tests and kind in ('', 'python') and share == 1 and not (a.suite or a.only or a.changed or a.affected):
             lab_free = start_canary_lab_free(env, scratch)
         if do_tests and not kind.startswith('go'):
             if a.record_impact is not None:
@@ -4692,7 +4709,7 @@ def main(argv=None):
             try:
                 trc, reruns, left = tests(suites, test_env, scratch, scoped or only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
                                           record=a.record_durations, profile=a.profile,
-                                          record_impact=target if a.record_impact is not None else None)
+                                          record_impact=target if a.record_impact is not None else None, enforce_skips=bool(a.part))
             finally:
                 if TRACE['dir']:
                     force_rmtree(TRACE['dir'])

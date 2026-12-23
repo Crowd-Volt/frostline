@@ -67,7 +67,8 @@ built with those stripped has exported names only, and the reason says so.
 Use `verify --require-verified` with one `--image LIB=PATH` per library to require binary evidence for every anchor.
 Pattern sites must be aligned inside Mach-O text and cross-check the named symbol when present (`site_position: "entry"` by default, or `"interior"` with optional `symbol_offset` for in-function sites). Offset-only sites use a pinned image identity or Objective-C class/category metadata (requiring owner class and `-`/`+` method kind; images lacking class metadata report `unverified`). With no images supplied, `verify` performs the source and descriptor checks and reports binary sites as unverified.
 
-The audit covers `.py`, `.m`, `.c`, `.h`, `.mm`, `.sh` and `.S` under `canon/stack`, `canon/darling` and `runtime`, and runs against the real checkout in the private `canon/stack/runtimes` suite (`canon/ci/suites.json`).
+The audit covers `.py`, `.m`, `.c`, `.h`, `.mm`, `.sh` and `.S` under `canon/stack`, `canon/darling` and `runtime`, and runs against the real checkout in the `canon/stack/runtimes` suite, on every pull request.
+A change that adds or edits such a line renews the baseline, once each new number is known to be right: `python3 canon/stack/runtimes/runtime_anchor_scan.py audit --write`.
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
 

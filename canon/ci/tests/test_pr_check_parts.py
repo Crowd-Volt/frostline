@@ -150,18 +150,31 @@ class GoParts(unittest.TestCase):
 
 
 class PythonParts(unittest.TestCase):
-    def deal(self, scoped=None):
-        n = PC.PYTHON_PARTS
-        return [PC.deal_files(PC.SUITES, scoped, k, n) for k in range(1, n + 1)]
+    def deal(self, scoped=None, kind='python'):
+        return [PC.deal_files(PC.part_suites(kind, PC.SUITES), scoped, k, n) for part, k, n in PC.PARTS.values() if part == kind]
 
     def test_the_parts_hold_every_test_file_of_every_suite_once(self):
         want = Counter(f'{s}/{f.stem}' for s in PC.SUITES for f in PC.suite_tests_dir(s).glob('test_*.py'))
         for scoped in (None, {s: None for s in PC.SUITES}):
-            hands = self.deal(scoped)
-            self.assertEqual(Counter(f'{s}/{stem}' for mine, _ in hands for s, stems in mine.items() for stem in stems), want)
-            for mine, whole in hands:
-                self.assertEqual(whole, sorted(want))
-                self.assertTrue(all(mine.values()), 'an empty list would mean the whole suite to tests()')
+            got = Counter()
+            for kind in PC.SUITE_PARTS:
+                hands = self.deal(scoped, kind)
+                ran = Counter(f'{s}/{stem}' for mine, _ in hands for s, stems in mine.items() for stem in stems)
+                got += ran
+                for mine, whole in hands:
+                    self.assertEqual(whole, sorted(ran))
+                    self.assertTrue(all(mine.values()), 'an empty list would mean the whole suite to tests()')
+            self.assertEqual(got, want)
+
+    def test_a_suite_with_a_part_of_its_own_is_in_that_part_alone(self):
+        self.assertEqual({k for k, _, _ in PC.PARTS.values()}, {'lint', 'go-rest', 'go-pins', 'go-race', *PC.SUITE_PARTS})
+        for kind, suite in PC.OWN_PART.items():
+            self.assertIn(suite, PC.SUITES)
+            self.assertEqual(PC.part_suites(kind, PC.SUITES), [suite])
+            self.assertNotIn(suite, PC.part_suites('python', PC.SUITES))
+            (mine, whole), = self.deal(kind=kind)
+            self.assertEqual((list(mine), len(whole)), ([suite], len(list(PC.suite_tests_dir(suite).glob('test_*.py')))))
+            self.assertEqual(self.deal({'canon/ci': None}, kind), [({}, [])])   # a change that needs none of it
 
     def test_what_the_scope_chose_is_dealt_and_nothing_else(self):
         hands = self.deal({'canon/ci': ['test_workflows', 'test_pr_check_parts']})
