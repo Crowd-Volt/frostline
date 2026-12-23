@@ -1,6 +1,7 @@
 """Build and stage the generic app inventory used by stock and overlay launches."""
 
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -8,7 +9,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol, TypedDict
@@ -313,19 +314,55 @@ def holds(d: Path, digest: str) -> bool:
 def put_copy(tmp: Path, d: Path, digest: str) -> Path:
     """Move the finished copy TMP to its place D. Launches of one build finish theirs together: the first stays and the others use it.
     A copy that holds is never touched, as another launch's device starts from it. One that does not (its receipt was lost) is moved
-    out of the way whole, never emptied in its place. One launch at a time does this, for as long as two renames take. Answers what is
-    left to remove: TMP, or where the broken copy is now."""
+    out of the way whole, never emptied in its place. Answers what is left to remove: TMP, or where the broken copy is now."""
     gone = tmp.with_name(tmp.name + "-old")
-    place = os.open(d.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(place, fcntl.LOCK_EX)
+    with one_at_a_time(d.parent):
         if holds(d, digest):
             return tmp
         if d.exists():
             os.rename(d, gone)
         os.rename(tmp, d)
         return gone
+
+
+@contextlib.contextmanager
+def one_at_a_time(staging: Path) -> Generator[None]:
+    """Whoever puts a copy in another's place in STAGING does it in here, for as long as two renames take"""
+    place = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(place, fcntl.LOCK_EX)
+        yield
     finally:
         # not by the close alone: a process that was forked meanwhile has the descriptor too
         fcntl.flock(place, fcntl.LOCK_UN)
         os.close(place)
+
+
+def exchange(a: Path, b: Path) -> bool:
+    """Swap what the names A and B stand for, in one step (renameat2, RENAME_EXCHANGE). False when nothing was swapped: one of them is not
+    there, or the C library, the kernel or the file system has no such step"""
+    try:
+        call = ctypes.CDLL(None).renameat2
+    except AttributeError:
+        return False
+    return bool(call(-100, os.fsencode(a), -100, os.fsencode(b), 2) == 0)  # AT_FDCWD
+
+
+def swap_slot(nxt: Path, slot: Path) -> None:
+    """Put the finished copy NXT in the place of the one in SLOT, which a phone may run from. In one step, and NXT is then the name of the
+    former copy: a process that is killed at any moment leaves a slot. Where there is no such step it takes two renames and the former
+    copy is .SLOT.old-PID. One that is killed between them leaves no slot, and frostline_core._sweep_unfinished puts the former one back."""
+    gone = slot.with_name(f".{slot.name}.old-{os.getpid()}")
+    with one_at_a_time(slot.parent):
+        if exchange(nxt, slot):
+            return
+        moved = False
+        with contextlib.suppress(FileNotFoundError):  # none yet, or `gc` took it
+            os.rename(slot, gone)
+            moved = True
+        try:
+            os.rename(nxt, slot)
+        except BaseException:
+            if moved:
+                os.rename(gone, slot)
+            raise

@@ -79,6 +79,7 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             "write_session": self.write,
             "prune_staged": lambda *a, **k: [],
             "show_to_tree": lambda *a: None,
+            "_remove_replaced": lambda slot: None,
         }
         (self.d / "core.json").write_text("{}")
         exec(
