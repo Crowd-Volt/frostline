@@ -1117,6 +1117,10 @@ def start_supervisor(
     ):  # canon4.15: the background cache build pauses while this launch boots (held below)
         host._bg_release_if_due()
         s["bg_frozen"] = host._bg_freeze(sid if preempt == "pause" else None)
+        if s["bg_frozen"]:
+            # The paused job may be taking an older cache over and hold its key. It goes on only when this launch is up, so the
+            # launch would wait for nothing until its limit (180 s): it starts without the cache at once. The caller's value wins.
+            env.setdefault("FROSTLINE_DYLD_CARRY_WAIT_S", "0")
         if bg_stopped:
             s["bg_stopped"] = bg_stopped
     if (
