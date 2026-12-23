@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	boxapi "frostline/api/local"
@@ -22,7 +23,7 @@ func TestTheWaitForTheCoreIsSaid(t *testing.T) {
 	var quick strings.Builder
 	w := &coreWait{begun: t0, w: &quick, tty: true}
 	w.look(at(900))
-	w.done(at(950))
+	w.done(at(950), true)
 	if quick.String() != "" {
 		t.Fatalf("an answer within a second is worth no line: %q", quick.String())
 	}
@@ -30,7 +31,7 @@ func TestTheWaitForTheCoreIsSaid(t *testing.T) {
 	w = &coreWait{begun: t0, w: &short, tty: true}
 	w.look(at(1000))
 	w.look(at(2100))
-	w.done(at(2200))
+	w.done(at(2200), true)
 	if want := "\r\x1b[K  ⠙ Waiting for Frostline · 1 s\r\x1b[K  ⠹ Waiting for Frostline · 2 s\r\x1b[K"; short.String() != want {
 		t.Fatalf("terminal: %q\nwant %q", short.String(), want)
 	}
@@ -38,10 +39,17 @@ func TestTheWaitForTheCoreIsSaid(t *testing.T) {
 	w = &coreWait{begun: t0, w: &long, tty: true}
 	w.booted.Store(true)
 	w.look(at(23000))
-	w.done(at(23000))
+	w.done(at(23000), true)
 	if want := "\r\x1b[K  ⠙ Waiting for Frostline, the machine was just switched on · 23 s\r\x1b[K" +
 		"  Frostline took 23 s to answer: the machine was just switched on\n"; long.String() != want {
 		t.Fatalf("after a boot: %q\nwant %q", long.String(), want)
+	}
+	var never strings.Builder
+	w = &coreWait{begun: t0, w: &never, tty: true}
+	w.look(at(23000))
+	w.done(at(23000), false)
+	if want := "\r\x1b[K  ⠙ Waiting for Frostline · 23 s\r\x1b[K"; never.String() != want {
+		t.Fatalf("a core that never answered: %q\nwant %q", never.String(), want)
 	}
 	var plain strings.Builder
 	w = &coreWait{begun: t0, w: &plain}
@@ -49,7 +57,7 @@ func TestTheWaitForTheCoreIsSaid(t *testing.T) {
 	for _, ms := range []int{1000, 14900, 15000, 24900, 25000} {
 		w.look(at(ms))
 	}
-	w.done(at(26000))
+	w.done(at(26000), true)
 	if want := "frostline up: waiting for Frostline, the machine was just switched on, 15 s so far\n" +
 		"frostline up: waiting for Frostline, the machine was just switched on, 25 s so far\n"; plain.String() != want {
 		t.Fatalf("not a terminal: %q\nwant %q", plain.String(), want)
@@ -85,12 +93,14 @@ func TestTheWaitIsSaid(t *testing.T) {
 		verb   wire.VerbName
 		line   string
 		absent string
+		more   time.Duration
 	}{
-		"up":              {nil, none, "up", "Waiting for Frostline · 1 s", bootReason},
-		"after a boot":    {nil, boot, "up", "Waiting for Frostline, " + bootReason + " · 1 s", ""},
-		"nobody to ask":   {nil, nil, "up", "Waiting for Frostline · 1 s", bootReason},
-		"another command": {nil, boot, "look", "", ""},
-		"no progress":     {map[string]string{"FROSTLINE_NO_PROGRESS": "1"}, boot, "up", "", ""},
+		"up":              {nil, none, "up", "Waiting for Frostline · ", bootReason, 0},
+		"a long wait":     {nil, none, "up", "\r\x1b[K  Frostline took ", bootReason, waitTold - waitShown},
+		"after a boot":    {nil, boot, "up", "Waiting for Frostline, " + bootReason + " · ", "Frostline took", 0},
+		"nobody to ask":   {nil, nil, "up", "Waiting for Frostline · ", bootReason, 0},
+		"another command": {nil, boot, "look", "", "", 0},
+		"no progress":     {map[string]string{"FROSTLINE_NO_PROGRESS": "1"}, boot, "up", "", "", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -109,18 +119,18 @@ func TestTheWaitIsSaid(t *testing.T) {
 			}
 			seen := &screen{}
 			call := &wire.Call{V: wire.Version, ID: "a", Verb: tc.verb, Cwd: "/", Args: []byte("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman, TTY: wire.TTY{Stderr: true}, Env: tc.env}
-			go answerLate(listener, waitShown+3*waitDraw)
+			go answerLate(listener, waitShown+3*waitDraw+tc.more)
 			if _, err = (Client{Socket: socket, AfterBoot: tc.after}).Call(t.Context(), call, nil, Streams{Stdout: seen, Stderr: seen}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			waited, _, core := strings.Cut(seen.String(), "\r\x1b[Kfrom the core\n")
+			waited, core := strings.CutSuffix(seen.String(), "from the core\n")
 			if tc.line == "" {
 				if seen.String() != "from the core\n" {
 					t.Fatalf("on the screen: %q", seen.String())
 				}
 				return
 			}
-			if !core || !strings.Contains(waited, tc.line) || tc.absent != "" && strings.Contains(waited, tc.absent) {
+			if !core || !strings.HasSuffix(waited, "\r\x1b[K") && tc.more == 0 || !strings.Contains(waited, tc.line) || tc.absent != "" && strings.Contains(waited, tc.absent) {
 				t.Fatalf("on the screen: %q", seen.String())
 			}
 		})
@@ -179,13 +189,14 @@ func TestTheBootIsTheReasonOnlyForTheFirstStart(t *testing.T) {
 		up      time.Duration
 		want    bool
 	}{
-		"first start":            {"echo 0", time.Minute, true},
-		"was ready before":       {"echo 41250000", time.Minute, false},
-		"the machine is up long": {"echo 0", justBooted, false},
-		"the kernel is silent":   {"echo 0", 0, false},
+		"first start":            {"echo LoadState=loaded; echo ActiveEnterTimestampMonotonic=0", time.Minute, true},
+		"not installed":          {"echo LoadState=not-found; echo ActiveEnterTimestampMonotonic=0", time.Minute, false},
+		"was ready before":       {"echo LoadState=loaded; echo ActiveEnterTimestampMonotonic=41250000", time.Minute, false},
+		"the machine is up long": {"echo LoadState=loaded; echo ActiveEnterTimestampMonotonic=0", justBooted, false},
+		"the kernel is silent":   {"echo LoadState=loaded; echo ActiveEnterTimestampMonotonic=0", 0, false},
 		"systemd is silent":      {"exit 1", time.Minute, false},
 	} {
-		script := "#!/bin/sh\n[ \"$*\" = \"--user show --value --property=ActiveEnterTimestampMonotonic frostline-core.service\" ] || exit 1\n" + tc.systemd + "\n"
+		script := "#!/bin/sh\n[ \"$*\" = \"--user show --property=LoadState,ActiveEnterTimestampMonotonic frostline-core.service\" ] || exit 1\n" + tc.systemd + "\n"
 		if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o700); err != nil { //nolint:gosec // a program to run
 			t.Fatal(err)
 		}
@@ -193,4 +204,18 @@ func TestTheBootIsTheReasonOnlyForTheFirstStart(t *testing.T) {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
+}
+
+// A core that never answers, however long it was: the line is gone before the error, and nothing says that Frostline answered.
+func TestNoAnswerIsNotToldAsOne(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	synctest.Test(t, func(t *testing.T) { // the 23 s take no time
+		seen := &screen{}
+		client := Client{Socket: filepath.Join(folder, "absent.sock"), Wake: func(ctx context.Context) error { return sampler.Pause(ctx, 23*time.Second) }}
+		_, err := client.Call(t.Context(), &wire.Call{Verb: "up", TTY: wire.TTY{Stderr: true}}, nil, Streams{Stderr: seen}, nil, nil)
+		if said := seen.String(); err == nil || !strings.HasSuffix(said, "Waiting for Frostline · 23 s\r\x1b[K") && !strings.HasSuffix(said, "Waiting for Frostline · 22 s\r\x1b[K") {
+			t.Fatalf("%v, on the screen: %q", err, said)
+		}
+	})
 }

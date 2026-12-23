@@ -10,9 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"frostline/api/wire"
 )
@@ -71,13 +74,26 @@ func StartCoreSocket(ctx context.Context) error {
 	return exec.CommandContext(ctx, "systemctl", "--user", "start", CoreSocketUnit).Run() //nolint:gosec // a fixed command
 }
 
+// AfterBoot reports that the machine came up a short while ago and the core has not been ready since: this is its first start.
+// False when the kernel or systemd does not say, and for a core that is not installed (systemd's 0 for a unit it does not know).
+func AfterBoot(ctx context.Context) bool { return firstStart(ctx, machineUp()) }
+
+func firstStart(ctx context.Context, up time.Duration) bool {
+	if up <= 0 || up >= justBooted {
+		return false
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=LoadState,ActiveEnterTimestampMonotonic", CoreUnit).Output() //nolint:gosec // a fixed command
+	said := strings.Fields(string(out))
+	return err == nil && slices.Contains(said, "LoadState=loaded") && slices.Contains(said, "ActiveEnterTimestampMonotonic=0")
+}
+
 // Call returns the terminal server frame. The first interrupt requests
 // cancellation and the second disconnects even if the server has stopped reading.
 func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	heard := c.sayWaiting(ctx, call, streams.Stderr)
-	defer heard()
+	defer heard(false)
 	var dialer net.Dialer
 	socket, err := dialer.DialContext(ctx, "unix", c.Socket)
 	if err != nil && c.Wake != nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
@@ -181,10 +197,10 @@ func pumpInput(done <-chan struct{}, stdin io.Reader, send func(wire.Frame, ...*
 	_ = send(wire.StdinEOF{})
 }
 
-func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts ArtifactSink, heard func()) (wire.Exit, error) {
+func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts ArtifactSink, heard func(answered bool)) (wire.Exit, error) {
 	for {
 		frame, files, err := conn.Recv()
-		heard()
+		heard(err == nil)
 		if err != nil {
 			if cause := context.Cause(ctx); cause != nil {
 				return wire.Exit{}, cause
