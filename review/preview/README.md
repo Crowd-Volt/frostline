@@ -8,6 +8,8 @@ only, runs on any machine with Python 3, and never needs a device.
 diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--title T] [--pr-url URL] [--run-url URL]
 ```
 
+For one app on several devices, give `--base` and `--head` once for each device: the first `--base` belongs to the first `--head`.
+
 `OUT` gets `index.html` (one page, no script, nothing from the network), `assets/` (its pictures), `diff.json` and `summary.md`.
 
 ## A state and its key
@@ -88,7 +90,11 @@ A row that also moved or changed otherwise is in the tree diff, with its token, 
 
 ## `diff.json` (`frostline.preview-diff/1`)
 
-`normalise.status_bar_pt` is a list when the screens do not all have the same one (an app that turns on its side).
+`normalise.status_bar_pt` is a list when the screens do not all have the same one (an app that turns on its side, or two devices).
+
+With several devices (`--base` and `--head` given once for each) `sentence` and `verdict` are for all of them, `summary` is their sum,
+and there is one more field, `devices`: `[{"name": "iPhone 17", "verdict", "sentence", "summary", "base", "head"}, …]`. Each entry of
+`states` and `broken` then has a `device`, one of these names. `base` and `head` at the top are the first device's.
 
 ```json
 {"format": "frostline.preview-diff/1", "verdict": "changed", "sentence": "Changes 1 screen. 2 unchanged.",

@@ -7,6 +7,7 @@ changed screen, and the steps that broke.
 - [How it works](#how-it-works)
 - [React Native and Expo: no Mac per pull request](#react-native-and-expo-no-mac-per-pull-request)
 - [Native apps](#native-apps)
+- [iPhone and iPad beside each other](#iphone-and-ipad-beside-each-other)
 - [An app with a backend](#an-app-with-a-backend)
 - [Inputs and outputs](#inputs-and-outputs)
 - [What counts as a change](#what-counts-as-a-change)
@@ -95,6 +96,28 @@ passes them as `base-app` and `head-app`:
           head-flow: head/flows/preview.yaml
 ```
 
+## iPhone and iPad beside each other
+
+A change that is right on an iPhone can break the iPad's layout. Name the devices, and each commit's app runs your flow on all
+of them:
+
+```yaml
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          device-types: iphone-17, ipad-a16
+          # ... the app and the flows, as above
+```
+
+The page then shows each state once, with every device beside the others and before and after for each. All pictures of a row
+have one scale. A state that changed on one device only shows one picture of the others. The comment has a column for each
+device, and the result says each by its name: "iPhone 17: No change in 3 states. iPad (A16): Changes 1 screen."
+
+- `frostline device types` lists the names. A name this release does not have stops the job before it starts anything.
+- The flow is the same on every device. It must work on all of them: a tab bar at the bottom of an iPhone is at the top of an
+  iPad, so tap labels, not points. A step that finds nothing breaks the run on that device, and with it the preview.
+- An app made for iPhone only does not start on an iPad, and the job says so.
+- Each device is one more start and one more run of the flow for each commit, one after the other.
+
 ## An app with a backend
 
 Live data makes every screen look changed. Run the backend, or a mock of it, on the runner, and give both commits the same data:
@@ -112,7 +135,7 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
   the runner, for each port you name. The job starts the servers before the action. **Release 0.2.0 cannot map the
   app's `localhost`** (0.3.0 can). With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
   the app must be built to ask there.
-- **`before-flow`** runs before each run of a flow: the base's, the head's, and a second try of either. Without it, what the base's
+- **`before-flow`** runs before each run of a flow: the base's, the head's, a second try of either, and each device's. Without it, what the base's
   run did (a notification it read, a post it sent) is still there when the head runs, and shows as a change.
 
 ## Inputs and outputs
@@ -123,6 +146,7 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 | `rn-entry-file`, `rn-hermesc` | | as in the [CI action](ci.md#inputs-and-outputs) |
 | `base-app`, `head-app` | | instead of `rn-shell`: a native app's two simulator builds |
 | `base-flow`, `head-flow` | a smoke flow | the Maestro flow each commit runs. The smoke flow launches the app, waits for it to settle and names one state, `launch` |
+| `device-types` | iPhone 17 | the devices to run on, by comma or line: `iphone-17, ipad-a16`. [More](#iphone-and-ipad-beside-each-other) |
 | `forward` | | ports of servers on this runner that the app reaches at its own `localhost`: `3000`, or `3000,4000` |
 | `before-flow` | | a bash command run before each run of a flow, to put the backend back to one known state |
 | `ignore` | | regular expressions, one per line, for more text the app changes by itself |

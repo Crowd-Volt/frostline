@@ -41,12 +41,16 @@ inputs:
     description: The head's Maestro flow file (usually the same path in the head checkout). Default a smoke flow
     required: false
     default: ''
+  device-types:
+    description: The devices to run the app on, separated by commas or lines (iphone-17, ipad-a16). The page shows each state on all of them beside each other. Each device is one more run of each flow. Default one device, iPhone 17
+    required: false
+    default: ''
   forward:
     description: Ports of servers on this runner that the app reaches at its own localhost, separated by spaces, commas or lines (3000, or 3000,4000). The job starts the servers before this action
     required: false
     default: ''
   before-flow:
-    description: A bash command run before each run of a flow, base and head alike, to put the app's backend back to one known state (it gets FL_SIDE, base or head). A failure stops the job
+    description: A bash command run before each run of a flow, base and head alike, to put the app's backend back to one known state (it gets FL_SIDE, base or head, and with device-types FL_DEVICE_TYPE). A failure stops the job
     required: false
     default: ''
   base-revision:
@@ -162,6 +166,7 @@ runs:
         FL_BASE_REV: ${{ inputs.base-revision }}
         FL_HEAD_REV: ${{ inputs.head-revision }}
         FL_IGNORE: ${{ inputs.ignore }}
+        FL_DEVICE_TYPES: ${{ inputs.device-types }}
         FL_FORWARD: ${{ inputs.forward }}
         FL_BEFORE_FLOW: ${{ inputs.before-flow }}
         FL_PR_URL: ${{ github.event.pull_request.html_url }}
