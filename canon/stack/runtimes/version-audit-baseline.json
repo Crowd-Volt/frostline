@@ -647,8 +647,8 @@
     "digest": "c26125a9f6267b45c82dd5a57caf13327018b5a0019d005c306a16e9c2335939"
    },
    "version": {
-    "count": 2,
-    "digest": "c357bc956b39a7ba715ee01fad681714c947a628012b824ad77da23c2565630d"
+    "count": 3,
+    "digest": "b2ac09a7e13b804971f7e99351d5a7f840c6c91663fd9a573449680572f6a63b"
    }
   },
   "runtime/arm-genuine-ca/sw_cut_shadow.h": {
@@ -693,12 +693,12 @@
   },
   "runtime/arm-genuine-ca/sw_minify.h": {
    "offset": {
-    "count": 23,
-    "digest": "922e0c0f4a8ae748a0011febd87e869e0bd3f4e4404efe6fa5fee068367685c1"
+    "count": 33,
+    "digest": "db4fd04edb6a49a6c4fc02a2b1c2bdb40fb873b43a0ea1bb8e893eb57973ee2e"
    },
    "version": {
     "count": 1,
-    "digest": "1d1adfcad80f64dc529b108f2a87bf05f9f1010181850ba6b2560477298b5dca"
+    "digest": "9ee7df488b2d0b9d68cff3d1327ba9a9a6fe89854ce1f8e8ac5058bc49fc13fe"
    }
   },
   "runtime/arm-genuine-ca/sw_raster_pool.h": {

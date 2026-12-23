@@ -261,7 +261,12 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1314636,
-      "offset_hint_hex": "0x140f4c"
+      "offset_hint_hex": "0x140f4c",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_add"
+      }
     },
     {
       "id": "quartzcore.swcontext.blend-subs",
@@ -271,7 +276,12 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1314784,
-      "offset_hint_hex": "0x140fe0"
+      "offset_hint_hex": "0x140fe0",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_subs"
+      }
     },
     {
       "id": "quartzcore.swcontext.blend-plusd",
@@ -281,7 +291,12 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1315156,
-      "offset_hint_hex": "0x141154"
+      "offset_hint_hex": "0x141154",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_plusd"
+      }
     },
     {
       "id": "quartzcore.swcontext.vtable",
@@ -293,7 +308,12 @@
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1590748792,
       "offset_hint_hex": "0x5ed0e678",
-      "note": "Not for the C yet: sw_surface_clear.h reads four fields of the surface, and here every field from +0x28 on lies 8 bytes further."
+      "note": "SWContext vtable; slot 96 holds create_surface_with_properties, slot 109 calculate_average_luma.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+        "name": "cvsc_vtable",
+        "const": true
+      }
     },
     {
       "id": "quartzcore.swcontext.create-surface",
@@ -304,7 +324,11 @@
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1347676,
       "offset_hint_hex": "0x14905c",
-      "note": "Not for the C yet: sw_surface_clear.h reads four fields of the surface, and here every field from +0x28 on lies 8 bytes further."
+      "note": "The function the SWContext vtable slot must hold (sw_surface_clear.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+        "name": "cvsc_create_surface"
+      }
     },
     {
       "id": "quartzcore.context.calculate-average-luma",
@@ -314,7 +338,64 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 740952,
-      "offset_hint_hex": "0xb4e58"
+      "offset_hint_hex": "0xb4e58",
+      "note": "The base Context's luma stub (returns false) that the SWContext vtable slot must hold (sw_backdrop_luma.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+        "name": "cvbl_calculate_luma"
+      }
+    },
+    {
+      "id": "quartzcore.render-update.capability-words",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::Render::Update::Update",
+      "symbol_mangled": "__ZN2CA6Render6UpdateC2EPvmdPK11CVTimeStampjjjRKNS_6BoundsEj",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 584,
+      "symbol_offset_hex": "0x248",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1098292,
+      "offset_hint_hex": "0x10c234",
+      "pattern_hex": "52a000c8 52a010ca 9a880148 aa090108",
+      "note": "The two immediates (movz w8/w10, lsl #16) the Render::Update constructor builds its capability word (+0x490) from; neither has bit 29, which gates luma tracking (sw_backdrop_luma.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+        "name": "cvbl_update_caps",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.sampler-table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "SWContext span sampler table (29 formats x 16 variants)",
+      "kind": "image_offset",
+      "offset_hint": 1590745072,
+      "offset_hint_hex": "0x5ed0d7f0",
+      "site_type": "data",
+      "note": "Sampler table draw_elements indexes by format and variant (sw_minify.h).",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_minify.h",
+        "name": "cvmin_table",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.blend-table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CVIA_TABLE (SWContext blend kernels)",
+      "kind": "image_offset",
+      "offset_hint": 1590823080,
+      "offset_hint_hex": "0x5ed208a8",
+      "site_type": "data",
+      "note": "Blend kernel table indexed by draw_elements.",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_table",
+        "const": true
+      }
     }
   ],
   "audit": {
