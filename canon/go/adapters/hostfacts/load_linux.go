@@ -8,10 +8,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"frostline/domain/load"
 	"frostline/internal/devicecg"
@@ -34,7 +35,7 @@ type LoadReader struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Now is the clock the window is measured by (nil: time.Now).
 	Now func() time.Time
-	// Affinity is how many CPUs this process may run on (nil: runtime.NumCPU).
+	// Affinity is how many CPUs this process may run on now (nil: the kernel's answer; runtime.NumCPU is the answer of the start).
 	Affinity func() int
 	Roots    ProcRoots
 	Window   time.Duration
@@ -231,7 +232,7 @@ func (l *LoadReader) mayUse(shown int) (float64, string) {
 	}
 	affinity := l.Affinity
 	if affinity == nil {
-		affinity = runtime.NumCPU
+		affinity = runsOn
 	}
 	less(float64(affinity()), "the devices may run on")
 	less(float64(len(l.cpuSet())), "the devices may run on")
@@ -243,6 +244,15 @@ func (l *LoadReader) mayUse(shown int) (float64, string) {
 		}
 	}
 	return cpus, why
+}
+
+// runsOn is how many CPUs this process may run on, asked at each look: a running container can be given more or fewer. 0: not known.
+func runsOn() int {
+	var set unix.CPUSet
+	if unix.SchedGetaffinity(0, &set) != nil {
+		return 0
+	}
+	return set.Count()
 }
 
 func (l *LoadReader) unitDir(unit string) string {

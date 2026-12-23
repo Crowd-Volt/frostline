@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"frostline/domain/load"
 )
@@ -145,6 +148,67 @@ func TestAContainersCPULimitIsTheBoxItIsBusyOf(t *testing.T) {
 		if err != nil || s.Host.Busy != tc.want {
 			t.Errorf("%s: busy %v (%v), want %v", name, s.Host.Busy, err, tc.want)
 		}
+	}
+}
+
+// A container's own limit and one for a group in it: each is full by its own use. The group's limit is reached while the container has
+// room, or the other way round, and neither use is held against the other's limit.
+func TestTheUseIsJudgedAgainstEachLimit(t *testing.T) {
+	const slice = "cg/user.slice/user-1001.slice/user@1001.service/app.slice/app-frostline.slice/"
+	for name, tc := range map[string]struct {
+		box, devices float64 // CPU seconds each has used in the window of 2 s; the limits are 6 and 2 CPUs
+		want         float64
+	}{
+		"the devices' limit is reached":       {box: 5, devices: 4, want: 1},
+		"the container's limit is reached":    {box: 12, devices: 1, want: 1},
+		"neither, the devices' is the fuller": {box: 3, devices: 2, want: 0.5},
+		"neither, the container's is":         {box: 9, devices: 1, want: 0.75},
+	} {
+		b := newLoadBox(t)
+		b.write("cg/cpu.max", "600000 100000\n")
+		b.write(slice+"cpu.max", "200000 100000\n")
+		used := func(box, devices float64) {
+			b.write("cg/cpu.stat", fmt.Sprintf("usage_usec %.0f\n", 5e7+1e6*box))
+			b.write(slice+"cpu.stat", fmt.Sprintf("usage_usec %.0f\n", 7e6+1e6*devices))
+		}
+		used(0, 0)
+		s, err := b.reader(func() { b.stat(2000, 800+990); used(tc.box, tc.devices) }).Sample(t.Context(), nil)
+		if err != nil || s.Host.Busy != tc.want {
+			t.Errorf("%s: busy %v (%v), want %v", name, s.Host.Busy, err, tc.want)
+		}
+	}
+}
+
+// A container may be given more or fewer CPUs while the service runs in it: each look asks the kernel again.
+func TestTheCPUsAreAskedForAtEachLook(t *testing.T) {
+	runtime.LockOSThread() // the answer is this thread's; it ends with the test, its set of CPUs with it
+	var all, one unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &all); err != nil || all.Count() < 2 {
+		t.Skipf("needs two CPUs: %d (%v)", all.Count(), err)
+	}
+	for i := range 1024 {
+		if all.IsSet(i) {
+			one.Set(i)
+			break
+		}
+	}
+	b := newLoadBox(t)
+	r := b.reader(func() {})
+	r.Affinity = nil
+	look := func(set *unix.CPUSet) float64 {
+		t.Helper()
+		if err := unix.SchedSetaffinity(0, set); err != nil {
+			t.Fatal(err)
+		}
+		s, err := r.Instant(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Host.CPUs
+	}
+	most := float64(min(all.Count(), 8)) // the box of the test shows 8
+	if a, c, d := look(&all), look(&one), look(&all); a != most || c != 1 || d != most {
+		t.Fatalf("all, one, all again: %v, %v, %v of %v", a, c, d, most)
 	}
 }
 

@@ -162,6 +162,11 @@ func TestAdmitCountsTheCPUsTheDevicesMayUse(t *testing.T) {
 	if d := Admit(&s, w); d.Admit || d.Reason != ReasonStarting || !strings.Contains(d.Why, "2 at once on 1.5 CPUs; "+why+")") {
 		t.Fatalf("a third start on 1.5 CPUs: want starting with the limit named, got %+v", d)
 	}
+	s = limited(1, 2)
+	s.Host.CPUSome, s.Host.DevicesCPUSome, s.Host.WindowS, s.Host.Busy = 95, 95, 1, 1
+	if d := Admit(&s, want(0.1)); d.Admit || d.Reason != ReasonPressure || !strings.Contains(d.Why, why+": ") {
+		t.Fatalf("under pressure on 2 CPUs: want pressure with the limit named, got %+v", d)
+	}
 	s = limited(0, 0.5)
 	if d := Admit(&s, want(0.8)); !d.Admit {
 		t.Fatalf("the first device on half a CPU: want admit, got %+v", d)
