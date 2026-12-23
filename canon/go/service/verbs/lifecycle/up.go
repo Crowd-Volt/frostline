@@ -393,6 +393,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if h.Add != nil { // before the launch copies the app: an add that runs meanwhile no longer finds it unused (unused.go)
 		h.stampLaunch(ctx, h.Add.Store, "", deref(args.Target), spec.AppPath)
 	}
+	spec.Say = said(c)
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	if err == nil { // before a down that waits for this launch step reads the record
 		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
@@ -480,6 +481,15 @@ func (h *Up) afterLaunch(ctx context.Context, as ports.RunAs) {
 	if h.After != nil {
 		h.After.AfterUp(ctx, as)
 	}
+}
+
+// said passes on what the runtime says while it starts the launch: an up that waits in line has no record yet, so follow and its
+// progress line come only after that wait. nil, as progress, for a call that has no stderr or whose environment says no progress.
+func said(c *service.Request) func(line string) {
+	if c.Stderr == nil || c.Env["FROSTLINE_NO_PROGRESS"] != "" {
+		return nil
+	}
+	return func(line string) { _, _ = fmt.Fprintln(c.Stderr, line) }
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.

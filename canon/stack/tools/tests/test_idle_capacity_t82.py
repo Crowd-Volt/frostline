@@ -262,6 +262,32 @@ class CapacityRefusal(_Fl):
         self.assertEqual((len(self.asked), slept.call_count), (3, 2))   # SEC-3049 F4: the ask that admits is the answer
         self.assertTrue(all(x.get('hold') for x in self.asked))   # an admitted up keeps its place in the core (the burst race)
 
+    def test_an_up_in_line_says_so_after_two_seconds_and_when_the_reason_changes(self) -> None:
+        """2026-12-23: an up waited 89 s in line without a word and was taken for a hang"""
+        import io
+        now, err = [0.0], io.StringIO()
+
+        def nap(s: float) -> None:
+            now[0] += s
+        for answers, want in (((None,), []), (('cpu', None), ['cpu), 2 s']),   # let in at once: no word
+                              (('starting', 'starting', 'starting', 'cpu', 'cpu', 'starting', None), ['starting), 2 s', 'cpu), 6 s', 'starting), 10 s'])):
+            now[0] = 0.0
+            err.seek(0)
+            err.truncate()
+            with self.subTest(answers=answers), self.admit(*answers), mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)), \
+                    mock.patch.object(self.FL.time, 'sleep', nap), mock.patch.object(self.FL.time, 'monotonic', lambda: now[0]), \
+                    mock.patch.object(self.FL.sys, 'stderr', err):
+                self.FL.admit_wait()
+                self.assertEqual(err.getvalue().splitlines(), [f'frostline up: waiting in line ({w} so far, at most 600 s: held by {w.split(")")[0]}' for w in want])
+        # an ask takes the core's second: the word still comes after 2 s, not 3
+        now[0] = 0.0
+        err.seek(0)
+        err.truncate()
+        with self.admit('starting', None), mock.patch.object(self.FL, '_holders', lambda: nap(1.0) or []), mock.patch.object(self.FL.time, 'sleep', nap), \
+                mock.patch.object(self.FL.time, 'monotonic', lambda: now[0]), mock.patch.object(self.FL.sys, 'stderr', err):
+            self.FL.admit_wait()
+        self.assertEqual(err.getvalue(), 'frostline up: waiting in line (starting), 2 s so far, at most 600 s: held by starting\n')
+
     def test_a_burst_of_20_ups_is_granted_in_waves_none_refused(self) -> None:
         """§9d: 20 ups at once on a box with room for 4 active devices, each running briefly: all 20 start, in waves, never
         more than 4 at once, and none is refused (the deadline refusal is the only failure path)"""
@@ -396,7 +422,8 @@ class CapacityRefusal(_Fl):
         self.assertEqual(b['admit']['reason'], 'pressure')
         self.assertLessEqual(len(self.asked), self.FL.PRESSURE_WAIT_S // 7 + 2)   # a minute, not the line's 600 s
         self.assertEqual(self.FL.PRESSURE_WAIT_S, 60)
-        lines = err.getvalue().splitlines()
+        said, *lines = err.getvalue().splitlines()
+        self.assertRegex(said, r'^frostline up: waiting in line \(pressure\), \d+ s so far, at most 60 s: psi cpu some 97.00')
         self.assertEqual(len(lines), 1)
         self.assertIn('psi cpu some 97', lines[0])
         with self.admit({'ok': True, 'admit': False, 'reason': 'pressure', 'why': 'psi'}), \

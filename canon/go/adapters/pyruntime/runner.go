@@ -351,13 +351,18 @@ func exitCode(ps *os.ProcessState, err error) int {
 // Capture runs the wrapper once for an internal step of a Go verb (the core's own child: it carries CoreStepEnv) and returns what it
 // printed on stdout. An exit status other than 0 is an error, with the last of stderr in it.
 func (r *Runner) Capture(ctx context.Context, argv []string, env map[string]string) ([]byte, error) {
-	return r.CaptureStdin(ctx, argv, env, nil)
+	return r.CaptureStdin(ctx, argv, env, nil, nil)
 }
 
-// CaptureStdin is Capture for a step that reads its standard input (the launch secrets of an up).
-func (r *Runner) CaptureStdin(ctx context.Context, argv []string, env map[string]string, stdin io.Reader) ([]byte, error) {
+// CaptureStdin is Capture for a step that reads its standard input (the launch secrets of an up). say, when given, is told each
+// line the step says to the person who waits, as it says it (sayer).
+func (r *Runner) CaptureStdin(ctx context.Context, argv []string, env map[string]string, stdin io.Reader, say func(line string)) ([]byte, error) {
 	var out, errOut limited
-	res, err := r.Run(ctx, &Request{Stdin: stdin, Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Output: "json", Step: true})
+	stderr := io.Writer(&errOut)
+	if say != nil {
+		stderr = io.MultiWriter(&errOut, &sayer{say: say})
+	}
+	res, err := r.Run(ctx, &Request{Stdin: stdin, Stdout: &out, Stderr: stderr, Env: env, Argv: argv, Output: "json", Step: true})
 	if err != nil {
 		return out.buf, err
 	}
@@ -365,6 +370,32 @@ func (r *Runner) CaptureStdin(ctx context.Context, argv []string, env map[string
 		return out.buf, fmt.Errorf("exit %d: %s", res.Code, strings.TrimSpace(string(errOut.buf)))
 	}
 	return out.buf, nil
+}
+
+// saidPrefix starts a line on a launch step's standard error that is meant for the person who waits. The rest of it (a library's
+// warning, a traceback) is only for the failure that quotes it.
+const saidPrefix = "frostline up: "
+
+// sayer passes on the lines that start with saidPrefix, each once it is whole; one longer than a page is dropped.
+type sayer struct {
+	say  func(line string)
+	line []byte
+}
+
+func (s *sayer) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b != '\n' {
+			if len(s.line) <= 4096 {
+				s.line = append(s.line, b)
+			}
+			continue
+		}
+		if line := string(s.line); len(line) <= 4096 && strings.HasPrefix(line, saidPrefix) {
+			s.say(line)
+		}
+		s.line = s.line[:0]
+	}
+	return len(p), nil
 }
 
 // limited keeps the first MiB of what is written to it and drops the rest.
