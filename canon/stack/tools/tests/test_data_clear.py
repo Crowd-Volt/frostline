@@ -84,6 +84,25 @@ class DataClearTest(unittest.TestCase):
         self.assertEqual(out['keychain'], 'removed')
         self.assertFalse((home / 'Library/Keychains').exists())
 
+    def test_a_phone_in_use_keeps_the_caches_it_uses_where_they_lie(self) -> None:
+        """relaunch --clear-state on a running phone: its trustd has the list open in the store, so that very folder stays, at its place"""
+        for keychain in (True, False):
+            store = self.d / f'appdata/default/com.example.{keychain}'
+            home = _seed_home(store)
+            (store / 'geo-cache/trustd').mkdir(parents=True)
+            with open(store / 'geo-cache/trustd/valid.sqlite3', 'w+') as trustd:
+                trustd.write('list')
+                trustd.flush()
+                out = self.ns['app_data_clear'](store, keychain=keychain, in_use=True)
+                self.assertTrue(out['cleared'])
+                now = os.stat(store / 'geo-cache/trustd/valid.sqlite3')
+                self.assertEqual((now.st_ino, now.st_nlink), (os.fstat(trustd.fileno()).st_ino, 1))
+            self.assertEqual((home / 'Library/Keychains').exists(), not keychain)
+            self.assertFalse((home / 'Documents').exists())
+            self.assertEqual(sorted(p.name for p in store.iterdir()), ['geo-cache'] if keychain else ['geo-cache', 'home'])
+            self.assertTrue(self.ns['app_data_clear'](store)['cleared'])   # and without a phone it goes with the rest
+            self.assertFalse(store.exists())
+
     def test_clear_with_keychain_removes_everything(self):
         store = self.d / 'appdata/default/com.example.app'
         _seed_home(store, groups=['group.com.example.shared'])
@@ -219,7 +238,7 @@ class RelaunchClearShowsTheNewStore(unittest.TestCase):
                 write_session=lambda cur, fields=None, expect=None: True,
                 RELAUNCH_DEFAULT_RESET=set(),
                 _clear_keychain=lambda a: True,
-                app_data_clear=lambda p, **k: events.append(('clear', str(p))) or {'cleared': True},
+                app_data_clear=lambda p, **k: events.append(('clear', str(p), k['in_use'])) or {'cleared': True},
                 claim_shown=lambda d, p: [('appdata', 'd1/com.example.app'), ('appdata', 'd1/.com.example.app.lock')]
                 if d is None and str(p) == store else [('wrong', str(d))],
                 show_to_tree=lambda sess, shown: events.append(('show', sess['prefix'], *shown)),
@@ -230,7 +249,7 @@ class RelaunchClearShowsTheNewStore(unittest.TestCase):
             with self.assertRaises(Asked):
                 relaunch(host, s, SimpleNamespace(clear_state=True, app=None), Path(tmp), Path(tmp), run)
         self.assertEqual(events, [
-            ('clear', store),
+            ('clear', store, True),
             ('show', '/st/dn-0123abcd/p', ('appdata', 'd1/com.example.app'), ('appdata', 'd1/.com.example.app.lock')),
             ('request', 'frostline-relaunch-2.req'),
         ])

@@ -53,7 +53,7 @@ def _runner_geo_caches():
     if src is None:
         return None
     tree = ast.parse(src.read_text())
-    names = {'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_stat_at', '_copy_fd', '_write_all', '_sig', '_cost',
+    names = {'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_stat_at', '_same_entry', '_copy_fd', '_write_all', '_sig', '_cost',
              '_cache_use', 'guest_dir', 'guest_root', '_guest_cache_refused'}   # SEC-H2: the prefix is opened from its guest write root
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '').startswith(('DEVICE_CACHE', '_GDIR')) for t in n.targets))]

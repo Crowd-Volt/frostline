@@ -4139,12 +4139,13 @@ def _clear_keychain(a):
     return not bool(getattr(a, 'keep_keychain', False))
 
 
-def app_data_clear(store, keychain=True, force=False):
+def app_data_clear(store, keychain=True, force=False, in_use=False):
     """Wipe one app's saved data on one device (up/relaunch --clear-state, `frostline state clear`). Moved aside first, so a
     launch never sees half a tree. canon4.33 L4-0184: like `simctl uninstall` + install on a Mac, this resets the data
     container, the app-group containers, Library/Preferences (group.* suites included), cookies and HTTP storage, caches and
     tmp. canon4.35: the keychain goes too unless keychain=False (--keep-keychain: the Mac simulator keeps the keychain across
-    a reinstall). A group container another installed app on this device also uses is kept (with a warning) unless --force."""
+    a reinstall). A group container another installed app on this device also uses is kept (with a warning) unless --force. IN_USE: a
+    phone runs on this store (relaunch --clear-state) and keeps its map and trust caches, which it uses where they lie in the store."""
     store = Path(store)
     if not store.exists():
         return {'cleared': False, 'why': 'no saved data', 'store': str(store)}
@@ -4169,8 +4170,11 @@ def app_data_clear(store, keychain=True, force=False):
     with appdata.store_lock(store):   # canon4.36 (lab 2 t104): never under a save in progress, and the kept entries back before one
         os.rename(store, aside)
         try:
-            if keep:   # canon4.33 L4-0184: a fresh home, then the kept entries moved back (the keychain and any shared group container)
+            if in_use and os.path.lexists(appdata.geo_cache(aside)):
                 store.mkdir(mode=0o700)
+                os.rename(appdata.geo_cache(aside), appdata.geo_cache(store))
+            if keep:   # canon4.33 L4-0184: a fresh home, then the kept entries moved back (the keychain and any shared group container)
+                store.mkdir(mode=0o700, exist_ok=True)
                 for rel in keep:   # SEC-H2: renamed by folder fd below the aside store, no saved link followed
                     if _store_dir(aside, rel):
                         (store / 'home' / rel.parent).mkdir(parents=True, exist_ok=True)   # the new store: this clear's own
