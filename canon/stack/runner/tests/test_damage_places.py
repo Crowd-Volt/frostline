@@ -33,6 +33,61 @@ int main(int count,char **names) {   /* for each build asked for: its fields, th
     return 0;
 }
 '''
+# cvdmg_install up to its first look at QuartzCore, and the demand mode's two functions, as they stand in the source, on a made-up image
+RUN = r'''
+#include <errno.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef EPROTO
+#define EPROTO 100
+#endif
+typedef struct {const char *runtime;} fl_anchor_row;
+static fl_anchor_row mapped;static int asked;
+#define FL_ANCHOR(name,base) (mapped.runtime?&mapped:NULL)
+#define RTLD_DEFAULT NULL
+static void *dlsym(void *image,const char *name) {(void)image;(void)name;asked++;return NULL;}
+static struct {void *begin2,*addContext,*bounds,*seed,*finish,*allowHosted,*lock,*unlock,*nextTime,*shapeBounds,*mediaTime,*dtor;_Atomic int hooked;void *_Atomic own;
+    int mode,pad,flip,prevMode,settleMs,boxTop,animShape,undrawnOff;} cvdmg;
+static struct {int armed,skipped,installed;} cvDemand;
+static uint64_t nowNS(void) {return 0;}
+static int cvDemandPage(uint64_t now) {(void)now;return 0;}
+%s
+static const struct cvdmg_places *cvdmg_at;
+static int cvdmg_hook(const void *base) {(void)base;return 0;}
+static int cvdmg_post(void) {return 0;}
+static uint32_t site,word;
+static int cvdmg_island(const void *base,uint32_t at,uint32_t expected,void *fn) {(void)base;(void)fn;site=at;word=expected;return 0;}
+%s
+static int slot;
+#define F(n) static int f##n(void *a,void *b,void *c,void *d,uint32_t e,uint32_t f) {(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;slot=n;return 7;}
+F(0x1d8) F(0x1e0) F(0x1e8) F(0x1f8) F(0x200) F(0x208)
+int main(int count,char **names) {
+    static uint32_t image[0x280000/4];void *vtable[80]={0},*server=vtable;
+    vtable[0x1d8/8]=(void *)f0x1d8;vtable[0x1e0/8]=(void *)f0x1e0;vtable[0x1e8/8]=(void *)f0x1e8;
+    vtable[0x1f8/8]=(void *)f0x1f8;vtable[0x200/8]=(void *)f0x200;vtable[0x208/8]=(void *)f0x208;
+    (void)count;mapped.runtime=*names[1]?names[1]:NULL;
+    int error=cvdmg_install(image,NULL);
+    printf("%%d %%d %%d ",cvdmg_at!=NULL,error==EPROTO,asked);
+    for(int right=0;right<2;right++) {   /* another word at the raster's place, then the one that belongs there */
+        if(cvdmg_at)image[cvdmg_at->rasterLoad/4]=right?cvdmg_ldr(cvdmg_at->rasterSlot):cvdmg_ldr(cvdmg_at->rasterSlot)^(1u<<10);
+        site=word=0;cvDemandInstall(image);printf("%%d %%x %%x ",cvDemand.installed,site,word);
+    }
+    if(cvdmg_at)cvDemandRaster(&server,NULL,NULL,NULL,0,0);
+    printf("%%x\n",slot);return 0;
+}
+'''
+
+
+def function(text: str, head: str) -> str:
+    """A C function of the source as it stands, from its first line to the brace that closes it at the line's start."""
+    body = text[text.index(head):]
+    return body[:body.index('\n}\n') + 3]
 
 
 @unittest.skipUnless(SOURCE.is_file() and CC, 'needs the runtime sources and a C compiler')
@@ -76,6 +131,27 @@ class DamagePlaces(unittest.TestCase):
 
     def test_a_build_without_a_row_is_refused(self) -> None:
         self.assertEqual(self.find('ios-27.9-99Z999'), [None, None])   # and no name at all
+
+    def run_with(self, build: str) -> list[str]:
+        """[row found, refused, names asked of QuartzCore, (raster hook on, its place, the word it replaces) for a wrong and the right word, slot called]"""
+        parts = [function(self.text, head) for head in ('static int cvdmg_install(', 'static int cvDemandRaster(', 'static void cvDemandInstall(')]
+        with tempfile.TemporaryDirectory() as folder:
+            source, program = Path(folder) / 'run.c', Path(folder) / 'run'
+            source.write_text(RUN % (self.table, '\n'.join(parts)))
+            subprocess.run([CC, '-std=gnu11', '-w', '-o', program, source], check=True, capture_output=True, text=True)
+            return subprocess.run([program, build], check=True, capture_output=True, text=True).stdout.split()
+
+    def test_an_unknown_build_gets_no_other_builds_row(self) -> None:
+        for build in ('ios-27.9-99Z999', ''):   # a build without a row; a QuartzCore nobody knows
+            self.assertEqual(self.run_with(build), ['0', '1', '0', '0', '0', '0', '0', '0', '0', '0'], build)   # refused, nothing asked, nothing written or called
+
+    def test_the_raster_is_hooked_and_called_where_the_row_says(self) -> None:
+        for build, slot in (('ios-26.5-23F77', '1e0'), ('ios-27.2-24B8117', '200')):
+            place = '%x' % self.find(build)[0]['rasterCall']
+            found, _, _, *rest = self.run_with(build)
+            self.assertEqual(found, '1', build)
+            self.assertEqual(rest[:3], ['0', '0', '0'], build)   # another word stands at the raster's load: nothing is replaced
+            self.assertEqual(rest[3:], ['1', place, 'd63f0120', slot], build)   # blr x9 is replaced, and the call goes through this build's slot
 
     def test_a_refused_build_is_asked_before_any_place_is_used(self) -> None:
         body = self.text[self.text.index('static int cvdmg_install('):]
