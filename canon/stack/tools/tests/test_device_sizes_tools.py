@@ -290,6 +290,30 @@ class DynamicFrameAndReadiness(unittest.TestCase):
                 self.assertEqual(len(got), w * h * 4)
 
 
+class ControlServerScreen(unittest.TestCase):
+    """The server that takes the pictures refuses a frame of another size than the screen's, and a tap outside it. Told 402 x 874 for
+    every device, it gave no picture of any device but the iPhone 17 and refused taps near the far corner of the larger ones."""
+
+    def told(self, session: dict) -> tuple:
+        with mock.patch.object(F, 'INSTALLED', True), mock.patch.object(F.G, 'channel_fd', return_value=3):
+            rec = F._control_record({'id': 's1', 'frames': '/nowhere', 'variant': '', **session})
+        return rec['screen_w'], rec['screen_h']
+
+    def test_it_is_told_the_own_screen_of_every_device_there_is(self) -> None:
+        profiles = DEV.load_profiles(DEVICES)   # the product's own list: the next device is in it by itself
+        self.assertEqual({p['id'] for p in profiles}, {p.stem for p in DEVICES.glob('*.json')})
+        self.assertGreater(len({tuple(p['screen']['points']) for p in profiles}), 1)
+        for p in profiles:
+            with self.subTest(p['id']):
+                self.assertEqual(self.told({'variant': 'devicetype.' + p['id']}), tuple(p['screen']['points']))
+
+    def test_a_device_that_names_no_type_goes_by_its_frame_else_the_default(self) -> None:
+        self.assertEqual(self.told({}), (402, 874))
+        with tempfile.TemporaryDirectory() as td:
+            write_present(td, 440, 956)
+            self.assertEqual(self.told({'frames': td}), (440, 956))
+
+
 class CliAndStatusContracts(unittest.TestCase):
     def test_device_type_variant_helper(self):
         a = argparse.Namespace(device_type='iPhone 15', variant='', scale=None)
