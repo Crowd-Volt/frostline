@@ -2573,7 +2573,7 @@ build_in_core() {   # 0 when the shared-cache build or a hidden phone of the kit
   cg=$(user_ctl show -P ControlGroup frostline-core.service 2>/dev/null) || cg=''
   [ -n "$cg" ] || return 1
   for p in $(core_unit_pids "$cg"); do
-    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qE '/stack/tools/frostline\.py (_cache-build|_supervise (bgcache|lsprep|kbd|prewarm)-)' && return 0
+    tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -qE '/stack/tools/frostline\.py (_cache-build|_supervise (bgcache|lsprep|kbd|prewarm)-)' && return 0
   done
   return 1
 }
