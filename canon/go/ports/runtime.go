@@ -74,6 +74,7 @@ type BootSpec struct {
 	AppPath         string   `json:"app_path,omitempty"`
 	App             *string  `json:"app,omitempty"`
 	Appearance      *string  `json:"appearance,omitempty"`
+	AppLogs         *bool    `json:"app_logs,omitempty"`
 	AutoAllowAlerts *bool    `json:"auto_allow_alerts,omitempty"`
 	ClearState      *bool    `json:"clear_state,omitempty"`
 	Cpus            *string  `json:"cpus,omitempty"`

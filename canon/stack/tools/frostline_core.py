@@ -3086,10 +3086,10 @@ def _next_down(h):
     return _down_cmd(h)
 
 
-def _same_up_on_device(words=None):
-    """this command again, on a free device (words: what was typed after `up`, when this process runs it for the core)"""
+def _same_up_on_device(words=None, device: str | None = 'auto'):
+    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core)"""
     import shlex
-    return 'frostline --device auto ' + ' '.join(shlex.quote(x) for x in (sys.argv[1:] if words is None else ['up', *words]))
+    return 'frostline ' + (f'--device {device} ' if device else '') + ' '.join(shlex.quote(x) for x in (sys.argv[1:] if words is None else ['up', *words]))
 
 
 def _proc_launch(pid):
