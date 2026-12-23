@@ -342,12 +342,18 @@ class Devices(unittest.TestCase):
         self.assertIn('iPad: the flow broke at step 7', page)
         self.assertNotIn('<b>Go', page)
         self.assertNotIn('Go <b>', page)
+        # a break on one device is the whole's result, also beside a change on another, whichever comes first
+        broken = self.pair('iPad', {'a': LOGIN, 'b': FEED}, {'a': LOGIN}, declared=['a', 'b'], broke=broke)
+        changed = self.pair('iPhone 17', {'a': LOGIN}, {'a': FEED})
+        self.assertEqual([self.run_diff(*x, *y)[0]['verdict'] for x, y in ((broken, changed), (changed, broken))], ['broken', 'broken'])
 
     def test_devices_of_one_name_are_told_apart_and_one_result_for_all_is_said_once(self) -> None:
         d, _, page = self.run_diff(*self.pair('iPhone 17', {'a': LOGIN}, {'a': LOGIN}), *self.pair('iPhone 17', {'a': LOGIN}, {'a': LOGIN}), *self.pair('<i>x</i>', {'a': LOGIN}, {'a': LOGIN}))
         self.assertEqual([x['name'] for x in d['devices']], ['iPhone 17', 'iPhone 17 (2)', '<i>x</i>'])
         self.assertEqual(d['sentence'], 'iPhone 17, iPhone 17 (2) and <i>x</i>: No change in 1 state.')
         self.assertNotIn('<i>x', page)
+        d, _, _ = self.run_diff(*(x for _ in range(3) for x in self.pair('iPad', {'a': LOGIN}, {'a': LOGIN})))
+        self.assertEqual([x['name'] for x in d['devices']], ['iPad', 'iPad (2)', 'iPad (3)'])
 
     def test_what_changes_by_itself_is_named_with_its_device(self) -> None:
         later = [CLOCK, FEED[1], row('Updated 9 min ago', 200), FEED[3]]
@@ -382,6 +388,10 @@ class Devices(unittest.TestCase):
         odd = bundle(self.root / 'co', {'a': LOGIN}, rev='../../x"onclick')   # a bundle's own words are never put in an address
         _, md, page = self.run_diff('--base', str(odd), '--head', str(h), '--repo-url', repo)
         self.assertEqual((md.count('/commit/'), page.count('/commit/')), (1, 1))
+
+    def test_small_pictures_go_on_below_when_the_page_is_narrow(self) -> None:
+        _, _, page = self.run_diff(*self.pair('iPhone 17', {'a': LOGIN}, {'a': LOGIN}), *self.pair('iPad', {'a': LOGIN}, {'a': LOGIN}))
+        self.assertRegex(page, r'\.unch \.pair\{[^}]*flex-wrap:wrap')   # else two iPhones and an iPad are 522 points wide on a phone
 
     def test_every_device_needs_both_sides(self) -> None:
         both = self.pair('iPhone 17', {'a': LOGIN}, {'a': LOGIN})

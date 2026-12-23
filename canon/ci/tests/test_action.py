@@ -487,6 +487,9 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
                                   {'id': 'iphone-duo', 'name': 'iPhone Duo (open)', 'requires_runtime': '27.1'}]})
 
     def test_preview_runs_each_side_on_each_device_and_shows_them_on_one_page(self) -> None:
+        python = self.bin / 'python3'
+        python.write_text('#!/bin/bash\n[[ "$*" != *preview/diff.py* ]] || echo "compare $*" >> "$FAKE_LOG"\nexec %s "$@"\n' % sys.executable)
+        python.chmod(0o755)
         result = self.preview(**self.native_apps(), FL_DEVICE_TYPES=' iphone-17,\niPad (A16)\n', FL_BEFORE_FLOW='echo "before $FL_SIDE $FL_DEVICE_TYPE" >> "$FAKE_LOG"',
                               FAKE_CACHE_READY='true', FAKE_TYPES=self.TYPES)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -499,6 +502,8 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         out = self.outputs()
         self.assertEqual(sorted(p.name for p in Path(out['bundles']).iterdir()), ['base-ipad-a16', 'base-iphone-17', 'head-ipad-a16', 'head-iphone-17'])
         self.assertEqual(len(json.loads((Path(out['page']) / 'diff.json').read_text())['devices']), 2)
+        self.assertEqual(re.findall(r'--(base|head) \S*/bundles/(\S+)', re.findall('compare (.*)', log)[0]),   # pairs, in the order the job named the devices
+                         [(s, s + '-' + d) for s in ('base', 'head') for d in ('iphone-17', 'ipad-a16')])
         self.assertEqual(out['verdict'], 'broken')
         summary = (Path(out['page']) / 'summary.md').read_text()
         self.assertIn('on 2 devices', summary)
