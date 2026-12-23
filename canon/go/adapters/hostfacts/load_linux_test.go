@@ -114,6 +114,29 @@ func TestALoadReadingTakesTheWindowsDeltas(t *testing.T) {
 	}
 }
 
+// A reading at once has all that is read at one moment, and 0 where only a window tells.
+func TestALoadReadingAtOnceWaitsForNoWindow(t *testing.T) {
+	b := newLoadBox(t)
+	r := b.reader(func() { t.Error("it waited for a window") })
+	s, err := r.Instant([]load.Unit{{Device: "d1", Name: unitA, Role: load.RoleDevice}, {Device: "x", Name: "frostline-core", Role: load.RoleDevice}})
+	if err != nil || len(s.Units) != 1 {
+		t.Fatalf("%+v %v", s, err)
+	}
+	h, a := s.Host, s.Units[0]
+	if h.VCPUs != 8 || h.CPUSome != 74.1 || h.MemAvailable != 20131840<<10 || h.Busy != 0 || h.WindowS != 0 {
+		t.Fatalf("host %+v", h)
+	}
+	if a.AnonBytes != 2029060096+209715200 || a.WaitAvg10 != 14.8 || a.Cores != 0 {
+		t.Fatalf("unit A %+v", a)
+	}
+	if err := os.Remove(filepath.Join(b.roots.Proc, "stat")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Instant(nil); err == nil {
+		t.Fatal("no /proc/stat read as a reading")
+	}
+}
+
 // Only a launch unit's name is read, and a unit whose cgroup is gone is left out: neither fails the reading.
 func TestALoadReadingSkipsWhatIsNotALiveLaunchUnit(t *testing.T) {
 	b := newLoadBox(t)

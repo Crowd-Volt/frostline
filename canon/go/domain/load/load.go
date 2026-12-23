@@ -128,6 +128,8 @@ type UnitSample struct {
 	Predicted *Prediction `json:"predicted,omitempty"`
 	Minute    *Minute     `json:"last_minute,omitempty"`
 	Unit
+	// Assumed counts the device as active without a measure of it (AssumeActive).
+	Assumed      bool    `json:"assumed_active,omitempty"`
 	Cores        float64 `json:"cores"`
 	AnonBytes    int64   `json:"anon_bytes"`
 	FileBytes    int64   `json:"file_bytes"`
@@ -256,11 +258,23 @@ func activity(u *UnitSample) Activity {
 			return Active
 		}
 		return Idle
-	case u.Cores >= ActiveCores:
+	case u.Assumed || u.Cores >= ActiveCores:
 		return Active
 	default:
 		return Idle
 	}
+}
+
+// AssumeActive counts every device as active of which only a window could tell whether it is (one that runs and has no measured
+// minute yet), and says whether there is one. A device that is active asks the most CPU it can.
+func AssumeActive(s *Sample) bool {
+	some := false
+	for i := range s.Units {
+		if u := &s.Units[i]; u.Role == RoleDevice && !u.Paused && u.Minute == nil {
+			u.Assumed, some = true, true
+		}
+	}
+	return some
 }
 
 // CountsCPU says whether the readout counts this unit's demand now: it reads active (its last measured minute, else this

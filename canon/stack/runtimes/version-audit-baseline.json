@@ -413,12 +413,12 @@
   },
   "runtime/arm-display/iosurface_remote.c": {
    "offset": {
-    "count": 9,
-    "digest": "d1283c96508688a9e174d27cd49feb941349d71920e2f1c4a90962ced2812f47"
+    "count": 13,
+    "digest": "30d2a54d1437cdd6ba5fbfe04d46a005d8d766a83f4b6235c89261d858f53a45"
    },
    "version": {
-    "count": 2,
-    "digest": "b129aada00966b533f93aa1fecc64c18f0b53da80ba702a45ceda1f276aef21a"
+    "count": 3,
+    "digest": "0087b2b254e7e288afe2b4e4648adc7f125d2a6eabde658eb69a606a334f96b5"
    }
   },
   "runtime/arm-display/keyboard_arbiter.m": {

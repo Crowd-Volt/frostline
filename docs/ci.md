@@ -4,6 +4,7 @@ Run your app's Maestro flows and XCUITests on every pull request, on a GitHub-ho
 action installs Frostline, runs the tests, records one flow and comments on the pull request with the results.
 
 - [The smallest workflow](#the-smallest-workflow)
+- [No build yet, and no Mac](#no-build-yet-and-no-mac)
 - [Build on macOS, test on Linux](#build-on-macos-test-on-linux)
 - [React Native: the Mac builds once](#react-native-the-mac-builds-once)
 - [Inputs and outputs](#inputs-and-outputs)
@@ -15,7 +16,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 ## The smallest workflow
 
 You already have an arm64 simulator build of your app (`MyApp.app`) and Maestro flows in your repository. No build yet?
-Each release has `frostline-sample-paritylab-canon<build>.tar.gz` (for 0.2.0, `frostline-sample-paritylab-canon4.38.48.tar.gz`), a sample app with its flow, to try this workflow first.
+[GitHub's Mac makes one](#no-build-yet-and-no-mac). To try this workflow before that, each release has `frostline-sample-paritylab-canon<build>.tar.gz` (for 0.2.0, `frostline-sample-paritylab-canon4.38.48.tar.gz`), a sample app with its flow.
 
 ```yaml
 # .github/workflows/ios.yml
@@ -35,6 +36,56 @@ jobs:
           app: build/MyApp.app                # an arm64 simulator build
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
 ```
+
+## No build yet, and no Mac
+
+GitHub's `macos-26` runners have Xcode. This workflow builds your app there once and keeps the build for you to download. It is
+for an Expo project; the lines to change for other projects are below it. An empty Expo project (SDK 58) took 5 min 1 s on the
+runner (MEASURED 2026-12-23), after 10 minutes of waiting for a free one.
+
+```yaml
+# .github/workflows/ios-build.yml
+name: iOS build
+on: workflow_dispatch         # run it by hand from the Actions tab, once this file is on your default branch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      APP: MyApp              # your app's name, as `prebuild` writes it under ios/
+      CONFIGURATION: Release  # Debug for a development build
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx expo prebuild --platform ios
+      - run: |
+          xcodebuild build -workspace "ios/$APP.xcworkspace" -scheme "$APP" -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -derivedDataPath build
+          tar -czf "$APP.tar.gz" -C "build/Build/Products/$CONFIGURATION-iphonesimulator" "$APP.app"
+      - uses: actions/upload-artifact@v5
+        with: { name: ios-build, path: "*.tar.gz" }
+```
+
+- **Expo:** `prebuild` needs a bundle identifier in `app.json`: `"ios": {"bundleIdentifier": "com.example.myapp"}`, inside `"expo"`.
+- **Bare React Native, or an Expo project with `ios/` in the repository:** `- run: cd ios && pod install` instead of `prebuild`.
+- **Swift:** no Node steps, and `-project MyApp.xcodeproj` instead of `-workspace` when you have no workspace.
+- **Release or Debug:** a Release build carries its JavaScript, which is what tests need. To edit JavaScript live, add
+  `expo-dev-client` to the project and build with `Debug` ([React Native](react-native.md#before-the-first-run)).
+
+When it is done, fetch the build on the Linux machine and start it:
+
+```sh
+gh run download --name ios-build            # in your repository's folder; or download it from the run's page
+frostline app add MyApp.tar.gz
+frostline up MyApp
+```
+
+Anyone signed in to GitHub can download the artifacts of a public repository. macOS minutes cost more than Linux minutes in a
+private one.
 
 ## Build on macOS, test on Linux
 

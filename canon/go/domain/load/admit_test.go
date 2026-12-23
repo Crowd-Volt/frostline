@@ -116,7 +116,7 @@ func TestAdmitPacesStarts(t *testing.T) {
 }
 
 func TestStartPace(t *testing.T) {
-	for vcpus, want := range map[int]int{1: 2, 4: 2, 8: 2, 16: 4, 64: 16} {
+	for vcpus, want := range map[int]int{1: 2, 4: 2, 7: 2, 8: 4, 12: 4, 16: 4, 19: 4, 20: 5, 64: 16} {
 		if got := StartPace(vcpus); got != want {
 			t.Errorf("StartPace(%d) = %d, want %d", vcpus, got, want)
 		}
@@ -159,8 +159,8 @@ func TestMemReserveScalesWithRAM(t *testing.T) {
 // Devices admitted but not written yet (Pending) count as starting, against the count, the memory and the knee.
 func TestPendingDevicesCountAsStarting(t *testing.T) {
 	s := box(0, 0)
-	if w := want(0.8); func() bool { w.Pending = 2; return Admit(&s, w).Reason != ReasonStarting }() {
-		t.Fatal("2 pending on 8 vCPUs: want the start pace")
+	if w := want(0.8); func() bool { w.Pending = StartPace(8); return Admit(&s, w).Reason != ReasonStarting }() {
+		t.Fatal("as many pending as the pace on 8 vCPUs: want the start pace")
 	}
 	if w := want(0.8); func() bool { w.Pending, w.Cap = 1, 1; return Admit(&s, w).Reason != ReasonCount }() {
 		t.Fatal("1 pending under FROSTLINE_MAX_DEVICES=1: want the count")

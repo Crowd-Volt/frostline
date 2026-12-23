@@ -553,8 +553,9 @@ class RealTable(unittest.TestCase):
 
     def test_the_table_is_exactly_the_declared_set(self):
         pins.coverage(self.req, pins.table_set(self.t))
-        self.assertEqual((len(self.req['text']), len(self.req['pointer']), len(self.req['scan']), len(self.req['code'])), (23, 11, 5, 13))
-        self.assertEqual(sorted(self.req['island']), ['/System/Library/Frameworks/QuartzCore.framework/QuartzCore',
+        self.assertEqual((len(self.req['text']), len(self.req['pointer']), len(self.req['scan']), len(self.req['code'])), (25, 11, 5, 13))
+        self.assertEqual(sorted(self.req['island']), ['/System/Library/Frameworks/IOSurface.framework/IOSurface',
+                                                      '/System/Library/Frameworks/QuartzCore.framework/QuartzCore',
                                                       '/usr/lib/system/libsystem_platform.dylib'])
 
     def test_the_table_names_its_build_schema_and_every_identity(self):
@@ -637,7 +638,7 @@ class RealTable(unittest.TestCase):
         users = {u.split()[0] for i in self.t['islands'] for u in i['users']}
         self.assertIn('sw_raster_pool.h', users)
         for name in users:
-            text = self.source('arm-genuine-ca/' + name)
+            text = self.source(('arm-display/' if name == 'iosurface_remote.c' else 'arm-genuine-ca/') + name)
             self.assertIn('dh_island(', text, name)
             self.assertNotRegex(text, r'mmap\(\s*\(void\s*\*\)\s*hint', name)
 

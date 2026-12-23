@@ -176,6 +176,16 @@ class PythonParts(unittest.TestCase):
             self.assertEqual((list(mine), len(whole)), ([suite], len(list(PC.suite_tests_dir(suite).glob('test_*.py')))))
             self.assertEqual(self.deal({'canon/ci': None}, kind), [({}, [])])   # a change that needs none of it
 
+    def test_the_quick_look_leaves_a_suite_with_a_part_of_its_own_to_that_part(self):
+        """2026-12-23: the first changed test of the Metal compiler failed in the lint part, which has none of its tools"""
+        for kind, suite in PC.OWN_PART.items():
+            changed = [f.relative_to(REPO).as_posix() for f in PC.suite_tests_dir(suite).glob('test_*.py')]
+            self.assertTrue(PC.fast_selection(changed, [suite])[0])
+            chosen, left = PC.fast_scope([*changed, 'canon/ci/tests/test_workflows.py'], PC.SUITES, {}, 1000)
+            self.assertEqual([job for job in chosen if job[0] == suite] + [job for jobs, _ in left.values() for job in jobs if job[0] == suite], [])
+            self.assertIn(('canon/ci', 'test_workflows'), chosen)
+            self.assertIn(suite, PC.part_suites(kind, PC.SUITES))
+
     def test_what_the_scope_chose_is_dealt_and_nothing_else(self):
         hands = self.deal({'canon/ci': ['test_workflows', 'test_pr_check_parts']})
         self.assertEqual(sorted(stem for mine, _ in hands for stems in mine.values() for stem in stems), ['test_pr_check_parts', 'test_workflows'])
