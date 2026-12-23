@@ -42,6 +42,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <map>
+#include <set>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -103,6 +104,7 @@ static int fl_present_readback = 0, fl_framestats = 0;
 static std::atomic<long> fl_draws{0}, fl_frames{0}, fl_cb_n{0};
 static std::atomic<double> fl_cb_ms{0};
 static double fl_now_ms(void) { return CACurrentMediaTime() * 1000.0; }
+#include "fl_dag.h"
 // np1 wait-still: first-frame Metal work this process has started and not shown yet (fl_render_pending.h). Published for the host
 // in the display's frames folder, next to the compositor's animation-pending: `frostline wait --still` does not call a screen
 // still while it is 1 or while its episode count moves. Written only when the record changes (episodes, not frames).
@@ -2287,6 +2289,33 @@ static void fl_dump_library(const void *bytes, size_t len);
         if (!ok) continue;
         lib->_graphs[lf->name] = lf; [names addObject:g.functionName];
         if (fl_trace) FLLOG("stitched %s: %zu nodes over %zu functions", lf->name.c_str(), lf->nodes.size(), functions.size());
+    }
+    lib->_names = names;
+    return lib;
+}
+// SPI: the same graphs as a text (fl_dag.h). MetalPerformanceShaders links its array kernels to them; without it an app that multiplies two
+// MPSNDArrays ends with "Failed to stich function". Each graph takes the functions it calls, no others.
+- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)text functions:(NSArray<id<MTLFunction>> *)given error:(NSError **)e {
+    FLHIT();
+    std::vector<fl_dag_graph> graphs; std::string wrong = fl_dag_reader(text.UTF8String ?: "").read(graphs);
+    std::map<std::string, Indium::LinkedFunction> functions;
+    for (id<MTLFunction> f in given) { Indium::LinkedFunction l; if (fl_linked_function(f, l)) functions[l.name] = std::move(l); }
+    FLIStitchedLibrary *lib = [FLIStitchedLibrary new]; NSMutableArray *names = [NSMutableArray array];
+    lib->_key = [NSString stringWithFormat:@"stitched-%p", lib];
+    for (auto& g: graphs) {
+        auto lf = std::make_shared<Indium::LinkedFunction>(); std::set<std::string> calls;
+        lf->name = g.name; lf->output = g.output;
+        for (auto& n: g.nodes) {
+            Indium::StitchedNode sn; sn.function = n.function; sn.arguments = n.arguments; lf->nodes.push_back(std::move(sn));
+            auto f = functions.find(n.function);
+            if (f == functions.end()) { if (wrong.empty()) wrong = g.name + ": " + n.function + " is not among the functions that were given"; }
+            else if (calls.insert(n.function).second) lf->functions.push_back(f->second);
+        }
+        lib->_graphs[g.name] = lf; [names addObject:@(g.name.c_str())];
+    }
+    if (!wrong.empty()) {
+        FLLOG("newLibraryWithDAG: %s", wrong.c_str());
+        if (e) *e = fl_err(MTLLibraryErrorCompileFailure, [NSString stringWithFormat:@"Frostline Indium: function graphs: %s", wrong.c_str()]); return nil;
     }
     lib->_names = names;
     return lib;

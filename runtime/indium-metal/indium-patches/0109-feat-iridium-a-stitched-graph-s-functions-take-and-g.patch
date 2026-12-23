@@ -1,0 +1,700 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 15:38:05 +0000
+Subject: [PATCH] feat(iridium): a stitched graph's functions take and give
+ structs
+
+A function graph counts a function's arguments as its source does. The compiler does not: a struct of two vectors is two
+parameters, a larger one a pointer to a copy, and a function that returns a larger struct writes it through a pointer in front of its
+parameters. The graph was joined parameter by parameter, so a function that returns such a struct was refused ("given 5 arguments
+for 6 parameters"), and with it every kernel of MetalPerformanceShaders' arrays: a matrix product of two MPSNDArrays.
+
+The function's module says which arguments are structs (air.stitching_info). The graph's arguments are now counted by it, a struct in
+memory is copied for each function that takes one, since the function may write to its copy, and the caller's own parameters are
+counted the same way. Two modules name one struct twice; only the members have to agree.
+---
+ private-include/iridium/dynamic-llvm.hpp      |   6 +-
+ src/iridium/air.cpp                           | 264 +++++++++++++++---
+ test/linked-functions/README.md               |   9 +-
+ test/linked-functions/linked-functions.cpp    |  49 +++-
+ .../shadersrc/linked-functions-makes.ll       |  60 ++++
+ .../shadersrc/linked-functions-structs.ll     | 140 ++++++++++
+ 6 files changed, 488 insertions(+), 40 deletions(-)
+ create mode 100644 test/linked-functions/shadersrc/linked-functions-makes.ll
+ create mode 100644 test/linked-functions/shadersrc/linked-functions-structs.ll
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 88ef148..2731dbf 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -230,7 +230,11 @@ namespace Iridium {
+ 			_macro(LLVMVoidTypeInContext) \
+ 			_macro(LLVMPrintTypeToString) \
+ 			_macro(LLVMGetFirstGlobal) \
+-			_macro(LLVMGetNextGlobal)
++			_macro(LLVMGetNextGlobal) \
++			_macro(LLVMIsAMDNode) \
++			_macro(LLVMGetEnumAttributeAtIndex) \
++			_macro(LLVMGetTypeAttributeValue) \
++			_macro(LLVMBuildInsertValue)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index cb42e82..4d3d121 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1201,8 +1201,131 @@ static std::string typeText(LLVMTypeRef type) {
+ 	return out;
+ }
+ 
+-// links the function `symbol` of `bitcode` into `module` as `as` (a declaration of that name takes its body); returns it
+-static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::LinkedFunction& function, const std::string& as) {
++// Indium 0109 (Frostline): how a stitchable function takes and gives structs. A graph counts arguments as the source does; the
++// module has the compiler's form of them: a small struct is one parameter per member, a larger one a pointer to a copy, and a
++// larger result goes through a pointer in front of all parameters (sret). The module says which arguments are structs, in
++// !air.visible's `air.stitching_info`: one `air.stitching_argument` per argument, with its type.
++
++static std::vector<LLVMValueRef> metadataOperands(LLVMValueRef node) {
++	if (!node || !DynamicLLVM::LLVMIsAMDNode(node)) return {};
++	std::vector<LLVMValueRef> ops(DynamicLLVM::LLVMGetMDNodeNumOperands(node));
++	DynamicLLVM::LLVMGetMDNodeOperands(node, ops.data());
++	return ops;
++}
++
++static bool metadataIs(const std::vector<LLVMValueRef>& ops, const char* kind) {
++	return !ops.empty() && ops[0] && DynamicLLVM::LLVMIsAMDString(ops[0]) && llvmMDStringToStringView(ops[0]) == kind;
++}
++
++// how many scalars, vectors and pointers a value of the type `node` describes has
++static size_t metadataMembers(LLVMValueRef node) {
++	auto ops = metadataOperands(node);
++	if (metadataIs(ops, "air.array_type") && ops.size() > 5 && ops[5] && DynamicLLVM::LLVMIsAConstantInt(ops[5])) {
++		return metadataMembers(ops[4]) * size_t(DynamicLLVM::LLVMConstIntGetZExtValue(ops[5]));
++	}
++	if (!metadataIs(ops, "air.struct_type") || ops.size() < 6) return 1;
++	size_t members = 0;
++	for (auto entry: metadataOperands(ops[5])) {
++		auto field = metadataOperands(entry);
++		if (metadataIs(field, "air.record_field") && field.size() > 3) members += metadataMembers(field[3]);
++	}
++	return members;
++}
++
++// a function that a graph calls, with its parameters as the graph counts them
++struct StitchedCallee {
++	struct Argument { unsigned parameter, count; bool copied; };   // `copied`: a pointer to a copy that the function may write to
++	LLVMValueRef function = nullptr;
++	LLVMTypeRef result = nullptr;   // of a struct that comes back through the first parameter
++	std::vector<Argument> arguments;
++};
++
++static LLVMTypeRef resultParameterType(LLVMValueRef function) {
++	static const unsigned kind = DynamicLLVM::LLVMGetEnumAttributeKindForName("sret", 4);
++	auto attribute = DynamicLLVM::LLVMCountParams(function) ? DynamicLLVM::LLVMGetEnumAttributeAtIndex(function, 1, kind) : nullptr;
++	return attribute ? DynamicLLVM::LLVMGetTypeAttributeValue(attribute) : nullptr;
++}
++
++static bool onlyReads(LLVMValueRef function, unsigned parameter) {
++	for (const char* name: { "readonly", "readnone" }) {
++		if (DynamicLLVM::LLVMGetEnumAttributeAtIndex(function, parameter + 1, DynamicLLVM::LLVMGetEnumAttributeKindForName(name, 8))) return true;
++	}
++	return false;
++}
++
++// reads `arguments` of the function `definition` of `module`: from its stitching_info, else one parameter each
++static std::vector<StitchedCallee::Argument> stitchedArguments(LLVMModuleRef module, LLVMValueRef definition) {
++	const unsigned first = resultParameterType(definition) ? 1 : 0, parameters = DynamicLLVM::LLVMCountParams(definition);
++	std::vector<StitchedCallee::Argument> arguments;
++	std::vector<LLVMValueRef> entries(DynamicLLVM::LLVMGetNamedMetadataNumOperands(module, "air.visible")), info;
++	if (!entries.empty()) DynamicLLVM::LLVMGetNamedMetadataOperands(module, "air.visible", entries.data());
++	for (auto entry: entries) {
++		auto ops = metadataOperands(entry);
++		if (ops.size() < 4 || ops[0] != definition) continue;
++		info = metadataOperands(ops[3]);
++		if (!metadataIs(info, "air.stitching_info")) info.clear();
++	}
++	unsigned at = first;
++	for (size_t k = 2; k < info.size(); ++k) {
++		auto argument = metadataOperands(info[k]);
++		auto stitched = argument.size() > 1 ? metadataOperands(argument[1]) : std::vector<LLVMValueRef>();
++		auto type = stitched.size() > 1 ? stitched[1] : nullptr;
++		StitchedCallee::Argument a { at, 1, false };
++		if (metadataIs(metadataOperands(type), "air.struct_type") && at < parameters) {
++			auto wanted = DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetParam(definition, at));
++			a.copied = DynamicLLVM::LLVMGetTypeKind(wanted) == LLVMPointerTypeKind && DynamicLLVM::LLVMGetPointerAddressSpace(wanted) == 0;
++			if (!a.copied) a.count = unsigned(metadataMembers(type));
++		}
++		at += a.count;
++		arguments.push_back(a);
++	}
++	if (at == parameters && !info.empty()) return arguments;
++	arguments.clear();
++	for (unsigned k = first; k < parameters; ++k) arguments.push_back({ k, 1, false });
++	return arguments;
++}
++
++// calls `each` with the address and the type of every member of the value of `type` at `address`, in order
++static void eachMember(LLVMBuilderRef builder, LLVMTypeRef type, LLVMValueRef address, const std::function<void(LLVMTypeRef, LLVMValueRef)>& each) {
++	auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++	if (kind != LLVMStructTypeKind && kind != LLVMArrayTypeKind) { each(type, address); return; }
++	auto i32 = DynamicLLVM::LLVMInt32TypeInContext(DynamicLLVM::LLVMGetTypeContext(type));
++	unsigned count = kind == LLVMStructTypeKind ? DynamicLLVM::LLVMCountStructElementTypes(type) : unsigned(DynamicLLVM::LLVMGetArrayLength(type));
++	for (unsigned k = 0; k < count; ++k) {
++		LLVMValueRef index[] = { DynamicLLVM::LLVMConstInt(i32, 0, false), DynamicLLVM::LLVMConstInt(i32, k, false) };
++		eachMember(builder, kind == LLVMStructTypeKind ? DynamicLLVM::LLVMStructGetTypeAtIndex(type, k) : DynamicLLVM::LLVMGetElementType(type),
++			DynamicLLVM::LLVMBuildGEP2(builder, type, address, index, 2, ""), each);
++	}
++}
++
++// the same for a value that is not in memory
++static void eachMember(LLVMBuilderRef builder, LLVMValueRef value, const std::function<void(LLVMValueRef)>& each) {
++	auto type = DynamicLLVM::LLVMTypeOf(value);
++	auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++	if (kind != LLVMStructTypeKind && kind != LLVMArrayTypeKind) { each(value); return; }
++	unsigned count = kind == LLVMStructTypeKind ? DynamicLLVM::LLVMCountStructElementTypes(type) : unsigned(DynamicLLVM::LLVMGetArrayLength(type));
++	for (unsigned k = 0; k < count; ++k) eachMember(builder, DynamicLLVM::LLVMBuildExtractValue(builder, value, k, ""), each);
++}
++
++// a value of `type` made of the members of `from`, whose types are the same in the same order (two modules name one struct twice);
++// nullptr when they are not
++static LLVMValueRef sameMembers(LLVMBuilderRef builder, const std::vector<LLVMValueRef>& from, size_t& at, LLVMTypeRef type) {
++	auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++	if (kind != LLVMStructTypeKind && kind != LLVMArrayTypeKind) return at < from.size() && DynamicLLVM::LLVMTypeOf(from[at]) == type ? from[at++] : nullptr;
++	unsigned count = kind == LLVMStructTypeKind ? DynamicLLVM::LLVMCountStructElementTypes(type) : unsigned(DynamicLLVM::LLVMGetArrayLength(type));
++	auto value = DynamicLLVM::LLVMGetUndef(type);
++	for (unsigned k = 0; k < count; ++k) {
++		auto member = sameMembers(builder, from, at, kind == LLVMStructTypeKind ? DynamicLLVM::LLVMStructGetTypeAtIndex(type, k) : DynamicLLVM::LLVMGetElementType(type));
++		if (!member) return nullptr;
++		value = DynamicLLVM::LLVMBuildInsertValue(builder, value, member, k, "");
++	}
++	return value;
++}
++
++// links the function `symbol` of `bitcode` into `module` as `as` (a declaration of that name takes its body); returns it, and
++// its arguments as a graph counts them
++static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::LinkedFunction& function, const std::string& as,
++		std::vector<StitchedCallee::Argument>* arguments = nullptr) {
+ 	const std::string& symbol = function.symbol.empty() ? function.name : function.symbol;
+ 	auto other = parseBitcodeModule(function.bitcode, function.name.c_str());
+ 	auto definition = DynamicLLVM::LLVMGetNamedFunction(other, symbol.c_str());
+@@ -1211,6 +1334,7 @@ static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::Link
+ 		throw std::runtime_error("linked function " + function.name + ": its bitcode defines no function " + symbol);
+ 	}
+ 	DynamicLLVM::LLVMSetValueName2(definition, as.data(), as.size());
++	if (arguments) *arguments = stitchedArguments(other, definition);
+ 	// Indium 0107: the function was made with constants of its own (newFunctionWithName:constantValues:), which its module declares
+ 	// like a stage function's
+ 	specializeFunctionConstants(other, definition, &function.constants);
+@@ -1239,66 +1363,140 @@ static void stitchFunction(LLVMModuleRef module, LLVMValueRef declaration, const
+ 	const std::string name(declared, length), what = "stitched function " + stitched.name;
+ 	auto context = DynamicLLVM::LLVMGetModuleContext(module);
+ 	// each function the nodes call, linked once under a name of its own
+-	std::unordered_map<std::string, LLVMValueRef> callees;
++	std::unordered_map<std::string, StitchedCallee> callees;
+ 	for (auto& node: stitched.nodes) {
+ 		if (callees.count(node.function)) continue;
+ 		const Iridium::LinkedFunction* source = nullptr;
+ 		for (auto& f: stitched.functions) if (f.name == node.function || f.symbol == node.function) { source = &f; break; }
+ 		if (!source) throw std::runtime_error(what + ": a node calls " + node.function + ", which is not one of its functions");
+ 		if (source->bitcode.empty()) throw std::runtime_error(what + ": a node calls the stitched function " + node.function);
+-		callees[node.function] = linkFunctionModule(module, *source, name + ".stitched." + node.function);
++		auto& callee = callees[node.function];
++		callee.function = linkFunctionModule(module, *source, name + ".stitched." + node.function, &callee.arguments);
++		callee.result = resultParameterType(callee.function);
+ 	}
++	// where the graph's arguments are among the declaration's parameters: as many each as the functions that take them say
++	std::vector<unsigned> width, uses;
++	for (auto& node: stitched.nodes) {
++		auto& callee = callees[node.function];
++		if (callee.arguments.size() != node.arguments.size()) {
++			throw std::runtime_error(what + ": node " + node.function + " is given " + std::to_string(node.arguments.size()) + " arguments for " +
++				std::to_string(callee.arguments.size()) + " parameters");
++		}
++		for (size_t k = 0; k < node.arguments.size(); ++k) {
++			if (node.arguments[k] >= 0) continue;
++			const size_t input = size_t(-1 - node.arguments[k]);
++			if (input >= DynamicLLVM::LLVMCountParams(declaration)) {
++				throw std::runtime_error(what + ": node " + node.function + " takes argument " + std::to_string(input) + " of " + std::to_string(DynamicLLVM::LLVMCountParams(declaration)));
++			}
++			if (input >= width.size()) { width.resize(input + 1, 1); uses.resize(input + 1, 0); }
++			if (uses[input]++ && width[input] != callee.arguments[k].count) throw std::runtime_error(what + ": its functions take argument " + std::to_string(input) + " in two forms");
++			width[input] = callee.arguments[k].count;
++		}
++	}
++	// a struct that the graph returns through a pointer: the output node's function does so too, and the pointer comes first
++	const bool returnsNothing = DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMGetReturnType(DynamicLLVM::LLVMGlobalGetValueType(declaration))) == LLVMVoidTypeKind;
++	const bool outputInMemory = returnsNothing && stitched.output >= 0 && size_t(stitched.output) < stitched.nodes.size() &&
++		callees[stitched.nodes[size_t(stitched.output)].function].result;
++	std::vector<unsigned> firstParameter(width.size());
++	for (size_t k = 0, at = outputInMemory ? 1 : 0; k < width.size(); at += width[k++]) firstParameter[k] = unsigned(at);
+ 	auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
+ 	DynamicLLVM::LLVMPositionBuilderAtEnd(builder, DynamicLLVM::LLVMAppendBasicBlockInContext(context, declaration, ""));
+ 	const unsigned arguments = DynamicLLVM::LLVMCountParams(declaration);
+-	std::vector<LLVMValueRef> results(stitched.nodes.size(), nullptr);
++	std::vector<LLVMValueRef> results(stitched.nodes.size(), nullptr);   // a node's result; for a struct in memory its address
++	std::vector<LLVMTypeRef> inMemory(stitched.nodes.size(), nullptr);   // and the type of that struct
+ 	std::vector<uint8_t> state(stitched.nodes.size(), 0);   // 0 not built, 1 building, 2 built
+-	std::function<LLVMValueRef(size_t)> build = [&](size_t index) -> LLVMValueRef {
++	auto copyOf = [&](LLVMTypeRef type) { return DynamicLLVM::LLVMBuildAlloca(builder, type, ""); };
++	std::function<void(size_t)> build = [&](size_t index) {
+ 		if (index >= stitched.nodes.size()) throw std::runtime_error(what + ": a node refers to node " + std::to_string(index) + " of " + std::to_string(stitched.nodes.size()));
+-		if (state[index] == 2) return results[index];
++		if (state[index] == 2) return;
+ 		if (state[index] == 1) throw std::runtime_error(what + ": its nodes form a cycle");
+ 		state[index] = 1;
+ 		auto& node = stitched.nodes[index];
+ 		for (auto before: node.controlDependencies) build(before);
+-		auto callee = callees[node.function];
+-		auto type = DynamicLLVM::LLVMGlobalGetValueType(callee);
+-		if (DynamicLLVM::LLVMCountParams(callee) != node.arguments.size()) {
+-			throw std::runtime_error(what + ": node " + node.function + " is given " + std::to_string(node.arguments.size()) + " arguments for " +
+-				std::to_string(DynamicLLVM::LLVMCountParams(callee)) + " parameters");
+-		}
++		auto& callee = callees[node.function];
+ 		std::vector<LLVMValueRef> values;
++		if (callee.result) values.push_back(copyOf(callee.result));
+ 		for (size_t k = 0; k < node.arguments.size(); ++k) {
+-			int64_t from = node.arguments[k];
+-			LLVMValueRef value;
+-			if (from >= 0) {
+-				value = build(size_t(from));
+-				if (!value) throw std::runtime_error(what + ": node " + node.function + " takes the result of a node that returns nothing");
+-			} else {
+-				uint64_t argument = uint64_t(-1 - from);
+-				if (argument >= arguments) throw std::runtime_error(what + ": node " + node.function + " takes argument " + std::to_string(argument) + " of " + std::to_string(arguments));
+-				value = DynamicLLVM::LLVMGetParam(declaration, unsigned(argument));
++			const int64_t from = node.arguments[k];
++			const auto& argument = callee.arguments[k];
++			if (from < 0) {
++				const size_t input = size_t(-1 - from);
++				if (firstParameter[input] + argument.count > arguments) {
++					throw std::runtime_error(what + ": node " + node.function + " takes argument " + std::to_string(input) + " of " + std::to_string(arguments));
++				}
++				// the caller's copy of a struct serves one function that may write to it, or any number that only read
++				if (argument.copied && uses[input] > 1 && !onlyReads(callee.function, argument.parameter)) {
++					throw std::runtime_error(what + ": node " + node.function + " may write to argument " + std::to_string(input) + ", which other nodes take");
++				}
++				for (unsigned n = 0; n < argument.count; ++n) values.push_back(DynamicLLVM::LLVMGetParam(declaration, firstParameter[input] + n));
++				continue;
++			}
++			build(size_t(from));
++			auto value = results[size_t(from)];
++			auto type = inMemory[size_t(from)];
++			if (!value) throw std::runtime_error(what + ": node " + node.function + " takes the result of a node that returns nothing");
++			std::vector<LLVMValueRef> members;
++			if (type) eachMember(builder, type, value, [&](LLVMTypeRef member, LLVMValueRef address) { members.push_back(DynamicLLVM::LLVMBuildLoad2(builder, member, address, "")); });
++			else eachMember(builder, value, [&](LLVMValueRef member) { members.push_back(member); });
++			if (!argument.copied) {
++				values.insert(values.end(), members.begin(), members.end());
++				continue;
+ 			}
+-			auto wanted = DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetParam(callee, unsigned(k)));
+-			if (DynamicLLVM::LLVMTypeOf(value) != wanted) {
++			// a struct behind a pointer: a copy of its own, which the function may write to
++			if (!type) type = DynamicLLVM::LLVMTypeOf(value);
++			auto copy = copyOf(type);
++			size_t next = 0;
++			eachMember(builder, type, copy, [&](LLVMTypeRef, LLVMValueRef address) { DynamicLLVM::LLVMBuildStore(builder, members[next++], address); });
++			values.push_back(copy);
++		}
++		const unsigned parameters = DynamicLLVM::LLVMCountParams(callee.function);
++		if (values.size() != parameters) {
++			throw std::runtime_error(what + ": node " + node.function + " is given " + std::to_string(values.size()) + " values for " + std::to_string(parameters) + " parameters");
++		}
++		for (unsigned k = 0; k < parameters; ++k) {
++			auto wanted = DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetParam(callee.function, k));
++			if (DynamicLLVM::LLVMTypeOf(values[k]) != wanted) {
+ 				throw std::runtime_error(what + ": node " + node.function + "'s parameter " + std::to_string(k) + " is " + typeText(wanted) + ", given " +
+-					typeText(DynamicLLVM::LLVMTypeOf(value)));
++					typeText(DynamicLLVM::LLVMTypeOf(values[k])));
+ 			}
+-			values.push_back(value);
+ 		}
+-		auto call = DynamicLLVM::LLVMBuildCall2(builder, type, callee, values.data(), unsigned(values.size()), "");
+-		results[index] = DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMGetReturnType(type)) == LLVMVoidTypeKind ? nullptr : call;
++		auto type = DynamicLLVM::LLVMGlobalGetValueType(callee.function);
++		auto call = DynamicLLVM::LLVMBuildCall2(builder, type, callee.function, values.data(), unsigned(values.size()), "");
++		if (callee.result) { results[index] = values[0]; inMemory[index] = callee.result; }
++		else results[index] = DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMGetReturnType(type)) == LLVMVoidTypeKind ? nullptr : call;
+ 		state[index] = 2;
+-		return results[index];
+ 	};
+ 	for (size_t i = 0; i < stitched.nodes.size(); ++i) build(i);
+ 	auto returnType = DynamicLLVM::LLVMGetReturnType(DynamicLLVM::LLVMGlobalGetValueType(declaration));
+-	if (DynamicLLVM::LLVMGetTypeKind(returnType) == LLVMVoidTypeKind) {
++	const size_t output = stitched.output >= 0 && size_t(stitched.output) < results.size() ? size_t(stitched.output) : results.size();
++	auto value = output < results.size() ? results[output] : nullptr;
++	std::vector<LLVMValueRef> members;
++	if (value && inMemory[output]) {
++		eachMember(builder, inMemory[output], value, [&](LLVMTypeRef member, LLVMValueRef address) { members.push_back(DynamicLLVM::LLVMBuildLoad2(builder, member, address, "")); });
++	} else if (value) {
++		eachMember(builder, value, [&](LLVMValueRef member) { members.push_back(member); });
++	}
++	if (outputInMemory) {
++		auto to = DynamicLLVM::LLVMGetParam(declaration, 0);
++		if (DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(to)) != LLVMPointerTypeKind) {
++			DynamicLLVM::LLVMDisposeBuilder(builder);
++			throw std::runtime_error(what + ": its output is a struct in memory, the caller's first parameter is " + typeText(DynamicLLVM::LLVMTypeOf(to)));
++		}
++		size_t next = 0;
++		eachMember(builder, inMemory[output], to, [&](LLVMTypeRef, LLVMValueRef address) { DynamicLLVM::LLVMBuildStore(builder, members[next++], address); });
++	}
++	if (returnsNothing) {
+ 		DynamicLLVM::LLVMBuildRetVoid(builder);
+ 	} else {
+-		LLVMValueRef value = stitched.output >= 0 && size_t(stitched.output) < results.size() ? results[size_t(stitched.output)] : nullptr;
+-		if (!value || DynamicLLVM::LLVMTypeOf(value) != returnType) {
++		size_t next = 0;
++		if (value && (inMemory[output] || DynamicLLVM::LLVMTypeOf(value) != returnType)) {
++			value = sameMembers(builder, members, next, returnType);
++			if (next != members.size()) value = nullptr;
++		}
++		if (!value) {
+ 			DynamicLLVM::LLVMDisposeBuilder(builder);
+-			throw std::runtime_error(what + ": the caller expects " + typeText(returnType) + ", its output node gives " + (value ? typeText(DynamicLLVM::LLVMTypeOf(value)) : "nothing"));
++			auto given = output >= results.size() || !results[output] ? "nothing" : typeText(inMemory[output] ? inMemory[output] : DynamicLLVM::LLVMTypeOf(results[output]));
++			throw std::runtime_error(what + ": the caller expects " + typeText(returnType) + ", its output node gives " + given);
+ 		}
+ 		DynamicLLVM::LLVMBuildRet(builder, value);
+ 	}
+diff --git a/test/linked-functions/README.md b/test/linked-functions/README.md
+index e6bacb7..bd9d947 100644
+--- a/test/linked-functions/README.md
++++ b/test/linked-functions/README.md
+@@ -17,12 +17,17 @@ The program checks, through Indium's `Library` API:
+   `hundred` it writes `100x`, and a pipeline that links nothing gets a stub that writes nothing;
+ - `scaled` of the second library, made with a function constant of its own and linked as `shade` (Indium 0107): `x * 5 + t`; with
+   a value of the wrong size the constant reads 0 and the log names it;
+-- a stitched graph whose node is given too few arguments is refused.
++- a stitched `shade` whose functions take and give structs (Indium 0109): a struct of 48 bytes comes back through a pointer and is
++  taken through one, where one of the functions writes to its copy; a struct of two vectors comes back as a value and is taken
++  member by member;
++- `call_make`, whose linked functions are called that way themselves: `make` gives its struct through a pointer and takes one member
++  by member, `turn` gives one whose type has another name in the other module;
++- a stitched graph whose node is given too few arguments, or a struct where a number belongs, is refused.
+ 
+ The linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
+ 
+ ## Provenance of the modules
+ 
+-No Metal compiler was used. `shadersrc/linked-functions.ll` and `shadersrc/linked-functions-effects.ll` are hand-written AIR.
++No Metal compiler was used: every file in `shadersrc` is hand-written AIR.
+ 
+     INDIUM_BUILD=... sh test/run-air-tests.sh linked-functions
+diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
+index fdd32fd..976622a 100644
+--- a/test/linked-functions/linked-functions.cpp
++++ b/test/linked-functions/linked-functions.cpp
+@@ -11,13 +11,17 @@
+ //   - the same as the Metal layer asks it, with stubs: first newFunction(name, constants), where nullptr means that the function waits
+ //     for a pipeline, then with the pipeline's links; a pipeline that links nothing gets a stub that draws nothing;
+ //   - linked to `scaled`, made with a function constant of its own (Indium 0107): x * 5 + t;
+-//   - a stitched graph whose node is given the wrong number of arguments is refused.
++//   - a stitched graph whose functions take and give structs, member by member and through pointers (Indium 0109); call_make's
++//     linked functions do so themselves;
++//   - a stitched graph whose node is given the wrong number of arguments, or a struct where a number belongs, is refused.
+ // Everything runs twice, the second time with libraries translated a function at a time (FROSTLINE_INDIUM_DEFER_FUNCTIONS=1).
+ // Prints SKIP and exits 0 without a Vulkan device.
+ 
+ #include "linked-functions.h"
+ #include "linked-functions-effects.h"
++#include "linked-functions-makes.h"
+ #include "linked-functions-optional.h"
++#include "linked-functions-structs.h"
+ 
+ #include <indium/indium.hpp>
+ #include <iridium/iridium.hpp>
+@@ -70,7 +74,7 @@ bool run(Indium::Device& device, Indium::CommandQueue& queue, std::shared_ptr<In
+ }
+ 
+ // the SPIR-V of call_linked with `linked`, as <name>.<what>.spv for run-air-tests.sh to validate
+-void writeSPIRV(const char* what, const std::vector<Indium::LinkedFunction>& linked) {
++void writeSPIRV(const char* what, const std::vector<Indium::LinkedFunction>& linked, bool makes = false) {
+ 	std::function<Iridium::LinkedFunction(const Indium::LinkedFunction&)> convert = [&](const Indium::LinkedFunction& f) {
+ 		Iridium::LinkedFunction out { f.name, f.symbol, f.bitcode, {}, f.output, {} };
+ 		for (auto& n: f.nodes) out.nodes.push_back({ n.function, n.arguments, n.controlDependencies });
+@@ -82,7 +86,9 @@ void writeSPIRV(const char* what, const std::vector<Indium::LinkedFunction>& lin
+ 	for (auto& l: linked) links.push_back(convert(l));
+ 	size_t size = 0;
+ 	Iridium::OutputInfo info;
+-	void* spirv = Iridium::translateFunction(linked_functions_metallib, linked_functions_metallib_len, "call_linked", {}, links, size, info);
++	void* spirv = makes ?
++		Iridium::translateFunction(linked_functions_makes_metallib, linked_functions_makes_metallib_len, "call_make", {}, links, size, info) :
++		Iridium::translateFunction(linked_functions_metallib, linked_functions_metallib_len, "call_linked", {}, links, size, info);
+ 	if (!spirv) return;
+ 	if (FILE* f = std::fopen((std::string("call_linked.") + what + ".spv").c_str(), "wb")) { std::fwrite(spirv, 1, size, f); std::fclose(f); }
+ 	std::free(spirv);
+@@ -119,7 +125,9 @@ int main(int, char** argv) {
+ 		auto library = device->newLibrary(linked_functions_metallib, linked_functions_metallib_len);
+ 		auto effects = device->newLibrary(linked_functions_effects_metallib, linked_functions_effects_metallib_len);
+ 		auto optional = device->newLibrary(linked_functions_optional_metallib, linked_functions_optional_metallib_len);
+-		if (!library || !effects || !optional) {
++		auto structs = device->newLibrary(linked_functions_structs_metallib, linked_functions_structs_metallib_len);
++		auto makes = device->newLibrary(linked_functions_makes_metallib, linked_functions_makes_metallib_len);
++		if (!library || !effects || !optional || !structs || !makes) {
+ 			std::printf("FAIL a library does not load\n");
+ 			++failures;
+ 		} else {
+@@ -159,6 +167,34 @@ int main(int, char** argv) {
+ 			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { stitched }), "stitched function",
+ 				[](float x, float t) { return x * 2.0f + t; });
+ 
++			// shade(x, t): v = setup(x, t); join(two_of(v), v, value_of(v)), where value_of writes to the copy it was given
++			Indium::LinkedFunction threes;
++			threes.name = "shade";
++			for (auto name: { "setup", "two_of", "value_of", "join" }) threes.functions.push_back(libraryFunction(*structs, name, name));
++			threes.nodes = {
++				{ "setup", { -1, -2 }, {} },    // 0: a struct through a pointer
++				{ "value_of", { 0 }, {} },      // 1: takes it by a pointer
++				{ "two_of", { 0 }, { 1 } },     // 2: gives a small struct, after node 1
++				{ "join", { 2, 0, 1 }, {} },    // 3: takes that member by member
++			};
++			threes.output = 3;
++			writeSPIRV("structs", { threes });
++			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { threes }), "stitched function with structs",
++				[](float x, float t) { return x * 2.0f * 3.0f + x * 2.0f + t * 100.0f + 7.0f; });
++
++			// make(x, p): same(widen(p, x)), called with p's members and a pointer for the result; turn(x, t): pair(t, x)
++			Indium::LinkedFunction make, turn;
++			make.name = "make"; turn.name = "turn";
++			for (auto name: { "widen", "same" }) make.functions.push_back(libraryFunction(*structs, name, name));
++			make.nodes = { { "widen", { -2, -1 }, {} }, { "same", { 0 }, {} } };
++			make.output = 1;
++			turn.functions = { libraryFunction(*structs, "pair", "pair") };
++			turn.nodes = { { "pair", { -2, -1 }, {} } };
++			turn.output = 0;
++			writeSPIRV("makes", { make, turn }, true);
++			failures += !run(*device, *queue, makes->newFunction("call_make", {}, { make, turn }), "stitched functions called with structs",
++				[](float x, float t) { return t - x * 2.0f + x * 4.0f + float(uint32_t(x)) * 1000.0f + 90000.0f; });
++
+ 			auto state = [](uint32_t y) {
+ 				const uint32_t words[4] = { 1, y, 0, 0 };
+ 				Indium::FunctionConstantValue c;
+@@ -190,6 +226,11 @@ int main(int, char** argv) {
+ 			bool refused = !library->newFunction("call_linked", {}, { bad });
+ 			std::printf("%s malformed stitched graph refused\n", refused ? "PASS" : "FAIL");
+ 			failures += !refused;
++			auto mixed = threes;
++			mixed.nodes[3].arguments = { 2, 0, 0 };   // join's last argument is a number
++			bool kinds = !library->newFunction("call_linked", {}, { mixed });
++			std::printf("%s a struct where a number belongs refused\n", kinds ? "PASS" : "FAIL");
++			failures += !kinds;
+ 		}
+ 		keepPollingDevice = false;
+ 		device->wakeupEventLoop();
+diff --git a/test/linked-functions/shadersrc/linked-functions-makes.ll b/test/linked-functions/shadersrc/linked-functions-makes.ll
+new file mode 100644
+index 0000000..52756f4
+--- /dev/null
++++ b/test/linked-functions/shadersrc/linked-functions-makes.ll
+@@ -0,0 +1,60 @@
++; Hand-written AIR (no Metal compiler): a kernel whose linked functions take a struct member by member and give one through a pointer
++; (Indium 0109), the form a Metal compiler emits for
++;   [[visible]] extern Three make(float x, Pair p);   [[visible]] extern Pair turn(float x, float t);
++;   kernel void call_make(device float* out, const device float* in, uint tid) {
++;     Pair p = turn(in[tid], float(tid));   Three v = make(in[tid], p);   out[tid] = v.value + v.two.at.z * 1000 + v.two.size.w * 10000; }
++; air-test linked-only: call_make
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++%struct.Two = type { <4 x i32>, <4 x i32> }
++%struct.Three = type { float, %struct.Two }
++%struct.Pair.7 = type { float, float }
++
++define void @call_make(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++entry:
++  %v = alloca %struct.Three, align 16
++  %i = zext i32 %tid to i64
++  %pin = getelementptr inbounds float, ptr addrspace(1) %in, i64 %i
++  %x = load float, ptr addrspace(1) %pin, align 4
++  %t = uitofp i32 %tid to float
++  %p = call %struct.Pair.7 @turn.MTL_VISIBLE_FN_REF(float %x, float %t)
++  %a = extractvalue %struct.Pair.7 %p, 0
++  %b = extractvalue %struct.Pair.7 %p, 1
++  call void @make.MTL_VISIBLE_FN_REF(ptr sret(%struct.Three) align 16 %v, float %x, float %a, float %b)
++  %value = load float, ptr %v, align 16
++  %pz = getelementptr inbounds %struct.Three, ptr %v, i64 0, i32 1, i32 0
++  %at = load <4 x i32>, ptr %pz, align 16
++  %z = extractelement <4 x i32> %at, i64 2
++  %ps = getelementptr inbounds %struct.Three, ptr %v, i64 0, i32 1, i32 1
++  %size = load <4 x i32>, ptr %ps, align 16
++  %w = extractelement <4 x i32> %size, i64 3
++  %zf = uitofp i32 %z to float
++  %wf = uitofp i32 %w to float
++  %z1 = fmul float %zf, 1.000000e+03
++  %w1 = fmul float %wf, 1.000000e+04
++  %s = fadd float %value, %z1
++  %r = fadd float %s, %w1
++  %pout = getelementptr inbounds float, ptr addrspace(1) %out, i64 %i
++  store float %r, ptr addrspace(1) %pout, align 4
++  ret void
++}
++
++declare void @make.MTL_VISIBLE_FN_REF(ptr, float, float, float) section "air.externally_defined"
++declare %struct.Pair.7 @turn.MTL_VISIBLE_FN_REF(float, float) section "air.externally_defined"
++
++!air.kernel = !{!0}
++!air.version = !{!20}
++!air.language_version = !{!21}
++!air.visible_function_references = !{!30, !31}
++
++!0 = !{ptr @call_make, !10, !11}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
++!30 = !{!"air.visible_function_reference", ptr @make.MTL_VISIBLE_FN_REF, !"make"}
++!31 = !{!"air.visible_function_reference", ptr @turn.MTL_VISIBLE_FN_REF, !"turn"}
+diff --git a/test/linked-functions/shadersrc/linked-functions-structs.ll b/test/linked-functions/shadersrc/linked-functions-structs.ll
+new file mode 100644
+index 0000000..c42be2a
+--- /dev/null
++++ b/test/linked-functions/shadersrc/linked-functions-structs.ll
+@@ -0,0 +1,140 @@
++; Hand-written AIR (no Metal compiler): a library of [[stitchable]] functions that take and give structs, in the form a Metal compiler
++; gives them (Indium 0109): a struct of two vectors is two parameters, a larger one a pointer to a copy, a larger result a pointer
++; in front of the parameters (sret). !air.visible's stitching_info has the arguments as the source counts them.
++;   struct Two { uint4 at, size; };   struct Three { float value; Two two; };   struct Pair { float a, b; };
++;   Three setup(float x, float t)        { value = 2x, at = {t, t + 1, ..}, size = 7 }
++;   Two two_of(Three v)                  { return v.two; }
++;   float value_of(Three v)              { float r = v.value; v.value = -1000; return r; }    writes to its copy
++;   float join(Two w, Three v, float a)  { return a * 3 + v.value + w.at.x * 100 + w.size.y; }
++;   Pair pair(float x, float t)          { return {x, t}; }
++;   Three widen(Pair p, float x)         { value = p.a - p.b * 2 + x * 4, at = p.b, size = 9 }
++;   Three same(Three v)                  { return v; }
++; air-test visible: setup
++; air-test visible: two_of
++; air-test visible: value_of
++; air-test visible: join
++; air-test visible: pair
++; air-test visible: widen
++; air-test visible: same
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++%struct.Two = type { <4 x i32>, <4 x i32> }
++%struct.Three = type { float, %struct.Two }
++%struct.Pair = type { float, float }
++
++define internal void @fill(ptr %r, float %value, <4 x i32> %at, i32 %size) {
++  store float %value, ptr %r, align 16
++  %pa = getelementptr inbounds %struct.Three, ptr %r, i64 0, i32 1, i32 0
++  store <4 x i32> %at, ptr %pa, align 16
++  %s0 = insertelement <4 x i32> undef, i32 %size, i64 0
++  %s = shufflevector <4 x i32> %s0, <4 x i32> undef, <4 x i32> zeroinitializer
++  %ps = getelementptr inbounds %struct.Three, ptr %r, i64 0, i32 1, i32 1
++  store <4 x i32> %s, ptr %ps, align 16
++  ret void
++}
++
++define void @setup(ptr noalias sret(%struct.Three) align 16 %r, float %x, float %t) {
++  %v = fmul float %x, 2.000000e+00
++  %i = fptoui float %t to i32
++  %a0 = insertelement <4 x i32> undef, i32 %i, i64 0
++  %a1 = shufflevector <4 x i32> %a0, <4 x i32> undef, <4 x i32> zeroinitializer
++  %a = add <4 x i32> %a1, <i32 0, i32 1, i32 2, i32 3>
++  call void @fill(ptr %r, float %v, <4 x i32> %a, i32 7)
++  ret void
++}
++
++define %struct.Two @two_of(ptr readonly %v) {
++  %pa = getelementptr inbounds %struct.Three, ptr %v, i64 0, i32 1, i32 0
++  %a = load <4 x i32>, ptr %pa, align 16
++  %ps = getelementptr inbounds %struct.Three, ptr %v, i64 0, i32 1, i32 1
++  %s = load <4 x i32>, ptr %ps, align 16
++  %r0 = insertvalue %struct.Two poison, <4 x i32> %a, 0
++  %r = insertvalue %struct.Two %r0, <4 x i32> %s, 1
++  ret %struct.Two %r
++}
++
++define float @value_of(ptr %v) {
++  %r = load float, ptr %v, align 16
++  store float -1.000000e+03, ptr %v, align 16
++  ret float %r
++}
++
++define float @join(<4 x i32> %at, <4 x i32> %size, ptr readonly %v, float %a) {
++  %k = load float, ptr %v, align 16
++  %a3 = fmul float %a, 3.000000e+00
++  %s1 = fadd float %a3, %k
++  %x = extractelement <4 x i32> %at, i64 0
++  %xf = uitofp i32 %x to float
++  %x100 = fmul float %xf, 1.000000e+02
++  %s2 = fadd float %s1, %x100
++  %y = extractelement <4 x i32> %size, i64 1
++  %yf = uitofp i32 %y to float
++  %s3 = fadd float %s2, %yf
++  ret float %s3
++}
++
++define %struct.Pair @pair(float %x, float %t) {
++  %r0 = insertvalue %struct.Pair poison, float %x, 0
++  %r = insertvalue %struct.Pair %r0, float %t, 1
++  ret %struct.Pair %r
++}
++
++define void @widen(ptr noalias sret(%struct.Three) align 16 %r, float %a, float %b, float %x) {
++  %b2 = fmul float %b, 2.000000e+00
++  %d = fsub float %a, %b2
++  %x4 = fmul float %x, 4.000000e+00
++  %v = fadd float %d, %x4
++  %i = fptoui float %b to i32
++  %a0 = insertelement <4 x i32> undef, i32 %i, i64 0
++  %at = shufflevector <4 x i32> %a0, <4 x i32> undef, <4 x i32> zeroinitializer
++  call void @fill(ptr %r, float %v, <4 x i32> %at, i32 9)
++  ret void
++}
++
++define void @same(ptr noalias sret(%struct.Three) align 16 %r, ptr readonly %v) {
++  %w = load %struct.Three, ptr %v, align 16
++  store %struct.Three %w, ptr %r, align 16
++  ret void
++}
++
++!air.version = !{!0}
++!air.language_version = !{!1}
++!air.visible = !{!10, !11, !12, !13, !14, !15, !16}
++!0 = !{i32 2, i32 6, i32 0}
++!1 = !{!"Metal", i32 3, i32 0, i32 0}
++!2 = !{}
++!10 = !{ptr @setup, !2, !2, !20}
++!11 = !{ptr @two_of, !2, !2, !21}
++!12 = !{ptr @value_of, !2, !2, !21}
++!13 = !{ptr @join, !2, !2, !23}
++!14 = !{ptr @pair, !2, !2, !20}
++!15 = !{ptr @widen, !2, !2, !25}
++!16 = !{ptr @same, !2, !2, !21}
++!20 = !{!"air.stitching_info", null, !30, !30}
++!21 = !{!"air.stitching_info", null, !31}
++!23 = !{!"air.stitching_info", null, !32, !31, !30}
++!25 = !{!"air.stitching_info", null, !33, !30}
++!30 = !{!"air.stitching_argument", !40, !"x"}
++!31 = !{!"air.stitching_argument", !41, !"v"}
++!32 = !{!"air.stitching_argument", !42, !"w"}
++!33 = !{!"air.stitching_argument", !43, !"p"}
++!40 = !{!"air.stitching_type", !50, null, null, null, null}
++!41 = !{!"air.stitching_type", !51, null, null, null, null}
++!42 = !{!"air.stitching_type", !52, null, null, null, null}
++!43 = !{!"air.stitching_type", !53, null, null, null, null}
++!50 = !{!"air.float_type", i32 4, i32 4, null}
++!51 = !{!"air.struct_type", i32 48, i32 16, null, !"Three", !60}
++!52 = !{!"air.struct_type", i32 32, i32 16, null, !"Two", !61}
++!53 = !{!"air.struct_type", i32 8, i32 4, null, !"Pair", !62}
++!54 = !{!"air.vector_type", i32 16, i32 16, null, !55, i32 4}
++!55 = !{!"air.int_type", i32 4, i32 4, null}
++!60 = !{!70, !71}
++!61 = !{!72, !73}
++!62 = !{!74, !75}
++!70 = !{!"air.record_field", i32 0, i32 16, !50, !"value", null}
++!71 = !{!"air.record_field", i32 16, i32 16, !52, !"two", null}
++!72 = !{!"air.record_field", i32 0, i32 16, !54, !"at", null}
++!73 = !{!"air.record_field", i32 16, i32 16, !54, !"size", null}
++!74 = !{!"air.record_field", i32 0, i32 4, !50, !"a", null}
++!75 = !{!"air.record_field", i32 4, i32 4, !50, !"b", null}
+-- 
+2.43.0
+
