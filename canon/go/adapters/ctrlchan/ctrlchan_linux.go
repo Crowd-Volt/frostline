@@ -53,6 +53,7 @@ func (id ID) name() string { return fmt.Sprintf("%s%d-%d", namePrefix, id.PID, i
 
 type channel struct {
 	status  *net.UnixConn // a duplicate the watcher reads the supervisor's status bytes on (the runtime poller)
+	up      chan struct{} // closed while the supervisor serves
 	fd      int           // the registry's descriptor: attach messages go out on it, the fd store holds a copy
 	mu      sync.Mutex
 	serving bool
@@ -118,7 +119,8 @@ func (r *Registry) bind(id ID, fd int, serving, store bool) error {
 		_ = syscall.Close(fd)
 		return err
 	}
-	c := &channel{fd: fd, status: status, serving: serving}
+	c := &channel{fd: fd, status: status}
+	c.serve(serving)
 	r.mu.Lock()
 	old := r.byID[id]
 	r.byID[id] = c
@@ -165,9 +167,9 @@ func (r *Registry) watch(id ID, c *channel) {
 		c.mu.Lock()
 		switch buf[n-1] {
 		case servingByte:
-			c.serving = true
+			c.serve(true)
 		case stoppedByte:
-			c.serving = false
+			c.serve(false)
 		}
 		c.mu.Unlock()
 	}
@@ -195,6 +197,38 @@ func (r *Registry) drop(id ID, c *channel, unstore bool) {
 	if unstore && r.notify != "" {
 		_ = sdNotify(r.notify, "FDSTOREREMOVE=1\nFDNAME="+id.name()+"\n", -1)
 	}
+}
+
+// Serving is closed while id's control server serves; nil when the core holds no channel to that supervisor.
+func (r *Registry) Serving(id ID) <-chan struct{} {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	c := r.byID[id]
+	r.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.up
+}
+
+// serve notes what the supervisor said of its server. The caller holds c.mu, or nobody else has c yet.
+func (c *channel) serve(on bool) {
+	switch {
+	case c.up == nil:
+		c.up = make(chan struct{})
+		if on {
+			close(c.up)
+		}
+	case on && !c.serving:
+		close(c.up)
+	case !on && c.serving:
+		c.up = make(chan struct{})
+	}
+	c.serving = on
 }
 
 // Dial attaches a new connection on id's channel and returns the core's end.

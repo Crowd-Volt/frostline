@@ -60,7 +60,22 @@ func TestADialReachesOnlyTheSupervisorThatServes(t *testing.T) {
 	if _, err := r.Dial(context.Background(), id); !errors.Is(err, ErrNotServing) {
 		t.Fatalf("dial before the server runs: %v", err)
 	}
+	var none *Registry
+	if r.Serving(ID{PID: 1, Ino: 1}) != nil || none.Serving(id) != nil {
+		t.Fatal("a supervisor with no channel is known to serve or not")
+	}
+	serving := r.Serving(id)
+	select {
+	case <-serving:
+		t.Fatal("it serves before it said so")
+	default:
+	}
 	_, _ = syscall.Write(sup, []byte{servingByte})
+	select {
+	case <-serving: // whoever waited is woken
+	case <-time.After(3 * time.Second):
+		t.Fatal("nobody was told that it serves")
+	}
 	eventually(t, "serving", func() bool {
 		r.mu.Lock()
 		c := r.byID[id]

@@ -26,6 +26,33 @@ func TestAStatusPollDuringTheParkExecIsNotFailed(t *testing.T) {
 	}
 }
 
+// The state a person reads is ready once the server that answers look and tap serves; a record of an older kit, or a core that holds no
+// channel, says nothing of it.
+func TestAPhoneIsReadyOnceItAnswers(t *testing.T) {
+	const now = 1000.0
+	yes, no := true, false
+	silent, serves := make(chan struct{}), make(chan struct{})
+	close(serves)
+	for name, tc := range map[string]struct {
+		due     *bool
+		serving chan struct{}
+		want    string
+		since   float64
+	}{
+		"older kit":                    {nil, silent, "ready", 1},
+		"serves":                       {&yes, serves, "ready", 1},
+		"on its way":                   {&yes, silent, "first-ui", 1},
+		"unknown to this core":         {&yes, nil, "ready", 1},
+		"long ago: the app does stand": {&yes, silent, "ready", ControlGraceS},
+		"will not come":                {&no, silent, "ready", 1},
+	} {
+		s := &Session{ID: "s1", State: "ready", BootID: "b", PID: 7, Ino: 99, TUp: f(now - 20), ReadyAt: f(now - tc.since), ControlDue: tc.due, Run: "/r"}
+		if got := Build(&Inputs{Session: s, Liveness: Liveness{BootID: "b", Runs: true, Serving: tc.serving}, Now: now}); got.State != tc.want {
+			t.Errorf("%s: %s, not %s", name, got.State, tc.want)
+		}
+	}
+}
+
 // A failed answer always says why, whatever the record and the host's view of its supervisor: every state the kit writes, with
 // and without a reason or a why, every supervisor pid, start time and up time, and every view of its liveness.
 func TestAFailedAnswerAlwaysSaysWhy(t *testing.T) {
