@@ -93,7 +93,9 @@ def load(apps: Path, helper: Helper) -> Record:
         "Path": Path,
         "Fail": Fail,
         "contextlib": contextlib,
-        "H": SimpleNamespace(is_registry_path=lambda _cfg, _path: False),
+        "H": SimpleNamespace(
+            is_registry_path=lambda _cfg, _path: False, FILED_BUILD=""
+        ),
         "CFG": None,
         "APPS": apps,
         "_verdict_helper": lambda: helper,

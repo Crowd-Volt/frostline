@@ -71,7 +71,9 @@ type BootSpec struct {
 	AppArg       []BootArg `json:"app_arg,omitempty"`
 	FixtureRoute []string  `json:"fixture_route,omitempty"`
 	// AppPath is the registry app a member's uploaded folder was installed as (the verb filed it under the caller's name).
-	AppPath         string   `json:"app_path,omitempty"`
+	AppPath string `json:"app_path,omitempty"`
+	// AppBuild is the build that was filed there for this launch (AppAdded.Build): the runtime starts that one or refuses.
+	AppBuild        string   `json:"app_build,omitempty"`
 	App             *string  `json:"app,omitempty"`
 	Appearance      *string  `json:"appearance,omitempty"`
 	AppLogs         *bool    `json:"app_logs,omitempty"`
@@ -141,6 +143,7 @@ type RelaunchSpec struct {
 	Timeout    *float64 `json:"timeout,omitempty"`
 	Until      *string  `json:"until,omitempty"`
 	AppPath    string   `json:"app_path,omitempty"`
+	AppBuild   string   `json:"app_build,omitempty"` // as BootSpec's
 }
 
 // Launch is a started launch, or the whole answer of one that ended there (a standby claimed, the app already running, a launch

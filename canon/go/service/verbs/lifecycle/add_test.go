@@ -25,7 +25,7 @@ import (
 type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
-	same       map[string]*lifecycle.AppInfo
+	same       map[string]*ports.AppAdded
 	noShared   *ports.AppError
 	installErr error
 	stageErr   error
@@ -54,7 +54,7 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
 func (s *fakeStore) AddedVia(string) string                  { return "" }
-func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *lifecycle.AppInfo {
+func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }
 func (s *fakeStore) Stage(_ context.Context, in ports.AppStage) (ports.StagedApp, error) {
@@ -465,9 +465,9 @@ func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
 		t.Fatalf("add: code %d, %v", reply.Code, o)
 	}
 	c, _ = folderCall(t, 4<<20)
-	path, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
-	if path != "" || failed == nil || failed.Message != said || failed.Next != next {
-		t.Fatalf("up: %q, %+v", path, failed)
+	filed, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
+	if filed != nil || failed == nil || failed.Message != said || failed.Next != next {
+		t.Fatalf("up: %+v, %+v", filed, failed)
 	}
 	if full.store.plan != nil || full.held != 0 {
 		t.Fatalf("a refused folder was installed (%v) or kept its room (%d)", full.store.plan, full.held)
