@@ -114,7 +114,7 @@ func TestLimitsMatchThePythonReader(t *testing.T) {
 			"name=scene-layers proc=" + strings.Repeat("ab", 200) + "= n=4", "name=live-scenes n=5 " + strings.Repeat("k", 500) + "=v"},
 	}
 	var everyLimit []string // more than NoteMax characters of hits: the note is cut
-	for _, name := range []string{"workqueue-threads", "workqueue-request-queue", "workloop-table", "uis-daemon-clients",
+	for _, name := range []string{"mach-msg2-refused", "workqueue-threads", "workqueue-request-queue", "workloop-table", "uis-daemon-clients",
 		"ulock-waiter-table", "objc-thread-scan-snapshot", "scene-layers", "view-service-hid-slots", "live-scenes",
 		"metal-drawable-pool", "metal-msl-compile-wait", "metal-drawables-in-flight", "unit-pids", "unit-memory"} {
 		everyLimit = append(everyLimit, "name="+name+" n=1 value=2 limit=1 proc=App")

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"frostline/codemode/runjson"
+	"frostline/schema"
 )
 
 // screen is a w x h light frame with one dark box at x, y (size bw x bh) when bw > 0.
@@ -40,6 +41,14 @@ func look(raw []byte, w, h int, extra runjson.Object) runjson.Object {
 	return result
 }
 
+func TestTheFrameOfEveryDeviceIsTaken(t *testing.T) {
+	for _, s := range schema.Screens {
+		if got := TakePresented(look(screen(s.Width, s.Height, 0, 0, 0, 0), s.Width, s.Height, nil)); got == nil || got.W != s.Width || got.H != s.Height {
+			t.Errorf("%s: no frame", s.ID)
+		}
+	}
+}
+
 func TestTheFrameIsTakenOutOfTheResultAndChecked(t *testing.T) {
 	raw := screen(40, 80, 0, 0, 0, 0)
 	result := look(raw, 40, 80, runjson.Object{"_look_action": "tap 1"})
@@ -56,7 +65,7 @@ func TestTheFrameIsTakenOutOfTheResultAndChecked(t *testing.T) {
 		"short":      look(raw[:len(raw)-4], 40, 80, nil),
 		"no session": look(raw, 40, 80, runjson.Object{"_look_session": nil}),
 		"float size": look(raw, 40, 80, runjson.Object{"w": json.Number("40.0")}),
-		"too big":    look(screen(403, 874, 0, 0, 0, 0), 403, 874, nil),
+		"too big":    look(screen(schema.MostPoints()/800+1, 800, 0, 0, 0, 0), schema.MostPoints()/800+1, 800, nil),
 		"not base64": look(raw, 40, 80, runjson.Object{"_presented": "!!!!"}),
 		"newline":    look(raw, 40, 80, runjson.Object{"_presented": packed(raw[:30]) + "\n"}),
 		"not packed": look(raw, 40, 80, runjson.Object{"_presented": base64.StdEncoding.EncodeToString(raw)}),

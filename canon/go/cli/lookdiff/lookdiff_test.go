@@ -9,6 +9,8 @@ import (
 	"image/png"
 	"slices"
 	"testing"
+
+	"frostline/schema"
 )
 
 func TestDecodeReadsEveryFilterTheGoEncoderPicks(t *testing.T) {
@@ -98,10 +100,26 @@ func TestRegionsAreGridBlocksLargestFirstAndMasksAreLeftOut(t *testing.T) {
 	}
 }
 
+// The iPhone 17's masks are the ones it always had; another device's go by its own screen, and a phone on its side shows no status bar.
+func TestBarsAreTheScreensOwn(t *testing.T) {
+	if got, want := Bars(402, 874), []Mask{{HomeIndicator, 0, 840, 402, 34}, {StatusBar, 0, 0, 402, 59}}; !slices.Equal(got, want) {
+		t.Errorf("iPhone 17: %+v, want %+v", got, want)
+	}
+	for _, s := range schema.Screens {
+		if got, want := Bars(s.Width, s.Height), []Mask{{HomeIndicator, 0, s.Height - s.HomeIndicator, s.Width, s.HomeIndicator},
+			{StatusBar, 0, 0, s.Width, s.StatusBar + 5}}; !slices.Equal(got, want) {
+			t.Errorf("%s: %+v, want %+v", s.ID, got, want)
+		}
+		if got, want := Bars(s.Height, s.Width), []Mask{{HomeIndicator, 0, s.Width - s.HomeIndicatorSide, s.Height, s.HomeIndicatorSide}}; !slices.Equal(got, want) {
+			t.Errorf("%s on its side: %+v, want %+v", s.ID, got, want)
+		}
+	}
+}
+
 func TestLabelDiffCountsMovesAndMasks(t *testing.T) {
 	old := []Label{{"Feed", 40, 160}, {"Item", 10, 100}, {"Item", 10, 120}, {"Clock", 5, 5}}
 	now := []Label{{"Feed", 40, 180}, {"Item", 10, 100}, {"Item", 10, 120}, {"Item", 1, 300}, {"New", 1, 300}, {"Clock", 12, 12}}
-	diff := DiffLabels(old, now, []Mask{StatusBar})
+	diff := DiffLabels(old, now, Bars(402, 874))
 	if len(diff.Added) != 2 || diff.Added[0] != "Item" || diff.Added[1] != "New" || len(diff.Moved) != 1 || diff.Moved[0].Label != "Feed" || len(diff.Removed) != 0 {
 		t.Fatalf("diff = %+v", diff)
 	}
@@ -164,7 +182,7 @@ func TestRegionsOfAPhoneFrame(t *testing.T) {
 	if got := DiffRegions(blank, two, w, h, nil); len(got.Regions) != 3 {
 		t.Errorf("the top of the screen is part of the screen: %+v", got)
 	}
-	masked := DiffRegions(blank, two, w, h, []Mask{StatusBar})
+	masked := DiffRegions(blank, two, w, h, Bars(w, h))
 	if len(masked.Regions) != 2 {
 		t.Fatalf("masked: %+v", masked)
 	}
