@@ -3083,10 +3083,27 @@ def _session_dir(key):
     return AGENT_ROOT if key == SS.SOLO else AGENT_ROOT / 'devices' / key
 
 
+PRIVATE_DEVICE = 'a private device'
+
+
+def _private(device):
+    """whether DEVICE is a private one (`up --private`) and not this command's own. The core alone decides who reaches one (service/custody.go);
+    here a message or a record that somebody else reads does not name it."""
+    return bool(device) and device != DEVICE and os.path.lexists(R / 'private' / 'devices' / f'{device}.json')
+
+
+def _said(device):
+    """a device as another device's message may name it"""
+    return PRIVATE_DEVICE if _private(device) else device
+
+
 def _holder(key, x):
-    """one live session for a busy message: device (None = solo), app, state, started, minutes up and ends by; KEY: a stored key or device"""
+    """one live session for a busy message: device (None = solo), app, state, started, minutes up and ends by; KEY: a stored key or device.
+    A private device is counted and says until when it runs, never its name or its app."""
     key, t = SS.key(key), x.get('t_up')
-    row = {'device': _session_device(key), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+    hidden = _private(_session_device(key))
+    row = {'device': _said(_session_device(key)), 'app': 'an app' if hidden else Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+           **({'private': True} if hidden else {}),
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
     if isinstance(x.get('exec_host'), dict) and (left := exec_idle_left(x, _session_dir(key))) is not None:   # #3073: its idle end
@@ -3112,7 +3129,7 @@ def _run_text(cmd):
 def _down_cmd(h):
     if h.get('device') is None:
         return 'frostline down'
-    return 'frostline --device %s down' % h['device']
+    return 'frostline device list --private' if h.get('private') else 'frostline --device %s down' % h['device']
 
 
 def _next_down(h):
@@ -3223,7 +3240,8 @@ def busy_another_launch(name, pid):
         cmd = _down_cmd(h)
         raise Fail('busy', 'A launch that did not shut down cleanly is still running (%s %s, its %s process %s pid %s). '
                    'Clean it up: %s, then try again.' % (
-                       'device ' + h['device'] if h['device'] else 'the solo session', x.get('id'), name, 'is', pid, _run_text(cmd)),
+                       h['device'] if h.get('private') else 'device ' + h['device'] if h['device'] else 'the solo session',
+                       'whose name is not said' if h.get('private') else x.get('id'), name, 'is', pid, _run_text(cmd)),
                    holders=[h], pid=int(pid), why='Its processes outlived the session; down reaps them.', next=_next_down(h))
     raise Fail('busy', 'Another launch is running on this box that this Frostline does not know about (%s pid %s%s%s). It may '
                'belong to another install or to lab work. See what it is with `ps -o pid,user,lstart,args -p %s`; when it has '
@@ -3359,7 +3377,7 @@ def _holders():
         if not d or d == DEVICE or d in (BG_DEVICE, LS_DEVICE):
             continue
         row = _holder(path, x)
-        row['device'] = d
+        row['device'] = _said(d)
         row['up_for_min'] = round((time.time() - x.get('t_up', time.time())) / 60, 1)
         if x.get('exec_host'):
             row['exec_host'] = True
@@ -3524,12 +3542,12 @@ def allocate_cpus(want, slots):
             for k, (path, x) in enumerate(auto):
                 b = blocks[k % len(blocks)]
                 if sorted(x['cpus']) != b:
-                    moved[x.get('device')] = repin_device(path, x, b, len(auto))
+                    moved[_said(x.get('device'))] = repin_device(path, x, b, len(auto))
         for path, x in share:   # off this device's CPUs: the list it runs on now, less them (or every free CPU left)
             now = sorted(x['cpus']) if x.get('cpus') else ([c for c in _cpu_set(app_cpus_stated(x).get('cpus')) if c in host] or host)
             b = [c for c in now if c not in cpus] or rest
             if b != now:
-                moved[x.get('device')] = repin_device(path, x, b, (x.get('cpu_budget') or {}).get('slots'))
+                moved[_said(x.get('device'))] = repin_device(path, x, b, (x.get('cpu_budget') or {}).get('slots'))
         return cpus, {'mode': 'count', 'count': n, 'cpus': cpu_text(cpus), 'pool_cpus': n, 'host': cpu_text(host), 'moved': moved}
     if want and want not in ('auto', 'share'):
         if not CPU_LIST_RX.fullmatch(want):
@@ -3550,7 +3568,7 @@ def allocate_cpus(want, slots):
         if dedicated and not shared:
             raise Fail('full', '--cpus share: every host CPU is dedicated to a --cpus N device (%s); --cpus all shares them' % cpu_text(dedicated))
         # density-5 R3: a device that starts alone gets the runner's default list (the host's reserved CPUs: best-effort at start, not a guarantee); beside other devices every CPU (a test app at 8 devices ran 9 % slower on the default list), and share devices still on that list move onto them. Nothing narrows a re-pinned device back: it keeps every CPU until it goes down
-        moved = {x.get('device'): repin_device(path, x, shared, n) for path, x in _sessions_reserving() if x.get('device') not in (None, '', DEVICE) and (x.get('cpu_budget') or {}).get('mode') == 'share' and not x.get('cpus')}
+        moved = {_said(x.get('device')): repin_device(path, x, shared, n) for path, x in _sessions_reserving() if x.get('device') not in (None, '', DEVICE) and (x.get('cpu_budget') or {}).get('mode') == 'share' and not x.get('cpus')}
         return (shared, dict(rec, cpus=cpu_text(shared), pool_cpus=min(share, len(shared)), dedicated=cpu_text(dedicated), moved=moved)) if dedicated or live else (None, rec)
     # auto: live auto devices that already hold one of the new blocks keep it; the others are moved (re-pinned) to free
     # blocks; this device takes a free block (the largest left). Fixed pins (LIST) are only counted as used CPUs.
@@ -3559,7 +3577,7 @@ def allocate_cpus(want, slots):
         if not x.get('cpus') or x.get('device') == DEVICE or (x.get('cpu_budget') or {}).get('mode') != 'auto':
             continue
         if sorted(x['cpus']) in free:
-            free.remove(sorted(x['cpus'])); keep.append(x.get('device'))
+            free.remove(sorted(x['cpus'])); keep.append(_said(x.get('device')))
         else:
             move.append((path, x))
     fixed = {c for x in others if (x.get('cpu_budget') or {}).get('mode') not in ('auto', 'share', 'all') for c in x['cpus']}
@@ -3570,12 +3588,12 @@ def allocate_cpus(want, slots):
             break
         # L4-0245: the block that keeps most of this device's CPUs (it shrinks in place rather than moving to new CPUs)
         b = min(free, key=lambda b: (-len(set(b) & set(x['cpus'])),) + by_use(b)); free.remove(b)
-        moved[x.get('device')] = repin_device(path, x, b, n)
+        moved[_said(x.get('device'))] = repin_device(path, x, b, n)
     held = lambda b: sum(1 for x in others if set(x['cpus']) & set(b))
     pick = min(free, key=by_use) if free else min(blocks, key=lambda b: (held(b),) + by_use(b))   # more devices than blocks
     return pick, {'mode': 'auto', 'cpus': cpu_text(pick), 'pool_cpus': len(pick), 'host': cpu_text(host), 'slots': n,
                   'blocks': [cpu_text(b) for b in blocks], 'kept': keep, 'moved': moved,
-                  'others': {x.get('device'): cpu_text(x['cpus']) for x in others}, 'shared_with_fixed': len(fixed & set(pick))}
+                  'others': {_said(x.get('device')): cpu_text(x['cpus']) for x in others}, 'shared_with_fixed': len(fixed & set(pick))}
 
 
 _CPU_ENV = ('FROSTLINE_CPUS', 'FROSTLINE_RESERVED_CPUS', 'FROSTLINE_RESERVE_ON_8', 'FROSTLINE_DEVICE_SLOTS', 'FROSTLINE_CPU_LIST')
@@ -6572,7 +6590,7 @@ def _refused_shared_cache() -> dict[str, Any] | None:
         if (not rec.get('variant') and _bg_record_is_current(rec) and (rec.get('finished') or 0) > (x.get('t_up') or 0)
                 and ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted'):
             return None
-        return {'device': x.get('device'), 'at': x.get('t_up'), 'key': dc['key'], 'reason': _cache_refusal(dc),
+        return {'device': _said(x.get('device')), 'at': x.get('t_up'), 'key': dc['key'], 'reason': _cache_refusal(dc),
                 **({'given_up': True} if _cache_given_up(dc['key']) else {})}
     return None
 
@@ -8827,7 +8845,7 @@ def _run_arg(name):
     """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it."""
     import frostline_runs as FRU
     current = read_session()
-    d, how = FRU.resolve(name, RUNS, current)
+    d, how = FRU.resolve(name, RUNS, current, mine=DEVICE)
     if d is None:
         raise Fail('not-found', how, next='frostline run list')
     saved, _ = _run_source(d, current)
@@ -8836,7 +8854,7 @@ def _run_arg(name):
 
 def _list_runs(limit, internal=False):
     import frostline_runs as FRU
-    return FRU.list_runs(RUNS, limit, internal=internal)
+    return FRU.list_runs(RUNS, limit, internal=internal, mine=DEVICE)
 
 
 def cmd_run(a):
@@ -13918,11 +13936,11 @@ def _phone_of_this_kit(limit_s: float) -> str | None:
         phones = [s for k, s in live_sessions() if _session_device(k) not in (None, BG_DEVICE, LS_DEVICE) and s.get('supervisor_cli') == cli
                   and not _free_standby(s) and s.get('ui') is not False]
         if done := next((s for s in phones if s.get('state') == 'ready'), None):
-            return str(done.get('device'))
+            return str(_said(done.get('device')))
         if not phones or time.monotonic() >= end:
             return None
         if not said:
-            print(ERR.OWN_PHONE_FIRST % phones[0].get('device') + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
+            print(ERR.OWN_PHONE_FIRST % _said(phones[0].get('device')) + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
             said = True
         time.sleep(1)
 

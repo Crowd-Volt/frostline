@@ -467,6 +467,9 @@ func hostReadHelper(file, function string) bool {
 		"internal/kithome/kithome.go:Dir",                                // host: the installer's recorded prefix, a fixed path
 		"internal/teambox/teambox.go:Is",                                 // host: root's namespace record of this account, a fixed path
 		"adapters/hostfacts/settle_hold_linux.go:SettleHolder",           // host: the lock file a settle watch holds in its device's folder (the Python CLI waits on it)
+		"private/book.go:read",                                           // host: one word or mark in the account's own state folder, O_NOFOLLOW, bounded
+		"private/book.go:list",                                           // host: lists the account's own private folder (names only; read opens each)
+		"private/book.go:syncDir",                                        // host: the account's own private folder, synced only
 		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
 		"cli/rn/proxy_peer.go:CgroupPath",                                // host: the cgroup v2 tree's folder names and inodes, to find a loopback peer socket's cgroup

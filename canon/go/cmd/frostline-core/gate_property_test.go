@@ -12,6 +12,7 @@ import (
 
 	"frostline/adapters/sqlite"
 	"frostline/api/wire"
+	"frostline/private"
 	"frostline/schema"
 	"frostline/service"
 	agentsession "frostline/session"
@@ -56,7 +57,7 @@ func newGateBox(t *testing.T, with ...func(*service.Config)) *gateBox {
 		t.Fatal(err)
 	}
 	b := newBoxPark(t, 0, nil, nil, nil, nil, func(cfg *service.Config, state string) {
-		cfg.AgentSessions, cfg.Sessions = agents, gateRuns{}
+		cfg.AgentSessions, cfg.Sessions, cfg.Private = agents, gateRuns{}, private.Open(state)
 		bridge, ok := cfg.Legacy.(*legacyBridge)
 		if !ok {
 			t.Fatalf("the test box's legacy runner is %T", cfg.Legacy)

@@ -131,6 +131,28 @@ class Remove(Box):
             self.assertTrue((self.lr / BASELINE).is_dir())
             self.assertTrue((self.runs / 'agent-pinfile').is_dir())
 
+    def test_cmd_gc_counts_a_private_devices_runs_and_does_not_name_them(self) -> None:
+        words = self.root / 'private' / 'devices'
+        words.mkdir(parents=True)
+        (words / 'hush-1.json').write_text('{}')   # the word itself is the core's (canon/go/private)
+        gone, live, pinned = (f'agent-2026110{n}T080000-000000001-hush-1' for n in (1, 2, 3))
+        self.mk(self.runs / gone, 210)
+        self.mk(self.runs / live, 205)
+        self.mk(self.runs / pinned, 207, pin=True)
+        sess = {'hush-1': {'run': str(self.runs / live)}}
+        p = F.parser()
+        with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
+                mock.patch.object(F, 'stored_sessions', lambda *_: sess):
+            for argv, count in ((['gc', '--keep', '0'], 'count'), (['gc', '--yes', '--keep', '0'], 'removed')):
+                o = run_gc(p.parse_args(argv))
+                self.assertNotIn('hush', json.dumps(o))
+                self.assertEqual(o[count], 5)   # its ended run too: 'agent-live' is nobody's here
+                self.assertEqual([x['path'] for x in o['candidates']].count('a run of a private device'), 1)
+                self.assertIn('a run of a private device', o['kept']['in_use'])
+                self.assertIn('a run of a private device', o['kept']['pinned'])
+            self.assertEqual([(self.runs / n).is_dir() for n in (gone, live, pinned)], [False, True, True])
+            with mock.patch.object(F, 'DEVICE', 'hush-1'):   # the command that was let through to it
+                self.assertIn(str(self.runs / live), run_gc(p.parse_args(['gc', '--keep', '0']))['kept']['in_use'])
 
 
 class Doctor(unittest.TestCase):

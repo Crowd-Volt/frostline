@@ -75,6 +75,21 @@ echo '{"LOGIN.TOKEN": "abc123"}' > secrets.json && chmod 600 secrets.json
 frostline up MyApp --secrets secrets.json --secret-env API_TOKEN=LOGIN.TOKEN
 ```
 
+**Keep a phone you are signed in on to yourself.** A private phone answers only commands that have its key. Every other command,
+script, page or agent of your account is refused, and sees only that there is one private phone, never its name or its app.
+
+```sh
+(umask 077; head -c 32 /dev/urandom | base64 > ~/phone.key)     # the key: a file that only you can read
+frostline --device mine up MyApp --private ~/phone.key
+export FROSTLINE_DEVICE_KEY=~/phone.key                         # from here on this shell has the key
+frostline --device mine look
+```
+
+It stays private after `down`, because what the app saved, its logins too, is still there. `frostline --device mine state clear --all
+--private` ends that and erases what it saved; it works without the key as well, so a lost key costs you the data and nothing else.
+`frostline down` needs no key. A private phone keeps out your own other pages, scripts and mistakes, not a program that runs as your
+account: such a program can read the key's file.
+
 Limits: Frostline runs arm64 simulator builds. It does not build apps, and App Store downloads do not run.
 [What works](compatibility.md) · [App bundles](../canon/docs/INSTALL-CONTRACT.md)
 

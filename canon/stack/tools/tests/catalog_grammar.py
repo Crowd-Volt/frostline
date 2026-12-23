@@ -335,6 +335,7 @@ REACHES = {
         "location": "none",
         "minutes": "none",
         "name": "none",
+        "private": "none",
         "requires": "none",
         "runtime": "none",
         "secret_env": "none",

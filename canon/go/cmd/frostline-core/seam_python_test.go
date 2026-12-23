@@ -411,7 +411,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		"--no-progress-retries": "1", "--keep-products": "/caller/products", "--test-hang": "60", "--stall": "60",
 		"--evidence-dir": "/caller/evidence", "--junit": "/caller/junit.xml", "--same-path": "/tmp/seam", "--path-alias": "/tmp/a=/tmp/b",
 		"--devices": "2", "--config": "/caller/config.yaml", "--pin": "e2e/*", "--timings": "/caller/summary.json",
-		"--state": "0123456789ab:start", "--until": "1",
+		"--state": "0123456789ab:start", "--until": "1", "--private": "/caller/key",
 	}
 	lines := map[string][]string{"": base}
 	grammar := catalog().Parser(verb)
@@ -546,6 +546,7 @@ var coreAlone = map[string]string{
 	"test flow --adopt-up": "a suite runs in the front (cli/suite): the core refuses its flags",
 	"up --state":           "up --state is the core's (upstate.go): a copy taken or a replay, never the runtime's launch",
 	"up --paused":          "--paused is up --state's: the core refuses it alone",
+	"up --private":         "the word of a private device is the core's alone: the runtime is never told of it (privatedevice.go)",
 }
 
 // Every flag of `test flow`, typed with the flow's folder: the words reach the real parser as the core writes them.
