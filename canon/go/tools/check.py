@@ -631,7 +631,7 @@ def check(mode, paths=()):
             return
         nilaway_step(install_nilaway(cache, host, env), ROOT, env)
 
-    norace = norace_tests(env)
+    norace, alone = norace_tests(env), alone_tests()
     # The no-race tests run beside lint only where the memory holds both (lint's 2.3 GiB steps and a `go test -p=N` build): in less,
     # in the test lane before the race run. MEASURED 2026-12-15 on lab-check2: 2 of 2 checks under a 3.0 GB MemoryMax were
     # OOM-killed with nilaway and the no-race `go test -p=8` running at once.
@@ -691,7 +691,9 @@ def check(mode, paths=()):
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector. A check of a change runs
         # NORACE_TESTS without it, in the side lane; a release and the post-merge check (FROSTLINE_KIT_RELEASE) run them there and
         # every test under it as well.
-        skip = ['-skip', norace_pattern(norace)] if norace and not env.get('FROSTLINE_KIT_RELEASE') else []
+        # ALONE_TESTS come after it, under the detector too, with nothing beside them.
+        apart = [*(norace if not env.get('FROSTLINE_KIT_RELEASE') else ()), *alone]
+        skip = ['-skip', norace_pattern(apart)] if apart else []
         seconds = RaceSeconds(cache)
         listing = run('go', 'list', '-f', RACE_LIST, './...', env=tests, capture=True)
         chosen = race_packages(env.get(RACE_DIRS, ''), listing)
@@ -712,6 +714,10 @@ def check(mode, paths=()):
         ran = ''
         if packages or mode != 'race':   # a part of a small change can be empty, and `go test` with no package named tests this folder
             ran = run('go', 'test', '-race', '-shuffle=on', *test_processes(tests), *skip, *(packages or ['./...']), env=tests, tee=True)
+            held = set(packages or everything)
+            mine = {name: 'frostline/' + package for name, (package, _why) in alone.items() if 'frostline/' + package in held}
+            if mine:
+                run('go', 'test', '-race', '-count=1', '-p=1', '-parallel=1', '-run', norace_pattern(mine), *sorted(set(mine.values())), env=tests)
         seconds.record(ran)
         if mode == 'race' and env.get(RACE_RAN):
             Path(env[RACE_RAN]).write_text(json.dumps({'all': whole, 'ran': raced(ran)}))
@@ -775,6 +781,24 @@ NORACE_TESTS = {
     'TestMoreEscapeShapesAreRefusedOrHarmless': ('adapters/appstore', 'extracts escape shapes: 6.6/3.0 under -race, 2.2/0.2'),
     'TestAZipOfMillionsOfFoldersIsRefusedEarly': ('adapters/appstore', 'reads a 50,000-name zip: 2.8/1.5 under -race, 0.6/0.3'),
 }
+
+# Tests that hold real time to a limit, and missed it once while other packages raced beside them. They run after the race run, one at a
+# time, with nothing beside them; the limit in the test stays as it is. Name -> (package, the run that showed it).
+ALONE_TESTS = {
+    'TestGuestGroupsMembersRunAtOnceAndAtMostGroupSlotsOfThem': (
+        'codemode/run', 'two waves of 0.3 s calls in under 1.44 s: 0.65 s as a rule, 2.34 s once in 23 runs of three packages at a time (2026-12-23)'),
+}
+
+
+def alone_tests(root=None):
+    """ALONE_TESTS. Raises unless each name is one test of its package and of no other: the race run skips the name in every package."""
+    root = root or ROOT
+    for name, (package, _why) in ALONE_TESTS.items():
+        found = {f.parent.relative_to(root).as_posix() for f in root.rglob('*_test.go')
+                 if 'vendor' not in f.relative_to(root).parts and re.search(rf'^func {name}\(', f.read_text(), re.M)}
+        if found != {package} or name in NORACE_TESTS:
+            raise ValueError(f'ALONE_TESTS: {name} must be a test of {package} alone and not in NORACE_TESTS (it is in {", ".join(sorted(found)) or "no package"})')
+    return ALONE_TESTS
 
 
 def norace_tests(env, root=None):
