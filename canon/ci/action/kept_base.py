@@ -6,7 +6,8 @@ instead of recording it again.
   kept_base.py name --revision SHA --app APP --flow FLOW [--forward PORT]... [--data NAME] -- UP-WORD...
                                              the name of the base these inputs record
   kept_base.py take DIR NAME --revision SHA --into BUNDLE
-                                             copy the kept bundle, when there is one and all of it is right; prints when it was recorded
+                                             copy the kept bundle, when there is one and all of it is right; prints when it was
+                                             recorded and the number of the run that did
   kept_base.py keep DIR NAME BUNDLE          keep a bundle, when its flow passed and nothing is missing in it
   kept_base.py seal DIR NAME...              drop every other bundle; prints the cache key's end
 
@@ -19,6 +20,9 @@ A name is refused, and nothing is kept, when
 - the app talks to a server of this job (--forward, or a command before the flow) and the job gave its data no name (--data): that
   server is often the pull request's own, and nothing here can see what it answers;
 - the device needs another iOS than the kit's own: which build that is, is up to the runner.
+
+What this cannot promise: that a kept base shows what the base shows. The code of every earlier push of the pull request ran in the job that
+kept it, and could have changed it. So nothing is kept for a pull request from a fork, and the page names the run that recorded the base.
 Exit codes: 0 done, 1 there is none, 3 refused, with the reason as the last line of stderr. Stdlib only.
 """
 from __future__ import annotations
@@ -47,6 +51,9 @@ SCRIPTS = ('canon/ci/action', 'review', 'preview')
 COMMIT = re.compile(r'[0-9a-f]{40}([0-9a-f]{24})?')
 NAME = re.compile(r'[0-9a-f]{64}')
 CREATED = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
+PULL = re.compile(r'refs/pull/[1-9][0-9]*/merge')
+RUN = re.compile(r'[1-9][0-9]{0,19}')
+ON, OFF = ('true', 'yes', 'y', 'on', '1'), ('', 'false', 'no', 'n', 'off', '0')   # of keep-base; any other text names the data
 IDENTIFIER = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
 MOST_FILES = 200_000
 
@@ -168,7 +175,8 @@ def scripts() -> list[list]:
 def inputs(revision: str, app: Path, flow: Path, forward: list[str], up: list[str], before_flow: str, data: str) -> dict:
     if not COMMIT.fullmatch(revision):
         raise Refused('the base has no commit (base-revision)')
-    if (forward or before_flow.strip()) and data in ('', 'true'):
+    data = '' if data.strip().lower() in (*ON, *OFF) else data
+    if (forward or before_flow.strip()) and not data:
         raise Refused('the app talks to a server of this job (%s), and keep-base does not name its data' % ('forward' if forward else 'before-flow'))
     rows, texts = flow_files(flow)
     for file, text in texts.items():
@@ -197,6 +205,8 @@ def checked(folder: Path) -> dict:
         if not CREATED.fullmatch(run['created']):
             raise Refused('it does not say when it was recorded')
         dt.datetime.strptime(run['created'], '%Y-%m-%dT%H:%M:%SZ')
+        if not RUN.fullmatch(run['source'].get('run') or ''):
+            raise Refused('it does not say which run recorded it')
     except (BS.BundleError, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
         raise Refused(' '.join(words(e).split())[:160] or type(e).__name__) from e
     return run
@@ -222,12 +232,25 @@ def copy(src: Path, dest: Path) -> None:
         new.rename(dest)
 
 
+def only_here(environ) -> None:
+    """GitHub keeps what a job saves to the ref it ran on. Only `refs/pull/N/merge` is one pull request's own: a run of type `closed` after the
+    merge is a pull_request event too, but its ref is the branch it was merged into, and what is saved there every pull request reads.
+    And only a pull request of the repository itself: who can push to it is trusted with what its pages say, a stranger's fork is not"""
+    if environ.get('GITHUB_EVENT_NAME') != 'pull_request' or not PULL.fullmatch(environ.get('GITHUB_REF', '')):
+        raise Refused('this job is not the run of an open pull request (pull_request on refs/pull/N/merge)')
+    try:
+        pull = json.loads(Path(environ.get('GITHUB_EVENT_PATH', '')).read_text())['pull_request']
+        head, base = (pull[side]['repo']['full_name'] for side in ('head', 'base'))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Refused('the event does not say which repository the pull request comes from') from e
+    if not head or head != base:
+        raise Refused('the pull request comes from a fork')
+
+
 def where(environ) -> tuple[str, str]:
     """the folder and the start of the cache's key for this job. The start holds the inputs as the job wrote them, so that two previews
     of one job, or two legs of a matrix, do not take turns in one place; what was recorded is decided by the names inside"""
-    if environ.get('GITHUB_EVENT_NAME') != 'pull_request':
-        # GitHub keeps what a pull_request run saves to that pull request. Another event may save for the whole repository
-        raise Refused('this job was not started by a pull_request event')
+    only_here(environ)
     revision = environ.get('FL_BASE_REV', '')
     if not COMMIT.fullmatch(revision):
         raise Refused('the base has no commit (base-revision)')
@@ -265,6 +288,8 @@ def main(argv=None) -> int:
         if not NAME.fullmatch(n):
             raise Refused('not a name: %r' % n)
     if a.cmd == 'where':
+        if os.environ.get('FL_KEPT_DATA', 'true').strip().lower() in OFF:
+            return 0
         folder, start = where(os.environ)
         print('dir=%s\nkey=%s' % (folder, start))
     elif a.cmd == 'name':
@@ -276,7 +301,7 @@ def main(argv=None) -> int:
         if (run.get('source') or {}).get('revision') != a.revision:
             raise Refused('it is of another commit')
         copy(a.dir / a.name, a.into)
-        print(run['created'])
+        print(run['created'], run['source']['run'])
     elif a.cmd == 'keep':
         checked(a.bundle)
         copy(a.bundle, a.dir / a.name)

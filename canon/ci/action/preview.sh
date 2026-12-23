@@ -239,7 +239,7 @@ kept=() kept_new= kept_at=()
 kept_base() { timeout 300 python3 -I "$HERE/kept_base.py" "$@" 2> "$work/kept.err"; }
 kept_why() { tail -1 "$work/kept.err" 2> /dev/null | tr '\r\n' '  ' | cut -c1-200; }
 take_kept() {   # side()'s and on_device()'s words: true when the base's bundle on this device came from an earlier run
-  local at t2 rc f forwards=()
+  local at run t2 rc f forwards=()
   kept_name=
   [[ $s == base && -n ${FL_KEPT_DIR:-} ]] || return 1
   t2=$(now)
@@ -260,10 +260,10 @@ take_kept() {   # side()'s and on_device()'s words: true when the base's bundle 
     fi
     return 1
   fi
-  at="${at:0:10} at ${at:11:5} UTC"
-  kept_at+=("$at")
-  [[ -z $on ]] || kept_at[-1]="${on# on } (recorded on $at)"
-  echo "::notice::keep-base: the base$on did not run in this job; its screens were recorded on $at"
+  run=${at##* } at="${at:0:10} at ${at:11:5} UTC"
+  kept_at+=("Run $run of this pull request recorded its screens on $at")
+  [[ -z $on ]] || kept_at[-1]="${on# on } (run $run recorded it on $at)"
+  echo "::notice::keep-base: the base$on did not run in this job; run $run recorded its screens on $at"
   kept+=("$kept_name")
   bundles+=(--base "$FL_OUT/bundles/$k")
   took[kept_$k]=$(since "$t2")
@@ -283,9 +283,9 @@ seal_kept() {   # once every device's base is there: what the page says of the k
   same="at commit ${rev:0:12}, with the same app, flow, device and Frostline."
   if (( ${#kept_at[@]} && ${#types[@]} > 1 )); then
     printf -v where '%s, ' "${kept_at[@]}"
-    notes+=(--note "The base did not run in this job on ${where%, }. An earlier run of this pull request recorded these screens $same")
+    notes+=(--note "The base did not run in this job on ${where%, }. Its screens were recorded by earlier runs of this pull request, $same")
   elif (( ${#kept_at[@]} )); then
-    notes+=(--note "The base did not run in this job. An earlier run of this pull request recorded its screens on ${kept_at[0]}, $same")
+    notes+=(--note "The base did not run in this job. ${kept_at[0]}, $same")
   fi
   [[ -n $kept_new ]] || return 0
   if end=$(kept_base seal "$FL_KEPT_DIR" "${kept[@]}"); then
@@ -322,7 +322,7 @@ run_flow() {   # one side on one device: side()'s words, and on_device()'s
     rc=$?
     took[flow_$k]=$(since "$t2")
     bid=$(python3 -I "$ROOT/review/pack.py" "$work/capture-$k" --into "$work/store" --app-name "preview-$s" \
-        --revision "${rev:-unknown}" --repo "${GITHUB_REPOSITORY:-}" --label "$s" --host "github-${RUNNER_ARCH:-}" --app "$app") ||
+        --revision "${rev:-unknown}" --repo "${GITHUB_REPOSITORY:-}" --run "${GITHUB_RUN_ID:-}" --label "$s" --host "github-${RUNNER_ARCH:-}" --app "$app") ||
       fail "review/pack.py could not make the $s bundle$on (its error is above; the flow needs a takeScreenshot step)."
     if [[ -n $forward_pid ]] && ! kill -0 "$forward_pid" 2> /dev/null; then
       notes+=(--note "The app lost this runner's servers during the $s flow$on: $(tail -1 "$work/forward.log" | cut -c1-200).")

@@ -152,8 +152,11 @@ Each push to a pull request records the same base again. When the app shows the 
 ```
 
 The first run records the base and keeps it in the actions cache. The pull request's next runs take it, start the base's app no
-more, and the page says so: "The base did not run in this job. An earlier run of this pull request recorded its screens on
-2026-12-23 at 14:05 UTC, at commit 5bbe02eae8f1, ..."
+more, and the page says so, with a link to the run: "The base did not run in this job. Run 51390532670 of this pull request recorded its
+screens on 2026-12-23 at 17:17 UTC, at commit d586adcb0695, ..."
+
+**A kept base is as trustworthy as every earlier push of that pull request:** the code of each ran in the job that kept it and could have
+changed it, so that a later page says "No change" where there is one. Without `keep-base` each page stands on its own run.
 
 - **Only for data that stays the same.** A live server's answers change, a kept base does not: the page would show changes your pull
   request did not make. A screen that shows today's date in a picture or a calendar ages too.
@@ -166,9 +169,9 @@ more, and the page says so: "The base did not run in this job. An earlier run of
 - **What is kept:** for each device, the pictures of the states, their accessibility trees and a record of the flow: the same files as
   in the bundles' artifact. No variable of the runner is in it, and a flow that reads one is not kept. Anyone who can read the
   repository can open a pull request and read a cache, so show no private data in a preview.
-- **Who can write one:** only a job started by `pull_request`. GitHub keeps what such a job saves to that one pull request:
+- **Who can write one:** only the run of an open pull request from the repository's own branches. For a fork's the base is recorded each
+  time, as it is for a run after the merge and for every other event. GitHub keeps what such a job saves to that one pull request:
   ["It cannot be restored by the base branch or other pull requests targeting that base branch"](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
-  A pull request from a fork can write its own base and no other's.
 - A kept base that is missing, damaged or of a broken run is never used, and the job goes on as without it. GitHub removes a cache that nobody
   used for 7 days.
 

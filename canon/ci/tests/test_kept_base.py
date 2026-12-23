@@ -13,6 +13,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / 'review/preview'), str(ROOT / 'review')]
+import diff  # noqa: E402
+
 REV, OTHER = 'a' * 40, 'b' * 40
 FROSTLINE = r'''#!/bin/bash
 echo "$*" >> "$FAKE_LOG"
@@ -189,8 +192,49 @@ class Name(Case):
             r = self.tool('name', '--revision', REV, '--app', self.apps['base'], '--flow', self.flow, '--', '--status-bar-941', '--device-type', device)
             self.assertEqual((r.returncode, r.stderr), (3, "iphone-duo runs an iOS that is not the kit's own\n"))
 
+    def event(self, head: object = 'some/app', base: object = 'some/app') -> str:
+        path = self.root / 'event.json'
+        path.write_text(json.dumps({'pull_request': {'head': {'repo': None if head is None else {'full_name': head}}, 'base': {'repo': None if base is None else {'full_name': base}}}}))
+        return str(path)
+
+    def test_a_run_after_the_merge_or_without_a_pull_request_s_own_ref_keeps_nothing(self) -> None:
+        given = dict(GITHUB_JOB='preview', FL_BASE_REV=REV, GITHUB_EVENT_NAME='pull_request', GITHUB_EVENT_PATH=self.event())
+        self.assertIn('key=', self.tool('where', GITHUB_REF='refs/pull/7/merge', **given).stdout)
+        for ref in ('refs/heads/main', 'refs/heads/refs/pull/7/merge', 'refs/pull/7/head', 'refs/pull/7/merge2', 'refs/pull//merge', 'refs/tags/v1', ''):
+            with self.subTest(ref=ref):
+                r = self.tool('where', GITHUB_REF=ref, **given)
+                self.assertEqual((r.returncode, r.stdout), (3, ''))
+                self.assertIn('not the run of an open pull request', r.stderr)
+
+    def test_a_pull_request_from_a_fork_keeps_nothing(self) -> None:
+        given = dict(GITHUB_JOB='preview', FL_BASE_REV=REV, GITHUB_EVENT_NAME='pull_request', GITHUB_REF='refs/pull/7/merge')
+        for head, base in (('stranger/app', 'some/app'), ('some/app', 'other/app'), (None, 'some/app'), (None, None), ('', '')):   # a fork that is gone has none
+            with self.subTest(head=head, base=base):
+                r = self.tool('where', GITHUB_EVENT_PATH=self.event(head, base), **given)
+                self.assertEqual((r.returncode, r.stdout), (3, ''))
+        self.assertEqual(self.tool('where', GITHUB_EVENT_PATH=self.event('stranger/app'), **given).stderr, 'the pull request comes from a fork\n')
+        for path in ('', '/nowhere', str(self.flow)):
+            self.assertEqual(self.tool('where', GITHUB_EVENT_PATH=path, **given).returncode, 3)
+
+    def test_yes_is_no_name_for_the_data_and_no_keeps_nothing(self) -> None:
+        base = ('name', '--revision', REV, '--app', self.apps['base'], '--flow', self.flow)
+        given = dict(GITHUB_JOB='preview', FL_BASE_REV=REV, GITHUB_EVENT_NAME='pull_request', GITHUB_REF='refs/pull/7/merge', GITHUB_EVENT_PATH=self.event())
+        plain = self.tool(*base, '--data', 'true').stdout
+        for word in ('true', 'True', 'TRUE', 'yes', 'Yes', 'y', 'on', 'ON', '1', ' true '):
+            with self.subTest(word=word):
+                r = self.tool(*base, '--forward', '3000', '--data', word)
+                self.assertEqual((r.returncode, r.stdout), (3, ''))
+                self.assertIn('does not name its data', r.stderr)
+                self.assertEqual(self.tool(*base, '--data', word).stdout, plain)
+                self.assertIn('key=', self.tool('where', FL_KEPT_DATA=word, **given).stdout)
+        for word in ('false', 'False', 'no', 'No', 'n', 'off', 'OFF', '0', '', ' '):
+            with self.subTest(word=word):
+                r = self.tool('where', FL_KEPT_DATA=word, **given)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', ''))
+                self.assertEqual(self.tool(*base, '--forward', '3000', '--data', word).returncode, 3)
+
     def test_only_a_pull_request_keeps(self) -> None:
-        given = dict(GITHUB_JOB='pre view', FL_BASE_REV=REV, FL_ARTIFACT='one')
+        given = dict(GITHUB_JOB='pre view', FL_BASE_REV=REV, FL_ARTIFACT='one', GITHUB_REF='refs/pull/7/merge', GITHUB_EVENT_PATH=self.event())
         r = self.tool('where', GITHUB_EVENT_NAME='pull_request', **given)
         self.assertEqual(r.returncode, 0, r.stderr)
         folder, key = re.fullmatch(r'dir=(.*)\nkey=(.*)\n', r.stdout).groups()   # type: ignore[union-attr]
@@ -201,7 +245,7 @@ class Name(Case):
             with self.subTest(event=event):
                 r = self.tool('where', GITHUB_EVENT_NAME=event, **given)
                 self.assertEqual((r.returncode, r.stdout), (3, ''))
-        self.assertEqual(self.tool('where', GITHUB_EVENT_NAME='pull_request', FL_BASE_REV='main').returncode, 3)
+        self.assertEqual(self.tool('where', GITHUB_EVENT_NAME='pull_request', **{**given, 'FL_BASE_REV': 'main'}).returncode, 3)
 
 
 class Preview(Case):
@@ -212,7 +256,7 @@ class Preview(Case):
         (self.root / 'output').write_text('')
         given = {'FL_BASE_APP': str(self.apps['base']), 'FL_HEAD_APP': str(self.apps['head']), 'FL_BASE_FLOW': str(self.flow), 'FL_HEAD_FLOW': str(self.flow),
                  'FL_BASE_REV': REV, 'FL_HEAD_REV': OTHER, 'FL_OUT': str(self.root / 'out'), 'FL_WORK': str(self.root / 'work'), 'GITHUB_OUTPUT': str(self.root / 'output'),
-                 'FL_KEPT_DIR': str(self.kept), 'FL_KEPT_KEY': 'start-', 'FL_KEPT_DATA': 'true', 'GITHUB_RUN_ID': '77', 'GITHUB_RUN_ATTEMPT': '2', 'RUNNER_NAME': 'the-runners-name', **more}
+                 'FL_KEPT_DIR': str(self.kept), 'FL_KEPT_KEY': 'start-', 'FL_KEPT_DATA': 'true', 'GITHUB_RUN_ID': '51390532670', 'GITHUB_RUN_ATTEMPT': '2', 'RUNNER_NAME': 'the-runners-name', **more}
         r = subprocess.run(['bash', str(self.checkout / 'canon/ci/action/preview.sh')], env=self.env(**given), text=True, capture_output=True)
         self.assertEqual(r.returncode, ends, r.stderr)   # whatever the kept base is, the job never stops for it
         return r
@@ -230,7 +274,7 @@ class Preview(Case):
         """a run that keeps its base; the kept bundle's folder"""
         self.preview(**more)
         self.assertEqual(self.ups(), ['preview-base', 'preview-head'])
-        self.assertRegex(self.key() or '', r'^start-[0-9a-f]{32}-77-2$')
+        self.assertRegex(self.key() or '', r'^start-[0-9a-f]{32}-51390532670-2$')
         self.assertNotIn('did not run', self.summary())
         [kept] = self.kept.iterdir()
         return kept
@@ -239,14 +283,16 @@ class Preview(Case):
         kept = self.first()
         recorded = json.loads((kept / 'bundle.json').read_text())['created']
         said = json.loads((self.root / 'out/page/diff.json').read_text())
-        r = self.preview(FAKE_SHOWS='never shown')
+        r = self.preview(FAKE_SHOWS='never shown', GITHUB_RUN_ID='51393749587', FL_REPO_URL='https://github.com/some/app')
         self.assertEqual(self.ups(), ['preview-head'])
         self.assertNotIn('app add %s' % self.apps['base'], (self.root / 'log').read_text())
         self.assertIsNone(self.key())   # nothing new to keep
-        words = ('The base did not run in this job. An earlier run of this pull request recorded its screens on %s at %s UTC, at commit %s, with the same app, '
+        words = ('The base did not run in this job. %%s of this pull request recorded its screens on %s at %s UTC, at commit %s, with the same app, '
                  'flow, device and Frostline.' % (recorded[:10], recorded[11:16], REV[:12]))
-        self.assertIn(words, self.summary())
-        self.assertIn(words, (self.root / 'out/page/index.html').read_text())
+        run = 'https://github.com/some/app/actions/runs/51390532670'      # the run that recorded it, not the one that shows it
+        self.assertIn(words % '[Run 51390532670](%s)' % run, self.summary())
+        self.assertIn(words % '<a href="%s">Run 51390532670</a>' % run, (self.root / 'out/page/index.html').read_text())
+        self.assertIn(words % 'Run 51390532670', json.loads((self.root / 'out/page/diff.json').read_text())['notes'])
         self.assertIn('::notice::keep-base: the base did not run in this job', r.stdout)
         again = json.loads((self.root / 'out/page/diff.json').read_text())
         self.assertEqual({k: again[k] for k in ('verdict', 'sentence', 'summary', 'states', 'base')}, {k: said[k] for k in ('verdict', 'sentence', 'summary', 'states', 'base')})
@@ -270,11 +316,12 @@ class Preview(Case):
         self.preview(FL_DEVICE_TYPES='ipad-a16, iphone-17')
         self.assertEqual(self.ups(), ['preview-base', 'preview-head', 'preview-head'])
         self.assertEqual(len(list(self.kept.iterdir())), 2)
-        at, end = r'(recorded on \d{4}-\d\d-\d\d at \d\d:\d\d UTC)'.replace('(', r'\(').replace(')', r'\)'), 'recorded these screens at commit %s, with the same app' % REV[:12]
-        self.assertRegex(self.summary(), 'The base did not run in this job on iphone-17 %s. An earlier run of this pull request %s' % (at, end))
+        at = r'\(run 51390532670 recorded it on \d{4}-\d\d-\d\d at \d\d:\d\d UTC\)'
+        end = 'Its screens were recorded by earlier runs of this pull request, at commit %s, with the same app' % REV[:12]
+        self.assertRegex(self.summary(), 'The base did not run in this job on iphone-17 %s. %s' % (at, end))
         self.preview(FL_DEVICE_TYPES='ipad-a16, iphone-17')
         self.assertEqual(self.ups(), ['preview-head'] * 2)
-        self.assertRegex(self.summary(), 'The base did not run in this job on ipad-a16 %s, iphone-17 %s. An earlier run of this pull request %s' % (at, at, end))
+        self.assertRegex(self.summary(), 'The base did not run in this job on ipad-a16 %s, iphone-17 %s. %s' % (at, at, end))
         self.assertEqual(self.summary().count('did not run'), 1)
         self.assertEqual(sorted(p.name for p in (self.root / 'out/bundles').iterdir()), ['base-ipad-a16', 'base-iphone-17', 'head-ipad-a16', 'head-iphone-17'])
 
@@ -300,6 +347,7 @@ class Preview(Case):
             'it is of another commit': lambda: sums(lambda run: run['source'].update(revision=OTHER)),
             'its flow broke': lambda: sums(lambda run: run['flow'].update(result='broken')),
             'it does not say when it was recorded': lambda: sums(lambda run: run.update(created='today')),
+            'it does not say which run recorded it': lambda: sums(lambda run: run['source'].update(run='77/../x')),
             'NoneType': lambda: sums(lambda run: run.update(created=None)),
             'bundle.json is not frostline.review/1': lambda: sums(lambda run: run.update(format='x')),
             'Not a directory': lambda: (shutil.rmtree(kept), kept.write_text('')),
@@ -321,7 +369,7 @@ class Preview(Case):
 
     def test_only_a_whole_base_is_kept(self) -> None:
         for env, why in (({'FAKE_BREAKS': 'preview-base'}, 'its flow broke'), ({'FAKE_NO_TREE': '1'}, 'it has no accessibility tree'),
-                         ({'FL_KEPT_DIR': '/dev/null/x'}, ''), ({'FL_BASE_REV': 'main'}, 'the base has no commit')):
+                         ({'FL_KEPT_DIR': '/dev/null/x'}, ''), ({'FL_BASE_REV': 'main'}, 'the base has no commit'), ({'GITHUB_RUN_ID': ''}, 'it does not say which run recorded it')):
             with self.subTest(why=why):
                 r = self.preview(**env)
                 self.assertRegex(r.stdout, '::notice::keep-base: the base is .*not kept: .*' + re.escape(why))
@@ -374,10 +422,20 @@ class Preview(Case):
         for word in (str(self.root), 'the-runners-home', 'the-runners-name', 'hunter2', '/somewhere/'):
             self.assertNotIn(word, text)
 
+    def test_a_run_s_number_is_a_link_only_to_a_plain_address(self) -> None:
+        text = 'Run 51390532670 of <this> pull request, 12 runs, run 7'
+        link = '_[Run 51390532670](https://github.com/some/app/actions/runs/51390532670) of \\<this\\> pull request\\, 12 runs\\, run 7_'
+        for repo, said in (('https://github.com/some/app', link), ('https://github.com/some/app/', link), (None, None), ('', None),
+                           ('javascript:alert(1)//', None), ('http://github.com/some/app', None), ('https://a.b/c)[x](https://d.e', None), ('https://a.b/"c', None)):
+            with self.subTest(repo=repo):
+                self.assertEqual(diff.note_md(text, {'repo_url': repo}), said or '_Run 51390532670 of \\<this\\> pull request\\, 12 runs\\, run 7_')
+
     def test_the_action_asks_for_it_and_only_for_a_pull_request(self) -> None:
         text = (ROOT / 'preview/action.yml').read_text()
         self.assertRegex(text, r"keep-base:\n(    .*\n)*    default: 'false'")
         self.assertIn("if: inputs.keep-base != '' && inputs.keep-base != 'false'\n", text)
+        [look] = [b for b in text.split('\n    - name: ') if b.startswith('Look for a kept base\n')]
+        self.assertIn('        FL_KEPT_DATA: ${{ inputs.keep-base }}\n', look)      # `no` and `off` are seen there
         for step, condition in (('restore', "if: steps.kept.outputs.dir != ''"), ('save', "if: always() && steps.run.outputs.kept-key != ''")):
             [block] = [b for b in text.split('\n    - name: ') if 'actions/cache/%s@' % step in b]
             self.assertIn(condition, block)

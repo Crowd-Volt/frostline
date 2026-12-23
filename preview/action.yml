@@ -54,7 +54,7 @@ inputs:
     required: false
     default: ''
   keep-base:
-    description: true keeps the base's screens for the pull request's next runs, and takes them when the commit, the app, the flow, the device and Frostline are the same. The page says when they were recorded. Only for a flow whose data stays the same, since a live server's would age. With forward or before-flow, a name for that data instead of true, such as a hash of the server's files
+    description: true keeps the base's screens for the pull request's next runs, and takes them when the commit, the app, the flow, the device and Frostline are the same. The page names the run that recorded them. Only for a flow whose data stays the same, since a live server's would age, and never for a pull request from a fork. With forward or before-flow, a name for that data instead of true, such as a hash of the server's files
     required: false
     default: 'false'
   base-revision:
@@ -162,9 +162,10 @@ runs:
         FL_BASE_PROJECT: ${{ inputs.base-project }}
         FL_BASE_FLOW: ${{ inputs.base-flow }}
         FL_BASE_REV: ${{ inputs.base-revision }}
+        FL_KEPT_DATA: ${{ inputs.keep-base }}
       run: |
         if said=$(python3 -I "$GITHUB_ACTION_PATH/../canon/ci/action/kept_base.py" where 2>&1); then
-          printf '%s\n' "$said" >> "$GITHUB_OUTPUT"
+          [[ -z $said ]] || printf '%s\n' "$said" >> "$GITHUB_OUTPUT"
         else
           echo "::notice::keep-base: the base is recorded in this job and not kept: $(tail -1 <<< "$said")"
         fi
