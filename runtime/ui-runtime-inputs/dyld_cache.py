@@ -867,14 +867,15 @@ def _install_name(path):
     return None
 
 
-def _input_tree(view_root, input_dir):
+def _input_tree(view_root, input_dir, room=None):
     """The builder's -root: a copy of every Mach-O image the launch's view resolves to, each at its install name, with
     every other view path to it a symlink to that name, as in the runtime. Sources are never linked or modified (a hard
     link changes their link count and ctime, which the view and base-layer integrity checks rightly treat as tampering).
     Each copy is taken from one open descriptor whose identity (device, inode, size, mtime, ctime) is the same before
     and after the copy; that identity is what dyld_sim will find at the path, and is returned for rebinding. Copies are
     0555: the builder only considers executable framework binaries. The view is walked where the launch mounts it (its
-    relative links resolve only there). Returns ({install name: (st_dev, st_ino, int mtime)}, [(view path, install name)],
+    relative links resolve only there). `room` is told the bytes of all copies before the first one, and may refuse.
+    Returns ({install name: (st_dev, st_ino, int mtime)}, [(view path, install name)],
     {install name: (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)})."""
     view_root = Path(view_root)
     input_dir = Path(input_dir)
@@ -913,6 +914,8 @@ def _input_tree(view_root, input_dir):
 
     for top in ('usr/lib', 'System/Library'):
         walk(view_root / top, {os.path.realpath(view_root / top)})
+    if room is not None:
+        room(sum((view_root / name.lstrip('/')).stat().st_size for name in images))
     identities, full = {}, {}
     for name in images:
         out = input_dir / name.lstrip('/')
@@ -1190,6 +1193,8 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
         _admit(work, gen, sha, protection, writable_roots, view_root, read_only=True)
         if instance is None or _instance(directory) != instance:
             raise OSError('cache donor changed before publication')
+        if copy:
+            store_carry.leaves_room(staged, 0)
         published = _publish(staged, final, replace=instance if final == directory else None)
         result = {'state': 'relocated' if published else 'already-published', 'from': directory.name,
                   'rebound': len(rebind), 'copied': copy, 'timing': timing, 'images': receipt['images'],
@@ -1345,6 +1350,8 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
             (staging / 'receipt.json').chmod(0o444)
             store_carry.sync_tree(staging, _sync)   # most of a copy's 30 s, before the namespace lock
+            if copy or not current:
+                store_carry.leaves_room(staging, 0)
             with _cache_lock(root, timeout=store_carry.PUBLISH_LOCK_WAIT_S):
                 if instance is None or _instance(p) != instance:
                     raise OSError('cache donor changed before publication')
@@ -1976,7 +1983,9 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
             (host / src.name).chmod(0o444)
             if sha(host / src.name) != gen['host'][src.name]:
                 raise ValueError('host-support copy differs from the core: ' + src.name)
-        identities, view_aliases, full = _input_tree(view_root, staging / 'input')
+        # the finished cache takes the place of the copies it is made from (MEASURED: 3.5 GB in, 3.1 GB out, 1,701 images), so a build that
+        # leaves the floor beside the copies leaves it for good; for the last minute both are there
+        identities, view_aliases, full = _input_tree(view_root, staging / 'input', lambda need: store_carry.leaves_room(staging, need))
         link_host(prefix, staging)
         out = staging / 'out'
         out.mkdir(mode=0o700)
@@ -2036,6 +2045,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
             os.rename(out / (BASE + '.map'), staging / 'cache.map')
             (staging / 'cache.map').chmod(0o444)
         shutil.rmtree(out)
+        store_carry.leaves_room(staging, 0)
         with _cache_lock(root):
             published = _publish(staging, final)
             if not published:

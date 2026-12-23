@@ -210,7 +210,7 @@ class BuildNamesTheFileSystem(unittest.TestCase):
         sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
         gen = {'host': {n: sha(prefix / rel) for n, rel in zip(cache.HOST, cache.HOST_REL)}}
 
-        def inputs(view, destination):
+        def inputs(view, destination, *_):
             destination.mkdir()
             return {'/image': (777, 2, 3)}, [('/alias', '/image')], {'/image': (777, 2, 100, 4, 5)}
 

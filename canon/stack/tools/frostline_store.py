@@ -1097,9 +1097,12 @@ def manifest_bytes(home: Path) -> bytes | None:
     return data if len(data) <= MANIFEST_MAX else None
 
 
-def kit_homes(prefix: Path, kits: Path) -> list[Path]:
+def kit_homes(prefix: Path, kits: Path, active_only: bool = False) -> list[Path]:
     """Every kit on this machine that can still launch: the active one, its rollback targets, and every folder of KITS (a retired
-    kit stays there while a process uses it). None of these is a folder an account writes."""
+    kit stays there while a process uses it). None of these is a folder an account writes. active_only: the active one alone, the
+    kit `prefix` leads to (never this tool's own: a rollback runs the tool of the kit it leaves)."""
+    if active_only:
+        return [prefix]
     homes = [kit_dir(), prefix, Path(f"{prefix}.prev")]
     try:
         homes += list(kits.iterdir())
@@ -1108,10 +1111,10 @@ def kit_homes(prefix: Path, kits: Path) -> list[Path]:
     return homes
 
 
-def installed_kits(prefix: Path, kits: Path) -> set[str]:
+def installed_kits(prefix: Path, kits: Path, active_only: bool = False) -> set[str]:
     """The ids (dyld_cache.kit_id) of every kit in kit_homes."""
     ids = set()
-    for home in kit_homes(prefix, kits):
+    for home in kit_homes(prefix, kits, active_only):
         manifest = manifest_bytes(home)
         if manifest is not None:
             ids.add("manifest:" + hashlib.sha256(manifest).hexdigest())
@@ -1199,8 +1202,10 @@ def prune_account(
     kits: set[str],
     stagefd: int,
     dry_run: bool,
+    donor: bool = True,
 ) -> dict[str, object] | None:
-    """One account's published dyld caches; the caller holds the store's lock. None: it has none."""
+    """One account's published dyld caches; the caller holds the store's lock. None: it has none. donor=False: the newest one goes
+    too when no kit of `kits` has admitted any (a machine that needs the room: its next launch runs without a cache)."""
     try:
         dfd = open_chain(own_dir(store, uid) / "protected/dyld", OWNER[0])
     except Unsafe:
@@ -1250,7 +1255,7 @@ def prune_account(
         for name in wanted:
             kept[name] = "an installed kit uses it"
         fresh = [n for n in names if n not in stale]
-        if not wanted and fresh:
+        if donor and not wanted and fresh:
             newest = max(fresh, key=lambda n: os.stat(n, dir_fd=dfd).st_mtime_ns)
             kept[newest] = (
                 "the newest: no installed kit has admitted one yet, and the next launch carries it forward"
@@ -1555,9 +1560,18 @@ def prune_one(
     stagefd: int,
     dry_run: bool,
     accounts: list[dict[str, object]],
+    active_only: bool = False,
 ) -> None:
     """One account's part of prune_published: its caches, then its views; its report joins `accounts`."""
-    report = prune_account(store, uid, state, installed_kits(*layout), stagefd, dry_run)
+    report = prune_account(
+        store,
+        uid,
+        state,
+        installed_kits(*layout, active_only),
+        stagefd,
+        dry_run,
+        donor=not active_only,
+    )
     gone = set(cast("list[str]", (report or {}).get("removed", [])))
     views = prune_views(
         store,
@@ -1586,9 +1600,12 @@ def prune_published(
     prefix: str | None = None,
     kits: str | None = None,
     dry_run: bool = False,
+    active_only: bool = False,
 ) -> dict[str, object]:
     """Every account's published dyld caches (or `only` one's) that no installed kit and no running device uses, and its published
-    views that no installed kit can use and no launch mounts (`views` in its report; count and gb are both together)."""
+    views that no installed kit can use and no launch mounts (`views` in its report; count and gb are both together).
+    active_only, for a machine short of room: also the caches only the kit before uses. Its views stay, so a rollback to it still
+    works; its first phone then starts without a cache, or makes it again."""
     top = Path(f"{store}.a")
     accounts: list[dict[str, object]] = []
     if top.is_dir():
@@ -1614,7 +1631,16 @@ def prune_published(
                     if state is None:
                         continue  # an account that is gone: its folder is the administrator's to delete
                     try:
-                        prune_one(store, uid, state, layout, stagefd, dry_run, accounts)
+                        prune_one(
+                            store,
+                            uid,
+                            state,
+                            layout,
+                            stagefd,
+                            dry_run,
+                            accounts,
+                            active_only,
+                        )
                     except Exception as error:  # noqa: BLE001 - one account's tree never stops the others' prune (SEC-3120 F1)
                         accounts.append(
                             {
@@ -1654,30 +1680,54 @@ def prune(args: argparse.Namespace) -> int:
             states[pwd.getpwnam(args.account).pw_uid] = Path(args.state)
         except (KeyError, TypeError):
             die("--state names the state of --account NAME")
-    try:
-        out = prune_published(
+
+    def run(dry_run: bool) -> dict[str, object]:
+        return prune_published(
             store_dir(args.store),
             args.uid,
             states,
             args.prefix,
             args.kits,
-            args.dry_run,
+            dry_run,
+            args.active_only,
         )
+
+    try:
+        if args.want_free is not None:
+            # nothing goes that does not bring the disk there
+            free = free_bytes(Path(args.state or args.store or "/"))
+            first = run(True)
+            gone = free + float(str(first["gb"])) * 1e9
+            if free >= args.want_free or gone < args.want_free:
+                print(json.dumps(dict(first, count=0, gb=0.0, accounts=[])))
+                return 0
+        out = run(args.dry_run)
     except Unsafe as error:
         die(str(error))
     print(json.dumps(out))
     return 0
 
 
-def ask_to_prune(dry_run: bool) -> dict[str, object] | None:
+def free_bytes(path: Path) -> int:
+    """What the file system of `path`, or of the nearest folder above it that exists, has free for an account."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    vfs = os.statvfs(path)
+    return vfs.f_bavail * vfs.f_frsize
+
+
+def ask_to_prune(dry_run: bool, active_only: bool = False) -> dict[str, object] | None:
     """`frostline gc`'s half, in the account's namespace: its published caches are root's, so the namespace service is asked. None:
-    nothing to say (no namespace on this machine, or the account has published nothing)."""
+    nothing to say (no namespace on this machine, or the account has published nothing). active_only: see prune_published."""
     if not os.path.exists("/etc/frostline/userns.json"):
         return None
     import frostline_nsproto
 
     try:
-        reply = frostline_nsproto.call("store.prune", {"dry_run": dry_run}, timeout=600)
+        asked: dict[str, object] = {"dry_run": dry_run}
+        if active_only:
+            asked["active_only"] = True
+        reply = frostline_nsproto.call("store.prune", asked, timeout=600)
     except (OSError, EOFError, ValueError, frostline_nsproto.ProtocolError) as error:
         return {"error": f"the namespace service did not answer: {error}"}
     if not reply.get("ok"):
@@ -2013,6 +2063,17 @@ def main(argv: list[str]) -> int:
     r.add_argument("--prefix")
     r.add_argument("--kits")
     r.add_argument("--dry-run", action="store_true")
+    r.add_argument(
+        "--active-only",
+        action="store_true",
+        help="also the caches only the kit before the active one uses",
+    )
+    r.add_argument(
+        "--want-free",
+        type=int,
+        metavar="BYTES",
+        help="remove only when the disk holds less than this and what goes brings it there",
+    )
     args = ap.parse_args(argv)
     return {
         "build": build,

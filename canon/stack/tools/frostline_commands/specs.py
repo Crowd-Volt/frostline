@@ -762,7 +762,7 @@ class GcArgs:
         None,
         "--free-to",
         metavar="GB",
-        help="beyond the age rule, also take the oldest of the remaining records until this many GB would be free (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds",
+        help="until this many GB would be free, also take the shared cache of the kit before this one, then beyond the age rule the oldest of the remaining records (never the newest --keep of a folder, a record under 15 minutes old, a pinned or a live run); `records` in the result says what each folder holds",
         convert=float,
     )
 

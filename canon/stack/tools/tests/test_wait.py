@@ -154,7 +154,7 @@ class Cache(unittest.TestCase):
                     {"manifest:" + hashlib.sha256(manifest).hexdigest(): {"key": key}}
                 )
             )
-            cfg = mock.Mock(home=home, protected=home / "protected")
+            cfg = mock.Mock(home=home, state=home, protected=home / "protected")
             with mock.patch.multiple(
                 F,
                 INSTALLED=True,

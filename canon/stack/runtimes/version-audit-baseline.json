@@ -99,6 +99,12 @@
     "digest": "4fdd94878cc58f17abb2db2059838f8ad21150918a3f780c3aefe000f3c9aba2"
    }
   },
+  "canon/stack/tools/frostline_bgbuild.py": {
+   "version": {
+    "count": 1,
+    "digest": "945aa32caf6d2611c8980447c125ebe9a74b3fa30b409489443a776503eb73dd"
+   }
+  },
   "canon/stack/tools/frostline_commands/app_only.py": {
    "offset": {
     "count": 1,
