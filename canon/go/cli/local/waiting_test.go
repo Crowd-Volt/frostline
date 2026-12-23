@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -61,6 +62,61 @@ func TestTheWaitForTheCoreIsSaid(t *testing.T) {
 	if want := "frostline up: waiting for Frostline, the machine was just switched on, 15 s so far\n" +
 		"frostline up: waiting for Frostline, the machine was just switched on, 25 s so far\n"; plain.String() != want {
 		t.Fatalf("not a terminal: %q\nwant %q", plain.String(), want)
+	}
+}
+
+// An update and a boot at once: the update's sentence gave the reason, so the boot is not named as a second one.
+func TestOneReasonIsEnough(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(1_800_000_000, 0)
+	update := []byte("Frostline is updating\n")
+	for name, tc := range map[string]struct {
+		want string
+		tty  bool
+	}{
+		"terminal": {"\r\x1b[K  ⠙ Waiting for Frostline, " + bootReason + " · 2 s\r\x1b[KFrostline is updating\n" +
+			"\r\x1b[K  ⠹ Waiting for Frostline · 17 s\r\x1b[K  Frostline took 17 s to answer\n", true},
+		"not a terminal": {"Frostline is updating\nfrostline up: waiting for Frostline, 17 s so far\n", false},
+	} {
+		var out strings.Builder
+		w := &coreWait{begun: t0, w: &out, tty: tc.tty}
+		w.booted.Store(true)
+		w.look(t0.Add(2 * time.Second))
+		if n, err := w.Write(update); n != len(update) || err != nil {
+			t.Fatalf("%s: wrote %d, %v", name, n, err)
+		}
+		w.look(t0.Add(17 * time.Second))
+		w.done(t0.Add(17*time.Second), true)
+		if out.String() != tc.want {
+			t.Errorf("%s: %q\nwant %q", name, out.String(), tc.want)
+		}
+	}
+}
+
+// Who asks for JSON gets no drawing, on a terminal too: whole lines, the first after a while.
+func TestJSONIsNotDrawnOver(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	synctest.Test(t, func(t *testing.T) { // the 26 s take no time
+		seen, asked := &screen{}, 0
+		client := Client{
+			Socket:    filepath.Join(folder, "absent.sock"),
+			Wake:      func(ctx context.Context) error { return sampler.Pause(ctx, 26*time.Second) },
+			AfterBoot: func(context.Context) bool { asked++; return true },
+		}
+		_, _ = client.Call(t.Context(), &wire.Call{Verb: "up", Output: wire.OutputJSON, TTY: wire.TTY{Stderr: true}}, nil, Streams{Stderr: seen}, nil, nil) //nolint:errcheck // only what it says counts here
+		want := "frostline up: waiting for Frostline, " + bootReason + ", 15 s so far\nfrostline up: waiting for Frostline, " + bootReason + ", 25 s so far\n"
+		if seen.String() != want || asked != 1 {
+			t.Fatalf("on the screen: %q\nwant %q; systemd was asked %d times", seen.String(), want, asked)
+		}
+	})
+}
+
+// The front's own client has somebody to ask, and this machine says how long it is up.
+func TestTheFrontCanNameTheBoot(t *testing.T) {
+	t.Parallel()
+	if DefaultClient().AfterBoot == nil || runtime.GOOS == "linux" && machineUp() <= 0 {
+		t.Fatalf("the boot can never be named: the machine is up %s", machineUp())
 	}
 }
 
@@ -203,6 +259,28 @@ func TestTheBootIsTheReasonOnlyForTheFirstStart(t *testing.T) {
 		if got := firstStart(t.Context(), tc.up); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// An `up` beside an update: the sentence about it is on a line of its own, and the wait's line goes on after it.
+func TestTheUpdateIsSaidOnAClearLine(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	lock := filepath.Join(folder, "core-switch.lock")
+	seen := &screen{}
+	call := &wire.Call{Verb: "up", TTY: wire.TTY{Stderr: true}}
+	ctx, cancel := context.WithTimeout(t.Context(), waitShown+5*waitDraw)
+	defer cancel()
+	client := Client{Socket: filepath.Join(folder, "absent.sock"), Switch: lock, Wake: func(ctx context.Context) error {
+		if err := sampler.Pause(ctx, waitShown+2*waitDraw); err != nil { // slow enough that the wait's line is there first
+			return err
+		}
+		return os.WriteFile(lock, nil, 0o600) // the installer takes the lock while the call waits: a lock that is there already is seen before the line
+	}}
+	_, _ = client.Call(ctx, call, nil, Streams{Stderr: seen}, nil, nil) //nolint:errcheck // only what it says counts here
+	before, after, said := strings.Cut(seen.String(), "\r\x1b[Kfrostline: Frostline is updating, the new kit is going in; this goes on by itself after it, usually within 20 s\n\r\x1b[K")
+	if !said || !strings.Contains(before, "Waiting for Frostline · ") || !strings.Contains(after, "Waiting for Frostline · ") {
+		t.Fatalf("on the screen: %q", seen.String())
 	}
 }
 

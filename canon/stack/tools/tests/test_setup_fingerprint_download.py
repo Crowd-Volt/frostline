@@ -478,8 +478,8 @@ class TheRoutes(unittest.TestCase):
         )  # the stream path records its check here
         self.enterContext(mock.patch.object(S, "need"))
 
-    def sealed(self, prov: dict) -> None:
-        layer = self.fx.cache / "runtimes/key"
+    def sealed(self, prov: dict, folder: str = "key") -> None:
+        layer = self.fx.cache / "runtimes" / folder
         self.assertEqual(
             prov["route"],
             "downloaded, extracted with 7-Zip, verified by fingerprint "
@@ -520,6 +520,31 @@ class TheRoutes(unittest.TestCase):
         ):
             prov = S.run_setup(args(self.fx.cache, self.blp))
         self.sealed(prov)
+
+    def test_a_runtime_with_apples_folder_names(self) -> None:
+        folder = "key.simruntime/Contents/Resources"
+        self.enterContext(mock.patch.dict(S.LAYERS, key=folder))
+        self.addCleanup(os.umask, os.umask(0o002))  # a user's own group may write
+        for again in (False, True):  # the second one replaces the first
+            work = self.fx.work()
+            work.state.update(key="key", stage="extract")
+            work.save()
+            shutil.copy(self.fx.dmg, work.dir / "runtime.dmg")
+            with mock.patch.object(F, "apple_ctx"):
+                prov = S.run_setup(args(self.fx.cache, self.blp))
+            self.sealed(prov, folder)
+            runtimes = self.fx.cache / "runtimes"
+            self.assertEqual(prov["path"], str(runtimes / folder))
+            kept = {p.name for p in runtimes.iterdir()} - {"key.setup-logs"}
+            self.assertEqual(kept, {"key.setup.json", "key.simruntime"}, again)
+            for d in (runtimes / folder, *(runtimes / folder).parents[:2]):
+                self.assertFalse(d.stat().st_mode & 0o022, d)
+            (runtimes / "key.simruntime").chmod(0o775)  # the next setup closes it again
+        self.assertTrue(
+            S.already_set_up(self.fx.cache, "key", row(self.fx.pin), S.Quiet())[
+                "already"
+            ]
+        )
 
     def test_a_mismatch_installs_nothing_on_either_path(self) -> None:
         (self.fx.source / "usr/share/empty/late").write_text(

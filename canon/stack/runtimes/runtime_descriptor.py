@@ -323,6 +323,19 @@ def validate_descriptor(d: dict) -> list[str]:
             v = dyld.get(field)
             if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
                 p.append('dyld_cache.%s: expected a list of non-empty strings' % field)
+        if dyld.get('mode') == 'required':   # the runtime's own cache: a launch maps this one and no other
+            _need(p, 'dyld_cache.cache_stem', dyld.get('cache_stem'))
+            if not isinstance(dyld.get('uuid'), str) or not re.fullmatch(r'[0-9a-f]{32}', dyld['uuid']):
+                p.append('dyld_cache.uuid: expected 32 lowercase hex chars (a runtime that brings its own cache pins it)')
+        elif 'uuid' in dyld:
+            p.append('dyld_cache.uuid: only a runtime that brings its own cache pins one (mode required)')
+        caps = d.get('capabilities') if isinstance(d.get('capabilities'), dict) else {}
+        cached_only = caps.get('libdyld_in_prebuilt_cache_only')
+        cached_only = bool(cached_only.get('value')) if isinstance(cached_only, dict) else False
+        if cached_only != (dyld.get('mode') == 'required'):
+            p.append('dyld_cache.mode: %r, but capabilities.libdyld_in_prebuilt_cache_only is %s: a runtime whose libraries exist '
+                     'only in its own cache cannot start without it, and only such a runtime requires one'
+                     % (dyld.get('mode'), str(cached_only).lower()))
 
     daemons = d.get('daemons')
     if not isinstance(daemons, dict):
@@ -673,6 +686,30 @@ def setup_row(d: dict) -> dict:
         row['apfs_layout'] = apfs['path']
         row['apfs_layout_sha256'] = apfs['sha256']
     return row
+
+
+def own_cache(d: dict) -> dict[str, str] | None:
+    """The library cache this runtime brings itself, or None. Its libraries exist nowhere else (``dyld_cache.mode`` required), so every
+    process of a launch maps this cache, and a launch without it is refused. ``directory`` is below RuntimeRoot; ``uuid`` is the one
+    in the header of ``directory/stem``."""
+    dyld = d['dyld_cache']
+    if dyld['mode'] != 'required':
+        return None
+    return {'directory': dyld['root_relative'], 'stem': dyld['cache_stem'], 'uuid': dyld['uuid']}
+
+
+def layer_path(d: dict) -> str:
+    """Where the sealed runtime lies below cache/runtimes: in the folder of its setup key, or, when its libraries exist only in Apple's
+    prebuilt cache, in KEY.simruntime/Contents/Resources as on a Mac. Such a runtime's dyld looks a program up in the cache for a
+    path only when it holds the words "simruntime/Contents/Resources/RuntimeRoot". Without them NSBundle finds no program of the
+    bundles that are a folder with an Info.plist: 69 accessibility bundles of iOS 27.2, and no SwiftUI app can be read or tapped."""
+    key = d['runtime']['cache_key']
+    return key + '.simruntime/Contents/Resources' if own_cache(d) else key
+
+
+def layer_paths() -> dict[str, str]:
+    """``{setup key: layer_path}`` for every descriptor."""
+    return {d['runtime']['cache_key']: layer_path(d) for d in all_descriptors()}
 
 
 def all_descriptors() -> list[dict]:

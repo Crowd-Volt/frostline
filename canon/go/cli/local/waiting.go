@@ -33,15 +33,18 @@ type coreWait struct {
 	w           io.Writer
 	ask         func() // asks once, beside the line, if the boot is the reason
 	frame       int
+	mu          sync.Mutex // the line is drawn by the ticker, and cleared by a sentence that goes before it
 	booted      atomic.Bool
 	tty, drawn  bool
+	told        bool // another sentence gave the reason: the boot is none beside it
 }
 
-// sayWaiting tells the caller of an `up`, on its stderr, that it waits for the core, until the returned func is called with
-// whether the core answered; a second call of that does nothing.
-func (c Client) sayWaiting(ctx context.Context, call *wire.Call, stderr io.Writer) (stop func(answered bool)) {
+// sayWaiting tells the caller of an `up`, on its stderr, that it waits for the core, until stop is called with whether the
+// core answered; a second call of that does nothing. Another sentence for the caller meanwhile goes to said: it is printed on a
+// clear line, and the wait's comes after it.
+func (c Client) sayWaiting(ctx context.Context, call *wire.Call, stderr io.Writer) (said io.Writer, stop func(answered bool)) {
 	if call.Verb != "up" || stderr == nil || call.Env["FROSTLINE_NO_PROGRESS"] != "" {
-		return func(bool) {}
+		return stderr, func(bool) {}
 	}
 	wait := &coreWait{begun: time.Now(), w: stderr, tty: call.TTY.Stderr && call.Output != wire.OutputJSON}
 	ctx, end := context.WithCancel(ctx)
@@ -51,7 +54,7 @@ func (c Client) sayWaiting(ctx context.Context, call *wire.Call, stderr io.Write
 	}
 	running.Go(func() { sampler.Heartbeat(ctx, sampler.Progress, waitDraw, func() { wait.look(time.Now()) }) })
 	var once sync.Once
-	return func(answered bool) {
+	return wait, func(answered bool) {
 		once.Do(func() {
 			end()
 			running.Wait()
@@ -60,7 +63,20 @@ func (c Client) sayWaiting(ctx context.Context, call *wire.Call, stderr io.Write
 	}
 }
 
+// Write prints a sentence of the call's own on a clear line.
+func (c *coreWait) Write(sentence []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.told = true
+	if c.drawn {
+		_, _ = fmt.Fprint(c.w, "\r\x1b[K")
+	}
+	return c.w.Write(sentence)
+}
+
 func (c *coreWait) look(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	elapsed := now.Sub(c.begun)
 	if elapsed < waitShown {
 		return
@@ -69,7 +85,7 @@ func (c *coreWait) look(now time.Time) {
 		c.ask()
 	}
 	why := ""
-	if c.booted.Load() {
+	if c.booted.Load() && !c.told {
 		why = ", " + bootReason
 	}
 	if c.tty {
@@ -95,7 +111,7 @@ func (c *coreWait) done(now time.Time, answered bool) {
 	_, _ = fmt.Fprint(c.w, "\r\x1b[K")
 	if waited := now.Sub(c.begun); answered && waited >= waitTold {
 		why := ""
-		if c.booted.Load() {
+		if c.booted.Load() && !c.told {
 			why = ": " + bootReason
 		}
 		_, _ = fmt.Fprintf(c.w, "  Frostline took %s to answer%s\n", status.HumanTime(waited.Seconds()), why)
