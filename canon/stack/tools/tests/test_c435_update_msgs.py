@@ -150,6 +150,18 @@ class OlderKit(Fixture):
             FU.installed_update(args(src=str(tar)), self.home)
         self.assertIn('the previous kit is in %s' % self.prev, str(e.exception))
 
+    def test_an_installer_that_refuses_before_the_switch_names_no_way_back(self) -> None:
+        make_home(self.prev, 'b' * 64, release='canon 4.33')   # a kit to go back to is there, and going back would mend nothing
+        (self.prev / 'stack/tools').mkdir()
+        (self.prev / 'stack/tools/frostline_nsd.py').write_text('#\n')
+        tar = make_tar(self.tmp / 'new.tar', 'c' * 64, NEW_INSTALLER, release='canon 4.35')
+        self.rc = 1
+        with self.assertRaises(FU.UpdateError) as e:
+            FU.installed_update(args(src=str(tar)), self.home)
+        self.assertIn('nothing was switched', str(e.exception))
+        self.assertNotIn('previous kit', str(e.exception))
+        self.assertNotIn('--rollback', e.exception.next)
+
     def test_an_update_from_a_clones_kit_that_breaks_off_names_the_way_back(self) -> None:
         # the previous kit was the release before, and stays it (install.sh, no_release): only the active one is another
         make_home(self.prev, 'b' * 64, release='canon 4.34')

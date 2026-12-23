@@ -335,6 +335,13 @@ ctypes.CDLL = lambda *a, **k: Libc()
         run("prune", self.prefix, self.kits, "0", str(ME))
         self.assertEqual(sorted(os.listdir(self.kits)), ["release-2"])
 
+    def test_a_trials_clean_up_does_not_keep_what_is_left_of_a_release(self) -> None:
+        self.install("release-1", "r")
+        self.install("clone-1", "c")
+        (self.trial("clone-1").parent / "release-1/stack/tools/marker").unlink()
+        run("prune", self.prefix, self.kits, "0", str(ME))
+        self.assertEqual([k for k in os.listdir(self.kits) if k != "prev"], ["clone-1"])
+
     def test_the_way_back_from_a_clone_leaves_the_clone_to_return_to(self) -> None:
         self.install("release-1", "r")
         self.install("clone-1", "c")
