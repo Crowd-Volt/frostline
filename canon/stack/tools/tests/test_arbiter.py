@@ -108,7 +108,9 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
                     ("BOOST_DIR", os.path.join(d, "boost")),
                     ("PRESSURE_DIR", os.path.join(d, "pressure")),
                     ("TEAM_SYNC_DUE", os.path.join(d, "team-sync.json")),
+                    ("TEAM_SYNC_KIT", os.path.join(d, "team-sync.kit")),
                     ("TEAM_SYNC_LOCK", os.path.join(d, "team-sync.lock")),
+                    ("SWITCH_LOCK", os.path.join(d, "core-switch.lock")),
                 ):
                     more.enter_context(mock.patch.object(ARB, name, value))
                 more.enter_context(
@@ -4153,6 +4155,9 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
     the account for idle. Such a member's restart now waits for them (deferred), and the tick restarts it when they end, or when
     it has waited TEAM_SYNC_WAIT_S."""
 
+    failed = 1  # what `is-failed` answers: 1, the member's socket is well
+    hangs = ""  # the word of a member's systemctl that does not answer
+
     def sync(
         self, d: str, now: float | None = None
     ) -> tuple[dict[str, Any] | list[str], list[str]]:
@@ -4161,7 +4166,10 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
 
         def fake(argv: list[str], timeout: float = 0) -> mock.Mock:
             calls.append(" ".join(argv))
-            return mock.Mock(returncode=0, stdout="", stderr="")
+            if self.hangs and self.hangs in argv:
+                raise N.Refused("it did not answer")
+            code = self.failed if "is-failed" in argv else 0
+            return mock.Mock(returncode=code, stdout="", stderr="")
 
         with (
             mock.patch.object(ARB, "root_run", side_effect=fake),
@@ -4230,6 +4238,76 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             reply, calls = self.sync(d, now=since + 60)
             self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
         self.assertEqual((reply, self.restarted(calls)), ([MYNAME], True))
+
+    def test_a_socket_that_failed_under_the_installers_lock_listens_again(self) -> None:
+        """a command typed while the lock was there woke a core that may not start. Also with a device up, or work of its own"""
+        start = "systemctl --user start frostline-core.socket"
+        for failed, device in ((0, "d1"), (0, "bgcache"), (0, ""), (1, "")):
+            with (
+                self.subTest(failed=failed, device=device),
+                box(doc({MYNAME: member(slots=6)})) as d,
+            ):
+                if device:
+                    running(d, ME, device, member=MYNAME)
+                self.failed = failed
+                _, calls = self.sync(d)
+                self.assertEqual(any(start in c for c in calls), failed == 0, calls)
+                order = [c.split("--user ")[-1].split()[0] for c in calls]
+                self.assertLess(order.index("daemon-reload"), order.index("is-failed"))
+
+    def test_a_manager_that_hangs_does_not_end_the_sync_of_the_others(self) -> None:
+        for kit in (N.KIT, "/kits/before"):
+            with (
+                self.subTest(kit),
+                box(doc({MYNAME: member(slots=6)})) as d,
+                self.of_kit(kit),
+            ):
+                running(d, ME, "d1", member=MYNAME)
+                self.hangs = "daemon-reload"
+                reply, _ = self.sync(d)
+                assert isinstance(reply, dict)
+                self.assertEqual(reply["skipped"], [MYNAME])
+
+    def test_the_tick_leaves_a_member_who_waits_alone_while_the_next_kit_goes_in(
+        self,
+    ) -> None:
+        """12-23: the installer had started the new kit's service under its lock; the tick found the member waiting from the update
+        before and restarted the core, which could not start"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            due = Path(ARB.TEAM_SYNC_DUE).read_text()
+            with mock.patch.object(N, "KIT", "/kits/next"), self.of_kit("/kits/now"):
+                Path(ARB.SWITCH_LOCK).touch()
+                self.assertEqual(self.sync(d, now=since + 30), ([], []))
+                os.unlink(ARB.SWITCH_LOCK)  # its self-test has not run yet
+                self.assertEqual(self.sync(d, now=since + 60), ([], []))
+                self.assertEqual(Path(ARB.TEAM_SYNC_DUE).read_text(), due)
+                reply, calls = self.sync(d)  # the installer's own sync
+            assert isinstance(reply, dict)
+            self.assertEqual(reply["restarted"], [MYNAME])
+            self.assertTrue(self.restarted(calls), calls)
+
+    def test_the_tick_waits_for_the_lock_of_an_install_of_the_same_kit(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            os.unlink(os.path.join(d, "slots", str(ME), "bgcache"))
+            Path(ARB.SWITCH_LOCK).touch()
+            self.assertEqual(self.sync(d, now=since + 30), ([], []))
+            os.unlink(ARB.SWITCH_LOCK)
+            self.assertEqual(self.sync(d, now=since + 60)[0], [MYNAME])
+
+    def test_a_list_from_a_kit_that_did_not_say_whose_it_is_waits_for_the_installer(
+        self,
+    ) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            os.unlink(ARB.TEAM_SYNC_KIT)
+            self.assertEqual(
+                self.sync(d, now=since + 2 * ARB.TEAM_SYNC_WAIT_S), ([], [])
+            )
 
     def test_a_core_of_this_kit_keeps_its_units_while_a_device_is_up(self) -> None:
         with box(doc({MYNAME: member(slots=6)})) as d, self.of_kit(N.KIT):
@@ -4357,6 +4435,7 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
         for since in ("Infinity", time.time() + 3600, "NaN", "soon"):
             with box(doc({MYNAME: member(slots=6)})) as d:
                 running(d, ME, "bgcache", member=MYNAME)
+                Path(ARB.TEAM_SYNC_KIT).write_text(N.KIT)
                 Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps({str(ME): since}))
                 reply, calls = self.sync(d, now=time.time())
             self.assertEqual(reply, [MYNAME], since)
@@ -4366,6 +4445,7 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
     def test_a_record_that_cannot_be_read_restarts_every_member_now(self) -> None:
         with box(doc({MYNAME: member(slots=6)})) as d:
             running(d, ME, "bgcache", member=MYNAME)
+            Path(ARB.TEAM_SYNC_KIT).write_text(N.KIT)
             Path(ARB.TEAM_SYNC_DUE).write_text("{not json")
             reply, calls = self.sync(d, now=time.time())
             self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))

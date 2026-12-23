@@ -62,7 +62,9 @@ TEAM_LOCK = os.path.join(proto.RUN_DIR, "team.lock")
 # A member whose sync waits for its own jobs to end ({uid: when it began to wait}), and the lock a sync and the tick that finishes
 # a waiting one hold: a core restart ended a member's shared-cache build (lab 7, 12-14: users-check found no cache)
 TEAM_SYNC_DUE = os.path.join(proto.RUN_DIR, "team-sync.json")
+TEAM_SYNC_KIT = os.path.join(proto.RUN_DIR, "team-sync.kit")  # whose sync wrote it
 TEAM_SYNC_LOCK = os.path.join(proto.RUN_DIR, "team-sync.lock")
+SWITCH_LOCK = "/etc/frostline/core-switch.lock"  # install.sh CORE_HOLD_SH: no core starts under it
 TEAM_SYNC_WAIT_S = 1800  # the longest a member's restart waits for its jobs (a build's lease lasts at most 30 minutes)
 BOOST_DIR = os.path.join(
     proto.RUN_DIR, "boost"
@@ -3214,9 +3216,12 @@ def op_team_sync(
 
 def team_sync_waiting(now: float | None = None) -> list[str]:
     """The service's tick: each member whose sync waits (TEAM_SYNC_DUE) is synced again, so its core restarts once its own jobs end,
-    or when it has waited TEAM_SYNC_WAIT_S. Nothing while a sync runs: that sync does it. Returns the members restarted."""
+    or when it has waited TEAM_SYNC_WAIT_S. Nothing while a sync runs: that sync does it. Nor while a kit goes in: a core stopped
+    under the installer's lock does not start again, and its socket fails (MEASURED 12-23: a second update found a member waiting from
+    the first, who then had no core); and once the lock is gone, a list written for another kit is left to the
+    installer's own sync, which comes after the self-test. Returns the members restarted."""
     with locked(TEAM_SYNC_LOCK, wait=False) as free:
-        due = _sync_due() if free else {}
+        due = _sync_due() if free and not _kit_goes_in() else {}
         names = (
             {e["uid"]: n for n, e in ((load_team() or {}).get("members") or {}).items()}
             if due
@@ -3230,6 +3235,15 @@ def team_sync_waiting(now: float | None = None) -> list[str]:
             )
             == "restarted"
         ]
+
+
+def _kit_goes_in() -> bool:
+    try:
+        with open(TEAM_SYNC_KIT) as f:
+            ours = f.read() == N.KIT
+    except OSError:
+        ours = False  # none: a kit from before this file wrote the list
+    return not ours or os.path.lexists(SWITCH_LOCK)
 
 
 def _sync_due() -> dict[int, float]:
@@ -3273,6 +3287,8 @@ def sync_member(name: str, uid: int, now: float, since: float | None) -> str:
     else:
         due.pop(uid, None)
     if due:  # root's alone, as the build lease is: who was building at an update is no member's to read
+        with open(TEAM_SYNC_KIT, "w") as f:
+            f.write(N.KIT)
         tmp = f"{TEAM_SYNC_DUE}.new"
         fd = os.open(
             tmp,
@@ -3359,15 +3375,22 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
         pass  # a systemctl that hangs is logged by root_run; the next sync tries again
     if not os.path.exists(f"/run/user/{pw.pw_uid}/bus"):
         return "skipped"  # no manager running: its units start with its next login (its view is made already)
+    # Whatever is decided below. The manager still knows the unit of the kit before: a core that ends on its own, or that the person
+    # restarts, would start from that kit, which the namespace service refuses, and after five tries no core is left. And a command
+    # typed while the installer held its lock woke a core that may not start: systemd gives the socket up. The next `frostline` typed on
+    # this machine starts it again, a laptop's call does not (all MEASURED 12-23, but the laptop)
+    try:
+        systemctl_user(pw, "daemon-reload", timeout=30)
+        core = ("frostline-core.service", "frostline-core.socket")
+        if systemctl_user(pw, "is-failed", "--quiet", core[1]).returncode == 0:
+            _say(f"{name}'s core socket had failed: it listens again")
+            systemctl_user(pw, "reset-failed", *core)
+            systemctl_user(pw, "start", core[1])
+    except N.Refused:
+        return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
     if counts(uid)[0]:
         if old:  # it started while the installer worked; left alone, this core would refuse every later `up`
             _say(f"{name}'s core runs another kit: it restarts when its devices end")
-            # The manager still knows the unit of the kit before. A core that ends before its devices do, or that the person restarts,
-            # would start from that kit, which the namespace service refuses, and after five tries no core is left (MEASURED 12-23)
-            try:
-                systemctl_user(pw, "daemon-reload", timeout=30)
-            except N.Refused:
-                pass
             return "deferred"
         if since is not None:
             _say(
@@ -3381,7 +3404,6 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
     if since is not None:
         _say(f"{name}'s core restarts after {now - since:.0f} s")
     try:
-        systemctl_user(pw, "daemon-reload", timeout=30)
         systemctl_user(pw, "enable", "--now", CLEANUP_TIMER, timeout=60)
         systemctl_user(
             pw,
@@ -3396,7 +3418,7 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
             pw
         )  # the new kit's views and shared cache, built by the member's own account in the background
     except N.Refused:
-        return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
+        return "skipped"  # as above
     return "restarted"
 
 
