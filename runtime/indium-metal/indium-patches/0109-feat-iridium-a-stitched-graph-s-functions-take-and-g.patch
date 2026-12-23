@@ -14,12 +14,12 @@ memory is copied for each function that takes one, since the function may write 
 counted the same way. Two modules name one struct twice; only the members have to agree.
 ---
  private-include/iridium/dynamic-llvm.hpp      |   6 +-
- src/iridium/air.cpp                           | 264 +++++++++++++++---
+ src/iridium/air.cpp                           | 274 +++++++++++++++---
  test/linked-functions/README.md               |   9 +-
- test/linked-functions/linked-functions.cpp    |  49 +++-
+ test/linked-functions/linked-functions.cpp    |  61 +++-
  .../shadersrc/linked-functions-makes.ll       |  60 ++++
- .../shadersrc/linked-functions-structs.ll     | 140 ++++++++++
- 6 files changed, 488 insertions(+), 40 deletions(-)
+ .../shadersrc/linked-functions-structs.ll     | 140 +++++++++
+ 6 files changed, 510 insertions(+), 40 deletions(-)
  create mode 100644 test/linked-functions/shadersrc/linked-functions-makes.ll
  create mode 100644 test/linked-functions/shadersrc/linked-functions-structs.ll
 
@@ -41,10 +41,10 @@ index 88ef148..2731dbf 100644
  		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
  			extern DynamicFunction<decltype(_name)> _name;
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index c8ee2de..991e4f3 100644
+index 0acc69d..52619dc 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
-@@ -1201,8 +1201,131 @@ static std::string typeText(LLVMTypeRef type) {
+@@ -1203,8 +1203,131 @@ static std::string typeText(LLVMTypeRef type) {
  	return out;
  }
  
@@ -178,15 +178,15 @@ index c8ee2de..991e4f3 100644
  	const std::string& symbol = function.symbol.empty() ? function.name : function.symbol;
  	auto other = parseBitcodeModule(function.bitcode, function.name.c_str());
  	auto definition = DynamicLLVM::LLVMGetNamedFunction(other, symbol.c_str());
-@@ -1211,6 +1334,7 @@ static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::Link
+@@ -1213,6 +1336,7 @@ static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::Link
  		throw std::runtime_error("linked function " + function.name + ": its bitcode defines no function " + symbol);
  	}
  	DynamicLLVM::LLVMSetValueName2(definition, as.data(), as.size());
 +	if (arguments) *arguments = stitchedArguments(other, definition);
  	// Indium 0107: the function was made with constants of its own (newFunctionWithName:constantValues:), which its module declares
  	// like a stage function's
- 	specializeFunctionConstants(other, definition, &function.constants);
-@@ -1239,66 +1363,140 @@ static void stitchFunction(LLVMModuleRef module, LLVMValueRef declaration, const
+ 	specializeFunctionConstants(other, definition, &function.constants, true);
+@@ -1241,66 +1365,150 @@ static void stitchFunction(LLVMModuleRef module, LLVMValueRef declaration, const
  	const std::string name(declared, length), what = "stitched function " + stitched.name;
  	auto context = DynamicLLVM::LLVMGetModuleContext(module);
  	// each function the nodes call, linked once under a name of its own
@@ -202,7 +202,7 @@ index c8ee2de..991e4f3 100644
 +		auto& callee = callees[node.function];
 +		callee.function = linkFunctionModule(module, *source, name + ".stitched." + node.function, &callee.arguments);
 +		callee.result = resultParameterType(callee.function);
- 	}
++	}
 +	// where the graph's arguments are among the declaration's parameters: as many each as the functions that take them say
 +	std::vector<unsigned> width, uses;
 +	for (auto& node: stitched.nodes) {
@@ -227,7 +227,17 @@ index c8ee2de..991e4f3 100644
 +	const bool outputInMemory = returnsNothing && stitched.output >= 0 && size_t(stitched.output) < stitched.nodes.size() &&
 +		callees[stitched.nodes[size_t(stitched.output)].function].result;
 +	std::vector<unsigned> firstParameter(width.size());
-+	for (size_t k = 0, at = outputInMemory ? 1 : 0; k < width.size(); at += width[k++]) firstParameter[k] = unsigned(at);
++	size_t taken = outputInMemory ? 1 : 0;
++	for (size_t k = 0; k < width.size(); taken += width[k++]) firstParameter[k] = unsigned(taken);
++	// an argument that no node takes says nothing of its parameters. One is assumed; a small struct has more, and then the arguments
++	// behind it are read from the wrong parameters. The caller may as well have arguments at its end that the graph does not name
++	// (RenderBox's effects do), so this is said and not refused.
++	for (size_t k = 0; k < width.size() && taken < DynamicLLVM::LLVMCountParams(declaration); ++k) {
++		if (uses[k] || DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetParam(declaration, firstParameter[k]))) == LLVMPointerTypeKind) continue;
++		fprintf(stderr, "Iridium: %s: no node takes argument %zu; read as one parameter, and %zu of the caller's are left: if it is a struct, the arguments behind it are wrong\n",
++			what.c_str(), k, size_t(DynamicLLVM::LLVMCountParams(declaration)) - taken);
++		break;
+ 	}
  	auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
  	DynamicLLVM::LLVMPositionBuilderAtEnd(builder, DynamicLLVM::LLVMAppendBasicBlockInContext(context, declaration, ""));
  	const unsigned arguments = DynamicLLVM::LLVMCountParams(declaration);
@@ -383,7 +393,7 @@ index e6bacb7..bd9d947 100644
  
      INDIUM_BUILD=... sh test/run-air-tests.sh linked-functions
 diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
-index fdd32fd..976622a 100644
+index a6c5cf2..3ec81d6 100644
 --- a/test/linked-functions/linked-functions.cpp
 +++ b/test/linked-functions/linked-functions.cpp
 @@ -11,13 +11,17 @@
@@ -436,7 +446,7 @@ index fdd32fd..976622a 100644
  			std::printf("FAIL a library does not load\n");
  			++failures;
  		} else {
-@@ -159,6 +167,34 @@ int main(int, char** argv) {
+@@ -183,6 +191,34 @@ int main(int, char** argv) {
  			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { stitched }), "stitched function",
  				[](float x, float t) { return x * 2.0f + t; });
  
@@ -471,7 +481,7 @@ index fdd32fd..976622a 100644
  			auto state = [](uint32_t y) {
  				const uint32_t words[4] = { 1, y, 0, 0 };
  				Indium::FunctionConstantValue c;
-@@ -190,6 +226,11 @@ int main(int, char** argv) {
+@@ -214,6 +250,23 @@ int main(int, char** argv) {
  			bool refused = !library->newFunction("call_linked", {}, { bad });
  			std::printf("%s malformed stitched graph refused\n", refused ? "PASS" : "FAIL");
  			failures += !refused;
@@ -480,6 +490,18 @@ index fdd32fd..976622a 100644
 +			bool kinds = !library->newFunction("call_linked", {}, { mixed });
 +			std::printf("%s a struct where a number belongs refused\n", kinds ? "PASS" : "FAIL");
 +			failures += !kinds;
++			auto shared = make;   // argument 0 is the caller's own struct here, and value_of writes to it
++			shared.functions = { libraryFunction(*structs, "value_of", "value_of") };
++			shared.nodes = { { "value_of", { -1 }, {} }, { "value_of", { -1 }, {} } };
++			bool copies = !makes->newFunction("call_make", {}, { shared, turn });
++			std::printf("%s one struct for two nodes that may write to it refused\n", copies ? "PASS" : "FAIL");
++			failures += !copies;
++			auto forms = make;   // argument 1 is a struct of two numbers for widen, and one number for twice
++			forms.functions.push_back(libraryFunction(*effects, "twice", "twice"));
++			forms.nodes.push_back({ "twice", { -2 }, {} });
++			bool two = !makes->newFunction("call_make", {}, { forms, turn });
++			std::printf("%s an argument that is a struct for one node and a number for another refused\n", two ? "PASS" : "FAIL");
++			failures += !two;
  		}
  		keepPollingDevice = false;
  		device->wakeupEventLoop();
