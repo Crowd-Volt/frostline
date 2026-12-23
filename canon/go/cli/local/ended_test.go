@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 // did not end with an error, and an update, keep their own words.
 func TestACallSaysWhyTheCoreEnded(t *testing.T) {
 	const why = "open state store: the disk is full"
+	folders, n := t.TempDir(), 0 // a subtest's own has its name in it, too long for a socket's path
 	for name, c := range map[string]struct {
 		ended          func(context.Context) string
 		want           string
@@ -29,8 +31,12 @@ func TestACallSaysWhyTheCoreEnded(t *testing.T) {
 		"nobody listens, nobody to ask":  {want: "connect to Frostline core"},
 		"an update cut it, that is told": {ended: func(context.Context) string { return why }, listen: true, update: true, want: "an update of Frostline cut this command off"},
 	} {
+		n++
 		t.Run(name, func(t *testing.T) {
-			folder := t.TempDir()
+			folder := filepath.Join(folders, strconv.Itoa(n))
+			if err := os.Mkdir(folder, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
 			if c.listen {
 				listener, err := listenTestSocket(t.Context(), socket)

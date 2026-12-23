@@ -125,6 +125,7 @@ func TestStopWaitsForTheLook(t *testing.T) {
 // says nothing of the kind.
 func TestAWaitingCallSaysWhyTheCoreFails(t *testing.T) {
 	const long = failLook + failLook/3
+	folder := t.TempDir() // a subtest's own has its name in it, too long for a socket's path
 	for name, c := range map[string]struct {
 		want        string
 		after, busy time.Duration
@@ -134,16 +135,15 @@ func TestAWaitingCallSaysWhyTheCoreFails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := screenOfACall(t, c.after, c.busy); got != c.want {
+			if got := screenOfACall(t, filepath.Join(folder, name[4:8]), c.after, c.busy); got != c.want {
 				t.Errorf("on the screen: %q, want %q", got, c.want)
 			}
 		})
 	}
 }
 
-func screenOfACall(t *testing.T, after, busy time.Duration) string {
+func screenOfACall(t *testing.T, socket string, after, busy time.Duration) string {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "core.sock")
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
 	if err != nil {
 		t.Fatal(err)
