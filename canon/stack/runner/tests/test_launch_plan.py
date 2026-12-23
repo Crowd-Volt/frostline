@@ -25,9 +25,11 @@ import fake_runtime as F   # noqa: E402
 GOLDEN = Path(__file__).resolve().parent / 'fixtures/launch-plan-26.5.json'
 UNIT = 'ios-linux-app-h85-I-20261203T061636Z-f1b97d'
 DEFAULT = 'ios-26.5-23F77-arm64'
-DERIVED = ('runtime', 'runtime-transfer', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car')
+DERIVED = ('runtime', 'runtime-transfer', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car',
+           'additions-xct')
 # what `frostline up` and `frostline test` ask for: a plain launch, a device with an app's saved data, the switches that choose files
-CASES = {'plain': '', 'device': 'device+services+webkit', 'no-cache': 'nodyldcache+nolc', 'dark-scale-1': 'uisdark+screenscale.1+lang.de'}
+CASES = {'plain': '', 'device': 'device+services+webkit', 'no-cache': 'nodyldcache+nolc', 'dark-scale-1': 'uisdark+screenscale.1+lang.de',
+         'ui-test': ''}   # `frostline test` of a UI test: the staged app is Xcode's runner, the app under test lies beside it
 
 # runs in a process of its own: launch.py reads FROSTLINE_HOME and _STATE when it is imported
 CHILD = '''
@@ -93,7 +95,8 @@ class FakeKit:
                   'runner': entry, 'xct_runner': entry, 'rnskia_include': {'path': '${HOME}/stack/rnskia/cpp/skia'},
                   'dns_sd_serve': {'path': '${HOME}/frostline/runtime/arm-dnssd/serve.py', 'sha256': put(serve, '# serve\n')},
                   'runtime_base': {'inventory_sha256': 'e' * 64, 'runtime_version': '26.5', 'runtime_build': '23F77'}}
-        for key, name in (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car')):
+        for key, name in (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
+                          ('additions_xct', 'additions-xct')):
             recipe[key] = {'receipt_sha256': derived[name]['receipt_sha256']}
         self.recipe_sha = put(self.home / 'stack/core.json', recipe)
         app = self.state / 'frostline-apps/dev.frostline.Plan-1'
@@ -101,6 +104,18 @@ class FakeKit:
             b'</string><key>CFBundleIdentifier</key><string>dev.frostline.Plan</string></dict></plist>')
         put(app / 'expanded/Plan.app/Plan', b'\xcf\xfa\xed\xfe' + bytes(28))
         self.app, self.app_sha = app, put(app / 'receipt.json', {'app_name': 'Plan.app', 'bundle_id': 'dev.frostline.Plan', 'kind': 'app'})
+
+    def ui_test(self):
+        """The run config that `frostline test` writes for a UI test (frostline_test.prepare): the staged app runs it on Target.app."""
+        target = self.app / 'target/Target.app'
+        put(target / 'Info.plist', b'<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Target'
+            b'</string><key>CFBundleIdentifier</key><string>dev.frostline.Target</string></dict></plist>')
+        put(target / 'Target', b'\xcf\xfa\xed\xfe' + bytes(28))
+        config = self.app / 'config.json'
+        put(config, {'mode': 'hosted', 'arguments': [], 'env': {}, 'child_env': {'XCTestBundlePath': '@APP@/PlugIns/PlanUITests.xctest'},
+                     'ui_target': {'app_name': 'Target.app', 'bundle_id': 'dev.frostline.Target', 'executable': 'Target', 'path': str(target)},
+                     'blueprint': 'PlanUITests', 'app_receipt_sha256': self.app_sha, 'input': str(self.app)})
+        return ['--xct', str(config)]
 
     def own_cache_runtime(self, trees, listed=None):
         """A second runtime that brings its own library cache, set up on this machine: TREES are derived, LISTED have a folder in the kit."""
@@ -122,7 +137,7 @@ class FakeKit:
             'kit_recipe_sha256': '6' * 64, 'kit_version': '9.9.9', 'runtime_base': base, 'derived': {k: derived[k] for k in trees}}}))
         return {'CATALOG': str(self.root / 'second/stack/runtimes'), 'FROSTLINE_RUNTIME_ASKED': F.FAKE_SETUP_KEY}
 
-    def plan(self, variant, **asked):
+    def plan(self, variant, more=(), **asked):
         """What launch.py writes for this variant, with this run's own paths, names and digests of our own sources taken out."""
         prefix = self.state / 'dn-12345678/p'
         prefix.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -130,7 +145,7 @@ class FakeKit:
         build_sha = put(build, {'prefix': str(prefix)})
         argv = ['--build-record', str(build), '--build-sha256', build_sha, '--recipe', str(self.home / 'stack/core.json'),
                 '--recipe-sha256', self.recipe_sha, '--app-directory', str(self.app), '--app-receipt-sha256', self.app_sha]
-        argv += ['--variant', variant] if variant else []
+        argv += [*(['--variant', variant] if variant else []), *more]
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.root), 'FROSTLINE_HOME': str(self.home), 'FROSTLINE_STATE': str(self.state),
                'FROSTLINE_LAUNCH_UNIT': UNIT, 'PYTHONDONTWRITEBYTECODE': '1', **asked}
         r = subprocess.run([sys.executable, '-B', '-c', CHILD, str(STACK / 'runner/launch.py'), *argv], env=env, capture_output=True, text=True, timeout=60)
@@ -157,7 +172,8 @@ def plans():
     out = {}
     for name, variant in CASES.items():
         with tempfile.TemporaryDirectory() as t:
-            out[name] = FakeKit(Path(t).resolve()).plan(variant)
+            kit = FakeKit(Path(t).resolve())
+            out[name] = kit.plan(variant, kit.ui_test() if name == 'ui-test' else ())
     return out
 
 
@@ -179,6 +195,7 @@ class TheDefaultRuntimesLaunch(unittest.TestCase):
             for flag in ('--runtime-composition', '--font-input', '--glyph-input', '--extra-font-input', '--icu-input', '--textinputui-input'):
                 self.assertIn(flag, a, name)
             self.assertEqual('--dyld-cache-tools' in a, name != 'no-cache', name)
+            self.assertEqual('--xct' in a, name == 'ui-test', name)
 
 
 def rows(argv):
