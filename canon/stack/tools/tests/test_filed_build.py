@@ -100,7 +100,7 @@ class FiledBuild(unittest.TestCase):
         self.file("com.example.other", held=mine)
         for build, reads in ((mine, "com.example.mine"), ("", "com.example.other")):
             F.H.FILED_BUILD = build
-            info = F.H.app_info(up_effects._filed(asked, host)) or {}
+            info = F.H.app_info(up_effects._filed(asked)) or {}
             self.assertEqual(info["bundle_id"], reads)
         os.rename(app, self.state / "removed")
         with self.assertRaises(F.Fail) as caught:  # by name, and nothing is there

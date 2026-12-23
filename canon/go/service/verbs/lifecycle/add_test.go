@@ -26,6 +26,8 @@ type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
 	same       map[string]*ports.AppAdded
+	copies     map[string]string // the launches' copies: folder to receipt
+	let        []string          // and those a launch held and let go
 	noShared   *ports.AppError
 	installErr error
 	stageErr   error
@@ -53,6 +55,9 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
+func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
+	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
+}
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }

@@ -63,21 +63,21 @@ func leftovers(t *testing.T, s Store) []string {
 // Three launches of three folders of one name: each finds its own build until it has copied it, and nothing of it is left then.
 func TestEachLaunchFindsItsOwnBuildUntilItHasItsCopy(t *testing.T) {
 	s := testStore(t)
-	launches := map[string]*ports.AppAdded{}
-	for _, body := range []string{"first", "second", "third"} {
-		launches[body] = upload(t, s, body)
-	}
+	first, second, third := upload(t, s, "first"), upload(t, s, "second"), upload(t, s, "third")
 	if apps, err := os.ReadDir(s.apps()); err != nil || len(apps) != 4 { // Demo.app, the lock, and two moved aside
 		t.Fatalf("%v, %v", apps, err)
 	}
-	for _, body := range []string{"second", "first", "third"} {
-		if got := copied(launches[body]); got != body {
-			t.Fatalf("the launch of %q copies %q", body, got)
+	for _, launch := range []struct {
+		body  string
+		added ports.AppAdded
+	}{{"second", *second}, {"first", *first}, {"third", *third}} {
+		if got := copied(&launch.added); got != launch.body {
+			t.Fatalf("the launch of %q copies %q", launch.body, got)
 		}
-		launches[body].Release()
-		launches[body].Release() // again does nothing
+		launch.added.Release()
+		launch.added.Release() // again does nothing
 	}
-	if left := leftovers(t, s); len(left) != 0 || copied(launches["third"]) != "third" || copied(launches["first"]) != "" {
+	if left := leftovers(t, s); len(left) != 0 || copied(third) != "third" || copied(first) != "" {
 		t.Fatalf("left %v; the last build filed stays under the name, the others go", left)
 	}
 	// a build nobody waits for is not kept

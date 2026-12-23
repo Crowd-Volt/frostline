@@ -61,17 +61,17 @@ type AppPlan struct {
 
 // AppAdded is what an install filed: Name is the name `up` takes (OWNER/NAME when filed under an owner).
 type AppAdded struct {
-	Info  *lifecycle.AppInfo
-	Name  string
-	Owner string
-	Path  string
-	// Build names the filed build itself. Another may be filed at Path at any moment, so a launch that copies the app later is
-	// given Build too: it copies that one or refuses.
-	Build string
 	// Release says that the launch has its copy, or will take none. Until then the store keeps the build, also when another is
 	// filed at Path. Only a launch's own install has one (nil otherwise).
 	Release func()
-	Bytes   int64
+	Info    *lifecycle.AppInfo
+	Name    string
+	Owner   string
+	Path    string
+	// Build names the filed build itself. Another may be filed at Path at any moment, so a launch that copies the app later is
+	// given Build too: it copies that one or refuses.
+	Build string
+	Bytes int64
 	// Shared is how many of Bytes are files another app of the account already held, the same bytes, now shared with it (hard links).
 	Shared int64
 }
@@ -141,6 +141,14 @@ type AppInstaller interface {
 type AppStore interface {
 	AppInstaller
 	AppRemover
+	AppCopies
+}
+
+// AppCopies are the copies that launches made of their apps. Each is one build for good, whatever is filed under its name since.
+type AppCopies interface {
+	// HoldCopy keeps a copy (its folder, and its receipt's sha256) until release, for one more launch of that very build when its
+	// device is down. ok is false when it is not there any more.
+	HoldCopy(ctx context.Context, dir, receipt string) (release func(), ok bool)
 }
 
 // AppRecord is what the app registry (STATE/apps) knows about one entry besides its files: who added a shared app, the identity

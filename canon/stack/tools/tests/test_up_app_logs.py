@@ -121,7 +121,7 @@ class AppLogs(unittest.TestCase):
             _typed_argv=list(typed),
         )
         host = self.host(variant)
-        host.H.app_info, host.H.FILED_BUILD = H.app_info, ""
+        host.H.app_info = H.app_info
         intent = up_effects.LaunchIntent(
             None, None, None, float("inf"), 0, None, {}, {}
         )

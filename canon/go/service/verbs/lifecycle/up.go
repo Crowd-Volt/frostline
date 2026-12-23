@@ -372,13 +372,16 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	// a script's or an agent's up (fork's and fl.each's included) replays the person's saved launch options and never replaces
 	// them; only the person's own up saves them
 	spec.RecipeReadOnly = c.RunOwnerOnly
-	var filed *ports.AppAdded // the build the caller's folder was filed as
+	gave := ownInto(ctx, &spec) // the bundle id of the app this up was given, "" for a name
+	var filed *ports.AppAdded   // the build the caller's folder was filed as
+	uploaded := ""
 	if c.InputFile != nil {
 		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
 		if failed != nil {
 			return refuse(failed), nil
 		}
 		filed, spec.AppPath, spec.AppBuild = added, added.Path, added.Build
+		gave, uploaded = bundleOf(added.Info), added.Path
 		defer letGo(filed)
 	}
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
@@ -424,13 +427,13 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
 	if begun.Done != nil {
 		answer := saved.tell(plain(begun.Done))
-		if f := wrongApp(answer, filed); f != nil {
+		if f := wrongApp(answer, gave); f != nil {
 			return h.refuseLaunch(c, "up", started, f), nil
 		}
 		if already, _ := answer["already"].(bool); already {
 			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
 		} else if ok, _ := answer["ok"].(bool); ok {
-			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, spec.AppPath, len(c.LaunchSecrets))
+			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, uploaded, len(c.LaunchSecrets))
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
 		}
@@ -466,11 +469,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
 	answer := saved.tell(plain(finished))
-	if f := wrongApp(answer, filed); f != nil {
+	if f := wrongApp(answer, gave); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
 	if ok, _ := answer["ok"].(bool); ok {
-		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
+		h.keepUp(ctx, key, begun.Session, args, uploaded, len(c.LaunchSecrets))
 		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)
 	}
@@ -506,19 +509,26 @@ func launchFailure(err error, folder, verb string) *service.Failure {
 	return f
 }
 
-// wrongApp is the last guard of an `up PATH`: the refusal of a launch that says ok while the device runs an app of another bundle
-// id than the folder it was given (nil: the same, or an answer that names no app). The launch copies the build that was filed for
-// it or refuses, so this speaks only when that is broken.
-func wrongApp(answer map[string]any, filed *ports.AppAdded) *service.Failure {
-	if filed == nil || filed.Info == nil || answer["ok"] != true {
+func bundleOf(info *lifecycle.AppInfo) string {
+	if info == nil {
+		return ""
+	}
+	return deref0(info.BundleID)
+}
+
+// wrongApp is the last guard of an `up PATH`, a fork and a restart: the refusal of a launch that says ok while the device runs an
+// app of another bundle id than GAVE, the one of the build it was given (nil: the same, or an answer that names no app; "" is a
+// launch by name). The launch copies that very build or refuses, so this speaks only when that is broken.
+func wrongApp(answer map[string]any, gave string) *service.Failure {
+	if gave == "" || answer["ok"] != true {
 		return nil
 	}
 	app, _ := answer["app"].(map[string]any)
-	runs, gave := str(app, "bundle_id"), deref0(filed.Info.BundleID)
-	if runs == "" || gave == "" || runs == gave {
+	runs := str(app, "bundle_id")
+	if runs == "" || runs == gave {
 		return nil
 	}
-	return cliFail("launch-failed", "the device runs "+runs+", but the folder this up was given is "+gave,
+	return cliFail("launch-failed", "the device runs "+runs+", but the app this up was given is "+gave,
 		map[string]any{"session": str(answer, "session"), "next": "frostline " + deviceWords(str(answer, "device")) + "down, then the same up again"})
 }
 

@@ -11,7 +11,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol, TypedDict
+from typing import Any, Protocol, TypedDict
 
 GENERIC_KIND = "frostline-generic-simulator-app-input"
 STAGE_APP_TREE = "stage-app/1 " + GENERIC_KIND
@@ -87,6 +87,16 @@ def find_filed(path: str | Path, build: str) -> Path | None:
     return None
 
 
+def launch_tree(path: str | Path) -> Path | None:
+    """The folder of this launch's app at PATH, for what is read of it before its copy is made: under the name another build may
+    lie by now. None: its own is gone, and the copy says so."""
+    import frostline_human as H
+
+    if H.OWN_COPY:
+        return Path(H.OWN_COPY[0]) / "expanded" / Path(path).name
+    return find_filed(path, H.FILED_BUILD)
+
+
 def filed_tree(path: str | Path, build: str, fail: Callable[..., Exception]) -> Path:
     """find_filed, and a build that is gone is refused. The caller holds the install lock over this and the copy, so what is
     found is what is copied."""
@@ -105,6 +115,26 @@ def filed_tree(path: str | Path, build: str, fail: Callable[..., Exception]) -> 
     )
 
 
+def own_copy(
+    staging: Path, copy: tuple[str, str], fail: Callable[..., Exception]
+) -> tuple[Path, dict[str, Any]]:
+    """The copy another launch made of its app, for a launch that starts that very build (a fork, a device that starts again).
+    COPY is the folder and the receipt's sha256, as the session's record names them. Answers the folder and its receipt, and
+    refuses when it is gone, or is a device's live slot that was given another build since."""
+    d, digest = Path(copy[0]), copy[1]
+    try:
+        body = b"" if d.is_symlink() else (d / "receipt.json").read_bytes()
+    except OSError:
+        body = b""
+    if d.parent != staging or hashlib.sha256(body).hexdigest() != digest:
+        raise fail(
+            "not-found",
+            "the build that device was started with is not on this machine any more; nothing was started",
+            next="frostline app list   (frostline up NAME starts the build filed under the name now)",
+        )
+    return d, json.loads(body)
+
+
 def stage_app(
     path: str | Path,
     staging: Path,
@@ -112,12 +142,14 @@ def stage_app(
     remove: Callable[[Path], None],
     fail: Callable[..., Exception],
     tree: Path | None = None,
+    still: Callable[[], bool] | None = None,
 ) -> tuple[Path, str, dict[str, object]]:
     """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
     receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
     bytes, sha256, symlink target) the way the lab fixture's receipt does; bundle id and executable come from
     Info.plist. An existing staging dir with the same inventory is reused. TREE is where the app filed at PATH lies
-    (filed_tree) when that is not PATH: the copy is the one PATH would have given."""
+    (filed_tree) when that is not PATH: the copy is the one PATH would have given. STILL says, once all is copied, that TREE was
+    not swapped meanwhile."""
     aside = tree is not None and Path(tree) != Path(path)
     src = Path(path).resolve(strict=not aside)
     tree = Path(tree) if tree is not None and aside else src
@@ -212,6 +244,12 @@ def stage_app(
         for e in entries:  # copytree keeps modes; re-check the inventory against the receipt before it is used
             q = tmp / "expanded" / src.name / e["path"]
             assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
+        if still is not None and not still():
+            raise fail(
+                "busy",
+                "that device was given another build while its app was copied; nothing was started",
+                next="the same command again",
+            )
         (tmp / "receipt.json").write_bytes(body)
         over = put_copy(tmp, d, digest)
     except BaseException:

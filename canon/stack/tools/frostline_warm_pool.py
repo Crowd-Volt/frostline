@@ -435,7 +435,10 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         app = a.app
     else:
         raise fl.Fail("usage", "a claim needs the app: frostline up APP")
-    if not (Path(app) / "Info.plist").is_file():
+    from frostline_appstage import launch_tree
+
+    filed = launch_tree(app)  # None: its build is gone, which its copy says below
+    if filed is not None and not (filed / "Info.plist").is_file():
         raise fl.Fail("usage", f"{app} is not a .app directory (with Info.plist)")
     dv = f"--device {fl.DEVICE} " if fl.DEVICE else ""
     lock_fd = fl._standby_lock(dv, getattr(a, "target", None) or app)

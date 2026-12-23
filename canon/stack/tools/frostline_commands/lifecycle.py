@@ -81,6 +81,8 @@ def _launch_args(
         ua.app = ua._member_app_snapshot = a.app_path
         if verb == "up":
             ua.target = None
+        if host.H.OWN_COPY:  # an app of the registry again: as `up NAME`, so the launch options saved for the name count
+            ua.target, ua.app = a.app_path, None
     elif verb == "up" and ua.app:
         ua.target, ua.app = ua.app, None
     return ua
@@ -179,16 +181,24 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     path, launch = spec.get("app_path"), spec.get("launch")
     read_only: Any = spec.get("recipe_read_only", False)
     build: Any = spec.get("app_build") or ""
+    copy: Any = spec.get("app_copy") or ""
+    receipt: Any = spec.get("app_receipt") or ""
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
         path or "",
         build,
+        copy,
+        receipt,
     ]
     if (
         not all(isinstance(v, str) for v in texts)
         or set(spec)
-        - {"words", "app_path", "app_build", "secrets", "launch", "recipe_read_only"}
+        - {"words", "app_path", "app_build", "app_copy", "app_receipt"}
+        - {"secrets", "launch", "recipe_read_only"}
+        or bool(copy) != bool(receipt)
+        or copy
+        and (build or not path or method == "boot.relaunch")
         or not (
             launch is None
             or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
@@ -203,6 +213,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     if read_only:
         host.H.RECIPE_READ_ONLY = True
     host.H.FILED_BUILD = build if path else ""
+    host.H.OWN_COPY = (copy, receipt) if copy else None
     if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
         words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
     ns = argparse.Namespace(

@@ -2083,11 +2083,33 @@ def _stage_app(path, staging):
     from frostline_appstage import filed_tree
     from frostline_appstage import stage_app as stage
 
+    if H.OWN_COPY:
+        return _stage_own(path, H.OWN_COPY, staging)
     with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
         tree = filed_tree(path, H.FILED_BUILD, Fail)   # an install waits for this lock: what is found here is what is copied
         if staging is not None:
             return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail, tree)
         return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail, tree)
+
+
+def _stage_own(path: str | Path, copy: tuple[str, str], staging: Path | None) -> tuple[Path, str, dict]:
+    """stage_app for a launch that starts the build another one runs: that launch's own copy, which no name can change. It is taken as
+    it is, so nothing is read or written twice. A device's live slot is copied first: `relaunch --app` swaps it at any moment."""
+    from frostline_appstage import own_copy
+    from frostline_appstage import stage_app as stage
+
+    d, receipt = own_copy(APPS, copy, Fail)
+    if staging is None and d.name.endswith('-' + copy[1][:12]):
+        return d, copy[1], receipt
+
+    def ident() -> tuple[int, int]:
+        m = os.stat(d)   # a swap is two renames: another folder, or this one renamed
+        return m.st_ino, m.st_ctime_ns
+
+    was = ident()
+    remove = rmtree_staged if staging is None else (lambda path: rmtree_staged(path, private=True))
+    return stage(path, staging or APPS, _verdict_helper() if staging is None else None, remove, Fail,
+                 d / 'expanded' / receipt['app_name'], lambda: ident() == was)
 
 
 def _force_rmtree(root):
@@ -2210,10 +2232,17 @@ def _stage_live(path):
     file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
     process still running from it keeps its open files). Returns (slot, receipt sha256, receipt, stats)."""
     import shutil, stat as st_
-    from frostline_appstage import GENERIC_KIND, app_inventory, filed_tree
+    from frostline_appstage import GENERIC_KIND, app_inventory, filed_tree, own_copy
 
     t0 = time.time()
-    tree = filed_tree(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
+    if H.OWN_COPY:
+        d, receipt = own_copy(APPS, H.OWN_COPY, Fail)
+        if d == live_slot(receipt['bundle_id']):   # a --dev device that starts again: its slot holds the build it ran
+            return d, H.OWN_COPY[1], receipt, {'slot': str(d), 'entries': len(receipt['entries']), 'linked': 0, 'copied': 0, 'hash_s': 0.0,
+                                               'reused': True, 'seconds': round(time.time() - t0, 3)}
+        tree = d / 'expanded' / receipt['app_name']
+    else:
+        tree = filed_tree(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
     src = Path(path).resolve(strict=tree == Path(path))   # what the receipt names; the bytes are read from TREE
     if not tree.is_dir() or src.suffix != '.app':
         raise Fail('usage', '--app must name a .app directory: %s' % src)
@@ -2341,7 +2370,7 @@ def prune_staged(bid=None, keep=2, also_keep=()):
             fd = None
             try:
                 fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # held: a launch was given it (_hold_copy)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # held: a launch was given it (_hold_copy), or its device is between a down and its next up (appstore.HoldCopy)
                 if not _is_at(fd, d) or str(d) in _session_app_dirs():   # and one that has let go since USED was read has a session by now
                     continue
                 tmp = APPS / ('.prune-%s-%d' % (d.name, os.getpid()))

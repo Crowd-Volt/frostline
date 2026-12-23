@@ -110,7 +110,9 @@ def load(apps: Path, helper: Helper) -> Record:
         "contextlib": contextlib,
         "time": time,
         "H": SimpleNamespace(
-            is_registry_path=lambda _cfg, _path: False, FILED_BUILD=""
+            is_registry_path=lambda _cfg, _path: False,
+            FILED_BUILD="",
+            OWN_COPY=None,
         ),
         "CFG": None,
         "APPS": apps,
@@ -191,10 +193,11 @@ class StageAppTree(unittest.TestCase):
         aside = self.app.parent / "aside" / self.app.name
         shutil.copytree(self.app, aside)
         (aside / "Demo").write_bytes(b"v0")
+        helper: Any = Helper(self.module, self.verdicts)
         mine, own, receipt = stage_app(
             self.app,
             self.apps,
-            Helper(self.module, self.verdicts),
+            helper,
             shutil.rmtree,
             Fail,
             aside,

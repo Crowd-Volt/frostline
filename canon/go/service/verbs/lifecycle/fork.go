@@ -15,6 +15,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -46,6 +47,8 @@ type Fork struct {
 	Up, Down service.Handler
 	// Records are the devices' session records (the parent's, and whether a fork name is free).
 	Records DownSessions
+	// Copies holds the parent's copy of its app until the fork has started from it (nil: nothing cleans up).
+	Copies ports.AppCopies
 	// DecodeUp and DecodeDown make the typed arguments of each fork's up and down.
 	DecodeUp, DecodeDown service.ArgsDecoder
 	// Owners is the account's agent session book as the core reads it, for a call's ctx (claims that still hold,
@@ -193,6 +196,15 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if app == "" || bundle == "" {
 		return refuse("no-session", "device "+parent+"'s record names no app to fork", "frostline --device "+parent+" status"), nil
 	}
+	own, isOwn := recordedBuild(rec).filedIn(h.AppsDir)
+	if isOwn && h.Copies != nil {
+		letCopy, there := h.Copies.HoldCopy(ctx, own.Copy, own.Receipt)
+		if !there {
+			return refuse("not-found", "the build that device "+parent+" runs is not on this machine any more", "frostline --device NAME up "+
+				lifecycle.ShellQuote(app)+"   (what is filed under the name now)"), nil
+		}
+		defer letCopy()
+	}
 	if !h.mayFork(c, parent) { // DESIGN-multidev 4a.2: a person's device, or one no session owns, is not an agent's to copy
 		return refuse("permission", "an agent session forks only its own devices: "+parent+" is not agent session "+c.Session+"'s",
 			"fork a device this session started: d.fork()"), nil
@@ -245,7 +257,11 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		undo()
 		return h.forkFailed(c, started, copyErr)
 	}
-	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun)
+	start := ctx
+	if isOwn { // the parent's very build, whatever is filed under its name now
+		start = startingOwn(ctx, own)
+	}
+	out := h.launch(start, c, app, name, ends == agentsession.EndsRun)
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"frostline/api/wire"
-	"frostline/domain/lifecycle"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -149,18 +148,17 @@ func TestAnotherAppOnTheDeviceIsAnError(t *testing.T) {
 		o["next"] != "frostline --device d1 down, then the same up again" {
 		t.Fatalf("exit %d, %v", code, o)
 	}
-	gave := "dev.test.probe"
-	filed := &ports.AppAdded{Info: &lifecycle.AppInfo{BundleID: &gave}}
+	const gave = "dev.test.probe"
 	for name, answer := range map[string]map[string]any{
 		"the same app":    {"ok": true, "app": map[string]any{"bundle_id": gave}},
 		"no app named":    {"ok": true, "state": "booting"},
 		"a failed launch": {"ok": false, "app": map[string]any{"bundle_id": "dev.test.other"}},
 	} {
-		if f := wrongApp(answer, filed); f != nil {
+		if f := wrongApp(answer, gave); f != nil {
 			t.Errorf("%s: %v", name, f)
 		}
 	}
-	if f := wrongApp(map[string]any{"ok": true, "app": map[string]any{"bundle_id": "dev.test.other"}}, nil); f != nil {
+	if f := wrongApp(map[string]any{"ok": true, "app": map[string]any{"bundle_id": "dev.test.other"}}, ""); f != nil {
 		t.Errorf("a launch by name: %v", f)
 	}
 }

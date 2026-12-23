@@ -47,7 +47,7 @@ def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
     def launch_module() -> None:
         raise RuntimeError("no launch rules in this test")
 
-    ns = {
+    ns: dict[str, Any] = {
         "os": os,
         "shlex": shlex,
         "json": json,
