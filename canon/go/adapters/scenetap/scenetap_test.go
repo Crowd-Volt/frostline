@@ -136,7 +136,7 @@ func TestLeaseHelloSnapshotAndRenumber(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	want, beat := page(t, dir)
-	if want != 1 || beat != 1 {
+	if want != 1 || beat == 0 { // 0 is no lease; the second beat can be there already: opening the ring wakes it
 		t.Fatalf("want %d beat %d", want, beat)
 	}
 	// the reader starts at the head: frames before the next HELLO are dropped, then a SNAPSHOT must follow it
