@@ -165,7 +165,8 @@ func TestAnAnswerWithNoWindowIsTheWindowsAnswer(t *testing.T) {
 }
 
 // Twelve ups that ask in the same moment, each asking again until it is let in: never more start than the pace, at any moment between
-// being let in, having a session record and being ready. The records are read slowly, so an ask can hold old ones.
+// being let in, having a session record and being ready. The records are read slowly, so an ask can hold old ones. No start is ready
+// before as many as the pace are starting at once: starts of a few ms met by luck, and 3 at once was a red test (2026-12-23).
 func TestTwelveAtOnceNeverStartMoreThanThePace(t *testing.T) {
 	at := time.Unix(1100, 0)
 	h := &Admit{Runs: func(int, uint64) bool { return true }}
@@ -176,6 +177,8 @@ func TestTwelveAtOnceNeverStartMoreThanThePace(t *testing.T) {
 	}
 	var mu sync.Mutex
 	docs, starting, most := map[string]json.RawMessage{}, 0, 0
+	full, reached := context.WithTimeout(t.Context(), 10*time.Second)
+	defer reached()
 	h.Sessions = func(context.Context) (map[string]json.RawMessage, error) {
 		mu.Lock()
 		read := maps.Clone(docs)
@@ -191,7 +194,9 @@ func TestTwelveAtOnceNeverStartMoreThanThePace(t *testing.T) {
 			docs[dev] = json.RawMessage(doc)
 		}
 		starting += by
-		most = max(most, starting)
+		if most = max(most, starting); most >= load.StartPace(8) {
+			reached()
+		}
 	}
 	var ups sync.WaitGroup
 	for i := range 12 {
@@ -211,6 +216,7 @@ func TestTwelveAtOnceNeverStartMoreThanThePace(t *testing.T) {
 			write(i, "", 1) // let in: no record yet
 			time.Sleep(2 * time.Millisecond)
 			write(i, "launching", 0)
+			<-full.Done()
 			time.Sleep(3 * time.Millisecond)
 			write(i, "ready", -1)
 		})
