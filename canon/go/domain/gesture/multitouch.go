@@ -32,6 +32,7 @@ func fingerChecks(paths [][]Sample) error {
 	if len(paths) == 0 || len(paths) > MaxFingers {
 		return usagef("multitouch: 1..5 fingers")
 	}
+	first, last := math.Inf(1), math.Inf(-1)
 	for _, f := range paths {
 		if len(f) < 2 {
 			return usagef("multitouch: each finger needs >= 2 samples in time order")
@@ -41,6 +42,10 @@ func fingerChecks(paths [][]Sample) error {
 				return usagef("multitouch: each finger needs >= 2 samples in time order")
 			}
 		}
+		first, last = min(first, f[0].TMS), max(last, f[len(f)-1].TMS)
+	}
+	if !(last-first <= maxTimeMS) { // a plan is laid out touch by touch before its length is known: this bounds its memory
+		return usagef("multitouch: a gesture lasts at most %d s", maxTimeMS/1000)
 	}
 	return nil
 }

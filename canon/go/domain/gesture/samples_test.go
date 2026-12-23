@@ -132,3 +132,36 @@ func TestAGestureTooLongForItsOwnSamplesFallsBackToAGrid(t *testing.T) {
 		t.Fatalf("%d steps, frame %d, %v", len(steps), frame, err)
 	}
 }
+
+func TestAGestureHasALongestTime(t *testing.T) {
+	t.Parallel()
+	plans := map[string]func([][]gesture.Sample) ([]gesture.Step, error){
+		"samples": func(p [][]gesture.Sample) ([]gesture.Step, error) {
+			steps, _, err := gesture.FitSamples(p, 402, 874)
+			return steps, err
+		},
+		"grid": func(p [][]gesture.Sample) ([]gesture.Step, error) {
+			steps, _, err := gesture.FitFingers(p, gesture.DefaultFrameMS, 402, 874)
+			return steps, err
+		},
+		"xctest": func(p [][]gesture.Sample) ([]gesture.Step, error) { return gesture.PlanXCTest(p, 402, 874) },
+	}
+	hold := func(ms float64) [][]gesture.Sample {
+		return [][]gesture.Sample{{{TMS: 0, X: 100, Y: 100}, {TMS: ms, X: 100, Y: 100}}}
+	}
+	for name, plan := range plans {
+		if steps, err := plan(hold(1e12)); err == nil || steps != nil {
+			t.Errorf("%s: a press of 1e12 ms is planned: %d steps", name, len(steps))
+		}
+		late := [][]gesture.Sample{{{TMS: 0, X: 1, Y: 1}, {TMS: 50, X: 1, Y: 1}}, {{TMS: 1e12, X: 2, Y: 2}, {TMS: 1e12 + 50, X: 2, Y: 2}}}
+		if steps, err := plan(late); err == nil || steps != nil {
+			t.Errorf("%s: a second finger after 1e12 ms is planned: %d steps", name, len(steps))
+		}
+	}
+	for _, name := range []string{"samples", "grid"} {
+		steps, err := plans[name](hold(60_000))
+		if err != nil || gesture.Duration(steps) != 60_000 {
+			t.Errorf("%s: a press of a minute lasts %d ms (%v)", name, gesture.Duration(steps), err)
+		}
+	}
+}

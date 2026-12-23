@@ -182,11 +182,12 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 	want := parsed.FrameMS
 	var steps []gesture.Step
 	used := want
-	if semantics == "xctest" {
+	switch {
+	case semantics == "xctest":
 		steps, err = gesture.PlanXCTest(paths, width, height)
-	} else if want == 0 {
+	case want == 0:
 		steps, used, err = gesture.FitSamples(paths, width, height)
-	} else {
+	default:
 		steps, used, err = gesture.FitFingers(paths, want, width, height)
 	}
 	if err != nil {
