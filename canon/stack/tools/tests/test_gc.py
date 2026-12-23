@@ -1,7 +1,6 @@
 """tooling lane (TOOLING-GAP-AUDIT rows 12 and 15): `frostline gc` (plan, pins, safe removal), the disk floor and the host
 tools in `frostline doctor`.
 Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
-import argparse
 import json
 import os
 import sys
@@ -9,9 +8,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Any
 from unittest import mock
 
+from _run_gc import run_gc
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -25,13 +24,6 @@ import frostline_gc as GC  # noqa: E402
 from _names import STATE_RUN_DIR
 
 BASELINE = '20261031T113315Z-9c74'
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 class Box(unittest.TestCase):
@@ -120,7 +112,7 @@ class Remove(Box):
             o = run_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['count']), (True, 3))
             self.assertTrue((self.runs / 'agent-old1').is_dir())
-            self.assertIn('frostline gc --yes', o['next'])
+            self.assertIn('frostline gc --keep 0 --yes', o['next'])
             self.assertIn(BASELINE, o['kept']['pinned_names'])
             self.assertIn('floor_gb', o)
             o = run_gc(p.parse_args(['gc', '--dry-run', '--keep', '0']))
@@ -141,7 +133,7 @@ class Doctor(unittest.TestCase):
         self.assertIn('2.4 GB of room', saw)
         st, saw, fix = GC.floor_check(41, 50)
         self.assertEqual((st, saw), ('fail', '41 GB free; launches refuse below 50 GB'))
-        self.assertIn('frostline gc --dry-run', fix)
+        self.assertTrue(fix.startswith('frostline gc --free-to 52   (lists'), fix)
 
     def test_host_tools_and_one_install_line(self):
         rows = GC.host_tools(have=lambda how: None if how[1] in ('ffmpeg', 'ffprobe', 'zstd', 'PIL') else '/usr/bin/x')

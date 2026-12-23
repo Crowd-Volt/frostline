@@ -6488,7 +6488,8 @@ CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline 
 CACHE_BUILD = 'frostline wait --for cache-ready   (starts the build, also beside running devices, and waits for it)'
 CACHE_REPORT = 'frostline report --out /tmp   (a bundle to send us: this should not happen)'   # two builds helped no launch: a third is no advice
 CACHE_TOOLS_REPAIR = 'frostline setup --runtime-tools --runtime-tools-dmg /path/to/runtime.dmg'
-CACHE_GC = 'frostline gc --yes   (drops the published shared cache whose view was built again), then frostline wait --for cache-ready'
+CACHE_GC = ('frostline gc   (lists the shared cache whose view was built again; its last line is the command that deletes it), '
+            'then frostline wait --for cache-ready')
 CACHE_WARNING_PREFIX = 'frostline: launching uncached ('
 
 
@@ -6620,7 +6621,7 @@ def _admitted_shared_cache():
     """Read the same current-kit admission index that the native runner records after admit()."""
     if _cache_disabled():
         return None
-    if _cache_tools_problem():
+    if _cache_tools_problem() or _cache_apart():   # on two disks no launch takes one any more, also before one has tried
         return None
     root = CFG.protected / 'dyld'
     try:
