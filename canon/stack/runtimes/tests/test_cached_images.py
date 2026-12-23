@@ -238,14 +238,46 @@ class TheRows(unittest.TestCase):
 
     def test_a_check_in_a_new_form_is_reported(self):
         with tempfile.TemporaryDirectory() as t:
-            for source in (C.SCENE, C.CLIENT, *C.LOADS, C.LISTENER, C.OUTPUT):
+            for source in (C.SCENE, C.CLIENT, *C.LOADS, C.LISTENER, C.BRIDGE, C.OUTPUT):
                 (Path(t) / 'runtime' / source).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(REPO / 'runtime' / source, Path(t) / 'runtime' / source)
             self.assertEqual(C.wanted(Path(t)), self.want)
-            p = Path(t) / 'runtime' / C.OUTPUT
-            p.write_text(p.read_text() + '\n    if(!newCheck(thing,_base,0x123456))return NO;\n')
-            with self.assertRaisesRegex(C.RowError, 'checks at 0x123456 have a form'):
-                C.wanted(Path(t))
+            p = Path(t) / 'runtime' / C.SCENE
+            kept = p.read_text()
+            p.write_text(kept + '\n/* was at 0x123456 */ // 0x123456\n#define MASK 0x12345678u\n')   # no check: a comment, and a word of eight digits
+            self.assertEqual(C.wanted(Path(t)), self.want)
+            p.write_text(kept)
+            for source, line in ((C.OUTPUT, 'if(!newCheck(thing,_base,0x123456))return NO;'),
+                                 (C.SCENE, 'static BOOL r(SEL s) { return methodOrigin("FBSScene",s,NO,0x123456); }'),
+                                 (C.CLIENT, 'static BOOL r(SEL s) { return cvMethodOrigin("FBSScene", s, NO, 0x123456); }'),
+                                 (C.LISTENER, 'static int r(id l,SEL s) { return [l load:"/x" class:"A" selector:s classMethod:NO offset:0x123456]; }'),
+                                 (C.BRIDGE, 'static const uintptr_t next=0x123456;'),
+                                 *((s, 'static BOOL r(Class c,SEL s) { return methodOrigin(c,s,NO,"v16@0:8",0X123456,nil,nil); }') for s in C.LOADS)):
+                p = Path(t) / 'runtime' / source
+                kept = p.read_text()
+                p.write_text(f'{kept}\n{line}\n')
+                with self.subTest(source), self.assertRaisesRegex(C.RowError, re.escape(source) + r': checks at 0[xX]123456 have a form'):
+                    C.wanted(Path(t))
+                p.write_text(kept)
+
+    def test_rows_that_would_weaken_the_default_runtime_or_answer_twice_are_refused(self):
+        def read(*docs):
+            with tempfile.TemporaryDirectory() as t:
+                for d in docs:
+                    (Path(t) / (d['build'] + '.json')).write_text(C.text_of(d))
+                return list(C.tables(Path(t)))
+        ours = self.docs['24B8117']
+        twin = copy.deepcopy(ours) | {'build': '24B8118'}
+        self.assertEqual(read(ours, twin), ['24B8117', '24B8118'])   # a later build may carry the same framework: one UUID, one table
+        for change in (lambda i: i['methods'][0].__setitem__(2, '0x23170'), lambda i: i.__setitem__('file_sha256', 'c' * 64), lambda i: i['methods'].pop()):
+            other = copy.deepcopy(twin)
+            change(other['images'][C.PRIVATE % ('FrontBoardServices', 'FrontBoardServices')])
+            with self.assertRaisesRegex(C.RowError, r'^24B8118\.json: \S+FrontBoardServices: another table for the UUID of 24B8117\.json: '):
+                read(ours, other)
+        with self.assertRaisesRegex(C.RowError, 'is the default runtime: its files are pinned'):
+            read(copy.deepcopy(ours) | {'build': C.default_build()})
+        with tempfile.TemporaryDirectory() as t, self.assertRaisesRegex(C.RowError, 'is the default runtime: its files are pinned'):
+            C.main(['scan', C.default_build(), '--default-root', t, '--cache', t, '--out', t + '/x.json'])
 
 
 class TheSources(unittest.TestCase):
@@ -257,6 +289,30 @@ class TheSources(unittest.TestCase):
                 self.assertIn('cached_images.h"', text)
                 raw = [line for line in text.split('\n') if re.search(r'(base|delta)\s*[!=]=\s*offset\b', line)]
                 self.assertEqual(raw, ['        (uintptr_t)implementation - (uintptr_t)binding.dli_fbase != offset ||'] if source == C.LISTENER else [])
+
+    def test_a_patch_that_asks_for_no_uuid_is_not_tried_on_a_quartzcore_with_rows(self):
+        """Every install into QuartzCore either finds its place by the image's UUID (an anchor row) or stands behind byPlace."""
+        folder = REPO / 'runtime/arm-genuine-ca'
+        sources = {p.name: p.read_text() for p in sorted(folder.iterdir()) if p.suffix in ('.h', '.m')}
+        text = sources[Path(C.OUTPUT).name]
+        self.assertEqual(text.count('const BOOL byPlace=!fl_cached_image_at(_base);'), 1)
+
+        def body(name):
+            found = [m[0] for s in sources.values() for m in re.finditer(r'^static (?:int|void) %s\(.*?^}' % name, s, re.S | re.M)]
+            self.assertEqual(len(found), 1, name)
+            return found[0]
+
+        def asks(name):
+            b = body(name)
+            return 'FL_ANCHOR(' in b or ('cvmin_case_table(' in b and 'FL_ANCHOR(' in body('cvmin_case_table'))
+        behind = {}
+        for line in text.split('\n'):
+            for name in re.findall(r'\b(cv\w*[iI]nstall)\(_base', line):
+                self.assertNotIn(name, behind)
+                behind[name] = line.lstrip().startswith(('if(byPlace)', 'if(byPlace &&'))
+        self.assertEqual(sorted(n for n, b in behind.items() if b),
+                         ['cvDemandInstall', 'cvcard_install', 'cvclk_install', 'cvdmg_install', 'cvsdf_install', 'cvsec_install', 'cvsw_install'])
+        self.assertEqual({n: not b for n, b in behind.items()}, {n: asks(n) for n in behind})
 
     def test_a_framework_file_is_read_only_after_the_cache_was_asked(self):
         for source in (C.BRIDGE, *C.LOADS):

@@ -1482,21 +1482,27 @@ static int cvNativeRecording(void) {
 #undef M
     Class ws=NSClassFromString(@"CAWindowServer"),vd=NSClassFromString(@"CAWindowServerVirtualDisplay");
     int fillError=cv18_install_fill();if(fillError)return fail(error,fillError,@"Pinned software fill adapter refused.");
+    /* The patches behind `byPlace` ask for no UUID: they compare a few words at the default runtime's places. In a QuartzCore that has rows
+     * (cached_images.h) other code lies there, and that its words differ would be luck, not a rule. So they are not tried on it; each comes
+     * back when it finds its place by the UUID, as the others here do. */
+    const BOOL byPlace=!fl_cached_image_at(_base);
+    if(!byPlace)fprintf(stderr,"frostline-by-place skipped: this QuartzCore has rows, and raster pool, distance memo, secure display, damage (full renders),"
+        " frame clock (1 s fallback), render demand and card search know only the default runtime's places\n");
     /* L4-0071: optional; a refused pin leaves the genuine dispatch_apply in place (logged, not fatal) */
-    (void)cvsw_install(_base);
-    (void)cvsdf_install(_base);   /* L4-0071: same policy */
+    if(byPlace)(void)cvsw_install(_base);
+    if(byPlace)(void)cvsdf_install(_base);   /* L4-0071: same policy */
     (void)cvhid_install(_base);   /* lab 2 C93: a refused pin leaves QuartzCore unchanged (logged, not fatal) */
-    (void)cvsec_install(_base);   /* lab 2 C94: same policy */
+    if(byPlace)(void)cvsec_install(_base);   /* lab 2 C94: same policy */
     (void)cvia_install(_base);   /* lab 2 t146: same policy */
     (void)cvsc_install(_base);   /* np1 r4: same policy */
     (void)cvbl_install(_base);   /* glass 12-16: same policy */
     (void)cvmin_install(_base);   /* sharp-1x: same policy (point sampled again) */
     (void)cvmin_cases_install(_base);   /* glass 12-16: same policy (downsampled captures drawn again) */
     (void)cvvb_install(_base);   /* glass-2 12-16: same policy (backdrop-aware vibrant layers drawn) */
-    {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
-    {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
-    if(cvclk.on)cvDemandInstall(_base);
-    cvcard_install(_base);
+    if(byPlace){int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
+    if(byPlace){int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
+    if(byPlace && cvclk.on)cvDemandInstall(_base);
+    if(byPlace)cvcard_install(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
     _port=_api.serverPort(NULL);mach_port_type_t type=0;

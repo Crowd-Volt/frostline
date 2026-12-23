@@ -45,7 +45,14 @@ python3 canon/stack/runtimes/runtime_anchor_scan.py audit --write
 DisplayHost checks each of Apple's methods before it calls or hooks it: the offset the source names, in a framework whose file has a
 pinned sha256. The numbers in the sources are the default runtime's. A build whose frameworks exist only in Apple's library cache has
 a file `cached/BUILD.json` instead: per framework its UUID, the file it stands for, and per method the offset there. A method without a
-row is refused. After a change to a check, or for a new build (on a machine that has both runtimes):
+row is refused.
+
+This holds less than the default runtime's pin of the whole file: the name and the place of a method, not what it does. `scan` takes any
+method of the same name. So before a new build gets rows, a person compares what each method does in both builds, above all QuartzCore's
+C functions; the same first bytes prove little (three methods of 27.2 begin with the same 32). The default build gets no rows, because
+its files are pinned, and one UUID never has two tables: `emit-c` refuses both, and a check written in a form that the tool does not know.
+
+After a change to a check, or for a new build (on a machine that has both runtimes):
 
 ```sh
 python3 canon/stack/runtimes/cached_images.py scan 24B8117 --default-root ROOT_26_5 --cache ROOT_27_2/System/Library/Caches/com.apple.dyld

@@ -4,12 +4,15 @@
  * whose file has a pinned sha256, and for some its first 32 bytes are those of the file. The offsets in the sources are the
  * default runtime's. A build without framework files has neither that file nor those offsets, so for such a build:
  *   - the framework is known by its LC_UUID, read from the image that is mapped, and its row says which file of the default runtime
- *     it stands for (that file's sha256): a check that asks for BaseBoard takes no other image. The runner has checked the cache
- *     itself: every byte with the sealed layer, and its UUID in the file that gets mapped (own_cache.py);
+ *     it stands for (that file's sha256): a check that asks for BaseBoard takes no other image. That the cache holds Apple's bytes is
+ *     not asked here: every launch checks the sealed layer it lies in (ui-runtime-inputs/base_layer.py);
  *   - the offset the source names is looked up in that image's rows and stands for the same method here;
  *   - the first bytes are compared by their sha256.
  * An image without rows is not changed by any of this: it is checked as a file, with the source's own numbers. An image with rows
- * but none for an offset gets 0, where no method is: refused. Nothing falls back to a weaker check.
+ * but none for an offset gets 0, where no method is: refused.
+ * This holds less than on the default runtime, where the whole file is pinned: here it is the method's name and place in one known image,
+ * and its first bytes only where a check asks for them. That the methods still do the same is what a person finds out before a build gets
+ * rows (canon/stack/runtimes/README.md).
  * The rows are generated (canon/stack/runtimes/cached/BUILD.json). */
 #ifndef FL_CACHED_IMAGES_H
 #define FL_CACHED_IMAGES_H

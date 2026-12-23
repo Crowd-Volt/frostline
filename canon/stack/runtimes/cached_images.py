@@ -10,7 +10,7 @@ compares, the sha256 of the first 32 bytes here.
 
 Nothing is guessed. ``scan`` finds each method by its name, in the default runtime's file (where it must give the source's own
 number) and in the cache, whose symbols name every method. ``emit-c`` writes the rows into runtime/arm-genuine-ca/cached_images.h;
-a method without a row, or an image without one, is refused by DisplayHost, as a changed framework is on the default runtime.
+a method without a row, or an image without one, is refused by DisplayHost. What a method does is not compared: README.md says who does.
 
     cached_images.py wanted                                     what the sources check (file, class, selector, offset)
     cached_images.py scan BUILD --default-root R --cache DIR    make cached/BUILD.json (on a machine that has both runtimes)
@@ -118,6 +118,12 @@ def wanted(repo: Path = REPO) -> dict[str, dict[int, tuple[str, bool]]]:
         add(OUTPUT, method('CALayerHost', sel), off)
     if unknown := sorted(set(re.findall(r'_base,%s' % HEX, s)) - {hex(k) for k in out[OUTPUT]}):
         raise RowError('%s: checks at %s have a form this scan does not know' % (OUTPUT, ', '.join(unknown)))
+    # The other sources hold no long number but the places they check, so one that no form above has read is a check in another form.
+    # (genuine_ca_output.m also holds the places of its patches. Eight digits are a mask or an instruction, no place in a framework.)
+    for source in (SCENE, CLIENT, *LOADS, LISTENER, BRIDGE):
+        code = re.sub(r'/\*.*?\*/|//[^\n]*', ' ', text(source), flags=re.S)
+        if unknown := sorted({v for v in re.findall(r'\b0[xX][0-9a-fA-F]{4,7}(?![0-9a-fA-F])', code) if int(v, 16) not in out.get(source, {})}):
+            raise RowError('%s: checks at %s have a form this scan does not know' % (source, ', '.join(unknown)))
     return out
 
 
@@ -127,14 +133,26 @@ def named_files(repo: Path = REPO) -> dict[str, list[str]]:
             for source in (SCENE, CLIENT, *LOADS, LISTENER, BRIDGE, OUTPUT)}
 
 
+def default_build() -> str:
+    sys.path[:0] = [str(HERE)]
+    import runtime_descriptor
+    return runtime_descriptor.load_descriptor()['runtime']['build']
+
+
 def tables(root: Path = ROWS) -> dict[str, dict]:
     """{build: document} of every cached/BUILD.json, checked."""
-    out = {}
+    out: dict[str, dict] = {}
+    seen: dict[str, tuple[str, list]] = {}   # UUID -> (where, its rows): the header takes the first image with a UUID
     for p in sorted(root.glob('*.json')):
         d = json.loads(p.read_text(encoding='utf-8'))
         if d.get('kind') != 'frostline-cached-images' or d.get('build') != p.stem:
             raise RowError('%s: not the rows of build %s' % (p.name, p.stem))
+        if p.stem == default_build():
+            raise RowError('%s: %s is the default runtime: its files are pinned, and rows would replace that by less' % (p.name, p.stem))
         for install, image in d['images'].items():
+            where, before = seen.setdefault(image['uuid'], ('%s: %s' % (p.name, install), [image['file_sha256'], image['methods']]))
+            if before != [image['file_sha256'], image['methods']]:
+                raise RowError('%s: %s: another table for the UUID of %s' % (p.name, install, where))
             if not re.fullmatch('[0-9a-f]{32}', image['uuid']) or not re.fullmatch('[0-9a-f]{64}', image['file_sha256']) or not install.startswith('/'):
                 raise RowError('%s: %s: expected an install path, its UUID and the sha256 of the default file' % (p.name, install))
             was = [r[1] for r in image['methods']]
@@ -263,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == 'scan':
         out = a.out or ROWS / (a.build + '.json')
         out.parent.mkdir(exist_ok=True)
+        if a.build == default_build():
+            raise RowError('%s is the default runtime: its files are pinned' % a.build)
         d = scan(a.build, a.default_root, a.cache, wanted())
         out.write_text(text_of(d), encoding='utf-8')
         print('wrote %s: %d methods in %d images' % (out, sum(len(i['methods']) for i in d['images'].values()), len(d['images'])))
