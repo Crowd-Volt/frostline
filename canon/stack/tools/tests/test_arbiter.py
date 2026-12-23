@@ -4158,6 +4158,9 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
     failed = 1  # what `is-failed` answers: 1, the member's socket is well
     hangs = ""  # the word of a member's systemctl that does not answer
 
+    def setUp(self) -> None:
+        self.limits: list[float] = []  # how long each member command may take
+
     def sync(
         self, d: str, now: float | None = None
     ) -> tuple[dict[str, Any] | list[str], list[str]]:
@@ -4171,11 +4174,13 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             code = self.failed if "is-failed" in argv else 0
             return mock.Mock(returncode=code, stdout="", stderr="")
 
+        def as_member(pw: object, argv: list[str], timeout: float = 60) -> mock.Mock:
+            self.limits.append(timeout)
+            return fake(argv)
+
         with (
             mock.patch.object(ARB, "root_run", side_effect=fake),
-            mock.patch.object(
-                ARB, "as_member", side_effect=lambda pw, argv, *a, **k: fake(argv)
-            ),
+            mock.patch.object(ARB, "as_member", side_effect=as_member),
             mock.patch.object(ARB, "hide_processes", return_value="already"),
             mock.patch.object(
                 ARB.os.path,
@@ -4252,21 +4257,59 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
                 self.failed = failed
                 _, calls = self.sync(d)
                 self.assertEqual(any(start in c for c in calls), failed == 0, calls)
+                if not failed:  # five refused starts leave the service at its limit too
+                    said = [c.split("--user ")[-1] for c in calls]
+                    at = said.index("start frostline-core.socket")
+                    both = "frostline-core.service frostline-core.socket"
+                    self.assertEqual(said[at - 1], f"reset-failed {both}")
                 order = [c.split("--user ")[-1].split()[0] for c in calls]
                 self.assertLess(order.index("daemon-reload"), order.index("is-failed"))
 
-    def test_a_manager_that_hangs_does_not_end_the_sync_of_the_others(self) -> None:
+    def test_a_manager_that_hangs_ends_no_sync_and_is_tried_again(self) -> None:
         for kit in (N.KIT, "/kits/before"):
-            with (
-                self.subTest(kit),
-                box(doc({MYNAME: member(slots=6)})) as d,
-                self.of_kit(kit),
-            ):
-                running(d, ME, "d1", member=MYNAME)
-                self.hangs = "daemon-reload"
-                reply, _ = self.sync(d)
-                assert isinstance(reply, dict)
-                self.assertEqual(reply["skipped"], [MYNAME])
+            for hangs in ("daemon-reload", "is-failed"):
+                with (
+                    self.subTest(kit=kit, hangs=hangs),
+                    box(doc({MYNAME: member(slots=6)})) as d,
+                    self.of_kit(kit),
+                ):
+                    self.hangs, self.limits = hangs, []
+                    reply, calls = self.sync(d)
+                    assert isinstance(reply, dict)
+                    self.assertEqual(reply["silent"], [MYNAME])
+                    self.assertEqual(max(self.limits), ARB.SILENT_S)
+                    self.assertFalse(self.restarted(calls), calls)
+                    since = json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)]
+                    self.assertEqual(self.sync(d, now=since + 30)[0], [])
+                    self.hangs = ""  # it answers again
+                    self.assertEqual(self.sync(d, now=since + 60)[0], [MYNAME])
+                    self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+
+    def test_twenty_that_hang_cost_half_a_minute(self) -> None:
+        limits: list[float] = []
+
+        def silent(name: str, uid: int, now: float, since: None, limit: float) -> str:
+            limits.append(limit)
+            return "silent"
+
+        team = doc({f"m{i}": member(uid=2000 + i) for i in range(20)})
+        with (
+            box(doc({})) as d,
+            mock.patch.object(ARB, "load_team", return_value=team),
+            mock.patch.object(ARB, "_sync_member", side_effect=silent),
+        ):
+            reply, _ = self.sync(d)
+        assert isinstance(reply, dict)
+        self.assertEqual((len(reply["silent"]), limits[0]), (20, ARB.SILENT_S))
+        self.assertLess(sum(limits), 35)
+
+    def test_a_manager_that_never_answers_is_given_up(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            self.hangs = "daemon-reload"
+            self.sync(d)
+            since = json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)]
+            self.sync(d, now=since + ARB.TEAM_SYNC_WAIT_S)
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
 
     def test_the_tick_leaves_a_member_who_waits_alone_while_the_next_kit_goes_in(
         self,

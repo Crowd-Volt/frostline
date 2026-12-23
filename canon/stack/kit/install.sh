@@ -454,6 +454,7 @@ team_sync() {   # every member's core, serve and brokers on the kit now active, 
   out=$(python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync) || rc=$?
   printf '%s\n' "$out"
   [ "$rc" = 0 ] || return "$rc"
+  printf '%s\n' "$out" | tail -n 1 | python3 -I -c 'import json, sys; sys.stdout.write(", ".join(json.load(sys.stdin).get("silent") or []))' > "$WORK/silent" || true
   first_setup_synced "$out"
 }
 on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a first setup it ended starts again
@@ -3460,6 +3461,7 @@ fi
 # new kit's views and shared cache in the background. After setup: the installing account's own `frostline setup` holds the cache lock.
 if [ "$MEMBERS_MOVE" = 1 ] && [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
   doit "The members' cores and serves" team_sync
+  [ ! -s "$WORK/silent" ] || warn "team members" "the systemd of $(cat -- "$WORK/silent") did not answer: Frostline tries again for 30 minutes, a reboot helps too"
 fi
 # A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
 # are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.

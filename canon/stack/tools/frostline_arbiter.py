@@ -66,6 +66,7 @@ TEAM_SYNC_KIT = os.path.join(proto.RUN_DIR, "team-sync.kit")  # whose sync wrote
 TEAM_SYNC_LOCK = os.path.join(proto.RUN_DIR, "team-sync.lock")
 SWITCH_LOCK = "/etc/frostline/core-switch.lock"  # install.sh CORE_HOLD_SH: no core starts under it
 TEAM_SYNC_WAIT_S = 1800  # the longest a member's restart waits for its jobs (a build's lease lasts at most 30 minutes)
+SILENT_S = 5  # how long a sync waits for each member's systemd (a reload takes 0.1 s: MEASURED 12-23, 4 CPUs under load)
 BOOST_DIR = os.path.join(
     proto.RUN_DIR, "boost"
 )  # the launch-boost tokens' locks (op_boost_lease)
@@ -3201,16 +3202,23 @@ def op_team_sync(
     """After a kit switch (root, the installer): every member's own units pick up the new kit. A unit that is not running is not
     started, except the cleanup timer, which members who joined before MEMBER_UNITS had it lack. A core of another kit waits for
     its devices only; one of this kit waits for its own jobs (internal_work), and keeps its units while a device is up. Who waits
-    is "deferred": the service's tick restarts it then (team_sync_waiting)."""
+    is "deferred": the service's tick restarts it then (team_sync_waiting). "silent" is a member whose manager did not answer: the
+    tick tries it again, and the installer names it."""
     team = load_team()
-    out: dict[str, list[str]] = {"restarted": [], "skipped": [], "deferred": []}
+    out: dict[str, list[str]] = {
+        k: [] for k in ("restarted", "skipped", "deferred", "silent")
+    }
     if team is None:
         return {"ok": True, **out}
     with locked(TEAM_SYNC_LOCK):
         due = _sync_due()
         for name in sorted(team["members"]):
             uid = team["members"][name]["uid"]
-            out[sync_member(name, uid, time.time(), due.get(uid))].append(name)
+            limit = (
+                SILENT_S if len(out["silent"]) < 3 else 1.0
+            )  # twenty that hang: half a minute
+            result = sync_member(name, uid, time.time(), due.get(uid), limit)
+            out[result].append(name)
     return {"ok": True, **out, "processes": hide_processes()}
 
 
@@ -3277,12 +3285,17 @@ def _say(what: str) -> None:
     print(f"frostline-nsd: team sync: {what}", file=sys.stderr, flush=True)
 
 
-def sync_member(name: str, uid: int, now: float, since: float | None) -> str:
-    """One member's part of a team sync (held: TEAM_SYNC_LOCK): "restarted", "skipped" or "deferred". A deferred member is recorded
-    with SINCE, when it began to wait (now, the first time); any other answer ends its wait."""
-    result = _sync_member(name, uid, now, since) if name else "skipped"
+def sync_member(
+    name: str, uid: int, now: float, since: float | None, limit: float = 1.0
+) -> str:
+    """One member's part of a team sync (held: TEAM_SYNC_LOCK): "restarted", "skipped", "deferred" or "silent". A deferred member is
+    recorded with SINCE, when it began to wait (now, the first time), a silent one too, for TEAM_SYNC_WAIT_S at most; any other answer
+    ends its wait. LIMIT: how many seconds its manager has for each of the first questions."""
+    result = _sync_member(name, uid, now, since, limit) if name else "skipped"
     due = _sync_due()
-    if result == "deferred":
+    if result == "deferred" or (
+        result == "silent" and now - (since or now) < TEAM_SYNC_WAIT_S
+    ):
         due[uid] = now if since is None else since
     else:
         due.pop(uid, None)
@@ -3333,7 +3346,9 @@ def _waits(name: str, uid: int, now: float, since: float | None) -> bool:
     return True
 
 
-def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
+def _sync_member(
+    name: str, uid: int, now: float, since: float | None, limit: float
+) -> str:
     try:
         pw = pwd.getpwuid(uid)
     except KeyError:
@@ -3380,14 +3395,18 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
     # typed while the installer held its lock woke a core that may not start: systemd gives the socket up. The next `frostline` typed on
     # this machine starts it again, a laptop's call does not (all MEASURED 12-23, but the laptop)
     try:
-        systemctl_user(pw, "daemon-reload", timeout=30)
+        systemctl_user(pw, "daemon-reload", timeout=limit)
         core = ("frostline-core.service", "frostline-core.socket")
-        if systemctl_user(pw, "is-failed", "--quiet", core[1]).returncode == 0:
+        failed = systemctl_user(pw, "is-failed", "--quiet", core[1], timeout=limit)
+        if (
+            failed.returncode == 0
+        ):  # one the member stopped while it was well, or masked, stays
             _say(f"{name}'s core socket had failed: it listens again")
-            systemctl_user(pw, "reset-failed", *core)
-            systemctl_user(pw, "start", core[1])
+            systemctl_user(pw, "reset-failed", *core, timeout=limit)
+            systemctl_user(pw, "start", core[1], timeout=limit)
     except N.Refused:
-        return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
+        _say(f"{name}'s systemd does not answer")
+        return "silent"  # that member's, not the install's, to fix
     if counts(uid)[0]:
         if old:  # it started while the installer worked; left alone, this core would refuse every later `up`
             _say(f"{name}'s core runs another kit: it restarts when its devices end")
@@ -3418,7 +3437,7 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
             pw
         )  # the new kit's views and shared cache, built by the member's own account in the background
     except N.Refused:
-        return "skipped"  # as above
+        return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
     return "restarted"
 
 
