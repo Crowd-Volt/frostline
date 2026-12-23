@@ -23,12 +23,13 @@ var guestDoors = map[string]bool{ //nolint:gochecknoglobals // a fixed table
 	"ctrldispatch.go:openRegularAt": true,
 	"guestfile.go:readGuestFile":    true,
 	// added by open PR #2762
-	"guestfile.go:openGuestFolder":  true,
-	"guestfile.go:readGuestFileAt":  true,
-	"guestfile.go:readBounded":      true,
-	"guestfile.go:guestFolderNames": true,
-	"guestfile.go:statBeneath":      true,
-	"shader.go:writeBeneath":        true,
+	"guestfile.go:openGuestFolder":   true,
+	"guestfile.go:readGuestFileAt":   true,
+	"guestfile.go:readBounded":       true,
+	"guestfile.go:guestFolderNames":  true,
+	"guestfile.go:openGuestFolderAt": true,
+	"guestfile.go:statBeneath":       true,
+	"shader.go:writeBeneath":         true,
 }
 
 // workerHostOpens are the other functions that open by path, each with its reason: "host: " and the host-owned thing it
@@ -69,7 +70,7 @@ var workerHostOpens = map[string]string{ //nolint:gochecknoglobals // a fixed ta
 	"repin.go:unitProcs":                "host: the launch unit's cgroup",
 	"runner.go:arm":                     "host: the runner's control folder (R/control), to watch it",
 	"runner.go:watchStale":              "host: the runner's control folder, to see it replaced",
-	"runner.go:requestPending":          "host: the runner's control folder's relaunch requests",
+	"runner.go:requestPending":          "host: the runner's control folder's requests",
 	"runner.go:writeEnded":              "host: the runner's control folder: the ending word run.sh wrote and the ended record",
 	"runner.go:safeNewRunner":           "host: /proc/self/fd says the channel is a socket",
 	"supervise.go:statSig":              "checked: a change key (device, inode, mtime, size) of a run file; a stat neither opens nor waits",

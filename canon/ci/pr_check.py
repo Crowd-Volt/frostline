@@ -213,9 +213,10 @@ RUFF_VERSION = '0.17.5'
 
 # Host tools and Python modules the tests call (the same ones the installer puts on a Frostline box). Missing one makes
 # tests error for a reason that is not the pull request's.
-HOST_TOOLS = {'zstd': 'sudo apt-get install -y zstd'}
+HOST_TOOLS = {'zstd': 'zstd'}   # a command: its apt package
 EXPECTED_SKIPS = REPO / 'canon/ci/expected_skips.json'
-HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt-get install -y python3-numpy'}
+HOST_MODULES = {'PIL': 'python3-pil', 'numpy': 'python3-numpy'}   # a Python module: its apt package
+GET_UV = 'https://docs.astral.sh/uv/getting-started/installation/'
 
 SUITE_TIMEOUT = 900
 
@@ -329,6 +330,34 @@ def short_tmp(label='w'):
         d = Path(_short['dir']) / ('%s%d' % (label, _short['n']))
     d.mkdir()
     return d
+
+
+def host_lacks():
+    """[(what, its apt package)]: the HOST_TOOLS and HOST_MODULES this machine does not have"""
+    return ([(t, package) for t, package in HOST_TOOLS.items() if not shutil.which(t)]
+            + [(f'python module {m}', package) for m, package in HOST_MODULES.items() if importlib.util.find_spec(m) is None])
+
+
+def apt_line(missing):
+    packages = sorted({p for _what, names in missing for p in names.split()})
+    return (', '.join(what for what, _names in missing) + f' (get them: sudo apt-get install -y --no-install-recommends {" ".join(packages)})'
+            + ('; mesa-vulkan-drivers adds Vulkan drivers to this machine' if 'mesa-vulkan-drivers' in packages else ''))
+
+
+def box_lacks(suites, *, lint, go):
+    """One line with everything that a check of SUITES, the lint half (LINT) and the Go gate (GO) need of this machine and do not find,
+    '' when nothing is missing. Asked before anything is fetched: a clean Ubuntu was refused four times in a row, each time for the next
+    missing thing (MEASURED 2026-12-23)."""
+    missing = [] if not go or shutil.which('cc') else [('cc', 'build-essential')]   # the race detector links with it
+    if suites:
+        missing += host_lacks()
+        tools = test_tools()
+        if tools and not os.environ.get(tools.PROVIDED):
+            missing += tools.wanting(suites)
+    said = [apt_line(missing)] if missing else []
+    if lint and (ruff_cmd() is None or ((REPO / 'canon/ci/cli_quality.py').is_file() and not shutil.which('uv'))):
+        said.append(f'uv (get it: {GET_UV})')
+    return '; '.join(said)
 
 
 def ruff_cmd():
@@ -1810,6 +1839,16 @@ def test_tools():
     return module
 
 
+USERNS_SETTING = 'kernel.apparmor_restrict_unprivileged_userns'   # Ubuntu 23.10 and later; other systems have no such file
+
+
+def namespaces_blocked():
+    try:
+        return Path('/proc/sys', *USERNS_SETTING.split('.')).read_text().strip() == '1'
+    except OSError:
+        return False
+
+
 def skip_report(skipped, enforce):
     """skipped: {(suite, test id): reason}. Says how many tests did not run and why; a reason that EXPECTED_SKIPS does not list
     is a tool the box lacks or a new skip nobody agreed to -> 1 in a part of the check and on a check runner (`enforce`), a warning elsewhere."""
@@ -1839,17 +1878,19 @@ def skip_report(skipped, enforce):
         say(line)
     if len(unlisted) > 60:
         say(f'  ... and {len(unlisted) - 60} more')
+    refused = sum('namespace' in why for why in skipped.values())
+    if refused and namespaces_blocked():
+        say(f'PR-CHECK {refused} of them need a user namespace, and Ubuntu gives none to ordinary programs here ({USERNS_SETTING} = 1). To run '
+            f'them too: sudo sysctl -w {USERNS_SETTING}=0. That lowers a protection of this machine until its next restart, or until you set =1 again.')
     return int(enforce)
 
 
 def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None, enforce_skips=False):
     """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)]). only: test file stems for every suite, or
     {suite: stems or None (the whole suite)}."""
-    missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
-    missing += [f'python module {m} (get it: {how})' for m, how in HOST_MODULES.items()
-                if importlib.util.find_spec(m) is None]
+    missing = host_lacks()
     if missing:
-        say('PR-CHECK tests CANNOT RUN: missing on this box: ' + ', '.join(missing))
+        say('PR-CHECK tests CANNOT RUN: missing on this box: ' + apt_line(missing))
         return 2, [], []
     rc = 0
     reruns, left = [], []
@@ -2202,7 +2243,7 @@ def changed_paths(base=None):
 # also carries the agent skill.
 GO_CODE_MODE_INPUTS = ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js', 'canon/stack/tools/fl.d.ts',
                        'canon/stack/tools/prelude.js', 'canon/stack/tools/frostline_code_mode.py',
-                       'canon/docs/agent/SKILL.md')
+                       'canon/docs/agent/SKILL.md', 'canon/stack/tools/removed_verbs.json')
 # Python a Go test runs as its oracle and no other input brings in: the redact floor (parity/redact_floor_test.go) runs scrub_bytes,
 # so a change to its shapes is a change to what Go must hide (#2514 changed them and only the canary's full gate saw it).
 GO_ORACLE_INPUTS = ('canon/stack/tools/frostline_scrub.py',)
@@ -2660,6 +2701,16 @@ FAST_WORKERS = 4
 # lint is not in the fast check otherwise, and a tests-only Go change merges on it (#2687 put a global the linter refuses on main,
 # 2026-12-11). MEASURED: 18 s for two packages with a warm cache on a loaded box.
 FAST_GO_LINT_SECONDS = 300
+# The files written from the command catalog, and what writes them (canon/docs/agent/ADDING-A-VERB.md). A help text changed in verbs.json
+# alone passed the fast check and failed in the Go gate ten minutes later (MEASURED 2026-12-23). What it asks costs 0.2 s, and 1.3 s after
+# the Go catalog was written again (4 CPUs, warm build cache).
+CATALOG = 'canon/stack/tools/verbs.json'
+CATALOG_FILES = (CATALOG, 'canon/stack/tools/core-dispatch.json', 'canon/stack/tools/fl.d.ts', 'canon/go/schema/catalog_gen.go',
+                 'canon/go/schema/codemode_gen.go', 'docs/reference/cli.md', 'docs/reference/agent-api.md')
+# -count=1: Go keeps a passed test's answer and does not see that a file outside canon/go changed since, so a forgotten page passed
+CATALOG_PAGES = ['go', 'test', '-count=1', './codemode', './cli/frontdocs', '-run', 'TypesFile|CheckTypes|ReferenceFile']
+CATALOG_FIX = ('python3 canon/stack/tools/generate_cli_reference.py && cd canon/go && go run ./cmd/schemagen && '
+               "go test ./codemode ./cli/frontdocs -run 'TypesFile|CheckTypes|ReferenceFile' -update")
 FAST_RATCHETS = {
     'canon/stack/tools': 'test_cli_entrypoint_ratchet',
     'canon/ci': 'test_compatibility_policy',
@@ -2791,6 +2842,34 @@ def fast_go_lint(go_files):
     return 0
 
 
+def fast_catalog(paths):
+    """Are the files written from the command catalog current? 0, 1 with the commands that write them, 2 when it cannot be asked."""
+    if not {*CATALOG_FILES, *GO_CODE_MODE_INPUTS} & set(paths) or not (REPO / CATALOG).is_file():
+        return 0
+    try:
+        tools = go_tools()
+        env = tools.go_env(tools.toolchain(tools.cache_dir(os.environ)))
+        for argv, cwd in (([sys.executable, '-B', 'generate_cli_reference.py', '--check'], 'canon/stack/tools'),
+                          (['go', 'run', './cmd/schemagen', '-check'], 'canon/go'), (CATALOG_PAGES, 'canon/go')):
+            asked = subprocess.run([shutil.which(argv[0], path=env['PATH']) or argv[0], *argv[1:]], cwd=REPO / cwd, env=env,
+                                   capture_output=True, text=True, timeout=FAST_GO_LINT_SECONDS)
+            if asked.returncode:
+                lines = [line.strip() for line in (asked.stdout + asked.stderr).splitlines()]
+                if old := [line for line in lines if re.search(r'is stale|\(\) differs from', line)]:
+                    say(f'PR-CHECK FAIL fast catalog: a generated file is not current: {old[0]}')
+                    say(f'  fix: {CATALOG_FIX}')
+                elif broken := [line for line in lines if re.search(r'\.go:\d+:\d+: ', line)]:   # writing the files again would mend nothing
+                    say(f'PR-CHECK FAIL fast catalog: canon/go does not build: {broken[0]}')
+                else:
+                    say(f'PR-CHECK FAIL fast catalog: in {cwd}, {" ".join(argv[1:])} ended with {asked.returncode}: '
+                        + '\n'.join(lines).strip()[-400:])
+                return 1
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        say(f'PR-CHECK CANNOT RUN: fast catalog check: {e}')
+        return 2
+    return 0
+
+
 def fast_check(suites):
     start = time.monotonic()
     deadline = start + FAST_SECONDS
@@ -2809,7 +2888,7 @@ def fast_check(suites):
     if present:
         cmd = ruff_cmd()
         if cmd is None:
-            say('PR-CHECK CANNOT RUN: fast pre-check needs ruff or uvx')
+            say(f'PR-CHECK CANNOT RUN: fast pre-check needs uv (get it: {GET_UV}) or ruff')
             return 2
         try:
             lint_result = subprocess.run(
@@ -2888,10 +2967,11 @@ def fast_check(suites):
     if deferred:
         say(f'PR-CHECK fast: time budget expired with {len(deferred)} modules left for the full check: '
             + ', '.join(deferred))
+    catalog = fast_catalog(paths)
     go_lint = fast_go_lint(go_files) if go_files else 0
-    if go_lint == 2:
+    if 2 in (catalog, go_lint):
         return 2
-    failed = failed or go_lint == 1
+    failed = failed or 1 in (catalog, go_lint)
     verdict = 'FAIL' if failed else 'INCOMPLETE' if deferred else 'PASS'
     counts = (f'{time.monotonic() - start:.2f}s (Python files={len(present)}, unittest modules completed={completed}/{len(selected)}, '
               f'Go files linted={len(go_files)})')
@@ -4512,6 +4592,15 @@ def main(argv=None):
         if build_route:
             say(build_route)
             WARNINGS.append(build_route)          # said again after the verdict
+    devbox_full = full and os.uname().nodename.split('.', 1)[0] == 'dev-box'
+    runner = None if a.local else (a.runner or os.environ.get(RUNNER_ENV) or ('check-pool' if devbox_full else None))
+    if full and not (a.part or fast_done or runner or any(map(os.environ.get, ('FROSTLINE_PR_CHECK_ON_RUNNER', 'FROSTLINE_PR_CHECK_BUDGET_HELD')))):
+        # the same scope as below, so that a change to a doc is not refused for want of Chrome
+        reach, chosen, _why = check_scope(changed_paths(os.environ.get('FROSTLINE_CLI_QUALITY_BASE')), SUITES)
+        lacks = box_lacks(SUITES if chosen is None else list(chosen), lint=not a.tests, go=reach != 'light')
+        if lacks:
+            say(f'PR-CHECK CANNOT RUN: this machine lacks {lacks}. Nothing was tested.')
+            return 2
     if full and not (a.part or fast_done or os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER')):   # the lint part runs it for the others
         turn = local_turn()
         if turn is None:
@@ -4520,8 +4609,6 @@ def main(argv=None):
             rc = fast_check(SUITES)
         if rc not in (0, 124):
             return rc
-    devbox_full = full and os.uname().nodename.split('.', 1)[0] == 'dev-box'
-    runner = None if a.local else (a.runner or os.environ.get(RUNNER_ENV) or ('check-pool' if devbox_full else None))
     if runner and not os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') and not (a._units or a._inventory or a.inventory is not None):
         raw = sys.argv[1:] if argv is None else list(argv)
         args, k = [], 0
@@ -4610,6 +4697,12 @@ def main(argv=None):
         if not suites:
             say('PR-CHECK PASS 0s (--changed: nothing to run; not the check of record)')
             return 0
+    if (a.part or not full) and not os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD'):   # a whole check asked above, before its pre-check
+        lacks = box_lacks(part_suites(kind, suites) if kind in SUITE_PARTS else suites if do_tests and not kind else (),
+                          lint=do_lint, go=kind.startswith('go'))
+        if lacks:
+            say(f'PR-CHECK CANNOT RUN: this machine lacks {lacks}. Nothing was tested.')
+            return 2
     if do_tests and not os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD'):
         short = short_of_disk([tempfile.gettempdir(), SHORT_PARENT], build=[Path.home(), REPO])
         if short:

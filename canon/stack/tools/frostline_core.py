@@ -5489,6 +5489,9 @@ def _record_dead_app(s, update, known_pid=None):
     current = read_session_raw() or {}
     if current.get('id') != s['id'] or current.get('state') != 'ready' or (known_pid is None and FRU.dead_app_pid(current) != pid):
         return pid
+    relaunches = current.get('relaunches') or []
+    if any(r.get('from_pid') == pid for r in relaunches) and relaunches[-1].get('pid') != pid:
+        return pid   # `relaunch` ended this app, and has said ready for the next one since this step began
     scrub = app_exit_scrubber(current)
     reaped = FRU.pid_reaped(pid)   # looked at before the read
     try:
@@ -10409,7 +10412,7 @@ def control_write(fd, name, body):
 def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, until):
     """lab 4 L4-0140: `relaunch --until first-ui`: record and return at the first UI frame of the new generation"""
     phase.update(first_ui_s=round(first_ui - t0, 2), ready_by=None, stable_ready_s=None)
-    rec = {'generation': _generation(fr), 't0': t0, 'relaunch_s': round(first_ui - t0, 2), 'phases': phase, 'pid': new,
+    rec = {'generation': _generation(fr), 't0': t0, 'relaunch_s': round(first_ui - t0, 2), 'phases': phase, 'from_pid': old, 'pid': new,
            'clear_state': out['clear_state'], 'until': until, 'first_ui_s': round(first_ui - t0, 2)}
     cur = read_session() or s
     # the new app's context, or none yet (the next input then looks for it): with the old app's, that input says ok and is lost

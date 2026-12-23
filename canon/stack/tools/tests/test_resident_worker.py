@@ -807,7 +807,12 @@ rec = {'state_file': state, 'state_sha256': hashlib.sha256(b'state').hexdigest()
        'deadline_monotonic': time.monotonic() + float(os.environ.get('T_BOUND', '60')),
        'wake_monotonic': time.monotonic() + float(os.environ['T_WAKE']) if os.environ.get('T_WAKE') else 0,
        'keep_fds': [], 'shader': {'frames': os.path.join(T, 'frames'), 'stderr': os.path.join(T, 'stderr.log'),
-                                  'interpreter_forced': None}, 'teardown_wakes': bool(os.environ.get('T_GRACE'))}
+                                  'interpreter_forced': None}, 'teardown_wakes': bool(os.environ.get('T_GRACE')),
+       'time_page': bool(os.environ.get('T_PAGE'))}
+if os.environ.get('T_CACHES'):
+    os.makedirs(os.path.join(T, 'home/Library/Caches/geod/MapTiles'))
+    rec['caches'] = {'home': os.path.join(T, 'home'), 'folders': ['Library/Caches/geod', 'Library/Caches/none'],
+                     'look_monotonic': time.monotonic() + 1, 'look_s': 0.5}
 resume = [sys.executable, '-B', os.path.abspath(__file__), 'RUNNER_TOKEN']
 print(FR.park('runner', rec, resume, tools_dir=os.environ['T_BINDIR']))
 """
@@ -852,6 +857,25 @@ class ParkedRunner(unittest.TestCase):
             (t / 'control' / 'frostline-relaunch-1.req.tmp').write_text('{}')
             os.rename(t / 'control' / 'frostline-relaunch-1.req.tmp', t / 'control' / 'frostline-relaunch-1.req')
         self.assertEqual(self.run_case(act=req)['event'], 'relaunch')
+
+    def test_a_time_page_request_wakes_only_a_runner_that_has_the_page(self) -> None:
+        def ask(t: Path) -> None:
+            (t / 'control' / '.frostline-time-scale-1.tmp').write_text('{"n": 2, "id": "1"}')
+            os.rename(t / 'control' / '.frostline-time-scale-1.tmp', t / 'control' / 'frostline-time-scale-1.req')
+        self.assertEqual(self.run_case({'T_PAGE': '1'}, act=lambda p, t: ask(t))['event'], 'time-page')
+        self.assertEqual(self.run_case({'T_PAGE': '1', 'FROSTLINE_RESIDENT_TEST_NO_WATCH': '1'}, act=lambda p, t: ask(t))['event'], 'time-page')
+
+        def ask_both(p: subprocess.Popen, t: Path) -> None:
+            ask(t)
+            time.sleep(0.5)   # a park that took it for its own has gone back by now
+            self._request(t)
+        self.assertEqual(self.run_case(act=ask_both)['event'], 'relaunch')
+
+    def test_a_changed_cache_wakes_the_runner_once_it_has_settled(self) -> None:
+        def write(p: subprocess.Popen, t: Path) -> None:
+            (t / 'home/Library/Caches/geod/MapTiles/tiles').write_text('x')
+        self.assertEqual(self.run_case({'T_CACHES': '1', 'T_BOUND': '30'}, act=write)['event'], 'caches')
+        self.assertEqual(self.run_case({'T_CACHES': '1', 'T_BOUND': '3'})['event'], 'bound')
 
     def test_server_death(self):
         self.assertEqual(self.run_case({'T_SERVER': 'sleep 0.8'})['event'], 'server-died')

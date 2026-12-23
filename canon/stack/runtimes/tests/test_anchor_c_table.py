@@ -7,7 +7,9 @@
 - ``resolve`` finds sites by symbol or pattern, never by hint (synthetic images), and on the genuine 23F77
   images when ``FROSTLINE_ANCHOR_IMAGES_23F77`` names a RuntimeRoot (lab only; skipped in CI).
 """
+import contextlib
 import copy
+import io
 import json
 import os
 import shutil
@@ -359,6 +361,25 @@ class ResolveNeverTrustsTheHint(unittest.TestCase):
         first[0].update(c=c, note='the fields hold here too')   # a person looked at the patch behind it
         again = S.rows_to_write(first, found, src)
         self.assertEqual((again[0]['c'], again[0]['note'], again[1]), (c, 'the fields hold here too', kept))
+        first[0]['verified'] = 'seen on a phone'
+        for other in ({'offset_hint': 0x9999}, {'uuid': 'ab' * 16}, {'pattern_hex': '11111111 22222222'}):   # the scan finds another place now
+            moved = S.rows_to_write(first, [dict(found[0], **other)], src)[0]
+            self.assertEqual((moved.get('c'), moved.get('verified'), moved['note']), (None, None, 'the fields hold here too'), other)
+
+    def test_a_scan_says_which_patch_it_switched_off(self):
+        with tempfile.TemporaryDirectory() as t:
+            _image(t, uuid_hex=UUID, pattern=PAT_BYTES, pattern_offset=0x1000)
+            doc = json.loads((RUNTIMES / 'ios-26.5-23F77.json').read_text())
+            row = self.anchor(uuid=UUID, c={'file': 'runtime/x.c', 'name': 'x'}, offset_hint=0x800, offset_hint_hex='0x800')
+            doc['patch_anchors'] = [row]
+            path = Path(t, 'ios-26.5-23F77.json')
+            path.write_text(json.dumps(doc))
+            image = next(p for p in Path(t).iterdir() if p.suffix != '.json')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                S.main(['resolve', '--descriptor', str(path), '--image', '%s=%s' % (row['library'], image), '--write'])
+            self.assertIn('MOVED    %s:' % row['id'], out.getvalue())
+            self.assertNotIn('c', json.loads(path.read_text())['patch_anchors'][0])
 
     def test_a_cached_image_is_read_with_its_own_symbols(self):
         for stripped in (False, True):
