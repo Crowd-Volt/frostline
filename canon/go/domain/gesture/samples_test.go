@@ -51,7 +51,7 @@ func TestARecordedFingerIsPlayedWhenItWasMade(t *testing.T) {
 	if err != nil || frame != 0 {
 		t.Fatalf("frame %d, %v", frame, err)
 	}
-	var moved []touched
+	moved := make([]touched, 0, len(path))
 	for _, g := range played(steps, 0) {
 		if n := len(moved); n == 0 || g.y != moved[n-1].y || g.phase == phases(t)["up"] {
 			moved = append(moved, g)
@@ -59,6 +59,9 @@ func TestARecordedFingerIsPlayedWhenItWasMade(t *testing.T) {
 	}
 	// between the hold and the first move the way is drawn, so only samples from the first move on are the recording's own
 	want := path[1:]
+	if len(moved) < len(want) {
+		t.Fatalf("%d touches for %d samples", len(moved), len(want))
+	}
 	got := moved[len(moved)-len(want):]
 	for i, w := range want {
 		if got[i].y != w.Y || math.Abs(float64(got[i].at)-w.TMS) > 1 {
@@ -99,6 +102,9 @@ func TestTwoFingersKeepTheirOwnEnds(t *testing.T) {
 	}
 	for slot, want := range map[uint32][2]int64{0: {0, 100}, 1: {41, 102}} {
 		got := played(steps, slot)
+		if len(got) == 0 {
+			t.Fatalf("finger %d never comes down", slot)
+		}
 		if got[0].at != want[0] || got[0].phase != ph["down"] || got[len(got)-1].at != want[1] || got[len(got)-1].phase != ph["up"] {
 			t.Errorf("finger %d: %+v", slot, got)
 		}

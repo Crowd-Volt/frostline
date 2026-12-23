@@ -127,6 +127,9 @@ func sampleMoments(paths [][]Sample) []moment {
 		}
 		out = append(out, moment{t: t, lift: true})
 	}
+	if len(out) == 0 { // no samples, no moments: nothing to delay
+		return nil
+	}
 	since := func(m moment) int64 { return int64(math.RoundToEven(m.t - out[0].t)) }
 	for i := range len(out) - 1 {
 		out[i].delay = since(out[i+1]) - since(out[i])
