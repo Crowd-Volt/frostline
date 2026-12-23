@@ -30,7 +30,7 @@ src="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_sy
 #define KEVENT_FLAG_IMMEDIATE 1
 struct kevent64_s { uint64_t ident; int16_t filter; uint16_t flags; int64_t data; };
 struct wl_record { int native_kq, native_kick_r, native_kick_w, native_kick_pid; };
-enum { guard_flag_prevent_close = 1 };
+enum { guard_flag_prevent_close = 1, guard_flag_close_on_fork = 2 }; /* the second one is there since D390 */
 static int guarded;
 static void guard_table_add(int fd, int flags, void *data) { (void)fd; (void)flags; (void)data; guarded++; }
 static void guard_table_remove(int fd) { (void)fd; guarded--; }
