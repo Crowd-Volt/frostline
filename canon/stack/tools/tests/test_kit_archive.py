@@ -426,7 +426,7 @@ class KitArchive(unittest.TestCase):
         archive = self.make_archive(compressed=True)
         args = SimpleNamespace(src=str(archive), sha256=update.sha256_file(archive), list=False, rollback=False)
 
-        def install(argv, interactive):
+        def install(argv, *_):
             given = Path(argv[4])
             self.assertEqual(argv[:4], ['sh', '-c', update.PINNED_RUN, 'frostline-update'])   # root installs from its own copy
             self.assertEqual(argv[5:7], [str(archive.stat().st_size), args.sha256])   # of the compressed archive that was checked
