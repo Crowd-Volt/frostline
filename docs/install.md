@@ -363,7 +363,7 @@ It names what it leaves: the shared parts below. To remove those too (this delet
 for u in frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service "frostline-store@$(id -u).service" frostline-ksm.service; do
   sudo systemctl disable --now "$u" 2>/dev/null; done
 sudo systemctl kill frostline-nsd.service      # the holder process the namespace service leaves running on a stop
-sudo nft delete table inet frostline_cloud 2>/dev/null   # its rules for devices; an `inet frostline_forward` goes the same way
+for t in frostline_cloud frostline_local; do sudo nft delete table inet $t 2>/dev/null; done   # its rules for devices; `frostline_forward` goes the same way
 [ ! -e /etc/systemd/system/frostline-ksm.service ] ||   # --single-owner: page merging back to the box's own settings
   sudo python3 -I -B /opt/frostline/stack/tools/frostline_ksm.py disable --no-persist
 for m in $(systemctl list-units --no-legend --plain 'var-lib-frostline*.mount' | awk '{print $1}'); do sudo systemctl stop "$m"; done

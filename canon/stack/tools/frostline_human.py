@@ -360,6 +360,7 @@ DIAGNOSTIC_TOKENS = frozenset({
     'pbrec',   # P99: records every toolchain step into the prebuilt store (kit build only)
     'nopark',   # #2877: parking off for one launch (park: false); the recipe replays beside it, never keeps it
     'applogs',   # up --app-logs: the app's own log lines, for one launch
+    'ownlocalhost', 'machinelocalhost',   # up --own-localhost, --machine-localhost: whose localhost the app has, for one launch
     'instantnav',   # up --instant-navigation: one launch without real pushes, never replayed on a later `up`
 })
 # logs./debuglogs.: a daemon's os_log mirrored to its stderr (L2-LS-0001, t50); core- (a lab bisect core, gone since #2352)

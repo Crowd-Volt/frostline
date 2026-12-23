@@ -44,6 +44,8 @@ type forkWorld struct {
 	held     bool // the parent's clock is held (a freeze or a frame-step take)
 	torn     bool // the hold ended by itself before Release
 	panics   bool
+	// ownLocalhost: the last fork's up asked for a localhost of its own
+	ownLocalhost bool
 }
 
 func (w *forkWorld) say(line string) {
@@ -291,7 +293,9 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && args.Minutes != nil {
 		w.log = append(w.log, "minutes "+strconv.FormatInt(*args.Minutes, 10))
 	}
-	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && (args.InstantNavigation != nil || args.Variant != nil) {
+	args, ok := typedArgs[schema.UpArgs](c.Args)
+	w.ownLocalhost = ok && args.OwnLocalhost != nil && *args.OwnLocalhost
+	if ok && (args.InstantNavigation != nil || args.Variant != nil) {
 		w.log = append(w.log, "launch options")
 	}
 	w.mu.Unlock()
@@ -375,6 +379,18 @@ func TestAForkDoesNotInheritInstantNavigation(t *testing.T) {
 	w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"lean+instantnav",`, 1)
 	if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || !slices.Contains(w.log, "up s1-f1") || slices.Contains(w.log, "launch options") {
 		t.Fatalf("%+v %v log %q", reply, obj, w.log)
+	}
+}
+
+// Whose localhost the app has is no matter of taste: the copy of an app that somebody does not trust has the wall of its parent.
+func TestAForkHasALocalhostOfItsOwnLikeItsParent(t *testing.T) {
+	t.Parallel()
+	for variant, own := range map[string]bool{"lean+ownlocalhost": true, "lean+machinelocalhost": false, "lean": false} {
+		w := newForkWorld()
+		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.ownLocalhost != own {
+			t.Errorf("%s: the fork asked for a localhost of its own: %v (%+v %v)", variant, w.ownLocalhost, reply, obj)
+		}
 	}
 }
 

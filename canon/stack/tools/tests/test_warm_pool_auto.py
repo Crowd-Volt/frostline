@@ -25,6 +25,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+import frostline_config as FC  # noqa: E402
 import frostline_sessions as SS  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from warm_pool_fixture import load  # noqa: E402
@@ -230,7 +231,9 @@ class Box:
             CANON=self.canon,
             RECIPE=self.canon / "core.json",
             FC=SimpleNamespace(
-                _etc=lambda name: None, team_box=lambda unreadable=True: box.team
+                _etc=lambda name: None,
+                team_box=lambda unreadable=True: box.team,
+                own_localhost=FC.own_localhost,
             ),
             _arbiter_status=lambda: box.arbiter,
             read_session=lambda: box.read(),
@@ -343,6 +346,8 @@ UP_DEFAULTS = dict(
     location=None,
     sigtrace=False,
     app_logs=False,
+    own_localhost=False,
+    machine_localhost=False,
     cpus=None,
     slots=None,
     deadline=None,
@@ -381,6 +386,8 @@ GIVEN = {
     "location": "1,2",
     "sigtrace": True,
     "app_logs": True,
+    "own_localhost": True,
+    "machine_localhost": True,
     "cpus": "2",
     "device_type": "iphone-17",
     "posture": "folded",

@@ -17,6 +17,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import frostline_config as FC
+
 Record = dict[str, Any]
 
 
@@ -60,6 +62,8 @@ STANDBY_REFUSED = (
     ("status_bar_time", "--status-bar-time"),
     ("auto_allow_alerts", "--auto-allow-alerts"),
     ("app_logs", "--app-logs"),
+    ("own_localhost", "--own-localhost"),
+    ("machine_localhost", "--machine-localhost"),
     ("instant_navigation", "--instant-navigation"),
     ("xct", "--xct"),
     ("dev", "--dev"),
@@ -835,6 +839,8 @@ WARM_PLAIN_ONLY = (
     "dev",
     "sigtrace",
     "app_logs",  # the standby's app host is up already: its environment is made
+    "own_localhost",  # whose localhost it has was decided at the standby's start (frostline_forward_lease.LocalWall)
+    "machine_localhost",
     "cpus",
     "slots",
     "deadline",
@@ -952,6 +958,7 @@ def _warm_env_settings(fl: ModuleType) -> Record:
         "env_keys": sorted(env),
         "trust": fl._warm_trust_digest(),
         "tz": fl.host_timezone(),
+        "own_localhost": FC.own_localhost(()),
     }
 
 
@@ -998,6 +1005,8 @@ def _warm_mismatch(
         return "the time zone differs from the standby's ({}, now {})".format(
             have.get("tz") or "UTC", want["tz"] or "UTC"
         )
+    if have.get("own_localhost", False) != want["own_localhost"]:
+        return "the account's own-localhost setting changed since the standby booted"
     if (
         "given" not in sb
     ):  # lab 3 v198 (REVIEW-1266 P2-5): what the standby itself was booted with

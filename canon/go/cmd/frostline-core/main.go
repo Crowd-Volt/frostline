@@ -358,6 +358,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 	verbs := &observeverbs.Verbs{
 		Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
 		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid},
+		Refused: hostfacts.RefusedPorts(""),
 		Report:  &hostfacts.ReportFacts{Kit: home, State: state},
 		Autopsy: hostfacts.NewAutopsy(), Threads: pyruntime.Runtime{CLI: bridge.r},
 		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),

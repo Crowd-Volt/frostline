@@ -1089,6 +1089,9 @@ def op_enter(args: list[str]) -> int:
 def op_tree(args: list[str]) -> int:
     env: dict[str, str] = {}
     i = 0
+    localhost = None
+    if args[:1] == ["--own-localhost"]:
+        localhost, args = "own", args[1:]
     while args[i : i + 1] == [
         "--env"
     ]:  # the worker's environment: NAME=VALUE, as many as it needs
@@ -1096,12 +1099,16 @@ def op_tree(args: list[str]) -> int:
             args[i + 1 : i + 2][0].partition("=") if len(args) > i + 1 else ("", "", "")
         )
         if not sep or not name:
-            raise Refused("usage: tree [--env NAME=VALUE]... -- WORKER.py ARGS")
+            raise Refused(
+                "usage: tree [--own-localhost] [--env NAME=VALUE]... -- WORKER.py ARGS"
+            )
         env[name] = value
         i += 2
     if args[i : i + 1] != ["--"] or len(args) < i + 2:
-        raise Refused("usage: tree [--env NAME=VALUE]... -- WORKER.py ARGS")
-    return run_through_service("tree", args[i + 1 :], tree_env=env)
+        raise Refused(
+            "usage: tree [--own-localhost] [--env NAME=VALUE]... -- WORKER.py ARGS"
+        )
+    return run_through_service("tree", args[i + 1 :], tree_env=env, localhost=localhost)
 
 
 def op_sync() -> int:

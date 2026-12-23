@@ -158,6 +158,16 @@ The workflow runs on `pull_request`, never `pull_request_target`, and uses no se
 makes the token read-only. The fork's code (its `npm ci`, its JavaScript and its flows) runs only on the runner, with
 nothing to steal.
 
+On a runner of your own, other programs may listen on `localhost`, and an app reaches them as it does in Apple's Simulator. Give
+the fork's app a `localhost` of its own, in a step before the action. Then it reaches only the ports in `forward`:
+
+```yaml
+      - run: mkdir -p ~/.config/frostline && touch ~/.config/frostline/own-localhost
+```
+
+It needs nftables on the runner (`frostline doctor` says so when it is missing) and a kit whose `frostline up --help` names
+`--own-localhost`. An older kit ignores the file and says nothing.
+
 The action comments only when the pull request comes from a branch of the same repository. For a fork's pull request the
 result is the job summary, plus the page artifact on the run.
 

@@ -18,6 +18,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
+import frostline_config as FC  # noqa: E402
 import test_warm_pool_auto as T  # noqa: E402
 
 Record = dict[str, Any]
@@ -405,6 +406,21 @@ class P1TrustAndTimeZone(unittest.TestCase):
     def test_a_changed_host_time_zone_falls_back(self) -> None:
         self.tz[0] = "Asia/Kathmandu"
         self.assertIn("time zone", self.ns["_warm_mismatch"](T.up_args(), self.s) or "")
+
+    def test_an_account_that_asks_for_a_localhost_of_its_own_since_falls_back(
+        self,
+    ) -> None:
+        with unittest.mock.patch.object(FC, "account_own_localhost", return_value=True):
+            self.assertIn(
+                "own-localhost setting changed",
+                self.ns["_warm_mismatch"](T.up_args(), self.s) or "",
+            )
+            s = self.box.standby(self.ns)
+            self.assertIsNone(self.ns["_warm_mismatch"](T.up_args(), s))
+        self.assertIn(
+            "own-localhost setting changed",
+            self.ns["_warm_mismatch"](T.up_args(), s) or "",
+        )
 
     def test_unchanged_matches(self) -> None:
         self.assertIsNone(self.ns["_warm_mismatch"](T.up_args(), self.s))

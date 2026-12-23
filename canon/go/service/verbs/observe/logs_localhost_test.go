@@ -1,0 +1,93 @@
+package observeverbs
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"frostline/domain/model"
+	"frostline/ports"
+)
+
+// The app's "connection refused" at localhost is the device's own wall: a live read of any log says so once a port, with the command that opens
+// it, and says nothing when no port was refused.
+func TestLogsTellWhichPortsOfThisMachineTheAppWasRefused(t *testing.T) {
+	refused := []ports.RefusedPort{{Protocol: "tcp", Port: 3000, Asked: "localhost"}, {Protocol: "tcp", Port: 8081, Asked: "address"}, {Protocol: "udp", Port: 5353, Asked: "localhost"}}
+	var asked []string
+	verbs := &Verbs{Refused: func(_ context.Context, unit string) []ports.RefusedPort { asked = append(asked, unit); return refused }}
+	rec := parseRecord([]byte(`{"unit":"ios-linux-app-x","run":"/r"}`))
+	reply := func(device string) *object {
+		l := &logsCall{Verbs: verbs, device: device}
+		return l.withRefused(t.Context(), rec, newObject().set("ok", true).set("source", "js").set("lines", []string{}))
+	}
+	got := reply("d1")
+	if len(asked) != 1 || asked[0] != "ios-linux-app-x.service" {
+		t.Fatalf("asked about %v", asked)
+	}
+	human := logsHuman(got)
+	for _, want := range []string{"localhost:3000 and was refused: this launch has a localhost of its own", "\n    frostline --device d1 net forward 3000 --localhost\n",
+		"port 8081 at this machine's own address", "net forward 8081 --localhost   (then the app asks for localhost:8081)", "localhost:5353 and was refused", "(udp, which no forward carries)", "frostline --device d1 up APP --machine-localhost"} {
+		if !strings.Contains(human, want) {
+			t.Errorf("a person does not read %q in\n%s", want, human)
+		}
+	}
+	var lines []refusedPortLine
+	if err := json.Unmarshal(got.values["localhost_refused"], &lines); err != nil || len(lines) != 3 || lines[0].Port != 3000 || lines[0].Next != "frostline --device d1 net forward 3000 --localhost" {
+		t.Fatalf("a program reads %s (%v)", got.values["localhost_refused"], err)
+	}
+	if human = logsHuman(reply("solo")); !strings.Contains(human, "\n    frostline net forward 3000 --localhost\n") {
+		t.Errorf("the device of no name: %s", human)
+	}
+	refused = nil
+	if human = logsHuman(reply("d1")); strings.Contains(human, "localhost") {
+		t.Errorf("nothing was refused, and it says %s", human)
+	}
+}
+
+// Every way a live read ends carries them: with lines, with a log that is not there yet, and the bounded read of a script. A run's stored logs do not.
+func TestEveryLiveReadCarriesTheRefusedPorts(t *testing.T) {
+	t.Parallel()
+	var w oracleWorld
+	if err := json.Unmarshal(logsOracle, &w); err != nil {
+		t.Fatal(err)
+	}
+	var session map[string]any
+	if err := json.Unmarshal(w.Sessions["solo-ready"], &session); err != nil {
+		t.Fatal(err)
+	}
+	session["unit"] = "ios-linux-app-x"
+	raw, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Sessions["solo-ready"] = raw
+	host := &worldHost{w: &w, alive: true, session: "solo-ready"}
+	for args, want := range map[string]bool{
+		`{}`: true, `{"native":true}`: true, `{"app_stdout":true}`: true, `{"native":true,"tail":5,"broker_window":""}`: true,
+		`{"run":"r-live","launcher":true}`: false,
+	} {
+		for _, there := range []bool{true, false} {
+			use := ports.LogHost(host)
+			if !there {
+				use = missingLogs{host}
+			}
+			_, got := servedLogsOf(t, use, &w, args, func(v *Verbs) {
+				v.Refused = func(context.Context, string) []ports.RefusedPort {
+					return []ports.RefusedPort{{Protocol: "tcp", Port: 3000, Asked: "localhost"}}
+				}
+			})
+			if told := strings.Contains(string(got["localhost_refused"]), "net forward 3000 --localhost"); told != (want && string(got["ok"]) == "true") || want && string(got["ok"]) != "true" {
+				t.Errorf("%s, the log is there: %t: %v", args, there, got)
+			}
+		}
+	}
+}
+
+// missingLogs has the sessions and none of the logs.
+type missingLogs struct{ *worldHost }
+
+func (missingLogs) Open(context.Context, model.GuestPath, string) (ports.LogFile, error) {
+	return nil, os.ErrNotExist
+}

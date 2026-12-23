@@ -222,11 +222,12 @@ class Service(unittest.TestCase):
     def test_a_tree_is_refused_them_before_it_starts_and_on_every_tick(self) -> None:
         source = Path(N.__file__).read_text()
         spawn = source[source.index("def op_spawn(") :]
-        asked = spawn.index('    if kind == "tree":\n        refuse_cloud(peer.cgroup)')
+        asked = spawn.index("        refuse_cloud(peer.cgroup)\n")
         self.assertLess(asked, spawn.index("pid = os.fork()"))
         with (
             mock.patch.object(N, "guard_forwards"),
             mock.patch.object(N, "refuse_cloud") as refuse,
+            mock.patch.object(N, "wall_localhost"),
             mock.patch.object(N.ARB, "reconcile"),
             mock.patch.object(N.ARB, "pressure_due", return_value=False),
         ):

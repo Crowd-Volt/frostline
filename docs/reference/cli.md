@@ -217,6 +217,14 @@ Flags
                                 logs --native, and its print lines at once in logs --app-stdout,
                                 as Xcode's console shows them (default: only NSLog lines come at
                                 once; the system log is off in the app)
+  --own-localhost               give the app a localhost of its own, for an app you do not trust:
+                                it reaches no server of this machine (databases, dev servers,
+                                debug ports), only what frostline net forward PORT --localhost
+                                opens to it (this launch only; for every launch of your account:
+                                touch ~/.config/frostline/own-localhost; default: localhost is
+                                this machine, as in Apple's simulator)
+  --machine-localhost           the app's localhost is this machine for this launch, where your
+                                account asks for a localhost of its own for every launch
   --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only

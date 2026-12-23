@@ -243,7 +243,7 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		undo()
 		return h.forkFailed(c, started, copyErr)
 	}
-	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun)
+	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun, ownLocalhost(rec))
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
@@ -629,9 +629,19 @@ func (h *Fork) sweepRuns(ctx context.Context) {
 	}
 }
 
-// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer.
-func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool) forkOut {
+// ownLocalhost says whether the device of this session record has a localhost of its own (up --own-localhost, or its account's setting): the
+// runner's token, which `up` writes whoever decided it.
+func ownLocalhost(doc map[string]any) bool {
+	return slices.Contains(strings.Split(str(doc, "variant"), "+"), "ownlocalhost")
+}
+
+// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. A copy of a device that has a
+// localhost of its own has one too: it runs the same app that somebody does not trust.
+func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun, own bool) forkOut {
 	up := map[string]any{"app": app}
+	if own {
+		up["own_localhost"] = true
+	}
 	if ofRun {
 		up["minutes"] = forkRunMinutes
 	}

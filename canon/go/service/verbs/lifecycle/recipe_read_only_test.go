@@ -70,7 +70,7 @@ func TestAScriptsUpNeverReplacesTheSavedLaunchOptions(t *testing.T) {
 			f := &Fork{Up: up.Handle, DecodeUp: service.SchemaDecoder(&cat, "up")}
 			c := &service.Request{Caller: service.NewCaller(person, wire.OriginCLI, agent, false, ""), Output: wire.OutputJSON,
 				Stdout: &strings.Builder{}, Stderr: &strings.Builder{}}
-			if out := f.launch(t.Context(), c, "Demo", "fork-1", agent); !out.OK {
+			if out := f.launch(t.Context(), c, "Demo", "fork-1", agent, false); !out.OK {
 				t.Fatalf("the fork's up: %+v", out)
 			}
 			for i, got := range marks(t, rt) {

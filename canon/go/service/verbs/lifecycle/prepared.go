@@ -198,7 +198,7 @@ type launchKey struct {
 func (r *preparedRecord) launchKey() launchKey {
 	words := map[string]any{}
 	for k, v := range r.UpWords.Words {
-		if k != "minutes" && k != "target" && k != "app" && !unset(v) {
+		if k != "minutes" && k != "target" && k != "app" && k != "own_localhost" && !unset(v) { // (whose localhost: the variant says it)
 			words[k] = v
 		}
 	}

@@ -277,6 +277,7 @@ class Service(unittest.TestCase):
             )  # nothing else waits on time: the guard still does
         with (
             mock.patch.object(N, "guard_forwards") as guard,
+            mock.patch.object(N, "keep_table"),
             mock.patch.object(N.ARB, "reconcile"),
             mock.patch.object(N.ARB, "pressure_due", return_value=False),
         ):

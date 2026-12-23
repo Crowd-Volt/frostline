@@ -749,10 +749,12 @@ class LaunchExecStopPost(unittest.TestCase):
             'subprocess': fake_sub, 'sha': lambda p: '0' * 64, 'UNIT_MEMORY_MAX': 1 << 30,
             'FL_HOME': fl_home, 'FL_STATE': fl_state, 'FL_CACHE': fl_state / 'cache', 'launch_prefix': launch_prefix,
             'importlib': importlib, 'launch_stable_view_key': launch_stable_view_key,
-            'FC': types.SimpleNamespace(store_trust=lambda: types.SimpleNamespace(active=lambda: personal)),
+            'FC': types.SimpleNamespace(store_trust=lambda: types.SimpleNamespace(active=lambda: personal), own_localhost=lambda tokens: self.own),
         }
         exec(compile(ast.Module(body=keep, type_ignores=[]), str(self.LAUNCH_PY), 'exec'), ns)
         return ns
+
+    own = False   # frostline_config.own_localhost's answer
 
     def _run_installed_launch(self, fl_home, fl_state, *, stable: bool = False, personal: bool = False):
         fl_state.mkdir(parents=True, exist_ok=True)
@@ -792,6 +794,14 @@ class LaunchExecStopPost(unittest.TestCase):
         sd_cmds = [c for c in captured if c and c[0] == 'systemd-run']
         self.assertEqual(len(sd_cmds), 1, captured)
         return sd_cmds[0], ns
+
+    def test_the_tree_is_told_whether_its_device_has_a_localhost_of_its_own(self) -> None:
+        for own in (False, True):
+            with self.subTest(own=own), tempfile.TemporaryDirectory() as tmp, mock.patch.object(self, 'own', own):
+                cmd, _ = self._run_installed_launch(Path(tmp) / 'kit', Path(tmp) / 'state')
+                tree = cmd.index('tree')
+                self.assertEqual(cmd[tree + 1] == '--own-localhost', own)
+                self.assertEqual(cmd.count('--own-localhost'), int(own))
 
     def test_the_supervise_carries_the_trees_own_entries_and_the_service_takes_them(self) -> None:
         """each device tree shows only shared content and these (frostline_nsd parse_grant reads the grant exactly as written)"""

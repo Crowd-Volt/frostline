@@ -46,6 +46,8 @@ func RealClock() Clock {
 type Verbs struct {
 	// Logs is what `logs` reads: the box's records and logs.
 	Logs ports.LogHost
+	// Refused is the machine's ports that the device of a launch unit was refused (nil, or no answer: none), which `logs` tells.
+	Refused func(ctx context.Context, unit string) []ports.RefusedPort
 	// Report is what `report` reads beyond the logs: the kit and host facts.
 	Report ports.ReportHost
 	// Autopsy reads a retained run and says what killed it (nil: this box has no autopsy tool).

@@ -116,6 +116,10 @@ type BootSpec struct {
 	Variant         *string  `json:"variant,omitempty"`
 	// Runtime is the setup key of the opt-in runtime `up --runtime` admitted (the launch's runtime.<key> token); nil: the default.
 	Runtime *string `json:"runtime,omitempty"`
+	// OwnLocalhost: the launch has a localhost of its own (its ownlocalhost token, frostline_config.own_localhost). MachineLocalhost: it has
+	// the machine's although the account asks for one of its own for every launch.
+	OwnLocalhost     *bool `json:"own_localhost,omitempty"`
+	MachineLocalhost *bool `json:"machine_localhost,omitempty"`
 	// InstantNavigation keeps the backlight level at 0, so pushes, pops and zooms land at once (the launch's instantnav token).
 	InstantNavigation *bool `json:"instant_navigation,omitempty"`
 	// Launch is the launch token of the agent session's claim this launch settles, which the runtime writes into the run's record
