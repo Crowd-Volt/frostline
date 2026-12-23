@@ -23,6 +23,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -987,11 +988,11 @@ print(page.warden.returncode, flush=True)
         self.note.mkdir(mode=0o700)
         self.page = self.root / 'r.page'
 
-    def start(self, how: str = 'hold', helper: bool = True) -> tuple[subprocess.Popen[bytes], int]:
+    def start(self, how: str = 'hold', helper: bool = True, program: Path | None = None) -> tuple[subprocess.Popen[bytes], int]:
         for path in (self.page, Path(f'{self.page}.step')):   # launch.py makes them
             path.unlink(missing_ok=True)
             path.touch(0o600)
-        fd = FR.verified_fd(worker_binary()) if helper else None
+        fd = os.open(program, os.O_RDONLY | os.O_CLOEXEC) if program else FR.verified_fd(worker_binary()) if helper else None
         try:
             p = subprocess.Popen([sys.executable, str(self.root / 'r.py'), str(self.RUN_PY), str(self.page), str(self.note), str(fd or ''), how],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=[fd] if fd else [], start_new_session=True)
@@ -1127,6 +1128,30 @@ print(page.warden.returncode, flush=True)
         self.assertIn(b'fcntl.flock', Path(f'/proc/{warden}/cmdline').read_bytes())
         os.kill(p.pid, signal.SIGKILL)
         self.assertTrue(wait_for(lambda: not self.held(), 20))
+
+    def test_a_helper_this_machine_does_not_run_is_replaced_by_python(self) -> None:
+        program = self.root / 'other-machine'
+        program.write_bytes(b'\x7fELF' + bytes(60))
+        program.chmod(0o755)
+        p, warden = self.start(program=program)
+        self.assertIn(b'fcntl.flock', Path(f'/proc/{warden}/cmdline').read_bytes())
+        os.kill(p.pid, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: not self.held(), 20))
+
+    def test_a_phone_s_page_gets_the_helper(self) -> None:
+        """what opens the page for a phone hands its warden the kit's helper, and keeps no descriptor of it"""
+        found = re.search(r'^def frame_step_open\(.*\n(?:(?:    .*|)\n)+', self.RUN_PY.read_text(), re.M)
+        assert found is not None
+        fd, got = os.open(self.root / 'r.py', os.O_RDONLY | os.O_CLOEXEC), []
+        page = types.SimpleNamespace(open_step_control=lambda grid_off: None, start_warden=lambda *a: got.append((*a, os.fstat(a[1]).st_ino)))
+        ns: dict[str, object] = {'os': os, 'clock_helper': lambda: fd}
+        exec(found.group(0), ns)
+        frame_step_open = ns['frame_step_open']
+        assert callable(frame_step_open)
+        self.assertIs(frame_step_open(lambda: page, self.note, True), page)
+        self.assertEqual(got, [(self.note, fd, (self.root / 'r.py').stat().st_ino)])
+        with self.assertRaises(OSError):
+            os.fstat(fd)
 
     def test_the_runner_takes_only_the_kit_s_helper(self) -> None:
         text = self.RUN_PY.read_text()
