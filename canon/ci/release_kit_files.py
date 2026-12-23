@@ -4,8 +4,12 @@
   the commit's  a file of the commit, byte for byte, at the place PLACES and RENAMED give it: every script, unit, page and source
   made again    a text the builder writes itself (MADE_AGAIN): made once more from the commit's own builder, and compared
   pinned        other people's files (PINNED): the commit holds their digests
+  filled in     the lists setup lays iOS out by, and their receipts (FILLED): the commit's own texts, with nothing put in but
+                sha256 values, so every path and link in them is the commit's
   built         what the build machine compiled, and its records about that (BUILT). Here its word is all there is. A compiled
-                file must be one, and a record cannot be a script, so nothing that a shell or an interpreter runs is hidden here
+                file is looked at by its first four bytes only: it may hold anything, a script too. A record may hold anything
+                as well. The one record that says what is started is the recipe, stack/core.json, and it may point only to
+                where RECIPE_PATHS says
 
 Nothing of the commit or of the kit is run: the builder's texts and pins are read out of its source.
 
@@ -25,11 +29,13 @@ from pathlib import Path
 
 BUILDER = 'canon/stack/kit/make_kit412.py'
 INFRA = 'infra/runtime-verdict10/'
+RECIPE = 'stack/core.json'
 # a kit's folder -> the commit's folder it is copied from. The first match counts
 PLACES = (
     ('frostline/', ''),
     ('infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/', 'runtime/'),
     (INFRA, 'runtime/'),
+    ('infra/runtime-transfer/', 'canon/stack/derive-spec/runtime-transfer/'),
     ('install/', 'canon/stack/kit/'),
     ('docs/', 'canon/docs/'),
     ('derive/', 'canon/stack/derive-spec/'),
@@ -73,6 +79,17 @@ PINNED = {
     'stack/tools/frostline-tsc/': ('canon/go/tools/typescript.py', 'TREE_SHA256'),
 }
 CANVASKIT, CANVASKIT_PINS = 'stack/canvaskit/', ('canon/stack/kit/fetch_canvaskit.py', 'FILES')   # {name: sha256}
+# the commit has each of these with a hole wherever the sha256 of one of Apple's files belongs; derive_inputs.py fills them
+FILLED = ('derive/*/layout.json', 'derive/*/files/receipt.json', 'derive/runtime/receipt.template.json',
+          'infra/runtime-transfer/receipt.json', 'infra/runtime-transfer/manifest.jsonl')
+DIGEST = re.compile(rb'@[LU][0-9]+@|[0-9a-f]{64}|[0-9A-F]{64}')
+# every `path` the kit's recipe names. launch.py starts the first three with python3 and reads or lays out the others
+SCRIPTS = {'runner': 'stack/runner/run.py', 'xct_runner': 'stack/runner/xct-run.py', 'dns_sd_serve': 'frostline/runtime/arm-dnssd/serve.py'}
+RUNNER = 'frostline/runtime/app-runner/run.py'   # what the two runners start themselves
+RECIPE_PATHS = {**{key: '${HOME}/' + rel for key, rel in SCRIPTS.items()}, 'core': '${STATE}/core/core.json',
+                'rnskia_include': '${HOME}/stack/rnskia/cpp/skia', 'additions': '${STATE}/derived/additions',
+                'additions_glass': '${STATE}/derived/additions-glass', 'additions_car': '${STATE}/derived/additions-car',
+                'additions_xct': '${STATE}/derived/additions-xct'}
 # what only the build machine can make: compiled files, and the records about them
 COMPILED, RECORD = 'compiled', 'record'
 BUILT = {
@@ -87,11 +104,6 @@ BUILT = {
     'prebuilt-dnssd/*/bin/mdnsd': COMPILED,
     'prebuilt-native/*/*.so': COMPILED,
     'core/*.template.json': RECORD,
-    'derive/*/layout.json': RECORD,
-    'derive/*/files/receipt.json': RECORD,
-    'derive/runtime/receipt.template.json': RECORD,
-    'infra/runtime-transfer/receipt.json': RECORD,
-    'infra/runtime-transfer/manifest.jsonl': RECORD,
     'libexec/frostline-core.sha256': RECORD,
     'libexec/frostline-client/*.sha256': RECORD,
     'prebuilt/index.json': RECORD,
@@ -109,7 +121,7 @@ BUILT = {
     'stack/setup/layouts/*.apfs-layout.xz': RECORD,
     'stack/setup/manifests/*.manifest.jsonl.xz': RECORD,
     'stack/SOURCE-OFFER.json': RECORD,
-    'stack/core.json': RECORD,
+    RECIPE: RECORD,
     'stack/KIT-RELEASE.json': RECORD,
     'stack/KIT-VERSION.json': RECORD,
     'stack/KIT-FILES.json': RECORD,
@@ -201,6 +213,43 @@ def built(rel: str, data: bytes) -> bool:
     return kind == RECORD and not data.startswith(b'#!')
 
 
+def filled(rel: str, data: bytes, text: bytes) -> bool:
+    """whether DATA, the kit's file REL, is TEXT, the commit's, with sha256 values put in and nothing else. Two things differ in
+    every kit: the size of the receipt that a layout lists, and a script that a kit built from the tree does not ship"""
+    data, text = DIGEST.sub(b'#', data), DIGEST.sub(b'#', text)
+    if not rel.endswith('.json'):
+        return data == text
+    try:
+        kit, commit = json.loads(data), json.loads(text)
+        for doc in (kit, commit):
+            for row in doc.get('entries', []):
+                if (row.get('p'), row.get('src')) == ('receipt.json', 'kit') and isinstance(row.get('s'), int):
+                    row['s'] = 0
+        if rel == 'derive/runtime/receipt.template.json':
+            commit['tool']['files_sha256'].pop('runtime/arm-inputs/acquire.py', None)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return kit == commit
+
+
+def astray(tree: Path) -> list[str]:
+    """what the recipe of the unpacked kit TREE names and may not: a path that RECIPE_PATHS has not, or a script of the kit with
+    another digest than the file has. The scripts themselves are the commit's: refusal() holds each file to it."""
+    try:
+        recipe = json.loads((tree / RECIPE).read_bytes())
+        named = {key: value for key, value in recipe.items() if isinstance(value, dict) and 'path' in value}
+    except (OSError, ValueError, AttributeError):
+        return [RECIPE]
+    wrong = {key for key, value in named.items() if value['path'] != RECIPE_PATHS.get(key)}
+    for key, rel in SCRIPTS.items():
+        for field, at in (('sha256', rel), ('implementation_sha256', RUNNER)):
+            script = tree / at
+            if field in named.get(key, {}) and named[key][field] != (
+                    hashlib.sha256(script.read_bytes()).hexdigest() if script.is_file() else None):
+                wrong.add(key)
+    return ['%s %s' % (RECIPE, key) for key in sorted(wrong)]
+
+
 def refusal(tree: Path, commit: str, blobs: dict[str, str], read: Callable[[str], bytes]) -> str | None:
     """why the unpacked kit TREE holds a file that is neither COMMIT's nor one of the other three kinds; None when it holds none.
     BLOBS: {path: git's id of its content} of every file of COMMIT."""
@@ -212,7 +261,7 @@ def refusal(tree: Path, commit: str, blobs: dict[str, str], read: Callable[[str]
         return 'where the files of the kit come from cannot be read from %s (%s)' % (commit[:12], e)
     if not isinstance(canvaskit, dict):
         return '%s of %s pins no CanvasKit (%s)' % (CANVASKIT_PINS[0], commit[:12], CANVASKIT_PINS[1])
-    wrong, held = [], {folder: {} for folder in PINNED}
+    wrong, held = astray(tree), {folder: {} for folder in PINNED}
     for path in sorted(p for p in tree.rglob('*') if p.is_file()):
         rel, data = path.relative_to(tree).as_posix(), path.read_bytes()
         folder = next((f for f in PINNED if rel.startswith(f)), None)
@@ -223,6 +272,9 @@ def refusal(tree: Path, commit: str, blobs: dict[str, str], read: Callable[[str]
                 wrong.append(rel)
         elif rel.startswith(CANVASKIT) and rel.removeprefix(CANVASKIT) in canvaskit:
             if hashlib.sha256(data).hexdigest() != canvaskit[rel.removeprefix(CANVASKIT)]:
+                wrong.append(rel)
+        elif any(fnmatchcase(rel, pattern) for pattern in FILLED):
+            if place(rel) not in blobs or not filled(rel, data, read(place(rel))):
                 wrong.append(rel)
         elif blobs.get(place(rel)) != git_blob(data) and not built(rel, data):
             wrong.append(rel)

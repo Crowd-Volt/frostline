@@ -514,6 +514,10 @@ class Cut(unittest.TestCase):
         self.world.workflows_changed = b'.github/workflows/pr-scan.yml\n'
         self.refused('main has other workflow files than')
 
+    def test_workflow_files_that_git_cannot_compare_are_not_the_same_ones(self) -> None:
+        self.world.workflows_unread = True
+        self.refused('git could not compare them')
+
     def test_a_commit_that_is_not_on_main_is_refused(self) -> None:
         self.world.on_main = False
         self.refused('%s is not on %s main' % (F.COMMIT[:12], F.REPO))

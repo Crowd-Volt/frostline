@@ -4,9 +4,12 @@ held to the builder and the tree as they are."""
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
+import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,9 +30,9 @@ class Origins(unittest.TestCase):
     def setUp(self) -> None:
         self.commit = dict(F.COMMIT_FILES)
 
-    def why(self, extra: dict[str, bytes | None] | None = None) -> str | None:
+    def why(self, extra: dict[str, bytes | None] | None = None, recipe: dict | None = None) -> str | None:
         with tempfile.TemporaryDirectory() as d:
-            for member, data in F.kit_members({}, {'release': 'canon' + F.KIT}, extra):
+            for member, data in F.kit_members({}, {'release': 'canon' + F.KIT}, extra, recipe):
                 if not member.isdir():
                     path = Path(d) / member.name
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,8 +66,11 @@ class Origins(unittest.TestCase):
         for rel in ('libexec/frostline-core', 'core/artifacts/dyld', 'prebuilt/abc/out0', 'prebuilt-dnssd/abc/bin/mdnsd',
                     'derive/additions/files/resources/usr/lib/libFrostlineTLS19.dylib', 'stack/tools/frostline-goru'):
             self.refused(rel, SCRIPT)
-        for rel in ('prebuilt-dnssd/abc/make-Daemon.stdout', 'libexec/frostline-core.sha256', 'infra/runtime-transfer/manifest.jsonl'):
+        for rel in ('prebuilt-dnssd/abc/make-Daemon.stdout', 'libexec/frostline-core.sha256'):
             self.refused(rel, SCRIPT)
+        for code in K.MACHINE_CODE:   # the first bytes, not some bytes
+            self.refused('libexec/frostline-core', b'\n' + code)
+            self.refused('libexec/frostline-core', SCRIPT + code)
         for data in (SCRIPT, b'not json', b'["a list"]'):
             self.refused('prebuilt/abc/meta.json', data)
         for code in K.MACHINE_CODE:
@@ -79,6 +85,68 @@ class Origins(unittest.TestCase):
             self.refused(rel, data + b'# more\n')
         self.refused('infra/runtime-verdict10/arm-cpu-query/workspace.py', F.HELPER)   # the commit's own, without the builder's change
         self.refused('frostline/PROVIDER-HEAD', b'd' * 40 + b'\n')
+
+    def test_the_recipe_names_only_the_kit_s_own_scripts_and_folders(self) -> None:
+        """a record can be any text, and launch.py starts what stack/core.json names: a script in a build log must not be it"""
+        scripts: dict[str, bytes | None] = {rel: b'print(%d)\n' % i for i, rel in enumerate((*K.SCRIPTS.values(), K.RUNNER))}
+        self.commit.update({K.place(rel): data or b'' for rel, data in scripts.items()})
+        self.commit['canon/stack/runner/entrypoint.py'] = scripts['stack/runner/run.py'] = scripts['stack/runner/xct-run.py'] = b'print(9)\n'
+        log = 'prebuilt-dnssd/abc/make-Daemon.stdout'
+        scripts[log] = b'print("a script in a build log")\n'
+        digest = {rel: hashlib.sha256(data or b'').hexdigest() for rel, data in scripts.items()}
+        good = {key: {'path': path} for key, path in K.RECIPE_PATHS.items()}
+        for key, rel in K.SCRIPTS.items():
+            good[key]['sha256'] = digest[rel]
+        good['runner']['implementation_sha256'] = good['xct_runner']['implementation_sha256'] = digest[K.RUNNER]
+        self.assertIsNone(self.why(scripts, good))
+        for key, entry in good.items():
+            changes = [{'path': '${HOME}/' + log, 'sha256': digest[log]}, {'path': entry['path'] + '/../more'}, {'path': '/tmp/x'}, {'path': None},
+                       {'path': next(path for path in K.RECIPE_PATHS.values() if path != entry['path'])}]   # another entry's place
+            changes += [{field: digest[log]} for field in entry if field != 'path']
+            for change in changes:
+                with self.subTest(key=key, change=change):
+                    self.assertIn(': %s %s (' % (K.RECIPE, key), str(self.why(scripts, {**good, key: {**entry, **change}})))
+        self.assertIn(': %s more (' % K.RECIPE, str(self.why(scripts, {**good, 'more': {'path': '${HOME}/' + log}})))
+        self.assertIn(': %s runner, ' % K.RECIPE, str(self.why({**scripts, K.SCRIPTS['runner']: None, K.RUNNER: None}, good)))
+        for text in (b'not json', b'["a list"]', None):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / 'stack').mkdir()
+                if text is not None:
+                    (Path(d) / K.RECIPE).write_bytes(text)
+                self.assertEqual(K.astray(Path(d)), [K.RECIPE], text)
+
+    def test_the_lists_that_setup_lays_out_are_the_commit_s_with_digests_filled_in(self) -> None:
+        """frostline_derive.py writes each row at the path it names: a `..` or a row below a link would write anywhere"""
+        rows = [{'p': 'receipt.json', 'k': 'f', 'h': '@L3@', 's': 700, 'src': 'kit'}, {'p': 'usr', 'k': 'd'},
+                {'p': 'usr/a', 'k': 'f', 'h': '@L1@', 's': 5, 'src': 'layer:usr/a'}, {'p': 'usr/b', 'k': 'l', 'target': 'a'}]
+        layout, at = 'derive/font/layout.json', 'canon/stack/derive-spec/font/layout.json'
+        self.commit[at] = json.dumps({'entries': rows, 'receipt_sha256': '@L2@'}, indent=1).encode()
+
+        def text(change=lambda rows: None, **more) -> bytes:
+            kit = json.loads(self.commit[at])
+            change(kit['entries'])
+            kit.update(more)
+            return re.sub(rb'@L([0-9])@', lambda m: m[1] * 64, json.dumps(kit).encode())
+
+        self.assertIsNone(self.why({layout: text()}))
+        self.assertIsNone(self.why({layout: text(lambda r: r[0].update(s=665))}), 'the size of the filled-in receipt is another one')
+        for change in (lambda r: r[2].update(p='../../.profile'), lambda r: r[2].update(p='/etc/x'), lambda r: r.append({'p': 'usr/b/c', 'k': 'd'}),
+                       lambda r: r[3].update(target='/etc'), lambda r: r[2].update(src='layer:../x'), lambda r: r[2].update(s=6),
+                       lambda r: r[2].update(h='curl other.example'), lambda r: r[0].update(s='700'), lambda r: r.pop()):
+            self.refused(layout, text(change))
+        self.refused(layout, text(more=1))
+        self.refused(layout, b'not json')
+        self.refused('derive/more/layout.json', text())   # a list the commit has not
+        transfer = 'infra/runtime-transfer/manifest.jsonl'
+        self.commit['canon/stack/derive-spec/runtime-transfer/manifest.jsonl'] = b'{"p":"a","h":"@L1@"}\n{"p":"b","h":"@U2@"}\n'
+        good = b'{"p":"a","h":"%s"}\n{"p":"b","h":"%s"}\n' % (b'1' * 64, b'A' * 64)
+        self.assertIsNone(self.why({transfer: good}))
+        self.refused(transfer, good + b'{"p":"../c","h":"%s"}\n' % (b'1' * 64))
+        template = 'derive/runtime/receipt.template.json'
+        self.commit['canon/stack/derive-spec/runtime/receipt.template.json'] = json.dumps(
+            {'tool': {'files_sha256': {'runtime/arm-inputs/acquire.py': 'a' * 64, 'runtime/b.py': 'b' * 64}}}).encode()
+        self.assertIsNone(self.why({template: json.dumps({'tool': {'files_sha256': {'runtime/b.py': 'c' * 64}}}).encode()}))
+        self.refused(template, json.dumps({'tool': {'files_sha256': {'runtime/more.py': 'c' * 64}}}).encode())
 
     def test_other_people_s_files_have_the_digest_the_commit_pins(self) -> None:
         self.refused('stack/canvaskit/canvaskit.js', SCRIPT)
@@ -130,7 +198,47 @@ class Tree(unittest.TestCase):
                     self.assertEqual(ast.literal_eval(where.left), K.INFRA)
                     continue
                 rel = ast.literal_eval(where).replace('%s', 'x')
-                self.assertTrue(rel in K.MADE_AGAIN or K.built(rel, b'{}'), rel)
+                self.assertTrue(rel in K.MADE_AGAIN or rel in K.FILLED or K.built(rel, b'{}'), rel)
+
+    def test_the_recipe_s_paths_are_the_ones_the_builder_writes(self) -> None:
+        builder = tree_file(K.BUILDER).decode()
+        written = set(re.findall(r"'(\$\{(?:HOME|STATE)\}/[^']+)'", builder))
+        self.assertEqual(written, set(K.RECIPE_PATHS.values()) - {'${HOME}/' + K.SCRIPTS[k] for k in ('runner', 'xct_runner')})
+        self.assertIn("for key, name in (('runner', 'run.py'), ('xct_runner', 'xct-run.py')):\n        rel = 'stack/runner/' + name\n", builder)
+        self.assertEqual([K.SCRIPTS['runner'], K.SCRIPTS['xct_runner']], ['stack/runner/run.py', 'stack/runner/xct-run.py'])
+
+    def test_the_commit_has_every_list_that_is_filled_in(self) -> None:
+        spec = ROOT / 'canon/stack/derive-spec'
+        for pattern in K.FILLED:
+            held = [p for p in spec.rglob('*') if p.is_file() and K.place(pattern.replace('*', p.relative_to(spec).parts[0])) == p.relative_to(ROOT).as_posix()]
+            self.assertTrue(held, pattern)
+            for p in held:
+                kit = 'infra/runtime-transfer/' + p.name if p.parent.name == 'runtime-transfer' else 'derive/' + p.relative_to(spec).as_posix()
+                data = re.sub(rb'@[LU][0-9]+@', b'0' * 64, p.read_bytes())
+                if p.name == 'receipt.template.json':   # the builder takes one script out of it (tree_receipt_template)
+                    doc = json.loads(data)
+                    del doc['tool']['files_sha256']['runtime/arm-inputs/acquire.py']
+                    data = json.dumps(doc).encode()
+                self.assertTrue(K.filled(kit, data, p.read_bytes()), kit)
+
+    def test_a_recording_runs_in_one_state(self) -> None:
+        text = tree_file('canon/stack/kit/build.sh').decode()
+        start, end = text.index('if [ -n "$RECAPP" ]; then'), text.index('  rec_up() {')
+        self.assertIn('\n  export FROSTLINE_DYLD_CACHE=off\n', text[start:end], 'a recording depends on whether the iOS cache was ready')
+
+    def test_a_shared_build_folder_leaves_no_setgid_bit_in_the_kit(self) -> None:
+        """release_checks.unpack_kit refuses such a mode, and only after the whole build"""
+        modes = re.findall(r'--mode=(\S+)', tree_file('canon/stack/kit/build.sh').decode())
+        self.assertEqual(len(modes), 1)
+        with tempfile.TemporaryDirectory() as d:
+            stage = Path(d) / 'stage'
+            (stage / 'bin').mkdir(parents=True)
+            (stage / 'bin/x').write_text('x')
+            for p, mode in ((stage, 0o2775), (stage / 'bin', 0o2775), (stage / 'bin/x', 0o6775)):
+                p.chmod(mode)
+            subprocess.run(['tar', '--mode=' + modes[0], '-C', str(stage), '-cf', d + '/kit.tar', '.'], check=True)
+            with tarfile.open(d + '/kit.tar') as t:
+                self.assertEqual({oct(m.mode) for m in t}, {'0o755'})
 
     def test_the_places_are_there(self) -> None:
         for rel in K.RENAMED.values():

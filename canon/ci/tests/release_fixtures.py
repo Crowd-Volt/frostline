@@ -105,9 +105,10 @@ def core_record(**change) -> bytes:
         rel: hashlib.sha256(data).hexdigest() for rel, data in PINNED.items()}}, **change)}).encode()
 
 
-def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | None = None) -> list[tuple[tarfile.TarInfo, bytes]]:
+def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | None = None,
+                recipe: dict | None = None) -> list[tuple[tarfile.TarInfo, bytes]]:
     """the members of a kit sealed as make_kit412.py seals one: its files, then core.json, KIT-FILES.json and KIT-VERSION.json
-    carrying the content digest of every file but those, and the release MARK claims"""
+    carrying the content digest of every file but those, and the release MARK claims. RECIPE: more of what core.json says"""
     files = {**KIT_FILES, 'core/artifacts/mldr': MLDR,
              'core/core.template.json': core_record(),
              'stack/setup/manifests/runtime.manifest.jsonl.xz': lzma.compress(
@@ -121,7 +122,7 @@ def kit_members(tree: dict, mark: dict | None, extra: dict[str, bytes | None] | 
     listed = {rel: hashlib.sha256(data).hexdigest() for rel, data in sorted(files.items())}
     content = hashlib.sha256(json.dumps(listed, sort_keys=True).encode()).hexdigest()
     release = {k: v for k, v in (mark or {}).items() if k in ('release', 'not_a_release')}
-    files['stack/core.json'] = json.dumps(dict(release, darling_tree=tree, kit={'recipe_content_sha256': content})).encode()
+    files['stack/core.json'] = json.dumps(dict(release, darling_tree=tree, kit={'recipe_content_sha256': content}, **(recipe or {}))).encode()
     files['stack/KIT-FILES.json'] = json.dumps(dict(release, content_sha256=content, files=listed)).encode()
     files['stack/KIT-VERSION.json'] = json.dumps(dict(release, content_sha256=content)).encode()
     out = [info('./', kind=tarfile.DIRTYPE)]
@@ -240,6 +241,7 @@ class World:
         self.commit_files, self.series_files = dict(COMMIT_FILES), dict(SERIES)
         self.on_main = True   # COMMIT is an ancestor of main
         self.workflows_changed = b''   # what main has changed under .github/workflows since COMMIT
+        self.workflows_unread = False   # git cannot compare them
         # what GitHub lists as releases beside those held here
         self.listed = [{'draft': False, 'assets': [{'name': 'frostline-kit-canon%s.tar' % RELEASED, 'digest': 'sha256:' + LAST['kit_sha256']},
                                                    {'name': 'SHA256SUMS'}]},
@@ -268,7 +270,7 @@ class World:
         if a[0] == 'merge-base':
             return done(0 if a == ('merge-base', '--is-ancestor', COMMIT, self.C.MAIN_REF) and self.on_main else 1)
         if a == ('diff', '--name-only', COMMIT, self.C.MAIN_REF, '--', '.github/workflows'):
-            return done(out=self.workflows_changed)
+            return done(128 if self.workflows_unread else 0, out=self.workflows_changed)
         if a == ('ls-tree', '-r', '-z', COMMIT):
             return done(out=b''.join(b'100644 blob %s\t%s\0' % (hashlib.sha1(b'blob %d\0' % len(d) + d).hexdigest().encode(), rel.encode())
                                      for rel, d in self.commit_files.items()))

@@ -44,8 +44,10 @@ published so far.
 
 The signature says: these files passed the checks of `release_checks.py`, and a person approved it. The workflow repeats every
 check, but it does not build the kit again. So the release rests on **the build machine**: whoever controls it while the kit
-is built can put anything into a compiled file or into the build's own records, and no check here would see it. They cannot
-hide a script there, or change one (`release_kit_files.py`).
+is built can put anything into a compiled file or into the build's own records, and no check here would see it. A compiled
+file is looked at by its first four bytes only, so it may hold anything, a script too; and `install.sh` starts one of them,
+`stack/tools/frostline-goru`, as root. What they cannot do is change one of the commit's scripts, or have the kit start
+another one (`release_kit_files.py`).
 
 What the workflow shows by itself, from the files and the commit:
 
@@ -67,6 +69,10 @@ What the workflow shows by itself, from the files and the commit:
   | `infra/runtime-verdict10/ui-runtime-inputs/inputs.py` | the commit's script, asking no git and naming no file the kit lacks |
   | `infra/runtime-verdict10/app-runner/README` | one line that says why its folder is empty |
   | `frostline/PROVIDER-HEAD` | the commit's id |
+
+- the lists by which `frostline setup` lays iOS out (`derive/`, `infra/runtime-transfer/`) are the commit's, with sha256
+  values filled in and nothing else, so no path and no link in them is new;
+- the kit's recipe, `stack/core.json`, names the kit's own three scripts to start, with their digests, and no other file.
 
 What it takes from the kit's own records, written on the build machine:
 
@@ -239,7 +245,9 @@ These are the only paths to a signature:
 
 The workflow's job has `id-token: write` and `contents: write`, and nothing else. Its actions are pinned by commit. It logs in
 to Azure after every check of the draft has passed, right before it signs: no such login exists while the draft's files are
-opened. `export.py` check 6 allows those two write permissions in `release-sign.yml` alone, and only while the file has the
+opened. (The right to ask GitHub for one, `id-token: write`, belongs to the whole job, though, so code that took over the
+`check` step could ask for it. The tools that `check` starts are not given it: they get `HOME`, `LANG` and `GH_TOKEN` of the
+job's environment and nothing else. But they run as the same user.) `export.py` check 6 allows those two write permissions in `release-sign.yml` alone, and only while the file has the
 sha256 it names (`SIGN_WORKFLOW_SHA256`). No other workflow may use the environment `release` either. The check reads the
 files as YAML, so that another spelling of a key is the same key. So a change to the workflow shows up in two files, and
 `test_release_publish.py` says what must still be true of it.
@@ -355,12 +363,14 @@ the checks again, and the signature does not cover it. The file says so in its f
    `core-changes.json`. `pack_source.py` refuses when the checkout is not the one the core was built from. It runs before the
    kit is built, because the kit names the archive with its sha256 (`stack/SOURCE-OFFER.json`).
 
-   **The recording.** A kit carries every compile step that a start of a device makes, recorded once for each kind of start (25
-   of them, in `canon/stack/kit/variants.txt`). Real devices record them on the build machine, with a kit of the same commit
+   **The recording.** A kit carries every compile step that a start of a device makes, recorded once for each kind of start in
+   `canon/stack/kit/variants.txt`. Real devices record them on the build machine, with a kit of the same commit
    installed that has no recording yet. An earlier kit's recording does not fit: a step is found by the sha256 of its sources.
+   Every recording starts its devices without the prepared iOS cache; `build.sh --record-prebuilt` sees to that itself. The
+   box makes that cache in the background, and what a recording does must not depend on whether it was ready.
 
    ```sh
-   # small test bundles of our own, for the three test runs among the 25
+   # small test bundles of our own, for the three test runs among them
    python3 canon/stack/kit/xct-fixtures/build.py --native-build "$B"/compiler --out "$B"/xct
    # the kit without a recording, and its install. Exit 4 is expected: its first start has nothing recorded
    python3 canon/stack/kit/kit_inputs.py write "$B"/inputs-bootstrap.json runtime="$RUNTIME" sdk="$SDK" xct=build derived="$B"/derived \

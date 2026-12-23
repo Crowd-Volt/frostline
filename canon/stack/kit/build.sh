@@ -72,6 +72,10 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   # after its first screen, one launch in some forty) after the entries were compiled. A launch that fails is stopped and made again,
   # up to REC_TRIES times, and each failure is said in the log; a launch that fails every time still fails the build.
   REC_TRIES=${FROSTLINE_REC_TRIES:-3}
+  # Every recording runs in one state: without the prepared iOS cache. The box makes that cache in the background, so a recording
+  # would otherwise run partly with it and partly without, by the hour. The steps are the same either way (MEASURED 12-23: 68 of
+  # 68 commands in six pairs of starts), but a variant that only starts without the cache once went through by luck (nol3v25).
+  export FROSTLINE_DYLD_CACHE=off
   rec_try() {   # rec_try NAME COMMAND...: the command, again after a failure (a stop in between), its last status when out of tries
     local what=$1 n=1 rc stop said; shift
     while :; do
@@ -180,7 +184,7 @@ build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list th
   local stage=$1 tar=$2 cpus=${3:-} um=${4:-$(umask)}   # may use); UMASK = the umask it runs under (default: this shell's)
   ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" --inputs "$INPUTS" --go-pins "$go_pins" "${KIT_FLAGS[@]}" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
   ( cd "$stage" && find . -type f ! -name KIT-MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > KIT-MANIFEST.sha256 )
-  ( cd "$stage" && tar "${TAR_COMPRESS[@]}" --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
+  ( cd "$stage" && tar "${TAR_COMPRESS[@]}" --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w,ug-s --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
 }
 
 # --check-reproducible builds twice on DIFFERENT CPU counts and umasks: all the CPUs this shell may use under its umask, then
