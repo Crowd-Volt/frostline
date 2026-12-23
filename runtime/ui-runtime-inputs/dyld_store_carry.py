@@ -185,7 +185,9 @@ def floor_bytes():
 
 
 def leaves_room(folder, need):
-    """ValueError when `need` more bytes in `folder` would leave its file system under the floor (the launch then runs uncached)."""
+    """ValueError when `need` more bytes in `folder` would leave its file system under the floor (the launch then runs uncached).
+    need=0: asked once more with the finished cache on the disk, before it is published: two accounts that start to copy at the same
+    moment both saw room for one."""
     vfs, floor = os.statvfs(folder), floor_bytes()
     free = vfs.f_bavail * vfs.f_frsize
     if free - need < floor:

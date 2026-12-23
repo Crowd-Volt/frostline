@@ -52,7 +52,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import NoReturn, cast
 
 DEFAULT_STORE = "/var/lib/frostline-store"
@@ -1680,17 +1680,28 @@ def prune(args: argparse.Namespace) -> int:
             states[pwd.getpwnam(args.account).pw_uid] = Path(args.state)
         except (KeyError, TypeError):
             die("--state names the state of --account NAME")
-    asked = [store_dir(args.store), args.uid, states, args.prefix, args.kits]
+
+    def run(dry_run: bool) -> dict[str, object]:
+        return prune_published(
+            store_dir(args.store),
+            args.uid,
+            states,
+            args.prefix,
+            args.kits,
+            dry_run,
+            args.active_only,
+        )
+
     try:
-        if args.want_free is not None:  # nothing goes that does not bring the disk there
-            path = Path(args.state or args.store or "/")
-            free, want = free_bytes(path), wanted_bytes(args.want_free, path)
-            first = prune_published(*asked, True, args.active_only)
+        if args.want_free is not None:
+            # nothing goes that does not bring the disk there
+            free = free_bytes(Path(args.state or args.store or "/"))
+            first = run(True)
             gone = free + float(str(first["gb"])) * 1e9
-            if free >= want or gone < want:
+            if free >= args.want_free or gone < args.want_free:
                 print(json.dumps(dict(first, count=0, gb=0.0, accounts=[])))
                 return 0
-        out = prune_published(*asked, args.dry_run, args.active_only)
+        out = run(args.dry_run)
     except Unsafe as error:
         die(str(error))
     print(json.dumps(out))
@@ -1705,83 +1716,6 @@ def free_bytes(path: Path) -> int:
     return vfs.f_bavail * vfs.f_frsize
 
 
-def launch_floor(state: Path) -> int:
-    """The room every launch of the account whose state is `state` asks to find free (frostline_config.min_free_gb), in bytes."""
-    import frostline_config as FC
-
-    return int(FC.min_free_gb(SimpleNamespace(installed=True, state=str(state))) * 1e9)
-
-
-def wanted_bytes(text: str, state: Path) -> int:
-    """`prune --want-free`: bytes, or `launch` for what a launch asks to find and what one writes."""
-    return launch_floor(state) + ROOM_SLACK_BYTES if text == "launch" else int(text)
-
-
-ROOM_SLACK_BYTES = 500_000_000  # what the first launch writes beside it (its view, records and app data)
-
-
-def cache_sizes(store: Path, uid: int, state: Path) -> dict[str, int]:
-    """{key: bytes} of the account's shared caches, the published ones and those still in its state."""
-    out: dict[str, int] = {}
-    for top in (own_dir(store, uid) / "protected/dyld", state / "protected/dyld"):
-        with contextlib.suppress(OSError):
-            for entry in os.scandir(top):
-                if HEX64.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False):
-                    size = sum(
-                        f.stat(follow_symlinks=False).st_size
-                        for f in os.scandir(entry.path)
-                        if f.is_file(follow_symlinks=False)
-                    )
-                    if size:
-                        out[entry.name] = size
-    return out
-
-
-def room(args: argparse.Namespace) -> int:
-    """What an update to the kit `--archive` needs free until its first phone is up, for install.sh, which asks before it changes
-    anything: what every launch asks to find free (frostline_config.min_free_gb), the archive's copy and the unpacked kit, and a
-    shared cache unless the account has one this kit admitted. Without the cache's part an update filled the disk to below what a
-    launch asks for, and no phone started any more (MEASURED 12-23, 13 GB free). Read by the new kit's own copy of this file."""
-    import frostline_bgbuild
-
-    store, state = store_dir(args.store), Path(args.state)
-    uid = pwd.getpwnam(args.account).pw_uid
-    floor, free = launch_floor(state), free_bytes(state)
-    kit = 2 * os.stat(args.archive).st_size
-    caches, has = cache_sizes(store, uid, state), False
-    if args.manifest:
-        kit_id = (
-            "manifest:" + hashlib.sha256(Path(args.manifest).read_bytes()).hexdigest()
-        )
-        with contextlib.suppress(Unsafe):
-            kfd = open_chain(state / "protected/dyld", uid)
-            try:
-                has = bool(
-                    admitted_keys(admissions(kfd) or {}, {kit_id}) & set(caches)
-                )
-            finally:
-                os.close(kfd)
-    cache = 0 if has else max([frostline_bgbuild.CACHE_BYTES, *caches.values()])
-    with contextlib.suppress(OSError):  # a cache on a file system of its own takes nothing from the one launches ask
-        if os.stat(state / "protected/dyld").st_dev != os.stat(state).st_dev:
-            cache = 0
-    need = floor + kit + cache + ROOM_SLACK_BYTES
-    print(
-        json.dumps(
-            {
-                "ok": free >= need,
-                "need_gb": -(-need // 10**9),
-                "free_gb": free // 10**9,
-                "need_bytes": need,
-                "floor_gb": floor / 1e9,
-                "cache_bytes": cache,
-                "kit_bytes": kit,
-            }
-        )
-    )
-    return 0
-
-
 def ask_to_prune(dry_run: bool, active_only: bool = False) -> dict[str, object] | None:
     """`frostline gc`'s half, in the account's namespace: its published caches are root's, so the namespace service is asked. None:
     nothing to say (no namespace on this machine, or the account has published nothing). active_only: see prune_published."""
@@ -1790,7 +1724,9 @@ def ask_to_prune(dry_run: bool, active_only: bool = False) -> dict[str, object] 
     import frostline_nsproto
 
     try:
-        asked = {"dry_run": dry_run, **({"active_only": True} if active_only else {})}
+        asked: dict[str, object] = {"dry_run": dry_run}
+        if active_only:
+            asked["active_only"] = True
         reply = frostline_nsproto.call("store.prune", asked, timeout=600)
     except (OSError, EOFError, ValueError, frostline_nsproto.ProtocolError) as error:
         return {"error": f"the namespace service did not answer: {error}"}
@@ -2134,14 +2070,10 @@ def main(argv: list[str]) -> int:
     )
     r.add_argument(
         "--want-free",
-        metavar="BYTES|launch",
+        type=int,
+        metavar="BYTES",
         help="remove only when the disk holds less than this and what goes brings it there",
     )
-    m = sub.add_parser("room")
-    m.add_argument("--account", required=True)
-    m.add_argument("--state", required=True)
-    m.add_argument("--archive", required=True, help="the kit to install")
-    m.add_argument("--manifest", help="its KIT-MANIFEST.sha256")
     args = ap.parse_args(argv)
     return {
         "build": build,
@@ -2150,7 +2082,6 @@ def main(argv: list[str]) -> int:
         "detach": detach,
         "check": check,
         "prune": prune,
-        "room": room,
     }[args.cmd](args)
 
 

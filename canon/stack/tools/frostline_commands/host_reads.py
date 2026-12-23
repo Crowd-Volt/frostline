@@ -126,7 +126,11 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     # the published shared caches are root's: its service judges them. Those no installed kit uses always go; --free-to also takes
     # the kit before's, before any record under the age rule (a cache is made again, a record is not)
     caches, before = GC.unused_caches(host.INSTALLED, free, free_to, remove=bool(a.yes))
-    need = max(0.0, free_to - free - float(str(caches.get("gb") or 0))) * 1e9 if free_to else 0
+    need = (
+        max(0.0, free_to - free - float(str(caches.get("gb") or 0))) * 1e9
+        if free_to
+        else 0
+    )
     pl = GC.plan(
         host.RUNS, launch_r, protected, names, a.older_than, a.keep, need_bytes=need
     )
@@ -250,12 +254,14 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             float(str(out[total_key])) + float(str(caches.get("gb", 0))), 2
         )
         if not a.yes and caches.get("count"):
-            out["next"] = "frostline gc {}--yes   (removes this list and {}, {} GB)".format(
-                f"--free-to {free_to:g} " if free_to else "",
-                "the shared cache of the kit before this one"
-                if before
-                else f"{caches['count']} shared caches no kit uses",
-                caches["gb"],
+            out["next"] = (
+                "frostline gc {}--yes   (removes this list and {}, {} GB)".format(
+                    f"--free-to {free_to:g} " if free_to else "",
+                    "the shared cache of the kit before this one"
+                    if before
+                    else f"{caches['count']} shared caches no kit uses",
+                    caches["gb"],
+                )
             )
     return out
 
@@ -364,7 +370,9 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     if warnings:
         r["warnings"] = warnings
     failed = [c for c in r["checks"] if c["status"] == "fail"]
-    if failed and not r.get("message"):  # what failed, in words: the answer's own, never "failed without saying why"
+    if failed and not r.get(
+        "message"
+    ):  # what failed, in words: the answer's own, never "failed without saying why"
         r["message"] = "; ".join(f"{c['name']}: {c['saw']}" for c in failed)[:600]
         r["next"] = failed[0].get("fix") or "frostline doctor"
     return dict(r, cmd="doctor", mode="host")

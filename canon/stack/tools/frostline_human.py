@@ -655,7 +655,7 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
         lines.append('shared caches no installed kit or device uses: %s' % (c.get('error') or '%d %s, %.2f GB' % (
             c.get('count') or 0, 'can go' if o.get('dry_run') else 'removed', c.get('gb') or 0)))
         if c.get('note'):
-            lines.append('  %s' % c['note'])
+            lines.append(f"  {c['note']}")
     k = o.get('kept') or {}
     lines.append('kept: %d pinned, %d in use (live or a device\'s last run), %d newest, %d too recent' % (
         len(k.get('pinned') or []), len(k.get('in_use') or []), k.get('newest') or 0, k.get('recent') or 0))

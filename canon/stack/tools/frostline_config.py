@@ -264,8 +264,8 @@ def image_profile(cfg):
         return False
 
 
-LAUNCH_FLOOR_GB = 10.0   # what an installed machine's launch asks to find free. The one place this number is written: install.sh reads it from
-# the kit it installs, and launch.py hands it to the runner, whose shared-cache copies and builds leave it free (dyld_store_carry.floor_bytes)
+LAUNCH_FLOOR_GB = 10.0   # what an installed machine's launch asks to find free. The one place this number is written: install.sh reads it, as
+# text, out of the kit it installs, and launch.py hands it to the runner, whose shared-cache copies and builds leave it free (dyld_store_carry.floor_bytes)
 
 
 def min_free_gb(cfg):

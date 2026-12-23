@@ -1193,6 +1193,8 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
         _admit(work, gen, sha, protection, writable_roots, view_root, read_only=True)
         if instance is None or _instance(directory) != instance:
             raise OSError('cache donor changed before publication')
+        if copy:
+            store_carry.leaves_room(staged, 0)
         published = _publish(staged, final, replace=instance if final == directory else None)
         result = {'state': 'relocated' if published else 'already-published', 'from': directory.name,
                   'rebound': len(rebind), 'copied': copy, 'timing': timing, 'images': receipt['images'],
@@ -1348,6 +1350,8 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
             (staging / 'receipt.json').chmod(0o444)
             store_carry.sync_tree(staging, _sync)   # most of a copy's 30 s, before the namespace lock
+            if copy or not current:
+                store_carry.leaves_room(staging, 0)
             with _cache_lock(root, timeout=store_carry.PUBLISH_LOCK_WAIT_S):
                 if instance is None or _instance(p) != instance:
                     raise OSError('cache donor changed before publication')
@@ -2041,6 +2045,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
             os.rename(out / (BASE + '.map'), staging / 'cache.map')
             (staging / 'cache.map').chmod(0o444)
         shutil.rmtree(out)
+        store_carry.leaves_room(staging, 0)
         with _cache_lock(root):
             published = _publish(staging, final)
             if not published:

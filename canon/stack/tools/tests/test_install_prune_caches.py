@@ -8,7 +8,11 @@ import unittest
 from pathlib import Path
 
 INSTALL = (Path(__file__).resolve().parents[2] / "kit/install.sh").read_text()
-FUNCTION = re.search(r"^prune_shared_caches\(\) \{.*?^\}\n", INSTALL, re.S | re.M)
+FUNCTION = re.search(
+    r"^run_cache_prune\(\) \{.*?^\}\nprune_shared_caches\(\) \{.*?^\}\n",
+    INSTALL,
+    re.S | re.M,
+)
 
 
 class PruneSharedCaches(unittest.TestCase):

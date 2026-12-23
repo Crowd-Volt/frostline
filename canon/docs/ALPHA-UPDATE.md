@@ -24,10 +24,11 @@ if your sudo does.
    free warm-pool standbys are ended first. The refusal names each device and account and the command that stops them:
    run it as each account named, then update (or `--rollback`) again. An older target kit's installer may have no such check, so this one
    comes first.
-   It refuses, too, when the disk has too little room: what every launch asks to find free (10 GB), the kit, and a shared cache
-   when none of this kit is there (3.3 GB), about 15 GB in all. The kits before the active one and their caches go first when
-   that is enough; else the refusal names both numbers and the command that frees what Frostline keeps. A rollback is never
-   refused for room.
+   It refuses, too, when the disk has too little room: what every launch asks to find free (10 GB, or what the administrator set
+   on the core as `FROSTLINE_MIN_FREE_GB`), the kit, and a shared cache when none of this kit is there (3.3 GB), about 15 GB in
+   all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
+   at the moment the update really starts; that kit itself stays, so `--rollback` still works. Else the refusal names both
+   numbers, what can go, and the command that removes it. A rollback is never refused for room.
 2. Stages the new kit in `/opt/frostline-kits` and points `/opt/frostline` at it. The installer stops
    the background cache worker and runtime prefetch for the switch. Running devices keep their kit after the one-time
    migration to versioned installs. Setup reuses the sealed iOS runtime from the shared store and keeps each account's apps and app data in `~/.local/state/frostline`.

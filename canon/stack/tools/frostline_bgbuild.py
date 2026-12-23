@@ -183,8 +183,10 @@ ONE_FILE_SYSTEM = (
 )
 
 
-NO_ROOM = "no room for the shared cache"  # how dyld_store_carry.leaves_room's refusal begins
-CACHE_BYTES = 3_300_000_000  # MEASURED 12-23, iOS 26.5: 3.28 GB; frostline_store reckons an update's room with it too
+NO_ROOM = (
+    "no room for the shared cache"  # how dyld_store_carry.leaves_room's refusal begins
+)
+CACHE_BYTES = 3_300_000_000  # MEASURED 12-23, iOS 26.5: 3.28 GB; install.sh reads it, as text, for the room an update needs
 
 
 def no_room(protected: Path, floor_gb: float) -> str | None:

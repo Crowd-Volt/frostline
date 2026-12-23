@@ -2558,7 +2558,7 @@ def preflight():
         free_gb = _state_free_gb()
     if free_gb < need or (not INSTALLED and os.statvfs('/').f_bavail * os.statvfs('/').f_frsize / 1e9 < 50):
         why, way = _way_out(free_gb, need)
-        raise Fail('disk', '%s has %.1f GB free; a launch asks to find %g GB free' % (R, free_gb, need), why=why, next=way)
+        raise Fail('disk', f'{R} has {free_gb:.1f} GB free; a launch asks to find {need:g} GB free', why=why, next=way)
     # lab 4 L4-0097: a device shares the host with other devices by design; the solo path still refuses any live launch,
     # and the host LAUNCH.lock (shared by devices, exclusive for the solo session) keeps solo runs alone
     bg = _bg_processes() if not DEVICE else set()   # canon4.15: the background shared-cache build shares the host by design
@@ -2617,7 +2617,7 @@ def selftest_checks():
     def disk():
         free = shutil.disk_usage(R).free / 1e9
         need = FC.min_free_gb(CFG) if INSTALLED else 20   # the floor a launch is refused at (1 GB on a runtime image host, SETUP.md)
-        return {'ok': free >= need, 'free_gb': round(free, 1), 'path': str(R), 'need_gb': need, 'detail': '%.1f GB free; launches refuse below %g GB' % (free, need)}
+        return {'ok': free >= need, 'free_gb': round(free, 1), 'path': str(R), 'need_gb': need, 'detail': f'{free:.1f} GB free; launches refuse below {need:g} GB'}
 
     import shutil
     def resources():   # canon4.11 H13: what this box gives a launch (CPUs, memory backstop, disk)

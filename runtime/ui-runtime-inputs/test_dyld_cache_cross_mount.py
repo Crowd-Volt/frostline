@@ -122,6 +122,23 @@ class CrossMountCarry(unittest.TestCase):
                 self.carry(new)
         self.assertFalse((self.root / cache.key(new)).exists())
 
+    def test_a_disk_that_fills_up_during_the_copy_publishes_nothing(self):
+        # two accounts that start to copy at the same moment both saw room for one
+        for new in (dict(self.gen, view='xct-view'), dict(self.gen, view='xct-view', base_receipt='resealed')):
+            asked = []
+
+            def room(folder, need, asked=asked):
+                asked.append(need)
+                if need == 0:
+                    raise ValueError(cache.store_carry.NO_ROOM)
+            with across(self.directory), mock.patch.object(cache.store_carry, 'leaves_room', room):
+                with self.assertRaisesRegex(ValueError, 'no room for the shared cache'):
+                    self.carry(new)
+            self.assertGreater(asked[0], 0)
+            self.assertEqual(asked[1:], [0])
+            self.assertFalse((self.root / cache.key(new)).exists())
+            self.assertEqual([p.name for p in self.root.iterdir() if '.carry-' in p.name or '.relocate-' in p.name], [])
+
     def test_a_published_generation_is_never_relocated_in_place(self):
         receipt = json.loads(self.receipt.read_text())
         with across(self.directory), self.assertRaisesRegex(ValueError, 'relocated in place'):

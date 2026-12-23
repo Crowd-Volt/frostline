@@ -1391,8 +1391,8 @@ prune_retired_kits() {   # prune_retired_kits KEEP_PREV [KEEP_ID]: removes the r
 # A kit change leaves the replaced kit's published shared cache (about 3 GB) and resource views in the store. What no installed kit and
 # no running device uses is removed (frostline_store.py prune) by the INCOMING kit's tool: the installed one may predate it. Never
 # fails the install.
-prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR [PRUNE_OPTION...]   (STATE, PREFIX, KITS, ACCOUNT from the installer)
-  local t="" tool="$1/stack/tools/frostline_store.py" answer store
+run_cache_prune() {   # run_cache_prune KIT_DIR_OR_TAR [PRUNE_OPTION...]: the tool's last line; 1: it failed, 0 with nothing: this kit has none
+  local t="" tool="$1/stack/tools/frostline_store.py" store rc=0
   store=$(cat -- /etc/frostline/store 2>/dev/null) || store=/var/lib/frostline-store
   [ -d "$store.a" ] || return 0
   if [ ! -d "$1" ]; then
@@ -1401,74 +1401,132 @@ prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR [PRUNE_OPTION...]
     tool="$t/stack/tools/frostline_store.py"
   fi
   if grep -q '^def prune_published' "$tool" 2>/dev/null; then   # a rollback runs this installer over a kit from before it
-    if answer=$(python3 -B -E -s "$tool" prune --prefix "$PREFIX" --kits "$KITS" --account "$ACCOUNT" --state "$STATE" "${@:2}" 2>&1); then
-      log "shared caches: $answer"
-      printf '%s\n' "$answer" | tail -1 | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["count"] and print("%d no installed kit or running device uses removed, %s GB" % (d["count"], d["gb"]))' |
-        while IFS= read -r answer; do ok "shared caches" "$answer"; done || true
-    else log "shared caches: $answer"; warn "shared caches" "the unused ones could not be removed (see the log)"; fi
+    python3 -B -E -s "$tool" prune --prefix "$PREFIX" --kits "$KITS" --account "$ACCOUNT" --state "$STATE" "${@:2}" 2>&1 | tail -n 1
+    rc=${PIPESTATUS[0]}
   fi
   [ -z "$t" ] || rm -rf -- "$t"
+  return "$rc"
+}
+prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR [PRUNE_OPTION...]   (STATE, PREFIX, KITS, ACCOUNT from the installer)
+  local answer whose="no installed kit or running device uses"
+  case " $* " in (*" --active-only "*) whose="only the kit before the active one used" ;; esac
+  if answer=$(run_cache_prune "$@"); then
+    [ -n "$answer" ] || return 0
+    log "shared caches: $answer"
+    printf '%s\n' "$answer" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["count"] and print("%d %s removed, %s GB" % (d["count"], sys.argv[1], d["gb"]))' "$whose" |
+      while IFS= read -r answer; do ok "shared caches" "$answer"; done || true
+  else log "shared caches: $answer"; warn "shared caches" "the unused ones could not be removed (see the log)"; fi
 }
 
-# What an update needs until its first phone is up is reckoned by the kit it installs (frostline_store.py room: the launch floor, the
-# kit, its shared cache), before anything is changed. MEASURED 12-23: with 13 GB free the kit went in, took the old kit's cache over,
-# left 8.5 GB, and every launch was refused from then on. Prints the tool's JSON line; 1: the kit does not say (one from before this).
-kit_room() {   # kit_room KIT_TAR   (STATE, ACCOUNT from the installer)
-  local t rc=0
-  t=$(mktemp -d /run/frostline-room.XXXXXX 2>/dev/null || mktemp -d) || return 1
-  tar -xf "$1" -C "$t" --no-same-owner --wildcards '*stack/tools/*.py' '*KIT-MANIFEST.sha256' 2>/dev/null || true
-  if grep -q '^def room' "$t/stack/tools/frostline_store.py" 2>/dev/null; then
-    python3 -B -E -s "$t/stack/tools/frostline_store.py" room --account "$ACCOUNT" --state "$STATE" --archive "$1" \
-      --manifest "$t/KIT-MANIFEST.sha256" 2>/dev/null || rc=1
-  else rc=1; fi
-  rm -rf -- "$t"; return "$rc"
+# What an update needs until its first phone is up, asked before anything is changed: the room every launch of the account asks to find
+# free, the kit (its copy and itself), and a shared cache unless this kit has one here. MEASURED 12-23: with 13 GB free the kit went
+# in, took the old kit's cache over, left 9.5 GB, and every launch was refused from then on. Nothing of the archive runs for it:
+# its two numbers are read out of its tools as text (kit_number), and the reckoning runs as the account, whose files it reads.
+# The floor is the account's own when its administrator set one on its core (FROSTLINE_MIN_FREE_GB; its gc says what its launches
+# use): that is, when it is not the number the installed kit is written with (WAS; 0.2.0 and older wrote 10 inside a function).
+ROOM_PY='
+import json, os, sys
+state, kit = sys.argv[1:3]
+size, said, was, new, cache, copies = (float(x or 0) for x in sys.argv[3:9])
+floor = said if said and said != (was or 10) else new or said or 10
+top = state + "/protected/dyld"
+try:
+    row = json.load(open(top + "/kit-generations.json")).get("manifest:" + kit) or {}
+    keys = [k for k in [row.get("key"), *(row.get("keys") or [])] if isinstance(k, str) and k]
+except (OSError, ValueError, AttributeError, TypeError):
+    keys = []
+there = state
+while not os.path.exists(there) and there != "/":
+    there = os.path.dirname(there)
+try:
+    apart = os.stat(top).st_dev != os.stat(state).st_dev
+except OSError:
+    apart = False
+if apart or any(os.path.isdir(top + "/" + k) for k in keys):
+    cache = 0
+v = os.statvfs(there)
+free, launch = v.f_bavail * v.f_frsize, int(floor * 1e9) + 500_000_000   # and what the first launch writes beside it
+need, mine = launch + int(size + cache), int(copies * size)   # said to a person: with the archive copies of this very update, which are on the disk now
+print(json.dumps({"ok": free >= need, "need": "%.1f" % ((need + mine) / 1e9 + 0.05), "free": "%.1f" % ((free + mine) / 1e9),
+                  "want": -(-(need + mine) // 10**9), "need_bytes": need, "free_bytes": free, "launch_bytes": launch}))
+'
+kit_number() {   # kit_number KIT_DIR_OR_TAR FILE NAME: the number NAME one of the kit's tools is written with; nothing when it has none
+  { if [ -d "$1" ]; then cat -- "$1/stack/tools/$2"; else tar -xOf "$1" "./stack/tools/$2"; fi; } 2>/dev/null |
+    sed -n "s/^$3 = \([0-9][0-9._]*\).*/\1/p" | head -n 1 | tr -d _
 }
-json_word() { python3 -I -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1" 2>/dev/null; }
-# update_room KIT_TAR: the disk check of an update. Short of room, the shared cache of the kit before the active one goes first (this
-# update retires that kit), only when that is enough. Else the update is refused here, with what can go: ROOM_NEXT is its next step.
-ROOM_NEXT="" ROOM_CAN=""
-# what_can_go NEED FREE < `frostline gc --dry-run --free-to NEED --json`: line 1 what of Frostline's can go, by name and size, largest first;
-# line 2 the next step.
+FLOOR_SAID=""
+as_owner() { if [ "$(id -u)" = 0 ]; then as_account "$@"; else "$@"; fi; }   # `--check` runs without root, as the account itself
+kit_room() {   # kit_room KIT_DIR_OR_TAR: ROOM_PY's answer
+  local id size=0 copies=0   # copies: of the archive, made by this update on the same file system (this one; `frostline update` made two before it)
+  if [ -d "$1" ]; then id=$(sha256sum < "$1/KIT-MANIFEST.sha256" 2>/dev/null); else id=$(tar -xOf "$1" ./KIT-MANIFEST.sha256 2>/dev/null | sha256sum); size=$(stat -c %s -- "$1"); fi
+  if [ -n "$KIT_COPY_DIR" ] && [ "$(stat -c %d -- "$KIT_COPY_DIR")" = "$(as_owner stat -c %d -- "$STATE" 2>/dev/null)" ]; then
+    copies=1; case "$0" in (/var/tmp/frostline-update.*) copies=3 ;; esac
+  fi
+  [ -n "$FLOOR_SAID" ] || FLOOR_SAID=$(as_owner timeout 60 "$WRAP" gc --dry-run --json 2>/dev/null | tail -n 1 | json_word floor_gb)
+  as_owner python3 -I -c "$ROOM_PY" "$STATE" "${id%% *}" "$size" "$FLOOR_SAID" "$(kit_number "$PREFIX" frostline_config.py LAUNCH_FLOOR_GB)" \
+    "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$(kit_number "$1" frostline_bgbuild.py CACHE_BYTES)" "$copies"
+}
+# json_word NAME: a number or a word of the JSON object on stdin; the account's programs write these, so nothing else of it passes
+json_word() { python3 -I -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1" 2>/dev/null | tr -cd 'A-Za-z0-9.\n'; }
+room_ok() { [ "$(json_word ok <<< "$1")" = True ]; }
+# What of Frostline's can go, from `frostline gc --dry-run --free-to NEED --json`: line 1 by name and size, largest first; line 2 the next step.
 CAN_GO_PY='
 import json, sys
-need, free = int(sys.argv[1]), int(sys.argv[2])
+need, free, want = float(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3])
 try:
     d = json.loads(sys.stdin.read().strip().splitlines()[-1])
 except (ValueError, IndexError):
     d = {}
 caches = float((d.get("shared_caches") or {}).get("gb") or 0)
 records = float(d.get("would_free_gb") or 0) - caches
-rows = [(records, "%s records of ended sessions" % d.get("count")), (caches, "old shared caches")]
+rows = [(records, "%d records of ended sessions" % int(d.get("count") or 0)), (caches, "old shared caches")]
 rows = [r for r in sorted(rows, reverse=True) if r[0] >= 0.05]
 if not rows:
     print("Frostline has nothing there that can go without a loss: the rest of the disk is yours.")
-    print("free %d GB on the disk that holds %s, then this update again" % (need - free, sys.argv[3]))
+    print("free %.1f GB on the disk that holds %s, then this update again" % (need - free, sys.argv[4]))
 else:
     short = need - free - sum(r[0] for r in rows)
     print("Can go: " + ", ".join("%.1f GB %s" % r for r in rows) + "." + (" That is %.1f GB too little: the rest of the disk is yours to free." % short if short > 0 else ""))
-    print("frostline gc --yes --free-to %d, then this update again   (--dry-run in place of --yes lists it first)" % need)
+    print("frostline gc --yes --free-to %d, then this update again   (--dry-run in place of --yes lists it first)" % want)
 '
+# update_room KIT_TAR: the disk check of an update. Short of room, the kits no process uses go first, never the active one nor the one
+# before it. The shared cache of the kit before goes only when that is enough, and only once this update really goes on: PREV_CACHE
+# holds what room_from_prev then asks for. Else the update is refused here: ROOM_CAN says what can go, ROOM_NEXT how.
+ROOM_NEXT="" ROOM_CAN="" PREV_CACHE=""
 update_room() {
-  local room need free can had kept="Nothing was changed."
-  room=$(kit_room "$1") || { ok "disk" "${free_gb} GB free for $STATE (this kit does not say what it needs)"; return 0; }
-  if [ "$(json_word ok <<< "$room")" != True ] && [ "$MODE" = install ] && [ "$FAIL" -eq 0 ]; then
-    had=$(json_word free_gb <<< "$room")
+  local room need free want can had gb kept="Nothing was changed."
+  room=$(kit_room "$1") && [ -n "$room" ] || { ok "disk" "${free_gb} GB free for $STATE (what this update needs could not be reckoned)"; return 0; }
+  if ! room_ok "$room" && [ "$MODE" = install ] && [ "$FAIL" -eq 0 ]; then
+    had=$room
     prune_retired_kits 1 "$KIT_ID"
     prune_shared_caches "$1"   # the caches of the kits just removed
-    prune_shared_caches "$1" --active-only --want-free "$(json_word need_bytes <<< "$room")"
-    room=$(kit_room "$1") || return 0
-    free=$(json_word free_gb <<< "$room")
-    if [ "$free" -gt "$had" ]; then
+    room=$(kit_room "$1")
+    free=$(json_word free <<< "$room")
+    if [ "$(( $(json_word free_bytes <<< "$room") - $(json_word free_bytes <<< "$had") ))" -gt 50000000 ]; then
       # said on the terminal: a team update runs again in its own unit and starts the log afresh
-      warn "retired kits" "only $had GB were free, so what no running phone uses of the kits before this one was removed first: $free GB free now"
-      kept="Your kit was not changed."
+      warn "retired kits" "only $(json_word free <<< "$had") GB were free, so the kits before the previous one that no process uses were removed first: $free GB free now"
+      kept="Your kit and the one before it (frostline update --rollback) are as they were."
+    fi
+    if ! room_ok "$room"; then
+      gb=$(run_cache_prune "$1" --active-only --dry-run --want-free "$(json_word need_bytes <<< "$room")" | json_word gb)
+      case "$gb" in (""|0|0.0) ;; (*) PREV_CACHE=$(json_word need_bytes <<< "$room")
+        warn "disk" "$free GB free, and this update needs about $(json_word need <<< "$room"): it removes the previous kit's shared cache ($gb GB) when it starts; the kit itself stays"; return 0 ;; esac
     fi
   fi
-  need=$(json_word need_gb <<< "$room") free=$(json_word free_gb <<< "$room")
-  if [ "$(json_word ok <<< "$room")" = True ]; then ok "disk" "$free GB free for $STATE (this update needs about $need)"; return 0; fi
+  need=$(json_word need <<< "$room") free=$(json_word free <<< "$room") want=$(json_word want <<< "$room")
+  if room_ok "$room"; then ok "disk" "$free GB free for $STATE (this update needs about $need)"; return 0; fi
   bad "disk" "This update needs about $need GB free and there are $free. $kept"
-  can=$({ as_account "$WRAP" gc --dry-run --free-to "$need" --json 2>/dev/null || true; } | python3 -I -c "$CAN_GO_PY" "$need" "$free" "$STATE") || can=""
+  can=$({ as_owner timeout 60 "$WRAP" gc --dry-run --free-to "$want" --json 2>/dev/null || true; } | python3 -I -c "$CAN_GO_PY" "$need" "$free" "$want" "$STATE") || can=""
   ROOM_CAN=$(head -n 1 <<< "$can") ROOM_NEXT=$(tail -n 1 <<< "$can")
+}
+room_from_prev() {   # after every refusal, before the kit goes in: the previous kit's cache makes room, and the room is asked for once more
+  [ -n "$PREV_CACHE" ] || return 0
+  prune_shared_caches "$KIT" --active-only --want-free "$PREV_CACHE"
+  local room; room=$(kit_room "$KIT")
+  room_ok "$room" && return 0
+  bad "disk" "The disk filled up meanwhile: this update needs about $(json_word need <<< "$room") GB free and there are $(json_word free <<< "$room"). Your kit is as it was."
+  printf '    %sNext:%s frostline gc --dry-run, then this update again\n' "$D" "$N"
+  return 1
 }
 
 stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KIT   (STATE, PREFIX, KITS, ROOT_UID from the installer)
@@ -1893,7 +1951,7 @@ fi
 need_gb=0 why_gb=""   # 0: no first install; the update's own check says it (update_room)
 if runtime_here "$STATE"; then
   # A rollback adds nothing to the disk (its kit is unpacked), so no lack of room refuses it: it may be the way out of one.
-  if [ "$KIT_DIR" = 1 ]; then ok "disk" "${free_gb} GB free for $STATE (this kit is already unpacked)"
+  if [ "$KIT_DIR" = 1 ]; then LAUNCH_BYTES=$(kit_room "$KIT" | json_word launch_bytes); ok "disk" "${free_gb} GB free for $STATE (this kit is already unpacked)"
   elif [ -f "$KIT" ]; then update_room "$KIT"; fi
 elif [ "$PREWARM" = 0 ]; then need_gb=$FLOOR_DISK_NO_PREWARM_GB; SINGLE_USE=1; why_gb="17 GB runtime and what setting it up keeps free; --no-prewarm leaves the first launch for later"
 else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
@@ -2603,6 +2661,7 @@ if [ "$PHASE" != apply ]; then
   :
 elif [ "$RESUME" = 0 ]; then
   if [ -L "$PREFIX" ] || [ ! -e "$PREFIX" ]; then   # versioned: unpack beside the active kit, then flip PREFIX
+    room_from_prev || exit 1
     stage_kit
     if [ -L "$PREFIX" ]; then apps_for_old_kit "$(readlink -f -- "$PREFIX")" "$KITS/$KIT_ID"; fi
     # SEC-2425-r2 M1: a kit that does not lend memory (a rollback) would never lower a borrower's raised ceiling; the active kit puts
@@ -3168,7 +3227,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   release_stable_views(){ as_account python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true; }
   doit "Release unused shared stable views" release_stable_views
   # A rollback on a full disk: the cache of the kit just left goes when that lets a phone start (its kit stays, to go forward again).
-  if [ "$KIT_DIR" = 1 ]; then prune_shared_caches "$SELF_KIT" --active-only --want-free launch; fi
+  if [ "$KIT_DIR" = 1 ] && [ -n "${LAUNCH_BYTES:-}" ]; then prune_shared_caches "$SELF_KIT" --active-only --want-free "$LAUNCH_BYTES"; fi
   echo
   log "RUN frostline setup"
   setup_since=$(date +%s)

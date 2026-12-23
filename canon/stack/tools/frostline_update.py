@@ -44,6 +44,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:   # canon4.34: install.sh also keeps a copy of this file outside the kit (/usr/local/lib/frostline), which has no config module
@@ -58,7 +59,7 @@ KIT_REQUIRED = ("./bin/frostline", "./stack/tools/frostline.py", "./stack/tools/
 
 
 class UpdateError(Exception):
-    def __init__(self, message, next=None, said=False):
+    def __init__(self, message: str, next: str | None = None, said: bool = False) -> None:
         super().__init__(message)
         self.said = said    # the installer's last lines already say it to a person, the way back last: nothing goes under them
         self.next = next    # canon4.35: the command that helps, when it is not the default (frostline update --list)
@@ -764,7 +765,7 @@ def pinned_install_argv(archive: Path, size: int, sha256: str, *args: str) -> li
     return ['sh', '-c', PINNED_RUN, 'frostline-update', str(archive), str(size), sha256, *args]
 
 
-def _root(argv, interactive, heard: 'list[str] | None' = None):
+def _root(argv: list[str], interactive: bool, heard: list[str] | None = None) -> int:
     """the root command's exit code; its output goes to stderr. Off a terminal HEARD gets its lines too (installer_said reads them)"""
     command = [SUDO] + ([] if interactive else ['-n']) + argv
     stdin = None if interactive else subprocess.DEVNULL
@@ -772,9 +773,9 @@ def _root(argv, interactive, heard: 'list[str] | None' = None):
         return subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, stdin=stdin).returncode
     p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=stdin, text=True, errors='replace')
 
-    def pass_on():
+    def pass_on() -> None:
         for line in p.stdout or ():
-            heard.append(line.strip())
+            heard.append(line.rstrip())
             print(line, end='', file=sys.stderr, flush=True)
     reader = threading.Thread(target=pass_on, daemon=True)
     reader.start()
@@ -785,10 +786,10 @@ def _root(argv, interactive, heard: 'list[str] | None' = None):
     return rc
 
 
-def installer_said(heard: 'list[str]') -> 'tuple[str, str]':
+def installer_said(heard: list[str]) -> tuple[str, str]:
     """(the last failed line, the last next step) an installer printed, so an agent's answer carries them, not `see above` ('' = none)"""
-    bad = [line.split(None, 1)[1] for line in heard if line.startswith(('\u2717 ', 'x '))]
-    step = [line[5:].strip() for line in heard if line.startswith('Next:') and line[5:].strip()]
+    bad = [line[4:] for line in heard if re.match(r'  [\u2717x] \S', line)]   # its own mark: a program's line is indented further, or not at all
+    step = [line.split('Next:', 1)[1].strip() for line in heard if re.match(r'    Next: +\S', line)]
     return ' '.join(bad[-1].split()) if bad else '', step[-1] if step else ''
 
 
@@ -1058,7 +1059,7 @@ def installed_update(a, home):
             argv.append('--no-prewarm')
         t1 = time.time()
         refuse_devices_up(home, interactive, 'frostline update')
-        heard: 'list[str]' = []
+        heard: list[str] = []
         rc = _root(argv, interactive, heard)
         if rc:
             first_setup_again(home, interactive)
@@ -1068,7 +1069,7 @@ def installed_update(a, home):
                 step = 'frostline update --rollback'   # the kit was switched: the way back, whatever the installer named
             elif named:
                 step = named
-            raise UpdateError(message.replace('(see above)', '(%s)' % why.rstrip('.'), 1) if why else message, next=step,
+            raise UpdateError(message.replace('(see above)', f"({why.rstrip('.')})", 1) if why else message, next=step,
                               said=rc == SELFTEST_FAILED)
         install_s = round(time.time() - t1, 1)
         warm = _warm_installed(home, t1, a, interactive)
@@ -1164,33 +1165,34 @@ def for_a_person(json_asked: bool) -> bool:
     return not json_asked and mode != 'json' and (mode in ('human', 'plain') or sys.stdout.isatty())
 
 
-def words(out: dict) -> 'list[str]':
+def words(out: dict[str, Any]) -> list[str]:
     """an answer of this command as a person reads it; [] for one that only a script asks for"""
-    cmd, took = out.get('cmd'), ' in %.0f s' % out['seconds'] if out.get('seconds') else ''
+    cmd, took = out.get('cmd'), f" in {out['seconds']:.0f} s" if out.get('seconds') else ''
     after = ['  Next: ' + out['next']] if out.get('next') else []
     if not out.get('ok', True):
         return ['frostline update: ' + str(out.get('message') or out.get('error') or 'it failed')] + after
     if out.get('unchanged'):
-        return ['Already on %s; nothing changed.' % (out.get('to') or 'this kit')]
+        return [f"Already on {out.get('to') or 'this kit'}; nothing changed."]
     if cmd == 'rollback':
-        lines = ['Went back to %s%s.' % (out.get('to') or out.get('rolled_back_to') or 'the previous kit', took)]
+        lines = [f"Went back to {out.get('to') or out.get('rolled_back_to') or 'the previous kit'}{took}."]
     elif cmd == 'update' and out.get('to'):
-        lines = ['Updated from %s to %s%s.' % (out.get('from') or 'the previous kit', out['to'], took)] + after
+        lines = [f"Updated from {out.get('from') or 'the previous kit'} to {out['to']}{took}.", *after]
     elif cmd == 'list' and 'active_kit' in out:
-        lines = ['Active kit:   %s' % (out['active_kit'] or out.get('active'))]
-        lines += ['Previous kit: %s   (frostline update --rollback goes back to it)' % out['prev_kit']] if out.get('prev_kit') else []
+        lines = [f"Active kit:   {out['active_kit'] or out.get('active')}"]
+        if out.get('prev_kit'):
+            lines.append(f"Previous kit: {out['prev_kit']}   (frostline update --rollback goes back to it)")
     elif 'kits' in out:
-        lines = ['Active kit:   %s   (%s)' % (out.get('current_release') or out.get('current_version'), out.get('current_home'))]
-        lines += ['Also here:    %s' % kit['name'] for kit in out['kits'] if kit['name'] != out.get('active')] + after
+        lines = [f"Active kit:   {out.get('current_release') or out.get('current_version')}   ({out.get('current_home')})"]
+        lines += [f"Also here:    {kit['name']}" for kit in out['kits'] if kit['name'] != out.get('active')] + after
     else:
         return []
     warm = out.get('warm_up') or {}
     if warm.get('ok') is False:
-        lines.append('The shared cache is not ready: %s   (frostline doctor says more)' % (warm.get('message') or warm.get('state') or 'no answer'))
+        lines.append(f"The shared cache is not ready: {warm.get('message') or warm.get('state') or 'no answer'}   (frostline doctor says more)")
     return lines
 
 
-def emit(obj, json_asked=False):
+def emit(obj: dict[str, Any], json_asked: bool = False) -> None:
     out = {k: v for k, v in obj.items() if v is not None}
     lines = words(out) if for_a_person(json_asked) else []
     if lines:

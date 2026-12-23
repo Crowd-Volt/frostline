@@ -1,5 +1,6 @@
 """The machine floors are stated once: kit/install.sh's block and frostline_hostcheck.py's two memory numbers must agree,
 and the installer must refuse, warn and accept at the sizes the block says (setup 5 of canon4.37.9)."""
+import importlib
 import os
 import re
 import subprocess
@@ -140,25 +141,24 @@ class UpdateFloor(unittest.TestCase):
         """12-23: a shared cache kept 4 GB free by its own rule and every launch asked for 10, so an update with 13 GB free was the
         last thing the machine did. Installer, takeover, build, launch and doctor read frostline_config.LAUNCH_FLOOR_GB."""
         import frostline_config as C
-        import frostline_store
         cfg = SimpleNamespace(installed=True, state='/nonexistent')
         with mock.patch.dict('os.environ', {}, clear=False), mock.patch.object(C, 'image_profile', return_value=False), \
                 mock.patch.object(C, 'LAUNCH_FLOOR_GB', 7.0):
             os.environ.pop('FROSTLINE_MIN_FREE_GB', None)
             self.assertEqual(C.min_free_gb(cfg), 7.0)
-            self.assertEqual(frostline_store.launch_floor(Path('/nonexistent')), 7 * 10 ** 9)   # what install.sh asks (room)
-        self.assertNotIn('LAUNCH_FLOOR', INSTALL)
+        self.assertNotRegex(INSTALL, r'LAUNCH_FLOOR_GB=')
+        self.assertEqual(INSTALL.count('frostline_config.py LAUNCH_FLOOR_GB'), 2)   # kit_room: the installed kit's number, the new one's
         root = TOOLS.parents[2]
         launch = (root / 'canon/stack/runner/launch.py').read_text()
         self.assertIn("os.environ['FROSTLINE_MIN_FREE_GB'] = '%g' % FC.min_free_gb(pcfg)", launch)
         self.assertLess(launch.index("os.environ['FROSTLINE_MIN_FREE_GB'] ="), launch.index('for k in sorted(runner_switches('))
         sys.path.insert(0, str(TOOLS.parent / 'runner'))
-        import launch as L
+        L = importlib.import_module('launch')
         self.assertIn('FROSTLINE_MIN_FREE_GB', L.runner_switches(root / 'runtime/app-runner/run.py'))   # so it reaches the cache's code
         carry = (root / 'runtime/ui-runtime-inputs/dyld_store_carry.py').read_text()
         self.assertIn("FLOOR_ENV = 'FROSTLINE_MIN_FREE_GB'", carry)
         self.assertNotRegex(carry + (root / 'runtime/ui-runtime-inputs/dyld_cache.py').read_text(), r'(?m)^\w*FLOOR\w* = [\d(]')
-        self.assertIn('need_free = FC.LAUNCH_FLOOR_GB if ready', (TOOLS / 'frostline_hostcheck.py').read_text())
+        self.assertIn('else FC.min_free_gb(cfg) if cfg.installed else FC.LAUNCH_FLOOR_GB', (TOOLS / 'frostline_hostcheck.py').read_text())
 
     def test_doctors_disk_check_asks_the_launch_floor_so_the_self_test_agrees_with_the_installer(self) -> None:
         core = (TOOLS / 'frostline_core.py').read_text()
