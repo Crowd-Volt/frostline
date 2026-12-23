@@ -97,8 +97,9 @@ class BuildCpus(unittest.TestCase):
             calls.clear()
             self.assertEqual(F._bg_retune(booting=True), 1)
             self.assertEqual(calls, [['taskset', '-a', '-c', '-p', '6-7', '12']])
-        with mock.patch.object(F, '_bg_processes', return_value=set()):
+        with mock.patch.object(F, '_bg_processes', return_value=set()) as asked:
             self.assertIsNone(F._bg_retune(booting=False))
+        asked.assert_called_once_with((F.BG_DEVICE,))   # never a quiet start on bgls
 
 
 if __name__ == '__main__':
