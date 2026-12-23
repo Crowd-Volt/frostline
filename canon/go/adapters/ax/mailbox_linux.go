@@ -87,6 +87,18 @@ func (e *StallError) Error() string {
 // strictly in order, so removing an unclaimed one would stall its channel).
 var ErrNoAnswer = errors.New("the hosted process did not answer")
 
+// sayWait adds to a tree command how long its reader waits for the answer. The observer ends the look well before that and says what
+// it had no time for (text_input.m, ax_budget); a look that came too late would be lost whole.
+func sayWait(ctx context.Context, verb, argument string, wait time.Duration) string {
+	if verb != "tree" {
+		return argument
+	}
+	if end, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(end))
+	}
+	return strings.TrimSpace(argument + " wait=" + strconv.FormatInt(max(1, wait.Milliseconds()), 10))
+}
+
 // Command sends one command to the app's observer and returns its answer (a JSON document). A wait that ends with no
 // answer is a *StallError.
 func (m *Mailbox) Command(ctx context.Context, verb, argument string, wait time.Duration) (json.RawMessage, error) {
@@ -102,7 +114,7 @@ func (m *Mailbox) Exchange(ctx context.Context, verb, argument string, wait time
 		return nil, fmt.Errorf("observer command: %w", err)
 	}
 	defer func() { _ = watch.Close() }()
-	n, err := m.publish(ctx, verb, argument, true, func(n int) (string, []string) {
+	n, err := m.publish(ctx, verb, sayWait(ctx, verb, argument, wait), true, func(n int) (string, []string) {
 		return textName("cmd", n, ".txt"), []string{textName("cmd", n, ".txt"), textName("cmd", n, ".taken"), textName("cmd", n, ".started"),
 			textName("result", n, ".json")}
 	})
@@ -134,7 +146,7 @@ func (m *Mailbox) HostedCommand(ctx context.Context, pid int, verb, argument str
 		return nil, fmt.Errorf("hosted command: %w", err)
 	}
 	defer func() { _ = watch.Close() }()
-	n, err := m.publish(ctx, verb, argument, false, func(n int) (string, []string) {
+	n, err := m.publish(ctx, verb, sayWait(ctx, verb, argument, wait), false, func(n int) (string, []string) {
 		cmd := base + "cmd-" + strconv.Itoa(n)
 		return cmd + ".txt", []string{cmd + ".txt", cmd + ".taken", base + "result-" + strconv.Itoa(n) + ".json"}
 	})
@@ -173,7 +185,6 @@ func (m *Mailbox) forget(ctx context.Context, n int) {
 // consumed names of the mailboxReach numbers below that: frostline_core.prune_mailbox and the resident worker's pruneMailbox,
 // with the same numbers and names (density-6: every guest lookup of a name not there yet lists the whole frames folder, which
 // only grew). The names come from the counter, never a listing, so a guest that floods its folder cannot stop the prune
-// 
 const (
 	mailboxKeep       = 64
 	mailboxPruneEvery = 32

@@ -362,8 +362,8 @@ func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
 		if req.V >= 2 { // the request-ID log's identities, from the device (no work slot: no device I/O)
 			var ids map[string]any
 			if ids, err = s.dispatch("ping", nil, req.Session, deadline, s.cancelled); err == nil {
-				result["v"], result["epoch"], result["generation"], result["plan"], result["facts"] =
-					ctrlVersion, ids["epoch"], ids["generation"], ctrlPlanMethod, ctrlFacts
+				result["v"], result["epoch"], result["generation"], result["plan"], result["facts"], result["looks"] =
+					ctrlVersion, ids["epoch"], ids["generation"], ctrlPlanMethod, ctrlFacts, ctrlLooks
 			}
 		}
 	case "seen", "tombstone": // the request-ID log: no device I/O, never queued behind taps

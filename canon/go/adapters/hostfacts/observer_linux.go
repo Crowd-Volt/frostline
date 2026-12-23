@@ -46,11 +46,19 @@ func (o observer) Geometry() model.Geometry { return o.session.Geometry() }
 func (o observer) TimeScale() int64 { return max(1, int64(o.session.TimeScale())) }
 
 func (o observer) Read(ctx context.Context, all bool) (ports.Screen, error) {
+	return o.look(ctx, ctrl.Look{All: all})
+}
+
+func (o observer) Search(ctx context.Context, reader uint32) (ports.Screen, error) {
+	return o.look(ctx, ctrl.Look{Reader: reader})
+}
+
+func (o observer) look(ctx context.Context, look ctrl.Look) (ports.Screen, error) {
 	orientation, err := o.session.Orientation(ctx)
 	if err != nil {
 		return ports.Screen{}, ClassifyRead(err)
 	}
-	tree, app, err := o.session.trees(ctx, all, false)
+	tree, app, err := o.session.trees(ctx, look)
 	if err != nil {
 		return ports.Screen{}, ClassifyRead(err)
 	}

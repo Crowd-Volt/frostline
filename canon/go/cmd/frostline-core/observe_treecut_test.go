@@ -95,6 +95,7 @@ func TestTheUnreadWordsMatchPython(t *testing.T) {
 	}
 	const script = "import json,sys\nsys.path.insert(0, sys.argv[1])\nimport frostline_human as H\nprint(json.dumps(H.unread(json.loads(sys.argv[2]))))"
 	for _, marks := range []string{`"x":1`, `"ax_skipped":0,"ax_slow":["A"]`, `"ax_skipped":"1"`, `"ax_skipped":1`, `"ax_budget_hit":true`, `"ax_budget_hit":1`, `"truncated":1,"ax_skipped":1`,
+		`"ax_budget_hit":1,"ax_skipped":2,"ax_slow":["Shop.List"]`, `"ax_budget_hit":true,"ax_skipped":0`, `"ax_rest":true`, `"ax_rest":1,"ax_budget_hit":true`, `"ax_rest":1,"ax_skipped":1`, `"ax_rest":0`,
 		`"ax_skipped":2,"ax_slow":["Shop.List"]`, `"ax_skipped":2,"ax_slow":["A","B","C"]`, `"ax_skipped":9,"ax_slow":["A","B","C","D","E"]`, `"ax_skipped":1,"ax_slow":["` + strings.Repeat("Long", 30) + `"]`} {
 		reply := `{"status":"ok","nodes":[{"i":0,"c":[60,20]}],` + marks + `}`
 		checked, treeErr := guest.ValidateTree([]byte(reply))
@@ -117,8 +118,19 @@ func TestTheUnreadWordsMatchPython(t *testing.T) {
 // and MCP hand on as it is) and as text; so does look --raw.
 func TestALookSaysWhenAPartOfTheAppWasTooSlow(t *testing.T) {
 	t.Parallel()
-	const note, next = "Part of the app answered too slowly and is missing here.", "look again in 30 s"
-	for _, mark := range []string{`"ax_skipped":1`, `"ax_budget_hit":true`} {
+	const slow = "Part of the app answered too slowly and is missing here."
+	for mark, words := range map[string][2]string{
+		`"ax_skipped":1`: {slow, "look again later (the slow part is read again in 30 s at the earliest)"},
+		`"ax_budget_hit":true`: {
+			"There was no time to read all of the app in one look, so a part of it is missing here.",
+			"look --out PATH to see the screen, or wait LABEL to search all of it (it reads on where a look had no more time)",
+		},
+		`"ax_skipped":1,"ax_budget_hit":true,"ax_retry_ms":1500`: {
+			"Part of the app answered too slowly and is missing here, and there was no time for all of the rest.",
+			"look --out PATH to see the screen, or wait LABEL to search all of it (it reads on where a look had no more time, and the slow part is read again in 2 s at the earliest)",
+		},
+	} {
+		note, next := words[0], words[1]
 		checked, err := guest.ValidateTree([]byte(`{"status":"ok","nodes":[{"i":0,"c":[60,20],"f":[40,10,40,20],"label":"9:41","vis":true}],` + mark + `}`))
 		if err != nil {
 			t.Fatal(err)
@@ -145,7 +157,7 @@ func TestALookSaysWhenAPartOfTheAppWasTooSlow(t *testing.T) {
 		}
 	}
 	both := observe.TreeCut{Limits: true, Slow: true}
-	if words, _ := both.Words(); !strings.HasPrefix(words, note+" This screen is bigger than one tree read keeps") {
+	if words, _ := both.Words(); !strings.HasPrefix(words, slow+" This screen is bigger than one tree read keeps") {
 		t.Errorf("both: %q", words)
 	}
 }

@@ -1,6 +1,11 @@
 package hostfacts
 
-import "time"
+import (
+	"time"
+
+	"frostline/adapters/ax"
+	"frostline/ports"
+)
 
 // RealLimitsEnv runs this package's tests with the product's own freeze bound.
 const RealLimitsEnv = realLimitsEnv
@@ -13,3 +18,6 @@ func FreezeUnit(unit string, on bool) error { return freezeUnit(unit, on) }
 
 // ForkFreezeWait is the freeze bound this process runs with.
 func ForkFreezeWait() time.Duration { return forkFreezeWait }
+
+// TypistOf is the reader of `type` on one mailbox.
+func TypistOf(mailbox *ax.Mailbox) ports.Typist { return &typist{mailbox: mailbox} }

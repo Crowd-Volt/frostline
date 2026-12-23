@@ -204,7 +204,7 @@ type earlyTiles struct {
 
 // look finds the label on the screen now: waiting wait app seconds, scrolling pages when it is not there.
 func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service.Found, *labelView, error) {
-	q := service.SeekQuery{Label: r.label, Contains: r.contains, Wait: wait, Scroll: pages, ScrollDir: "down"}
+	q := service.SeekQuery{Label: r.label, Contains: r.contains, Wait: wait, Scroll: pages, ScrollDir: "down", Indexed: r.index != nil}
 	began := r.verbs.now()
 	found, failed := r.verbs.finder.Seek(ctx, r.o.request.Call, r.obs, q)
 	if failed != nil {

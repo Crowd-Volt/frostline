@@ -47,6 +47,8 @@ type Client struct {
 	expected   *Identity // Bind: nil for any
 	// takesFacts is what the server of a client with only Dial said of Facts (Identify).
 	takesFacts bool
+	// takesLooks is the same of the members of a tree request that say who looks and how long it waits.
+	takesLooks bool
 
 	// SingleConnectionFence keeps one fenced read on a resident that accepts
 	// multiple requests on the same authenticated socket. A persistent client

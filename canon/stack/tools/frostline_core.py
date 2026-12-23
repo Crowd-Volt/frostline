@@ -1883,6 +1883,15 @@ def _stuck_before(base: str, n: int) -> bool:
             and not os.path.lexists(os.path.dirname(base) + '/frostline-text-result-%d.json' % (n - 1)))
 
 
+def say_wait(verb: str, argument: object, timeout: float, deadline: float | None = None) -> str:
+    """A tree command says how long its reader waits: the observer ends the look well before that and says what it had no time for
+    (text_input.m, ax_budget). A look that came too late would be lost whole."""
+    if verb != 'tree':
+        return str(argument)
+    left = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+    return f'{argument} wait={max(1, int(left * 1000))}'.strip()
+
+
 def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=None, deadline=None, cancelled=None):
     """forget (lab 4 L4-0175): remove the command and its result once read (type's keyed-hash reads)"""
     if timeout is None:
@@ -1893,6 +1902,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
     with Flock(STATE / 'text.lock', deadline, cancelled):
         if deadline is not None and time.monotonic() >= deadline:
             raise Fail('timeout', 'the deadline elapsed before the observer command was sent')
+        argument = say_wait(verb, argument, timeout, deadline)
         n = counter_get(s, 'text')
         n = _probe_free(fr, ('frostline-text-cmd-%d.txt', 'frostline-text-cmd-%d.taken', 'frostline-text-cmd-%d.started',
                             'frostline-text-result-%d.json'), n,
@@ -7823,7 +7833,7 @@ def field_values(s, only_pid=None, key=None):
         extra += ' hash=' + key
     try:
         if only_pid is not None and TYPE_SETTLE:
-            h = [x for x in hosted_trees(s, False, extra, only_pid=only_pid)]
+            h = [x for x in hosted_trees(s, False, extra, only_pid=only_pid) if x['nodes']]   # one that gave no answer has none
             if not h:
                 return None
             nodes = [dict(n, synthetic='hosted', pid=x['pid'], hi=int(n.get('i', 0))) for x in h for n in x['nodes']]
@@ -8736,8 +8746,7 @@ def system_alert(s):
 
 
 HOSTED_TREE_TIMEOUT_S = 4.0
-# hosted processes asked per tree read: all at once, so the read costs one reply timeout at most (a view service or two shows
-# at a time; the device can announce as many as it likes)
+# hosted processes asked at once: a view service or two shows at a time, so the read costs one reply timeout at most
 HOSTED_TREE_MAX = 8
 
 
@@ -8751,7 +8760,8 @@ def hosted_cmd(s, pid, verb, argument='', timeout=HOSTED_TREE_TIMEOUT_S, *, dead
         n = 1
         while any((fr / ('%s-%s-%d%s' % (base, k, n, x))).exists() for k, x in (('cmd', '.txt'), ('cmd', '.taken'), ('result', '.json'))):
             n += 1
-        OA.write_beneath(guest_root(fr), fr / ('%s-cmd-%d.txt' % (base, n)), (verb + '\n' + str(argument)).encode())   # SEC-H2
+        body = verb + '\n' + say_wait(verb, argument, timeout, deadline)
+        OA.write_beneath(guest_root(fr), fr / ('%s-cmd-%d.txt' % (base, n)), body.encode())   # SEC-H2
     result = fr / ('%s-result-%d.json' % (base, n))
     clock = time.monotonic if deadline is not None else time.time
     until = clock() + timeout
@@ -8791,8 +8801,6 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
             continue
         proc = Path(raw.decode('utf-8', 'replace').strip()).name or 'pid-%d' % pid
         jobs.append((pid, proc))
-        if len(jobs) == HOSTED_TREE_MAX:
-            break
     # lab 2 C99: every hosted process is asked at once (the read costs the slowest one, not the sum of all)
     arg = ('all' if all_nodes else '') + extra
     def read(job: tuple[int, str]) -> dict[str, Any] | None:
@@ -8801,15 +8809,19 @@ def hosted_trees(s, all_nodes=False, extra='', only_pid=None, *, deadline: float
 
     if len(jobs) > 1:
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+        with ThreadPoolExecutor(max_workers=HOSTED_TREE_MAX) as ex:
             answers = list(ex.map(read, jobs))
     else:
         answers = [read(job) for job in jobs]
     out = []
     for (pid, proc), r in zip(jobs, answers):
-        if r and r.get('status') == 'ok' and r.get('nodes'):
-            out.append({'pid': pid, 'process': proc, 'nodes': r['nodes'], 'windows': r.get('windows'), 'run_ms': r.get('run_ms'),
-                        **({'unread': why} if (why := H.unread(r)) else {})})
+        good = r is not None and r.get('status') == 'ok'
+        # what a process shows that gave no answer may be on the screen; one that ended meanwhile shows nothing any more
+        why = H.unread(dict(r, ax_rest=0)) if good else H.unread({'ax_skipped': 1, 'ax_slow': [proc]}) if FRU.below_session(s, pid) else ''
+        if why or (good and r.get('nodes')):
+            out.append({'pid': pid, 'process': proc, 'nodes': r.get('nodes') or [] if good else [], 'windows': r.get('windows') if good else None,
+                        'run_ms': r.get('run_ms') if good else None, **({'unread': why} if why else {}),
+                        **({'ax_rest': True} if good and is_rest(r) else {})})
     return out
 
 
@@ -8973,7 +8985,9 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
             m['p'] = -1 if int(n.get('p', -1)) < 0 else base + int(n['p'])
             m.update({'synthetic': 'hosted', 'process': h['process'], 'pid': h['pid']})
             nodes.append(m)
-        r.update({'hosted_unread': h['unread']} if h.get('unread') else {})
+        r.update({'hosted_unread': h['unread']} if h.get('unread') else {}, **({'ax_rest': True} if h.get('ax_rest') else {}))
+        if not h['nodes']:
+            continue
         r.setdefault('hosted', []).append({'process': h['process'], 'pid': h['pid'], 'nodes': len(h['nodes']), 'run_ms': h.get('run_ms')})
     if r.get('hosted'):
         with _tree_phase('hosted-placement', deadline):
@@ -9807,7 +9821,7 @@ def pixel_look(raw, spec, size=None):
     return is_colour == spec['want'], seen
 
 
-UNREAD_NEXT = ('frostline expect --gone {} --timeout 40   (a slow part is left out for 30 s, then read again); '
+UNREAD_NEXT = ('frostline expect --gone {} --timeout 40   (a slow part is left out for up to 30 s); '
                     'if this part is never read, --allow-unread accepts it unread')
 
 
@@ -9870,17 +9884,25 @@ class Expect:
         deadline = t0 + self.timeout * self.n
         need_tree = bool(self.visible or self.gone or self.navigated)
         changed, nodes, unmet, seen = not self.change, [], [], {}
-        baseline, unread = self.base_nodes, ''
+        baseline, unread, rest = self.base_nodes, '', 0.3
+        word: dict[str, Any] = {'extra': search_word()} if self.visible and not self.gone and not self.navigated else {}
+        missing: list[str] | None = None
         while True:
             if not changed and self.base_sha is not None:
                 changed = self.base_sha.feed(time.monotonic()).changed
             unmet = []
             if need_tree:
-                tree = get_tree(self.s)
-                nodes, unread = tree.get('nodes', []), H.unread(tree)
+                tree = get_tree(self.s, **word)
+                rest = max(0.3, float(tree.get('run_ms') or 0) / 1000)
+                if is_rest(tree):   # only searched: what the looks before it showed stands
+                    unmet = [u for u in self._unmet(tree.get('nodes', [])) if missing is None or u in missing]
+                    unread = H.unread(dict(tree, ax_rest=0))
+                else:
+                    nodes, unread = tree.get('nodes', []), H.unread(tree)
+                    unmet = self._unmet(nodes, unread)
                 if baseline is None:
                     baseline = nodes
-                unmet = self._unmet(nodes, unread)
+                missing = list(unmet)
             if self.pixels:
                 raw = frame_bytes(self.s)
                 for p in self.pixels:
@@ -9898,7 +9920,7 @@ class Expect:
                                         'little here: wait --still first, or expect a label'} if self.busy else {}))
             if time.time() >= deadline:
                 break
-            time.sleep(0.3 if need_tree else 0.05)
+            time.sleep(rest if need_tree else 0.05)
         import frostline_look as LK
 
         def public_nodes(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -11229,33 +11251,47 @@ def screen_activity(s):
     return DEMAND.activity(frames(s))
 
 
-class TreeWait:
-    """t = TreeWait(s, period); loop: nodes = t.nodes(); ...; if t.expired(deadline): ...; t.pause()"""
+def search_word() -> str:
+    """the word of a reader that looks for something that is there: when there was no time for all of the screen, its next read goes on
+    where that one stopped (text_input.m, ax_tour_t) and is only the rest (is_rest). Whoever compares or counts, or wants to know that
+    something is not there, reads without it."""
+    return f' on={int.from_bytes(os.urandom(4), "big") >> 1 | 1}'
 
-    def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None):
+
+def is_rest(tree: dict[str, Any]) -> bool:
+    """whether a read has only what the reader's last one had no time for"""
+    return tree.get('ax_rest') in (1, True)
+
+
+class TreeWait:
+    """t = TreeWait(s, period); loop: nodes = t.nodes(); ...; if t.expired(deadline): ...; t.pause()
+    SEARCH: for something that is there (search_word); then TOP is the last read that began at the top of the screen"""
+
+    def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None, *, search: bool = False):
         self.s, self.period = s, period
         self.capture_deadline = None
-        self._read = read or (lambda: get_tree(s, deadline=self.capture_deadline)
-                              if self.capture_deadline is not None else get_tree(s))
+        extra: dict[str, Any] = {'extra': search_word()} if search else {}
+        self._read = read or (lambda: get_tree(s, **extra, deadline=self.capture_deadline)
+                              if self.capture_deadline is not None else get_tree(s, **extra))
         self._count = count or (lambda: present_count(s))
         # canon4.37.5: looked up at call time, not bound when the class is defined, so a caller (or a test) that replaces
         # time.sleep is obeyed (#684's wait test ran forever on #681's loop: a fake clock, a real sleep)
         self._clock = clock or (lambda: time.monotonic())
         self._sleep = sleep or (lambda d: time.sleep(d))
         self.on = os.environ.get('FROSTLINE_TREE_WAIT', '1') != '0'
-        self.tree, self.seen, self.at, self.run_s = None, None, None, 0.0
+        self.tree, self.top, self.seen, self.at, self.run_s = None, {}, None, None, 0.0
         self.reads = self.checks = 0
         self.fresh = False
 
     def _due(self, now, count):
         if self.tree is None or not self.on or count is None or self.seen is None:
             return True
-        if now - self.at >= TREE_WAIT_FORCE_S:
+        if now - self.at >= max(TREE_WAIT_FORCE_S, self.run_s):
             return True
         return count != self.seen and now - self.at >= self._gap()
 
-    def _gap(self):
-        return min(TREE_WAIT_MAX_S, max(self.period, self.run_s / TREE_WAIT_BUDGET))
+    def _gap(self):   # the app has its main thread for itself for at least as long as the last read held it
+        return max(self.run_s, min(TREE_WAIT_MAX_S, max(self.period, self.run_s / TREE_WAIT_BUDGET)))
 
     def read(self, force=False):
         """the tree: a new read when the display presented since the last one (or FORCE), else the last one"""
@@ -11265,6 +11301,7 @@ class TreeWait:
         self.fresh = bool(force or self._due(now, count))
         if self.fresh:
             self.tree = self._read()
+            self.top = self.top if is_rest(self.tree) else self.tree
             self.reads += 1
             self.seen, self.at = count, self._clock()
             try:
@@ -11285,7 +11322,8 @@ class TreeWait:
         if self.on and self.seen is not None:
             self._sleep(check)
         else:
-            self._sleep(self.period if remaining is None else min(self.period, max(0, remaining)))
+            period = max(self.period, self.run_s)
+            self._sleep(period if remaining is None else min(period, max(0, remaining)))
 
     def stats(self):
         return {'polls': self.reads, 'checks': self.checks}
@@ -11451,7 +11489,7 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
 
 def flow_find(s, sel, timeout):
     deadline = time.time() + timeout * session_time_scale(s)   # lab 5 r5: flow timeouts are app time, like every other wait
-    tw = TreeWait(s, 0.3)   # lab 5 r5
+    tw = TreeWait(s, 0.3, search='index' not in sel)   # lab 5 r5
     while True:
         nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
         m = flow_matches(nodes, sel)
@@ -11464,7 +11502,7 @@ def flow_find(s, sel, timeout):
             if k < len(hits):
                 return hits[k], nodes
         if time.time() >= deadline:
-            return None, nodes
+            return None, tw.top.get('nodes', [])
         tw.pause()
 
 
@@ -12668,9 +12706,9 @@ def _flow_step(s, st, out_dir, state):
             appear_by = min(deadline, started + appearance_ms * scale / 1000)
         seen = False
         trace = {'reads': 0, 'changes': [], 'last': None}
-        tw = TreeWait(s, 0.3)
         # lazy tap guard b: with a settle pending, an answer counts only when the next tree read, taken at once, gives it again
         # (the same frame within 1 pt; absent again): one read, not the earlier tap's remaining settle; within this step's timeout
+        tw = TreeWait(s, 0.3, search=want and 'index' not in sel and not state.get('_pending_settle'))
         confirm, prev, prev_tree, force, forced_late = bool(state.get('_pending_settle')), None, None, False, False
         # ci-proof-01: a read still queued behind the app's main thread (a cold launch of a large script bundle
         # keeps it busy for 10+ s) is "not visible yet": Maestro keeps polling until the timeout. Before, the observer's
@@ -12714,8 +12752,8 @@ def _flow_step(s, st, out_dir, state):
                 raise StepFailed('extendedWaitUntil %s did not appear within %.1f app s' % (target, (appear_by - started) / scale))
             if time.time() >= deadline and unread:
                 target = flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')})
-                raise StepFailed(f'{cmd}: cannot say that {target} is gone after {timeout:.1f} s: {unread} (a slow part is left out for 30 s, '
-                                 'then read again: extendedWaitUntil notVisible with timeout 40000; allowUnread: true accepts it unread)')
+                raise StepFailed(f'{cmd}: cannot say that {target} is gone after {timeout:.1f} s: {unread} (a slow part '
+                                 'is left out for up to 30 s: extendedWaitUntil notVisible with timeout 40000; allowUnread: true accepts it unread)')
             if time.time() >= deadline:
                 raise StepFailed('%s %s still %s after %.1f s' % (cmd, flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')}),
                                                                   'not visible' if want else 'visible', timeout),

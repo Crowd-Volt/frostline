@@ -47,9 +47,10 @@ type labelView struct { //nolint:govet // read order
 const beforeAge = 250 * time.Millisecond
 
 // before is the screen the target was picked from as the effect compares it. nil when the look is too old, the device is turned (the
-// effect works in interface points) or the read did not keep the app's own tree: the effect then reads the tree itself.
+// effect works in interface points), or the read did not keep the app's own tree or has only the rest of a screen: the effect then
+// reads the tree itself.
 func (w *labelView) before(now time.Time) *tapservice.Screen {
-	if w.screen.App == nil || w.screen.Orientation != model.Portrait || now.Sub(w.at) > beforeAge {
+	if w.screen.App == nil || w.screen.Cut.IsRest() || w.screen.Orientation != model.Portrait || now.Sub(w.at) > beforeAge {
 		return nil
 	}
 	return &tapservice.Screen{Nodes: w.screen.App.LocatorNodes(), Named: w.screen.App.Named(), Signature: w.screen.App.Signature(),

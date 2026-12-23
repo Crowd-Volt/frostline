@@ -111,6 +111,10 @@ func (a *appScreen) Tiles(context.Context, bool) (observe.Hashes, observe.Grid, 
 }
 
 // LastChangeAge is how long ago the display last changed, when changed says it can be told.
+func (a *appScreen) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
+	return a.Read(ctx, false)
+}
+
 func (a *appScreen) LastChangeAge(context.Context) (time.Duration, bool) {
 	if a.changed == nil {
 		return 0, false

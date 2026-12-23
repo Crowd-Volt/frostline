@@ -70,6 +70,8 @@ type expectation struct { //nolint:govet // read order
 	baseLocator []locator.Node
 	baseCut     *observe.TreeCut
 	moving      *model.Rect
+	// there are the visible labels that one pass over the screen has shown, in one look or in several.
+	there       map[string]bool
 	timeout     float64
 	width       int
 	height      int
@@ -159,11 +161,26 @@ func (e *expectation) feed(ctx context.Context) {
 	e.watch.Feed(e.run.clock.Now().Sub(e.epoch).Seconds(), read)
 }
 
+// searches says that all it wants of the tree is there to be found; "gone" and "another screen" are said of a whole screen.
+func (e *expectation) searches() bool { return len(e.visible) != 0 && len(e.gone) == 0 && !e.navigated }
+
+// notes the wanted labels that a look shows. rest: it goes on where the last one stopped, so what that one showed stands.
+func (e *expectation) notes(nodes []observe.Node, rest bool) {
+	if !rest || e.there == nil {
+		e.there = map[string]bool{}
+	}
+	for _, v := range e.visible {
+		if len(observe.MatchWithSubstring(nodes, v, e.contains)) != 0 {
+			e.there[v] = true
+		}
+	}
+}
+
 func (e *expectation) unmet(ctx context.Context, screen *ports.Screen, deadline time.Time) []string {
 	nodes := screen.Nodes
 	var out []string
 	for _, v := range e.visible {
-		if len(observe.MatchWithSubstring(nodes, v, e.contains)) == 0 {
+		if !e.there[v] {
 			out = append(out, "visible "+observe.PyRepr(v))
 		}
 	}
@@ -262,6 +279,9 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	if e.afterInput {
 		tw.quick = inputReads
 	}
+	if e.searches() {
+		tw.reader = readerNumber()
+	}
 	changed := !e.change
 	var nodes []observe.Node
 	var baseline []observe.Node
@@ -279,7 +299,8 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			read, err := tw.read(ctx, false, false)
 			switch {
 			case err == nil:
-				screen, nodes, haveScreen = read, read.Nodes, true
+				e.notes(read.Nodes, read.Cut.IsRest())
+				screen, nodes, haveScreen = tw.top, tw.top.Nodes, true
 			case ctx.Err() != nil || clock.Now().Before(deadline) || !isTimeout(err):
 				return nil, readFailure(err)
 				// Else the expectation's own deadline cut this read off: the answer is what the last screen read showed.

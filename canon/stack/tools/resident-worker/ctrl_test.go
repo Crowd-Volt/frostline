@@ -5,10 +5,12 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,6 +230,42 @@ func answer(t *testing.T, dir, request, response string, body any) {
 	})
 }
 
+// A caller says how long it still waits and, when it searches, its number. The observer hears both; a member that is none closes the
+// connection, as ever.
+func TestATreeRequestSaysWhoLooksAndHowLongItWaits(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	for n, c := range []struct {
+		params map[string]any
+		want   string
+		most   int
+	}{
+		{map[string]any{"all_nodes": false, "hit": true, "wait_ms": 2000, "reader": 7}, "tree\n hit on=7", 2000},
+		{map[string]any{"all_nodes": false, "hit": false, "wait_ms": 25000}, "tree\n", 25000},
+		{map[string]any{"all_nodes": true, "hit": false, "reader": 1<<31 - 1}, "tree\nall on=2147483647", 25000},
+	} {
+		command := fmt.Sprintf("frostline-text-cmd-%d.txt", n+1)
+		answer(t, f.frames, command, fmt.Sprintf("frostline-text-result-%d.json", n+1), map[string]any{"status": "ok", "nodes": []any{}})
+		if r := call(t, f.dial(t), 1, "tree", c.params); r["result"] == nil {
+			t.Fatalf("%v: %v", c.params, r)
+		}
+		b, _ := os.ReadFile(filepath.Join(f.frames, command))
+		argument, wait, _ := strings.Cut(string(b), " wait=")
+		if ms, err := strconv.Atoi(wait); err != nil || argument != c.want || ms > c.most || ms < c.most-1500 {
+			t.Errorf("%v: command %q", c.params, b)
+		}
+	}
+	for _, params := range []string{`"wait_ms":0`, `"wait_ms":25001`, `"reader":0`, `"reader":2147483648`, `"on":7`} {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tree","params":{"all_nodes":false,"hit":false,` + params + `}}`
+		if _, err := parseRequest([]byte(body)); err == nil {
+			t.Errorf("%s was taken", params)
+		}
+	}
+	if _, err := parseRequest([]byte(`{"jsonrpc":"2.0","id":1,"method":"tree","params":{"all_nodes":false,"reader":7}}`)); err == nil {
+		t.Error("a request without hit was taken")
+	}
+}
+
 func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)
@@ -241,7 +279,8 @@ func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
 		t.Fatalf("%v", r)
 	}
 	b, _ := os.ReadFile(filepath.Join(f.frames, "frostline-text-cmd-1.txt"))
-	if string(b) != "tree\nall hit" {
+	argument, wait, _ := strings.Cut(string(b), " wait=") // how long this server still waits for the answer
+	if ms, err := strconv.Atoi(wait); err != nil || argument != "tree\nall hit" || ms < 1 || ms > int(ctrlCallBudget.Milliseconds()) {
 		t.Fatalf("command %q", b)
 	}
 	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done"})

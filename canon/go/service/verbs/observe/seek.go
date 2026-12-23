@@ -13,7 +13,7 @@ func (v *Verbs) Seek(ctx context.Context, c *service.Request, obs ports.Observer
 	r := v.begin(c, "tap")
 	r.scale = obs.TimeScale()
 	args := &findArgs{Label: &q.Label, Contains: &q.Contains, Drawn: &q.Drawn, Unique: &q.Unique, Scroll: &q.Scroll,
-		ScrollDir: &q.ScrollDir}
+		ScrollDir: &q.ScrollDir, Indexed: q.Indexed}
 	if q.Scroll > 0 && v.Pages == nil && !q.Unique {
 		return service.Found{}, fail("usage", "tap --scroll moves the screen, and this core has no swipe to move it with yet")
 	}
@@ -43,4 +43,5 @@ type findArgs struct {
 	Unique    *bool
 	Scroll    *int64
 	ScrollDir *string
+	Indexed   bool
 }

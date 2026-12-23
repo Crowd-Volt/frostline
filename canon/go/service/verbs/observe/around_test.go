@@ -236,6 +236,10 @@ type lateRead struct {
 	good  int
 }
 
+func (o lateRead) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
+	return o.Read(ctx, false)
+}
+
 func (o lateRead) Read(ctx context.Context, all bool) (ports.Screen, error) {
 	if o.reads < o.good {
 		return o.fakeObserver.Read(ctx, all)

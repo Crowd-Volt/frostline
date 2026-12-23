@@ -3,6 +3,7 @@ package inputverbs_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,10 @@ func (l *labelScreens) Hits(_ context.Context, ids []observe.NodeID) (map[observ
 	return out, nil
 }
 
+func (l *labelScreens) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
+	return l.Read(ctx, false)
+}
+
 func (l *labelScreens) LastChangeAge(context.Context) (time.Duration, bool) {
 	return l.still, l.still >= 0
 }
@@ -191,6 +196,17 @@ func TestTapLabelTapsTheMatchOnceAndRepliesAsPythonDoes(t *testing.T) {
 	}
 	// the same request id again is a repeat: the stored receipt answers
 	has(t, b.run("a", "tap", "General"), `"plan":7,"injector":"done"`)
+}
+
+// A tap that counts the matches needs all of them from one look at the whole screen; one that takes the match that is there does not.
+func TestOnlyATapWithoutAnIndexSearchesTheRestOfAScreen(t *testing.T) {
+	for _, args := range [][]string{{"tap", "Save"}, {"tap", "Save", "--index", "0"}, {"tap", "Save", "--index", "-1"}} {
+		b, screens := labelBox(t, []observe.Node{button(2, "Save", 120, 200), button(3, "Save", 100, 300)})
+		b.run("a", args...)
+		if len(screens.seeks) == 0 || slices.ContainsFunc(screens.seeks, func(q service.SeekQuery) bool { return q.Indexed != (len(args) > 2) }) {
+			t.Errorf("%v: %+v", args, screens.seeks)
+		}
+	}
 }
 
 func TestTapLabelWithNoMatchSaysWhatIsVisible(t *testing.T) {
