@@ -1496,6 +1496,130 @@ class StaleWalkPacingTests(unittest.TestCase):
         self.assertEqual(len(calls), blc.CUSTODY_RETRIES)
 
 
+class DueCheckMakesWayTests(unittest.TestCase):
+    """the hourly check of the layer never has a read under way for more than its share of the time. MEASURED 12-23, a start with
+    the layer not in memory, reads held to what the disk is sold with (500 a second): unslowed it took three of every four reads while the
+    phone was starting, and the phone gave no answer in 150 s. Nice 19 and the idle I/O class do not help there: a limit counts every read alike"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.layer = Path(self.tmp.name) / 'layer'
+        for a in range(4):
+            deep = self.layer / 'RuntimeRoot' / ('a%d' % a) / 'b' / 'c' / 'd'
+            deep.mkdir(parents=True)
+            for f in range(5):
+                (deep / ('f%02d' % f)).write_bytes(b'x')
+        (self.layer / 'receipt.json').write_text('{}\n')
+        (self.layer / 'inventory.jsonl.xz').write_bytes(b'inv')
+        self.path = Path(self.tmp.name) / 'base-custody-test-v2.marshal'
+        self.record = {'receipt': 'r', 'modules': ('a', 'b'), 'fingerprint': 'f' * 64, 'entries': 37, 'key': 'k',
+                       'established': time.time() - 7200, 'identities': []}
+        blc._store(self.path, self.record)
+        named = mock.patch.dict(sys.modules, {blc.__name__: blc})   # an in-process walk's fork pool finds its function by module name
+        named.start()
+        self.addCleanup(named.stop)
+
+    def asked(self, walk):
+        """what WALK asks of fingerprint()"""
+        seen = {}
+
+        def fake(directory, **kw):
+            seen.update(kw)
+            return self.record['fingerprint'], self.record['entries']
+        with mock.patch.object(blc, 'fingerprint', fake):
+            walk()
+        return seen
+
+    def test_the_due_check_is_given_a_share_with_and_without_the_lock(self):
+        locked = blc._RecheckWalk(self.layer, self.path, self.record)
+        self.addCleanup(locked.settled)
+
+        def alone():   # a read-only launch
+            status = blc._background_check(self.layer, self.record, self.path, None, delay_override=0.0, read_only=True)
+            end = time.monotonic() + 20
+            while not status.get('done') and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertTrue(status.get('done'), status)
+        for walk in (locked, alone):
+            seen = self.asked(walk)
+            self.assertEqual((seen.get('share'), seen['processes'], seen['nice'], seen['ionice_idle']), (blc.RECHECK_SHARE, 1, 19, True))
+        share, seconds = blc.RECHECK_SHARE
+        self.assertLessEqual(share, 1 / 6)
+        self.assertLessEqual(seconds, 1800.0 * 2 / 3)   # what is left of fingerprint()'s time is walked unslowed
+
+    def slowed(self, clock, share=1 / 6, seconds=1000.0):
+        return blc._Share(share, seconds, clock=lambda: clock.now, ran=lambda: clock.ran, sleep=clock.sleep)
+
+    def test_a_walk_that_waits_for_the_disk_keeps_to_its_share_however_late_it_is(self):
+        clock = _Clock()
+        clock.ran = 0.0
+        share, waited = self.slowed(clock), 0.0
+        for wait in [0.004] * 200 + [0.5] * 20 + [0.004] * 200:   # a start beside it makes every read slower: it is late, and stays slow
+            clock.now += wait
+            waited += wait
+            share.take()
+            self.assertAlmostEqual(clock.slept, 5 * waited, delta=0.05)   # its own rests are no waits
+        self.assertLess(waited / (clock.now - 1000.0), 1 / 6 + 0.001)
+
+    def test_what_is_in_memory_is_not_slowed(self):
+        clock = _Clock()
+        clock.ran = 0.0
+        share = self.slowed(clock)
+        for _ in range(1000):   # running, or waiting for a processor: no read is under way
+            clock.now += 0.01
+            clock.ran += 0.01
+            share.take()
+        self.assertEqual(clock.slept, 0.0)
+
+    def test_a_worker_of_the_pool_counts_from_its_own_start(self):
+        clock = _Clock()
+        clock.ran = 30.0   # what the process that made the pool ran
+        share = self.slowed(clock)
+        share.pid = -1     # as in a worker: another process made it
+        clock.now, clock.ran = clock.now + 40.0, 0.0
+        share.take()
+        self.assertEqual(clock.slept, 0.0)
+        clock.now += 1.0
+        share.take()
+        self.assertAlmostEqual(clock.slept, 5.0, delta=0.05)
+
+    def test_after_its_time_the_walk_goes_on_unslowed(self):
+        clock = _Clock()
+        clock.ran = 0.0
+        share = self.slowed(clock, seconds=60.0)
+        clock.now += 61.0
+        share.take()
+        self.assertEqual(clock.slept, 0.0)
+
+    def test_a_slowed_walk_gives_the_same_digest_and_slows_every_part_of_the_walk(self):
+        root, real, waits = self.layer / 'RuntimeRoot', blc._entry_line, 0.003
+        plain = blc.walk_digest(root, processes=1)
+
+        def slow(rel, st, full):   # every entry comes from the disk
+            time.sleep(waits)
+            return real(rel, st, full)
+        with mock.patch.object(blc, '_entry_line', slow):
+            t0 = time.monotonic()
+            got = blc.walk_digest(root, processes=1, share=(1 / 6, 60.0))
+            took = time.monotonic() - t0
+        self.assertEqual(got, plain)
+        self.assertGreater(took, 5 * waits * plain[1])   # the part before the pool too: the first levels are a third of these entries
+        blc.walk_digest(root, processes=1)
+        self.assertIsNone(blc._SHARE)   # the next walk is not slowed by the last one's share
+
+    def test_the_walking_process_is_given_the_share(self):
+        seen = {}
+
+        def run(argv, **kw):
+            seen['argv'] = argv
+            return subprocess.CompletedProcess(argv, 0, 'f' * 64 + ' 37\n', '')
+        with mock.patch.object(blc.subprocess, 'run', run):
+            blc.fingerprint(self.layer, processes=1, share=(0.125, 1200.0))
+        argv = seen['argv']
+        self.assertEqual((argv[argv.index('--share') + 1], argv[argv.index('--share-seconds') + 1]), ('0.1250', '1200.0'))
+        self.assertEqual(blc.fingerprint(self.layer, processes=1, share=(0.5, 5.0)), blc.fingerprint(self.layer, processes=1))   # the real one
+
 
 if __name__ == '__main__':
     unittest.main()
