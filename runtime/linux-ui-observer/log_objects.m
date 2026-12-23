@@ -16,6 +16,8 @@
  * Logger, the frameworks. Apple's function runs first, through a trampoline; only its answer OS_LOG_DISABLED is replaced, so with the log
  * on (frostline up --app-logs) every object is Apple's. The site is the exported symbol, so no offset of one iOS version is kept: the
  * four displaced instructions must be of the kinds a function's frame is made with, which run the same at another address.
+ * Linked into the observer (the app), FrostlineHostedTree (the app under a UI test, view services) and FrostlineXPCServiceRole
+ * (an app's extensions). A process that loads two of them keeps the first one's: the second finds a branch at the entry and stays out.
  * Kill-switch: FROSTLINE_LOG_OBJECTS=0. One stderr line when the function looks different and is left alone.
  */
 

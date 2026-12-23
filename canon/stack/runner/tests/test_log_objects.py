@@ -170,9 +170,16 @@ int main(void) {
             self.run_program(program.replace("@CREATE@", body("create"))), ""
         )
 
-    def test_the_runner_builds_it_into_the_observer(self) -> None:
+    def test_the_runner_builds_it_into_every_library_an_app_loads(self) -> None:
         run = (REPO / "runtime/app-runner/run.py").read_text()
         self.assertIn("observer_o2('log-objects-compile', 'log_objects.m')", run)
+        # an app's extensions and the app under a UI test load no observer, but these two libraries
+        self.assertIn(
+            "['-lobjc', '-framework', 'Foundation'], [xl_obj])",
+            run[run.index("xl_obj = log_objects(") :][:600],
+        )
+        hosted = run.index("ht_objs.append(log_objects(")
+        self.assertLess(hosted, run.index("command('hosted-tree-link'"))
         source = (OBS / "log_objects.m").read_text()
         self.assertIn('getenv("FROSTLINE_LOG_OBJECTS")', source)
         self.assertLess(
