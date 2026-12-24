@@ -87,8 +87,8 @@ func topFrameLabel(frames []value) string {
 
 var rxPlainName = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 
-// programName is the name of a program in a line that the app can write too: whatever is no plain name is quoted and cut, so that it
-// never reads as words of ours (frostline_runs.program_name, which `up` uses, does the same).
+// programName is a program's name as a crash shows it: up to 64 letters, digits and . _ + - as they are, anything else in quotes and
+// cut at 64 (frostline_runs.program_name, which `up` uses, does the same).
 func programName(name string) string {
 	switch {
 	case rxPlainName.MatchString(name):
@@ -360,7 +360,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		}
 		who, reasonText := procName, abortReasonText
 		if p := ev.procByPID[nf.pid]; nf.hasPID && p != nil && p.wordsBefore(nf) {
-			// quoted: the app chose them, and a terminal would act on some
+			// in quotes, with control characters written out: these are the app's words
 			who = "The app wrote " + strconv.Quote(head(p.words, 160)) + " and then"
 			v.cite(nf.file, p.wordsLine, p.words)
 			if reasonText == nil {
