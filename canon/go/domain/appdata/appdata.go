@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"frostline/domain/observe"
 )
 
 // Store is one app's saved data on one data key, as its record says. Key is "default" or a device's name on a box with no
@@ -216,7 +218,7 @@ func Save(rows []Snapshot, name, app string, force bool, q Quota) Decision {
 	}
 	if exists && !force {
 		return Decision{Refusal: &Refusal{"usage", "snapshot " + name + " already exists",
-			fmt.Sprintf("frostline state save %s --app %s --replace   (replaces it), or frostline state rm %s", name, app, name)}}
+			fmt.Sprintf("frostline state save %s --app %s --replace   (replaces it), or frostline state rm %s", name, observe.ShellQuote(app), name)}}
 	}
 	var held int64
 	for i := range others {

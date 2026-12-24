@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -379,7 +380,7 @@ def team_record_check(team_path: str = TEAM_JSON) -> dict[str, Any] | None:
     if not problem:
         return None
     return _check('team record', 'warn', f"{team_path} {problem}: every member's serve refuses to start on it",
-                  f'look at it with sudo ls -l {team_path}: it must be root\'s, a regular file, mode 0644, written by sudo frostline team')
+                  f'look at it with sudo ls -l {shlex.quote(str(team_path))}: it must be root\'s, a regular file, mode 0644, written by sudo frostline team')
 
 
 def serve_port_check(

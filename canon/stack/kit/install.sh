@@ -2532,12 +2532,49 @@ ln -sfT "/run/$mine" "$lock.new" && mv -fT "$lock.new" "$lock"'
 # waits for the unit's cgroup to empty (CORE_SETTLE_S; the retention pass's own budget is 20 s), then ends the account's own
 # `frostline.py _cache-kick` and `_cache-build` jobs and `readahead.py replay-order` page prefetches still in it (lab 8 12-14: a warm start's replay
 # outlived "Stop runtime page prefetch" and refused the restart the same way), each by a pidfd opened before its owner and command
-# line are checked (a reused pid is
-# never signalled), and waits CORE_END_S more. Anything else left, or a job that will not end, refuses the switch before anything was
-# switched: the lock is released and the old core's socket started again, and what is left is printed with its recovery.
+# line are checked (a reused pid is never signalled), and waits CORE_END_S more. One job is not waited for: the page recorder of a phone
+# that is gone (phone_gone below). A start that the hold itself ends leaves one behind, and it would go on for 240 s: MEASURED 12-23, an
+# update from 4.38.48 held the core for 37 s instead of 7 s for it, and every `up` in that time was refused. Anything else left, or a
+# job that will not end, refuses the switch before anything was switched: the lock is released and the old core's socket started again,
+# and what is left is printed with its recovery.
 CORE_SETTLE_S=30; CORE_END_S=10
 CORE_JOBS_PY='import os, signal, sys
 procs, uid = sys.argv[1], int(sys.argv[2])
+gone_only = sys.argv[3:] == ["gone"]   # only page recorders whose phone is gone
+def words(pid):
+    with open("/proc/%d/cmdline" % pid, "rb") as f:
+        return f.read().split(b"\0")
+def started(pid):   # in clock ticks since boot
+    with open("/proc/%d/stat" % pid) as f:
+        return int(f.read().rsplit(")", 1)[1].split()[19])
+def phone_gone(pid, argv):
+    """readahead.py trace RECORD STOP: its phone never showed a first screen (the supervisor makes STOP then), the `up` that made the
+    recorder ended, and no supervisor started since. A recorder that cannot say so counts as one whose phone runs."""
+    mark = b"FROSTLINE_READAHEAD_TRACE_PID="
+    try:
+        stop = argv[argv.index(b"trace") + 2]
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            up = next(int(e[len(mark):]) for e in f.read().split(b"\0") if e.startswith(mark))
+    except (ValueError, IndexError, StopIteration):
+        return False
+    if not stop.startswith(b"/") or up <= 0:
+        return False
+    stop = b"/proc/%d/root" % pid + stop   # as the recorder sees it: the state folder of an account is mounted in its namespace only
+    if not os.path.isdir(os.path.dirname(stop)) or os.path.lexists(stop):
+        return False
+    born = started(pid)
+    try:
+        if started(up) <= born:
+            return False   # a process that got the number later is not that `up`
+    except OSError:
+        pass   # it ended
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if b"_supervise" in words(int(p)) and started(int(p)) >= born:
+                return False
+        except OSError:
+            pass   # it ended meanwhile
+    return True
 with open(procs) as f:
     pids = [int(x) for x in f.read().split()]
 for pid in pids:
@@ -2548,8 +2585,7 @@ for pid in pids:
     try:
         with open("/proc/%d/status" % pid) as f:   # real, effective, saved and filesystem uid: each that of the account
             uids = next((line.split()[1:5] for line in f if line.startswith("Uid:")), [])
-        with open("/proc/%d/cmdline" % pid, "rb") as f:
-            argv = f.read().split(b"\0")
+        argv = words(pid)
         signal.pidfd_send_signal(fd, 0)   # still the process the pidfd holds: what was read is its
         ours = len(uids) == 4 and all(int(u) == uid for u in uids)
         # the core own detached jobs: its cache kick and cache job (frostline.py _cache-kick, _cache-build), its page prefetch (readahead.py
@@ -2557,6 +2593,8 @@ for pid in pids:
         # 3 of 3 updates after such a start ended with "end it by the pid above (kill PID)"
         job = any(a.endswith(b"/stack/tools/frostline.py") for a in argv) and (b"_cache-kick" in argv or b"_cache-build" in argv) \
             or any(a.endswith(b"/stack/tools/readahead.py") for a in argv) and (b"replay-order" in argv or b"trace" in argv)
+        if gone_only:
+            job = job and argv[1:-1].count(b"trace") == 1 and phone_gone(pid, argv)
         if ours and job:
             signal.pidfd_send_signal(fd, signal.SIGTERM)
             print("ended the core job left in its unit: %d %s" % (pid, b" ".join(argv).decode(errors="replace")[:200]))
@@ -2583,6 +2621,7 @@ core_jobs_settle() {   # 0 once the stopped core's unit holds no process (its ow
   [ -n "$cg" ] || return 0
   end=$((SECONDS + CORE_SETTLE_S))
   while [ -n "$(core_unit_pids "$cg")" ]; do
+    [ "$ended" = 1 ] || python3 -I -c "$CORE_JOBS_PY" "/sys/fs/cgroup$cg/cgroup.procs" "$ACCOUNT_UID" gone || true
     if [ "$SECONDS" -ge "$end" ]; then
       [ "$ended" = 0 ] || return 1
       python3 -I -c "$CORE_JOBS_PY" "/sys/fs/cgroup$cg/cgroup.procs" "$ACCOUNT_UID" || true
