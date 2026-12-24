@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,10 +47,11 @@ type bootStub struct {
 	*fake.Runtime
 	boot func() error
 	run  string // the session its answer names
+	not  bool   // its answer is that it did not start
 }
 
 func (l *bootStub) Boot(context.Context, ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
-	return ports.Launch{Done: ports.Report{"ok": json.RawMessage(`true`), "device": json.RawMessage(`"mine"`), "session": json.RawMessage(`"` + l.run + `"`)}}, l.boot()
+	return ports.Launch{Done: ports.Report{"ok": json.RawMessage(strconv.FormatBool(!l.not)), "device": json.RawMessage(`"mine"`), "session": json.RawMessage(`"` + l.run + `"`)}}, l.boot()
 }
 
 // The word is there before anything of the launch starts, a launch that made no run leaves none, and one that did keeps it however it
@@ -93,6 +95,60 @@ func TestUpPrivateGivesItsWordBeforeTheLaunch(t *testing.T) {
 		}
 		if tc.want && tc.err == nil && jsonOut(t, &out)["private"] != true {
 			t.Errorf("%s: the answer does not say that the device is private: %s", name, out.String())
+		}
+	}
+}
+
+// `up` tells a person that the phone is private, how the next command reaches it, how it ends and whom it does not keep out: as it becomes
+// private and at each later start. Nobody else's answer has a word of it.
+func TestUpTellsAPersonThatTheDeviceIsPrivate(t *testing.T) {
+	t.Parallel()
+	const run = "agent-20261203T000000-1-mine"
+	told := []string{private.KeyEnv + "=FILE before the command", "frostline --device mine state clear --all --private", "not a program that runs as your account"}
+	for name, tc := range map[string]struct {
+		failed       error
+		args, key    string
+		word, wanted bool
+		not          bool
+	}{
+		"it becomes private":       {args: `{"target":"Demo","private":"/home/me/key"}`, key: testKey, wanted: true},
+		"it is private already":    {args: `{"target":"Demo"}`, key: testKey, word: true, wanted: true},
+		"an ordinary one":          {args: `{"target":"Demo"}`},
+		"an ordinary one, a key":   {args: `{"target":"Demo"}`, key: testKey},
+		"a start that came to not": {args: `{"target":"Demo","private":"/home/me/key"}`, key: testKey, failed: stepErr("launch-failed", "it crashed", nil)},
+		"an answer of not started": {args: `{"target":"Demo","private":"/home/me/key"}`, key: testKey, not: true},
+	} {
+		for _, mode := range []wire.OutputMode{wire.OutputHuman, wire.OutputJSON} {
+			book := private.Open(t.TempDir())
+			if tc.word {
+				if _, err := book.Give("mine", testKey, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out statusOut
+			c := privateCall(t, book, "up", tc.args, "mine", tc.key, &out)
+			c.Output = mode
+			h := &Up{Runtime: &bootStub{Runtime: &fake.Runtime{}, run: run, not: tc.not, boot: func() error {
+				if err := c.MarkPrivateRun("mine", run); err != nil {
+					t.Error(err)
+				}
+				return tc.failed
+			}}}
+			if _, err := h.Handle(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			said := out.String()
+			if mode == wire.OutputJSON {
+				if got := jsonOut(t, &out)["private"] == true; got != tc.wanted {
+					t.Errorf("%s: the answer says private = %v: %s", name, got, said)
+				}
+				continue
+			}
+			for _, line := range append([]string{"  Private "}, told...) {
+				if got := strings.Count(said, line); got != map[bool]int{true: 1}[tc.wanted] {
+					t.Errorf("%s: a person reads %q %d times, want it = %v:\n%s", name, line, got, tc.wanted, said)
+				}
+			}
 		}
 	}
 }
