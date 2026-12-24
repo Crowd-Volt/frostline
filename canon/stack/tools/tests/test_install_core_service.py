@@ -542,7 +542,9 @@ class CoreService(unittest.TestCase):
             before = time.monotonic()
             _, said = run("child", "> /dev/null 2>&1; echo rc $?")
             self.assertEqual(said, "rc 7\n")
-            self.assertLess(time.monotonic() - before, 3.7)
+            took = time.monotonic() - before
+            self.assertLess(took, 3.7)
+            self.assertGreater(took, 2, "the last lines had their time")
             # a terminal that closes: every step would get HUP, and every line an error
             pid, terminal = pty.fork()
             if pid == 0:

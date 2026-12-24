@@ -606,6 +606,56 @@ func TestAKilledUpdateNamesTheWayBack(t *testing.T) {
 	}
 }
 
+// TestACutInstallIsSaidWithoutItsLock is an install over 0.2.0 that was killed: its unit took the lock away, and only the mark is left. The
+// reason comes first, and the error stays the one it was. An answer that arrived says nothing of it.
+func TestACutInstallIsSaidWithoutItsLock(t *testing.T) {
+	for name, c := range map[string]struct{ listens, answers, cut bool }{
+		"no core":                        {cut: true},
+		"a core that ends":               {listens: true, cut: true},
+		"a core that answers":            {listens: true, answers: true, cut: true},
+		"no core, and nothing cut off":   {},
+		"a core that ends, nothing else": {listens: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := socketFolder(t)
+			socket := filepath.Join(folder, "core.sock")
+			if c.listens {
+				listener, err := listenTestSocket(t.Context(), socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = listener.Close() }()
+				go func() {
+					if c.answers {
+						_ = answerWith(listener, wire.Exit{Code: 20}, func() error { return nil })
+					} else if reached, acceptErr := listener.Accept(); acceptErr == nil {
+						_ = reached.Close()
+					}
+				}()
+			}
+			client := local.Client{Socket: socket, Switch: filepath.Join(folder, "core-switch.lock"), Account: os.Getuid(), CutInstall: func() (string, string) {
+				if !c.cut {
+					return "", ""
+				}
+				return "the last install did not finish", "run it again"
+			}}
+			_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{}, nil, nil)
+			if (err == nil) != c.answers {
+				t.Fatalf("err = %v", err)
+			}
+			if err != nil && strings.HasPrefix(err.Error(), "the last install did not finish. What finishes it: run it again (") != c.cut {
+				t.Errorf("err = %v", err)
+			}
+			if err != nil && !c.listens && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("err = %v lost its cause", err)
+			}
+		})
+	}
+	if local.DefaultClient().CutInstall == nil {
+		t.Error("the front does not ask the installer's mark")
+	}
+}
+
 // TestACallThatFailsUnderAnUpdateSaysSo is a call that got its answer from a core that is being stopped, in the words of the step that was
 // stopped with it. A good answer, and a failure without an update or beside another account's, stand alone.
 func TestACallThatFailsUnderAnUpdateSaysSo(t *testing.T) {

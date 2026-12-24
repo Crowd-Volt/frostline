@@ -1,7 +1,8 @@
-package hostfacts
+package kithome
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,10 +10,13 @@ import (
 
 // unfinishedMark is the file an installer writes into PREFIX-kits when it stops the core and removes at its very end (install.sh
 // CORE_HOLD_SH): from which kit, to which, by whose installer, and a folder in /run that goes with the installer.
-const unfinishedMark = ".unfinished"
+const (
+	unfinishedMark = ".unfinished"
+	markLimit      = 1 << 16
+)
 
 // CutInstall says whether the last install beside the kit at home stopped before its end (cut off or failed), and what finishes it. frostline_update's
-// unfinished_install reads the same mark.
+// unfinished_install reads the same mark. The core's doctor says it, and the front beside a core that does not answer.
 func CutInstall(home string) (saw, fix string) {
 	kit, err := filepath.EvalSymlinks(home)
 	if err != nil {
@@ -20,7 +24,7 @@ func CutInstall(home string) (saw, fix string) {
 	}
 	kits := filepath.Dir(kit)
 	prefix, versioned := strings.CutSuffix(kits, "-kits")
-	b, err := readBounded(filepath.Join(kits, unfinishedMark), kitFileLimit)
+	b, err := readMark(filepath.Join(kits, unfinishedMark))
 	if err != nil || !versioned {
 		return "", ""
 	}
@@ -45,4 +49,13 @@ func CutInstall(home string) (saw, fix string) {
 		return "the last install of a kit did not finish: nothing was switched, " + mark.From + " is still the active kit", fix
 	}
 	return "", ""
+}
+
+func readMark(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the installer's own mark beside the kit
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, markLimit))
 }
