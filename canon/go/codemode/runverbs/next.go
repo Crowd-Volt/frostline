@@ -8,7 +8,7 @@ import (
 )
 
 // nextMax is the most code points of a hint a script reads; a longer one is dropped. Our longest, for a device that another agent session
-// started (service/custody.go), has 394 with the longest name; its test holds it under this number.
+// started (service/custody.go), has 395 with the longest name; its test holds it under this number.
 const nextMax = 400
 
 // hostPathPattern is frostline_run._HOST_PATH with Python's Unicode \s and \w: a path that starts at the root, the home

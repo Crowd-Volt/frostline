@@ -23,7 +23,9 @@ func TestOnlyADeviceARunStartedIsSaidToBeAPersonsToFree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := utf8.RuneCountInString(soloRefused(s, "sessb", long).Next); n > 400 { // runverbs' nextMax: a script gets nothing of a longer one
+	if d := soloRefused(s, "sessb", long); d == nil {
+		t.Fatal("another session's look of the long name was let through")
+	} else if n := utf8.RuneCountInString(d.Next); n > 400 { // runverbs' nextMax: a script gets nothing of a longer one
 		t.Errorf("the next step has %d characters", n)
 	}
 	const frees = "Only a person can free it"
