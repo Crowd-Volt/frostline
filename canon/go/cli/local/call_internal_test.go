@@ -10,7 +10,7 @@ func TestWhoseCoreALockStops(t *testing.T) {
 		client, lock int
 		another      bool
 	}{{me, me, false}, {me, colleague, true}, {me, 0, false}, {0, colleague, false}} {
-		if got := (Client{Account: c.client}).another(c.lock); got != c.another {
+		if got := (&Client{Account: c.client}).another(c.lock); got != c.another {
 			t.Errorf("the lock of %d is another account's for %d: %v, want %v", c.lock, c.client, got, c.another)
 		}
 	}
