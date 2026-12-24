@@ -643,12 +643,12 @@
   },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
    "offset": {
-    "count": 7,
-    "digest": "c26125a9f6267b45c82dd5a57caf13327018b5a0019d005c306a16e9c2335939"
+    "count": 8,
+    "digest": "db476800b99c711f9a6212a26f095f6e479e6e1f76cfba5e987c5058d310966f"
    },
    "version": {
-    "count": 2,
-    "digest": "c357bc956b39a7ba715ee01fad681714c947a628012b824ad77da23c2565630d"
+    "count": 3,
+    "digest": "fa4ffc16e5683c10743a577455b7f7682e917be0d87b340004654c22e88abcea"
    }
   },
   "runtime/arm-genuine-ca/sw_cut_shadow.h": {

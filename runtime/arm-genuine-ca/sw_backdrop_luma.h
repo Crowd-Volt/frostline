@@ -73,6 +73,8 @@ static const fl_anchor_row fl_anchor_cvbl_update_caps[] __attribute__((unused)) 
 DH_CACHE_SCAN("sw-backdrop-luma.calculate-luma-slot", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvsc_vtable_23F77, 0x343ba0, 0x343f00, 0x09788c, 1);
 DH_CACHE_TEXT("sw-backdrop-luma.update-capability-words", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvbl_update_caps_23F77, 0x0e8cbc, 16);
 #include <dispatch/dispatch.h>
+#include <pthread.h>
+#include <time.h>
 extern void *_Block_copy(const void *);
 extern void _Block_release(const void *);
 
@@ -86,7 +88,21 @@ static _Atomic unsigned long cvbl_asked, cvbl_sent, cvbl_empty;
  * at 3 pixels a point the strip falls on other rows: 0.978 for the 0.959 of the shown picture. The app changed its bar's material and back,
  * and the bar stood without its glass for 0.5 s (MEASURED: 5 of 5 tries, 0 of 20 with this). */
 static _Atomic int cvbl_hold;
+/* A page that turned black: the app hears of it when it is black still CVBL_BLACK_NS later.
+ * An app lets the animation that brings a page in begin 25 to 45 ms after the picture that is drawn next (MEASURED iOS 26.5, a change of tabs, 4 of 4).
+ * Until then the page has the opacity 0, and only its black ground was measured: 0.000, and 0.441 in the next picture. UIKit gave the tab bar its dark
+ * material for that and kept it, since 0.44 is bright enough for either. So the bar depended on whether somebody looked in that moment (MEASURED: dark
+ * in 16 of 16 changes with a recording, in 6 to 10 of 32 with `look` right after the tap, in 0 of 32 with neither).
+ * QuartzCore asks once for each change of a capture, and at most four times a second. So the answer is kept, not refused: a whole picture CVBL_LOOK_NS
+ * before the end lets QuartzCore ask again if anything changed, and a newer answer takes the place of the one that is kept.
+ * Only a place that its app last heard to be bright waits. A new one is told at once. The place is the layer and its client, as QuartzCore's block names
+ * them (update_backdrop_luma +0x2661a0: 64 bits at +0x20, 32 at +0x40, the block 0x48 long; of another length: nobody waits). */
+enum { CVBL_BLACK_NS = 310000000, CVBL_LOOK_NS = 50000000, CVBL_PLACES = 32 };
 typedef struct { void *block; float luma; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
+static struct { uint64_t layer; uint32_t client; int bright, looked; uint64_t since, until, seen; cvbl_done *kept; } cvbl_place[CVBL_PLACES];
+static pthread_mutex_t cvbl_lock = PTHREAD_MUTEX_INITIALIZER;   /* the render asks, the pacing clock sends */
+static _Atomic int cvbl_kept;   /* how many answers wait: the clock does not rest meanwhile */
+static uint64_t cvbl_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static void cvbl_complete(void *arg) {
     cvbl_done *d = arg;
     void (*invoke)(void *, float);
@@ -94,6 +110,57 @@ static void cvbl_complete(void *arg) {
     invoke(d->block, d->luma);
     _Block_release(d->block);
     free(d);
+}
+/* Every block that was accepted is called once: it holds its client's context. Below 0 it sends nothing and only lets that go. */
+static void cvbl_answer(cvbl_done *d, float luma) { d->luma = luma; dispatch_async_f(cvbl_queue, d, cvbl_complete); }
+/* the answer D of a place, or with SHARP the word that a sharp picture asked for it (that uses up QuartzCore's turn: the wait begins anew) */
+static void cvbl_tell(const void *block, cvbl_done *d, uint64_t now, int sharp) {
+    uint64_t layer = 0, size = 0; uint32_t client = 0; const void *about;
+    memcpy(&about, (const char *)block + 0x18, sizeof about);
+    if (about) memcpy(&size, (const char *)about + 8, sizeof size);
+    if (size == 0x48) { memcpy(&layer, (const char *)block + 0x20, sizeof layer); memcpy(&client, (const char *)block + 0x40, sizeof client); }
+    else if (sharp) return;
+    else { cvbl_answer(d, d->luma); return; }
+    cvbl_done *old = NULL, *out = d;
+    int black = !sharp && d->luma <= 0, at = 0;
+    pthread_mutex_lock(&cvbl_lock);
+    for (int i = 0; i < CVBL_PLACES; i++) {
+        if (cvbl_place[i].layer == layer && cvbl_place[i].client == client) { at = i; break; }
+        if (cvbl_place[i].seen < cvbl_place[at].seen) at = i;   /* the one not asked for longest */
+    }
+    __typeof__(cvbl_place[0]) *p = &cvbl_place[at];
+    int same = p->layer == layer && p->client == client;
+    if (sharp) {
+        if (same && p->kept) { p->until = now + CVBL_BLACK_NS; p->looked = 0; }
+        pthread_mutex_unlock(&cvbl_lock);
+        return;
+    }
+    old = p->kept; p->kept = NULL;
+    if (!same) { p->layer = layer; p->client = client; p->bright = 0; }
+    p->seen = now;
+    if (black && p->bright) {
+        if (!old) { p->since = now; p->until = now + CVBL_BLACK_NS; p->looked = 0; }
+        if (now - p->since < CVBL_BLACK_NS) { p->kept = d; out = NULL; }
+    }
+    if (out) p->bright = !black;
+    cvbl_kept += (p->kept != NULL) - (old != NULL);
+    pthread_mutex_unlock(&cvbl_lock);
+    if (old) cvbl_answer(old, same ? -1 : 0);   /* a newer answer stands for it; one that has to make room goes out */
+    if (out) cvbl_answer(out, out->luma);
+}
+/* The pacing clock's part. 1: a whole picture is owed, so that QuartzCore asks again also when nothing on the screen moves */
+static int cvbl_look_again(uint64_t now) {
+    int owed = 0;
+    if (!cvbl_kept) return 0;
+    pthread_mutex_lock(&cvbl_lock);
+    for (int i = 0; i < CVBL_PLACES; i++) {
+        __typeof__(cvbl_place[0]) *p = &cvbl_place[i];
+        if (!p->kept) continue;
+        if (!p->looked) { if (now >= p->until - CVBL_LOOK_NS) { p->looked = 1; owed = 1; if (p->until < now + CVBL_LOOK_NS) p->until = now + CVBL_LOOK_NS; } }
+        else if (now >= p->until) { cvbl_answer(p->kept, 0); p->kept = NULL; p->bright = 0; cvbl_kept--; }
+    }
+    pthread_mutex_unlock(&cvbl_lock);
+    return owed;
 }
 /* The mean luma of [x0,x1)x[y0,y1) in a premultiplied BGRA8 surface; *cov = the summed alpha (0: nothing drawn there). */
 static float cvbl_mean(const uint8_t *px, size_t st, int x0, int y0, int x1, int y1, uint64_t *cov) {
@@ -109,7 +176,7 @@ static float cvbl_mean(const uint8_t *px, size_t st, int x0, int y0, int x1, int
 static int cvbl_calculate(void *ctx, void *surface, const int32_t *bounds, void *block) {
     (void)ctx;
     unsigned long n = ++cvbl_asked;
-    if (cvbl_hold) return 0;   /* nothing measured, nothing sent: the app keeps what the last shown picture told it */
+    if (cvbl_hold) { if (block) cvbl_tell(block, NULL, cvbl_now(), 1); return 0; }   /* nothing measured, nothing sent: the app keeps what the last shown picture told it */
     if (!surface || !bounds || !block) return 0;
     const uint8_t *s = surface;
     void *prot; int32_t o[2], sz[2]; size_t st, cap; const uint8_t *px;
@@ -133,7 +200,7 @@ static int cvbl_calculate(void *ctx, void *surface, const int32_t *bounds, void 
     d->block = _Block_copy(block);
     d->luma = luma;
     if (!d->block) { free(d); return 0; }
-    dispatch_async_f(cvbl_queue, d, cvbl_complete);
+    cvbl_tell(block, d, cvbl_now(), 0);
     unsigned long k = ++cvbl_sent, m = k;
     while (m >= 10 && m % 10 == 0) m /= 10;
     if (m == 1) fprintf(stderr, "frostline-sw-backdrop-luma sent=%lu asked=%lu empty=%lu\n", k, (unsigned long)cvbl_asked, (unsigned long)cvbl_empty);
