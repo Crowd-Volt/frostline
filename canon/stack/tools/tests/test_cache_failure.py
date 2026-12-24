@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import io
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -996,6 +997,33 @@ class CacheFailure(unittest.TestCase):
             self.assertIsNone(F._bb().heal_stale(rec, str(F.CFG.home), key, refusal))   # once per kit and key
             self.assertEqual(calls, [False])
         self.assertIn('dropped the published generation aaaaaaaaaaaa', err.getvalue())
+
+    def test_what_a_new_cache_replaced_goes_when_it_is_admitted(self) -> None:
+        # 12-24: after an update by the install line the retired kit's cache and view (5.4 GB) stayed until the next update
+        import frostline_store
+        gone = {'count': 2, 'gb': 5.36, 'accounts': [{'removed': ['a' * 64], 'views': {'removed': ['b' * 64], 'bytes': 2090000000}}]}
+        for cache, installed, reply, asked in (
+            ({'state': 'admitted', 'key': 'k1'}, True, gone, [False]),
+            ({'state': 'admitted', 'key': 'k1'}, True, {'count': 0, 'gb': 0.0, 'accounts': []}, [False]),
+            ({'state': 'admitted', 'key': 'k1'}, True, None, [False]),   # nothing published, or no namespace
+            ({'state': 'admitted', 'key': 'k1'}, True, {'error': 'the namespace service did not answer: x'}, [False]),
+            ({'state': 'admitted', 'key': 'k1'}, False, gone, []),   # a checkout never cleans up the store of the kit beside it
+            ({'state': 'not-admitted', 'key': 'k1', 'reason': 'x'}, True, gone, []),   # the next try starts from that cache
+        ):
+            with self.subTest(cache=cache['state'], installed=installed, reply=reply):
+                calls: list[bool] = []
+                self.tearDown_record()
+                shutil.rmtree(self.root / 'native-run', ignore_errors=True)
+                with mock.patch.object(F, 'INSTALLED', installed), contextlib.redirect_stderr(io.StringIO()) as err, \
+                        mock.patch.object(frostline_store, 'ask_to_prune', lambda dry, reply=reply, calls=calls: calls.append(dry) or reply):
+                    result, _ran = self.transient([], cache=cache)
+                self.assertEqual((calls, result['ok']), (asked, cache['state'] == 'admitted'))
+                cleared = F._bg_record().get('cleared') or {}
+                if asked and reply is gone:
+                    self.assertEqual((cleared['what'], cleared['gb']), ('1 shared cache and 1 view no kit uses', 5.36))
+                    self.assertIn('frostline: removed 1 shared cache and 1 view no kit uses, 5.36 GB', err.getvalue())
+                else:
+                    self.assertEqual(cleared, {})
 
     def test_a_stale_heal_of_another_key_is_no_heal_of_this_one(self) -> None:
         # SEC-3120 F4 (M11): the prune dropped a stale generation, but not the one this build failed on

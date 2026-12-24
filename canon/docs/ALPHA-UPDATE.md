@@ -70,8 +70,9 @@ something else: it replaces the laptop's program with the build that the box ser
 
 Each kit has its own runtime views (about 2.1 GB of own files each, per account and iOS). Setup and `update` keep the views an
 installed kit (the active one, its rollback targets) can use, the one the next view build reuses and any view in use or used in the
-last hour, and remove the rest. Views in the shared store go the same way once their kit is gone, and `frostline gc` lists those
-that are left.
+last hour, and remove the rest. Views in the shared store go the same way once their kit is gone. The newest shared cache of a kit that
+is gone and the view it was made with stay until the new kit has a cache of its own, which starts from it; then they go by
+themselves. `frostline gc` lists what is left.
 
 A shared cache (3.3 GB) is made or taken over only when the disk still holds what every launch asks to find free (10 GB); else
 launches run without it, and `frostline doctor` says so and names the `frostline gc` command that makes the room. That one

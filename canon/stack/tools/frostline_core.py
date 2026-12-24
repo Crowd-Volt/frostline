@@ -14654,6 +14654,9 @@ def cmd_cache_build(a):
         if not ok:   # after the lease (SEC-3120 F2: the prune can take minutes)
             _bg_heal_after_build(rec, dc, a.app, a.variant)
             _bg_write(rec)
+        elif INSTALLED and (gone := _bb().clear_replaced()):   # the retired kit's cache, which this one was made from, and its view
+            rec['cleared'] = gone
+            _bg_write(rec)
         if ok and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
             _bg_holder_write('reorder')
             t1 = time.time()
