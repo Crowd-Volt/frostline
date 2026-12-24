@@ -193,13 +193,13 @@ func (e *expectation) tell(f *service.Failure, unmet []string, cut *observe.Tree
 	}
 	for _, v := range e.visible {
 		if cut != nil && slices.Contains(unmet, "visible "+observe.PyRepr(v)) {
-			f.With("truncated", encode(true)).Set("next", encode(cut.SearchNext(quote(v))))
+			f.With("truncated", encode(true)).Set("next", encode(cut.SearchNext(observe.ShellQuote(v))))
 			return
 		}
 	}
 	for _, g := range e.gone {
 		if cut != nil && slices.Contains(unmet, cut.NotProven(g)) {
-			f.With("truncated", encode(true)).Set("next", encode(cut.GoneNext("frostline expect --gone "+quote(g)+containsFlag(e.contains))))
+			f.With("truncated", encode(true)).Set("next", encode(cut.GoneNext("frostline expect --gone "+observe.ShellQuote(g)+containsFlag(e.contains))))
 			return
 		}
 	}
