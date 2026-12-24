@@ -367,6 +367,9 @@ func (c Client) whole(exit wire.Exit, err error, said io.Writer) (wire.Exit, err
 	if !there && errors.Is(err, errCut) {
 		return exit, c.sinceCutUpdate(err)
 	}
+	if err == nil {
+		c.sayCutInstall(exit.Code, said)
+	}
 	if !there || c.unfinished(since) || c.another(account) {
 		return exit, err
 	}
@@ -377,6 +380,19 @@ func (c Client) whole(exit wire.Exit, err error, said io.Writer) (wire.Exit, err
 		_, _ = fmt.Fprintln(said, "frostline: an update of Frostline began while this command ran, and probably ended it. Look at what it did already, then run it again: it waits for the new kit")
 	}
 	return exit, err
+}
+
+// sayCutInstall names an install that was cut off beside a failure that reads like a fault of Frostline: killed just after the switch, the core of
+// the kit before still runs, and what it starts belongs to the kit after. MEASURED 12-24: `frostline doctor` "failed without saying why" there.
+// A phone or an app that says no (every other code) says it for itself.
+func (c Client) sayCutInstall(code int, said io.Writer) {
+	const launchFailed, deviceFailed, internal = 8, 20, 22
+	if c.CutInstall == nil || said == nil || code != launchFailed && (code < deviceFailed || code > internal) {
+		return
+	}
+	if saw, fix := c.CutInstall(); saw != "" {
+		_, _ = fmt.Fprintf(said, "frostline: %s. What finishes it: %s\n", saw, fix)
+	}
 }
 
 func watchInterrupts(done <-chan struct{}, interrupts <-chan os.Signal, send func(wire.Frame, ...*os.File) error, conn *wire.Conn, cancel context.CancelCauseFunc) {

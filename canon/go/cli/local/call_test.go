@@ -656,6 +656,47 @@ func TestACutInstallIsSaidWithoutItsLock(t *testing.T) {
 	}
 }
 
+// TestAFaultAfterACutInstallNamesIt is the core of the kit before, that still answers after an install was killed: a failure that reads like a
+// fault of Frostline has the reason beside it, an answer of the phone stands alone.
+func TestAFaultAfterACutInstallNamesIt(t *testing.T) {
+	for code, says := range map[int]bool{0: false, 1: false, 7: false, 8: true, 16: false, 20: true, 21: true, 22: true, 125: false} {
+		for _, cut := range []bool{true, false} {
+			t.Run(fmt.Sprintf("exit %d, cut off %t", code, cut), func(t *testing.T) {
+				folder := socketFolder(t)
+				socket := filepath.Join(folder, "core.sock")
+				listener, err := listenTestSocket(t.Context(), socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = listener.Close() }()
+				served := make(chan error, 1)
+				go func() { served <- answerWith(listener, wire.Exit{Code: code}, func() error { return nil }) }()
+				var stderr bytes.Buffer
+				client := local.Client{Socket: socket, Switch: filepath.Join(folder, "core-switch.lock"), Account: os.Getuid(), CutInstall: func() (string, string) {
+					if !cut {
+						return "", ""
+					}
+					return "the last install did not finish", "run it again"
+				}}
+				reply, err := client.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
+				if serverErr := <-served; serverErr != nil {
+					t.Fatal(serverErr)
+				}
+				if err != nil || reply.Code != code {
+					t.Errorf("exit=%d, err=%v", reply.Code, err)
+				}
+				want := ""
+				if says && cut {
+					want = "frostline: the last install did not finish. What finishes it: run it again\n"
+				}
+				if stderr.String() != want {
+					t.Errorf("said %q, want %q", &stderr, want)
+				}
+			})
+		}
+	}
+}
+
 // TestACallThatFailsUnderAnUpdateSaysSo is a call that got its answer from a core that is being stopped, in the words of the step that was
 // stopped with it. A good answer, and a failure without an update or beside another account's, stand alone.
 func TestACallThatFailsUnderAnUpdateSaysSo(t *testing.T) {
