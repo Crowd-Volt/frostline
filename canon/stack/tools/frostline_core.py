@@ -14442,13 +14442,14 @@ def _after_down():
     out = {'ok': True, 'after_down': True}
     if kick:
         out['order_records'] = kick
-    try:
-        if made := _own_apps_after_down():
-            out['own_apps'] = made
-    except Exception as error:   # noqa: BLE001 - advisory
-        out['own_apps'] = {'error': repr(error)[:200]}
     if not _bg_busy() and (nxt := _bg_yield_to_build()):   # onboarding-3: the build a device paused, queued for this down
-        out['shared_cache'] = nxt
+        out['shared_cache'] = nxt   # its own start of Settings makes the list of iOS's own apps too, and there is one lock for both
+    else:
+        try:
+            if made := _own_apps_after_down():
+                out['own_apps'] = made
+        except Exception as error:   # noqa: BLE001 - advisory
+            out['own_apps'] = {'error': repr(error)[:200]}
     out['retention'] = auto_gc()
     return out
 
@@ -15680,7 +15681,10 @@ def _bg_ls_drain(env):
     """canon4.19: every queued LaunchServices prep, on device bgcache (BG_LOCK is held by the caller)"""
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE]
     env = dict(env); env.pop('FROSTLINE_DYLD_CACHE_GENERATE', None)
-    _own_apps_make(me, env)
+    if not _ls_pending():   # else the first of them makes the list by its own start, without saved data
+        _bg_holder_write('own-apps')   # it registers no app: an `up` does not wait for it, and ends it (_ls_prep_wait, _bg_stop_recording)
+        _own_apps_make(me, env)
+        _bg_holder_write('ls')
     done = []
     while True:
         rows = _ls_pending()

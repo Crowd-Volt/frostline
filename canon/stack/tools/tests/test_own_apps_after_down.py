@@ -332,18 +332,55 @@ class TheWorker(_Machine):
         self.up = lambda: {"ok": False, "message": "it broke"}
         self.assertEqual((F._own_apps_make(["me"], {}) or {})["tries"], {"": 1})
 
-    def test_it_goes_before_the_apps_that_wait_and_builds_no_cache(self) -> None:
-        order: list[object] = []
-        with (
-            mock.patch.object(
-                F, "_own_apps_make", side_effect=lambda _me, env: order.append({**env})
-            ),
-            mock.patch.object(
-                F, "_ls_pending", side_effect=lambda: order.append("apps") or []
-            ),
+    def test_an_app_that_waits_makes_the_list_itself_and_no_up_waits_for_the_quiet_start(
+        self,
+    ) -> None:
+        for waits, want in (
+            (["/x/X.app"], ["apps"]),
+            ([], ["own-apps", {"A": "1"}, "ls", "apps"]),
         ):
-            F._bg_ls_drain({"A": "1", "FROSTLINE_DYLD_CACHE_GENERATE": "1"})
-        self.assertEqual(order, [{"A": "1"}, "apps"])
+            order: list[object] = []
+            looks = iter([waits, []])
+            with (
+                self.subTest(waits=waits),
+                mock.patch.object(
+                    F,
+                    "_own_apps_make",
+                    side_effect=lambda _me, env, o=order: o.append({**env}),
+                ),
+                mock.patch.object(
+                    F, "_bg_holder_write", side_effect=lambda k, o=order: o.append(k)
+                ),
+                mock.patch.object(
+                    F, "_ls_pending", side_effect=lambda n=looks: next(n)
+                ),
+            ):
+                F._bg_ls_drain({"A": "1", "FROSTLINE_DYLD_CACHE_GENERATE": "1"})
+            self.assertEqual([*order, "apps"], want)
+
+    def test_a_build_that_waits_for_this_down_goes_first(self) -> None:
+        asked: list[str] = []
+        for build, want in (
+            ({"state": "building"}, ["build"]),
+            (None, ["build", "own"]),
+        ):
+            asked.clear()
+            with (
+                self.subTest(build=build),
+                mock.patch.object(F, "_cache_reorder_kick", return_value=None),
+                mock.patch.object(F, "_bg_busy", return_value=False),
+                mock.patch.object(F, "auto_gc", return_value={}),
+                mock.patch.object(
+                    F,
+                    "_bg_yield_to_build",
+                    side_effect=lambda b=build: asked.append("build") or b,
+                ),
+                mock.patch.object(
+                    F, "_own_apps_after_down", side_effect=lambda: asked.append("own")
+                ),
+            ):
+                F._after_down()
+            self.assertEqual(asked, want)
 
     def test_a_note_that_is_no_note_starts_nothing(self) -> None:
         for text in ("[]", "null", "{", '{"due": true}'):
