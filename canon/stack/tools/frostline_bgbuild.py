@@ -367,7 +367,7 @@ def heal_stale(
 def clear_replaced() -> dict[str, Any] | None:
     """A new shared cache is admitted: what it replaced goes. The clean-up of an update has to keep the newest cache of the kit that it
     retired, since the first build of the new kit starts from it, and the view that cache was made with; nobody asked again before the
-    next update or `frostline gc --yes` (MEASURED 12-24: 3.3 and 2.1 GB). The rules are the store's (frostline_store.prune_published):
+    next update or a clean-up by hand (MEASURED 12-24: 3.3 and 2.1 GB). The rules are the store's (frostline_store.prune_published):
     what an installed kit uses stays, the way back's with it, and what a device has mounted. Returns what went, or None."""
     import frostline_gc
     import frostline_store
