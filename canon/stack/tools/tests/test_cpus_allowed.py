@@ -77,10 +77,14 @@ class Allowed(unittest.TestCase):
             ("the least of all", {"b": "150000 100000"}, "0-3", 6, 1.5),
             ("an empty list", {}, "", 8, 8),
             ("a list that is none", {}, "all", 8, 8),
+            # the usual machine: the account's own manager was not given the lists of CPUs
+            ("no list", {}, None, 8, 8),
+            ("no list, but a limit", {"b": "300000 100000"}, None, 8, 3),
         ):
             with self.subTest(name):
                 top, proc = self.group(name, limits, "/a")
-                (top / "b/cpuset.cpus.effective").write_text(cpuset + "\n")
+                if cpuset is not None:
+                    (top / "b/cpuset.cpus.effective").write_text(cpuset + "\n")
                 info = top.parent / "mountinfo"
                 info.write_text(f"30 24 0:26 / {top} rw - cgroup2 cgroup2 rw\n")
                 with (
@@ -132,12 +136,12 @@ class Allowed(unittest.TestCase):
         ready = re.search(r'^\[ "\$FAIL" = 0 \] && echo .*CPUs.*$', text, re.M)
         assert ready, "install.sh does not say that the machine is ready"
         (self.tmp / "nproc").write_text(
-            '#!/bin/sh\n[ "$1" = --all ] && echo 32 && exit; echo "${OMP_NUM_THREADS:-6}"\n'
+            '#!/bin/sh\n[ "$1" = --all ] && echo 32 && exit; echo "${OMP_NUM_THREADS:-${OMP_THREAD_LIMIT:-6}}"\n'
         )
         (self.tmp / "nproc").chmod(0o755)
         script = (
             'ok() { echo "ok $*"; }; warn() { echo "warn $*"; }; bad() { echo "bad $*"; }\n'
-            'cpus_allowed() { echo "asked of $3" >&2; echo "$LEAVES"; }\n'
+            'cpus_allowed() { echo "asked of $3" >&2; case $2 in (/proc/*) echo "$ITS_OWN" ;; (*) cat "$2" >&2; echo "$LEAVES" ;; esac; }\n'
             + row[0]
             + "FAIL=0 G= D= N= OKM= PRETTY_NAME= kv= mem= free_gb=\n"
             + ready[0]
@@ -156,11 +160,21 @@ class Allowed(unittest.TestCase):
                     timeout=30,
                     env={
                         "PATH": f"{self.tmp}:{os.environ['PATH']}",
+                        "ITS_OWN": "5",
                         "LEAVES": leaves,
+                        "ACCOUNT_UID": "77",
                         "OMP_NUM_THREADS": "1",
+                        "OMP_THREAD_LIMIT": "1",
                     },
                 )
-                self.assertEqual((done.returncode, done.stderr), (0, "asked of 6\n"))
+                phones = "0::/user.slice/user-77.slice/user@77.service/app.slice/app-frostline.slice"
+                self.assertEqual(
+                    (done.returncode, done.stderr),
+                    (0, f"asked of 6\nasked of 5\n{phones}\n"),
+                )
+                self.assertTrue(
+                    phones.endswith("/" + config.DEVICE_SLICE), "launch.py's slice"
+                )
                 self.assertTrue(done.stdout.startswith(said), done.stdout)
                 self.assertIn(f" {leaves} CPUs", done.stdout)
 

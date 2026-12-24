@@ -2032,6 +2032,8 @@ cpus_allowed() {
   echo "$n"
 }
 ncpu=$(nproc --all); mcpu=$(cpus_allowed /sys/fs/cgroup /proc/self/cgroup "$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)")   # nproc: those this process may run on
+# and a limit somebody set on the phones' own group (canon/docs/DEV-BOX.md); no such group yet: no limit of its own
+mcpu=$(cpus_allowed /sys/fs/cgroup <(echo "0::/user.slice/user-$ACCOUNT_UID.slice/user@$ACCOUNT_UID.service/app.slice/app-frostline.slice") "$mcpu")
 if [ "$ncpu" -ge 2 ] && [ "$mcpu" -lt "$ncpu" ] && [ "$mcpu" -lt 4 ]; then warn "cpus" "$mcpu of the $ncpu this machine shows, a CPU limit (works; launches are faster with 4+)"
 elif [ "$ncpu" -ge 4 ]; then ok "cpus" "$mcpu"
 elif [ "$ncpu" -ge 2 ]; then warn "cpus" "$ncpu (works; launches are faster with 4+)"
