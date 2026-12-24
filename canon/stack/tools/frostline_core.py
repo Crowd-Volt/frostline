@@ -4529,7 +4529,7 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
-def _asked_runtime(a):
+def _asked_runtime(a: argparse.Namespace) -> str | None:
     """The setup key of the iOS runtime this call's app is for, None for the default one: `up --runtime`; for a call that takes no
     --runtime (relaunch, a flow) the one the running device has, its variant token runtime.KEY."""
     if hasattr(a, 'runtime'):
