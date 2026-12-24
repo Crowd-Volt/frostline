@@ -12,6 +12,7 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/domain/load"
 	"frostline/domain/status"
+	"frostline/internal/kithome"
 	"frostline/internal/statelayout"
 	"frostline/ports"
 )
@@ -50,7 +51,7 @@ func (l *Lifecycle) ServeWarning() string {
 }
 
 // CutInstall is whether the last install beside this core's kit was cut off, for doctor.
-func (l *Lifecycle) CutInstall() (saw, fix string) { return CutInstall(l.Home) }
+func (l *Lifecycle) CutInstall() (saw, fix string) { return kithome.CutInstall(l.Home) }
 
 // Sessions implements ports.LifecycleHost.
 func (l *Lifecycle) Sessions(ctx context.Context) (map[string]json.RawMessage, error) {

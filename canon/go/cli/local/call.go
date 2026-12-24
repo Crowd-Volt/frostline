@@ -20,6 +20,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/waitcond"
+	"frostline/internal/kithome"
 	"frostline/internal/sampler"
 )
 
@@ -64,6 +65,8 @@ type Client struct {
 	Switch string
 	// Account is whose client this is (0: not said, and every lock counts).
 	Account int
+	// CutInstall says that the last install of a kit stopped before its end, and what finishes it (kithome.CutInstall; nil: not asked).
+	CutInstall func() (saw, fix string)
 }
 
 // SwitchLock is where install.sh holds every core of the box down for a switch (canon/stack/kit/install.sh CORE_HOLD_SH). It stays when
@@ -140,8 +143,14 @@ func (c Client) held(ctx context.Context, call *wire.Call) (time.Time, bool) {
 
 // sinceCutUpdate names the way out beside a core that does not answer, when an installer was killed here (a power cut, `kill -9`): it leaves its
 // lock as a link that leads nowhere. MEASURED 12-23: killed in the two seconds between the new kit's root service and its units, no core
-// starts any more until the update is taken back or made again.
+// starts any more until the update is taken back or made again. An update from 0.2.0 leaves no lock (install.sh CORE_HOLD_SH), so the installer's
+// mark is asked first. MEASURED 12-24: without it a command after such a kill said "wire: incomplete frame" and nothing else.
 func (c Client) sinceCutUpdate(err error) error {
+	if err != nil && c.CutInstall != nil {
+		if saw, fix := c.CutInstall(); saw != "" {
+			return fmt.Errorf("%s. What finishes it: %s (%w)", saw, fix, err)
+		}
+	}
 	if _, link := os.Lstat(c.Switch); err == nil || link != nil {
 		return err
 	}
@@ -236,8 +245,17 @@ func (c Client) afterSwitch(ctx context.Context, call *wire.Call, since time.Tim
 func DefaultClient() Client {
 	return Client{
 		Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted, AfterBoot: AfterBoot,
-		Account: os.Getuid(), Runs: coreRuns,
+		Account: os.Getuid(), Runs: coreRuns, CutInstall: cutInstall,
 	}
+}
+
+// cutInstall asks the mark beside the kit that this front belongs to.
+func cutInstall() (saw, fix string) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", ""
+	}
+	return kithome.CutInstall(kithome.Dir(executable, kithome.File))
 }
 
 // coreRuns asks systemd whether the account's core runs.
