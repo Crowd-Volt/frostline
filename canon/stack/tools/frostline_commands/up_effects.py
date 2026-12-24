@@ -713,32 +713,36 @@ class Localhost(NamedTuple):
     )  # the app's localhost_note, None for a launch that says nothing about the app
 
 
+def _ran_it(was: dict[str, Any], app: str | None, host: Host) -> bool:
+    """whether the device with the record WAS ran the app that is filed at APP now: another one can have its name by now"""
+    had = was.get("app") or {}
+    if host.readahead_key(had.get("source")) != host.readahead_key(app):
+        return False
+    now = (host.H.app_info(app) or {}) if app else {}
+    return bool(had.get("bundle_id") == now.get("bundle_id"))
+
+
 def whose_localhost(
     a: argparse.Namespace, host: Host, app: str | None = None
 ) -> Localhost:
     """whose localhost a launch gets, of APP (else a.app); changes nothing. A launch in a device's place (`_stands_in`: the core's; `_was`: the
-    record of the one that ended, which a flow starts again) has that device's, and is no word of anybody's about the app. Nor is a phone made
+    record of the one that ended, which a flow starts again) has that device's, and is no word of anybody's about the app; a flow that finds
+    another app there than the one that ended goes by what is known of that app. Nor is a phone made
     ready (`standby`): no app runs in it before somebody takes it, and that launch is compared with it (_warm_mismatch)."""
     app = app or getattr(a, "app", None)
     was: dict[str, Any] | None = getattr(a, "_was", None)
+    ready = getattr(a, "standby", False)
+    again = was is not None and not ready and _ran_it(was, app, host)
     said = [
         t
         for t in ((was or {}).get("variant") or "").split("+")
-        if t in ("ownlocalhost", "machinelocalhost")
+        if t == "ownlocalhost" or (t == "machinelocalhost" and (ready or again))
     ]
     if getattr(a, "own_localhost", False):
         said.append("ownlocalhost")
     if getattr(a, "machine_localhost", False):
         said.append("machinelocalhost")
-    no_word = (
-        getattr(a, "_stands_in", False)
-        or getattr(a, "standby", False)
-        or (
-            was is not None
-            and host.readahead_key((was.get("app") or {}).get("source"))
-            == host.readahead_key(app)
-        )
-    )
+    no_word = getattr(a, "_stands_in", False) or ready or again
     note = localhost_note(host, app) if app and not no_word else None
     own = FC.own_localhost(said + (a.variant or "").split("+")) or bool(
         getattr(a, "_by_frostline", False) and note and os.path.lexists(note)

@@ -303,6 +303,38 @@ class OwnLocalhost(unittest.TestCase):
                     "an open device of another app does not open this one",
                 )
 
+    def test_a_flow_does_not_open_another_app_of_the_same_name(self) -> None:
+        """What was said for a device that ended counts for the app it ran, not for another one that has its name by now."""
+        name = self.home / "Runner.app"
+        name.mkdir()
+        (name / "Info.plist").write_text(
+            '<plist version="1.0"><dict><key>CFBundleIdentifier</key>'
+            "<string>dev.test.b</string></dict></plist>"
+        )
+        app = str(name)
+
+        def ended(variant: str, bundle: str) -> dict[str, object]:
+            ran = {"source": app, "bundle_id": bundle}
+            return {"id": "s1", "state": "ended", "variant": variant, "app": ran}
+
+        notes = self.home / "protected" / "own-localhost"
+        up_effects.note_own_localhost(notes / core.readahead_key(app))
+        for variant in ("lean", "lean+machinelocalhost"):
+            with self.subTest(variant):
+                self.assertEqual(
+                    self.flow(ended(variant, "dev.test.a"), app), "ownlocalhost"
+                )
+                self.assertNotIn(
+                    "ownlocalhost", self.flow(ended(variant, "dev.test.b"), app)
+                )
+        shutil.rmtree(notes)
+        self.assertEqual(self.flow(ended("lean", "dev.test.a"), app), "")
+        self.ask()  # a wall for every launch of the account
+        self.assertEqual(
+            self.flow(ended("lean+machinelocalhost", "dev.test.a"), app),
+            "ownlocalhost",
+        )
+
     # Each place of the Python code that starts a device, as the code itself names them, and what asks there whether the wall of an app that
     # a person walled is still there. The Go code has its own list (canon/go/archtest/device_starts_test.go).
     STARTS = {
