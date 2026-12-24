@@ -58,15 +58,15 @@ type Client struct {
 	// AfterBoot tells an `up` that waits if a boot is the reason: it gives the reason only then.
 	AfterBoot func(ctx context.Context) bool
 	// Runs is whether the account's own core runs (nil: not asked). It is asked only under a lock that stops another account's core.
-	Runs   func(ctx context.Context) bool
-	Socket string
+	Runs func(ctx context.Context) bool
+	// CutInstall says that the last install of a kit stopped before its end, and what finishes it (kithome.CutInstall; nil: not asked).
+	CutInstall func() (saw, fix string)
+	Socket     string
 	// Switch is the lock an installer holds the core down with while it puts another kit in ("" is none): a call that meets it waits
 	// for the new core (afterSwitch), as the kit is in after some seconds.
 	Switch string
 	// Account is whose client this is (0: not said, and every lock counts).
 	Account int
-	// CutInstall says that the last install of a kit stopped before its end, and what finishes it (kithome.CutInstall; nil: not asked).
-	CutInstall func() (saw, fix string)
 }
 
 // SwitchLock is where install.sh holds every core of the box down for a switch (canon/stack/kit/install.sh CORE_HOLD_SH). It stays when
@@ -96,7 +96,7 @@ func switching(lock string) (since time.Time, account int, there bool) {
 }
 
 // another reports a lock that stops the core of another account.
-func (c Client) another(account int) bool {
+func (c *Client) another(account int) bool {
 	return account != 0 && c.Account != 0 && account != c.Account
 }
 
@@ -133,7 +133,7 @@ func waitsForCache(args json.RawMessage) bool {
 
 // held is whether a call has to wait for an installer: it is at work, and stops this account's core, or keeps it from starting, or the call
 // could start a phone.
-func (c Client) held(ctx context.Context, call *wire.Call) (time.Time, bool) {
+func (c *Client) held(ctx context.Context, call *wire.Call) (time.Time, bool) {
 	since, account, there := switching(c.Switch)
 	if !there || c.unfinished(since) || c.another(account) && goesOn(call) && c.Runs != nil && c.Runs(ctx) {
 		return time.Time{}, false
@@ -145,7 +145,7 @@ func (c Client) held(ctx context.Context, call *wire.Call) (time.Time, bool) {
 // lock as a link that leads nowhere. MEASURED 12-23: killed in the two seconds between the new kit's root service and its units, no core
 // starts any more until the update is taken back or made again. An update from 0.2.0 leaves no lock (install.sh CORE_HOLD_SH), so the installer's
 // mark is asked first. MEASURED 12-24: without it a command after such a kill said "wire: incomplete frame" and nothing else.
-func (c Client) sinceCutUpdate(err error) error {
+func (c *Client) sinceCutUpdate(err error) error {
 	if err != nil && c.CutInstall != nil {
 		if saw, fix := c.CutInstall(); saw != "" {
 			return fmt.Errorf("%s. What finishes it: %s (%w)", saw, fix, err)
@@ -161,14 +161,14 @@ func (c Client) sinceCutUpdate(err error) error {
 }
 
 // unfinished reports a lock that no running installer can hold.
-func (c Client) unfinished(since time.Time) bool {
+func (c *Client) unfinished(since time.Time) bool {
 	return time.Since(since) > switchStale || c.Booted != nil && since.Before(c.Booted())
 }
 
 // dial connects to the core, or to the next one while another kit goes in. An installer takes the lock first and stops the core a moment
 // later: a call that looked at the lock only when nothing answers could still reach that core, and was cut off there (MEASURED 12-23: one
 // of ten).
-func (c Client) dial(ctx context.Context, call *wire.Call, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
+func (c *Client) dial(ctx context.Context, call *wire.Call, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
 	if since, held := c.held(ctx, call); held {
 		return c.afterSwitch(ctx, call, since, said, interrupts)
 	}
@@ -189,7 +189,7 @@ func (c Client) dial(ctx context.Context, call *wire.Call, said io.Writer, inter
 }
 
 // afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
-func (c Client) afterSwitch(ctx context.Context, call *wire.Call, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
+func (c *Client) afterSwitch(ctx context.Context, call *wire.Call, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
 	stuck := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the same install command again (it resumes)",
 		since.Local().Format("15:04"), ErrSwitching)
 	if c.unfinished(since) {
@@ -304,7 +304,7 @@ func firstStart(ctx context.Context, up time.Duration) bool {
 // Call returns the terminal server frame. The first interrupt requests
 // cancellation and the second disconnects even if the server has stopped reading.
 // While the call waits for another kit to go in, the first one ends it.
-func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
+func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	said, heard := c.sayWaiting(ctx, call, streams.Stderr)
@@ -362,7 +362,7 @@ var errCut = errors.New("call ended before exit")
 
 // whole names the reason when an installer stopped the core under a call that ran: the call was cut off, or it ended in time but with the
 // words of the step that was stopped with the core (MEASURED 12-23: "The boot.launch step failed: exit 137").
-func (c Client) whole(exit wire.Exit, err error, said io.Writer) (wire.Exit, error) {
+func (c *Client) whole(exit wire.Exit, err error, said io.Writer) (wire.Exit, error) {
 	since, account, there := switching(c.Switch)
 	if !there && errors.Is(err, errCut) {
 		return exit, c.sinceCutUpdate(err)
@@ -385,7 +385,7 @@ func (c Client) whole(exit wire.Exit, err error, said io.Writer) (wire.Exit, err
 // sayCutInstall names an install that was cut off beside a failure that reads like a fault of Frostline: killed just after the switch, the core of
 // the kit before still runs, and what it starts belongs to the kit after. MEASURED 12-24: `frostline doctor` "failed without saying why" there.
 // A phone or an app that says no (every other code) says it for itself.
-func (c Client) sayCutInstall(code int, said io.Writer) {
+func (c *Client) sayCutInstall(code int, said io.Writer) {
 	const launchFailed, deviceFailed, internal = 8, 20, 22
 	if c.CutInstall == nil || said == nil || code != launchFailed && (code < deviceFailed || code > internal) {
 		return
