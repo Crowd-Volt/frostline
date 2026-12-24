@@ -62,6 +62,18 @@ func TestGuestNextIsWholeOrNotThere(t *testing.T) {
 	}
 }
 
+// The error's own text has room for 1500 characters: what stands before the command is cut, never the command.
+func TestGuestNextIsWholeInALongMessage(t *testing.T) {
+	call := "frostline wait '" + strings.Repeat("a b", 100) + "' --contains"
+	labels := make([]any, 8)
+	for i := range labels {
+		labels[i] = strings.Repeat("l", 150)
+	}
+	run := runGuest(t, `try { d.tap("x") } catch (e) { return [e.message.length, e.message.endsWith(". Next: " + e.next), e.next] }`,
+		newDevice(map[string]guestReply{"tap-label": failuresMiss(runjson.Object{"next": call, "screen": runjson.Object{"labels": labels}})}), nil)
+	failuresWant(t, run, []any{1500, true, call})
+}
+
 func TestGuestNextGenericCallReplyIsCleanedAndAHostPathHintDropped(t *testing.T) {
 	refused := runjson.Object{"ok": false, "cmd": "test", "error": "unsupported", "message": "no", "next": "cp -r /home/x/runtime /var/tmp/"}
 	run := runGuest(t, `try { d.test.xctest({project: "p"}) } catch (e) { return [Object.hasOwn(e, "next"), "next" in e.reply] }`,
