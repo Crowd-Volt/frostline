@@ -429,6 +429,15 @@ class Installer(unittest.TestCase):
                     head = f"CORE_HELD={held} LEGACY={legacy} old_kit={was} MARK_BEFORE=earlier\n"
                     bash(head + script)
                     self.assertEqual(mark.read_text(), "earlier\n", case)
+                    # that cannot be written, as on a full disk: the core comes back all the same
+                    mark.unlink()
+                    mark.mkdir()
+                    lock.touch()
+                    asked.write_text("")
+                    self.assertEqual(bash(head + script).returncode, 7, case)
+                    self.assertFalse(lock.exists(), case)
+                    self.assertEqual(asked.read_text(), "start frostline-core.socket\n")
+                    mark.rmdir()
         # it counts from the hold until the units of the new kit are in
         held_at = INSTALL.index('CORE_HELD=1; fi\ndoit "Hold the Frostline core')
         self.assertIn(

@@ -1050,6 +1050,8 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             (active, "other", "other", at_work, before, ""),
             # another kit is active since then
             ("other", "another", "another", gone, before, ""),
+            # a rollback to a kit that is no longer here
+            (active, "vanished", active, gone, before, ""),
             # nothing was cut off
             (None, "", "", gone, before, ""),
         ):
@@ -1067,6 +1069,35 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.assertIn(words, str(out["note"]), case)
             self.assertEqual("broke off" in str(out["note"]), bool(words), case)
             self.assertEqual("broke off" in FU.words(out)[0], bool(words), case)
+        # a mark that does not read says nothing
+        for body in ("", "{", "[]", json.dumps({"from": active, "to": "other"})):
+            (kits / FU.UNFINISHED).write_text(body)
+            self.handed.clear()
+            self.assertIsNone(self.update(rollback=True)["note"], body)
+            handed = self.handed[0]
+            self.assertIn(str(kits.resolve() / before), handed, body)
+
+    def test_an_update_tidies_first_and_holds_the_folder_of_its_own_copy(self) -> None:
+        """the next update removes what a killed one left, and tells one that runs from it by that hold"""
+        self.answer(0)
+        fetch, went = FU.fetch_tarball, []
+
+        def fetched(src: str, sha256: str | None, work: Path) -> tuple[Path, str]:
+            went.append("fetch")
+            fd = os.open(work, os.O_RDONLY)
+            self.addCleanup(os.close, fd)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fetch(src, sha256, work)
+
+        with (
+            unittest.mock.patch.object(
+                FU, "killed_copies_go", lambda: went.append("tidy")
+            ),
+            unittest.mock.patch.object(FU, "fetch_tarball", fetched),
+        ):
+            self.update(src=self.guardless_target())
+        self.assertEqual(went, ["tidy", "fetch"])
 
     def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
         self,

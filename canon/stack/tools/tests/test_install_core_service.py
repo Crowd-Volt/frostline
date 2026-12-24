@@ -3,6 +3,7 @@
 It is held for the whole kit switch by a lock the units and the core honor, released
 and started only on the new kit, as the installing account's own user service."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -477,10 +478,14 @@ class CoreService(unittest.TestCase):
         `update --rollback` would not know the way back when that one is cut off too"""
 
         def began(
-            before: str, active: str, to: str, self_kit: str = "/tmp/copy"
+            before: str,
+            active: str,
+            to: str,
+            self_kit: str = "/tmp/copy",
+            legacy: str = "LEGACY=0",
         ) -> str:
             script = (
-                f"KITS=/k KIT_ID={to} old_kit=/k/{active} LEGACY=0 SELF_KIT={self_kit} PREFIX=/p ACCOUNT_UID=1 MARK_BEFORE='{before}'\n"
+                f"KITS=/k KIT_ID={to} old_kit=/k/{active} {legacy} SELF_KIT={self_kit} PREFIX=/p ACCOUNT_UID=1 MARK_BEFORE='{before}'\n"
                 "CORE_HOLD_SH='echo \"$5 $6 $7\"'\n"
                 f"BEGAN_PY='{code_of('BEGAN_PY')}'\n"
                 "user_ctl() { :; }; core_jobs_settle() { :; }\n"
@@ -504,6 +509,8 @@ class CoreService(unittest.TestCase):
         self.assertEqual(began(cut, "b", "c"), "b c c", "another kit")
         self.assertEqual(began(cut, "c", "c"), "c c c", "a mark of other kits")
         self.assertEqual(began("{", "b", "b"), "b b b", "a mark that does not read")
+        unversioned = began("", "frostline", "b", legacy="LEGACY=1 OLD_ID=a")
+        self.assertEqual(unversioned, "a b b", "the name its folder gets")
 
     def test_an_install_outlives_whoever_reads_what_it_prints(self) -> None:
         """MEASURED 12-23: an agent's shell ended the install line after 120 s, and root's part died of the closed pipe at its next line"""
@@ -538,6 +545,13 @@ class CoreService(unittest.TestCase):
             # one file for both keeps the order, the last line is there before it is over, and its answer stays its own
             _, said = run("whole", "2>&1; echo rc $?")
             self.assertEqual(said, f"{both}last\nrc 7\n")
+            # two files stay two
+            _, said = run("apart", f"2> {d}/errors")
+            self.assertEqual(
+                said, "".join(f"out {i}\n" for i in range(1, 5)) + "last\n"
+            )
+            errors = Path(d, "errors").read_text()
+            self.assertEqual(errors, "".join(f"err {i}\n" for i in range(1, 5)))
             # a step that keeps the output open is not waited for to its end, and does not change the answer
             before = time.monotonic()
             _, said = run("child", "> /dev/null 2>&1; echo rc $?")
@@ -557,6 +571,20 @@ class CoreService(unittest.TestCase):
             _, status = os.waitpid(pid, 0)
             self.assertEqual(os.waitstatus_to_exitcode(status), 7)
             self.assertTrue(Path(d, "tty").exists())
+            # behind the relay a step on a terminal still shows its time spent
+            ticker = INSTALL[pos("doit_tick() {") : pos('doit() { # doit "what"')]
+            step = "outlive_reader; tick_start Slow; sleep 1.5; tick_stop; said_all\n"
+            shown = f"VERBOSE=0 G= N= D= R= TICK=\n{relay}\n{ticker}{step}"
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.execvp("bash", ["bash", "-euo", "pipefail", "-c", shown])
+            drawn = b""
+            with contextlib.suppress(OSError):  # EIO: the terminal's last user is gone
+                while piece := os.read(terminal, 4096):
+                    drawn += piece
+            os.close(terminal)
+            os.waitpid(pid, 0)
+            self.assertIn(b"Slow", drawn)
         # from the hold on, and before it nothing: a run that is cut off there has changed nothing
         self.assertLess(
             pos("MARK_BEFORE=; outlive_reader; fi"),
@@ -575,6 +603,7 @@ class CoreService(unittest.TestCase):
                 (copies / "frostline-kit.AbCdEfGh", 9999, False),
                 (copies / "frostline-update.JustNow1", 0, True),  # another's copy
                 (copies / "frostline-update-account", 9999, True),  # not root's
+                (copies / "frostline-kit.zzzstuck", 9999, True),  # rm fails: it goes on
             )
             for path, age, _ in names:
                 (path / "in").mkdir(parents=True)
@@ -584,7 +613,7 @@ class CoreService(unittest.TestCase):
             link.symlink_to(kits / "4.12.0-old")
             os.utime(link, (1, 1), follow_symlinks=False)
             script = (
-                'log(){ echo "$*"; }\n'
+                'log(){ echo "$*"; }\nrm() { [[ $* != *.zzzstuck ]] && command rm "$@"; }\n'
                 + shell_function("broken_off_goes")
                 + f"broken_off_goes {kits} {copies}\n"
             )
@@ -600,6 +629,18 @@ class CoreService(unittest.TestCase):
         call = pos('|| broken_off_goes "$KITS" /var/tmp')
         self.assertLess(pos('if ! flock -n "$install_lock"; then\n    holder='), call)
         self.assertLess(call, pos('need_gb=0 why_gb=""'))
+        # a check and an install that something refused already change nothing
+        line = INSTALL[INSTALL.rindex("\n", 0, call) + 1 : INSTALL.index("\n", call)]
+        for mode, fail, goes in (
+            ("install", 0, "went\n"),
+            ("install", 1, ""),
+            ("check", 0, ""),
+        ):
+            script = f"KITS=/k MODE={mode} FAIL={fail}\nbroken_off_goes() {{ echo went; }}\n{line}\n"
+            done = subprocess.run(
+                [*BASH, "-euc", script], capture_output=True, text=True, timeout=20
+            )
+            self.assertEqual((done.returncode, done.stdout), (0, goes), (mode, fail))
 
     def test_both_units_and_the_core_refuse_to_start_while_the_lock_exists(
         self,
