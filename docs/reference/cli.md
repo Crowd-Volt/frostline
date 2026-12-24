@@ -1520,7 +1520,7 @@ Examples
   frostline gc --yes
   # the oldest records first until 60 GB are free
   frostline gc --dry-run --free-to 60
-  # keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN
+  # keep a run for good; names also in STATE/gc-pins.json; FROSTLINE_GC_PIN pins for one gc
   touch RUN/PINNED
 
 Flags

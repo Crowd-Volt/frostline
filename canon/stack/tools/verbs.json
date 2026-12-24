@@ -258,6 +258,27 @@
   "FROSTLINE_MONITOR_MIN_PERIOD_S",
   "FROSTLINE_STAGES",
   "FROSTLINE_WARM_POOL",
+  "FROSTLINE_COLD_PREFETCH",
+  "FROSTLINE_METAL_RULE",
+  "FROSTLINE_RUNTIME_ROTATION",
+  "FROSTLINE_AXSW_HOSTED_IDENTITY",
+  "FROSTLINE_TOUCH_FINGER",
+  "FROSTLINE_UIS_PRUNE",
+  "FROSTLINE_PLAN_POLL",
+  "FROSTLINE_TEXT_POLL",
+  "FROSTLINE_PACING_QUIET",
+  "FROSTLINE_PACING_REST_BEAT_MS",
+  "FROSTLINE_SCENE_FILE_POLL",
+  "FROSTLINE_GLASS_HINT_DIR_CACHE",
+  "FROSTLINE_GLASS_HINT_QUIET",
+  "FROSTLINE_LOG_OBJECTS",
+  "FROSTLINE_RUNLOOP_FAIRNESS",
+  "FROSTLINE_SYMBOL_NAMES",
+  "FROSTLINE_GRADIENT_SPACE",
+  "FROSTLINE_RB_MIN_SCALE",
+  "FROSTLINE_SW_BENT",
+  "FROSTLINE_SW_OPACITY_PAIR",
+  "FROSTLINE_SW_RASTER_WAKE",
   "LANG",
   "LC_ALL",
   "LC_CTYPE"
@@ -15263,7 +15284,7 @@
     "frostline gc --dry-run --older-than 24 --keep 5",
     "frostline gc --yes",
     "frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)",
-    "touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN)"
+    "touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json; FROSTLINE_GC_PIN pins for one gc)"
    ],
    "args": [
     {
@@ -15396,7 +15417,7 @@
    "cli": {
     "prog": "frostline gc",
     "description": null,
-    "epilog": "examples:\n  frostline gc --dry-run\n  frostline gc --dry-run --older-than 24 --keep 5\n  frostline gc --yes\n  frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)\n  touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN)",
+    "epilog": "examples:\n  frostline gc --dry-run\n  frostline gc --dry-run --older-than 24 --keep 5\n  frostline gc --yes\n  frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)\n  touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json; FROSTLINE_GC_PIN pins for one gc)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
