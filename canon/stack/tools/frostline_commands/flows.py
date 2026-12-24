@@ -29,14 +29,15 @@ def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:
             next="frostline help run",
         )
     if a.action == "list":
-        rows = host._list_runs(a.limit, a.all)
+        # `run` runs in the caller's own process: no core has asked for a key
+        rows = host._list_runs(a.limit, a.all, keyed=True)
         return {
             "ok": True,
             "runs": rows,
             "count": len(rows),
             "next": "frostline run show NAME",
         }
-    runs, directory, how, session = host._run_arg(a.name)
+    runs, directory, how, session = host._run_arg(a.name, keyed=True)
     version = host.kit_version()
     secrets = FR.gather_secrets(host.CFG, directory)
     return runs.show(

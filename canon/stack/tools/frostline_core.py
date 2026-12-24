@@ -3097,13 +3097,13 @@ def _has_word(device: str) -> bool:
     return True
 
 
-def _private(device):
+def _private(device: str | None) -> bool:
     """whether DEVICE is a private one and not this command's own. The core alone decides who reaches one (service/custody.go);
     here a message or a record that somebody else reads does not name it."""
     return bool(device) and device != DEVICE and _has_word(device)
 
 
-def _said(device):
+def _said(device: str | None) -> str | None:
     """a device as another device's message may name it"""
     return PRIVATE_DEVICE if _private(device) else device
 
@@ -8852,20 +8852,23 @@ def _run_source(run, current=None):
     return saved, {**(saved or {}), 'run': str(actual), 'device': device or 'solo'}
 
 
-def _run_arg(name):
-    """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it."""
+def _run_arg(name, *, keyed: bool = False):
+    """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it.
+    KEYED: the core did not see this command, so a private device's run is asked for its key here (frostline_runs.hidden_runs)."""
     import frostline_runs as FRU
     current = read_session()
-    d, how = FRU.resolve(name, RUNS, current, mine=DEVICE)
+    d, how = FRU.resolve(name, RUNS, current, mine=DEVICE, keyed=keyed)
+    if d is None and how.endswith(FRU.SHUT_RUN):
+        raise Fail('permission', how, next='FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key\'s file; or frostline run list')
     if d is None:
         raise Fail('not-found', how, next='frostline run list')
     saved, _ = _run_source(d, current)
     return FRU, d.resolve(), how, saved
 
 
-def _list_runs(limit, internal=False):
+def _list_runs(limit, internal=False, *, keyed: bool = False):
     import frostline_runs as FRU
-    return FRU.list_runs(RUNS, limit, internal=internal, mine=DEVICE)
+    return FRU.list_runs(RUNS, limit, internal=internal, mine=DEVICE, keyed=keyed)
 
 
 def cmd_run(a):

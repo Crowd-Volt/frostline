@@ -1,6 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT row 1): `frostline run show|list` and `frostline logs --run/--service`, readable by the
 caller without sudo, with secrets scrubbed; DOGFOOD-1 #15: logs --native hides the runtime's own lines.
 Run: python3 -m unittest canon/stack/tools/tests/test_runs.py"""
+import hashlib
 import inspect
 import json
 import os
@@ -165,6 +166,41 @@ class PrivateRuns(unittest.TestCase):
         self.word('w1')
         (self.book / 'devices' / 'hush-1.json').write_text('')
         self.assertEqual(self.listed(), [self.OLD])
+
+    def test_run_show_asks_for_the_key_itself(self) -> None:
+        """`run show` and `run list` run in the caller's own process, where the core has let nobody through: naming the device, or its run,
+        opens nothing; the device's key does, and nothing after the word has ended"""
+        key, file, other = 'k' * 43, self.book / 'key', self.book / 'other'
+        for path, text in ((file, key), (other, 'o' * 43)):
+            path.write_text(text + '\n')
+            path.chmod(0o600)
+        (self.book / 'devices' / 'hush-1.json').write_text(json.dumps({'id': 'w1', 'sum': hashlib.sha256(key.encode()).hexdigest()}))
+
+        def named(run: str, mine: 'str | None') -> 'Path | None':
+            return FRU.resolve(run, self.runs, mine=mine, keyed=True)[0]
+
+        def shut() -> None:
+            for mine in (None, 'd7', 'hush-1'):
+                for run in (self.OWN, self.MARKED, './' + self.OWN, str(self.runs / self.MARKED)):
+                    self.assertIsNone(named(run, mine), (run, mine))
+                self.assertIn('private device', FRU.resolve(self.OWN, self.runs, mine=mine, keyed=True)[1])
+                self.assertEqual(named('last', mine), self.runs / self.OLD)
+                self.assertEqual([r['run'] for r in FRU.list_runs(self.runs, mine=mine, keyed=True)], [self.OLD])
+                self.assertEqual(named(self.OLD, mine), self.runs / self.OLD)
+
+        for held in ('', str(other), str(self.book / 'none')):
+            with mock.patch.dict(os.environ, {'FROSTLINE_DEVICE_KEY': held}):
+                shut()
+        with mock.patch.dict(os.environ, {'FROSTLINE_DEVICE_KEY': str(file)}):
+            for mine in (None, 'hush-1'):
+                self.assertEqual([named(r, mine) for r in (self.OWN, self.MARKED)], [self.runs / self.OWN, self.runs / self.MARKED])
+                self.assertEqual(len(FRU.list_runs(self.runs, mine=mine, keyed=True)), 3)
+            file.chmod(0o640)   # others can read it: no key, as for every other command
+            shut()
+            file.chmod(0o600)
+            self.mark(self.OWN, 'w1')
+            (self.book / 'devices' / 'hush-1.json').unlink()
+            shut()
 
     def test_without_private_devices_nothing_is_left_out(self) -> None:
         shutil.rmtree(self.book)
