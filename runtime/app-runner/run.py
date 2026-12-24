@@ -3199,6 +3199,7 @@ DEVICE_CACHE_MAX_DEPTH = 24          # cache trees are shallow; do not descend p
 DEVICE_CACHE_MAX_SECONDS = 5.0       # wall seconds per merge call; whatever is left syncs on the next save
 DEVICE_CACHE_QUOTA = 1 << 30         # bytes a device's own cache (STATE side) holds at most, every key together (~150 MB real)
 DEVICE_CACHE_ENTRY = 4096            # what one file or directory costs at least: empty entries are not free (inodes, blocks)
+DEVICE_CACHE_MAX_FILES = 10_000      # files and folders a held cache is looked through for before a start (a real one has under 200)
 PARKED_CACHE_LOOK_S = (15.0, 300.0)  # when a parked runner's worker first looks for a change to save: doubled by every save it woke for
 
 
@@ -3575,11 +3576,15 @@ def _cache_folder(top, parts, fds, create=False):
 def held_cache_fault(fd):
     """why the cache folder open on FD, which a phone's processes wrote, is not to be used again, or None: only plain folders and files
     of this account, no deeper than DEVICE_CACHE_MAX_DEPTH, together within DEVICE_CACHE_QUOTA. Walked by descriptor, no link followed,
-    nothing opened but folders."""
-    use = 0
+    nothing opened but folders, and no more than DEVICE_CACHE_MAX_FILES asked for: a start waits for this, and a cold disk gives a few
+    hundred a second."""
+    use = seen = 0
     for where, dirs, files, dfd in os.fwalk(dir_fd=fd, follow_symlinks=False):
         if where.count(os.sep) > DEVICE_CACHE_MAX_DEPTH:
             return 'folders nested deeper than %d' % DEVICE_CACHE_MAX_DEPTH
+        seen += len(dirs) + len(files)
+        if seen > DEVICE_CACHE_MAX_FILES:
+            return 'it holds more than %d files and folders' % DEVICE_CACHE_MAX_FILES
         for name in dirs + files:
             st = _stat_at(dfd, name)
             if st is None:   # gone meanwhile

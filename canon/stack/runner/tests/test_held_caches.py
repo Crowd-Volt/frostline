@@ -420,8 +420,21 @@ def probe_a_kept_folder_that_is_not_sound_is_emptied(w):
         how(w.geo / 'trustd/planted')[kind]()
         got, dropped = start(w, r)
         assert got['trustd'] == 'held' and [d['key'] for d in dropped] == ['trustd'] and why in dropped[0]['why'], (kind, got, dropped)
-        assert set(os.listdir(w.list)) == {'private'}, kind
+        assert set(os.listdir(w.list)) == {'private'} and 'set_aside' not in dropped[0], kind   # what could be emptied stays where it is
         assert secret.read_text() == 's'
+        ends(w)
+    r.ns['DEVICE_CACHE_MAX_FILES'], stat_at = 100, r.ns['_stat_at']
+    for spread in (False, True):   # in one folder, or a few in each of many
+        w.folders()
+        for k in range(400):
+            at = w.geo / 'trustd' / (str(k % 20) if spread else '.')
+            at.mkdir(exist_ok=True)
+            (at / f'f{k}').write_text('')
+        r.ns['_stat_at'] = mock.Mock(side_effect=stat_at)
+        got, dropped = start(w, r)
+        assert got['trustd'] == 'held' and [d['why'] for d in dropped] == ['it holds more than 100 files and folders'], (spread, got, dropped)
+        assert r.ns['_stat_at'].call_count < 150, spread   # a start does not wait for all of them
+        r.ns['_stat_at'] = stat_at
         ends(w)
 
 
@@ -429,11 +442,13 @@ def probe_a_cache_too_big_to_empty_in_time_is_set_aside(w):
     """no start waits for it, nothing of it is mounted, and it goes while the phone runs, or while the next one does"""
     r = runner()
     openat, aside = r.ns['_load_tool']('frostline_openat'), lambda: [n for n in os.listdir(w.store) if n.startswith(r.SET_ASIDE)]
-    real, waits, load = openat.empty_folder, [], r.ns['_load_tool']
+    real, waits, nice, load = openat.empty_folder, [], [], r.ns['_load_tool']
     r.ns['_load_tool'] = lambda name: openat if name == 'frostline_openat' else load(name)
 
     def out_of_time(fd, seconds=float('inf'), rest=0):   # the start's second is over at once; the thread has all the time
         waits.append((seconds, rest))
+        if rest:
+            nice.append(os.getpriority(os.PRIO_PROCESS, threading.get_native_id()))
         return real(fd, 0 if seconds < 5 else seconds)
 
     def fill():
@@ -455,12 +470,15 @@ def probe_a_cache_too_big_to_empty_in_time_is_set_aside(w):
                 ends(w)
                 r.ns['empty_set_aside'] = tidy
                 assert start(w, r) == ({'trustd': 'held', 'GeoServices': 'held'}, []) and (w.list / 'valid.sqlite3').read_text() == 'fetched'
+            assert [t.daemon for t in threading.enumerate() if t.name == 'set-aside'], 'nobody empties it'
+            assert all(t.daemon for t in threading.enumerate() if t.name == 'set-aside')   # a phone that ends does not wait for it
             gate.set()
             for t in threading.enumerate():
                 if t.name == 'set-aside':
                     t.join(20)
         assert aside() == [] and sorted(os.listdir(w.geo / 'trustd')) == ['private', 'valid.sqlite3'], (aside(), os.listdir(w.geo / 'trustd'))
         assert waits[1:] == [(float('inf'), 9)], waits   # it leaves the disk to the phone nine tenths of the time
+        assert set(nice) == {19} and os.getpriority(os.PRIO_PROCESS, 0) < 19, nice   # and the processor, and it alone
         r.ns['empty_set_aside'] = tidy
         waits.clear()
         ends(w)
