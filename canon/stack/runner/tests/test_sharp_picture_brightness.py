@@ -104,7 +104,7 @@ class SharpPictureBrightness(unittest.TestCase):
             text = HEADER.read_text().replace('FL_ANCHOR(cvsc_vtable, qcBase)', 'fl_test_no_vtable')
             (d / 'sw_backdrop_luma.h').write_text(text); (d / 't.c').write_text(FIXTURE.replace('#include "sw_backdrop_luma.h"', anchors + '#include "sw_backdrop_luma.h"'))
             subprocess.run([CC, '-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-I', str(d), '-o', str(d / 't'), str(d / 't.c')], check=True)
-            out = subprocess.run([str(d / 't')], check=True, capture_output=True, text=True).stdout.splitlines()
+            out = subprocess.run([str(d / 't')], check=True, capture_output=True, text=True, timeout=60).stdout.splitlines()
         self.assertEqual(out[:3], ['shown 1 told 1 1.00', 'sharp 0 told 1 1.00', 'shown 1 told 2 0.50'])
         # MS: asked at; =VALUE goes out, x a kept one is let go unsaid, no: refused. MS? a whole picture is owed, MS. none is
         self.assertEqual(out[3:], [
@@ -134,7 +134,9 @@ class SharpPictureBrightness(unittest.TestCase):
 
     def test_the_picture_that_asks_again_is_whole_and_the_clock_waits_for_it(self):
         lines = [l.strip() for l in OUTPUT.read_text().splitlines()]
-        self.assertEqual([l.split('   /*')[0] for l in lines if 'cvbl_look_again' in l], ['if(cvbl_look_again(now)){cvdmg.settleFull=1;want=YES;}'])
+        self.assertEqual([l.split('   /*')[0] for l in lines if 'cvbl_look_again' in l],
+                         ['if(!mode || !_pcReady){if(cvbl_look_again(nowNS()))cvdmg.settleFull=1;return YES;}',   # without a clock (nopace, a refused place): nobody else sends it
+                          'if(cvbl_look_again(now)){cvdmg.settleFull=1;want=YES;}'])
         self.assertEqual(len([l for l in lines if l.startswith('cvPace.calm=') and '&& !cvbl_kept &&' in l]), 1)
 
 
