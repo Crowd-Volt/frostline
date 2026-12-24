@@ -1853,16 +1853,17 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(self.gb_words(c[1], portal), [{27: {'source': src, 'flags': 1}}])   # flags alone
         self.assertEqual((st['hit'], st['miss'], st['moved'], st['locks']), (2, 0, 1, 1))
 
-    def test_glassb_a_portal_cut_for_another_reason_too_waits_for_the_next_commit(self):
-        """the other reason's text is not kept, so the node is described again, and the reason stays"""
+    def test_glassb_a_portal_cut_for_another_reason_too_names_its_source_at_once(self):
+        """the other reason's text is not kept, so only the source goes into the same commit; the node is described again, which takes
+        the reason 'portal' back and leaves the other one"""
         m, out, st = self.gb('gbalso')
         c = self.gb_commits(m)
         portal = [op[1] for op in c[0][4] if op[0] == 'NODE' and op[2] == 7][0]
         words = [self.gb_words(x, portal) for x in c]
-        self.assertEqual([len(w) for w in words], [1, 1])
+        src = [op[2] for op in c[0][4] if op[0] == 'KIDS' and portal in op[2]][0][1]
         self.assertEqual((words[0][0][27]['source'], words[0][0][24]), (0, ('anim-value', 'portal')))
-        self.assertNotEqual(words[1][0][27]['source'], 0)
-        self.assertEqual(words[1][0][24], ('anim-value',))
+        self.assertEqual(words[0][1:], [{27: {'source': src, 'flags': words[0][0][27]['flags']}}])   # the source and nothing else
+        self.assertEqual(words[1], [{24: ('anim-value',)}])   # the next commit: nothing about the source
 
     def test_glassb_no_address_or_render_id_leaves_in_the_stream(self):
         """C19: the scene laid out at known addresses: no layer, Handle, table, node, context or portal address, render id or

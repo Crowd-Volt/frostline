@@ -1193,16 +1193,18 @@ static inline void stq_res_queue(stq *q, uint32_t holder, uint64_t key, uint64_t
 }
 /* a portal whose source changed says so in the commit that is being written. Its layers are in the message already, the source
  * among them, so nobody draws a commit in which the portal has none. With the source goes, or comes, the reason 'portal'.
- * 0: the node is cut for another reason as well, whose text is not kept: it is described again next commit */
+ * 0: the node is cut for another reason as well, whose text is not kept. It names its source all the same, and is described
+ * again next commit, which puts its list of reasons right */
 static inline int stq_portal_late(st_tap *t, st_node *n, uint32_t src, uint8_t flags) {
     t->gset = 0;
     st_buf *u = st_group(t, ST_G_UNSUPPORTED); unsigned nu = 0;
     st_u8(u, 1); stq_unsup(u, &nu, "portal");
-    if (n->group[ST_G_UNSUPPORTED] && n->group[ST_G_UNSUPPORTED] != st_group_hash(ST_G_UNSUPPORTED, u->p, u->n)) return 0;
-    if (src) { u->n = 0; st_u8(u, 0); }
+    int alone = !n->group[ST_G_UNSUPPORTED] || n->group[ST_G_UNSUPPORTED] == st_group_hash(ST_G_UNSUPPORTED, u->p, u->n);
+    if (!alone) t->gset = 0;
+    else if (src) { u->n = 0; st_u8(u, 0); }
     st_buf *b = st_group(t, ST_G_PORTAL); st_vu(b, src); st_u8(b, flags);
     st_send_groups(t, n);
-    return 1;
+    return alone;
 }
 /* the sources met in context ctx (locked, c), after its walk and before its unlock (C9). A result other than the one a node
  * carries is stored on the node. A portal says it in this commit still (stq_portal_late); a node with a match animation is
