@@ -11,7 +11,7 @@ import { notify } from '../components/Toast'
 import { ArrowLeft, Copy, Link as LinkIcon, More, Plus, Rotate, Stop } from '../components/ui/icons'
 import { Button, cx, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Tip } from '../components/ui/primitives'
 import type { DeviceRow } from '../lib/contract'
-import { agentClient, appName, isAgent } from '../lib/contract'
+import { agentClient, appName, isAgent, testWords } from '../lib/contract'
 import type { Host, Starting } from '../lib/host'
 import * as Popover from '@radix-ui/react-popover'
 import { useHashDevice, useHost, useNow, useViewport, useWatch } from '../lib/hooks'
@@ -323,6 +323,7 @@ function Tile({ host, d, w, hidden, isFocus, twin, now, onOpen }: { host: Host; 
             host={host}
             device={d.name}
             ring={ring}
+            instead={testWords(d, host.isLive(d.name), host.holds(d.name), true)}
             className="transition-[filter] duration-200 [@media(hover:hover)]:group-hover:brightness-[1.06]"
           />
         )}
@@ -528,6 +529,7 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
               device={d.name}
               drive
               ring={holds && agent ? 'blue' : d.needs ? 'orange' : null}
+              instead={testWords(d, host.isLive(d.name), holds, false)}
               onFirstTouch={takeControl}
               wheelTakes={!agent && !replay}
               inputLabel={replay ? 'Recorded device screen: it plays back and can’t be driven' : agent && !holds ? 'The agent’s device screen: click to take over' : undefined}
@@ -535,11 +537,6 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
               style={{ boxShadow: undefined }}
               className="shadow-[0_30px_80px_rgba(0,0,0,0.55)]"
             >
-              {d.test && !holds ? (
-                <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[#050505] px-6 text-center text-ui text-fg-2">
-                  This phone runs a test, so its screen is not shown. Click to see it and use it.
-                </div>
-              ) : null}
               {act.background ? (
                 <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/55">
                   <span className="rounded-full bg-[#141414]/90 px-3 py-1.5 text-ui text-fg-2">The app is in the background</span>

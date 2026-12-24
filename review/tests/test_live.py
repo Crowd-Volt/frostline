@@ -565,7 +565,7 @@ class LiveTests(unittest.TestCase):
         self.assertLess(len(body), len(plain) * 0.4)
 
     def under_test(self, *files):
-        """a device `tested` that runs a UI test, looked at soon; how often its pictures or its scene were asked for"""
+        """a device `tested` that runs a test, looked at soon; how often its pictures or its scene were asked for"""
         for name in ('testing', *files):
             (self.tmp / name).write_text('1')
         self.addCleanup(setattr, live, 'TEST_LOOK_S', live.TEST_LOOK_S)

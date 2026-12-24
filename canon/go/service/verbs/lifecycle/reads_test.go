@@ -133,7 +133,7 @@ func TestDeviceListCarriesWhatPsToldOfEachLiveDevice(t *testing.T) {
 	}
 }
 
-// The device of a running UI test is marked, so that a page that shows devices leaves it alone; one whose test is over is not.
+// The device of a running test is marked, so that a page that shows devices leaves it alone; one whose test is over is not.
 func TestDeviceListMarksTheDeviceOfARunningTest(t *testing.T) {
 	doc := func(id, state, more string) string {
 		return `{"id":"` + id + `","device":"` + id + `","state":"` + state + `","prefix":"/s/dn-` + id + `aaaa/p","t_up":1000,"supervisor_pid":4242,` +

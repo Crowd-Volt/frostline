@@ -52,7 +52,7 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  Each row: driven ("you" when a lease named in X-Frostline-Lease holds it, "other" for another
                                  person, "agent" for an agent's calls in the last AGENT_RECENT_S, else null), needs ({why,
                                  since} while an agent's d.ask waits), client ({name, version, project} of an agent's MCP client)
-                                 and test (true while it runs a UI test: it is then streamed only to whoever holds its lease)
+                                 and test (true while it runs a test: it is then streamed only while somebody holds its lease)
   GET    /v1/apps                the installed apps (`frostline app list`)                                         host token only
   GET    /v1/stream?d=NAME:KIND[+KIND],...   one held response of records for every device it names (below)
   POST   /v1/d/NAME/lease        take or renew the device's input lease: {"lease": ID}; 409 while another browser holds it.
@@ -155,7 +155,7 @@ QUEUED_LIVE = 64 << 20    # of those, the part catch-ups never take, so frames a
 SCENE_SHORT_S = 2.0       # a scene that found no room for its catch-up is tried again this long after
 SCENE_LOG_BYTES = 32 << 20  # a scene's records since its last snapshot past this: the session starts again (the verb checkpoints
                             # far sooner: max(256 KiB, 2x the snapshot))
-TEST_LOOK_S = 4        # how often a watched device that runs a UI test is asked about again (Device.of_a_test)
+TEST_LOOK_S = 4        # how often a watched device that runs a test is asked about again (Device.of_a_test)
 SCENE_RETRY_S = 2.0   # a scene session that ended starts again this long after, while it is still watched
 SCENE_HELD_BYTES = 64 << 20  # a scene's catch-up (its base, the images the base names, and every record since) past this:
                              # dropped and the session ended, so a guest app cannot grow this server through the images its
@@ -698,7 +698,7 @@ class Device:
             return self.lease_live()
 
     def of_a_test(self) -> bool | None:
-        """whether the device runs a UI test, as `device list` says; None when the list gave no answer. Its pictures cost a fifth
+        """whether the device runs a test, as `device list` says; None when the list gave no answer. Its pictures cost a fifth
         more CPU than the test alone (MEASURED), so a page that is only open leaves it alone: whoever wants to see it takes its
         controls, and the test's own answer then says that somebody used the phone. Asked before each live session; test_began
         for a running one."""
