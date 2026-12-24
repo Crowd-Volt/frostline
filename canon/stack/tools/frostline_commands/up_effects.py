@@ -1393,7 +1393,7 @@ def finish_launch(
             # nothing drawn, and no word of its own about it: the one thing an app can need that this phone runs without
             if (
                 not s.get("first_ui")
-                and not {"abort_reason", "killed_by"} & ended.keys()
+                and not (ended.get("abort_reason") or ended.get("killed_by"))
                 and "launch: services=False " in launch_said
             ):
                 again = host.ERR._up_line(s, host.DEVICE)

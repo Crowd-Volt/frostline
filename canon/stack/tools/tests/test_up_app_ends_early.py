@@ -555,6 +555,11 @@ class WhatUpAnswers(unittest.TestCase):
             f.extra["next"],
             r"; if this happens only here: frostline --device d1 up MyApp --variant services$",
         )
+        with self.subTest("the runner's record says that the phone did not end it"):
+            f = self.answer(
+                "before its first picture", {}, self.WITHOUT, killed_by=None
+            )
+            self.assertIn(offer, f.extra["next"])
         for name, case in {
             "its own words say why": {"abort_reason": "Fatal error: found nil"},
             "the phone ended it": {"killed_by": "render-watchdog", "watchdog": {}},
