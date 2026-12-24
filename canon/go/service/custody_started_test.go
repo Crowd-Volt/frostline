@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"frostline/ports"
 	"frostline/session"
@@ -16,8 +17,14 @@ func TestOnlyADeviceARunStartedIsSaidToBeAPersonsToFree(t *testing.T) {
 	if _, err := book.Start("sessd", session.StartOptions{Kind: session.KindMCP, Keep: true, Named: "desk"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.claim("sessa", &session.Started{Name: "phone", Ends: session.EndsSession}); err != nil {
-		t.Fatal(err)
+	long := strings.Repeat("n", 16) // the longest name there is
+	for _, name := range []string{"phone", long} {
+		if err := s.claim("sessa", &session.Started{Name: name, Ends: session.EndsSession}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := utf8.RuneCountInString(soloRefused(s, "sessb", long).Next); n > 400 { // runverbs' nextMax: a script gets nothing of a longer one
+		t.Errorf("the next step has %d characters", n)
 	}
 	const frees = "Only a person can free it"
 	for device, want := range map[string]bool{"phone": true, "desk": false, "nobodys": false, ports.SoloDevice: false, session.DeviceOf("sessa"): false} {

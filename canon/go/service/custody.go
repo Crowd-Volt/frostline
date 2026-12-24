@@ -125,8 +125,8 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 			}
 			next := "use d for your own device, or d.on(\"NAME\") with a device no other agent session owns"
 			if s.startedByAnother(device) { // a person frees what a run started, never an a-ID or a device a record names (REVIEW-2180 F2)
-				next += "; a device another agent session started stays that session's while it is away, until that session ends " +
-					"(a --keep session about 7 days after it left). Only a person can free it sooner: ask the person to run, in a shell, " +
+				next += "; one that another session started stays that session's until it ends (a --keep session: about 7 days after it left). " +
+					"Only a person can free it sooner: ask them to run, in a shell, " +
 					"frostline --device " + device + " up APP (its saved data becomes theirs) or frostline --device " + device +
 					" state clear APP"
 			}
