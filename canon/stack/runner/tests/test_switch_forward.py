@@ -45,6 +45,14 @@ class RunnerSwitches(unittest.TestCase):
                   'FROSTLINE_HOST_HOME', 'FROSTLINE_UITEST_TARGET_JOB', 'DARLINGSERVER_NOFILE', 'FROSTLINE_PACING_GRID'):
             self.assertIn(k, names)
 
+    def test_the_tab_bar_s_drawing_switches_are_forwarded(self):
+        # both came into the runner's table (#297) while the list was already made: they must be in the list a kit carries, not only in the source
+        if not RUNNER.is_file():
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
+        for k in ('FROSTLINE_SW_BENT', 'FROSTLINE_SW_OPACITY_PAIR'):
+            self.assertIn(k, gen.runner_switches(RUNNER))
+            self.assertIn(k, launch.runner_switches())
+
     def test_the_accessibility_seed_veto_is_forwarded(self):
         # fix-ax-usable: #2184's FROSTLINE_UITEST_AX_SEED=0 was read from os.environ only, so a caller's veto never reached
         # run.py through `frostline up` on an installed kit (MEASURED ax-ab-spacequest)
