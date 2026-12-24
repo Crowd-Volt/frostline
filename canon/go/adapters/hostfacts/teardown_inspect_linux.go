@@ -202,9 +202,8 @@ func privateRoot(state string, session map[string]any) (string, error) {
 }
 
 // releaseDeadMounts unmounts what a session whose runner died before it could left mounted (run.sh unmounts in its EXIT
-// trap, which a SIGKILL skips), through the kit mount helper, once: the helper detaches the prefix's tmpfs with everything
-// below it, and a launch with no tmpfs has only the view (frostline_shutdown.release_dead_mounts). The caller has verified the
-// launch unit is empty. Nothing is raised: the inspection then says what remains.
+// trap, which a SIGKILL skips), through the kit mount helper, each once (frostline_shutdown.release_dead_mounts). The caller has
+// verified the launch unit is empty. Nothing is raised: the inspection then says what remains.
 func releaseDeadMounts(state, mountinfo string, session map[string]any, unmount func(target string) error) {
 	ns, err := privateRoot(state, session)
 	if err != nil {
@@ -214,15 +213,32 @@ func releaseDeadMounts(state, mountinfo string, session map[string]any, unmount 
 	if err != nil {
 		return
 	}
-	prefix := filepath.Join(ns, "p")
-	for _, target := range []string{prefix, filepath.Join(prefix, "runtime-resources")} {
-		for _, r := range rows {
-			if r.Target == target {
-				_ = unmount(target)
-				return
-			}
-		}
+	for _, target := range sessionMounts(ns, rows) {
+		_ = unmount(target)
 	}
+}
+
+// sessionMounts is what a session's launch mounted in its folder ns, outermost first (frostline_shutdown.session_mounts): the prefix,
+// with which everything below it is detached, or the view alone of a launch with no tmpfs; and what the host shows the device's tree
+// under v/ (frostline_mount.py show: v/apps/NAME and v/appdata/DEVICE/ENTRY).
+func sessionMounts(ns string, rows []mountRow) []string {
+	prefix, view := filepath.Join(ns, "p"), filepath.Join(ns, "v")
+	resources := filepath.Join(prefix, "runtime-resources")
+	mounted, shown := map[string]bool{}, []string(nil)
+	for _, r := range rows {
+		if in := filepath.Dir(filepath.Dir(r.Target)); !mounted[r.Target] && (in == view || in == filepath.Join(view, "appdata")) {
+			shown = append(shown, r.Target)
+		}
+		mounted[r.Target] = true
+	}
+	slices.Sort(shown)
+	switch {
+	case mounted[prefix]:
+		return append([]string{prefix}, shown...)
+	case mounted[resources]:
+		return append([]string{resources}, shown...)
+	}
+	return shown
 }
 
 // reachedReady says whether the launch showed its first screen.
