@@ -273,9 +273,10 @@ the setup key all name it; a name that matches none is refused with the ones the
   about 23 GB (MEASURED on ext4: 20.6 GB for Apple's files, then up to 2.1 GB for the view that a first start makes).
 - **On an installed machine** the runtime goes into the shared store, which only root writes. `setup --key` prints the one command:
   `sudo bash /opt/frostline/install/install.sh --runtime 27.2`. This mode lays the runtime down, makes its launch inputs and shows them to
-  every account. It unpacks no kit, restarts no core, and phones that are up stay up.
+  every account. It unpacks no kit, restarts no core, and phones that are up stay up. Beside `--runtime` only `--yes`, `--import-from`,
+  `--force`, `--no-prewarm`, `--user` and `--prefix` are taken; every other option and the default iOS are refused before anything is written.
 - **Its first start** is made by setup, as the default's is: Settings on that iOS, once a kit. It runs beside phones that are up, on
-  a device that only Frostline uses. Without it the first `up --runtime` does that work, and later ones keep doing a part of it: `up` keeps
+  a device that only Frostline uses, and it is left out while less than 3.5 GB of memory is free. Without it the first `up --runtime` does that work, and later ones keep doing a part of it: `up` keeps
   the list of iOS's own apps only from a phone without saved app data.
 - **After an update** its launch inputs and its first start are made again by the update itself. When one of them fails, the update goes on,
   names the runtime that does not start yet, and gives the command.

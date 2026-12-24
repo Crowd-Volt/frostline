@@ -10,7 +10,7 @@ iPhoneSimulator platform (--xctest-platform; optional, needed only by `frostline
 machine's receipt (its tree path); every other tree reproduces the kit-pinned content receipt byte for byte. It also fetches
 the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into CACHE/upstream. Writes STATE/machine.json.
 """
-import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
+import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shlex, shutil, stat, sys, time, urllib.request
 from pathlib import Path
 from types import ModuleType
 
@@ -347,7 +347,7 @@ def xctest_platform_files(arg, layout):
     if not os.access(root, os.R_OK | os.X_OK):   # canon4.17: setup runs as the service user (installed kit)
         import getpass
         raise SystemExit('derive: --xctest-platform %s is not readable by the %s user that runs Frostline; copy it where that '
-                         'user can read it (for example cp -r %s /var/tmp/) and pass that path' % (arg, getpass.getuser(), arg))
+                         'user can read it (for example cp -r %s /var/tmp/) and pass that path' % (arg, getpass.getuser(), shlex.quote(str(arg))))
     if not root.is_dir():
         raise SystemExit('derive: --xctest-platform %s is not a directory' % arg)
     root = platform_developer(root, arg)
@@ -488,9 +488,9 @@ def main():
         raise SystemExit('derive: the runtime layer at %s is incomplete or not the kit pin %s (frostline setup --verify)' % (layer, pin[:12]))
     out = STATE / 'derived' / ('runtimes/' + RUNTIME if other else '')
     if not os.access(next(p for p in (out, *out.parents) if p.exists()), os.W_OK):   # an installed account: the store is root's
-        raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only root writes: '
-                         f'sudo bash {HOME}/install/install.sh ' + (f'--runtime {RUNTIME}' if other else
-                         f'--yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}'))
+        raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only root writes: ' + shlex.join(
+            ['sudo', 'bash', f'{HOME}/install/install.sh',
+             *(['--runtime', RUNTIME] if other else ['--yes', *(['--xctest-platform', str(a.xctest_platform.resolve())] if a.xctest_platform else [])])]))
     out.mkdir(parents=True, exist_ok=True)
     root = layer / 'RuntimeRoot'
     xcode = None

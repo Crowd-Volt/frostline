@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -387,9 +388,19 @@ def wanting(suites=()):
     return lost
 
 
-def provide(env, suites=()):
-    """-> the test environment with the tools in it (the msl tools when SUITES has the msl suite). Raises Missing, or Broken when
-    this tree's own tool sources do not apply or build."""
+def asked(tool, suite, suites, files):
+    """whether a test of this run reads variable TOOL: SUITE runs whole, or one of its files that run does. FILES is {suite: [name]}, a list of
+    names or None, as pr_check's `tests` takes it. A test that asks in other words is given nothing, and its skip is no allowed one."""
+    names = files.get(suite) if isinstance(files, dict) else files
+    if suite not in suites or names is None:
+        return suite in suites
+    asks = re.compile(r"""environ(\.get\(|\[)['"]%s['"]""" % tool)
+    return any(path.stem in names and asks.search(path.read_text(errors='replace')) for path in (REPO / suite / 'tests').glob('test_*.py'))
+
+
+def provide(env, suites=(), files=None):
+    """-> the test environment with the tools in it (the msl tools when SUITES has the msl suite). FILES: the test files of them that run, when
+    not all do (`asked`). Raises Missing, or Broken when this tree's own tool sources do not apply or build."""
     if env.get(PROVIDED):
         return env
     what = 'Go'
@@ -404,7 +415,8 @@ def provide(env, suites=()):
         if STACK_SUITE in suites:   # canon/stack/kit/ours_sources.py's check applies the patch series to upstream Indium
             what = 'upstream Indium'
             out['FROSTLINE_TEST_INDIUM_GIT'] = str(indium_source(cache, env))
-        if CI_SUITE in suites:   # the Go gate's own binary, for the test that plants a nil dereference in each module it checks
+        # the Go gate's own binary, for the test that plants a nil dereference in each module it checks: 10 s, so not in every Python part
+        if asked('FROSTLINE_TEST_NILAWAY', CI_SUITE, suites, files):
             what = 'nilaway'
             out['FROSTLINE_TEST_NILAWAY'] = str(gate.install_nilaway(cache, gate.host_name(), dict(
                 env, PATH=str(go) + os.pathsep + env.get('PATH', os.defpath), GOTOOLCHAIN='local', GOENV='off', GOWORK='off')))

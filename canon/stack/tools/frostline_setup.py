@@ -133,6 +133,18 @@ def runtime_named(name: str) -> str:
                'frostline setup --list')
 
 
+def beside(name: str) -> int:
+    """What `install.sh --runtime NAME` asks before it writes anything: 0 when NAME is an iOS to set up beside the default one, else 2 and why, in one line"""
+    try:
+        if runtime_named(name) != DEFAULT_KEY:
+            return 0
+        why = f"iOS {BUILDS[DEFAULT_KEY]['version']} is the one that every install has, and only another one is set up beside it."
+    except Told as e:
+        why = ' '.join(e.args[:2])
+    print(f'install.sh: {why} Nothing was changed.', file=sys.stderr)
+    return 2
+
+
 # What a runtime takes on the disk beside the one that is here. MEASURED 12-23 on ext4 with iOS 27.2: 20.64 GB for files of 17.86 GB (many
 # are small and each fills whole blocks), then up to 2.1 GB for the prepared view that its first start makes.
 ON_DISK, FIRST_START_BYTES = 1.16, 2.1e9
@@ -153,8 +165,8 @@ def beside_command(home: str, row: dict, a: argparse.Namespace) -> str:
     """The one command that sets a runtime up beside the default on an installed machine (install.sh --runtime)."""
     if (kits := Path(home).parent.name).endswith('-kits'):   # PREFIX-kits/ID is this kit's own folder: PREFIX is the name that outlives an update
         home = str(Path(home).parent.with_name(kits.removesuffix('-kits')))
-    return (f"sudo bash {home}/install/install.sh --runtime {row['version']}"
-            + (f' --import-from {shlex.quote(str(Path(a.import_from).expanduser().resolve()))}' if a.import_from else '') + (' --force' if a.force else ''))
+    return shlex.join(['sudo', 'bash', f'{home}/install/install.sh', '--runtime', row['version'],
+                       *(['--import-from', str(Path(a.import_from).expanduser().resolve())] if a.import_from else []), *(['--force'] if a.force else [])])
 
 
 def roots_work(row: dict, a: argparse.Namespace) -> Told:
@@ -377,7 +389,7 @@ def installer_command() -> str | None:
     home = os.environ.get('FROSTLINE_HOME')
     if not home or os.geteuid() == 0 or str(state_dir()) != STATE_TARGET:
         return None
-    return f'sudo bash {home}/install/install.sh --yes'
+    return shlex.join(['sudo', 'bash', f'{home}/install/install.sh', '--yes'])
 
 
 IMPORT_ONLY = ('this kit takes the iOS runtime only from your own copy: frostline setup --import-from PATH '
@@ -1059,7 +1071,7 @@ def cache_safe(cache: Path) -> None:
     why = why or others_can_write(str(cache), uid)
     if why:
         raise SetupError(f'setup does not trust the cache {cache}: {why}. Another account could have changed what is in it, so it '
-                         f'cannot be repaired in place: remove it (rm -rf {cache}) and run setup again, or pass --cache-dir with '
+                         f'cannot be repaired in place: remove it (rm -rf {shlex.quote(str(cache))}) and run setup again, or pass --cache-dir with '
                          'a new folder that only you can write')
 
 
@@ -1757,6 +1769,17 @@ def derive_beside(a: argparse.Namespace, ui: 'UI') -> dict[str, str]:
     return done
 
 
+# frostline_core.device_budget(uncached=True): a phone without a shared cache takes 2.5 GB and 1.0 stays free. A person's own start asks for as
+# much; the kit's quiet device is asked nothing there, and beside phones that fill the machine its start would cost one of them its memory.
+FIRST_START_RAM_GB = 3.5
+
+
+def free_ram_gb() -> float | None:
+    with contextlib.suppress(OSError, ValueError, StopIteration):
+        return int(next(line for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:')).split()[1]) / 2**20
+    return None
+
+
 def set_up_beside(cache: Path) -> Iterator[tuple[str, dict]]:
     """The runtimes that are set up here beside the default one and can start a phone (one that is data only cannot)."""
     for key, row in BUILDS.items():
@@ -2003,6 +2026,12 @@ def first_starts_beside(a: argparse.Namespace, ui: 'UI', only: str | None = None
             continue
         with ui.stage(f"First launch of iOS {row['version']} (Settings)", expect=80) as stg:
             stg.note('one-time work of this kit: its view of iOS, and the list of the apps iOS has')
+            later = f"The first `frostline up --runtime {row['version']}` does this work"
+            free = free_ram_gb()
+            if free is not None and free < FIRST_START_RAM_GB:
+                done[key] = {'skipped': f'only {free:.1f} GB of memory is free and this start needs about {FIRST_START_RAM_GB} GB'}
+                stg.warn(f"{done[key]['skipped']}. {later}")
+                continue
             argv = [sys.executable, '-B', f'{home}/stack/tools/frostline.py', '_prewarm', '--app', str(app), '--runtime', key, '--cache', 'off']
             t = time.monotonic()
             # on the device that the kit keeps for its own quiet starts (frostline_core.LS_DEVICE): a start without a device wants the whole
@@ -2023,7 +2052,7 @@ def first_starts_beside(a: argparse.Namespace, ui: 'UI', only: str | None = None
                 with contextlib.suppress(OSError):
                     marker.write_text(json.dumps(noted) + '\n')
             else:
-                stg.warn(f"{why.rstrip('.')}. The first `frostline up --runtime {row['version']}` does this work"[:450])
+                stg.warn(f"{why.rstrip('.')}. {later}"[:450])
     return done
 
 
@@ -2321,7 +2350,7 @@ def run_import(a, ui):
         layer_root_private(rt)
         if layer_dir(cache, key).exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the file: frostline setup --import %s --force'
-                             % (row['version'], src))
+                             % (row['version'], shlex.quote(str(src))))
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         timings = {}
@@ -2563,7 +2592,7 @@ def run_import_image(a, ui):
         layer_root_private(rt)
         if final.exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the image: frostline setup --import-image %s --force'
-                             % (row['version'], src))
+                             % (row['version'], shlex.quote(str(src))))
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         timings = {}

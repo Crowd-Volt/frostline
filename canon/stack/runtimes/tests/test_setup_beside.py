@@ -25,7 +25,8 @@ import frostline_ui as U   # noqa: E402
 
 KEY, DEFAULT, STORE = 'ios-27.2-24B8117-arm64', S.DEFAULT_KEY, '/var/lib/frostline'
 INSTALL = (STACK / 'kit/install.sh').read_text()
-QUIET = re.search(r"^LS_DEVICE = '(\w+)'", (STACK / 'tools/frostline_core.py').read_text(), re.M)[1]   # the kit's own device, that no person names
+CORE = (STACK / 'tools/frostline_core.py').read_text()
+QUIET = re.search(r"^LS_DEVICE = '(\w+)'", CORE, re.M)[1]   # the kit's own device, that no person names
 
 
 class Fetched(Exception):
@@ -79,6 +80,16 @@ class Names(Beside):
             self.assertIn('This kit has no iOS runtime %r.' % name, said)
             self.assertIn('It knows 26.5 (23F77) and 27.2 (24B8117).', said)
             self.assertIn('frostline setup --list', said)
+
+
+    def test_the_installer_asks_whether_it_is_one_beside_the_default(self):
+        ask = re.search(r"python3 -I -B -c '([^']+)' \"\$\(dirname -- \"\$store_tool\"\)\" \"\$ADD_RUNTIME\" \|\| exit 2\n", INSTALL)[1]
+        own = 'install.sh: iOS 26.5 is the one that every install has, and only another one is set up beside it. Nothing was changed.\n'
+        none = "install.sh: This kit has no iOS runtime '28.0'. It knows 26.5 (23F77) and 27.2 (24B8117). Nothing was changed.\n"
+        for name, rc, said in (('26.5', 2, own), ('23F77', 2, own), (DEFAULT, 2, own), ('28.0', 2, none), ('27.2', 0, ''), (KEY, 0, '')):
+            p = subprocess.run([sys.executable, '-I', '-B', '-c', ask, str(STACK / 'tools'), name], capture_output=True, text=True, cwd=self.state, env={'HOME': str(self.state)})
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (rc, '', said), name)
+        self.assertEqual(list(self.state.iterdir()), [], 'root asks this: an answer and nothing else, no log either')
 
 
 class Room(Beside):
@@ -214,7 +225,7 @@ class FirstStart(Beside):
         (self.app / 'Info.plist').write_text('x')
         self.marker = self.state / 'prewarm-beside.json'
 
-    def start(self, answer=None, *, only=None, force=False, no_prewarm=False, status='opt-in', home=None):
+    def start(self, answer=None, *, only=None, force=False, no_prewarm=False, status='opt-in', home=None, ram=64.0):
         """(what first_starts_beside answers, what it said, the commands it ran)"""
         ran, out = [], io.StringIO()
 
@@ -223,7 +234,8 @@ class FirstStart(Beside):
             return subprocess.CompletedProcess(argv, 0, answer if isinstance(answer, str) else json.dumps(answer or {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 70.0}]}), 'last words')
         a = argparse.Namespace(cache_dir=str(self.cache), force=force, no_prewarm=no_prewarm)
         env = {'FROSTLINE_HOME': str(self.home) if home is None else home, 'FROSTLINE_STATE': str(self.state), 'FROSTLINE_OUTPUT': 'human'}
-        with (mock.patch.dict(os.environ, env), mock.patch.dict(S.STATUS, {KEY: status}), mock.patch.object(S.subprocess, 'run', run), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
+        with (mock.patch.dict(os.environ, env), mock.patch.dict(S.STATUS, {KEY: status}), mock.patch.object(S.subprocess, 'run', run),
+              mock.patch.object(S, 'free_ram_gb', return_value=ram), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
             done = S.first_starts_beside(a, U.UI(json_out=False, out=out), only)
         return done, out.getvalue(), ran
 
@@ -256,6 +268,16 @@ class FirstStart(Beside):
             self.assertFalse(done[KEY]['up']['ok'])
             self.assertIn(words + ' `frostline up --runtime 27.2` does this work', ' '.join(said.split()))
             self.assertFalse(self.marker.exists())
+
+    def test_it_leaves_the_memory_to_the_phones_that_are_up(self):
+        done, said, ran = self.start(ram=3.4)
+        self.assertEqual((done, ran), ({KEY: {'skipped': 'only 3.4 GB of memory is free and this start needs about 3.5 GB'}}, []))
+        self.assertIn('needs about 3.5 GB. The first `frostline up --runtime 27.2` does this work', ' '.join(said.split()))
+        self.assertFalse(self.marker.exists())   # the next setup asks again
+        self.assertEqual([len(self.start(ram=ram, force=True)[2]) for ram in (3.5, None)], [1, 1])   # a machine that does not say it starts, as `up` does
+        figures = dict(re.findall(r'^(UNCACHED_DEVICE_RAM_GB|RAM_RESERVE_GB) = ([\d.]+)', CORE, re.M))
+        self.assertEqual(S.FIRST_START_RAM_GB, sum(map(float, figures.values())), 'what a person\'s own start on it is asked for')
+        self.assertGreater(S.free_ram_gb(), 0)
 
     def test_setup_makes_it_for_the_runtime_that_is_named_and_an_update_for_each(self):
         asked = []
@@ -297,7 +319,7 @@ class Installer(unittest.TestCase):
         start = INSTALL.index('if [ "$MODE" = runtime ]; then')
         self.at, self.block = start, INSTALL[start:INSTALL.index('\nfi\n', start) + 4].replace('/etc/frostline/store', str(self.top / 'named'))
 
-    def run_block(self, *, uid=0, build=0, attach=0, held=False, import_from='', force=0, prewarm=1, start=0):
+    def run_block(self, *, uid=0, build=0, attach=0, held=False, import_from='', force=0, prewarm=1, start=0, named=0):
         (self.top / 'calls').write_text('')
         program = f'''set -euo pipefail
 cd {self.top}; MODE=runtime ADD_RUNTIME=27.2 PREFIX=kit IMPORT_FROM='{import_from}' FORCE={force} PREWARM={prewarm} ACCOUNT=me ACCOUNT_UID=1000 STATE=/s
@@ -305,7 +327,7 @@ id() {{ case "$*" in (-u) echo {uid};; (*" 1003") return 1;; (*) echo "account $
 open_install_lock() {{ exec {{install_lock}}>lock; }}
 install_lock_holder() {{ echo "pid 7"; }}
 as_account() {{ printf 'me: %s\\n' "$*" >> calls; return {start}; }}
-python3() {{ printf '%s\\n' "$*" >> calls; case "$*" in
+python3() {{ printf '%s\\n' "$*" >> calls; case "$*" in (*frostline_setup.beside*) return {named} ;;
   (*" build "*) printf '%s\n' 'Fetch' '✓ iOS 27.2 is ready  (12 m)' '  Checked: every file' '' '  Next:  frostline up ./MyApp.app' '         frostline up settings' '✓ Launch inputs ready.' '{{"ok": true}}'; return {build};; (*" attach "*) echo '{{"views": []}}'; return {attach};; esac; }}
 {self.block}
 echo FELL THROUGH'''
@@ -318,25 +340,28 @@ echo FELL THROUGH'''
         tool = f'-B {self.top}/kit/stack/tools/frostline_store.py'
         rc, out, err, calls = self.run_block()
         self.assertEqual((rc, out, err), (0, 'Fetch\n✓ Launch inputs ready.\n', ''))   # its JSON is for programs, its end is said by the account's setup
-        self.assertEqual(calls, [f'{tool} build --min-free-gb 10 -- --key 27.2', f'{tool} attach --uid 1000', f'{tool} attach --uid 1002',
+        self.assertTrue(calls[0].endswith(f' {self.top}/kit/stack/tools 27.2'), calls[0])   # whether it is one beside the default, before all else
+        self.assertEqual(calls[1:], [f'{tool} build --min-free-gb 10 -- --key 27.2', f'{tool} attach --uid 1000', f'{tool} attach --uid 1002',
                                  'me: env FROSTLINE_OUTPUT=human /usr/local/bin/frostline setup --key 27.2'])   # its first start, as the account
-        self.assertEqual(self.run_block(import_from='/a b.dmg', force=1)[3][0], f'{tool} build --min-free-gb 10 -- --key 27.2 --import-from /a b.dmg --force')
+        self.assertEqual(self.run_block(import_from='/a b.dmg', force=1)[3][1], f'{tool} build --min-free-gb 10 -- --key 27.2 --import-from /a b.dmg --force')
 
     def test_what_goes_wrong_is_an_exit_code_and_a_sentence(self):
         rc, _, err, calls = self.run_block(uid=1000)
         self.assertEqual((rc, calls), (2, []))
         self.assertIn('run it with sudo', err)
+        rc, _, _, calls = self.run_block(named=2)
+        self.assertEqual((rc, len(calls)), (2, 1))   # the default iOS, or none that the kit knows: the setup has said so, and nothing is written
         rc, _, _, calls = self.run_block(build=2)
-        self.assertEqual((rc, len(calls)), (1, 1))   # nobody is shown a store whose build failed
+        self.assertEqual((rc, len(calls)), (1, 2))   # nobody is shown a store whose build failed
         rc, _, err, calls = self.run_block(attach=1)
-        self.assertEqual((rc, len(calls)), (1, 3))   # one account that fails keeps it from no other
+        self.assertEqual((rc, len(calls)), (1, 4))   # one account that fails keeps it from no other
         self.assertIn('account 1000 does not see it yet: run this again, or restart the machine', err)
         _, out, _, calls = self.run_block(prewarm=0)   # --no-prewarm: nobody says the end after it
         self.assertEqual(calls[-1], f'-B {self.top}/kit/stack/tools/frostline_store.py attach --uid 1002')
         self.assertIn('✓ iOS 27.2 is ready  (12 m)\n  Checked: every file\n\n  Next:  frostline up ./MyApp.app\n         frostline up settings\n', out)
         self.assertEqual(self.run_block(start=2)[0], 1)
         rc, _, err, calls = self.run_block(held=True)
-        self.assertEqual((rc, calls), (1, []))
+        self.assertEqual((rc, len(calls)), (1, 1))
         self.assertIn('a Frostline install or update is running (pid 7): run this again when it has ended', err)
         (self.top / 'store/machine.json').unlink()
         rc, _, err, calls = self.run_block()
@@ -345,12 +370,37 @@ echo FELL THROUGH'''
 
     def test_it_is_a_mode_of_its_own_that_no_install_takes(self):
         self.assertLess(self.at, INSTALL.index('if [ "$MODE" = uninstall ]; then'))   # before every step that writes
-        self.assertEqual(INSTALL.count('ADD_RUNTIME'), 5)   # its default, the option, the mode, the two uses
-        self.assertLess(INSTALL.index('[ -z "$ADD_RUNTIME" ] || MODE=runtime'), INSTALL.index('if [ -z "$MODE" ]; then'))
+        self.assertEqual(INSTALL.count('ADD_RUNTIME'), 6)   # its default, the option, the mode, the three uses
+        self.assertLess(INSTALL.index('if [ -n "$ADD_RUNTIME" ]; then'), INSTALL.index('if [ -z "$MODE" ]; then'))
         self.assertIn('IMPORT_FROM=""; ADD_RUNTIME="";', INSTALL)
         p = subprocess.run(['bash', str(STACK / 'kit/install.sh'), '--runtime'], capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn('--runtime needs a version, for example 27.2', p.stderr)
+
+    def options(self, *argv):
+        """(exit code, stderr, the mode) of the installer's own reading of ARGV, up to where the account is looked for"""
+        head = INSTALL[:INSTALL.index('# The account: who Frostline is installed for.')]
+        p = subprocess.run(['bash', '-c', head + '\necho "MODE $MODE"', 'install.sh', *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stderr, p.stdout.strip()
+
+    def test_nothing_that_asks_for_something_else_stands_beside_it(self):
+        ways = [(x,) for x in re.findall(r'^    (--[a-z-]+)(?:\|-y)?\) [A-Z_]+=[a-z0-9-]+ ;;', INSTALL, re.M)]
+        ways += [(x, 'value') for x in re.findall(r'^    (--[a-z-]+)\) [A-Z_]+="\$2"; shift ;;', INSTALL, re.M)] + [('--no-warm',), ('-v',), ('--verbose',)]
+        beside = {('--yes',), ('--force',), ('--no-prewarm',), ('--import-from', 'value'), ('--user', 'value'), ('--prefix', 'value')}
+        self.assertLessEqual(beside | {('--uninstall',), ('--check',), ('--devices-check',), ('--team',), ('--kit', 'value'), ('--import', 'value'), ('--state', 'value')}, set(ways))
+        self.assertGreater(len(ways), 20)
+        for way in ways:
+            for argv in ((*way, '--runtime', '27.2'), ('--runtime', '27.2', *way)):
+                rc, said, mode = self.options(*argv)
+                if way in beside:
+                    self.assertEqual((rc, said, mode), (0, '', 'MODE runtime'), argv)
+                else:
+                    self.assertEqual((rc, mode, said.count('\n')), (2, '', 1), argv)
+                    self.assertIn(f'so {way[0]} cannot stand beside it', said)
+                    self.assertIn('Nothing was changed.', said)
+        self.assertEqual(self.options('--runtime', '27.2', '-y')[2], 'MODE runtime')
+        self.assertEqual(self.options('--user', '--check', '--runtime', '27.2')[2], 'MODE runtime')   # a value is no option
+        self.assertEqual([self.options(x)[2] for x in ('--uninstall', '--check', '--yes')], ['MODE uninstall', 'MODE check', 'MODE install'])
 
 
 if __name__ == '__main__':

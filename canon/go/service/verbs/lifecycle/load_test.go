@@ -80,6 +80,19 @@ func TestDoctorShowsTheLoadReadoutAndNeverWarnsForIt(t *testing.T) {
 	}
 }
 
+// A build under a CPU limit beside idle CPUs: the row shows the box's pressure and says that it holds no device.
+func TestDoctorSaysWhichPressureHoldsNoDevice(t *testing.T) {
+	obj, row := doctorLoad(t, func(context.Context, []load.Unit) (load.Sample, error) {
+		return load.Sample{Host: load.Host{VCPUs: 16, WindowS: 1, Busy: 0.33, CPUSome: 85, DevicesCPUSome: 0.04, MemTotal: 62 << 30, MemAvailable: 40 << 30}}, nil
+	})
+	saw, _ := row["saw"].(string)
+	l, _ := obj["load"].(map[string]any)
+	if !strings.Contains(saw, "psi cpu some 85 (knee 83); busy 0.33") || !strings.Contains(saw, "that pressure holds no device") ||
+		strings.Contains(saw, "over the knee") || l["under_knee"] != true || l["cpu_pressure"] != 0.04 {
+		t.Fatalf("%q\n%v", saw, l)
+	}
+}
+
 // A reading that fails is said in the row, with no readout, and is no fault either.
 func TestDoctorSaysWhenTheLoadCannotBeRead(t *testing.T) {
 	obj, row := doctorLoad(t, func(context.Context, []load.Unit) (load.Sample, error) {
