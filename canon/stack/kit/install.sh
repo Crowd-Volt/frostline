@@ -1528,7 +1528,10 @@ prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR [PRUNE_OPTION...]
     [ -n "$answer" ] || return 0
     log "shared caches: $answer"
     case "$answer" in (*'"count": 0,'*) ;; (*'"count": '*) GONE=1 ;; esac
-    printf '%s\n' "$answer" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["count"] and print("%d %s removed, %s GB" % (d["count"], sys.argv[1], d["gb"]))' "$whose" |
+    # the count holds the views too (a kit's prepared copy of iOS's files)
+    printf '%s\n' "$answer" | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); v=sum(len((a.get("views") or {}).get("removed") or []) for a in d.get("accounts") or [])
+d["count"] and print("%d %s removed, %s GB" % (d["count"], sys.argv[1], d["gb"]) + (" (%d of them %s)" % (v, "a view" if v == 1 else "views") if v else ""))' "$whose" |
       while IFS= read -r answer; do ok "shared caches" "$answer"; done || true
   else log "shared caches: $answer"; warn "shared caches" "the unused ones could not be removed (see the log)"; fi
 }

@@ -665,8 +665,13 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
             lines.append('  left alone: %s  (%s)' % (x.get('path'), x.get('why')))
     c = o.get('shared_caches') or {}
     if c:
+        import frostline_gc
+        views, view_gb = frostline_gc.unused_views(c)
+        verb = 'can go' if o.get('dry_run') else 'removed'
         lines.append('shared caches no installed kit or device uses: %s' % (c.get('error') or '%d %s, %.2f GB' % (
-            c.get('count') or 0, 'can go' if o.get('dry_run') else 'removed', c.get('gb') or 0)))
+            (c.get('count') or 0) - len(views), verb, max(0.0, (c.get('gb') or 0) - view_gb))))
+        if views:   # a kit's prepared copy of iOS's files
+            lines.append(f"views no installed kit or device uses: {len(views)} {verb}, {view_gb:.2f} GB  {_dim(ui, ', '.join(v[:12] for v in views))}")
         if c.get('note'):
             lines.append(f"  {c['note']}")
     k = o.get('kept') or {}
