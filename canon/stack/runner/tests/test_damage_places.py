@@ -28,7 +28,8 @@ int main(int count,char **names) {   /* for each build asked for: its fields, th
         const struct cvdmg_places *p=cvdmg_find(i==count?NULL:names[i]);
         if(!p){puts("none");continue;}
         const uint32_t *f=&p->begin2;for(int k=0;k<%d;k++)printf("%%x ",f[k]);
-        printf("%%x %%x %%x\n",cvdmg_bl(p->unionCall,p->unite),cvdmg_bl(p->dtorCall,p->dtor),cvdmg_ldr(p->rasterSlot));
+        printf("%%x %%x %%x %%x\n",cvdmg_bl(p->unionCall,p->unite),cvdmg_bl(p->dtorCall,p->dtor),cvdmg_ldr(p->rasterSlot),
+               cvdmg_bl(p->invalidate+0x40,p->unite));
     }
     return 0;
 }
@@ -51,7 +52,8 @@ typedef struct {const char *runtime;} fl_anchor_row;
 static fl_anchor_row mapped;static int asked;
 #define FL_ANCHOR(name,base) (mapped.runtime?&mapped:NULL)
 #define RTLD_DEFAULT NULL
-static void *dlsym(void *image,const char *name) {(void)image;(void)name;asked++;return NULL;}
+static const char *base;static const uint32_t *places;   /* once set, each of the nine names is where the row says */
+static void *dlsym(void *image,const char *name) {(void)name;asked++;return !base?NULL:image?(void *)(base+places[asked-1]):(void *)&asked;}
 static struct {void *begin2,*addContext,*bounds,*seed,*finish,*allowHosted,*lock,*unlock,*nextTime,*shapeBounds,*mediaTime,*dtor;_Atomic int hooked;void *_Atomic own;
     int mode,pad,flip,prevMode,settleMs,boxTop,animShape,undrawnOff;} cvdmg;
 static struct {int armed,skipped,installed;} cvDemand;
@@ -79,7 +81,17 @@ int main(int count,char **names) {
         site=word=0;cvDemandInstall(image);printf("%%d %%x %%x ",cvDemand.installed,site,word);
     }
     if(cvdmg_at)cvDemandRaster(&server,NULL,NULL,NULL,0,0);
-    printf("%%x\n",slot);return 0;
+    printf("%%x",slot);
+    if(cvdmg_at) {   /* all as the row says; then another word at each of the three places before the changed shape */
+        uint32_t *s=image+cvdmg_at->shapeBounds/4,*f=image+(cvdmg_at->invalidate+0x38)/4;
+        base=(const char *)image;places=&cvdmg_at->begin2;s[0]=0x37000100u;s[1]=0xb9400408u;s[2]=0x7100311fu;
+        for(int bad=-1;bad<3;bad++) {
+            f[0]=0x91004260u;f[1]=0x910023e1u;f[2]=cvdmg_bl(cvdmg_at->invalidate+0x40,cvdmg_at->unite);
+            if(bad>=0)f[bad]^=1u<<5;
+            asked=0;printf(" %%d",cvdmg_install(image,image)==0);
+        }
+    }
+    puts("");return 0;
 }
 '''
 
@@ -104,7 +116,7 @@ class DamagePlaces(unittest.TestCase):
             subprocess.run([CC, '-std=gnu11', '-Wall', '-Werror', '-o', program, source], check=True, capture_output=True, text=True)
             lines = subprocess.run([program, *names], check=True, capture_output=True, text=True).stdout.splitlines()
         lines = lines[1:]   # argv[0] is no build
-        keys = (*FIELDS, 'union word', 'dtor word', 'load word')
+        keys = (*FIELDS, 'union word', 'dtor word', 'load word', 'shape word')
         return [None if line == 'none' else dict(zip(keys, (int(w, 16) for w in line.split()), strict=True)) for line in lines]
 
     def test_26_5_has_the_places_and_words_of_the_pin_table(self) -> None:
@@ -116,10 +128,14 @@ class DamagePlaces(unittest.TestCase):
             self.assertEqual(row[place], int(sites[name]['offset'], 16), name)
             if word:
                 self.assertEqual(row[word], int(sites[name]['words'][0], 16), name)
+        shape = sites['damage.invalidate']   # the shape is at +0x10 of the update: add x0, x19, #0x10, two words before shape_union is called
+        self.assertEqual(row['invalidate'] + 0x38, int(shape['offset'], 16))
+        self.assertEqual(shape['words'], ['91004260', '910023e1', '%08x' % row['shape word']])
 
     def test_27_2_has_the_words_that_stand_in_apples_cache(self) -> None:
         row = self.find('ios-27.2-24B8117')[0]
         self.assertEqual([row[k] for k in ('union word', 'dtor word', 'load word')], [0x97ff8159, 0x97fa63d1, 0xf9410129])   # READ at the three places
+        self.assertEqual(row['shape word'], 0x940519B6)   # READ at invalidate+0x40
 
     def test_every_row_is_whole(self) -> None:
         names = re.findall(r'\{"(ios-[^"]+)"', self.table)
@@ -133,7 +149,8 @@ class DamagePlaces(unittest.TestCase):
         self.assertEqual(self.find('ios-27.9-99Z999'), [None, None])   # and no name at all
 
     def run_with(self, build: str) -> list[str]:
-        """[row found, refused, names asked of QuartzCore, (raster hook on, its place, the word it replaces) for a wrong and the right word, slot called]"""
+        """[row found, refused, names asked of QuartzCore, (raster hook on, its place, the word it replaces) for a wrong and the right word, slot called, (installed) for the right
+        words before the changed shape and for another one at each of the three]"""
         parts = [function(self.text, head) for head in ('static int cvdmg_install(', 'static int cvDemandRaster(', 'static void cvDemandInstall(')]
         with tempfile.TemporaryDirectory() as folder:
             source, program = Path(folder) / 'run.c', Path(folder) / 'run'
@@ -151,7 +168,11 @@ class DamagePlaces(unittest.TestCase):
             found, _, _, *rest = self.run_with(build)
             self.assertEqual(found, '1', build)
             self.assertEqual(rest[:3], ['0', '0', '0'], build)   # another word stands at the raster's load: nothing is replaced
-            self.assertEqual(rest[3:], ['1', place, 'd63f0120', slot], build)   # blr x9 is replaced, and the call goes through this build's slot
+            self.assertEqual(rest[3:7], ['1', place, 'd63f0120', slot], build)   # blr x9 is replaced, and the call goes through this build's slot
+
+    def test_another_word_before_the_changed_shape_refuses_the_history(self) -> None:
+        for build in ('ios-26.5-23F77', 'ios-27.2-24B8117'):
+            self.assertEqual(self.run_with(build)[10:], ['1', '0', '0', '0'], build)
 
     def test_a_refused_build_is_asked_before_any_place_is_used(self) -> None:
         body = self.text[self.text.index('static int cvdmg_install('):]

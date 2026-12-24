@@ -291,6 +291,7 @@ static const struct cvdmg_places *cvdmg_at;   /* this build's row, set by cvdmg_
 DH_CACHE_TEXT("damage.union-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 0x239a5c, 4);
 DH_CACHE_TEXT("damage.update-dtor-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 0x239c08, 4);
 DH_CACHE_TEXT("damage.shape-get-bounds", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x21835c, 0x21835c, 12);
+DH_CACHE_TEXT("damage.invalidate", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xe98c0+0x38, 0xe98f8, 12);
 DH_CACHE_ISLAND("damage.post-render", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 16, 0x239c08);   /* cvdmg_island */
 DH_CACHE_ISLAND("damage.union", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 16, 0x239a5c);   /* cvdmg_hook */
 /* active-density r7: render on demand, the default. QuartzCore prepares and destroys
@@ -514,6 +515,8 @@ static int cvdmg_install(const void *base,void *image) {
 #undef DSYM
     {const uint32_t *f=(const uint32_t *)((uintptr_t)base+cvdmg_at->shapeBounds);   /* first words: tbnz w0,#0; ldr w8,[x0,#4]; cmp w8,#0xc */
      if(f[0]!=0x37000100u || f[1]!=0xb9400408u || f[2]!=0x7100311fu)return EPROTO;cvdmg.shapeBounds=(void *)f;}
+    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+cvdmg_at->invalidate+0x38);   /* add x0,x19,#0x10 (the shape we read at Update+0x10); add x1,sp,#8; bl shape_union */
+     if(f[0]!=0x91004260u || f[1]!=0x910023e1u || f[2]!=cvdmg_bl(cvdmg_at->invalidate+0x40,cvdmg_at->unite))return EPROTO;}
     *(void **)&cvdmg.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvdmg.mediaTime)return EPROTO;
     const char *e=getenv("FROSTLINE_DAMAGE_PAD");cvdmg.pad=e?(int)strtol(e,NULL,10):2;if(cvdmg.pad<0)cvdmg.pad=0;
     e=getenv("FROSTLINE_DAMAGE_FLIP");cvdmg.flip=e && *e=='1';
