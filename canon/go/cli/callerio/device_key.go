@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
+	"strings"
 
 	"frostline/private"
 	"frostline/schema"
@@ -47,6 +49,19 @@ func DeviceKey(ctx context.Context, verb string, args schema.RawArgs, home strin
 		return "", nil
 	}
 	return key, nil
+}
+
+// KeyEnviron is the environment word that gives a command of this command's own the same key (KeyEnv), whatever folder that one runs in;
+// none for no key.
+func KeyEnviron(getenv func(string) string) []string {
+	file := getenv(private.KeyEnv)
+	if file == "" {
+		return nil
+	}
+	if absolute, err := filepath.Abs(file); err == nil && !strings.HasPrefix(file, "~/") {
+		file = absolute
+	}
+	return []string{private.KeyEnv + "=" + file}
 }
 
 var errKeyOpen = errors.New("a private device's key must be a file of yours that nobody else can read (chmod 600 it)")

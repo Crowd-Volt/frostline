@@ -2,6 +2,7 @@
 tools in `frostline doctor`.
 Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -141,8 +142,10 @@ class Remove(Box):
         self.mk(self.runs / pinned, 207, pin=True)
         sess = {'hush-1': {'run': str(self.runs / live)}}
         p = F.parser()
+        take = str(self.lr / gone / 'native' / 'take-1')   # what a killed take left: the run's name is in the middle of its path
+        orphans = {'count': 1, 'bytes': 0, 'gb': 0.0, 'folders': [{'path': take, 'bytes': 0}], 'rule': 'r'}
         with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
-                mock.patch.object(F, 'stored_sessions', lambda *_: sess):
+                mock.patch.object(F, 'native_raw_orphans', lambda **_: orphans), mock.patch.object(F, 'stored_sessions', lambda *_: sess):
             for argv, count in ((['gc', '--keep', '0'], 'count'), (['gc', '--yes', '--keep', '0'], 'removed')):
                 o = run_gc(p.parse_args(argv))
                 self.assertNotIn('hush', json.dumps(o))
@@ -150,9 +153,16 @@ class Remove(Box):
                 self.assertEqual([x['path'] for x in o['candidates']].count('a run of a private device'), 1)
                 self.assertIn('a run of a private device', o['kept']['in_use'])
                 self.assertIn('a run of a private device', o['kept']['pinned'])
+                self.assertEqual(o['native_raw']['folders'][0]['path'], 'a run of a private device')
             self.assertEqual([(self.runs / n).is_dir() for n in (gone, live, pinned)], [False, True, True])
-            with mock.patch.object(F, 'DEVICE', 'hush-1'):   # the command that was let through to it
-                self.assertIn(str(self.runs / live), run_gc(p.parse_args(['gc', '--keep', '0']))['kept']['in_use'])
+            key = self.root / 'key'
+            key.write_text('k' * 43)
+            key.chmod(0o600)
+            (words / 'hush-1.json').write_text(json.dumps({'id': 'w1', 'sum': hashlib.sha256(b'k' * 43).hexdigest()}))
+            with mock.patch.object(F, 'DEVICE', 'hush-1'):   # no core let this command through to it: its key does, and not its name
+                for held, named in (('', False), (str(key), True)):
+                    with mock.patch.dict(os.environ, {'FROSTLINE_DEVICE_KEY': held}):
+                        self.assertEqual(str(self.runs / live) in run_gc(p.parse_args(['gc', '--keep', '0']))['kept']['in_use'], named)
 
 
 class Doctor(unittest.TestCase):

@@ -55,7 +55,7 @@ def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:
 
 def read_run(a: ReadRunArgs, host: Host) -> Result:
     """Authorize an MCP continuation without loading any log text."""
-    _, _, _, session = host._run_arg(a.run)
+    _, _, _, session = host._run_arg(a.run, keyed=True)
     if a.session != (session or {}).get("id"):
         raise host.Fail("permission", "The log source session changed.")
     return {"ok": True}

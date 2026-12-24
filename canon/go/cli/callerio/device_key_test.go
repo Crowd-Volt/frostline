@@ -100,3 +100,21 @@ func TestDeviceKeyMustBeTheAccountsOwnFile(t *testing.T) {
 		}
 	}
 }
+
+// A command of this command's own (`frostline rn`'s, the two ends of a forward) reads the same file, whatever folder it runs in.
+func TestAKeysFileGoesAlongToACommandOfItsOwn(t *testing.T) {
+	t.Parallel()
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{"": "", "my.key": filepath.Join(here, "my.key"), "/a/key": "/a/key", "~/key": "~/key"} {
+		got := strings.Join(KeyEnviron(func(name string) string { return map[string]string{private.KeyEnv: file}[name] }), " ")
+		if want != "" {
+			want = private.KeyEnv + "=" + want
+		}
+		if got != want {
+			t.Errorf("%q goes along as %q, want %q", file, got, want)
+		}
+	}
+}

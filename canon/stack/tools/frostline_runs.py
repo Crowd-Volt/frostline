@@ -228,7 +228,7 @@ def _key_sum() -> str:
     """the sum of the key this command holds (FROSTLINE_DEVICE_KEY names its file, as canon/go/cli/callerio/device_key.go reads it), '' for
     none: a file of ours that nobody else can read, with one line of 32 to 256 plain characters"""
     try:
-        fd = os.open(os.environ.get('FROSTLINE_DEVICE_KEY') or '', os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        fd = os.open(os.path.expanduser(os.environ.get('FROSTLINE_DEVICE_KEY') or ''), os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
     except (OSError, ValueError):
         return ''
     with os.fdopen(fd, 'rb') as f:
@@ -241,6 +241,12 @@ def _key_sum() -> str:
     import hashlib  # here, not at the start: every command imports this module (test_cli_dispatch_budget)
 
     return hashlib.sha256(key).hexdigest()
+
+
+def opens(state: 'str | os.PathLike[str]', device: str) -> bool:
+    """whether the key this command holds is that of the private DEVICE, for a command that the core did not see"""
+    word, key = _json(Path(state) / 'private' / 'devices' / f'{device}.json'), _key_sum()
+    return bool(key and isinstance(word, dict) and word.get('sum') == key)
 
 
 def hidden_runs(runs_dir: 'str | os.PathLike[str]', mine: str | None = None, *, keyed: bool = False) -> Callable[[str], bool]:

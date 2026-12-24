@@ -3097,6 +3097,46 @@ def _has_word(device: str) -> bool:
     return True
 
 
+def _reaches(device: str | None) -> bool:
+    """whether a command that the core did not see reaches DEVICE: an ordinary one, or one whose key it holds"""
+    import frostline_runs as FRU
+    return not device or not _has_word(device) or FRU.opens(R, device)
+
+
+def _shut_name(name: str) -> bool:
+    """whether NAME, a word of an answer or a part of a path, is a private device's that a command the core did not see does not reach"""
+    return bool(re.fullmatch(DEVICE_RE, name)) and not _reaches(name)
+
+
+# The front hands every command that the core does not serve to this process (cmd/frostline: CoreRoute is not "public"), so nobody has asked for the
+# key of a private device yet. It is asked here (_ask_key), of each of them but these, which say why. The core's own table is keyFree (service/custody.go).
+KEY_FREE = {
+    'run': 'show and list ask for each run (frostline_runs.hidden_runs); a script asks the core',
+    'gc': 'counts and removes what private devices left as any other does, and names none of them',
+    'artifacts': 'what scripts published, no device',
+    'help': 'no device', 'mcp': 'the front serves it, and its calls ask the core', 'token': 'the front serves it, no device',
+    'setup': 'the runtime, no device', 'update': 'the kit, no device', '_shot': "the first screen of an app's own warm-up, no device",
+    '_cache-build': "the runtime's own files, on a device of its own", '_cache-kick': "the runtime's own files", '_warm-wait': "the runtime's own files",
+    '_views-gc': "the kits' own files", '_ls-prep': "the runtime's own files, on a device of its own",
+    '_supervise': 'the start it belongs to was let through; it answers nobody',
+    **dict.fromkeys(NAMES.CORE_STEPS, "the core's own steps: nobody can type them, and the core has asked"),
+}
+
+
+def _ask_key(argv: Sequence[str]) -> None:
+    """end this command when it names a private device (--device, FROSTLINE_DEVICE) and does not hold its key"""
+    verb = verb_path(argv)
+    if CORE_STEP or GATED or verb in KEY_FREE or _reaches(DEVICE):   # GATED: a child of a command that was let through
+        return
+    if verb in json.loads(Path(__file__).with_name('core-dispatch.json').read_text(encoding='utf-8'))['verbs']:
+        return   # the core asked before it handed this here
+    emit({'ok': False, 'cmd': verb or 'overview', 'error': 'permission', 'refused_by': 'private',
+          'message': f'device {DEVICE} is private: only a call with its key reaches it',
+          'next': "FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with; without the key only its saved data "
+                  f'can be thrown away: frostline --device {DEVICE} state clear --all --private'})
+    sys.exit(EXIT['permission'])
+
+
 def _private(device: str | None) -> bool:
     """whether DEVICE is a private one and not this command's own. The core alone decides who reaches one (service/custody.go);
     here a message or a record that somebody else reads does not name it."""
@@ -13749,13 +13789,20 @@ SCRUB_SKIP = {'.png', '.jpg', '.jpeg', '.mp4', '.mov', '.raw', '.rgba', '.gz', '
 def cmd_scrub(a):
     """lab 4 L4-0151 (hidden): redact the scoreboard's secret values in this state's own run dirs, as the CLI's user. An installed
     kit's runs are its service user's (mode 0700), so the caller's scrub could not read them (the build stream's run.py crashed
-    there, canon4.25). stdin: {"paths": [...], "values": [...]}; values never leave this process. Paths outside the state are refused."""
+    there, canon4.25). stdin: {"paths": [...], "values": [...]}; values never leave this process. Paths outside the state are refused,
+    and so are those of a private device whose key this command does not hold."""
     try:
         req = json.loads(sys.stdin.read() or '{}')
     except ValueError:
         raise Fail('usage', 'stdin: {"paths": [...], "values": [...]}')
     vals = sorted({str(v).encode() for v in req.get('values') or [] if str(v)}, key=len, reverse=True)
     root = R.resolve()
+    import frostline_runs as FRU
+    hidden = FRU.hidden_runs(RUNS, DEVICE, keyed=True)
+
+    @_cache
+    def shut(part: str) -> bool:
+        return hidden(part) or _shut_name(part)
     done, refused, unreadable, checked, redacted = [], [], 0, 0, 0
     for raw in req.get('paths') or []:
         try:
@@ -13763,13 +13810,13 @@ def cmd_scrub(a):
         except (OSError, RuntimeError):
             refused.append(raw)
             continue
-        if p != root and root not in p.parents:
+        if p != root and root not in p.parents or any(map(shut, p.relative_to(root).parts)):
             refused.append(raw)
             continue
         files = [p] if p.is_file() else [Path(d) / n for d, _, ns in os.walk(p) for n in ns] if p.is_dir() else []
         anchor, ok = root, True   # SEC-H2: read and written by descriptor below the state root (never swappable), no link followed
         for f in files:
-            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink():
+            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink() or any(map(shut, f.relative_to(root).parts)):
                 continue
             try:
                 limit = (1 << 30) if f.suffix == '.log' else (64 << 20)
@@ -16035,6 +16082,7 @@ def main(*, headless_tree=None):
     if removed := CU.removed_box_command(argv):
         emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed})
         sys.exit(EXIT['usage'])
+    _ask_key(argv)
     spawning = argv[:2] == ['device', 'spawn']
     if headless_tree is not None and not (spawning or argv[:1] == ['test'] and '--headless' in argv):
         sys.exit(EXIT['usage'])

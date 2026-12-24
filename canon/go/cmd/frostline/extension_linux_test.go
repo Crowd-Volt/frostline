@@ -23,6 +23,17 @@ func TestExtensionUsesInstalledWrapperInsteadOfCallerPath(t *testing.T) {
 	}
 }
 
+// The commands of an extension and of `frostline rn` hold the key of a private device that their caller gave, and no word when none was given.
+func TestAnExtensionHasTheKeyItsCallerGave(t *testing.T) {
+	for file, want := range map[string][]string{"/the/key": {"FROSTLINE_DEVICE_KEY=/the/key"}, "": {}} {
+		t.Setenv("FROSTLINE_DEVICE_KEY", file)
+		got := slices.DeleteFunc(extensionEnv("/usr/local/bin/frostline", "", false), func(entry string) bool { return !strings.HasPrefix(entry, "FROSTLINE_DEVICE_KEY") })
+		if !slices.Equal(got, want) {
+			t.Errorf("given %q, the extension has %q", file, got)
+		}
+	}
+}
+
 func TestExtensionCallerRejectsRootElevatedAndRestrictedOrigins(t *testing.T) {
 	plain := func(string) (string, bool) { return "", false }
 	mcp := func(key string) (string, bool) { return "", key == "FROSTLINE_MCP_CHILD" }

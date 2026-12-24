@@ -111,15 +111,16 @@ def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
-    """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes. A private device's runs
-    are counted and removed as any other, and the answer does not name them"""
+    """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes. What private devices
+    left is counted and removed as any other, and the answer does not name it. `gc` runs in the caller's own process: the key it holds decides"""
     import frostline_runs as FRU
 
-    hidden = FRU.hidden_runs(host.RUNS, host.DEVICE)
+    hidden = FRU.hidden_runs(host.RUNS, host.DEVICE, keyed=True)
 
     def said(value: object) -> object:
         if isinstance(value, str):
-            return FRU.PRIVATE_RUN if hidden(os.path.basename(value)) else value
+            # each part of a path: a take's scratch folder lies in its run's
+            return FRU.PRIVATE_RUN if any(map(hidden, value.split("/"))) else value
         if isinstance(value, dict):
             return {k: said(v) for k, v in value.items()}
         return [said(v) for v in value] if isinstance(value, list) else value
