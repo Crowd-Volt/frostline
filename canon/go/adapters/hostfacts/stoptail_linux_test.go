@@ -18,6 +18,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
+	"frostline/internal/kithome"
 	"frostline/internal/statelayout"
 	"frostline/ports"
 	"frostline/ports/fake"
@@ -290,7 +291,7 @@ func TestAReplacedPoolFolderIsOffNotTheDefault(t *testing.T) {
 	s.PoolPolicy = "./warm-pool"
 	got := s.poolConfig(nil)
 	why, _ := got["error"].(string)
-	if got["size"] != 0 || !strings.Contains(why, "was replaced") || !strings.Contains(why, "restart the core") {
+	if got["size"] != 0 || !strings.Contains(why, "was replaced") || !strings.Contains(why, kithome.RestartCore) {
 		t.Fatalf("%v", got)
 	}
 	epoch := 3

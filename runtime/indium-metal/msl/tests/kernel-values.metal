@@ -54,6 +54,75 @@ kernel void branches(const device int *in [[buffer(0)]], device int *out [[buffe
     out[i] = steps;
 }
 
+// A comparison picks the element of a vector: the compiler leaves the index a boolean, for the read and for the write.
+kernel void index_by_a_comparison(const device float3 *in [[buffer(0)]], device float3 *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    float2 v = in[i].xy;
+    bool second = in[i].z > 0.5f;
+    out[i].x = v[second];
+    v[second] = 9.0f;
+    out[i].yz = v;
+}
+
+// Searches that leave their loop early. A loop with two ways out is what the control flow passes take apart, and these four take it
+// apart in a different way each: an index kept for later, a return inside the loop, two ways out besides the end, a search in a search.
+struct Item {
+    float4 color;
+    float at;
+    int next;
+};
+#define SEARCH const device Item *items [[buffer(0)]], constant int &count [[buffer(1)]], device float4 *out [[buffer(2)]], uint i [[thread_position_in_grid]]
+#define NOT_THERE float4(-1.0f, float(i), 0.0f, 1.0f)
+
+kernel void search_keeps_an_index(SEARCH) {
+    int found = -1;
+    for (int k = 0; k < count; ++k) {
+        if (items[k].at == float(i)) { found = k; break; }
+    }
+    out[i] = found >= 0 ? items[found].color : NOT_THERE;
+}
+
+kernel void search_returns_from_the_loop(SEARCH) {
+    for (int k = 0; k < count; ++k) {
+        if (items[k].at == float(i)) { out[i] = float4(float(k) + 1.0f, 10.0f * float(k), 0.0f, 1.0f); return; }
+    }
+    out[i] = NOT_THERE;
+}
+
+kernel void search_has_two_more_ways_out(SEARCH) {
+    int found = -1, passed = count;
+    for (int k = 0; k < count; ++k) {
+        if (items[k].at == float(i)) { found = k; break; }
+        if (items[k].at > float(i)) { passed = k; break; }
+    }
+    out[i] = found >= 0 ? items[found].color : float4(-1.0f, float(i), float(passed), 1.0f);
+}
+
+kernel void search_in_a_search(SEARCH) {
+    int found = -1;
+    for (int part = 0; part < 2; ++part) {
+        for (int k = part * 4; k < min(count, part * 4 + 4); ++k) {
+            if (items[k].at == float(i)) { found = k; break; }
+        }
+        if (found >= 0) break;
+    }
+    out[i] = found >= 0 ? items[found].color : NOT_THERE;
+}
+
+// A `case` inside a loop: a thread enters the loop in the middle, at the place its number picks, or passes by (in[i] & 3 == 3).
+kernel void case_in_a_loop(const device uint *in [[buffer(0)]], device uint *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    uint s = i, t = 0u;
+    switch (in[i] & 3u) {
+        while (++t < 6u) {
+            s ^= 9u;
+            case 0u: s *= 5u;
+            case 1u: s += 3u;
+            if (s & 64u) break;
+            case 2u: s += t;
+        }
+    }
+    out[i] = s;
+}
+
 // Columns first, a float3 takes 16 bytes, and matrix times vector is not vector times matrix.
 struct Turn {
     float3x3 m;

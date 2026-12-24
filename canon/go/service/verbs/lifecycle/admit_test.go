@@ -114,7 +114,7 @@ func TestAdmitLeavesTheCallersOwnDeviceOut(t *testing.T) {
 func TestAdmitAnswersWaitWithTheReason(t *testing.T) {
 	obj := admitCall(t, loadSessions(), `{}`, func(_ context.Context, units []load.Unit) (load.Sample, error) {
 		s := quietBox(units)
-		s.Host.CPUSome = 90
+		s.Host.CPUSome, s.Host.Busy = 90, 0.95
 		return s, nil
 	}, nil)
 	if obj["admit"] != false || obj["reason"] != string(load.ReasonPressure) || obj["why"] == nil {

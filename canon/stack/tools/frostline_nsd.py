@@ -1001,6 +1001,19 @@ def attach_clone(src: str, tfd: int, beneath: bool = False) -> None:
         os.close(tree)
 
 
+def own_folders(state: str, rel: str) -> None:
+    """STATE/REL and each folder on the way, made 0700 where missing. (os.makedirs gives its mode to the last one only: protected/views
+    became 0755, which the launcher refuses, so no device of the account started.)"""
+    at = state
+    for part in rel.split("/"):
+        at = os.path.join(at, part)
+        try:
+            os.mkdir(at, 0o700)
+        except FileExistsError:
+            if not os.path.isdir(at):
+                raise
+
+
 def prepare_as_account(
     uid: int, gid: int, name: str, state_arg: str, parts: list[tuple[str, str]]
 ) -> str:
@@ -1033,7 +1046,7 @@ def prepare_as_account(
                         raise Refused(f"{dst} is in the way of the store file")
                     open(dst, "a").close()
                 else:
-                    os.makedirs(dst, mode=0o700, exist_ok=True)
+                    own_folders(state, rel)
             os.write(w, b"R" + state.encode())
             status = 0
         except BaseException as e:  # noqa: BLE001

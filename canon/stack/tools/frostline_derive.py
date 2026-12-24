@@ -10,7 +10,7 @@ iPhoneSimulator platform (--xctest-platform; optional, needed only by `frostline
 machine's receipt (its tree path); every other tree reproduces the kit-pinned content receipt byte for byte. It also fetches
 the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into CACHE/upstream. Writes STATE/machine.json.
 """
-import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
+import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shlex, shutil, stat, sys, time, urllib.request
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 
@@ -142,7 +142,7 @@ def inside(rel: str, links: set[tuple[str, ...]]) -> tuple[str, ...]:
     """REL, a row's place in its tree. Refused when a file written there would lie elsewhere: an absolute path, a `..`, or a way
     through one of LINKS, the links that the rows before it made"""
     parts = PurePosixPath(rel).parts
-    if not parts or parts[0] == '/' or '..' in parts or any(parts[:n] in links for n in range(1, len(parts) + 1)):
+    if not parts or rel.startswith('/') or '..' in parts or any(parts[:n] in links for n in range(1, len(parts) + 1)):
         raise SystemExit(f'derive: {json.dumps(rel)} names a place outside its tree')
     return parts
 
@@ -359,7 +359,7 @@ def xctest_platform_files(arg, layout):
     if not os.access(root, os.R_OK | os.X_OK):   # canon4.17: setup runs as the service user (installed kit)
         import getpass
         raise SystemExit('derive: --xctest-platform %s is not readable by the %s user that runs Frostline; copy it where that '
-                         'user can read it (for example cp -r %s /var/tmp/) and pass that path' % (arg, getpass.getuser(), arg))
+                         'user can read it (for example cp -r %s /var/tmp/) and pass that path' % (arg, getpass.getuser(), shlex.quote(str(arg))))
     if not root.is_dir():
         raise SystemExit('derive: --xctest-platform %s is not a directory' % arg)
     root = platform_developer(root, arg)
@@ -500,10 +500,10 @@ def main():
         raise SystemExit('derive: the runtime layer at %s is incomplete or not the kit pin %s (frostline setup --verify)' % (layer, pin[:12]))
     out = STATE / 'derived' / ('runtimes/' + RUNTIME if other else '')
     if not os.access(next(p for p in (out, *out.parents) if p.exists()), os.W_OK):   # an installed account: the store is root's
-        store = f'sudo python3 -B {HOME}/stack/tools/frostline_store.py'   # ios27 R1c e2e: an opt-in is the store build's
+        store = f"sudo python3 -B {shlex.quote(f'{HOME}/stack/tools/frostline_store.py')}"   # ios27 R1c e2e: an opt-in is the store build's
         raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only root writes: ' + (
             f'{store} build -- --key {RUNTIME} --derive, then {store} attach --account $USER' if other else
-            f'sudo bash {HOME}/install/install.sh --yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}'))
+            shlex.join(['sudo', 'bash', f'{HOME}/install/install.sh', '--yes', *(['--xctest-platform', str(a.xctest_platform.resolve())] if a.xctest_platform else [])])))
     out.mkdir(parents=True, exist_ok=True)
     root = layer / 'RuntimeRoot'
     xcode = None

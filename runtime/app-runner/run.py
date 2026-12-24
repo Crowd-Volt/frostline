@@ -410,7 +410,8 @@ def prebuilt_unnorm_arg(a, roots):
 # canon/stack/runner/tests/test_app_code_pieces.py lists what the observer has besides, and why the others do without it.
 APP_CODE_PIECES = {'log_objects.m': ['-fobjc-arc', '-fblocks', '-O2'], 'swift_deadline.m': ['-fblocks', '-O0']}
 # Pieces for what a process shows or what a look reads of it: in FrostlineHostedTree.dylib only, which every process with a screen loads, an extension too.
-APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2']}
+APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gradient_space.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     'rb_shadow_guard.m': ['-fobjc-arc', '-fblocks', '-O2']}
 
 
 def observer_addition_sources(src):
@@ -5923,6 +5924,10 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_LOG_OBJECTS', '0', ('app', 'hosted', 'service')),   # log_objects.m: one shared object for all categories, as Apple's
     ('FROSTLINE_RUNLOOP_FAIRNESS', '0', ('app', 'hosted')),   # runloop_fairness.m: a busy main run loop is left as Apple wrote it
     ('FROSTLINE_SYMBOL_NAMES', '0', ('app', 'hosted')),   # symbol_names.m: every look reads the names from the disk again
+    ('FROSTLINE_GRADIENT_SPACE', '0', ('app', 'hosted')),   # gradient_space.m: gradients as the software compositor draws them
+    ('FROSTLINE_RB_MIN_SCALE', '0', ('app', 'hosted')),   # rb_shadow_guard.m: every shadow is drawn, however small its shape
+    ('FROSTLINE_SW_BENT', '0', ('DisplayHost',)),   # sw_minify.h: content under displacementMap (a glass tab bar's moving drop) is dropped
+    ('FROSTLINE_SW_OPACITY_PAIR', '0', ('DisplayHost',)),   # sw_opacity_pair.h: a layer under opacityPair (the pill of a glass tab bar) is dropped
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
 # rest beat under 1000 ms to 1000, and the design names 0 as the off value; before, a caller's 0 was dropped on the installed route.

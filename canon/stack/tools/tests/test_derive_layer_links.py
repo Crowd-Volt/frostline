@@ -82,9 +82,10 @@ class RowsStayInTheTree(unittest.TestCase):
         lib = {'k': 'f', 'src': 'layer:usr/lib', 'h': hashlib.sha256(MACHO).hexdigest()}
         link = {'p': 'a', 'k': 'l', 'target': 'HOME'}
         self.assertEqual(self.build({'p': 'b', 'k': 'd'}, link, dict(lib, p='b/lib'), dict(lib, p='a.txt')), ['a', 'a.txt', 'b', 'b/lib'])
-        for rows in ([dict(lib, p='../../x')], [dict(lib, p='b/../../../x')], [dict(lib, p='/tmp/frostline-derive-test-x')], [{'p': '../../x', 'k': 'd'}],
-                     [dict(link, p='../../x')], [link, dict(lib, p='a/x')], [link, dict(lib, p='./a//x')], [link, {'p': 'a/x', 'k': 'd'}],
-                     [link, dict(lib, p='a')], [{'p': 'b', 'k': 'd'}, dict(link, p='b/a'), dict(lib, p='b/a/c/x')], [dict(lib, p='.')]):
+        for rows in ([dict(lib, p='../../x')], [dict(lib, p='b/../../../x')], [dict(lib, p='/tmp/frostline-derive-test-x')],
+                     [dict(lib, p='//tmp/frostline-derive-test-x')], [{'p': '../../x', 'k': 'd'}], [dict(link, p='../../x')],
+                     [link, dict(lib, p='a/x')], [link, dict(lib, p='./a//x')], [link, {'p': 'a/x', 'k': 'd'}], [link, dict(lib, p='a')],
+                     [{'p': 'b', 'k': 'd'}, dict(link, p='b/a'), dict(lib, p='b/a/c/x')], [dict(lib, p='.')]):
             with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, 'names a place outside its tree'):
                 self.build(*rows)
 

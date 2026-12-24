@@ -22,6 +22,7 @@ from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import frostline_cliux as CU
+import frostline_errors as ERR
 from frostline_config import Config
 
 if TYPE_CHECKING:
@@ -185,6 +186,7 @@ def app_info(path):
 
 
 RECIPE_GATED: bool = False
+FILED_BUILD: str = ''   # the build the core filed for this launch (app_build, lifecycle.serve): what stage_app copies, or nothing
 RECIPE_READ_ONLY: bool = False   # a script's or an agent's up replays the person's recipe and never replaces it (SEC-2758 O4): the
 #                                  core's launch request says so (recipe_read_only, lifecycle.serve)
 
@@ -781,7 +783,7 @@ def overview(ui, cfg, read_session):
     elif not apps:
         steps = [('frostline app add MyApp.app', 'install your simulator build'), ('frostline up settings', 'or open iOS Settings right now')]
     else:
-        steps = [('frostline up %s' % (apps[0]['name'] if ' ' not in apps[0]['name'] else json.dumps(apps[0]['name'])), 'launch an app'),
+        steps = [(f"frostline up {ERR.shell_word(apps[0]['name'])}", 'launch an app'),
                  ('frostline look --out PATH', 'save what is on screen'), ('frostline tap "Settings"', 'tap by label')]
     w = max(len(c) for c, _ in steps)
     lines += ['  %s  %s' % (ui.c('1', c.ljust(w)), _dim(ui, d)) for c, d in steps]

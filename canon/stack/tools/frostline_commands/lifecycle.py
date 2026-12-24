@@ -117,7 +117,8 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
 
 
 # The runtime protocol (ports.Runtime, adapters/pyruntime): `frostline _runtime up|relaunch` answers one request on stdin,
-# {"v": 1, "method": "boot.launch", "spec": {...}}: a launch's `words` (its `up`), `app_path`, `secrets`. A stop starts no runtime
+# {"v": 1, "method": "boot.launch", "spec": {...}}: a launch's `words` (its `up`), `app_path` and which build was filed there for it
+# (`app_build`), `secrets`. A stop starts no runtime
 # step: the core does it, and starts `frostline _cache-kick --after-down` after a clean one's answer (ports.RuntimeJobs).
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
@@ -177,14 +178,17 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     secrets: Any = spec.get("secrets") or {}
     path, launch = spec.get("app_path"), spec.get("launch")
     read_only: Any = spec.get("recipe_read_only", False)
+    build: Any = spec.get("app_build") or ""
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
         path or "",
+        build,
     ]
     if (
         not all(isinstance(v, str) for v in texts)
-        or set(spec) - {"words", "app_path", "secrets", "launch", "recipe_read_only"}
+        or set(spec)
+        - {"words", "app_path", "app_build", "secrets", "launch", "recipe_read_only"}
         or not (
             launch is None
             or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
@@ -198,6 +202,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
     if read_only:
         host.H.RECIPE_READ_ONLY = True
+    host.H.FILED_BUILD = build if path else ""
     if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
         words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
     ns = argparse.Namespace(

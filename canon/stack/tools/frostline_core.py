@@ -2033,9 +2033,11 @@ def unreadable_why(path):
 
 
 def stage_app(path, *, staging: Path | None = None):
+    from frostline_appstage import require_build
     from frostline_appstage import stage_app as stage
 
     with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
+        require_build(path, H.FILED_BUILD, Fail)   # an install waits for this lock: what is compared here is what is copied
         if staging is not None:
             return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
         return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
@@ -2121,7 +2123,10 @@ def _stage_live(path):
     file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
     process still running from it keeps its open files). Returns (slot, receipt sha256, receipt, stats)."""
     import shutil, stat as st_
+    from frostline_appstage import GENERIC_KIND, app_inventory, require_build
+
     t0 = time.time()
+    require_build(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
     src = Path(path).resolve(strict=True)
     if not src.is_dir() or src.suffix != '.app':
         raise Fail('usage', '--app must name a .app directory: %s' % src)
@@ -2131,8 +2136,6 @@ def _stage_live(path):
         raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
     APPS.mkdir(parents=True, exist_ok=True)
     ids = _LiveIds(APPS / ('.%s.ids.json' % live_slot(bid).name))   # L4-0141 (was the whole verdict store: 0.35 s)
-    from frostline_appstage import GENERIC_KIND, app_inventory
-
     entries = app_inventory(src, ids, Fail)
     ids.flush()
     t_hash = time.time()
@@ -2153,8 +2156,6 @@ def _stage_live(path):
     except (OSError, ValueError):
         cur = None
     prev = {}
-    from frostline_appstage import GENERIC_KIND
-
     if cur and cur.get('kind') == GENERIC_KIND:
         base = slot / 'expanded' / cur['app_name']
         prev = {e['path']: (base / e['path'], e['sha256'], e['mode']) for e in cur.get('entries', []) if e.get('kind') == 'file'}
@@ -4051,7 +4052,7 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
     if snapshot is None:
         raise Fail('not-found', '--from takes a saved snapshot, and there is none called %s' % source,
                    next='frostline state list   (your snapshots); to start from another device\'s app data: '
-                        'frostline --device %s fork NEW' % source)
+                        'frostline --device %s fork NEW' % ERR.shell_word(source))
     if snapshot_bundle != bundle_id:
         raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
     return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
@@ -7610,7 +7611,7 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
                 moved=M.moved(mo, 12))
     if summ['moved']:
         top = summ['moved'][0]
-        summ['next'] = 'frostline record analyze %s --element %s' % (out, json.dumps(top['label']) if top.get('label') else top['id'])
+        summ['next'] = 'frostline record analyze %s --element %s' % (ERR.shell_word(out), ERR.shell_word(top.get('label') or top['id']))
     (out / 'summary.json').write_text(json.dumps(summ, indent=1))
     return summ
 
@@ -10061,7 +10062,7 @@ class Expect:
             unmet.extend(indicators)
         raise Fail('expectation', expectation_message(self.step, self.wanted(), self.timeout, unmet, self.visible,
                                                       screen['labels'], unread),
-            **({'truncated': True, 'next': UNREAD_NEXT.format(json.dumps(g))} if (g := next(
+            **({'truncated': True, 'next': UNREAD_NEXT.format(ERR.shell_word(g))} if (g := next(
                 (g for g in self.gone if any(u.startswith(f'gone {g!r} (not proven: ') for u in unmet)), None)) is not None else {}),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
             waited_app_ms=round(self.timeout * 1000),
@@ -10548,7 +10549,7 @@ def metal_refused(app_dir, variant, target, app=None):
     cannot give it (metal_refusal: the fix), instead of a ready but blank screen. indiummetal / noindiummetal are the user's choice."""
     if not {'indiummetal', 'noindiummetal'} & set((variant or '').split('+')) and (L := _launch_module()):
         if r := L.metal_refusal(L.flutter_metal_auto(app_dir, L.expand(json.loads(RECIPE.read_text())), app=app)):
-            raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], next=r['next'], instead='frostline up %s %s' % (target, r['or']))
+            raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], next=r['next'], instead='frostline up %s %s' % (ERR.shell_word(target), r['or']))
 
 
 def _new_app_metal_on(L, app, recipe):
@@ -10594,8 +10595,10 @@ def _relaunch_stage_locked(s, a):
     if not _device_host(s):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
-                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
+                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % ERR.shell_word(a.app))
     app = _resolve_caller_app(a, a.app) or a.app
+    from frostline_appstage import require_build
+    require_build(app, H.FILED_BUILD, Fail)   # before anything is read of it: another app there is not the caller's (the lock is held)
     if not (Path(app) / 'Info.plist').is_file():
         why = unreadable_why(app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
         if why:
@@ -10640,7 +10643,7 @@ def _relaunch_stage_locked(s, a):
     if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, app, json.loads((CANON / 'core.json').read_text()))):
         raise Fail('metal-mismatch', 'this app needs the Metal renderer (the auto rule would turn it on), but the running '
                    'device started without it; the switch would leave the app with its own no-Metal alert',
-                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
+                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % ERR.shell_word(app))
     slot, digest, rc, stats = _stage_live(app)
     _relaunch_same_app(s, rc.get('bundle_id'), app)   # the staged build's own id, read once more before the tree is shown it
     show_to_tree(s, [('apps', slot.name)] if slot.parent == APPS else [])
@@ -13418,7 +13421,7 @@ def flow_env_file(path):
         except OSError as e:
             raise Fail('usage', 'env file: %s' % e.strerror)
         if st.st_mode & 0o077 or st.st_uid != os.getuid():
-            raise Fail('usage', 'env file %s must be yours and mode 600 (chmod 600 %s): it holds secrets' % (p, p))
+            raise Fail('usage', 'env file %s must be yours and mode 600 (chmod 600 %s): it holds secrets' % (p, ERR.shell_word(p)))
         text = p.read_text()
     out = {}
     for n, line in enumerate(text.splitlines(), 1):
