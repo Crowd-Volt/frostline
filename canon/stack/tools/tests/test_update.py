@@ -776,6 +776,9 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.assertEqual(self.handed[0][:5], folder)
         self.assertIn("--keep-prev", self.handed[0])
         self.assertEqual(len(log.read_text().splitlines()), 1)  # the devices-up check
+        self.assertNotIn("--no-prewarm", self.handed[0])
+        self.said(yes=True, no_warm=True)
+        self.assertIn("--no-prewarm", self.handed[1])
         # one that fails says so, and never that all is well
         with unittest.mock.patch.object(FU, "_root", lambda *_: 1):
             out, _ = self.said(yes=True)
@@ -858,6 +861,12 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.assertNotEqual(child.wait(20), 0)
             self.assertFalse(Path(work).exists(), work)
             self.assertFalse(Path("/proc", pid).exists(), "curl goes on")
+        # after the download these signals are what they were: an installer that runs is not left alone by them
+        signals = (signal.SIGTERM, signal.SIGHUP)
+        before = [signal.getsignal(s) for s in signals]
+        with FU.ended_like_ctrl_c():
+            self.assertNotEqual([signal.getsignal(s) for s in signals], before)
+        self.assertEqual([signal.getsignal(s) for s in signals], before)
 
     def test_update_alone_asks_once_at_a_terminal(self) -> None:
         self.answer(0)
@@ -879,6 +888,25 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.assertIn("this box has 4.38.49", screen.getvalue())
             self.assertIn("every device has to be down", screen.getvalue())
             self.assertEqual(len(self.handed), goes, repr(typed))
+        self.handed.clear()
+        # Ctrl-C at the question is an answer too, and no fault of ours
+        stopped, screen = unittest.mock.Mock(wraps=Terminal()), Terminal()
+        stopped.readline.side_effect = KeyboardInterrupt
+        with (
+            unittest.mock.patch.object(FU, "installed_home", lambda: self.home),
+            unittest.mock.patch.object(sys, "stdin", stopped),
+            contextlib.redirect_stderr(screen),
+        ):
+            self.assertEqual(FU.main(["update"]), 130)
+        self.assertTrue(screen.getvalue().endswith("\nfrostline update: stopped\n"))
+        # nobody sees a question that goes into a file
+        with (
+            unittest.mock.patch.object(sys, "stdin", Terminal("y\n")),
+            contextlib.redirect_stderr(io.StringIO()) as unseen,
+            self.assertRaisesRegex(FU.UpdateError, "a person decides this"),
+        ):
+            self.update()
+        self.assertEqual((unseen.getvalue(), self.handed), ("", []))
 
     def test_the_release_that_was_looked_at_is_the_one_fetched_and_only_into_the_work_folder(
         self,
@@ -918,9 +946,15 @@ class InstalledRouteDevicesUp(unittest.TestCase):
     def test_an_empty_kit_name_is_no_wish_for_the_newest_release(self) -> None:
         self.answer(0)
         self.release("4.38.50", "4.38.49")
-        for kw in ({"src": ""}, {"src": "", "sha256": ""}, {"sha256": ""}):
+        for kw, why in (
+            ({"src": ""}, "names no kit"),
+            ({"src": "", "sha256": ""}, "names no kit"),
+            ({"sha256": ""}, "the kit that --from names"),
+            ({"src": "", "rollback": True}, "mutually exclusive"),
+        ):
             out, _ = self.said(yes=True, **kw)
             self.assertIsInstance(out, FU.UpdateError)
+            self.assertIn(why, str(out))
         self.assertEqual(self.handed, [])
 
     def test_update_alone_on_the_newest_release_does_nothing(self) -> None:

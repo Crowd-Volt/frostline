@@ -334,6 +334,12 @@ PY""")
         got = self.run_get('--fetch')
         self.assertEqual((got.returncode, got.stdout),
                          (1, 'no frostline-kit-canon9.9.9.tar does not match SHA256SUMS: nothing was installed\n'))
+        # a file that is not there is that, and no wrong signature or sum
+        for name in ('frostline-kit-canon9.9.9.tar', 'SHA256SUMS.sig', 'SHA256SUMS'):
+            (self.rel / name).unlink()
+            got = self.run_get('--fetch')
+            self.assertEqual(got.returncode, 1)
+            self.assertTrue(got.stdout.startswith(f'no could not download {self.rel.as_uri()}/{name}'), got.stdout)
 
     def test_a_download_that_stands_still_ends_with_a_sentence(self):
         """curl waits for ever by default. The real curl ended after 12 s with these options and 6 s in the place of the 60 (12-23)"""

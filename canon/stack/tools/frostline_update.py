@@ -1362,6 +1362,9 @@ def main(argv=None, *, include_lab_validation: bool = True):
             emit({'ok': False, 'cmd': 'update', 'error': 'update-refused', 'message': str(e),
                   'next': getattr(e, 'next', None) or ('frostline update --list' if 'device' not in str(e) else 'frostline down')}, a.json)
         return 1
+    except KeyboardInterrupt:   # at the question or in the download, whose files are gone by now; an installer says itself how far it came
+        print('\nfrostline update: stopped', file=sys.stderr)
+        return 130
 
 
 def for_a_person(json_asked: bool) -> bool:
