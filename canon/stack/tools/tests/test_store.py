@@ -570,6 +570,30 @@ class Prune(unittest.TestCase):
         self.assertEqual(self.prune()["removed"], [ADMITTED, OLD])
         self.assertEqual(self.left(), [SPARE])
 
+    def test_a_cache_the_kit_made_itself_ends_the_wait_for_the_newest(self) -> None:
+        # 12-24: after an update the new kit's first cache is the account's own, not published; the gone kit's cache and its view
+        # (5.4 GB) stayed as "the newest: no installed kit has admitted one yet"
+        own = self.mounts / VIEW2
+        self.record({self.kid: {"key": VIEW2}})
+        self.assertEqual(self.prune(dry_run=True)["removed"], [ADMITTED, OLD])
+        own.mkdir()  # a mount point, or a build that is not done: no cache
+        self.assertEqual(self.prune(dry_run=True)["removed"], [ADMITTED, OLD])
+        (own / "receipt.json").write_text(json.dumps({"generation": {"view": VIEW}}))
+        for doc, gone in (
+            (
+                {"manifest:gone": {"key": VIEW2}},
+                [ADMITTED, OLD],
+            ),  # not an installed kit's
+            ({self.kid: {"key": "../dyld/" + VIEW2}}, [ADMITTED, OLD]),
+            ({self.kid: {"key": SPARE, "keys": [VIEW2]}}, [ADMITTED, OLD]),
+            ({self.kid: {"keys": [VIEW2]}}, [ADMITTED, OLD, SPARE]),
+            ({self.kid: {"key": VIEW2}}, [ADMITTED, OLD, SPARE]),
+        ):
+            self.record(doc)
+            self.assertEqual(self.prune(dry_run=True)["removed"], gone, doc)
+        self.assertEqual(self.prune()["removed"], [ADMITTED, OLD, SPARE])
+        self.assertTrue((own / "receipt.json").is_file())
+
     def made(self, key: str, view: str, at: float) -> None:
         """The generation `key` was built against view `view` at `at` (its receipt's mtime); its folder keeps its age."""
         folder = self.own / key

@@ -1252,11 +1252,15 @@ def prune_account(
         stale = stale_generations(store, uid, state, dfd, names)
         if stale:
             report["stale"] = sorted(stale)
-        wanted = (admitted_keys(records, kits) & set(names)) - stale
+        admitted = admitted_keys(records, kits)
+        wanted = (admitted & set(names)) - stale
         for name in wanted:
             kept[name] = "an installed kit uses it"
         fresh = [n for n in names if n not in stale]
-        if donor and not wanted and fresh:
+        # a kit's first cache lies in the account's own folder until the next install publishes it (MEASURED 12-24): from then on no
+        # launch starts from the one of the kit that is gone. The keys are the account's to write: only a name of ours is opened
+        own = any(generation_view(kfd, k) for k in admitted if HEX64.fullmatch(k))
+        if donor and not wanted and not own and fresh:
             newest = max(fresh, key=lambda n: os.stat(n, dir_fd=dfd).st_mtime_ns)
             kept[newest] = (
                 "the newest: no installed kit has admitted one yet, and the next launch carries it forward"
