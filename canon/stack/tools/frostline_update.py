@@ -38,6 +38,7 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -1334,7 +1335,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
             public_args = [] if a.lab_validation else argv
             raise UpdateError('run `frostline update` as %s, without sudo: it asks for sudo itself for the steps that need '
                               'root, and runs the rest as you' % admin,
-                              next=' '.join(['frostline update', *public_args]))
+                              next=shlex.join(['frostline', 'update', *public_args]))
         if home is not None and os.geteuid() != 0:
             res = installed_update(a, home)
             emit(res, a.json)

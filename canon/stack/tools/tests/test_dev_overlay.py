@@ -24,6 +24,7 @@ from test_cache_disable import LAUNCH, ROOT, RUNNER, block, execute
 
 TOOLS = ROOT / "canon/stack/tools"
 sys.path.insert(0, str(TOOLS))
+import frostline_errors as ERR  # noqa: E402
 import frostline_overlay as overlay  # noqa: E402
 
 KIT = "2" * 64
@@ -1410,6 +1411,7 @@ class CacheAndProvenance(unittest.TestCase):
             dv="",
             a=SimpleNamespace(),
             app="Example",
+            ERR=ERR,
         )
         # The ready stock fixture reaches the ordinary claim path.
         execute(
