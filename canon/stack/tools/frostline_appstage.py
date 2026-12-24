@@ -63,6 +63,33 @@ def app_inventory(
     return entries
 
 
+def require_build(path: str | Path, build: str, fail: Callable[..., Exception]) -> None:
+    """Refuse to start what lies at PATH in the app registry when it is not BUILD, the build the core filed there for this launch
+    (appstore.buildOf: the folder's inode and change time; "" is a launch by name, which takes what is filed now). A folder
+    name is all the registry goes by, and every Flutter app is a Runner.app: another `up` may have filed its own since. The
+    caller holds the install lock over this and the copy, so what is compared is what is copied."""
+    if not build:
+        return
+    try:
+        now = os.stat(path)
+        same = build == f"{now.st_ino:x}-{now.st_ctime_ns:x}"
+    except OSError:
+        same = False
+    if same:
+        return
+    from frostline_human import app_info
+
+    app = Path(path)
+    other = (app_info(app) or {}).get("bundle_id") or "none"
+    raise fail(
+        "busy",
+        f"another launch or add filed its own build as {app.stem} before this one had copied the app it was given "
+        f"(there now: {other}); nothing was started",
+        next="the same command again",  # the core, which knows the caller's folder, says more (launchFailure)
+        filed_now=other,
+    )
+
+
 def stage_app(
     path: str | Path,
     staging: Path,

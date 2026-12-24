@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -267,7 +268,19 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
         )
         self.assertEqual(calls, [])
 
-    def units(self, arbiter: bool) -> tuple[list[str], list[str]]:
+    # what systemd does with a unit that used up its starts: every start is refused until its count is cleared, and there is
+    # nothing to clear on a unit that never ran
+    MANAGER = (
+        'user_ctl() { echo "user $*" >> "$log"; case "$*" in\n'
+        '  "reset-failed "*) [ -e "$limit" ] || return 1\n'
+        '    case "$* " in *" frostline-core.service "*) rm -- "$limit" ;; esac ;;\n'
+        '  "start "*|"restart "*) case "$* " in *" frostline-core.service "*) [ ! -e "$limit" ] ;; esac ;;\n'
+        "esac; }\n"
+    )
+
+    def units(
+        self, arbiter: bool, limit_hit: bool = False
+    ) -> tuple[list[str], list[str]]:
         """run install_user_units over a scratch kit -> (the user units written, the manager calls)"""
         body = INSTALL[pos("install_user_units() {") :]
         body = body[: body.index("\n}\n") + 3]
@@ -292,12 +305,14 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             )
             script = (
                 "install() { :; }\ncore_unit_left() { :; }\n"
-                'user_ctl() { echo "user $*" >> "$log"; }\n'
+                + self.MANAGER
                 + body
-                + "log=$1 PREFIX=$2 STATE=$3 USERNS_OK=1; install_user_units\n"
+                + "log=$1 PREFIX=$2 STATE=$3 limit=$3/limit USERNS_OK=1; install_user_units\n"
             )
             log = root / "log"
             log.write_text("")
+            if limit_hit:
+                (root / "limit").write_text("")
             done = subprocess.run(
                 [
                     *BASH,
@@ -343,6 +358,18 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             "user try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service",
             calls,
         )
+
+    def test_a_core_refused_until_its_start_limit_is_started_again(self) -> None:
+        # 12-23, a second account's first install: `gc` and `device list` woke its core before its view of the store was made,
+        # five starts were refused, and the start at the end was refused for that count
+        _, calls = self.units(arbiter=True, limit_hit=True)
+        self.assertLess(
+            calls.index(
+                "user reset-failed frostline-core.service frostline-core.socket"
+            ),
+            calls.index("user start frostline-core.socket frostline-gc.timer"),
+        )
+        self.units(arbiter=True)  # nothing to clear: the step goes on
 
     def test_they_are_ended_before_the_active_kits_setup_runs(self) -> None:
         self.assertLess(
@@ -1089,12 +1116,19 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             )
             done = subprocess.run(
                 [*BASH, "-uo", "pipefail", "-c", script],
-                env={**CLEAN_ENV, "PREFIX": d, "FIRST_SETUP_STOPPED": str(record_file)},
+                env={
+                    **CLEAN_ENV,
+                    "PREFIX": d,
+                    "WORK": d,
+                    "FIRST_SETUP_STOPPED": str(record_file),
+                },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
+            silent = Path(d, "silent")
+            self.silent = silent.read_text() if silent.exists() else None
             left = record_file.read_text() if record_file.exists() else None
             return done.returncode, left, done.stdout
 
@@ -1121,6 +1155,13 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             json.dumps({"restarted": [], "deferred": ["m2"], "skipped": ["m1"]})
         )
         self.assertEqual((rc, left), (0, "m1 2000\n"))
+
+    def test_the_members_whose_systemd_did_not_answer_are_named(self) -> None:
+        answer = {"restarted": ["m1"], "deferred": [], "skipped": []}
+        for silent, named in ((["m2", "m3"], "m2, m3"), ([], ""), (None, "")):
+            more = {} if silent is None else {"silent": silent}  # none: an older kit's
+            self.assertEqual(self.sync(json.dumps(answer | more))[0], 0)
+            self.assertEqual(self.silent, named)
 
     def test_a_sync_answer_that_cannot_be_read_keeps_the_whole_record(self) -> None:
         for answer in (
@@ -1322,7 +1363,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             "systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket",
             err,
         )
-        self.assertIn("then run this installer again (it resumes)", err)
+        self.assertIn("then run the same install command again (it resumes)", err)
         self.assertNotRegex(
             INSTALL, r"user_ctl[^\n]*clean --what=fdstore"
         )  # the account's call, never the installer's
@@ -1478,18 +1519,185 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(replay.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {replay.pid}", out)
 
+    def test_the_same_kit_again_ends_a_cache_build_that_runs_in_the_cores_unit(
+        self,
+    ) -> None:
+        """12-23: an install was cut off, the first `up` asked for the shared cache, and the same install command again ended with rc 1:
+        the build's phone was left in the core's unit. A build outside of it goes on (setup started it)"""
+        tool = "/opt/frostline-kits/k/stack/tools/frostline.py"
+        build = self.spawn(tool, "_cache-build", "--app", "x")
+        phone = self.spawn(tool, "_supervise", "bgcache-20261223T142416")
+        keyboard = self.spawn(tool, "_supervise", "kbd-20261223T142416")
+        other = self.spawn(tool, "_supervise", "agent-20261223T142416-1-mine")
+        kick = self.spawn(tool, "_cache-kick", "--retention")
+        with tempfile.TemporaryDirectory() as d:
+            unit = Path(d, "core")
+            unit.mkdir()
+            script = (
+                'user_ctl() { echo "$UNIT"; }\n'
+                + (
+                    shell_function("core_unit_pids") + shell_function("build_in_core")
+                ).replace("/sys/fs/cgroup", d)
+                + "build_in_core\n"
+            )
+            for procs, there, found in (
+                ([kick, build], "/core", True),
+                ([phone], "/core", True),
+                ([keyboard], "/core", True),
+                ([kick, other], "/core", False),
+                ([], "/core", False),
+                ([build], "", False),  # no core here: a first install
+            ):
+                pids = "".join(f"{p.pid}\n" for p in procs)
+                (unit / "cgroup.procs").write_text(pids)
+                Path(d, "cgroup.procs").write_text(pids)
+                done = subprocess.run(
+                    [*BASH, "-uo", "pipefail", "-c", script],
+                    env={"PATH": os.environ["PATH"], "UNIT": there},
+                    timeout=20,
+                )
+                self.assertEqual(done.returncode == 0, found, (pids, there))
+        start = pos('if [ "$UPGRADE" = 1 ] || build_in_core; then')
+        self.assertLess(pos('doit "End the free warm-pool standbys"'), start)
+        self.assertLess(start, pos('doit "Reconcile the background shared-cache job"'))
+
+    def test_the_recorder_of_a_refused_start_left_in_its_unit_is_ended(self) -> None:
+        """12-23: a start that iOS never came up for leaves `readahead.py trace` for 240 s, and people update just then"""
+        trace = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py",
+            "trace",
+            "/var/lib/frostline/protected/readahead/o1.order.marshal",
+            "/var/lib/frostline/protected/readahead/.trace-1-ab.stop",
+        )
+        rc, _, out, held = self.hold(trace)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+
+    def recorder(
+        self, d: str, up: int, seconds: int = 120, before: list[str] | None = None
+    ) -> subprocess.Popen[bytes]:
+        """a page recorder that UP started, as frostline_core.readahead_start makes it; it ends by itself after SECONDS"""
+        p = subprocess.Popen(
+            [
+                *(before or []),
+                *(sys.executable, "-c", f"import time; time.sleep({seconds})"),
+                "/opt/frostline-kits/k/stack/tools/readahead.py",
+                *(
+                    "trace",
+                    f"{d}/o1.order.marshal",
+                    f"{d}/.trace-1-ab.stop",
+                    f"{d}/v1.marshal",
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            env={**CLEAN_ENV, "FROSTLINE_READAHEAD_TRACE_PID": str(up)},
+        )
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
+        threading.Thread(target=p.wait, daemon=True).start()
+        return p
+
+    def ended_up(self) -> int:
+        """the number of an `up` that has ended"""
+        up = subprocess.Popen(["true"], stdin=subprocess.DEVNULL)
+        up.wait()
+        return up.pid
+
+    def test_the_recorder_of_a_phone_that_is_gone_is_ended_at_once(self) -> None:
+        """12-23: an update stopped the core 8 s into somebody's `up`; its recorder held the switch for CORE_SETTLE_S, and the
+        same `up` typed again was refused for half a minute"""
+        with tempfile.TemporaryDirectory() as d:
+            trace = self.recorder(d, self.ended_up())
+            began = time.monotonic()
+            rc, _, out, held = self.hold(trace, settle=20)
+            took = time.monotonic() - began
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+        self.assertLess(took, 10)
+
+    def test_the_recorder_of_a_phone_that_runs_is_waited_for(self) -> None:
+        """the `up` still runs, a supervisor started after the recorder, or the first screen was there (STOP): it ends by itself"""
+        for phone in ("up", "supervisor", "first screen"):
+            with self.subTest(phone), tempfile.TemporaryDirectory() as d:
+                up = self.spawn("up").pid if phone == "up" else self.ended_up()
+                trace = self.recorder(d, up, seconds=3)
+                if phone == "supervisor":
+                    self.spawn("/k/stack/tools/frostline.py", "_supervise", "s-1")
+                if phone == "first screen":
+                    Path(d, ".trace-1-ab.stop").touch()
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0)  # not signalled
+                self.assertNotIn("ended the core job", out)
+
+    def test_the_stop_file_is_looked_for_where_the_recorder_sees_it(self) -> None:
+        """an installed kit mounts the account's state folder in the account's namespace only: from the installer's side the
+        recorder's folder is empty (the reader of #338 found it)"""
+        apart = ["unshare", "-Urm", "sh", "-c"]
+        if subprocess.run([*apart, "true"], capture_output=True).returncode:
+            self.skipTest("no user namespace here")
+        for first_screen in (True, False):
+            with (
+                self.subTest(first_screen=first_screen),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                real, seen = Path(d, "real"), Path(d, "seen")
+                real.mkdir()
+                seen.mkdir()
+                if first_screen:
+                    (real / ".trace-1-ab.stop").touch()
+                trace = self.recorder(
+                    str(seen),
+                    self.ended_up(),
+                    seconds=4,
+                    before=[
+                        *(*apart, 'mount --bind "$0" "$1"; shift; exec "$@"'),
+                        *(str(real), str(seen)),
+                    ],
+                )
+                line = Path(f"/proc/{trace.pid}/cmdline")
+                while not line.read_bytes().startswith(sys.executable.encode()):
+                    time.sleep(0.02)  # until it is the recorder
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0 if first_screen else -15)
+
+    def test_a_recorder_whose_folder_cannot_be_seen_is_waited_for(self) -> None:
+        trace = self.recorder("/no/such/folder", self.ended_up(), seconds=3)
+        rc, _, out, held = self.hold(trace, settle=20)
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), 0)
+
+    def test_nothing_else_is_ended_before_the_wait_is_over(self) -> None:
+        """beside a gone phone's recorder: a cache job, and a recorder that does not say which `up` made it"""
+        code, k = "import time; time.sleep(4)", "/k/stack/tools"
+        kick = [sys.executable, "-c", code, f"{k}/frostline.py", "_cache-kick"]
+        old = [sys.executable, "-c", code, f"{k}/readahead.py", "trace", "/r", "/s"]
+        with tempfile.TemporaryDirectory() as d:
+            others = [subprocess.Popen(c, env=CLEAN_ENV) for c in (kick, old)]
+            for p in others:
+                threading.Thread(target=p.wait, daemon=True).start()
+            gone = self.recorder(d, self.ended_up())
+            rc, _, out, _ = self.hold(gone, *others, settle=20)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p.wait(timeout=10) for p in others], [0, 0])
+        self.assertEqual(out.count("ended the core job"), 1, out)
+        self.assertEqual(gone.wait(timeout=10), -15)
+
     def test_another_readahead_command_or_another_program_is_never_signalled(
         self,
     ) -> None:
-        trace = self.spawn(
-            "/opt/frostline-kits/k/stack/tools/readahead.py", "trace", "x"
+        summary = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py", "summary", "x"
         )
         other = self.spawn(
             "/opt/frostline-kits/k/stack/tools/other.py", "replay-order", "x"
         )
-        rc, _, out, _ = self.hold(trace, other)
+        rc, _, out, _ = self.hold(summary, other)
         self.assertEqual(rc, 1)
-        self.assertIsNone(trace.poll())
+        self.assertIsNone(summary.poll())
         self.assertIsNone(other.poll())
         self.assertNotIn("ended the core job", out)
 
@@ -1568,6 +1776,15 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         )
         self.assertIsNone(other.poll())
 
+    def test_the_way_on_is_the_command_the_person_typed(self) -> None:
+        """who came by `curl ... | bash` has no installer they know of, and get.sh takes its copy away: no path of it is printed"""
+        lines = [x for x in INSTALL.splitlines() if "resumes)" in x]
+        self.assertGreater(len(lines), 5)
+        for line in lines:
+            self.assertRegex(
+                line, r"[Rr]un the same install command again \(it resumes\)"
+            )
+
     def test_a_kept_lock_names_rerunning_the_installer_not_starting_the_socket(
         self,
     ) -> None:
@@ -1581,7 +1798,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual((rc, held), (1, True))
         self.assertIn("end it by the pid above (kill PID), then", out)
         self.assertIn(
-            "run this installer again: the core's switch lock stays until an install finishes, and no start of"
+            "run the same install command again: the core's switch lock stays until an install finishes, and no start of"
             " frostline-core.socket or .service runs while it is there",
             out,
         )
@@ -2377,6 +2594,44 @@ class TheRunnerFolderMovesOnce(unittest.TestCase):
             (st / "launch" / "r").mkdir(parents=True)
             self.assertEqual(self.run_move(st).returncode, 0)
             self.assertTrue((st / "launch" / "r").is_dir())
+
+    def test_an_account_that_never_had_frostline_has_nothing_to_move(self) -> None:
+        # 12-23: a second account's first install was refused with "is not a folder of this account"
+        with tempfile.TemporaryDirectory() as d:
+            for st in (Path(d) / "frostline", Path(d) / ".local/state/frostline"):
+                for mode in ("check", "move"):
+                    with self.subTest(st=st, mode=mode):
+                        out = self.run_move(st, mode)
+                        self.assertEqual((out.returncode, out.stderr), (0, ""))
+                        self.assertEqual(os.listdir(d), [], "nothing is made")
+
+    def test_a_state_that_is_there_and_not_the_accounts_folder_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / "file").write_text("x")
+            (top / "gone").symlink_to("nowhere")
+            (top / "real").mkdir()
+            (top / "link").symlink_to("real")
+            (top / "shut" / "frostline").mkdir(parents=True)
+            (top / "shut").chmod(0)
+            states = [
+                top / "file",
+                top / "file" / "frostline",
+                top / "gone",
+                top / "gone" / "frostline",
+                top / "link",
+            ]
+            if os.getuid() != 0:  # root may look anywhere, and owns /etc
+                states += [top / "shut" / "frostline", Path("/etc")]
+            try:
+                for st in states:
+                    for mode in ("check", "move"):
+                        with self.subTest(st=st, mode=mode):
+                            out = self.run_move(st, mode)
+                            self.assertEqual(out.returncode, 1)
+                            self.assertIn("nothing was moved", out.stderr)
+            finally:
+                (top / "shut").chmod(0o700)
 
     def test_a_link_to_anything_but_the_old_folder_is_refused_and_nothing_moves(
         self,

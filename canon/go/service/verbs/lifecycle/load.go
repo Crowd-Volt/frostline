@@ -59,6 +59,10 @@ func loadLine(r *load.Readout) string {
 	if !r.UnderKnee {
 		line += "; over the knee"
 	}
+	if r.Host.CPUSome >= load.KneePSISome && r.CPUPressure < load.KneePSISome {
+		line += fmt.Sprintf("; that pressure holds no device: the CPUs are not taken, so a CPU limit holds what waits (your devices' own: %.0f)",
+			r.Host.DevicesCPUSome)
+	}
 	if r.CacheBuilding {
 		line += "; the shared cache is building, so a new device starts without it (about 3x the memory)"
 	}

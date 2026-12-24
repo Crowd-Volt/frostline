@@ -119,7 +119,7 @@ class Tools(unittest.TestCase):
         with mock.patch.object(TOOLS, 'go_gate', side_effect=AssertionError('fetched again')):
             self.assertIs(TOOLS.provide(env), env)
 
-    def provided(self, suites):
+    def provided(self, suites, files=None):
         class Gate:
             def cache_dir(self, env):
                 return Path('/cache')
@@ -142,7 +142,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(TOOLS, 'indium_source', side_effect=lambda cache, env: built.append(('indium', cache)) or cache / 'indium.git'), \
                 mock.patch.object(TOOLS, 'chrome_shell', side_effect=lambda cache, host: built.append(('chrome', cache, host)) or cache / 'chrome'), \
                 mock.patch.object(TOOLS, 'canvaskit', side_effect=lambda cache, env: built.append(('canvaskit', cache)) or cache / 'ck'):
-            return TOOLS.provide({'PATH': '/bin'}, suites), built
+            return TOOLS.provide({'PATH': '/bin'}, suites, files), built
 
     def test_every_tool_is_one_that_a_test_of_the_suites_reads(self):
         """until 2026-12-23 every Python part built the Code Mode worker, 23 s, and only Go tests ask for it"""
@@ -173,6 +173,19 @@ class Tools(unittest.TestCase):
         env, built = self.provided([TOOLS.MSL_SUITE, TOOLS.CI_SUITE])
         self.assertEqual(env['FROSTLINE_TEST_NILAWAY'], '/cache/nilaway-x/nilaway')
         self.assertIn(('nilaway', Path('/cache'), 'linux-arm64', '/go/bin'), built)   # the gate's cache, its Go first on PATH
+
+    def test_only_the_python_part_whose_test_asks_for_nilaway_builds_it(self):
+        having = []
+        for k in range(1, PC.PYTHON_PARTS + 1):
+            files, _all = PC.deal_files(PC.part_suites('python', PC.SUITES), None, k, PC.PYTHON_PARTS)
+            env, _built = self.provided(list(files), files)
+            self.assertEqual('FROSTLINE_TEST_NILAWAY' in env, 'test_pr_check_go_gate' in files.get(TOOLS.CI_SUITE, []), k)
+            having += [k] if 'FROSTLINE_TEST_NILAWAY' in env else []
+        self.assertEqual(len(having), 1)
+        for files, has in ((None, True), (['test_pr_check_go_gate'], True), ({TOOLS.CI_SUITE: None}, True), (['test_licence'], False),
+                           (['test_pr_check_tools'], False)):   # (this file names it, and asks for none)
+            env, _built = self.provided([TOOLS.CI_SUITE], files)
+            self.assertEqual('FROSTLINE_TEST_NILAWAY' in env, has, files)
 
     def test_upstream_indium_comes_with_a_run_of_the_stack_tools_suite_only(self):
         """canon/stack/kit/ours_sources.py's check (in canon/stack/tools) applies the Indium patch series to it"""

@@ -273,6 +273,28 @@ class Tree(unittest.TestCase):
         start, end = text.index('if [ -n "$RECAPP" ]; then'), text.index('  rec_up() {')
         self.assertIn('\n  export FROSTLINE_DYLD_CACHE=off\n', text[start:end], 'a recording depends on whether the iOS cache was ready')
 
+    def test_a_recording_leaves_the_checkout_clean(self) -> None:
+        """a release builds from a clean checkout, and `frostline test` writes its results into the folder it is started in"""
+        with tempfile.TemporaryDirectory() as d:
+            at = Path(d)
+            for name in ('bin', 'checkout', 'record', 'tmp', 'xct'):
+                (at / name).mkdir()
+            tool = at / 'bin/frostline'   # writes where the real one does: into --evidence-dir, else into the current folder
+            tool.write_text('#!/bin/bash\necho "$*" >> "$LOG"\n[ "$1" != up ] || touch "$RECORD/entry"\n[ "$1" = test ] || exit 0\n'
+                            'out=frostline-test-1\nwhile [ $# -gt 0 ]; do [ "$1" != --evidence-dir ] || out=$2; shift; done\n'
+                            'mkdir -p "$out" && echo result > "$out/junit.xml"\n')
+            tool.chmod(0o755)
+            env = {'PATH': '%s:/usr/bin:/bin' % (at / 'bin'), 'LOG': str(at / 'log'), 'RECORD': str(at / 'record'), 'TMPDIR': str(at / 'tmp')}
+            done = subprocess.run(['bash', str(ROOT / 'canon/stack/kit/build.sh'), '--record-prebuilt', 'App.app', '--record', str(at / 'record'),
+                                   '--record-xct', 'xct:LogicTests', '--record-xct', 'xct:HostedTests', '--record-ui', 'xct:UITests'],
+                                  cwd=at / 'checkout', env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            runs = [line for line in (at / 'log').read_text().splitlines() if line.startswith('test xctest')]
+            self.assertEqual(len(runs), 3)
+            self.assertEqual(len({re.search(r'--evidence-dir (\S+)', line).group(1) for line in runs}), 3)
+            self.assertEqual([p.name for p in (at / 'checkout').iterdir()], [])
+            self.assertEqual([p.name for p in (at / 'tmp').iterdir()], [])
+
     def test_a_shared_build_folder_leaves_no_setgid_bit_in_the_kit(self) -> None:
         """release_checks.unpack_kit refuses such a mode, and only after the whole build"""
         modes = re.findall(r'--mode=(\S+)', tree_file('canon/stack/kit/build.sh').decode())

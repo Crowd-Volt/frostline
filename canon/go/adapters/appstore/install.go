@@ -80,6 +80,8 @@ func (s Store) apps() string { return filepath.Join(s.State, "apps") }
 type Staged struct {
 	work string
 	app  string
+	// other is the filed build SameBuild compared this one with and found different, "" for none.
+	other string
 }
 
 // Stem is the staged bundle's name without ".app".
@@ -261,6 +263,16 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	shared := shareFiles(st.app, dest)
 	// The lock makes the registry folder, with its final mode (0700), before anything else makes it. A member's folder follows.
 	unlock, err := s.lock()
+	for range 3 { // a build filed since this launch looked (SameBuild): its very own, filed by another launch, is shared and not filed again
+		if err != nil || p.Via != "upload" || buildOf(dest) == st.other {
+			break
+		}
+		unlock() // the comparison reads the whole app: nobody waits for it
+		if same := s.SameBuild(rel, st); same != nil {
+			return same, nil
+		}
+		unlock, err = s.lock()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +306,19 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		added.Name = added.Owner + "/" + added.Name
 	}
 	added.Bytes, added.Shared = treeBytes(dest), shared
+	added.Build = buildOf(dest)
 	return added, nil
+}
+
+// buildOf names the build filed at dest, for a launch that copies it later: its folder's inode and change time, which the kernel
+// sets and no archive can carry. A filed tree is never written, only replaced whole, so another build has another name, and one
+// stat tells it, however large the app. The runtime works out the same name when it copies (frostline_appstage.require_build).
+func buildOf(dest string) string {
+	var st unix.Stat_t
+	if unix.Stat(dest, &st) != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x-%x", st.Ino, st.Ctim.Nano())
 }
 
 // importTimeout bounds the import of an older kit's files when the core starts.

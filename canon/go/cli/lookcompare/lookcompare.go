@@ -17,6 +17,7 @@ import (
 
 	"frostline/cli/lookcall"
 	"frostline/cli/lookdiff"
+	"frostline/domain/observe"
 	"frostline/schema"
 )
 
@@ -374,26 +375,15 @@ func writeJSON(front *Front, result *report, message, next string, code int) int
 }
 
 func failedNext(result *report) string {
-	save := "frostline look --out " + quoted(result.Baseline)
+	save := "frostline look --out " + observe.ShellQuote(result.Baseline)
 	if result.Scale == "native" {
 		save += " --scale native"
 	}
-	see := "frostline look --compare " + quoted(result.Baseline) + " --diff-out diff.png shows what changed"
+	see := "frostline look --compare " + observe.ShellQuote(result.Baseline) + " --diff-out diff.png shows what changed"
 	if result.Diff != nil {
-		see = "open " + *result.Diff
+		see = "open " + observe.ShellQuote(*result.Diff)
 	}
 	return see + "; if the new screen is right, save it with " + save
-}
-
-// quoted is a path as a shell word, quoted only when it needs it.
-func quoted(path string) string {
-	plain := func(r rune) bool {
-		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-./+=,:@%", r)
-	}
-	if strings.IndexFunc(path, func(r rune) bool { return !plain(r) }) == -1 {
-		return path
-	}
-	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }

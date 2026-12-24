@@ -44,6 +44,8 @@ type Hit struct {
 	ByCls string
 	// Held is how long the node has been at rest, in app time, as far as the app has watched it.
 	Held time.Duration
+	// Off says that the node stands still and the app takes no touches there now: Rest is false for that reason alone.
+	Off bool
 }
 
 // ReadKind says why a read of the screen did not answer.
