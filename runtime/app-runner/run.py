@@ -3627,14 +3627,15 @@ def drop_biggest_held(users, cache_dir, dropped):
 
 
 def empty_set_aside(store):
-    """what hold_caches set aside in STORE goes while the phone runs, after everything else that asks for a processor. What is left when the
-    phone ends goes with its next start, or with the app's data"""
+    """what hold_caches set aside in STORE goes while the phone runs, after everything else that asks for a processor, and in a tenth of the
+    time: at full speed the disk had no room for the phone (MEASURED: 300,000 files on a disk of 500 requests a second, `up` 76 s and no
+    secure connection for a minute). What is left when the phone ends goes with its next start, or with the app's data"""
     with contextlib.suppress(OSError):
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
     for name in os.listdir(store):
         if name.startswith(SET_ASIDE):
             with contextlib.suppress(OSError):
-                _load_tool('frostline_openat').remove_folder(Path(store) / name)
+                _load_tool('frostline_openat').remove_folder(Path(store) / name, rest=9)
 
 
 def hold_caches(channel, users, store, cache_dir, dropped):

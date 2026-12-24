@@ -168,6 +168,32 @@ class DataClearTest(unittest.TestCase):
             self.assertEqual((openat.empty_folder(fd), os.listdir(top)), (15, ['a']))
         self.assertEqual((openat.empty_folder(fd), os.listdir(top)), (0, []))
 
+    def test_a_gentle_removal_waits_and_goes_in_the_order_of_the_disk(self) -> None:
+        import frostline_openat as openat
+        top = self.d / 'top'
+        top.mkdir()
+        for k in range(200):
+            (top / f'{k * 7919 % 1000:03}').write_text('')
+        lie = sorted((p.stat().st_ino, p.name) for p in top.iterdir())
+        now, gone, waited, unlink = [0.0], [], [], os.unlink
+
+        def slow(name: str, **at: int) -> None:   # a file takes 10 ms
+            now[0] += 0.01
+            gone.append(name)
+            unlink(name, **at)
+
+        def sleep(seconds: float) -> None:
+            waited.append(round(seconds, 3))
+            now[0] += seconds
+        fd = os.open(top, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(openat.os, 'unlink', slow), mock.patch.object(openat.time, 'sleep', sleep), \
+                mock.patch.object(openat.time, 'monotonic', lambda: now[0]):
+            openat.empty_folder(fd, rest=9)
+        self.assertEqual((gone, os.listdir(top)), ([name for _, name in lie], []))
+        self.assertAlmostEqual(sum(waited), 2.0 * 9, delta=0.5)   # 200 files of 10 ms
+        self.assertLessEqual(max(waited), 0.31)
+
     def test_no_saved_data(self):
         out = self.ns['app_data_clear'](self.d / 'appdata/default/com.missing')
         self.assertFalse(out['cleared'])

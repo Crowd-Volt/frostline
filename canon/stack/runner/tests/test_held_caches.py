@@ -432,8 +432,8 @@ def probe_a_cache_too_big_to_empty_in_time_is_set_aside(w):
     real, waits, load = openat.empty_folder, [], r.ns['_load_tool']
     r.ns['_load_tool'] = lambda name: openat if name == 'frostline_openat' else load(name)
 
-    def out_of_time(fd, seconds=float('inf')):   # the start's second is over at once; the thread has all the time
-        waits.append(seconds)
+    def out_of_time(fd, seconds=float('inf'), rest=0):   # the start's second is over at once; the thread has all the time
+        waits.append((seconds, rest))
         return real(fd, 0 if seconds < 5 else seconds)
 
     def fill():
@@ -448,7 +448,7 @@ def probe_a_cache_too_big_to_empty_in_time_is_set_aside(w):
         with mock.patch.object(openat, 'empty_folder', out_of_time):
             got, dropped = start(w, r)
             assert got == {'trustd': 'held', 'GeoServices': 'held'} and [d.get('set_aside') for d in dropped] == [True], (got, dropped)
-            assert waits == [1] and os.listdir(w.list) == ['private'] and len(aside()) == 1, (waits, os.listdir(w.list), aside())
+            assert waits == [(1, 0)] and os.listdir(w.list) == ['private'] and len(aside()) == 1, (waits, os.listdir(w.list), aside())
             (w.list / 'valid.sqlite3').write_text('fetched')   # the new folder is the one that is kept
             assert (w.geo / 'trustd/valid.sqlite3').read_text() == 'fetched' and (w.maps / 'tiles').read_text() == 'map'
             if late:   # the phone ended first
@@ -460,6 +460,7 @@ def probe_a_cache_too_big_to_empty_in_time_is_set_aside(w):
                 if t.name == 'set-aside':
                     t.join(20)
         assert aside() == [] and sorted(os.listdir(w.geo / 'trustd')) == ['private', 'valid.sqlite3'], (aside(), os.listdir(w.geo / 'trustd'))
+        assert waits[1:] == [(float('inf'), 9)], waits   # it leaves the disk to the phone nine tenths of the time
         r.ns['empty_set_aside'] = tidy
         waits.clear()
         ends(w)

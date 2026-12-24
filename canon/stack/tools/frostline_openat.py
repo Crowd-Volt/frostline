@@ -215,19 +215,27 @@ def open_own(dirfd: int, name: str | os.PathLike[str]) -> int:
         os.close(fd)
 
 
-def empty_folder(top: int, seconds: float = float("inf")) -> int:
+def empty_folder(top: int, seconds: float = float("inf"), rest: float = 0) -> int:
     """Remove what the folder open on TOP holds -> the bytes of its files. A guest may have made it: folders closed to this account
     are opened, folders in a folder are moved up into TOP before it goes, so none is nested too deep, no link is followed, and what
-    lies on another file system stays. It ends after SECONDS, or when nothing more can go; what is left then stays."""
+    lies on another file system stays. It ends after SECONDS, or when nothing more can go; what is left then stays. After each 20 ms
+    of work it waits REST times as long as that took: a disk that serves few requests a second is then left to others."""
     device, end, freed = os.fstat(top).st_dev, time.monotonic() + seconds, 0
+    since = time.monotonic()
 
     def clear(at: int) -> bool:
         """the files of AT go, and its folders: from TOP for good, from one of those up into TOP. Whether anything did"""
-        nonlocal freed
+        nonlocal freed, since
         went = False
-        for name in os.listdir(at):
-            if time.monotonic() > end:
+        with os.scandir(at) as entries:  # as they lie on the disk, 16 to a block
+            names = [e.name for e in sorted(entries, key=lambda e: e.inode())]
+        for name in names:
+            now = time.monotonic()
+            if now > end:
                 return False
+            if rest and now - since > 0.02:
+                time.sleep((now - since) * rest)
+                since = time.monotonic()
             with contextlib.suppress(OSError):
                 st = os.stat(name, dir_fd=at, follow_symlinks=False)
                 if not stat.S_ISDIR(st.st_mode):
@@ -254,8 +262,8 @@ def empty_folder(top: int, seconds: float = float("inf")) -> int:
     return freed
 
 
-def remove_folder(path: str | os.PathLike[str]) -> None:
-    """Remove the folder PATH (not a link) with all it holds, as empty_folder does; an OSError says what stayed."""
+def remove_folder(path: str | os.PathLike[str], rest: float = 0) -> None:
+    """Remove the folder PATH (not a link) with all it holds, as empty_folder does (REST too); an OSError says what stayed."""
     parent = os.open(
         os.path.dirname(os.path.abspath(path)),
         os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC,
@@ -264,7 +272,7 @@ def remove_folder(path: str | os.PathLike[str]) -> None:
         name = os.path.basename(os.path.abspath(path))
         fd = open_own(parent, name)
         try:
-            empty_folder(fd)
+            empty_folder(fd, rest=rest)
         finally:
             os.close(fd)
         os.rmdir(name, dir_fd=parent)
