@@ -468,7 +468,7 @@ on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a firs
 core_let_go() {   # an install that ends while it holds the core, with the kit still the old one: that core comes back
   local now=''; [ ! -e "$PREFIX" ] || now=$(readlink -f -- "$PREFIX" 2>/dev/null) || now=''
   [ "$now" = "$old_kit" ] || { [ "$LEGACY" = 1 ] && [ "$now" = "$KITS/$OLD_ID" ]; } || return 0   # switched: held until an install finishes
-  if [ -n "${MARK_BEFORE:-}" ]; then printf '%s\n' "$MARK_BEFORE" > "$KITS/.unfinished"; else rm -f -- "$KITS/.unfinished"; fi
+  if [ -n "${MARK_BEFORE:-}" ]; then printf '%s\n' "$MARK_BEFORE" > "$KITS/.unfinished" || :; else rm -f -- "$KITS/.unfinished"; fi   # (a full disk)
   rm -f /etc/frostline/core-switch.lock
   user_ctl start frostline-core.socket >/dev/null 2>&1 || true
 }
@@ -860,7 +860,7 @@ broken_off_goes() {   # broken_off_goes KITS COPIES
   for d in "$1"/*.partial "$2"/frostline-update.???????? "$2"/frostline-kit.????????; do
     [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
     case "$d" in (*.partial) ;; (*) [ -n "$(find "$d" -maxdepth 0 -mmin +60)" ] || continue ;; esac
-    rm -rf -- "$d" && log "left behind by an install that did not finish, removed: $d"
+    rm -rf -- "$d" && log "left behind by an install that did not finish, removed: $d" || :   # one that stays is only room: rm has said it
   done
 }
 KIT_COPY_DIR=""; PHASE=""; CORE_HELD=0   # on_exit reads them: never a value the caller's environment brought

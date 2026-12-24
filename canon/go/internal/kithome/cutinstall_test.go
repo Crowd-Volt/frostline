@@ -50,6 +50,21 @@ func TestCutInstallReadsTheInstallersMark(t *testing.T) {
 			}
 		})
 	}
+	if err := os.Remove(prefix); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(kits, "new"), prefix); err != nil {
+		t.Fatal(err)
+	}
+	// a mark that does not say who runs, or for which kit, is no answer about this one
+	for _, body := range []string{"", "{", "[]", `{"from": "old", "to": "new", "by": "new"}`, `{"from": "new", "by": "new", "runs": "/gone"}`} {
+		if err := os.WriteFile(filepath.Join(kits, unfinishedMark), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if saw, _ := CutInstall(prefix); saw != "" {
+			t.Fatalf("%q: %q", body, saw)
+		}
+	}
 	if saw, _ := CutInstall(filepath.Join(top, "none")); saw != "" {
 		t.Fatalf("without a kit: %q", saw)
 	}

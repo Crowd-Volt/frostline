@@ -3251,7 +3251,8 @@ def _kit_goes_in() -> bool:
             ours = f.read() == N.KIT
     except OSError:
         ours = False  # none: a kit from before this file wrote the list
-    return not ours or os.path.lexists(SWITCH_LOCK)
+    # followed, as the units' own condition does: a link that leads nowhere is a killed installer's, and a core starts again
+    return not ours or os.access(SWITCH_LOCK, os.F_OK)
 
 
 def _sync_due() -> dict[int, float]:
