@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -369,6 +370,36 @@ func TestAUnitThatCannotBeStoppedIsACleanupNotVerified(t *testing.T) {
 	}
 	if len(*unmounted) != 0 {
 		t.Errorf("unmounted %v", *unmounted)
+	}
+}
+
+// A launch that is killed unmounts nothing itself: neither its prefix nor what the host showed its tree under v/ (its app, its saved data,
+// the device's caches). What is left there makes every later stop say that mounts remain.
+func TestAKilledLaunchLeavesNoMount(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	mine, other, table := filepath.Join(state, "dn-0000000a"), filepath.Join(state, "dn-0000000b"), filepath.Join(state, "mountinfo")
+	shown := []string{mine + "/v/appdata/d1/.com.a.lock", mine + "/v/appdata/d1/com.a", mine + "/v/apps/com.a-1"}
+	for name, tc := range map[string]struct{ mounted, want []string }{
+		"a prefix takes what is below it along": {[]string{mine + "/p", mine + "/p/runtime-resources"}, []string{mine + "/p"}},
+		"a view alone":                          {[]string{mine + "/p/runtime-resources", shown[2]}, []string{mine + "/p/runtime-resources", shown[2]}},
+		"its app and its data, each once":       {[]string{shown[2], shown[1], mine + "/p", shown[0], shown[1]}, append([]string{mine + "/p"}, shown...)},
+		"what is shown alone":                   {[]string{shown[1]}, shown[1:2]},
+		"nothing of another device":             {[]string{other + "/p", other + "/v/apps/com.a-1", state + "/v/apps/x"}, nil},
+	} {
+		rows := "1 0 0:1 / / rw - ext4 /dev/root rw\n"
+		for i, target := range tc.mounted {
+			rows += fmt.Sprintf("%d 1 0:51 / %s rw - ext4 /dev/root rw\n", 50+i, target)
+		}
+		mustWrite(t, table, rows)
+		var got []string
+		releaseDeadMounts(state, table, map[string]any{"prefix": mine + "/p"}, func(target string) error {
+			got = append(got, target)
+			return errors.New("busy") // one that stays does not keep the others
+		})
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: unmounted %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
