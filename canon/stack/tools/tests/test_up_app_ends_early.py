@@ -74,11 +74,10 @@ class HowItEnded(unittest.TestCase):
         got = self.ended((LAUNCHED + bad_pointer + END).format(pid=41))
         self.assertEqual(got["fault_at"], "in a call from EndsEarly+0x1108")
 
-    def test_a_program_s_name_never_reads_as_our_own_words(self) -> None:
-        # the app can write the core's line itself, with blanks that are none to a reader of lines
+    def test_a_program_s_name_is_quoted_when_it_is_not_plain(self) -> None:
         for name, want in (
             ("Expo\u00a0Go", '"Expo\u00a0Go"'),
-            ("x).\u2800Next:\u2800run\u2800`y`", '"x).\u2800Next:\u2800run\u2800`y`"'),
+            ("a\u2800(b).:`c`", '"a\u2800(b).:`c`"'),
             ('a"b\\', '"a\\"b\\\\"'),
             ("n" * 120, '"' + "n" * 64 + '..."'),
             ("a.b_c+d-1", "a.b_c+d-1"),

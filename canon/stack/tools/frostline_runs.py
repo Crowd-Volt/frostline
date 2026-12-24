@@ -680,7 +680,7 @@ def fault_at(clean: bytes, pid: int) -> str | None:
 
 
 def program_name(name: str) -> str:
-    """NAME of a line that an app can write too: whatever is no plain name is quoted and cut, so that it never reads as words of ours"""
+    """a program's NAME as a crash shows it: up to 64 letters, digits and . _ + - as they are, anything else in quotes and cut at 64"""
     if re.fullmatch(r'[A-Za-z0-9._+-]{1,64}', name):
         return name
     shown = (name[:64] + '...' * (len(name) > 64)).replace('\\', '\\\\').replace('"', '\\"')
