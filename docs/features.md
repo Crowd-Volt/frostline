@@ -280,7 +280,8 @@ A snapshot does not go over data that is already there: run `frostline state cle
 frostline fork two
 ```
 
-It copies data, not memory: the app starts again on its first screen.
+It copies data, not memory: the app starts again on its first screen. The new device has the type of the first one, so the fork of an
+iPad is an iPad.
 
 **Go back to a state of a flow run.** Each `takeScreenshot` step names a state. After a run, you can open the app at one of
 them: Frostline replays the steps up to it. `test flow` prints the run's id.

@@ -203,6 +203,14 @@ func nonEmpty(p *string) string {
 	return *p
 }
 
+// NamedDeviceType is the device type that a launch of this variant was given (--device-type), "" for one that named none.
+func NamedDeviceType(variant string) string {
+	if m := deviceTypeRE.FindStringSubmatch(variant); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // SessionDeviceType is frostline_devices.read_run_device on the host-owned record only ({variant, device_type}, as the
 // resident status route passes it): no result.json and no display.present, which the guest can write.
 func SessionDeviceType(s *Session, profiles []Profile) DeviceType {
@@ -213,10 +221,7 @@ func SessionDeviceType(s *Session, profiles []Profile) DeviceType {
 	if dt != nil {
 		pts, found = validPoints(dt.Points)
 	}
-	var vID string
-	if m := deviceTypeRE.FindStringSubmatch(variant); m != nil {
-		vID = m[1]
-	}
+	vID := NamedDeviceType(variant)
 	var vProf *Profile
 	if vID != "" {
 		if p, ok := resolveType(vID, profiles); ok {

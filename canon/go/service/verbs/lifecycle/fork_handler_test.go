@@ -36,6 +36,7 @@ type forkWorld struct {
 	upFails  map[string]bool
 	labels   map[string][]string
 	claims   map[string]*claim
+	kind     string // the device type the last fork's up named, "" for none
 	log      []string
 	slept    []time.Duration
 	stores   []appdata.Store
@@ -295,6 +296,9 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 	w.ups++
 	run := "up-" + strconv.Itoa(w.ups)
 	w.records[string(c.Device)] = `{"state":"ready","id":"` + run + `"}`
+	if args, ok := typedArgs[schema.UpArgs](c.Args); ok {
+		w.kind = deref(args.DeviceType)
+	}
 	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && args.Minutes != nil {
 		w.log = append(w.log, "minutes "+strconv.FormatInt(*args.Minutes, 10))
 	}
@@ -327,6 +331,19 @@ func (w *forkWorld) handler(t *testing.T) *Fork {
 			return nil
 		},
 		Reads: w.reads()}
+}
+
+// The copied data belongs to a screen: the copy of an iPad is an iPad. A device that named no type has a fork that names none, which
+// may take a phone that is ready.
+func TestAForkIsADeviceOfItsParentsType(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+devicetype.ipad-a16": "ipad-a16", "devicetype.iphone-17-pro-max+lean": "iphone-17-pro-max", "lean": ""} {
+		w := newForkWorld()
+		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.kind != want {
+			t.Errorf("%s: the fork is a %q (%+v %v)", variant, w.kind, reply, obj)
+		}
+	}
 }
 
 // reads is the handler's Reads with its clock on w.elapsed: host time passes only when the test says so, never with the box's load.

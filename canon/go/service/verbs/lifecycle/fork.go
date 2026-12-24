@@ -245,7 +245,7 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		undo()
 		return h.forkFailed(c, started, copyErr)
 	}
-	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun)
+	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun, str(rec, "variant"))
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
@@ -652,9 +652,13 @@ func (h *Fork) sweepRuns(ctx context.Context) {
 	}
 }
 
-// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer.
-func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool) forkOut {
+// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. variant is its parent's:
+// the fork is a device of the same type, since the copied data may hold what the app laid out for that screen.
+func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool, variant string) forkOut {
 	up := map[string]any{"app": app}
+	if kind := status.NamedDeviceType(variant); kind != "" {
+		up["device_type"] = kind
+	}
 	if ofRun {
 		up["minutes"] = forkRunMinutes
 	}
