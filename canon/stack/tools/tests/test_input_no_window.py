@@ -109,8 +109,11 @@ class InputNoWindowTest(unittest.TestCase):
 
     def test_a_test_that_holds_its_finger_is_named(self) -> None:
         with self.assertRaises(fl.Fail) as e:
-            self.send("finger-down", "finger-down")
+            self.send("finger-down")
         self.assertEqual(e.exception.kind, "busy")
+        self.assertFalse(
+            (self.fr / "frostline-input-plan-2.bin").exists()
+        )  # the phone waited 3 s: no second wait
         self.assertIn("a UI test holds its finger", str(e.exception))
         with mock.patch.object(fl, "plan_text_keys", lambda keys: keys):
             with self.assertRaises(fl.Fail) as e:

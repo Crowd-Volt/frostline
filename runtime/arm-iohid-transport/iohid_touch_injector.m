@@ -834,17 +834,20 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
 /* A UI test's finger and a finger of ours are one finger to UIKit (both carry index 2). A touch that starts while the test's finger is
  * down is therefore no new touch: it was sent, and nobody felt it (MEASURED beside a test that taps without a pause: 8 of 69, all of
  * them 5 to 48 ms after the test's own touch-down). So it waits until the test lifts its finger: 0, or EBUSY when that takes longer
- * than a tap. A finger that has been down for half a minute was left there by a test that ended: ours lifts it, as before. */
+ * than a tap. The time is counted by the clock and by the sleeps, whichever ends first: on a busy machine a sleep of 2 ms takes longer, and
+ * the sender gives up after 10 s; a frame-step take holds the clock. A finger that has been down for half a minute was left there by a
+ * test that ended: ours lifts it, as before. */
 enum { SYNTH_FINGER_WAIT_MS = 3000, SYNTH_FINGER_LEFT_S = 30 };
 static int wait_for_test_finger(void) {
     mach_timebase_info_data_t tb={0};mach_timebase_info(&tb);
+    uint64_t began=mach_absolute_time();
     for(int waited=0;;waited+=2) {
         pthread_mutex_lock(&decoded_input_lock);
         double down=synth_touching?(double)(mach_absolute_time()-synth_touching_since)*tb.numer/tb.denom/1e9:-1;
         if(down>=SYNTH_FINGER_LEFT_S){synth_touching=NO;synth_touching_since=0;synth_multi=NO;memset(synth_finger,0,sizeof(synth_finger));}
         pthread_mutex_unlock(&decoded_input_lock);
         if(down<0||down>=SYNTH_FINGER_LEFT_S)return 0;
-        if(waited>=SYNTH_FINGER_WAIT_MS)return EBUSY;
+        if(waited>=SYNTH_FINGER_WAIT_MS||(double)(mach_absolute_time()-began)*tb.numer/tb.denom/1e6>=SYNTH_FINGER_WAIT_MS)return EBUSY;
         usleep(2000);
     }
 }

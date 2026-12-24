@@ -18,6 +18,7 @@ typedef int BOOL;
 enum { NO, YES };
 typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
 static uint64_t clock_ticks, lift_at;   /* 24 MHz, as on the machine: a tick is 125/3 ns */
+double slow = 1;   /* how much longer than asked a sleep takes; 0: a take holds the clock */
 static void mach_timebase_info(mach_timebase_info_data_t *t) { t->numer = 125; t->denom = 3; }
 static uint64_t mach_absolute_time(void) { return clock_ticks; }
 static pthread_mutex_t decoded_input_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -26,7 +27,7 @@ static BOOL synth_multi, synth_touching;
 static uint64_t synth_touching_since;
 static void usleep(unsigned us) {
     if (pthread_mutex_trylock(&decoded_input_lock)) __builtin_trap();   /* it never sleeps with the test's lock */
-    clock_ticks += us * 24ull;
+    clock_ticks += (uint64_t)(us * 24 * slow);
     if (lift_at && clock_ticks >= lift_at) { synth_touching = NO; synth_touching_since = 0; }
     pthread_mutex_unlock(&decoded_input_lock);
 }
@@ -78,6 +79,16 @@ class TestFingerTest(unittest.TestCase):
         self.assertTrue(3.0 <= took <= 3.1, took)
         self.assertTrue(self.c.still_down())
 
+    def test_three_seconds_are_three_on_a_busy_machine_and_under_a_held_clock(self):
+        slow = ctypes.c_double.in_dll(self.c, 'slow')
+        self.addCleanup(setattr, slow, 'value', 1)
+        slow.value = 5   # each sleep of 2 ms takes 10: counted by sleeps alone it was 15 s, and the sender gives up after 10
+        rc, took = self.waits(0.5, 0)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(3.0 <= took <= 3.1, took)
+        slow.value = 0
+        self.assertNotEqual(self.waits(0.5, 0)[0], 0)   # it comes back
+
     def test_a_finger_left_behind_by_a_test_that_ended_is_given_up(self):
         self.assertEqual(self.waits(31, 0), (0, 0.0))
         self.assertFalse(self.c.still_down())
@@ -90,6 +101,8 @@ class TestFingerTest(unittest.TestCase):
         self.assertIn('if (error == PLAN_FINGER_DOWN) { write_result(index, "finger-down", EBUSY); continue; }', self.text)
         decoded = self.text[self.text.index('int cv_iohid_touch_injector_dispatch_decoded('):self.text.index('enum { SYNTH_FINGER_WAIT_MS')]
         self.assertIn('if(!synth_touching)synth_touching_since=0;else if(!synth_touching_since)synth_touching_since=ticks;', decoded)
+        for noted in ('if(!error&&type==11)synth_touching=phase!=2;', 'synth_touching=synth_multi;'):   # one finger, and several
+            self.assertEqual(decoded.count(noted), 1)
 
 
 if __name__ == '__main__':

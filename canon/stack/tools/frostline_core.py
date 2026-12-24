@@ -1688,7 +1688,7 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
             if pinned_frames is not None and not (type(value.get('status')) is str and 0 < len(value['status']) <= 64):
                 raise Fail('device-failed', 'the injector result for plan %d has no usable status' % n, plan=n)
             prune_mailbox(fr, 'plan', n, ident)
-            if value.get('status') == 'done' or attempt == 2 or not retry:
+            if value.get('status') in ('done', 'finger-down') or attempt == 2 or not retry:   # finger-down: the phone has waited already
                 why = _nothing_took_it(value.get('status'), n) if retry else None   # without: the caller sends a text in pieces and says how much arrived
                 if why:
                     raise why
