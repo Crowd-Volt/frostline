@@ -1624,7 +1624,7 @@ def _control_stopping(cancelled):
         raise Fail('no-session', 'the device control server is stopping; nothing was sent')
 
 
-def _nothing_took_it(status, n) -> Fail | None:
+def _nothing_took_it(status: str | None, n: int) -> Fail | None:
     """why nothing of plan N was sent, from the injector's answer (iohid_touch_injector.m); None when it was sent"""
     if status == 'no-window':   # nothing on the screen could take it
         return Fail('device-failed', 'nothing took the input: the window it was for is not on the screen', plan=n,
