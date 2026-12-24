@@ -456,14 +456,16 @@ static BOOL ax_runtime_lazy_tree(NSString *argument) {
  * waits for) is reported after it (FrostlineAXStarted), so nothing after ready meets the loads (ui_observer.m).
  * MEASURED, same lab and arms: first_ui 5.76-5.80 s, first tap 0.51-0.59 s (one device); eight at once 1.17-3.22 s (seeded
  * launch 1.24-2.72, lazy 6.33-10.33), `up` 3-4 s shorter. A tree read that comes first runs the lazy start itself, as before; it
- * waits on dyld for an open in progress. Not in the hosted tree build (no ui-ready there): those stay lazy. */
+ * waits on dyld for an open in progress. Not in the hosted tree build (no ui-ready there): those stay lazy.
+ * An app whose own screen is to be read before ui-ready (ui_observer.m fl_own_screen) asks earlier, with FrostlineAXWanted: the
+ * same start, once, whichever comes first. */
 static void ax_runtime_after_first_frame(void) {
     if (!ax_runtime || ![ax_runtime[@"mode"] isEqual:@"lazy"] || ![ax_runtime[@"lazy_bundles"] boolValue]) return;
-    __block id token = [[NSNotificationCenter defaultCenter] addObserverForName:@"FrostlineUIReady" object:nil queue:nil
-                                                                      usingBlock:^(NSNotification *note) {
-        [[NSNotificationCenter defaultCenter] removeObserver:token];
-        token = nil;
-        if ([note.object isKindOfClass:[NSMutableDictionary class]]) ((NSMutableDictionary *)note.object)[@"wait"] = @YES;   /* ui-ready waits */
+    static int stage;   /* main queue only: 0 not asked, 1 loading, 2 started */
+    void (^begin)(NSNotification *) = ^(NSNotification *note) {
+        if (stage < 2 && [note.object isKindOfClass:[NSMutableDictionary class]]) ((NSMutableDictionary *)note.object)[@"wait"] = @YES;   /* ui-ready waits */
+        if (stage) return;
+        stage = 1;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             static const char *const roots[] = {"/System/Library/AccessibilityBundles/AccessibilitySettingsLoader.bundle/AccessibilitySettingsLoader",
                                                 "/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit"};
@@ -476,10 +478,13 @@ static void ax_runtime_after_first_frame(void) {
                 ax_runtime[@"prewarm_opened"] = @(opened);
                 ax_runtime[@"prewarm_ms"] = @(round(ms * 10.0) / 10.0);
                 ax_runtime_lazy_tree(@"after-first-frame");   /* no-op when a tree read started it first */
+                stage = 2;
                 [[NSNotificationCenter defaultCenter] postNotificationName:@"FrostlineAXStarted" object:nil];
             });
         });
-    }];
+    };
+    [[NSNotificationCenter defaultCenter] addObserverForName:@"FrostlineUIReady" object:nil queue:nil usingBlock:begin];
+    [[NSNotificationCenter defaultCenter] addObserverForName:@"FrostlineAXWanted" object:nil queue:nil usingBlock:begin];
 }
 
 /* np1 tab ids: SwiftUI builds its accessibility graph for a hosting view only once an accessibility client asks that view, and

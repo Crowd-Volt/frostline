@@ -1123,9 +1123,13 @@ static double fl_deferred_last_walk;
  * none in any window it shows (the key window may be another one), something labelled on the screen and both so for FL_OWN_SCREEN_S,
  * the app's own screen is what there is to see. An app that ships its script keeps the whole wait: its launch picture stands before
  * its root view does. So does one whose script was named before it started (fl_script_named): it asks for that script while its own
- * screen stands, and puts the root view up only once the answer is there. */
+ * screen stands, and puts the root view up only once the answer is there.
+ * A UILabel and SwiftUI's texts have a label only once the accessibility runtime runs, and that starts at ui-ready (MEASURED: an own
+ * screen of one UILabel kept the whole wait). So with no root view shown for FL_OWN_SCREEN_ASK_S the start is asked for here. */
 #define FL_OWN_SCREEN_S 2
+#define FL_OWN_SCREEN_ASK_S 1
 static double fl_own_screen_s;        /* since when the app shows a screen of its own (0 = it does not) */
+static double fl_no_stack_s;          /* since when no window shows a root view of the stack (0 = one does) */
 static int fl_script_known = -1;      /* the app ships its script, or knows which one to ask for: -1 unknown, 0 no, 1 yes */
 static int fl_stack_view(UIView *v, unsigned depth, unsigned *budget) {   /* 1 = a root view of the stack is under v, or the walk ran out before it could tell */
     if (!v) return 0;
@@ -1168,6 +1172,25 @@ static int fl_script_named(void) {
     }
     return 0;
 }
+static int fl_element_shown(id e, CGRect screen, unsigned depth, unsigned *budget) {   /* an element with a label, or a container of one */
+    if (!e || depth > 8 || !*budget) return 0;
+    (*budget)--;
+    @try {
+        if ([e isAccessibilityElement]) return [[e accessibilityLabel] length] && CGRectIntersectsRect([e accessibilityFrame], screen);
+        NSInteger n = [e accessibilityElementCount];
+        for (NSInteger k = 0; n != NSNotFound && k < n && *budget; k++) if (fl_element_shown([e accessibilityElementAtIndex:k], screen, depth + 1, budget)) return 1;
+    } @catch (NSException *x) { (void)x; }
+    return 0;
+}
+/* fl_labelled for the app's own screen: a picture is no element, so its name does not count; SwiftUI's texts are elements of the view
+ * that holds them, not views */
+static int fl_page_shown(UIView *v, CGRect screen, unsigned depth, unsigned *budget) {
+    if (!v || v.hidden || v.alpha < 0.01 || depth > 80 || !*budget) return 0;
+    (*budget)--;
+    if (v.isAccessibilityElement || strstr(class_getName(object_getClass(v)), "HostingView")) { if (fl_element_shown(v, screen, 0, budget)) return 1; }
+    for (UIView *c in v.subviews) if (fl_page_shown(c, screen, depth + 1, budget)) return 1;
+    return 0;
+}
 static int fl_own_screen(UIWindow *key, UIView *root) {
     if (fl_script_known < 0) fl_script_known = [[NSBundle mainBundle] pathForResource:@"main" ofType:@"jsbundle"] || fl_script_named();
     if (fl_script_known || atomic_load(&fl_deferred_shown)) return 0;
@@ -1175,7 +1198,15 @@ static int fl_own_screen(UIWindow *key, UIView *root) {
     if (now - fl_deferred_last_walk >= 0.15) {
         fl_deferred_last_walk = now;
         unsigned labels = 4000;
-        if (fl_stack_shown() || !fl_labelled(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;
+        int stack = fl_stack_shown();
+        if (stack) fl_no_stack_s = 0;
+        else if (!fl_no_stack_s) fl_no_stack_s = now;
+        else if (now - fl_no_stack_s >= FL_OWN_SCREEN_ASK_S) {   /* the first time it starts; each later one is nothing */
+            static int asked;
+            if (!asked++) [[NSNotificationCenter defaultCenter] postNotificationName:@"FrostlineAXWanted" object:nil];
+        }
+        if (!stack) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* a still app has no pass of its own */
+        if (stack || !fl_page_shown(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;
         else if (!fl_own_screen_s) {
             fl_own_screen_s = now;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, FL_OWN_SCREEN_S * NSEC_PER_SEC + 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* wakes the run loop to look again */
