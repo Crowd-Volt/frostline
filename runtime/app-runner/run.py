@@ -1485,6 +1485,14 @@ def standby_reset_frames(prefix, seeded):
 STANDBY_HOME_JOBS = {'securityd', 'trustd', 'containermanagerd'}
 
 
+def jobs_started_again(standby_claim, trustd):
+    """The daemons that come back when they have ended, as launchd brings them back (launcher.c, LINUX_DISPLAY_JOB_RELAUNCH_TAGS): after a clean
+    end the next lookup or message starts them. trustd is one on every phone that has it. When it finds its list of revoked certificates
+    damaged it leaves a mark and ends, with status 0, to make a new list at its next start; without that start every secure connection of
+    the phone failed from then on (MEASURED). A claim from the warm pool stops the daemons that hold the home itself."""
+    return sorted((STANDBY_HOME_JOBS | {'containermanagerd_system'} if standby_claim else set()) | ({'trustd'} if trustd else set()))
+
+
 def standby_home_handles(pid, users):
     """File descriptions, mappings and cwd in the live home of a stopped process."""
     proc = Path('/proc') / str(pid)
@@ -9168,7 +9176,7 @@ def main(config=DEFAULT_CONFIG):
                 args.launchd_job = [j for j in args.launchd_job if j not in dropped]
             record['location_services'] = {'hosted': bool(loc_keys) or args.prebuilt_record is not None, 'usage_keys': loc_keys,
                                            'rule': 'hosted only for an app that declares NSLocation*UsageDescription'}
-        relaunch_tags = sorted(STANDBY_HOME_JOBS | {'containermanagerd_system'}) if args.standby_claim else []
+        relaunch_tags = jobs_started_again(args.standby_claim, args.trustd_daemon)
         demand_tags = []   # lab 2 C16
         job_sockets = []   # lab 2 C104
         job_users = []   # lab 2 C105: tag=uid for jobs whose plist UserName is not root
