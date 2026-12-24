@@ -193,8 +193,10 @@ CACHE_BUILD_BYTES = 5_600_000_000
 def no_room(protected: Path, floor_gb: float) -> str | None:
     """Why no shared cache is made here now, or None: beside a build (5.6 GB, and 3.3 of them stay) the disk would hold less than every
     launch asks to find free, and no phone would start any more. A launch without the cache is slow; a refused one is none."""
+    # it may lie on another disk than the state (canon/docs/DEV-BOX.md, "A container")
+    own = protected / "dyld"
     try:
-        st = os.statvfs(protected)
+        st = os.statvfs(own if own.is_dir() else protected)
     except OSError:
         return None
     free = st.f_bavail * st.f_frsize

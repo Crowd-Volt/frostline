@@ -779,6 +779,26 @@ class CacheRoom(unittest.TestCase):
         self.assertIn(f"NO_ROOM = '{BB.NO_ROOM}'", runtime.read_text())
 
 
+class CacheRoomElsewhere(unittest.TestCase):
+    def test_the_disk_that_the_cache_lies_on_is_asked(self) -> None:
+        """canon/docs/DEV-BOX.md, "A container": protected/dyld on a tmpfs, the rest of the state on the disk"""
+        with tempfile.TemporaryDirectory() as d:
+            protected = Path(d)
+            free = {protected: 14.5, protected / "dyld": 16.2}
+
+            def statvfs(path: Path) -> os.statvfs_result:
+                return os.statvfs_result(
+                    (1, 1, 0, 0, int(free[Path(path)] * GB), 0, 0, 0, 0, 0)
+                )
+
+            with mock.patch.object(BB.os, "statvfs", side_effect=statvfs):
+                self.assertIn("14.5 GB are free", BB.no_room(protected, 10) or "")
+                (protected / "dyld").mkdir()
+                self.assertIsNone(BB.no_room(protected, 10))
+                free[protected], free[protected / "dyld"] = 100, 12
+                self.assertIn("12.0 GB are free", BB.no_room(protected, 10) or "")
+
+
 class WayOut(unittest.TestCase):
     """what a refused launch says on a full disk"""
 
