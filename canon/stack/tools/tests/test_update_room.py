@@ -159,14 +159,30 @@ class Room(unittest.TestCase):
             plain["need_bytes"] - BB.CACHE_BUILD_BYTES,
         )
 
+    def test_what_lies_on_another_disk_is_not_asked_of_this_one(self) -> None:
+        """canon/docs/DEV-BOX.md, "A container": protected/views and protected/dyld on a tmpfs, the rest of the state on the disk"""
+        both = self.ask(view=str(V.VIEW_BYTES))["need_bytes"]
+        (self.state / "protected/views").symlink_to("/proc")  # another file system
+        self.assertEqual(
+            self.ask(view=str(V.VIEW_BYTES))["need_bytes"], both - V.VIEW_BYTES
+        )
+        self.dyld.rmdir()
+        self.dyld.symlink_to("/proc")
+        self.assertEqual(
+            self.ask(view=str(V.VIEW_BYTES))["need_bytes"],
+            both - V.VIEW_BYTES - BB.CACHE_BUILD_BYTES,
+        )
+
     def test_a_view_of_another_kit_here_serves_when_the_same_files_make_it(
         self,
     ) -> None:
         maker = "/frostline/runtime/ui-runtime-inputs/resource_view.py\n"
+        library = "/derive/additions/files/resources/usr/lib/libA.dylib\n"
         kits = {
-            "new": "1  ./bin/a\n2  ." + maker,
-            "same": "9  ./bin/a\n2  ." + maker,
-            "other": "1  ./bin/a\n3  ." + maker,
+            "new": "1  ./bin/a\n2  ." + maker + "5  ." + library,
+            "same": "9  ./bin/a\n2  ." + maker + "5  ." + library,
+            "other": "1  ./bin/a\n3  ." + maker + "5  ." + library,
+            "library": "1  ./bin/a\n2  ." + maker + "6  ." + library,
             "old": "1  ./bin/a\n",  # a kit from before such files
         }
         with tempfile.TemporaryDirectory() as d:
@@ -204,7 +220,7 @@ class Room(unittest.TestCase):
                 return asked[0]
 
             self.assertEqual(view(), V.VIEW_BYTES, "no kit here")
-            self.assertEqual(view("other", "old"), V.VIEW_BYTES)
+            self.assertEqual(view("other", "library", "old"), V.VIEW_BYTES)
             self.assertEqual(view("other", "same"), 0)
             # its own folder, put there by an install that was cut off before the first start
             self.assertEqual(view("new", "other"), V.VIEW_BYTES)

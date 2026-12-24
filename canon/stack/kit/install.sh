@@ -1554,14 +1554,15 @@ except (OSError, ValueError, AttributeError, TypeError):
 there = state
 while not os.path.exists(there) and there != "/":
     there = os.path.dirname(there)
-try:
-    apart = os.stat(top).st_dev != os.stat(state).st_dev
-except OSError:
-    apart = False
+def away(name):   # it lies on another disk than the state (canon/docs/DEV-BOX.md, "A container"), and this one carries nothing of it
+    try:
+        return os.stat(state + "/protected/" + name).st_dev != os.stat(state).st_dev
+    except OSError:
+        return False
 known = any(os.path.isdir(top + "/" + k) for k in keys)
-if apart or known:
+if known or away("dyld"):
     cache = 0
-if known:   # a cache is built on the kit s own view
+if known or away("views"):   # a cache is built on the kit s own view
     view = 0
 v = os.statvfs(there)
 free, launch = v.f_bavail * v.f_frsize, int(floor * 1e9) + 500_000_000   # and what the first launch writes beside it
@@ -1596,15 +1597,16 @@ kit_room() {   # kit_room KIT_DIR_OR_TAR: ROOM_PY's answer
   as_owner python3 -I -c "$ROOM_PY" "$STATE" "${id%% *}" "$size" "$FLOOR_SAID" "$(kit_number "$PREFIX" frostline_config.py LAUNCH_FLOOR_GB)" \
     "$(kit_number "$1" frostline_config.py LAUNCH_FLOOR_GB)" "$cache" "$copies" "$view"
 }
-# view_here KIT_DIR_OR_TAR: another kit on this machine has the same files that make a view, so its view serves both. A view depends on a little
-# more (what this machine derived from iOS); then one is built after all, as it was before the update asked for it.
+# view_here KIT_DIR_OR_TAR: another kit on this machine has the same files that make a view, so its view serves both: the programs that build it and
+# the libraries that go into it (derive/additions*; the view's key holds their receipt). A view depends on a little more (what this machine derived
+# from iOS); then one is built after all, as it was before the update asked for it.
 view_here() {
-  local all mine other
+  local all mine other makes='/(ui-runtime-inputs|derive)/'
   if [ -d "$1" ]; then all=$(cat -- "$1/KIT-MANIFEST.sha256" 2>/dev/null); else all=$(tar -xOf "$1" ./KIT-MANIFEST.sha256 2>/dev/null); fi
-  mine=$(grep -F '/ui-runtime-inputs/' <<< "$all") || return 1
+  mine=$(grep -E "$makes" <<< "$all") || return 1
   for other in "$PREFIX" "$KITS"/*/; do
     [ "$(cat -- "$other/KIT-MANIFEST.sha256" 2>/dev/null)" != "$all" ] || continue   # this kit, put here by an install that was cut off
-    [ "$(grep -F '/ui-runtime-inputs/' "$other/KIT-MANIFEST.sha256" 2>/dev/null)" != "$mine" ] || return 0
+    [ "$(grep -E "$makes" "$other/KIT-MANIFEST.sha256" 2>/dev/null)" != "$mine" ] || return 0
   done
   return 1
 }
