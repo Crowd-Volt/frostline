@@ -25,6 +25,7 @@ os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-own-process-"))
 sys.argv = ["frostline"]
 import frostline_client_main  # noqa: E402
 import frostline_core as F  # noqa: E402
+import frostline_forward as FWD  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 
 KEY = "made-up-key-of-one-private-device"
@@ -90,7 +91,8 @@ class OwnProcess(unittest.TestCase):
 
     def cli(self, device: str | None, *words: str, key: str = "", **env: str) -> str:
         """what `frostline --device DEVICE WORDS` says up to the point where it starts to work, "reached" when it gets there"""
-        out = io.StringIO()
+        said = io.BytesIO()
+        out = io.TextIOWrapper(said, errors="replace", write_through=True)
         stop = (
             mock.patch.object(F, "_parse_dispatch", reached),
             mock.patch.object(os, "execv", reached),
@@ -112,9 +114,9 @@ class OwnProcess(unittest.TestCase):
                 F.main()
             except Reached:
                 return "reached"
-            except SystemExit:
-                pass
-        return out.getvalue()
+            except SystemExit as over:
+                self.code = over.code
+        return said.getvalue().decode(errors="surrogateescape")
 
     def test_every_command_asks_for_the_key_or_says_why_not(self) -> None:
         handed = handed_over()
@@ -131,6 +133,17 @@ class OwnProcess(unittest.TestCase):
                 for device, key in (("hush-1", str(self.key)), ("d2", ""), (None, "")):
                     self.assertNotIn("is private:", self.cli(device, *words, key=key))
         self.assertEqual(set(F.KEY_FREE) - set(handed), set(), "no such command")
+
+    def test_the_end_of_a_forward_is_refused_in_a_frame(self) -> None:
+        """whoever started it reads frames alone: a line of JSON was a broken channel to `net forward`, and it named an old kit as the reason"""
+        words = ("_forward-agent", "--id", "8091", "--port", "8091")
+        said = self.cli("hush-1", *words).encode(errors="surrogateescape")
+        kind, _, no = FWD.Mux(io.BytesIO(said), None).recv() or (None, 0, b"{}")
+        answer = json.loads(no)
+        self.assertEqual((kind, self.code), (FWD.BYE, 2))
+        self.assertEqual((answer["ok"], answer["error"]), (False, "permission"))
+        self.assertIn("device hush-1 is private: only a call", answer["message"])
+        self.assertIn("FROSTLINE_DEVICE_KEY=FILE", answer["next"])
 
     def test_who_was_let_through_is_not_asked_again(self) -> None:
         """a step the core runs, a child of a command that runs, and a command that the core serves (the key may be on another machine)"""

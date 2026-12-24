@@ -3130,10 +3130,15 @@ def _ask_key(argv: Sequence[str]) -> None:
         return
     if verb in json.loads(Path(__file__).with_name('core-dispatch.json').read_text(encoding='utf-8'))['verbs']:
         return   # the core asked before it handed this here
-    emit({'ok': False, 'cmd': verb or 'overview', 'error': 'permission', 'refused_by': 'private',
+    no = {'ok': False, 'cmd': verb or 'overview', 'error': 'permission', 'refused_by': 'private',
           'message': f'device {DEVICE} is private: only a call with its key reaches it',
           'next': "FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with; without the key only its saved data "
-                  f'can be thrown away: frostline --device {DEVICE} state clear --all --private'})
+                  f'can be thrown away: frostline --device {DEVICE} state clear --all --private'}
+    if verb == '_forward-agent':   # its answers are frames, and so is this one: whoever started it reads the reason there
+        import frostline_forward as FWD
+        FWD.Mux(sys.stdin.buffer, sys.stdout.buffer).send(FWD.BYE, 0, no)
+    else:
+        emit(no)
     sys.exit(EXIT['permission'])
 
 
