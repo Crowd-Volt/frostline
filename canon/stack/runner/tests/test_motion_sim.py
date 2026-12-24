@@ -195,11 +195,16 @@ class Wiring(unittest.TestCase):
         # the app under a UI test has this file in FrostlineHostedTree.dylib: the route stands there too
         self.assertLess(ti.rindex('#if !FROSTLINE_HOSTED_TREE', 0, at), ti.rindex('#endif', 0, at))
         self.assertIn('fl_motion_command(argument, result);', ti[at:at + 300])
+        at = ti.index('[verb isEqualToString:@"sensor-camera"]')   # the camera's too
+        self.assertLess(ti.rindex('#if !FROSTLINE_HOSTED_TREE', 0, at), ti.rindex('#endif', 0, at))
 
     def test_linked_into_the_observer(self):
         run = RUN.read_text()
         self.assertIn("observer_o2('motion-sim-compile', 'motion_sim.m')", run)
         self.assertIn("record['motion_sim']", run)
+        # the second library is built as WhoseProcess builds its program: else Apple's view services and the extensions, which inherit
+        # the started app's name, would have the sensors too
+        self.assertRegex(run, r"'motion_sim\.m': \[[^\]]*'-DFROSTLINE_HOSTED_TREE=1'\]")
 
 
 if __name__ == '__main__':

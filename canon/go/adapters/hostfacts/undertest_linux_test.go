@@ -60,6 +60,21 @@ func TestNoAppUnderTestIsSaid(t *testing.T) {
 	}
 }
 
+// A test ends its app and starts it again: the last one started is asked, by its number and not by the order of the names, and never
+// another app whose name ends the same.
+func TestTheAppUnderTestThatStartedLastIsAsked(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	mailbox.Alive = func(int) bool { return true }
+	for _, pid := range []int{150, 200, 30} {
+		announce(t, folder, pid, "/x/"+targetApp)
+	}
+	announce(t, folder, 900, "/x/My"+targetApp)
+	defer observer(t, folder, "frostline-hosted-200-text-cmd-", func(string, string) string { return `{"status":"ok"}` })()
+	if _, err := hostfacts.AskApp(context.Background(), mailbox, targetApp, "shake", "", 10*time.Second, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAnAppUnderTestThatDoesNotAnswerIsAStall(t *testing.T) {
 	mailbox, folder := newMailbox(t)
 	announce(t, folder, os.Getpid(), "/x/"+targetApp)
