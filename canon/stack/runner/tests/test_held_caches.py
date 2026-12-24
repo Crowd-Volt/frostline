@@ -444,7 +444,7 @@ def probe_a_cache_too_big_to_empty_in_time_is_set_aside(w):
     for late in (False, True):
         fill()
         gate, tidy = threading.Event(), r.empty_set_aside
-        r.ns['empty_set_aside'] = lambda store, go=gate: (go.wait(20), tidy(store))
+        r.ns['empty_set_aside'] = lambda store, go=gate, ended=late: (go.wait(20), ended or tidy(store))
         with mock.patch.object(openat, 'empty_folder', out_of_time):
             got, dropped = start(w, r)
             assert got == {'trustd': 'held', 'GeoServices': 'held'} and [d.get('set_aside') for d in dropped] == [True], (got, dropped)
