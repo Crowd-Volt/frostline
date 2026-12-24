@@ -609,6 +609,10 @@ func (p *notedPage) first(want uint64) place {
 
 // A reader that waits to ask drops what comes at the speed of memory. It must not pass for the quickest reader there is.
 func TestAReaderThatWaitsToAskSaysNoPlace(t *testing.T) {
+	synctest.Test(t, readerThatWaitsToAskSaysNoPlace)
+}
+
+func readerThatWaitsToAskSaysNoPlace(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 77)
 	p := &notedPage{Frames: d, dir: dir, t: t, with: map[uint64]place{}}
