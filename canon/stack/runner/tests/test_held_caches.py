@@ -38,6 +38,7 @@ TRUSTD, MAPS = 'private/var/protected/trustd', 'Library/Caches/GeoServices/Resou
 DEVICE, APP = 'dn-0123abcd', 'dev1/com.a'
 RUNNER = {'KEEP_GENERATIONS', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_note_archive', 'archive_dir', '_open_archive', '_rm_contents',
           'prune_old_generations', 'carry_device_data', 'APP_GEO_CACHE', 'HELD_CACHES', 'hold_caches', 'held_cache_fault', 'drop_held_cache',
+          'SET_ASIDE', 'empty_set_aside',
           'drop_biggest_held', '_load_tool', 'restore_saved', '_cache_folder', 'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_guest_cache_refused', '_stat_at',
           '_copy_fd', '_write_all', '_sig', '_same_entry', '_cost', '_cache_use', 'app_data_restore', 'HomeFolders', 'home_rel', 'is_link_at',
           'guest_readlink', 'guest_tree', 'fl_switch'} | GUEST_HELPERS
@@ -421,6 +422,46 @@ def probe_a_kept_folder_that_is_not_sound_is_emptied(w):
         assert got['trustd'] == 'held' and [d['key'] for d in dropped] == ['trustd'] and why in dropped[0]['why'], (kind, got, dropped)
         assert set(os.listdir(w.list)) == {'private'}, kind
         assert secret.read_text() == 's'
+        ends(w)
+
+
+def probe_a_cache_too_big_to_empty_in_time_is_set_aside(w):
+    """no start waits for it, nothing of it is mounted, and it goes while the phone runs, or while the next one does"""
+    r = runner()
+    openat, aside = r.ns['_load_tool']('frostline_openat'), lambda: [n for n in os.listdir(w.store) if n.startswith(r.SET_ASIDE)]
+    real, waits, load = openat.empty_folder, [], r.ns['_load_tool']
+    r.ns['_load_tool'] = lambda name: openat if name == 'frostline_openat' else load(name)
+
+    def out_of_time(fd, seconds=float('inf')):   # the start's second is over at once; the thread has all the time
+        waits.append(seconds)
+        return real(fd, 0 if seconds < 5 else seconds)
+
+    def fill():
+        w.folders()
+        for k in range(50):
+            (w.geo / 'trustd' / str(k)).write_text('')
+        (w.geo / 'trustd/link').symlink_to('/etc')
+    for late in (False, True):
+        fill()
+        gate, tidy = threading.Event(), r.empty_set_aside
+        r.ns['empty_set_aside'] = lambda store, go=gate: (go.wait(20), tidy(store))
+        with mock.patch.object(openat, 'empty_folder', out_of_time):
+            got, dropped = start(w, r)
+            assert got == {'trustd': 'held', 'GeoServices': 'held'} and [d.get('set_aside') for d in dropped] == [True], (got, dropped)
+            assert waits == [1] and os.listdir(w.list) == ['private'] and len(aside()) == 1, (waits, os.listdir(w.list), aside())
+            (w.list / 'valid.sqlite3').write_text('fetched')   # the new folder is the one that is kept
+            assert (w.geo / 'trustd/valid.sqlite3').read_text() == 'fetched' and (w.maps / 'tiles').read_text() == 'map'
+            if late:   # the phone ended first
+                ends(w)
+                r.ns['empty_set_aside'] = tidy
+                assert start(w, r) == ({'trustd': 'held', 'GeoServices': 'held'}, []) and (w.list / 'valid.sqlite3').read_text() == 'fetched'
+            gate.set()
+            for t in threading.enumerate():
+                if t.name == 'set-aside':
+                    t.join(20)
+        assert aside() == [] and sorted(os.listdir(w.geo / 'trustd')) == ['private', 'valid.sqlite3'], (aside(), os.listdir(w.geo / 'trustd'))
+        r.ns['empty_set_aside'] = tidy
+        waits.clear()
         ends(w)
 
 

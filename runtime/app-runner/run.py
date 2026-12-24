@@ -3189,6 +3189,7 @@ DEVICE_CACHES = {'GeoServices': Path('Library/Caches/GeoServices'), 'geod': Path
 # folder below APP_GEO_CACHE, the folder in the home, and the supervisor's name for it (tools/frostline_mount.py HELD_CACHES).
 HELD_CACHES = {'trustd': (Path('trustd'), DEVICE_CACHES['trustd'], 'trustd'),
                'GeoServices': (Path('GeoServices/Resources'), DEVICE_CACHES['GeoServices'] / 'Resources', 'maps')}
+SET_ASIDE = '.cache-aside-'   # STORE/SET_ASIDE<random>: a kept cache that was not sound and too much to empty before a start (empty_set_aside)
 # cv-flake-01 / SEC-geocache: the device caches are small (valid.sqlite3 ~39 MB, geod resources ~100 MB). A single merge never
 # reads one file over DEVICE_CACHE_MAX_FILE nor copies more than DEVICE_CACHE_MAX_BYTES in total, so a guest cannot stall the
 # runner's 15 s save loop (or fill STATE) with a huge or sparse cache file; anything larger is simply left out of the cache.
@@ -3594,9 +3595,9 @@ def held_cache_fault(fd):
     return None
 
 
-def drop_held_cache(fd, key, why, dropped):
+def drop_held_cache(fd, key, why, dropped, seconds=5):
     """empty the cache folder open on FD (not what another file system holds in it: the phone's own `private`) and say so in DROPPED"""
-    freed = _load_tool('frostline_openat').empty_folder(fd, seconds=5)   # a running phone may go on making files
+    freed = _load_tool('frostline_openat').empty_folder(fd, seconds)   # a running phone may go on making files
     dropped.append({'key': key, 'why': why, 'freed_mib': freed >> 20, 'wall': round(time.time(), 1)})
 
 
@@ -3625,20 +3626,36 @@ def drop_biggest_held(users, cache_dir, dropped):
             os.close(fd)
 
 
+def empty_set_aside(store):
+    """what hold_caches set aside in STORE goes while the phone runs, after everything else that asks for a processor. What is left when the
+    phone ends goes with its next start, or with the app's data"""
+    with contextlib.suppress(OSError):
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+    for name in os.listdir(store):
+        if name.startswith(SET_ASIDE):
+            with contextlib.suppress(OSError):
+                _load_tool('frostline_openat').remove_folder(Path(store) / name)
+
+
 def hold_caches(channel, users, store, cache_dir, dropped):
     """Before a process of the phone runs: the app's kept caches of HELD_CACHES become the folders its trustd and geod use, where they
     lie on disk (CACHE_DIR in the app's STORE), not a copy in the phone's memory (MEASURED: 118 of the 152 MiB of a phone's own folder).
     The supervisor of this launch makes the mounts; it is told a cache's name and nothing else (CHANNEL, frostline_tree.ViewMounts.hold).
-    A kept folder that is not sound is emptied first (DROPPED). A saved home from before this, or a copy of one, still has the caches in
+    A kept folder that is not sound is emptied first (DROPPED). One that is not empty after a second is set aside whole and the phone gets a
+    new one: no start waits for it, and nothing of it is mounted. A saved home from before this, or a copy of one, still has the caches in
     it: they are copied out once. -> {key: 'held' | why not}; what is not held is copied in and out as before (geo_caches)."""
     out = {}
     for key, (kept, rel, ask) in HELD_CACHES.items():
-        fds = []
+        fds, place = [], Path(cache_dir).relative_to(store).parts + kept.parts
         try:
-            fd = _cache_folder(store, Path(cache_dir).relative_to(store).parts + kept.parts, fds, create=True)
+            fd = _cache_folder(store, place, fds, create=True)
             os.fchmod(fd, 0o700)   # one made before under a umask that lets the group write is not mounted as it is
             if (why := held_cache_fault(fd)) is not None:
-                drop_held_cache(fd, key, why, dropped)
+                drop_held_cache(fd, key, why, dropped, seconds=1)
+                if os.listdir(fd):
+                    os.rename(kept.name, SET_ASIDE + os.urandom(8).hex(), src_dir_fd=fds[-2], dst_dir_fd=fds[0])
+                    dropped[-1]['set_aside'] = True
+                    fd = _cache_folder(store, place, fds, create=True)
             if not set(os.listdir(fd)) - {'private'}:
                 home = next((h for h in ('home', 'home.old') if (Path(store) / h).is_dir()), None)
                 with contextlib.suppress(OSError):   # none there
@@ -3672,6 +3689,9 @@ def restore_saved(args, record, channel, prefix, users, seeded, geo_dir):
                 and fl_switch('FROSTLINE_HELD_CACHES') != '0'):
             record['held_caches'] = hold_caches(channel, users, args.app_data_store, geo_dir, record.setdefault('held_caches_dropped', []))
             held = [home for ours, (_, home, _) in HELD_CACHES.items() if record['held_caches'].get(ours) == 'held']
+            with contextlib.suppress(OSError):   # this start's, or one that an earlier phone did not finish
+                if any(name.startswith(SET_ASIDE) for name in os.listdir(args.app_data_store)):
+                    threading.Thread(target=empty_set_aside, args=(args.app_data_store,), name='set-aside', daemon=True).start()
         channel.close()
     if args.app_data_store:   # canon4.25 goal 1: after the seed is taken, so relaunch --clear-state still returns to the seed
         try:
