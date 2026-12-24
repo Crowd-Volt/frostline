@@ -23,6 +23,7 @@ func TestAStartCountsFromTheCommand(t *testing.T) {
 		age    func(pid int32) time.Duration
 		origin wire.Origin
 		want   time.Duration
+		up     time.Duration // how long the service was there when it got the call
 	}{
 		"the service came late":             {age: runs(8 * time.Second), origin: wire.OriginCLI, want: 5 * time.Second}, // asked 3 s after the call
 		"it had the call at once":           {age: runs(3 * time.Second), origin: wire.OriginCLI},
@@ -32,8 +33,10 @@ func TestAStartCountsFromTheCommand(t *testing.T) {
 		"a caller that serves others":       {age: runs(8 * time.Second), origin: wire.OriginServe},
 		"a script of an agent":              {age: runs(8 * time.Second), origin: wire.OriginCodeMode},
 		"a command that did something else": {age: runs(2 * time.Hour), origin: wire.OriginCLI},
+		"it came while the service began":   {age: runs(8 * time.Second), origin: wire.OriginCLI, up: 20 * time.Second, want: 5 * time.Second},
+		"a shell that built the app first":  {age: runs(4 * time.Minute), origin: wire.OriginCLI, up: 24 * time.Hour}, // bash -c "build && frostline up"
 	} {
-		reads := Reads{ProcessAge: c.age, Now: func() time.Time { return started.Add(3 * time.Second) }}
+		reads := Reads{ProcessAge: c.age, Born: started.Add(-c.up), Now: func() time.Time { return started.Add(3 * time.Second) }}
 		call := &service.Request{Caller: service.Caller{Principal: principal.Principal{PID: 42}, Origin: c.origin}}
 		if got := started.Sub(reads.typed(call, started)); got != c.want {
 			t.Errorf("%s: %v before the call, want %v", name, got, c.want)
@@ -58,7 +61,7 @@ func TestTheMovingLineGoesOnFromTheWait(t *testing.T) {
 	defer cancel()
 	seen, now := &screen{}, time.Unix(1_800_000_000, 0)
 	h := &Up{Runtime: &slowBoot{seen, "Preparing the device · 5 s", launcherStub{Runtime: &fake.Runtime{}, err: stepErr("busy", "Demo is already running on this device.", nil)}},
-		Reads: Reads{ProcessAge: runs(5 * time.Second), Now: func() time.Time { return now }}}
+		Reads: Reads{ProcessAge: runs(5 * time.Second), Born: now, Now: func() time.Time { return now }}}
 	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{PID: 42}, Origin: wire.OriginCLI}, Output: wire.OutputHuman,
 		TTY: wire.TTY{Stderr: true}, Stdout: io.Discard, Stderr: seen, Args: upArgs(t)}
 	if r, err := h.Handle(ctx, c); err != nil || r.Code != 4 {
@@ -75,7 +78,7 @@ func waiting() Reads {
 		}
 		return called.Add(50 * time.Second)
 	}
-	return Reads{Now: now, ProcessAge: func(pid int32) time.Duration {
+	return Reads{Now: now, Born: called, ProcessAge: func(pid int32) time.Duration {
 		if pid != 42 || asked < 2 {
 			return 0
 		}

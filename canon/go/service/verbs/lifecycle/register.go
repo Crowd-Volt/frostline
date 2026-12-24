@@ -47,6 +47,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	}
 	return &Reads{
 		ProcessAge:   age,
+		Born:         time.Now(),
 		Price:        price,
 		Load:         sample,
 		LoadNow:      now,
