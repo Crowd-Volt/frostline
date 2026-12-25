@@ -4815,8 +4815,8 @@
    "mode": 365,
    "origin": "Mesa lavapipe 25.2.8 (MIT), host ELF, built by Frostline (canon/stack/kit/build_ours.py: Ubuntu 24.04's mesa source package with its patches and runtime/lavapipe/patches) against shared LLVM 19 (host needs libllvm19 and libdrm2; the same libLLVM.so.19.1 Iridium uses)",
    "relative": "usr/lib/frostline-vulkan/libvulkan_lvp.so",
-   "sha256": "9105aeb74d16c214ab60e677d7c7e9c93c486f87dfe58d61d4e132ca682bfc9f",
-   "size": 10928664
+   "sha256": "7f1213a53aeaad747256284e97d202ef374348705cab7b06d4a857fab65422ea",
+   "size": 10928712
   },
   {
    "origin": "canon4.20 goal 5, lab 3 v42 0249 + v43 0251/0252/0254 (EXPERIMENTAL, opt-in variant indiummetal; inserted only with that token): the lavapipe driver manifest of that package, library path relative to this file",
