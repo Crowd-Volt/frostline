@@ -15,6 +15,11 @@ const (
 	defaultPrefix = "/opt/frostline"
 )
 
+// RestartCore is the command a person is told when their core has to start again. The reload belongs to it: the unit names the kit's own
+// folder, and after an update by another account of the machine this account's manager still knows the unit of the kit before. The
+// namespace service refuses that kit, and after five tries no core is left (MEASURED 12-23).
+const RestartCore = "systemctl --user daemon-reload && systemctl --user restart frostline-core.service"
+
 // Dir is the folder the front's own executable sits in, else the prefix the installer recorded in file, else the installer's
 // default prefix. On a box installed elsewhere a fixed path would name a folder the installer never checked; a recorded prefix
 // that is not absolute and clean is not taken.

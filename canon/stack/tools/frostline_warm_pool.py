@@ -17,6 +17,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import frostline_errors as ERR
+
 Record = dict[str, Any]
 
 
@@ -196,7 +198,7 @@ def _standby_lock(fl: ModuleType, dv: str, target: str | Path) -> int:
         raise fl.Fail(
             "no-session",
             f"this device has no standby (no device state at {fl.STATE})",
-            next=f"frostline {dv}up --standby   (or a normal: frostline {dv}up {target})",
+            next=f"frostline {dv}up --standby   (or a normal: frostline {dv}up {ERR.shell_word(target)})",
         ) from None
 
 
@@ -455,7 +457,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "the standby on this device is being stopped (a down asked for it first): it cannot be claimed",
                 state="stopping",
                 next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, getattr(a, "target", None) or app
+                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
                 ),
             )
         expect = getattr(a, "_pool_expect", None)
@@ -484,7 +486,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "this device has no free standby (state {})".format(s.get("state")),
                 state=s.get("state"),
                 next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, getattr(a, "target", None) or app
+                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
                 ),
             )
         run = Path(s["run"])
@@ -496,7 +498,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "this device's standby launch has ended",
                 state=s.get("state"),
                 next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, getattr(a, "target", None) or app
+                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
                 ),
             )
         launch_t = fl.phases(run / "run").get("launch-start") or s["t_up"]
@@ -557,9 +559,9 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 app_needs=want,
                 next="frostline {}up {}   (a normal launch), or a standby with this app's decisions: frostline {}up --standby {}".format(
                     dv,
-                    getattr(a, "target", None) or app,
+                    ERR.shell_word(getattr(a, "target", None) or app),
                     dv,
-                    getattr(a, "target", None) or app,
+                    ERR.shell_word(getattr(a, "target", None) or app),
                 ),
             )
         store, app_data = None, None
