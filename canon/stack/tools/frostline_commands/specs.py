@@ -778,7 +778,7 @@ GC = Command[GcArgs, Host, Result](
         "frostline gc --dry-run --older-than 24 --keep 5",
         "frostline gc --yes",
         "frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)",
-        "touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN)",
+        "touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json; FROSTLINE_GC_PIN pins for one gc)",
     ),
 )
 

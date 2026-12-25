@@ -303,8 +303,8 @@ LandscapeRight 4; PortraitUpsideDown only for an app that launched so;
 FaceUp/FaceDown keep the interface). The UI-test target is a secondary scene,
 so every scene follows; a background one (the runner) learns the device
 orientation only. `frostline device rotate ORIENTATION` publishes the same file
-through the touch injector (plan step 9). `FROSTLINE_DEVICE_ORIENTATION=0` =
-off. MEASURED: Table60 `test11AppSeesDeviceOrientation` passes (was the
+through the touch injector (plan step 9). `FROSTLINE_RUNTIME_ROTATION=0` turns
+every rotation of a running app off, this one too. MEASURED: Table60 `test11AppSeesDeviceOrientation` passes (was the
 by-design failure), Glide (LandscapeRight only) stays put, the Table60 app
 turns in all four steps of `frostline device rotate`.
 

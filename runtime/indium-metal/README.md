@@ -77,6 +77,9 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
 
 ## Switches (child environment)
 
+These are variables of the app. In front of a command each has `FROSTLINE_CHILD_ENV_` before its name:
+`FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_TRACE=1 frostline up APP`. `FROSTLINE_METAL_RULE` is read before the app starts and is typed as it is.
+
 | variable | effect |
 |---|---|
 | `FROSTLINE_INDIUM_METAL=0` | off |
