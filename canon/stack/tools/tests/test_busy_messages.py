@@ -94,6 +94,7 @@ class SoloRefusedWhileOthersRun(_Box):
         self.session('d1')
         self.session('d2', app='Maps.app')
         self.session('bgcache', app='bg.app')   # the background build is never listed
+        self.session('bgls', app='bgquiet.app')   # nor a quiet start of the kit's own
         f = self.refusal(F.busy_another_launch, 'mldr', '4242')
         self.assertIn('2 device sessions are running on this box: on d1 Settings', f.message)
         self.assertIn('on d2 Maps', f.message)
@@ -104,6 +105,12 @@ class SoloRefusedWhileOthersRun(_Box):
         self.assertEqual(f.extra['next'], 'frostline --device auto up Settings --minutes 23')
         self.assertEqual([h['device'] for h in f.extra['holders']], ['d1', 'd2'])
         self.assertNotIn('pid', f.message)
+
+    def test_the_kits_own_quiet_start_refuses_nobody(self) -> None:
+        """12-23: setup starts a second iOS once on `bgls`; a plain `up` beside it waited 21 s, and past 30 s it was refused"""
+        self.session('bgls')
+        F.busy_if_devices(evict=True)
+        F.busy_if_devices()
 
     def test_leftover_process_of_an_ended_session(self):
         s = self.session('d3', alive=False, state='failed')

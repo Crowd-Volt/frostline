@@ -125,6 +125,8 @@ class SetupTakesTurns(unittest.TestCase):
         (self.app / "Info.plist").write_text("<plist/>")
         self.events: list[str] = []
         self.lease: FakeLease | None = None
+        self.words: list[str] = []
+        self.traced: list[bool] = []
 
         def run_up(
             me: list[str], *argv: object, **kw: object
@@ -132,6 +134,10 @@ class SetupTakesTurns(unittest.TestCase):
             self.events.append(
                 f"launch held={int(self.lease is not None and self.lease.released == 0)}"
             )
+            self.words = [str(x) for x in argv]
+            env = kw["env"]
+            assert isinstance(env, dict)
+            self.traced.append("FROSTLINE_READAHEAD_TRACE" in env)
             return subprocess.CompletedProcess(
                 [str(x) for x in argv], 0, json.dumps({"ok": True}) + "\n", ""
             )
@@ -152,21 +158,61 @@ class SetupTakesTurns(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def prewarm(self, lease: FakeLease) -> dict:
+    def prewarm(self, lease: FakeLease, **asked: str) -> dict:
         self.lease = lease
         with mock.patch.object(BB, "Lease", lambda *a: lease):
             return F.cmd_prewarm(
                 argparse.Namespace(
-                    app=[str(self.app)],
-                    cache="later",
-                    order="later",
-                    variant="",
-                    cpus=None,
-                    slots=None,
-                    timeout=420,
-                    shot=None,
+                    **{
+                        "app": [str(self.app)],
+                        "cache": "later",
+                        "order": "later",
+                        "variant": "",
+                        "cpus": None,
+                        "slots": None,
+                        "timeout": 420,
+                        "shot": None,
+                    }
+                    | asked
                 )
             )
+
+    def test_the_launch_of_another_iOS_is_one_launch_and_leaves_no_record_of_its_app(
+        self,
+    ) -> None:
+        self.prewarm(FakeLease(answer={"state": "granted"}))
+        self.assertNotIn("--runtime", self.words)
+        self.assertEqual(self.traced, [True])
+        self.events.clear()
+        deferred: list[Path] = []
+        with (
+            mock.patch.object(F, "_setup_order_defer", deferred.append),
+            mock.patch.object(F, "_prewarm_order", side_effect=AssertionError),
+        ):
+            for order in ("later", "now"):
+                out = self.prewarm(
+                    FakeLease(answer={"state": "granted"}),
+                    runtime="ios-x",
+                    cache="off",
+                    order=order,
+                )
+                self.assertEqual((out["ok"], len(out["apps"])), (True, 1))
+        at = self.words.index("--runtime")
+        self.assertEqual(self.words[at + 1], "ios-x")
+        self.assertEqual((self.events, deferred), (["launch held=1"] * 2, []))
+        self.assertEqual(self.traced, [True, False, False])
+        # its device is taken: a phone of the default iOS that is up says nothing of this one
+        busy = subprocess.CompletedProcess(
+            [], 1, '{"ok": false, "error": "busy"}\n', ""
+        )
+        with (
+            mock.patch.object(F, "_run_up", lambda *_a, **_k: busy),
+            mock.patch.object(F, "_phone_of_this_kit", side_effect=AssertionError),
+        ):
+            out = self.prewarm(
+                FakeLease(answer={"state": "granted"}), runtime="ios-x", cache="off"
+            )
+        self.assertEqual((out["ok"], out["apps"][0]["error"]), (False, "busy"))
 
     def test_the_launch_holds_the_box_turn_and_gives_it_back_before_the_build(
         self,

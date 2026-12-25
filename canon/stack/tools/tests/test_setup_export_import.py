@@ -336,8 +336,9 @@ class ExportImport(unittest.TestCase):
         self.do_export()
         b = Path(self.t.name) / 'b'
         for argv in (['--import', str(self.export)], ['--import-from', str(self.export)], []):
-            # the account's state is the store, bound read-only in its namespace
-            rc, said = self.run_main(b, *argv, state='/var/lib/frostline')
+            # the account's state is the store, bound read-only in its namespace; the runtime is the one every install has
+            with mock.patch.object(S, 'DEFAULT_KEY', self.key):
+                rc, said = self.run_main(b, *argv, state='/var/lib/frostline')
             self.assertEqual(rc, 2, said)
             self.assertIn('on this installed box the iOS runtime is set up by root', said)
             self.assertIn('sudo bash /opt/frostline-kits/k/install/install.sh --yes --import FILE', said)

@@ -266,7 +266,7 @@ class DeriveOptIn(unittest.TestCase):
         self.assertNotIn('runtimes', kit.machine())
 
     @unittest.skipIf(os.geteuid() == 0, 'root writes any folder')
-    def test_an_installed_account_is_told_the_store_build(self):   # ios27 R1c e2e (lab 14): it was a PermissionError traceback
+    def test_an_installed_account_is_told_the_installers_command(self):   # ios27 R1c e2e (lab 14): it was a PermissionError traceback
         kit = Kit(self)
         self.ok(kit.derive())
         derived = kit.state / 'derived'
@@ -275,8 +275,7 @@ class DeriveOptIn(unittest.TestCase):
         r = kit.derive('--key', FAKE)
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn('Traceback', r.stderr)
-        self.assertIn('only root writes: sudo python3 -B %s/stack/tools/frostline_store.py build -- --key %s --derive, then '
-                      % (kit.home, FAKE), r.stderr)
+        self.assertIn(f'only root writes: sudo bash {kit.home}/install/install.sh --runtime {FAKE}\n', r.stderr)
         self.assertFalse((derived / 'runtimes').exists())
         self.assertIn('install/install.sh --yes', kit.derive().stderr)   # the default's is still the installer's
 

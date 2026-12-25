@@ -81,7 +81,13 @@ REACHES = {
     "_ls-prep": {"app": "none"},
     "_ocr": {"text": "none"},
     "_order-check": {"app": "none", "sid": "run", "variant": "none"},
-    "_prewarm": {"app": "none", "cpus": "none", "shot": "none", "variant": "none"},
+    "_prewarm": {
+        "app": "none",
+        "cpus": "none",
+        "runtime": "none",
+        "shot": "none",
+        "variant": "none",
+    },
     "_read-run": {"run": "run", "session": "run"},
     "_record-capture": {"argv": "none"},
     "_session": {
@@ -232,6 +238,7 @@ REACHES = {
         "import_from": "none",
         "import_image": "none",
         "import_state": "none",
+        "key": "none",
         "log": "none",
         "prewarm_app": "none",
         "prewarm_variant": "none",

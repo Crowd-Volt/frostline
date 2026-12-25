@@ -16056,6 +16056,20 @@
      "reach": "none"
     },
     {
+     "name": "runtime",
+     "flags": ["--runtime"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the setup key of an iOS beside the default one, whose own app --app is",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "timeout",
      "flags": ["--timeout"],
      "action": "store",
@@ -16216,7 +16230,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}
     ],
     "mutex": []
    }
@@ -17260,12 +17274,12 @@
      "flags": ["--key"],
      "action": "store",
      "type": "str",
-     "choices": ["ios-26.5-23F77-arm64", "ios-27.2-24B8117-arm64"],
+     "choices": null,
      "nargs": null,
      "default": null,
      "required": false,
      "help": "==SUPPRESS==",
-     "metavar": null,
+     "metavar": "VERSION",
      "const": null,
      "reach": "none"
     },

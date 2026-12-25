@@ -26,6 +26,9 @@
 #   --import FILE     take the runtime from a `frostline setup --export` file (another box's, or a CI cache's) instead of
 #                     downloading it; every file is checked against the pinned manifest again. The only way to import one on
 #                     an installed box: the runtime lives in the shared store, which only root writes
+#   --runtime VERSION  set up another iOS beside the one that every install has, for example 27.2 (`frostline setup --list` names
+#                     them): Apple's runtime into the shared store, and what a start on it needs. Nothing else is done: the kit, the
+#                     core and the phones that are up stay as they are. With --import-from: from files you got from Apple
 #   --xctest-platform DIR  your Xcode (26.6 or later, copied from a Mac: Xcode.app or its iPhoneSimulator.platform), for
 #                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
 #                     --xctest-platform DIR
@@ -78,7 +81,7 @@ KIT_PIN_SHA256=""
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
 SELF_KIT=$(realpath -- "$(dirname -- "$0")/.." 2>/dev/null || echo /nonexistent)   # the unpacked kit this installer lies in, when it lies in one
-KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; IMPORT=""; XCTEST=""; PREWARM=1; SINGLE_USE=0; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; ADD_RUNTIME=""; IMPORT=""; XCTEST=""; PREWARM=1; SINGLE_USE=0; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -92,6 +95,7 @@ while [ $# -gt 0 ]; do
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
     --import-from) IMPORT_FROM="$2"; shift ;;
+    --runtime) ADD_RUNTIME="${2:?--runtime needs a version, for example 27.2}"; shift ;;
     --import) IMPORT="$2"; shift ;;
     --xctest-platform) XCTEST="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
@@ -111,6 +115,18 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ -n "$ADD_RUNTIME" ]; then   # it does one thing, so nothing that asks for another (--uninstall, --check, --team) is passed over or set aside
+  value=0
+  for word in "${INSTALL_ARGS[@]}"; do
+    if [ "$value" = 1 ]; then value=0; continue; fi
+    case "$word" in
+      --runtime|--import-from|--user|--prefix) value=1 ;;
+      --yes|-y|--force|--no-prewarm) ;;
+      *) echo "install.sh: --runtime sets up another iOS and does nothing else, so $word cannot stand beside it (--import-from, --force, --no-prewarm, --user, --prefix and --yes can). Nothing was changed." >&2; exit 2 ;;
+    esac
+  done
+  MODE=runtime
+fi
 if [ -z "$MODE" ]; then
   if [ -t 0 ] && [ -t 1 ]; then MODE=install; ASK=1
   else echo "install.sh: pass --yes to install without a terminal (or --check to only report)" >&2; exit 2; fi
@@ -553,6 +569,33 @@ if [ "$MODE" = first-setup ]; then   # frostline update, after the installer it 
   fi
   first_setup_again
   exit 0
+fi
+# --runtime VERSION (frostline_setup.beside_command names it): `frostline setup --key VERSION` as root, in the shared store, and the derive that
+# makes its launch inputs, both by the ACTIVE kit's own tools. Then every account that has a view of the store sees the new machine.json
+# in its running namespace. No step of an install runs: no kit is unpacked, no core is held or started again, no phone is asked down.
+if [ "$MODE" = runtime ]; then
+  [ "$(id -u)" -eq 0 ] || { echo "install.sh: --runtime writes the store that every account reads: run it with sudo" >&2; exit 2; }
+  store_tool=$(readlink -f -- "$PREFIX")/stack/tools/frostline_store.py store=$(cat /etc/frostline/store 2>/dev/null) || store=""
+  [ -f "$store_tool" ] && [ -f "$store/machine.json" ] || { echo "install.sh: Frostline is not set up here yet: sudo bash install.sh --yes, then this again" >&2; exit 2; }
+  # the default iOS and a name that the kit does not know are refused by the active kit's setup, which knows both, before anything is written
+  python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import frostline_setup; sys.exit(frostline_setup.beside(sys.argv[2]))' "$(dirname -- "$store_tool")" "$ADD_RUNTIME" || exit 2
+  open_install_lock || exit 1
+  if ! flock -n "$install_lock"; then
+    holder=$(install_lock_holder)
+    printf 'install.sh: a Frostline install or update is running%s: run this again when it has ended\n' "${holder:+ ($holder)}" >&2; exit 1
+  fi
+  python3 -B "$store_tool" build --min-free-gb 10 -- --key "$ADD_RUNTIME" ${IMPORT_FROM:+--import-from "$IMPORT_FROM"} $([ "$FORCE" = 1 ] && echo --force) \
+    | awk -v later="$PREWARM" '/^[{].*[}]$/ { next } later == 1 && /^✓ iOS .* is (set up|ready)/ { skip = 1; next } skip && /^( |$)/ { next }
+      { skip = 0; print; fflush() }' || exit 1   # what to run next is said once, by the account's own setup below
+  left=0
+  for view in "$store".d/*; do   # one folder an account, by its uid (UID.own beside it: what it published)
+    uid=${view##*/}; case "$uid" in (*[!0-9]*) continue ;; esac
+    acct=$(id -nu -- "$uid" 2>/dev/null) || continue   # an account that is gone
+    python3 -B "$store_tool" attach --uid "$uid" > /dev/null || { left=1; echo "install.sh: $acct does not see it yet: run this again, or restart the machine" >&2; }
+  done
+  # its first start, as the account: what the first `up --runtime` would do otherwise. A phone that is up stays up; the setup says so then
+  if [ "$left" = 0 ] && [ "$PREWARM" = 1 ]; then as_account env FROSTLINE_OUTPUT=human /usr/local/bin/frostline setup --key "$ADD_RUNTIME" || left=1; fi
+  exit "$left"
 fi
 user_ctl() { as_account DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
 # SEC-2425-r3 MED-2 (a team box): Ubuntu's cron and at open their PAM session through common-session-noninteractive, which has no

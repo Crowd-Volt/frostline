@@ -625,8 +625,8 @@ def reserve_launch(
     up_deadline += waited  # the wait in line is not the launch's own time (the call's deadline has room for it)
     free_gb = host.preflight()
     if (
-        host.DEVICE and host.DEVICE != host.BG_DEVICE
-    ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them
+        host.DEVICE and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+    ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them (never the kit's own quiet starts)
         host_fd = os.open(host.HOST_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
         a._locks.append(host_fd)
         held = share_the_box(host, host_fd)
@@ -1123,7 +1123,7 @@ def start_supervisor(
         env["FROSTLINE_DEVICE"] = (
             host.DEVICE
         )  # lab 4 L4-0097: the supervisor, run.sh and its children act for this device
-    elif host._bg_processes():  # canon4.15: the background shared-cache build is live: share UDP/5353 with its mdnsd (run.sh)
+    elif host._bg_processes():  # canon4.15: a start of the kit's own is live: share UDP/5353 with its mdnsd (run.sh)
         env["FROSTLINE_SHARE_5353"] = "1"
     else:
         env.pop("FROSTLINE_SHARE_5353", None)
