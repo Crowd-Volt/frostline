@@ -15,16 +15,16 @@
 namespace LLVM = Iridium::DynamicLLVM;
 
 static decltype(&LLVMRunPasses) theirs;
+static unsigned removed;
 
 static LLVMErrorRef withoutLoopPasses(LLVMModuleRef module, const char* passes, LLVMTargetMachineRef machine, LLVMPassBuilderOptionsRef options) {
 	std::string list = passes;
 	const std::string ours = "fix-irreducible,loop-simplify,";
-	const size_t at = list.find(ours);
-	if (at == std::string::npos) {
-		std::fprintf(stderr, "loop-refusal: no \"%s\" in \"%s\"\n", ours.c_str(), passes);
-		std::exit(2);
+	const size_t at = list.find(ours);   // the passes run in more than one call
+	if (at != std::string::npos) {
+		list.erase(at, ours.size());
+		++removed;
 	}
-	list.erase(at, ours.size());
 	return theirs(module, list.c_str(), machine, options);
 }
 
@@ -52,5 +52,9 @@ int main(int argc, char** argv) {
 	theirs = reinterpret_cast<decltype(theirs)>(LLVM::LLVMRunPasses.pointer);
 	LLVM::LLVMRunPasses.pointer = reinterpret_cast<void*>(withoutLoopPasses);
 	translate("without");
+	if (!removed) {
+		std::fprintf(stderr, "loop-refusal: the passes were not asked for\n");
+		return 2;
+	}
 	return 0;
 }

@@ -1,10 +1,16 @@
 """The translator's own programs (test/ in the Indium tree, with the patch series), as far as nothing else on GitHub asks for what they hold:
 
 - linked-functions: a function that a pipeline links, also behind a constant that is on or off (0098, 0102), each value compared;
+- vft-values: function table entries used as values, one of them linked with a constant of its own (0107);
 - census-gaps: among others a vector read and written at the place a comparison picks (0101);
-- draw-parameters-sample-mask: 16-bit instance_id and base_instance (0101).
+- draw-parameters-sample-mask: 16-bit instance_id and base_instance (0101);
+- written-textures: which textures a kernel writes, asked of the pipeline (0104);
+- wait-until-executed: a wait for the GPU that a completed handler can make (0105); no shader of its own;
+- slow-function: a function that takes long to translate is named in the log (0106); no shader of its own.
 
 spirv-val reads every module they make: a driver may draw a module that is not valid as if nothing were wrong.
+
+constant-list.cpp is ours, not the translator's: a list of function constants that is used again for the next variant (fl_constant_list.h).
 
 And the net under the loops (0103): loop-refusal.cpp takes the passes away that keep a loop whole, and the loop must be refused then."""
 import importlib.util
@@ -43,8 +49,8 @@ class TranslatorPrograms(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         return program
 
-    def test_linked_functions_and_the_gaps_of_the_census(self) -> None:
-        names = ['linked-functions', 'census-gaps']
+    def test_the_programs_of_the_translator(self) -> None:
+        names = ['linked-functions', 'vft-values', 'census-gaps', 'written-textures', 'wait-until-executed', 'slow-function']
         done = subprocess.run(['sh', self.tree / 'test/run-air-tests.sh', *names], env=dict(os.environ, INDIUM_BUILD=str(self.tools)),
                               capture_output=True, text=True, timeout=300)
         text = done.stdout + done.stderr
@@ -53,18 +59,26 @@ class TranslatorPrograms(unittest.TestCase):
         for name in names:   # "NAME: ok pass=N fail=0 spirv-val=M"
             said = re.search(rf'^{name}: ok pass=(\d+) fail=0 spirv-val=(\d+)$', done.stdout, re.M)
             self.assertIsNotNone(said, text[-3000:])
-            self.assertTrue(int(said[1]) and int(said[2]), text[-3000:])
+            self.assertTrue(int(said[1]) and (int(said[2]) or name in ('wait-until-executed', 'slow-function')), text[-3000:])
 
     def test_a_16_bit_instance_id(self) -> None:
         source = self.tree / 'src/iridium'
         program = self.compile('draw-parameters', f'-DHOST_LLVM_LIBNAME="libLLVM.so.{LLVM}.1"', self.tree / 'test/draw-parameters-sample-mask/draw-parameters-sample-mask.cpp',
-                               source / 'spirv.cpp', source / 'dynamic-llvm.cpp', '-ldl', f'-L{output(f"llvm-config-{LLVM}", "--libdir").strip()}', f'-lLLVM-{LLVM}')
+                               source / 'spirv.cpp', source / 'dynamic-llvm.cpp', source / 'slow-function.cpp', '-ldl', f'-L{output(f"llvm-config-{LLVM}", "--libdir").strip()}', f'-lLLVM-{LLVM}')
         for name in ('base-instance', 'base-vertex', 'ushort-instance', 'sample-mask'):
             with self.subTest(name):
                 module = self.dir / f'{name}.spv'
                 for command in ([program, name, module], ['spirv-val', '--target-env', 'vulkan1.3', module]):
                     done = subprocess.run(command, capture_output=True, text=True, timeout=60)
                     self.assertEqual(done.returncode, 0, (done.stdout + done.stderr)[-2000:])
+
+    def test_constants_that_are_set_again_have_their_new_value(self) -> None:
+        library, _, _ = FLMSLC.compile_msl((HERE / 'constant-list.metal').read_text(), keep=str(self.dir / 'compile'))
+        (self.dir / 'constants.metallib').write_bytes(library)
+        program = self.compile('constant-list', HERE / 'constant-list.cpp', f'-L{self.tools}', f'-Wl,-rpath,{self.tools}', '-lindium', '-liridium', '-lpthread')
+        done = subprocess.run([program, self.dir / 'constants.metallib'], capture_output=True, text=True, timeout=120)
+        lines = done.stdout.splitlines()
+        self.assertEqual((done.returncode, [line for line in lines if not line.endswith(': right')], len(lines)), (0, [], 18), done.stdout + done.stderr[-2000:])
 
     def test_a_loop_that_a_pass_leaves_repeating_on_a_constant_is_refused(self) -> None:
         library, _, _ = FLMSLC.compile_msl((HERE / 'kernel-values.metal').read_text(), keep=str(self.dir / 'compile'))
