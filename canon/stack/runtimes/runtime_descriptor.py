@@ -46,6 +46,7 @@ ALLOWED_DYLD_MODES = frozenset({'optional', 'required', 'disabled'})
 # complete: offered and may be the default; opt-in: set up, derived and prewarmed only on request (--key), never the
 # default; partial: set up on request as data only (no derive, no launch)
 ALLOWED_STATUS = frozenset({'complete', 'opt-in', 'partial'})
+FONT_RELATIVE = 'System/Library/Fonts/Core/SFUI.ttf'   # the one file the resource view is asked for by name
 ALLOWED_PROBES = frozenset({'objc_class', 'objc_selector', 'feature_flag', 'plist_value', 'file', 'symbol', 'manual'})
 _CAP_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
@@ -585,6 +586,11 @@ def _validate_v2(d: dict, rt: dict) -> list[str]:
                 if not isinstance(tr.get('size'), int) or isinstance(tr.get('size'), bool) or tr['size'] <= 0:
                     p.append('pins.additions.trampolines.size: expected a positive int')
 
+    font = pins.get('font')
+    if font is not None and not (isinstance(font, dict) and add is not None and font.get('relative') == FONT_RELATIVE
+                                 and _is_hex64(font.get('sha256', '')) and type(font.get('size')) is int and font['size'] > 0):
+        p.append('pins.font: expected {relative: %s, sha256, size} beside pins.additions, or no field' % FONT_RELATIVE)
+
     caps = d.get('capabilities')
     if not isinstance(caps, dict):
         p.append('capabilities: expected an object')
@@ -777,6 +783,8 @@ def additions_pins() -> dict[str, dict]:
                 'trampolines_receipt_sha256': add['trampolines_receipt_sha256'],
                 'relative': tr['relative'], 'sha256': tr['sha256'], 'size': tr['size'],
             }
+            if d['pins'].get('font'):
+                out[d['runtime']['build']]['font'] = d['pins']['font']   # a runtime that brings its own (README, "pins.font")
     return out
 
 

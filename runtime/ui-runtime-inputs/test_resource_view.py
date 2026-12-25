@@ -875,6 +875,18 @@ class ResourceViewTests(unittest.TestCase):
             self.install(extra=True)
         self.assertEqual(snapshot(self.base), before)
 
+    def test_a_runtime_that_has_the_font_itself_must_have_the_very_same(self):
+        """A runtime that brings every file itself has SFUI.ttf at its place; a composed one has not."""
+        own = self.base / resource_view.RELATIVE
+        write(own, self.font_bytes)
+        r = resource_view.install(self.font, self.font_digest, self.prefix(), self.base)
+        file = Path(r['view_root']) / resource_view.RELATIVE
+        self.assertEqual((file.read_bytes(), file.is_symlink()), (self.font_bytes, False))
+        resource_view.after(r)
+        own.write_bytes(self.font_bytes + b'.')
+        with self.assertRaisesRegex(AssertionError, 'font already exists in base runtime'):
+            resource_view.install(self.font, self.font_digest, self.prefix(), self.base)
+
     def test_extra_font_copy_checks_the_open_descriptor_identity(self):
         source = self.extra_fonts / 'Helvetica.ttc'
         outside = self.work / 'same-bytes-different-font-inode'

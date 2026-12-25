@@ -50,6 +50,11 @@
         "sha256": "12da24de1e85cfe0f8661bf76c36424fa7de9d32c64f619fd641982c7e3b3ccb",
         "size": 67968
       }
+    },
+    "font": {
+      "relative": "System/Library/Fonts/Core/SFUI.ttf",
+      "sha256": "c90833e656f07657d970145962608d3f96d8ac69287ca536daab17f38d614e00",
+      "size": 7872452
     }
   },
   "capabilities": {

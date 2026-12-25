@@ -2024,7 +2024,8 @@ def xct_label(xct, label):
 
 def runtime_bound(recipe, m, key):
     """ios27 R1c: (recipe, record) of opt-in runtime KEY: machine.json runtimes[KEY] (setup --key derives it; never a partial
-    runtime), its descriptor's base layer and the kit's derive/runtimes/KEY pins. A tree with no spec there is left out.
+    runtime), its descriptor's base layer and the kit's derive/runtimes/KEY pins, or the pins of the lists made from the
+    descriptor (frostline_runtimes.own_lists). A tree with no list is left out; one that has a list and is not on this box is refused.
     A runtime that brings its own library cache says so in runtime_base.own_cache: it runs on that one, and nothing is composed."""
     if key not in (m.get('runtimes') or {}):
         raise SystemExit('frostline: the %s runtime is not set up on this box for this kit: run `frostline setup --key %s`.' % (key, key))
@@ -2035,18 +2036,22 @@ def runtime_bound(recipe, m, key):
     rt = d['runtime']
     recipe = dict(recipe, runtime_base=dict(recipe['runtime_base'], runtime_version=rt['version'], runtime_build=rt['build'],
                                             inventory_sha256=d['pins']['base_layer']['inventory_sha256']))
-    own = frostline_runtimes.loader().own_cache(d)
-    if own:
-        recipe['runtime_base']['own_cache'] = own
-    lists, derived = FL_HOME / 'derive/runtimes' / key, m['runtimes'][key]['derived']
+    own_cache = frostline_runtimes.loader().own_cache(d)
+    if own_cache:
+        recipe['runtime_base']['own_cache'] = own_cache
+    made, derived = frostline_runtimes.own_lists(d, FL_HOME), m['runtimes'][key]['derived']
+
+    def layout(name):   # the list that says what tree NAME holds, or None
+        path = FL_HOME / 'derive/runtimes' / key / name / 'layout.json'
+        return made.get(name) or (json.loads(path.read_text()) if path.is_file() else None)
     recipe['view_trees'] = [name for name in VIEW_TREES if name in derived]
-    lacks = [name for name in VIEW_TREES if name not in derived and (lists / name / 'layout.json').is_file()]
+    lacks = [name for name in VIEW_TREES if name not in derived and layout(name)]
     if lacks:   # a phone without its fonts or its ICU data would start and be wrong
         raise SystemExit('frostline: the %s runtime lacks its %s files on this box: run `frostline setup --key %s`.' % (key, lacks[0], key))
     for k, name in ADDITION_TREES:
-        layout = lists / name / 'layout.json'
-        if k in recipe and layout.is_file():
-            recipe[k] = dict(recipe[k], receipt_sha256=json.loads(layout.read_text())['receipt_sha256'])
+        listed = layout(name)
+        if k in recipe and listed:
+            recipe[k] = dict(recipe[k], receipt_sha256=listed['receipt_sha256'])
         else:
             recipe.pop(k, None)
     return recipe, m['runtimes'][key]

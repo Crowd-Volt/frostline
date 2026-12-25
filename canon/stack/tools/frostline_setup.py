@@ -2760,7 +2760,7 @@ def refresh_base_layer_custody():
     spec = importlib.util.spec_from_file_location('runtime_base_layer_refresh', launch_module)
     bl_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bl_mod)
-    mods = blc.custody_modules(bl_mod, launch_module)   # #1255 review R6: the identity the custody writer stores
+    mods = blc.custody_modules(bl_mod, launch_module, rb_path)   # #1255 review R6: the identity the custody writer stores
     try:
         rec = blc._load(cpath) if cpath.is_file() else None
     except (OSError, EOFError, ValueError, TypeError):

@@ -168,8 +168,8 @@ Every import is checked with no manifest, in every kit (`inspect_import`):
   (`pins.base_layer.inventory_sha256`, `52e92045…`). It is the digest `kit_verify` already checks on every `up`, so the
   sealed import is the runtime every kit is tested with.
 - what it cannot say: which file differs, when one does (the kit has no hash of Apple's files to compare with), and anything about
-  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 289 single file-identity hashes
-  of 51 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
+  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 290 single file-identity hashes
+  of 52 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
   it holds of Apple's.
 - the iOS 27.2 runtime pins its fingerprint too, and both kits can check and lay it down. Its libraries are no files: setup
   looks at the UUID of the library cache it brings instead. It is laid down as data, no kit starts it yet, and `setup` says so

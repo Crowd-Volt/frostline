@@ -186,6 +186,11 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
                     o.write(data)
             else:
                 copy_checked(HOME / kit_rel, p, digest)
+        elif src.startswith('kit:'):   # a list own_lists() made: a file of ours at its place in the default runtime's folder
+            copy_checked(HOME / src[4:], p, digest)
+        elif src == 'made':
+            assert hashlib.sha256(e['text'].encode()).hexdigest() == digest, 'derive: a made receipt differs from its digest'
+            p.write_text(e['text'])
         elif src == 'xcode':
             if xcode is None:
                 shutil.rmtree(tmp)
@@ -466,6 +471,7 @@ def main():
     global RUNTIME, LAYER, SPEC, TRANSFER
     recipe = json.loads((HOME / 'stack/core.json').read_text())
     pin, other = recipe['runtime_base']['inventory_sha256'], a.key is not None
+    own: dict = {}   # the lists of a runtime that brings every file of Apple's itself (frostline_runtimes.own_lists)
     if other:   # one rule for every table: this runtime's own descriptor, spec and layer, never the default's
         rd = _runtimes().loader()
         try:   # '' or any name of the default runtime is not an opt-in key
@@ -477,7 +483,8 @@ def main():
         RUNTIME, pin = desc['runtime']['cache_key'], desc['pins']['base_layer']['inventory_sha256']
         LAYER = rd.layer_path(desc)
         SPEC, TRANSFER = f'derive/runtimes/{RUNTIME}', f'derive/runtimes/{RUNTIME}/runtime-transfer'
-        if desc['status'] == 'partial' or not (HOME / SPEC).is_dir():
+        own = {} if desc['status'] == 'partial' else _runtimes().own_lists(desc, HOME)
+        if desc['status'] == 'partial' or not own and not (HOME / SPEC).is_dir():
             raise SystemExit(f"derive: this kit has no launch inputs for {desc['label']} ({desc['status']} runtime)")
     layer = CACHE / 'runtimes' / LAYER
     rec = json.loads((layer / 'receipt.json').read_text()) if (layer / 'receipt.json').is_file() else None
@@ -504,6 +511,8 @@ def main():
     if other and old_machine.get('kit_recipe_sha256') != recipe['kit']['recipe_content_sha256']:   # FU-1: by this kit
         raise SystemExit('derive: derive the default runtime first (frostline setup --derive)')
     prior, pinned = (old_machine.get('runtimes') or {}).get(RUNTIME, {}) if other else old_machine, {} if other else XCT_PINNED
+    if a.xctest_platform and own:
+        raise SystemExit(f"derive: this kit runs no XCTest on {desc['label']} yet: derive it without --xctest-platform")
     if a.xctest_platform:
         xlayout = kit_json(f'{SPEC}/additions-xct/layout.json')
         xcode = xctest_platform_files(a.xctest_platform, xlayout)
@@ -524,9 +533,9 @@ def main():
     derived = {}
     t0 = time.monotonic()
     for name in ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car', 'additions-xct'):
-        if other and not (HOME / SPEC / name / 'layout.json').is_file():
+        if name not in own if own else other and not (HOME / SPEC / name / 'layout.json').is_file():
             continue   # an opt-in runtime's spec names the trees it has
-        layout = kit_json(f'{SPEC}/{name}/layout.json')
+        layout = own.get(name) or kit_json(f'{SPEC}/{name}/layout.json')
         dest = out / name
         if name == 'additions-xct' and xct_form is None:   # lab 3 v58: a derived-form tree made by an earlier derive is kept
             od = (prior.get('derived') or {}).get(name) or {}   # FU-5: this runtime's own earlier tree
@@ -557,12 +566,13 @@ def main():
             derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **pinned.get(name, {}))
         else:
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
-    layout = kit_json(f'{SPEC}/runtime/layout.json')
-    dest = out / 'runtime'
-    linked = derive_runtime(layout, dest, root, a.force)
-    derived['runtime'] = {'path': str(dest), 'receipt_sha256': runtime_receipt(dest, linked_layout(layout, linked)),
-                          'layer_links': len(linked)}
-    derived['runtime-transfer'] = runtime_transfer(out / 'runtime-transfer')
+    if not own:   # with its own lists the sealed layer is the whole runtime: nothing is composed, and nothing was transferred
+        layout = kit_json(f'{SPEC}/runtime/layout.json')
+        dest = out / 'runtime'
+        linked = derive_runtime(layout, dest, root, a.force)
+        derived['runtime'] = {'path': str(dest), 'receipt_sha256': runtime_receipt(dest, linked_layout(layout, linked)),
+                              'layer_links': len(linked)}
+        derived['runtime-transfer'] = runtime_transfer(out / 'runtime-transfer')
     # the pinned DNS-SD upstream source
     up = recipe['dns_upstream']
     arch = CACHE / 'upstream' / ('mDNSResponder-%s.tar.gz' % up['commit'])
