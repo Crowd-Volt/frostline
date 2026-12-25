@@ -193,6 +193,15 @@ class DeriveOptIn(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse((kit.state / 'machine.json').exists())
 
+    def test_the_dns_source_is_named_by_a_commit(self):   # its name is part of a file's: no path of its own
+        for name in ('../../../elsewhere', '', 'c0ffee', 'g' * 40):
+            kit = Kit(self)
+            kit.recipe['dns_upstream']['commit'] = name
+            kit.save_recipe()
+            r = kit.derive()
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn('the DNS-SD source names no commit', r.stderr, name)
+
     def test_no_key_names_the_default_runtime(self):   # FU-1: '', the setup key and the descriptor key of the default
         kit = Kit(self)
         self.ok(kit.derive())
