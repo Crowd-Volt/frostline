@@ -49,6 +49,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addLoad(ctx, res)
 	h.addPool(res, c.Env)
 	h.addRelease(ctx, res)
+	h.addCutInstall(res)
 	h.addServe(res)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
@@ -177,14 +178,14 @@ func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
 	switch {
 	case err != nil:
 		row = map[string]any{"name": "release", "status": "warn", "saw": "kit metadata unreadable, so not known to be a release: " + err.Error(),
-			"fix": "install the kit again (frostline update)"}
+			"fix": "install the kit again (frostline update --from KIT.tar --sha256 HEX, or the install line)"}
 	case mark.NotARelease != nil:
 		res["not_a_release"] = *mark.NotARelease
 		row = map[string]any{"name": "release", "status": "warn", "saw": "NOT A RELEASE: " + *mark.NotARelease,
 			"fix": "a contributor's kit: install a release kit for release work"}
 	case mark.Unmarked:
 		row = map[string]any{"name": "release", "status": "warn", "saw": "the kit has no release mark in its content (stack/KIT-RELEASE.json): " +
-			"made before it, so its release rests on KIT-VERSION.json alone", "fix": "update to a newer kit (frostline update)"}
+			"made before it, so its release rests on KIT-VERSION.json alone", "fix": "update to a newer kit (frostline update; a person decides this)"}
 	case mark.ReleaseClaim != "":
 		res["release_claim"] = mark.ReleaseClaim
 		row = map[string]any{"name": "release", "status": "ok", "saw": mark.Release + ": " + render.ClaimShown(mark.ReleaseClaim), "fix": nil}
@@ -194,6 +195,23 @@ func (h *Doctor) addRelease(ctx context.Context, res map[string]any) {
 	checks, _ := res["checks"].([]any)
 	res["checks"] = append(checks, row)
 	if row["status"] == "warn" && res["status"] == "ok" {
+		res["status"] = "warn"
+	}
+}
+
+// addCutInstall warns when the last install did not finish (an agent's time limit, a power cut, a step that failed): the kit may be in and its
+// phones start all the same, while its self-test, its views or the removal of older caches never ran.
+func (h *Doctor) addCutInstall(res map[string]any) {
+	if h.CutInstall == nil {
+		return
+	}
+	saw, fix := h.CutInstall()
+	if saw == "" {
+		return
+	}
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, map[string]any{"name": "last install", "status": "warn", "saw": saw, "fix": fix})
+	if res["status"] == "ok" {
 		res["status"] = "warn"
 	}
 }

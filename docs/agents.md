@@ -97,7 +97,7 @@ The same script runs without an agent:
 frostline run first.ts          # the script above, saved as first.ts
 ```
 
-Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it). `frostline help --json` describes every verb, option, exit code and example.
+Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it; one that says a person decides, or to ask a person, is for them: do not run it unasked). `frostline help --json` describes every verb, option, exit code and example.
 
 ## Reference
 

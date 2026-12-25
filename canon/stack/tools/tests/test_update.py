@@ -8,10 +8,15 @@ FROSTLINE_HOME/STATE so the update helpers run without the iOS runtime or a live
 """
 
 from _scratch import scratch_dir
+import contextlib
+import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -352,6 +357,39 @@ class DeviceUpRefusal(unittest.TestCase):
             FU.current_piece = orig
 
 
+class KilledCopies(unittest.TestCase):
+    def test_only_a_killed_updates_copy_goes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            made = {}
+            for name in (
+                "killed01",
+                "young001",
+                "running1",
+                "linked01",
+                "too-long-a-name",
+            ):
+                made[name] = Path(folder, "frostline-update-" + name)
+                if name == "linked01":
+                    Path(folder, "elsewhere").mkdir()
+                    made[name].symlink_to(Path(folder, "elsewhere"))
+                else:
+                    made[name].mkdir()
+                    (made[name] / "kit.tar").write_bytes(b"x")
+                if name != "young001":
+                    os.utime(made[name], (1, 1))
+            running = os.open(made["running1"], os.O_RDONLY)
+            self.addCleanup(os.close, running)
+            fcntl.flock(running, fcntl.LOCK_SH)
+            with unittest.mock.patch.object(FU.os, "geteuid", lambda: os.getuid() + 1):
+                FU.killed_copies_go(folder)
+            self.assertTrue(made["killed01"].is_dir())  # another account's
+            FU.killed_copies_go(folder)
+            left = [name for name, path in made.items() if path.exists()]
+            self.assertEqual(
+                left, ["young001", "running1", "linked01", "too-long-a-name"]
+            )
+
+
 class AtomicSwitch(unittest.TestCase):
     def test_first_switch_points_prev_at_the_old_home(self):
         kit, _ = make_kit("4.30")
@@ -619,6 +657,364 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         base.update(kw)
         return FU.installed_update(FU.argparse.Namespace(**base), self.home)
 
+    def release(self, version: str, have: str | None) -> None:
+        """a release VERSION on disk, signed by a key of the test, for the get.sh of the active kit, which is release HAVE (None: none)"""
+        key, rel, bin_ = self.top / "key.pem", self.top / "rel", self.top / "bin"
+        for folder in (rel, bin_):
+            folder.mkdir(exist_ok=True)
+        openssl = ["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt"]
+        subprocess.run(
+            [*openssl, "ec_paramgen_curve:P-256", "-out", str(key)],
+            check=True,
+            capture_output=True,
+        )
+        pub = subprocess.run(
+            ["openssl", "pkey", "-in", str(key), "-pubout"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        get = (Path(__file__).resolve().parents[4] / "get.sh").read_text()
+        (self.active / FU.GET).write_text(
+            re.sub(
+                r"^RELEASE_KEY='[^']*'$",
+                f"RELEASE_KEY='{pub}'",
+                get,
+                count=1,
+                flags=re.M,
+            )
+        )
+        kit = Path(self.guardless_target()).read_bytes()
+        self.kit_sha = hashlib.sha256(kit).hexdigest()
+        (rel / f"frostline-kit-canon{version}.tar").write_bytes(kit)
+        (rel / "SHA256SUMS").write_text(
+            f"{'0' * 64}  install-canon{version}.sh\n{self.kit_sha}  frostline-kit-canon{version}.tar\n"
+        )
+        sign = ["openssl", "dgst", "-sha256", "-sign", str(key), "-out"]
+        subprocess.run(
+            [*sign, str(rel / "SHA256SUMS.sig"), str(rel / "SHA256SUMS")],
+            check=True,
+            capture_output=True,
+        )
+        for name, body in (
+            ("uname", '[ "$1" = -m ] && echo aarch64 || echo Linux'),
+            ("sudo", "exit 9"),
+            ("frostline", f'echo \'{{"version": "{have}"}}\''),
+        ):
+            (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
+            (bin_ / name).chmod(0o755)
+        (self.active / "stack/KIT-FILES.json").write_text(
+            json.dumps({"release": have and "canon" + have, "content_sha256": "b" * 64})
+        )
+        self.enterContext(
+            unittest.mock.patch.dict(
+                os.environ,
+                PATH=f"{bin_}:{os.environ['PATH']}",
+                FROSTLINE_RELEASE_URL=rel.as_uri(),
+            )
+        )
+
+    def said(self, **kw: object) -> tuple[object, str]:
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            try:
+                return self.update(**kw), said.getvalue()
+            except FU.UpdateError as e:
+                return e, said.getvalue()
+
+    def bare(self, version: str, have: str | None) -> tuple[object, str]:
+        self.release(version, have)
+        return self.said(yes=True)
+
+    def test_update_alone_installs_the_newest_release(self) -> None:
+        log = self.answer(0)
+        out, said = self.bare("4.38.50", "4.38.49")
+        assert isinstance(out, dict), out
+        self.assertTrue(out["ok"])
+        self.assertRegex(
+            said,
+            r"^frostline update: a release, kit 4\.38\.50 \(this box has 4\.38\.49, \d+ MB to download\)\n",
+        )
+        self.assertEqual(len(self.handed), 1)
+        self.assertEqual(self.handed[0][:3], ["sh", "-c", FU.PINNED_RUN])
+        self.assertIn(self.kit_sha, self.handed[0])
+        self.assertEqual(
+            len(log.read_text().splitlines()), 2
+        )  # before, and after the download
+
+    def test_update_alone_finishes_an_install_that_stopped_after_its_switch(
+        self,
+    ) -> None:
+        """12-23: the kit was switched, then the installer stopped; the same command said "already on the newest release" and left it so"""
+        log = self.answer(0)
+        self.release("4.38.50", "4.38.50")
+        kits = Path(str(self.home) + "-kits")
+        active, before = os.path.realpath(self.home), os.path.realpath(kits / "prev")
+        mark = {
+            "from": os.path.basename(before),
+            "to": os.path.basename(active),
+            "by": os.path.basename(active),
+            "runs": str(kits / "gone"),
+        }
+
+        def cut(**changed: str) -> None:
+            (kits / FU.UNFINISHED).write_text(json.dumps(mark | changed))
+
+        cut()
+        # it stops every account's phones, so it is asked as a newer release is
+        out, _ = self.said()
+        self.assertIsInstance(out, FU.UpdateError)
+        self.assertRegex(str(out), "^the last install of .* did not finish")
+        self.assertIn("a person decides this", str(out))
+        self.assertEqual((self.handed, log.exists()), ([], False))
+        out, said = self.said(yes=True)
+        assert isinstance(out, dict), out
+        self.assertIn("did not finish", said)
+        self.assertNotIn("Downloading", said)
+        self.assertTrue(FU.words(out)[0].startswith("Finished the last install of "))
+        folder = ["bash", f"{active}/install/install.sh", "--yes", "--kit", active]
+        self.assertEqual(self.handed[0][:5], folder)
+        self.assertIn("--keep-prev", self.handed[0])
+        self.assertEqual(len(log.read_text().splitlines()), 1)  # the devices-up check
+        self.assertNotIn("--no-prewarm", self.handed[0])
+        self.said(yes=True, no_warm=True)
+        self.assertIn("--no-prewarm", self.handed[1])
+        # one that fails says so, and never that all is well
+        with unittest.mock.patch.object(FU, "_root", lambda *_: 1):
+            out, _ = self.said(yes=True)
+        self.assertIn("the kit installer failed", str(out))
+        # at work, of other kits, or none: the kit is the newest, and nothing is changed
+        self.handed.clear()
+        for change in ({"runs": str(kits)}, {"from": "x", "to": "y"}, None):
+            (kits / FU.UNFINISHED).unlink()
+            if change:
+                cut(**change)
+            out, _ = self.said(yes=True)
+            assert isinstance(out, dict), out
+            self.assertTrue(out["unchanged"], change)
+            (kits / FU.UNFINISHED).touch()
+        self.assertEqual(self.handed, [])
+
+    def test_update_alone_changes_nothing_off_a_terminal_without_yes(self) -> None:
+        """many of our answers name `frostline update` as the next step, and an agent that follows one moves the machine for everybody"""
+        log = self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        out, said = self.said()
+        assert isinstance(out, FU.UpdateError), out
+        self.assertRegex(
+            str(out),
+            r"^there is a release, kit 4\.38\.50 \(this box has 4\.38\.49, \d+ MB to download\)\. It changes the kit of the whole machine, "
+            r"for every account on it, and every device has to be down\. Nothing was changed: a person decides this$",
+        )
+        # an agent runs a `next` that begins with a command
+        self.assertEqual(
+            out.next,
+            "ask the person whose machine this is; after their yes: frostline update --yes",
+        )
+        self.assertEqual((said, self.handed, log.exists()), ("", [], False))
+        self.release("4.38.49", "4.38.49")  # nothing to decide
+        out, _ = self.said()
+        assert isinstance(out, dict), out
+        self.assertTrue(out["unchanged"])
+
+    def test_a_download_that_is_ended_leaves_nothing_and_ends(self) -> None:
+        """an agent's time limit sends SIGTERM to `frostline update` alone: the folder stayed, and curl went on into it. A terminal that
+        closes sends SIGHUP, which get.sh no longer hears by itself; under nohup nothing ends."""
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        curl, began = self.top / "bin/curl", self.top / "began"
+        curl.write_text(
+            '#!/bin/bash\nfor a in "$@"; do case $a in *.tar.part) echo "$$ $FROSTLINE_DIR" > '
+            f'"{began}.new"; mv "{began}.new" "{began}"; exec sleep 100;; esac; done\n'
+            'exec /usr/bin/curl "$@"\n'
+        )
+        curl.chmod(0o755)
+        code = (
+            f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); import argparse, frostline_update as U\n"
+            f"U.SUDO = 'false'; U._account = lambda: 'me'\n"
+            f"U.refuse_devices_up = lambda *_: None\n"
+            f"U.installed_update(argparse.Namespace(list=False, rollback=False, src=None, sha256=None, yes=True), {str(self.home)!r})"
+        )
+        nohup = "import signal; signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+        for sent, first in (
+            (signal.SIGTERM, ""),
+            (signal.SIGINT, ""),
+            (signal.SIGHUP, ""),
+            (signal.SIGTERM, nohup),
+        ):
+            began.unlink(missing_ok=True)
+            child = subprocess.Popen(
+                [sys.executable, "-B", "-c", first + code],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            limit = time.monotonic() + 30
+            while not began.exists() and time.monotonic() < limit:
+                time.sleep(0.02)
+            pid, work = began.read_text().split()
+            self.assertTrue(Path(work).is_dir())
+            if first:
+                child.send_signal(signal.SIGHUP)
+                time.sleep(0.5)
+                self.assertIsNone(child.poll(), "ended under nohup")
+            child.send_signal(sent)
+            self.assertNotEqual(child.wait(20), 0)
+            self.assertFalse(Path(work).exists(), work)
+            self.assertFalse(Path("/proc", pid).exists(), "curl goes on")
+        # after the download these signals are what they were: an installer that runs is not left alone by them
+        signals = (signal.SIGTERM, signal.SIGHUP)
+        before = [signal.getsignal(s) for s in signals]
+        with FU.ended_like_ctrl_c():
+            self.assertNotEqual([signal.getsignal(s) for s in signals], before)
+        self.assertEqual([signal.getsignal(s) for s in signals], before)
+
+    def test_update_alone_asks_once_at_a_terminal(self) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+
+        class Terminal(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        for typed, goes in (("\n", 0), ("no\n", 0), ("", 0), ("y\n", 1)):
+            screen = Terminal()
+            with (
+                unittest.mock.patch.object(sys, "stdin", Terminal(typed)),
+                contextlib.redirect_stderr(screen),
+                contextlib.suppress(FU.UpdateError),
+            ):
+                self.update()
+            self.assertEqual(screen.getvalue().count("Go ahead? [y/N]"), 1)
+            self.assertIn("this box has 4.38.49", screen.getvalue())
+            self.assertIn("every device has to be down", screen.getvalue())
+            self.assertEqual(len(self.handed), goes, repr(typed))
+        self.handed.clear()
+        # Ctrl-C at the question is an answer too, and no fault of ours
+        stopped, screen = unittest.mock.Mock(wraps=Terminal()), Terminal()
+        stopped.readline.side_effect = KeyboardInterrupt
+        with (
+            unittest.mock.patch.object(FU, "installed_home", lambda: self.home),
+            unittest.mock.patch.object(sys, "stdin", stopped),
+            contextlib.redirect_stderr(screen),
+        ):
+            self.assertEqual(FU.main(["update"]), 130)
+        self.assertTrue(screen.getvalue().endswith("\nfrostline update: stopped\n"))
+        # nobody sees a question that goes into a file
+        with (
+            unittest.mock.patch.object(sys, "stdin", Terminal("y\n")),
+            contextlib.redirect_stderr(io.StringIO()) as unseen,
+            self.assertRaisesRegex(FU.UpdateError, "a person decides this"),
+        ):
+            self.update()
+        self.assertEqual((unseen.getvalue(), self.handed), ("", []))
+
+    def test_the_release_that_was_looked_at_is_the_one_fetched_and_only_into_the_work_folder(
+        self,
+    ) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        asked: list[tuple[str, dict[str, str]]] = []
+        kit = self.guardless_target()
+
+        def get_sh(_home: object, option: str, env: dict[str, str]) -> list[str]:
+            asked.append((option, env))
+            return (
+                ["release", "4.38.50", "v0.3.1", "1000000"]
+                if option == "--look"
+                else ["kit", self.kit_sha, kit]
+            )
+
+        with unittest.mock.patch.object(FU, "_get_sh", get_sh):
+            _, said = self.said(yes=True)
+        self.assertIn("release v0.3.1, kit 4.38.50", said)
+        (look, first), (fetch, second) = asked
+        work = first["FROSTLINE_DIR"]
+        self.assertTrue(work.startswith("/var/tmp/frostline-update-"), work)
+        self.assertEqual((look, first), ("--look", {"FROSTLINE_DIR": work}))
+        self.assertEqual(
+            (fetch, second),
+            ("--fetch", {"FROSTLINE_DIR": work, "FROSTLINE_VERSION": "v0.3.1"}),
+        )
+        # and with the real get.sh nothing appears in the home folder
+        home = self.top / "somebody"
+        home.mkdir()
+        with unittest.mock.patch.dict(os.environ, HOME=str(home)):
+            self.said(yes=True)
+        self.assertEqual(len(self.handed), 2)
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_an_empty_kit_name_is_no_wish_for_the_newest_release(self) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        for kw, why in (
+            ({"src": ""}, "names no kit"),
+            ({"src": "", "sha256": ""}, "names no kit"),
+            ({"sha256": ""}, "the kit that --from names"),
+            ({"src": "", "rollback": True}, "mutually exclusive"),
+        ):
+            out, _ = self.said(yes=True, **kw)
+            self.assertIsInstance(out, FU.UpdateError)
+            self.assertIn(why, str(out))
+        self.assertEqual(self.handed, [])
+
+    def test_update_alone_on_the_newest_release_does_nothing(self) -> None:
+        log = self.answer(0)
+        out, said = self.bare("4.38.49", "4.38.49")
+        assert isinstance(out, dict), out
+        self.assertEqual((said, self.handed, log.exists()), ("", [], False))
+        self.assertEqual(
+            FU.words(out),
+            [
+                "Already on canon 4.38.49 (kit bbbbbbbbbbbb, format ?), the newest release; nothing changed."
+            ],
+        )
+
+    def test_update_alone_never_goes_back_and_leaves_a_kit_of_your_own(self) -> None:
+        """a kit newer than the newest release (one that is not out yet) and one that is no release: nobody typed that they should go"""
+        log = self.answer(0)
+        for have, why in (
+            ("4.38.51", "the active kit (4.38.51) is newer than the newest release"),
+            ("4.38.100", "is newer than the newest release (4.38.50)"),
+            (None, "the active kit is not a release"),
+        ):
+            out, said = self.bare("4.38.50", have)
+            assert isinstance(out, FU.UpdateError), out
+            self.assertIn(why, str(out))
+            self.assertNotIn("rollback", str(out.next))  # agents follow it
+            self.assertEqual(said, "")  # no download began
+        self.assertEqual((self.handed, log.exists()), ([], False))
+        # and were the first question answered wrongly: get.sh asks the installed frostline itself before it fetches
+        self.release("4.38.50", "4.38.51")
+        with (
+            unittest.mock.patch.object(FU, "kit_release", lambda _: "canon 4.38.49"),
+            self.assertRaisesRegex(FU.UpdateError, r"\(4\.38\.51\) is newer than"),
+        ):
+            self.update(yes=True)
+        self.assertEqual(self.handed, [])
+
+    def test_update_alone_downloads_nothing_while_a_device_is_up(self) -> None:
+        self.answer(3, self.UP)
+        out, said = self.bare("4.38.50", "4.38.49")
+        self.assertIn("run frostline down --all, then frostline update", str(out))
+        self.assertNotIn("Download", said)
+        self.assertEqual(self.handed, [])
+
+    def test_update_alone_says_why_no_release_came(self) -> None:
+        self.answer(0)
+        self.release("4.38.50", "4.38.49")
+        (self.top / "rel/SHA256SUMS.sig").write_text("another signature")
+        with self.assertRaisesRegex(
+            FU.UpdateError,
+            "^SHA256SUMS is not signed by the Frostline release key; nothing was changed$",
+        ):
+            self.update()
+        (self.active / FU.GET).unlink()  # a kit from before it had one
+        with self.assertRaisesRegex(FU.UpdateError, "name a kit with --from"):
+            self.update()
+        with self.assertRaisesRegex(FU.UpdateError, "that --from names"):
+            self.update(sha256="0" * 64)
+        self.assertEqual(self.handed, [])
+
     def test_an_update_to_a_guardless_kit_refuses_while_a_device_is_up(self) -> None:
         self.answer(3, self.UP)
         with self.assertRaises(FU.UpdateError) as e:
@@ -663,6 +1059,79 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         )
         # root's own copy of the kit archive is what installs
         self.assertTrue(self.handed[1][4].endswith("/kit.tar"))
+
+    def test_a_rollback_after_an_install_that_was_cut_off(self) -> None:
+        """MEASURED 12-23: an update was killed before the link moved, and --rollback went to the kit before the active one. A rollback that
+        was cut after its switch went the other way the second time."""
+        self.answer(0)
+        kits = Path(str(self.home) + "-kits")
+        active = os.path.basename(os.path.realpath(self.home))
+        before = os.path.basename(os.path.realpath(kits / "prev"))
+        gone, at_work = kits.parent / "gone", kits.parent / "at-work"
+        at_work.mkdir()
+        for start, to, by, runs, goes, words in (
+            # an update from the active kit that never switched: the active kit stays
+            (active, "other", "other", gone, active, "before it switched"),
+            # an update that switched: back to the kit it began with, as ever
+            (before, active, active, gone, before, ""),
+            # a rollback that switched already: the second one finishes it
+            (before, active, before, gone, active, "finished it"),
+            # a rollback that never switched
+            (active, before, active, gone, before, ""),
+            # the same kit once more
+            (active, active, active, gone, before, ""),
+            # an installer is at work: it refuses by its own lock
+            (active, "other", "other", at_work, before, ""),
+            # another kit is active since then
+            ("other", "another", "another", gone, before, ""),
+            # a rollback to a kit that is no longer here
+            (active, "vanished", active, gone, before, ""),
+            # nothing was cut off
+            (None, "", "", gone, before, ""),
+        ):
+            (kits / FU.UNFINISHED).unlink(missing_ok=True)
+            if start:
+                mark = {"from": start, "to": to, "by": by, "runs": str(runs)}
+                (kits / FU.UNFINISHED).write_text(json.dumps(mark))
+            self.handed.clear()
+            out = self.update(rollback=True)
+            handed = self.handed[0]
+            case = (start, to, by, str(runs))
+            self.assertEqual(
+                handed[handed.index("--kit") + 1], str(kits.resolve() / goes), case
+            )
+            self.assertIn(words, str(out["note"]), case)
+            self.assertEqual("broke off" in str(out["note"]), bool(words), case)
+            self.assertEqual("broke off" in FU.words(out)[0], bool(words), case)
+        # a mark that does not read says nothing
+        for body in ("", "{", "[]", json.dumps({"from": active, "to": "other"})):
+            (kits / FU.UNFINISHED).write_text(body)
+            self.handed.clear()
+            self.assertIsNone(self.update(rollback=True)["note"], body)
+            handed = self.handed[0]
+            self.assertIn(str(kits.resolve() / before), handed, body)
+
+    def test_an_update_tidies_first_and_holds_the_folder_of_its_own_copy(self) -> None:
+        """the next update removes what a killed one left, and tells one that runs from it by that hold"""
+        self.answer(0)
+        fetch, went = FU.fetch_tarball, []
+
+        def fetched(src: str, sha256: str | None, work: Path) -> tuple[Path, str]:
+            went.append("fetch")
+            fd = os.open(work, os.O_RDONLY)
+            self.addCleanup(os.close, fd)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fetch(src, sha256, work)
+
+        with (
+            unittest.mock.patch.object(
+                FU, "killed_copies_go", lambda: went.append("tidy")
+            ),
+            unittest.mock.patch.object(FU, "fetch_tarball", fetched),
+        ):
+            self.update(src=self.guardless_target())
+        self.assertEqual(went, ["tidy", "fetch"])
 
     def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
         self,

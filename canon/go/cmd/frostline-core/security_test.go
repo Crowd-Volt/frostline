@@ -302,6 +302,10 @@ func TestServeIsRefusedDuringAKitSwitch(t *testing.T) {
 	if err := serve([]string{"--home", dir, "--state", dir}); errors.Is(err, workspace.ErrSwitching) {
 		t.Fatal("refused with no switch in progress")
 	}
+	must(t, os.Symlink(filepath.Join(dir, "gone"), lock)) // its installer was killed
+	if err := serve([]string{"--home", dir, "--state", dir}); errors.Is(err, workspace.ErrSwitching) {
+		t.Fatal("refused for an installer that is gone")
+	}
 }
 
 // The handed-connection refusal happens when the call arrives, before it is queued: a sandboxed writer is refused at once

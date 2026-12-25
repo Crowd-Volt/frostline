@@ -290,7 +290,7 @@ NEXT_BY_KIND = {
     'usage': 'frostline %s --help',
     'error': 'frostline autopsy',
     'permission': 'write under /tmp, e.g. frostline %s /tmp/out',
-    'unsupported': 'frostline update   (a newer kit may have it)',
+    'unsupported': 'frostline update   (a newer kit may have it; a person decides this)',
     'no-first-frame': 'frostline status, then frostline look --out PATH to check the device display',
     'still': 'frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   '
              '(--min-frames 1 keeps a take of a still screen)',
@@ -7548,7 +7548,7 @@ def motion_start(s, layers=2000, frames_cap=36000, mb=64):
         if r.get('status') != 'ok':
             if 'unknown' in str(r.get('status')) or r.get('status') is None or r.get('verb') != 'motion' or 'on' not in r:
                 raise Fail('unsupported', "this kit's observer has no motion export (status %r)" % r.get('status'),
-                           next='frostline update   (motion needs canon 4.36 or later)')
+                           next='frostline update   (motion needs canon 4.36 or later; a person decides this)')
             raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next='frostline status')
     except BaseException:
         _motion_state(s).unlink(missing_ok=True)

@@ -1,11 +1,13 @@
 # Frostline update (for agents)
 
-Move to a fixed kit in one command, and roll back if it's worse.
+Move to the newest release in one command, and roll back if it's worse.
 
-**To move to the newest release**, run `frostline down --all` in each account that uses Frostline, then the install line again (`curl -fsSL https://frostline.sh | bash`). It downloads the newest release, checks it against the release key, and upgrades in place; `frostline update --rollback` goes back. An update while a device is still up is refused and names the device.
-`frostline update` on the box does not download a release itself: it takes a kit you name with `--from`.
+**To move to the newest release**, run `frostline down --all` in each account that uses Frostline, then `frostline update`. It says which version comes and how much it downloads, and asks once. Off a terminal (an agent, a script) it changes nothing without `--yes`: the kit is the whole machine's, so a person decides it. Then it checks the release against the release key that the kit you run carries, and upgrades in place; `frostline update --rollback` goes back. On the newest release already, it says so and changes nothing. An update while a device is still up is refused before the download and names the device.
+A kit that is no release (your own build) and one newer than the newest release stay as they are.
+Up to 0.3.0, `frostline update` asks for `--from`: run the install line again there (`curl -fsSL https://frostline.sh | bash`). It does the same.
 
 ```
+frostline update                                                 # asks once; --yes off a terminal
 frostline update --from ./frostline-kit.tar --sha256 HEX
 frostline update --from https://host/kit.tar --sha256 HEX       # --sha256 is REQUIRED for a URL
 frostline update --rollback
@@ -59,7 +61,8 @@ installer that broke off, and prints its own JSON line after the installer's las
 come with the new kit's installer and hold for that update too.
 
 `--rollback` swaps the active and previous kit, then re-runs setup. Like an update, it waits for the shared cache only
-with `--warm`. A second `--rollback` goes forward again.
+with `--warm`. A second `--rollback` goes forward again. After an update that was killed or lost the power before it switched,
+`--rollback` keeps the active kit, puts what is left of that update right, and says so.
 On versioned installs, the rollback target is `/opt/frostline-kits/prev`.
 
 `frostline update` itself lives outside the kit (`/usr/local/lib/frostline/frostline_update.py`, put there by the
@@ -79,5 +82,5 @@ removes the caches no installed kit uses, then the previous kit's, then the olde
 ## Rules
 
 - Kits never carry the runtime or Apple files. `--from` takes a kit tarball you downloaded (a release's `frostline-kit-*.tar`,
-  with `--sha256` from its `SHA256SUMS`) or built; `update` itself downloads nothing.
+  with `--sha256` from its `SHA256SUMS`) or built, for a machine without a network or a version you choose.
 - No recursive chmod/chown of kit or view trees; the sealed base layer is shared, never relinked by `update`.

@@ -90,7 +90,7 @@ var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"verify":         "frostline doctor",
 	"error":          "frostline autopsy",
 	"internal":       "frostline report --out /tmp   (a bundle to attach)",
-	"unsupported":    "frostline update   (a newer kit may have it)",
+	"unsupported":    "frostline update   (a newer kit may have it; a person decides this)",
 	"disk":           "free disk space (frostline doctor lists what Frostline keeps), then retry",
 	"session":        "frostline status   (the session changed), then start the recording again",
 	"cleanup-failed": "ask the administrator to check cleanup helper permissions and retry down",

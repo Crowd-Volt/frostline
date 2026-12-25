@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -246,6 +247,46 @@ class Tree(unittest.TestCase):
                     continue
                 rel = ast.literal_eval(where).replace('%s', 'x')
                 self.assertTrue(rel in K.MADE_AGAIN or rel in K.FILLED or K.built(rel, b'{}'), rel)
+
+    def test_a_file_the_builder_copies_from_the_tree_is_looked_for_where_it_was_taken(self) -> None:
+        """put(PLACE, FILE): the check compares the kit's file with the one of the commit that `place` names. `install/get.sh` is the tree's own
+        get.sh and was looked for beside install.sh, so no release could have been made. Read here are the builder's own lines and loops, as
+        far as their names can be told without a build: a PLACE without such a FILE has to be a built, pinned or filled one."""
+        builder = ast.parse(tree_file(K.BUILDER))
+        known = {'__builtins__': {'sorted': sorted, 'str': str}, 'Path': Path, '__file__': str(ROOT / K.BUILDER)}
+        copied: dict[str, str] = {}
+
+        def value(node: ast.expr) -> object:
+            """what it says, of the few names known here; nothing that the builder makes or reads"""
+            try:
+                return eval(compile(ast.Expression(node), K.BUILDER, 'eval'), known)   # noqa: S307 - this checkout's own builder
+            except (NameError, AttributeError, TypeError):
+                return None
+
+        def look(body: list[ast.stmt]) -> None:
+            for n in body:
+                if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and (said := value(n.value)) is not None:
+                    known[n.targets[0].id] = said
+                elif isinstance(n, ast.For):
+                    names = [t.id for t in ast.walk(n.target) if isinstance(t, ast.Name)]
+                    rows = value(n.iter)
+                    for row in rows if isinstance(rows, (list, tuple)) else ():
+                        known.update(zip(names, row if len(names) > 1 else [row], strict=True))
+                        look(n.body)
+                elif isinstance(n, ast.If):
+                    look(n.body)
+                elif isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and getattr(n.value.func, 'id', None) == 'put' and len(n.value.args) == 2:
+                    rel, source = (value(arg) for arg in n.value.args)
+                    if isinstance(source, Path) and source.is_relative_to(ROOT):
+                        copied[str(rel)] = source.relative_to(ROOT).as_posix()
+                    elif rel is not None:
+                        self.assertTrue(any(fnmatchcase(str(rel), at) for at in (*K.BUILT, *K.FILLED)) or str(rel).startswith(tuple(K.PINNED)), rel)
+
+        look(builder.body)
+        copied = {rel: at for rel, at in copied.items() if (ROOT / at).is_file()}   # the builder asks a folder's entries; `if` is not read here
+        self.assertLessEqual({'install/install.sh', 'install/get.sh', 'install/systemd/frostline-nsd.service', 'docs/agent/SKILL.md', 'stack/runner/run.sh',
+                              'stack/devices/iphone-17.json', 'libexec/frostline/frostline-limits', 'stack/review/live/live.py'}, set(copied))
+        self.assertEqual({rel: K.place(rel) for rel in copied}, copied)
 
     def test_the_recipe_s_paths_are_the_ones_the_builder_writes(self) -> None:
         builder = tree_file(K.BUILDER).decode()

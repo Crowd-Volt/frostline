@@ -281,9 +281,10 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   (`frostline wait --for cache-ready`). While that work runs it takes CPU beside your devices (often a core for some
   minutes): `frostline device list` and `frostline doctor` show it as Background. Time measurements after it ends.
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
+- The first time a release goes in, an update takes some minutes, most of it the first start of iOS on the new kit. From 0.2.0 it took
+  153 s on 16 CPUs and 172 s on 8 CPUs, without the download from GitHub. The same kit once more took 38 s on the 16 CPUs.
 - The first update to a release after alpha-4.38.17 builds a new runtime view. On an 8-CPU box `setup` then takes about
-  3.5 minutes (usually under half a minute), the shared cache is rebuilt in the background (about 2-3 minutes; launches are
-  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
+  3.5 minutes, the shared cache is rebuilt in the background (about 2-3 minutes; launches are slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
   once no device was used for 5 minutes. A device started during such a recording ends it, and that one start is slower: the
   recording had thrown the shared cache out of memory. `frostline wait --for background-idle` names a recording that is due.
 - Each runtime view is kept per account and holds about 1.7 GB of its own files, about 450 MB more than in alpha-4.38.17:
@@ -293,8 +294,9 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
   4.38.12 never removed them.
-- If an update from 4.38.38 or older stops and leaves `/etc/frostline/core-switch.lock`, rerun the installer;
-  starting the socket alone won't bring the core back. Newer installers say so themselves.
+- If an installer of 0.2.0 or older is killed or loses the power, it leaves the plain file `/etc/frostline/core-switch.lock`, and no
+  device starts until the installer has run again; starting the socket alone won't bring the core back. A newer installer's lock is a
+  link that goes with it: the next command works again by itself.
 
 ## What runs in Go, and what is still Python
 

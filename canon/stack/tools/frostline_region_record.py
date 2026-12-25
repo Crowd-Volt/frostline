@@ -145,6 +145,10 @@ def layer_geometry(
     return positions
 
 
+# `frostline update` alone would answer that nothing changed: the kit here may be the newest one
+KIT_AGAIN = "install the kit again: frostline update --from KIT.tar --sha256 HEX, or the install line; a person decides this"
+
+
 def analyzed(
     export: Path, *words: str, timeout: float = ANALYZE_TIMEOUT_S
 ) -> dict[str, Any]:
@@ -153,7 +157,7 @@ def analyzed(
     if not os.access(FRONT, os.X_OK):
         raise RegionError(
             "unsupported",
-            f"the kit's front {FRONT} is missing, and the take's moves are read with it (frostline update)",
+            f"the kit's front {FRONT} is missing, and the take's moves are read with it ({KIT_AGAIN})",
         )
     argv = [str(FRONT), "record", "analyze", str(export), *words, "--json"]
     try:

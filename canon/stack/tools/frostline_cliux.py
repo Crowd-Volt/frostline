@@ -135,7 +135,7 @@ def session_limit(stack):
             if "'--seconds'" in text and SESSION_OLD_RANGE in text:
                 out = {'max': 60, 'also': [MINUTES_MAX],
                        'why': 'on this kit a session of 61 to %d minutes fails at start: the per-device DNS daemon takes up to 60 '
-                              'minutes, or exactly %d (24 h). A later kit lifts this (frostline update)' % (MINUTES_MAX - 1, MINUTES_MAX)}
+                              'minutes, or exactly %d (24 h). A later kit lifts this (frostline update; a person decides this)' % (MINUTES_MAX - 1, MINUTES_MAX)}
             break
         _SESSION_LIMIT[key] = out
     return _SESSION_LIMIT[key]
@@ -317,7 +317,7 @@ def usage_extra(p, argv, message):
 # verbs handled before the argparse parser (their own programs); listed so an agent sees the whole surface
 EXTRA_VERBS = {
     'setup': 'the iOS runtime, once: frostline setup [--status|--verify|--derive]   (frostline setup --help)',
-    'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
+    'update': 'move to the newest release or a kit you name, or roll back   (frostline update --help)',
     'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the command that adds them to your agents; frostline mcp skill installs the agent skill)',
 }
 
@@ -339,7 +339,7 @@ EXAMPLES = {
     'key': ['frostline key return', 'frostline key back', 'frostline key back --expect-visible "Home"'],
     'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
     'setup': ['frostline setup --status --json', 'frostline setup --verify'],
-    'update': ['frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
+    'update': ['frostline update', 'frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
     'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
     'version': ['frostline --version'],
 }
