@@ -127,6 +127,21 @@
   },
   "patch_anchors": [
     {
+      "id": "quartzcore.cametallayer-init.default-device",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "-[CAMetalLayer init] +0x590: bl MTLCreateSystemDefaultDevice",
+      "kind": "image_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1898576,
+      "offset_hint_hex": "0x1cf850",
+      "pattern_hex": "940647d4 94064ac4 aa0003e1 aa1403e0",
+      "note": "The call that gives a new CAMetalLayer its default device, found by hand in the shared cache's image (the scanner needs a file to know it by its sha256). Every other QuartzCore call gets nil.",
+      "c": {
+        "file": "runtime/indium-metal/fl_qc_scope.h",
+        "name": "qc_layer_default_device"
+      }
+    },
+    {
       "id": "corefoundation.runloop.observers",
       "library": "CoreFoundation.framework/CoreFoundation",
       "symbol": "__CFRunLoopRun",
