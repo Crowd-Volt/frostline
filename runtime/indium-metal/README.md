@@ -57,6 +57,9 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
 
 6. **A queue's command buffers run in enqueue order** (`enqueue`, else `commit`), as Metal's do, whatever order they are
    committed in; a buffer enqueued and never committed holds back the ones behind it, as on Metal.
+7. **A texture over an IOSurface is a copy**, not the same memory: it takes the surface's pixels when a buffer that uses it is
+   committed, and what a render pass, a blit or a kernel writes into it is in the surface when that buffer completes. Not
+   covered: a texture that a vertex or fragment function writes, and any plane of a surface but the first (logged).
 
 ## STOPGAPs
 
