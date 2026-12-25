@@ -807,6 +807,7 @@ LIMITS = {
     'metal-drawable-pool': ('lab 3', 'drawable textures kept for reuse (Metal layer)', 'a drawable was freed instead of reused: slower frames, nothing lost'),
     'metal-msl-compile-wait': ('lab 3', 'wait for one shader compile (#14)', 'a shader did not compile in time: what it draws is missing'),
     'metal-shader-untranslatable': ('lab 3', 'shader functions Frostline cannot translate yet (Iridium; the line names function, stage, reason)', 'that function was replaced by a stub that draws or computes nothing: what it draws is missing, the app keeps running (FROSTLINE_INDIUM_STUB=0: nil, as before)'),
+    'metal-shader-slow': ('lab 3', 'seconds one shader function takes to translate (Iridium; the line names it and says wait or done)', 'the app waits for that shader, and what it draws or computes comes that much later'),
     'metal-drawables-in-flight': ('lab 3', 'drawables the app may hold at once (Metal layer)', 'nextDrawable waited a second and gave up: a dropped frame'),
     'unit-pids': ('canon', 'threads and processes of the whole device (#9)', 'the device hit its task budget: thread creation fails'),
     'unit-memory': ('canon', 'memory of the whole device (#12)', 'the device hit its memory budget: something was killed'),

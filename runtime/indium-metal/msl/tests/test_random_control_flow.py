@@ -154,7 +154,7 @@ MAIN = f'''int main() {{
 
 
 class RandomControlFlow(unittest.TestCase):
-    def outcomes(self, kind: type[Body], seed: int, folder: Path) -> list[str]:
+    def outcomes(self, kind: type[Body], seed: int, folder: Path, setting: dict[str, str]) -> list[str]:
         """'right', 'refused' or what is wrong, for each kernel of SEED"""
         bodies = ['\n'.join(kind(f'{seed}/{k}').lines) for k in range(KERNELS)]
         chance = random.Random(f'input {seed}')
@@ -168,7 +168,7 @@ class RandomControlFlow(unittest.TestCase):
         (folder / 'in').write_bytes(given)
         (folder / 'out').write_bytes(b'\xee' * 16 * THREADS)
         done = subprocess.run([os.environ['FL_METAL_RUNKERNEL'], folder / 'k.metallib', ','.join(f'f{k}' for k in range(KERNELS)), str(THREADS), '8', '0',
-                               folder / 'in', folder / 'out'], capture_output=True, text=True, timeout=120)
+                               folder / 'in', folder / 'out'], env=os.environ | setting, capture_output=True, text=True, timeout=120)
         result = []
         for k, body in enumerate(bodies):
             if f'leaving out f{k}:' in done.stderr:
@@ -187,12 +187,18 @@ class RandomControlFlow(unittest.TestCase):
     def test_a_loop_that_is_entered_in_the_middle(self) -> None:
         self.right_or_refused(EnteredInTheMiddle, 64)
 
-    def right_or_refused(self, kind: type[Body], kernels: int) -> None:
+    def test_the_same_when_no_loop_is_unrolled(self) -> None:
+        """As a very large function is translated (Indium 0106)"""
+        for kind in (Body, EnteredInTheMiddle):
+            with self.subTest(kind.__name__):
+                self.right_or_refused(kind, 64, {'FROSTLINE_IRIDIUM_UNROLL_BLOCKS': '0'})
+
+    def right_or_refused(self, kind: type[Body], kernels: int, setting: dict[str, str] | None = None) -> None:
         first, count = int(os.environ.get('FL_RANDOM_FROM', '0')), -(-int(os.environ.get('FL_RANDOM_KERNELS', kernels)) // KERNELS)
 
         def one(seed: int) -> list[str]:
             with tempfile.TemporaryDirectory(prefix='random-control-flow-') as folder:
-                return self.outcomes(kind, seed, Path(folder))
+                return self.outcomes(kind, seed, Path(folder), setting or {})
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('FL_RANDOM_JOBS', '2'))) as pool:
             outcomes = [text for texts in pool.map(one, range(first, first + count)) for text in texts]
         print(f'{kind.__name__}, seeds {first} to {first + count - 1}: {len(outcomes)} kernels, {outcomes.count("right")} right, {outcomes.count("refused")} refused', flush=True)
