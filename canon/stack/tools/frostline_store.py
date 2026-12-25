@@ -51,6 +51,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import NoReturn, cast
@@ -1251,11 +1252,15 @@ def prune_account(
         stale = stale_generations(store, uid, state, dfd, names)
         if stale:
             report["stale"] = sorted(stale)
-        wanted = (admitted_keys(records, kits) & set(names)) - stale
+        admitted = admitted_keys(records, kits)
+        wanted = (admitted & set(names)) - stale
         for name in wanted:
             kept[name] = "an installed kit uses it"
         fresh = [n for n in names if n not in stale]
-        if donor and not wanted and fresh:
+        # a kit's first cache lies in the account's own folder until the next install publishes it (MEASURED 12-24): from then on no
+        # launch starts from the one of the kit that is gone. The keys are the account's to write: only a name of ours is opened
+        own = any(generation_view(kfd, k) for k in admitted if HEX64.fullmatch(k))
+        if donor and not wanted and not own and fresh:
             newest = max(fresh, key=lambda n: os.stat(n, dir_fd=dfd).st_mtime_ns)
             kept[newest] = (
                 "the newest: no installed kit has admitted one yet, and the next launch carries it forward"
@@ -1437,10 +1442,60 @@ def read_bounded(dfd: int, name: str, limit: int = 1 << 20) -> bytes | None:
     return data if 0 < len(data) <= limit else None
 
 
-def kit_view_sources(prefix: Path, kits: Path) -> set[str]:
-    """The view_source digest (runtime view_cache.key) of every kit on this machine that can still launch: a view keyed by another
-    one is never reused, since no installed kit computes its key."""
-    out = set()
+# the lists that pin the additions of a kit's launches (Frostline's own files in a view): the default iOS's, and each other one's
+ADDITION_LISTS = (
+    "derive/additions*/layout.json",
+    "derive/runtimes/*/additions*/layout.json",
+)
+LIST_MAX = 16 << 20  # MEASURED 0.25 MB for the longest
+
+
+def listed_additions(home: Path, hfd: int) -> set[str] | None:
+    """The receipts of the additions the kit's lists name. None: it has no list, or one that cannot be read."""
+    out: set[str] = set()
+    for pattern in ADDITION_LISTS:
+        for path in home.glob(pattern):
+            data = read_bounded(hfd, str(path.relative_to(home)), LIST_MAX)
+            try:
+                receipt = json.loads(data or b"null")["receipt_sha256"]
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return None
+            if not isinstance(receipt, str):
+                return None
+            out.add(receipt)
+    return out or None
+
+
+def made_additions(machine: Path) -> set[str] | None:
+    """The receipts of the additions made on this machine (machine.json). One of them no kit's list names: the XCTest files out of a
+    person's own Xcode, a tree that stays from kit to kit. None: the file is there and cannot be read."""
+    out: set[str] = set()
+    if not machine.exists():
+        return out
+    try:
+        dfd = os.open(machine.parent, DIRFLAGS)
+    except OSError:
+        return None
+    try:
+        doc = json.loads(read_bounded(dfd, machine.name, LIST_MAX) or b"null")
+        for made in (doc, *doc.get("runtimes", {}).values()):
+            for name, tree in made["derived"].items():
+                if name.startswith("additions"):
+                    out.add(str(tree["receipt_sha256"]))
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None
+    finally:
+        os.close(dfd)
+    return out
+
+
+def kit_view_sources(
+    prefix: Path, kits: Path, machine: Path
+) -> dict[str, set[str] | None]:
+    """What the views (runtime view_cache.key) of every kit on this machine that can still launch are made of: the view_source digest of
+    each kit, with the receipts of the additions its launches put into a view. None for the receipts: they cannot be told."""
+    out: dict[str, set[str] | None] = {}
+    made = made_additions(machine)
     for home in kit_homes(prefix, kits):
         try:
             hfd = os.open(home, DIRFLAGS)
@@ -1448,27 +1503,46 @@ def kit_view_sources(prefix: Path, kits: Path) -> set[str]:
             continue
         try:
             data = read_bounded(hfd, VIEW_SOURCE)
+            listed = listed_additions(home, hfd)
         finally:
             os.close(hfd)
-        if data is not None:
-            out.add(hashlib.sha256(data).hexdigest())
+        if data is None:
+            continue
+        source = hashlib.sha256(data).hexdigest()
+        before = out.get(source, set())
+        if before is None or listed is None or made is None:
+            out[source] = None
+        else:
+            out[source] = before | listed | made
     return out
+
+
+def usable_view(key: object, sources: Mapping[str, set[str] | None]) -> bool:
+    """Whether a launch of an installed kit (`sources`: kit_view_sources) can come to this view key again. Two kits often have the same
+    resource_view.py and other additions (MEASURED 12-24, 4.38.48 and the kit after it): by that file alone the views of a kit that is
+    gone, 2.1 GB each, stayed for good. A key that does not name its additions counts as usable."""
+    source = key.get("view_source") if isinstance(key, dict) else None
+    if not isinstance(source, str) or source not in sources:
+        return False
+    receipts = sources[source]
+    receipt = cast("dict[str, object]", key).get("additions_receipt")
+    return receipts is None or not isinstance(receipt, str) or receipt in receipts
 
 
 def prune_views(
     store: Path,
     uid: int,
     state: Path,
-    sources: set[str],
+    sources: Mapping[str, set[str] | None],
     stagefd: int,
     dry_run: bool,
     pinned: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, object] | None:
-    """One account's published resource views that no installed kit can use (`sources`: kit_view_sources, against the key in the
-    view's donor.json: its record.json is tens of MB), no launch mounts and no published generation that stays was built against
+    """One account's published resource views that no installed kit can use (usable_view: `sources`, against the key in the view's
+    donor.json: its record.json is tens of MB), no launch mounts and no published generation that stays was built against
     (`pinned`: generation_views).
     They are root's, mounted read-only into the account's namespace, so its own views gc (frostline_views.plan, the same
-    view_source rule) cannot remove them. The caller holds the store's lock. None: it has none."""
+    rule) cannot remove them. The caller holds the store's lock. None: it has none."""
     try:
         dfd = open_chain(own_dir(store, uid) / "protected/views", OWNER[0])
     except Unsafe:
@@ -1497,18 +1571,19 @@ def prune_views(
         }
         for name in names:
             try:
-                source = json.loads(read_bounded(dfd, f"{name}/donor.json") or b"null")[
+                key = json.loads(read_bounded(dfd, f"{name}/donor.json") or b"null")[
                     "key"
-                ]["view_source"]
+                ]
+                source = key["view_source"]
             except (ValueError, TypeError, KeyError, RecursionError):
-                source = None
+                key = source = None
             if not sources or source is None:
                 kept[name] = (
                     "no installed kit was found"
                     if not sources
                     else "its donor.json is unreadable"
                 )
-            elif source in sources:
+            elif usable_view(key, sources):
                 kept[name] = "an installed kit uses it"
             elif name in pinned:
                 kept[name] = "a published shared cache was built against it"
@@ -1577,7 +1652,7 @@ def prune_one(
         store,
         uid,
         state,
-        kit_view_sources(*layout),
+        kit_view_sources(*layout, store / "machine.json"),
         stagefd,
         dry_run,
         generation_views(store, uid, gone),

@@ -7,9 +7,10 @@ import os
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -171,6 +172,55 @@ class Doctor(unittest.TestCase):
         self.assertIn('disk floor', names)
         self.assertIn('host tools', names)
         self.assertEqual(len(r['host_tools']), len(GC.HOST_TOOLS))
+
+
+class UnusedViews(unittest.TestCase):
+    """the store's answer holds shared caches and views; people read which is which"""
+
+    answer: ClassVar[dict[str, object]] = {
+        "count": 3,
+        "gb": 5.4,
+        "accounts": [
+            {
+                "removed": ["c" * 64],
+                "views": {"removed": ["a" * 64, "b" * 64], "bytes": 2.1e9},
+            },
+            {"removed": []},
+        ],
+    }
+
+    def test_the_words_of_a_command(self) -> None:
+        self.assertEqual(
+            GC.unused_words(self.answer), "1 shared cache and 2 views no kit uses"
+        )
+        self.assertEqual(
+            GC.unused_words({"count": 2, "accounts": [{"removed": ["c", "d"]}]}),
+            "2 shared caches no kit uses",
+        )
+        one = {"count": 1, "accounts": [{"views": {"removed": ["a"], "bytes": 1}}]}
+        self.assertEqual(GC.unused_words(one), "1 view no kit uses")
+
+    def lines(self, caches: dict[str, object], dry_run: bool = True) -> list[str]:
+        import frostline_human as H
+
+        ui = types.SimpleNamespace(mark=str, c=lambda _colour, text: text)
+        return H.r_gc(ui, {"dry_run": dry_run, "shared_caches": caches}, None)
+
+    def test_the_list_names_each_view_and_the_size(self) -> None:
+        said = self.lines(self.answer)
+        self.assertIn(
+            "shared caches no installed kit or device uses: 1 can go, 3.30 GB", said
+        )
+        self.assertIn(
+            f"views no installed kit or device uses: 2 can go, 2.10 GB  {'a' * 12}, {'b' * 12}",
+            said,
+        )
+        self.assertIn(
+            f"views no installed kit or device uses: 2 removed, 2.10 GB  {'a' * 12}, {'b' * 12}",
+            self.lines(self.answer, dry_run=False),
+        )
+        without = self.lines({"count": 0, "gb": 0.0, "accounts": []})
+        self.assertFalse([line for line in without if line.startswith("views")])
 
 
 if __name__ == '__main__':

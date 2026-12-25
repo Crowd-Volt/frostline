@@ -2,12 +2,12 @@
 """Cached resource views: keep the ones an installed kit can use, remove the rest (canon4.34, alpha gate 2).
 
 Each launch mounts a read-only resource view from STATE_DIR/views/<key> (runtime/ui-runtime-inputs/view_cache.py). The key
-holds the digest of the kit's resource_view.py (view_source), so a view whose digest no installed kit has is never reused
-(MEASURED canon4.33 main lab: 38 views, 24 GB, ~0.5 GB per kit). Every view of a runtime shares one runtime_tree, so that
-cannot tell kits apart (lab 9: 13 views, one runtime_tree).
+holds the digest of the kit's resource_view.py (view_source) and the receipt of its additions, so a view whose two no installed
+kit has is never reused (MEASURED canon4.33 main lab: 38 views, 24 GB, ~0.5 GB per kit). Every view of a runtime shares one
+runtime_tree, so that cannot tell kits apart (lab 9: 13 views, one runtime_tree).
 
-  source       a view's key.view_source, read from its donor.json (2 KB; record.json, tens of MB, only for a view without one).
-               The installed kits' are frostline_store.kit_view_sources: the active kit, its rollback targets, KITS.
+  source       a view's key, read from its donor.json (2 KB; record.json, tens of MB, only for a view without one). What the
+               installed kits can use is frostline_store.kit_view_sources: the active kit, its rollback targets, KITS.
   kept         a view an installed kit uses (all of them when no installed kit was found); any view mounted by a live
                launch (mountinfo); any view used or built in the last RECENT_S; the newest other view with a donor.json
                (lab 3 v73: the next view build hard-links its symlinks).
@@ -27,7 +27,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 KEY = re.compile(r'[0-9a-f]{64}')
@@ -195,24 +195,27 @@ def _last_used(view: Path, doc: dict) -> float:
     return max(t)
 
 
-def plan(views_dir: Path | str, sources: set[str], now: float | None = None, mounted: list[str] | None = None,
-         recent_s: int = RECENT_S) -> list[tuple[str, str | None, float, str, str]]:
-    """[(key, source, last_used, verdict, why)], newest first; verdict 'keep' or 'remove'. `sources`: the installed kits'
-    view_source digests (frostline_store.kit_view_sources). Reads only."""
+def plan(views_dir: Path | str, sources: Mapping[str, set[str] | None], now: float | None = None,
+         mounted: list[str] | None = None, recent_s: int = RECENT_S) -> list[tuple[str, str | None, float, str, str]]:
+    """[(key, source, last_used, verdict, why)], newest first; verdict 'keep' or 'remove'. `sources`: what the installed kits' views
+    are made of (frostline_store.kit_view_sources). Reads only."""
+    from frostline_store import usable_view
     views_dir = Path(views_dir)
     now = time.time() if now is None else now
     if mounted is None:   # the views a live launch holds; stale leftovers do not count (gc() unmounts them first)
         mounted = ['/views/%s/runtime-resources' % k for k, st in mount_state(now).items() if st['live']]
-    rows, donors = [], []
+    rows, donors, usable = [], [], set()
     for v in sorted(views_dir.iterdir()) if views_dir.is_dir() else []:
         if not KEY.fullmatch(v.name) or not v.is_dir():
             continue
         doc, donor = _key_doc(v)
         source = (doc.get('key') or {}).get('view_source')
         rows.append((v.name, source, _last_used(v, doc)))
+        if usable_view(doc.get('key'), sources):
+            usable.add(v.name)
         # lab 3 v73 (L3-0380): a new view hard-links the symlinks of the newest view with a donor.json, a view tree and a record
         # (view_cache._donor). Keep the newest such view no installed kit uses, so the next update can reuse it.
-        if donor and source not in sources and (v / 'runtime-resources').is_dir() and (v / 'record.json').is_file():
+        if donor and v.name not in usable and (v / 'runtime-resources').is_dir() and (v / 'record.json').is_file():
             donors.append((doc.get('built') or 0, v.name))
     donor = max(donors)[1] if donors else None
     out = []
@@ -220,7 +223,7 @@ def plan(views_dir: Path | str, sources: set[str], now: float | None = None, mou
         why = None
         if not sources:
             why = 'no installed kit was found'
-        elif source in sources:
+        elif name in usable:
             why = 'an installed kit uses it'
         elif any(name in r for r in mounted):
             why = 'mounted'
@@ -389,14 +392,14 @@ def _sweep_dead_cache_builds(dyld_dir: Path, dry_run: bool, log: Callable[[str],
 
 
 def gc_for(cfg, **kw):
-    """gc() for a resolved frostline config (frostline_config.resolve): its protected views against the installed kits' view
-    sources, and (canon4.35) the shared-cache builds whose builder exited."""
+    """gc() for a resolved frostline config (frostline_config.resolve): its protected views against what the installed kits can use,
+    and (canon4.35) the shared-cache builds whose builder exited."""
     import frostline_store as FS
     try:
         swept = sweep_dead_cache_builds(Path(cfg.protected) / 'dyld', dry_run=kw.get('dry_run', False), log=kw.get('log'))
     except OSError as e:
         swept = {'error': repr(e)}
-    sources = FS.kit_view_sources(*FS.kit_layout(None, None))
+    sources = FS.kit_view_sources(*FS.kit_layout(None, None), Path(cfg.state) / 'machine.json')
     return dict(gc(Path(cfg.protected) / 'views', sources, **kw), cache_builds=swept)
 
 

@@ -1,5 +1,5 @@
-"""canon4.34: the cached view GC keeps the views an installed kit uses (key.view_source), and mounted, recent and donor views;
-it never chmods a file."""
+"""canon4.34: the cached view GC keeps the views an installed kit uses (key.view_source and the additions in it), and mounted,
+recent and donor views; it never chmods a file."""
 
 import json
 import os
@@ -25,10 +25,14 @@ def mkview(
     built: float,
     donor: bool = True,
     shared: Path | None = None,
+    additions: str | None = None,
 ) -> Path:
     v = root / key
     (v / "runtime-resources" / "sub").mkdir(parents=True)
-    doc = {"built": built, "key": {"view_source": source}}
+    doc = {
+        "built": built,
+        "key": {"view_source": source, "additions_receipt": additions},
+    }
     (v / "record.json").write_text(json.dumps(doc))
     if donor:
         (v / "donor.json").write_text(json.dumps(doc))
@@ -67,9 +71,12 @@ class ViewsGC(unittest.TestCase):
         os.utime(self.root / key, (self.now - days * DAY, self.now - days * DAY))
 
     def verdicts(
-        self, sources: set[str] | None = None, mounted: list[str] | None = None
+        self,
+        sources: dict[str, set[str] | None] | None = None,
+        mounted: list[str] | None = None,
     ) -> dict[str, tuple[str, str]]:
-        rows = FV.plan(self.root, {NEW} if sources is None else sources, mounted=mounted or [])
+        kits = {NEW: None} if sources is None else sources
+        rows = FV.plan(self.root, kits, mounted=mounted or [])
         return {name[:1]: (verdict, why) for name, _, _, verdict, why in rows}
 
     def test_installed_kit_source_kept_other_removed(self) -> None:
@@ -80,10 +87,25 @@ class ViewsGC(unittest.TestCase):
         self.assertEqual(v["2"], ("remove", "no installed kit uses it"))
 
     def test_no_installed_kit_keeps_all(self) -> None:
-        v = self.verdicts(set())
+        v = self.verdicts({})
         self.assertEqual(
             set(v.values()), {("keep", "no installed kit was found")}
         )
+
+    def test_a_kits_file_with_the_additions_of_another_kit_is_no_use(self) -> None:
+        # MEASURED 12-24: 4.38.48 and the kit after it have the same resource_view.py; the view of the one that is gone stayed
+        mkview(self.root, "5" * 64, NEW, self.now - 8 * DAY, additions="gone")
+        mkview(self.root, "6" * 64, NEW, self.now - 8 * DAY, additions="here")
+        v = self.verdicts({NEW: {"here"}})
+        self.assertEqual(v["5"], ("remove", "no installed kit uses it"))
+        self.assertEqual(v["6"], ("keep", "an installed kit uses it"))
+        self.assertEqual(v["4"][0], "keep")  # its key names no additions
+        self.assertEqual(self.verdicts({NEW: None})["5"][0], "keep")  # they cannot be told
+        # such a view can be the one that the next build takes its links from
+        mkview(self.root, "7" * 64, NEW, self.now - 4 * DAY, additions="gone")
+        v = self.verdicts({NEW: {"here"}})
+        self.assertEqual(v["7"], ("keep", "reuse donor (the previous view)"))
+        self.assertEqual(v["3"][0], "remove")
 
     def test_mounted_and_recent(self) -> None:
         mounted = ["/var/lib/frostline/protected/views/%s/runtime-resources" % self.keys["1"]]
@@ -122,7 +144,7 @@ class ViewsGC(unittest.TestCase):
 
     def test_gc_removes_without_chmod_on_files(self) -> None:
         before = os.stat(self.sealed)
-        out = FV.gc(self.root, {NEW})
+        out = FV.gc(self.root, {NEW: None})
         self.assertEqual(out["errors"], [])
         self.assertEqual(sorted(p.name[:1] for p in self.root.iterdir()), ["3", "4"])
         self.assertEqual({r["source"] for r in out["removed"]}, {OLD[:16]})
@@ -131,7 +153,7 @@ class ViewsGC(unittest.TestCase):
         self.assertEqual(after.st_nlink, before.st_nlink - 1)  # its link in the removed view is gone
 
     def test_dry_run_changes_nothing(self) -> None:
-        out = FV.gc(self.root, {NEW}, dry_run=True)
+        out = FV.gc(self.root, {NEW: None}, dry_run=True)
         self.assertEqual(len(out["removed"]), 2)
         self.assertEqual(len(list(self.root.iterdir())), 4)
 
@@ -160,9 +182,12 @@ class ViewsGC(unittest.TestCase):
             state = self.tmp.name
             protected = self.tmp.name
 
-        with mock.patch("frostline_store.kit_view_sources", return_value={NEW}) as sources:
+        with mock.patch(
+            "frostline_store.kit_view_sources", return_value={NEW: None}
+        ) as sources:
             out = FV.gc_for(C(), dry_run=True)
         sources.assert_called_once()
+        self.assertEqual(sources.call_args.args[-1], Path(self.tmp.name, "machine.json"))
         self.assertEqual(len(out["removed"]), 2)
         self.assertIn("cache_builds", out)
 

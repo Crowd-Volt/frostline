@@ -364,6 +364,22 @@ def heal_stale(
     return {"dropped": dropped, "at": time.time()}
 
 
+def clear_replaced() -> dict[str, Any] | None:
+    """A new shared cache is admitted: what it replaced goes. The clean-up of an update has to keep the newest cache of the kit that it
+    retired, since the first build of the new kit starts from it, and the view that cache was made with; nobody asked again before the
+    next update or a clean-up by hand (MEASURED 12-24: 3.3 and 2.1 GB). The rules are the store's (frostline_store.prune_published):
+    what an installed kit uses stays, the way back's with it, and what a device has mounted. Returns what went, or None."""
+    import frostline_gc
+    import frostline_store
+
+    reply = frostline_store.ask_to_prune(False) or {}
+    if not reply.get("count"):
+        return None
+    what = frostline_gc.unused_words(reply)
+    print(f"frostline: removed {what}, {reply['gb']} GB", file=sys.stderr, flush=True)
+    return {"what": what, "gb": reply["gb"], "at": time.time()}
+
+
 # root 12-16 (onboarding-3): a user's up that fits only while the box's background work stops growing (the core's `_admit` answers
 # preempt) pauses the shared-cache build for its device's life, and the build resumes after. The pause is bounded: the build's own
 # clocks run on while it is frozen (its session's 23 min bound, its launch's ui timeout), so past PREEMPT_MAX_S of frozen time

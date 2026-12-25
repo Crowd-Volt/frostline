@@ -288,8 +288,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   recording had thrown the shared cache out of memory. `frostline wait --for background-idle` names a recording that is due.
 - Each runtime view is kept per account and holds about 1.7 GB of its own files, about 450 MB more than in alpha-4.38.17:
   framework executables that carry app extensions are copies. Setup, `update` and the daily cleanup remove old views
-  in the account's state, but not the ones already published to the shared store.
-  `frostline gc --dry-run` shows what else can go.
+  in the account's state. The ones already published to the shared store go at an update, or with `frostline gc --yes`,
+  once no installed kit can use them; releases up to 0.3.0 kept most of them. `frostline gc --dry-run` shows what can go.
 - A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
   4.38.12 never removed them.

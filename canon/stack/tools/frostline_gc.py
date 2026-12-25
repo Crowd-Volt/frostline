@@ -1010,9 +1010,23 @@ def _gb(report: dict | None) -> float:
     return float(str((report or {}).get('gb') or 0))
 
 
+def unused_views(report: dict | None) -> tuple[list[str], float]:
+    """(names, GB) of the views in the store's answer. A view is a kit's prepared copy of iOS's files; the answer counts them with the
+    shared caches."""
+    views = [a['views'] for a in (report or {}).get('accounts') or [] if a.get('views')]
+    return [name for v in views for name in v.get('removed') or []], sum(v.get('bytes') or 0 for v in views) / 1e9
+
+
+def unused_words(report: dict) -> str:
+    """what the store's answer takes, for the command that does it"""
+    views = len(unused_views(report)[0])
+    parts = ((int(report.get('count') or 0) - views, 'shared cache'), (views, 'view'))
+    return ' and '.join(f"{n} {what}{'' if n == 1 else 's'}" for n, what in parts if n) + ' no kit uses'
+
+
 def unused_caches(installed: bool, free_gb: float, free_to: float | None, remove: bool) -> tuple[dict, bool]:
-    """(the namespace service's answer about the account's published shared caches, whether the kit before's is among them): those no
-    installed kit uses, and with free_to (GB) the kit before's too when the first alone do not reach it."""
+    """(the namespace service's answer about the account's published shared caches and views, whether the kit before's cache is among
+    them): those no installed kit uses, and with free_to (GB) the kit before's too when the first alone do not reach it."""
     if not installed:
         return {}, False
     import frostline_store
@@ -1038,7 +1052,8 @@ def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.Pat
     cache_gb = _gb(caches)
     pl = plan(runs, launch_r, protected, pin_names, need_bytes=max(0.0, to - free_gb - cache_gb) * 1e9, budget_s=3.0)
     records = sum(x['bytes'] or 0 for x in pl['remove']) / 1e9
-    what = [(cache_gb, 'the shared cache of the kit before this one' if before else 'shared caches no kit uses'),
+    unused = 'shared caches and views no kit uses' if unused_views(caches)[0] else 'shared caches no kit uses'
+    what = [(cache_gb, 'the shared cache of the kit before this one' if before else unused),
             (records, f"{len(pl['remove'])} run and launch records of ended sessions")]
     can = [f'{size:.1f} GB {name}' for size, name in sorted(what, reverse=True) if size >= 0.05]
     if not can:

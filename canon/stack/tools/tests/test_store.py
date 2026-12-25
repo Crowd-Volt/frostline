@@ -570,6 +570,30 @@ class Prune(unittest.TestCase):
         self.assertEqual(self.prune()["removed"], [ADMITTED, OLD])
         self.assertEqual(self.left(), [SPARE])
 
+    def test_a_cache_the_kit_made_itself_ends_the_wait_for_the_newest(self) -> None:
+        # 12-24: after an update the new kit's first cache is the account's own, not published; the gone kit's cache and its view
+        # (5.4 GB) stayed as "the newest: no installed kit has admitted one yet"
+        own = self.mounts / VIEW2
+        self.record({self.kid: {"key": VIEW2}})
+        self.assertEqual(self.prune(dry_run=True)["removed"], [ADMITTED, OLD])
+        own.mkdir()  # a mount point, or a build that is not done: no cache
+        self.assertEqual(self.prune(dry_run=True)["removed"], [ADMITTED, OLD])
+        (own / "receipt.json").write_text(json.dumps({"generation": {"view": VIEW}}))
+        for doc, gone in (
+            (
+                {"manifest:gone": {"key": VIEW2}},
+                [ADMITTED, OLD],
+            ),  # not an installed kit's
+            ({self.kid: {"key": "../dyld/" + VIEW2}}, [ADMITTED, OLD]),
+            ({self.kid: {"key": SPARE, "keys": [VIEW2]}}, [ADMITTED, OLD]),
+            ({self.kid: {"keys": [VIEW2]}}, [ADMITTED, OLD, SPARE]),
+            ({self.kid: {"key": VIEW2}}, [ADMITTED, OLD, SPARE]),
+        ):
+            self.record(doc)
+            self.assertEqual(self.prune(dry_run=True)["removed"], gone, doc)
+        self.assertEqual(self.prune()["removed"], [ADMITTED, OLD, SPARE])
+        self.assertTrue((own / "receipt.json").is_file())
+
     def made(self, key: str, view: str, at: float) -> None:
         """The generation `key` was built against view `view` at `at` (its receipt's mtime); its folder keeps its age."""
         folder = self.own / key
@@ -818,7 +842,9 @@ class PruneViews(unittest.TestCase):
     def prune(self, dry_run: bool = False) -> dict[str, Any]:
         fd = os.open(self.stage, S.DIRFLAGS)
         try:
-            sources = S.kit_view_sources(self.d / "frostline", self.kits)
+            sources = S.kit_view_sources(
+                self.d / "frostline", self.kits, self.store / "machine.json"
+            )
             out = S.prune_views(self.store, self.uid, self.state, sources, fd, dry_run)
             assert out is not None
             return out
@@ -909,6 +935,107 @@ class PruneViews(unittest.TestCase):
             views["kept"][self.key["gone"]],
             "a published shared cache was built against it",
         )
+
+    def additions(self, kit: str, receipts: dict[str, str], runtime: str = "") -> None:
+        """The lists of `kit`: {additions folder: receipt}, of the default iOS or of RUNTIME."""
+        top = self.kits / kit / "derive"
+        for name, receipt in receipts.items():
+            folder = (top / "runtimes" / runtime if runtime else top) / name
+            folder.mkdir(parents=True)
+            (folder / "layout.json").write_text(json.dumps({"receipt_sha256": receipt}))
+
+    def same_source(self, name: str, additions: object) -> str:
+        """One more published view, made with the resource_view.py that both installed kits have by now, and `additions`."""
+        same = "resource view of both\n"
+        for kit in ("new", "prev"):
+            (self.kits / kit / S.VIEW_SOURCE).write_text(same)
+        key = hashlib.sha256(name.encode()).hexdigest()
+        doc = {
+            "view_source": hashlib.sha256(same.encode()).hexdigest(),
+            "additions_receipt": additions,
+        }
+        (self.own / key / "runtime-resources").mkdir(parents=True)
+        (self.own / key / "donor.json").write_text(json.dumps({"key": doc}))
+        (self.points / key).mkdir()
+        return key
+
+    def test_kits_with_the_same_file_are_told_apart_by_their_additions(self) -> None:
+        # MEASURED 12-24: 4.38.48 and the kit after it have the same resource_view.py, so the view of a kit that was gone (2.1 GB)
+        # stayed after every update
+        self.additions("new", {"additions": "a1", "additions-car": "a2"})
+        self.additions("prev", {"additions": "b1", "additions-car": "b2"})
+        self.additions("new", {"additions-glass": "c1"}, "27.9-fake")
+        self.additions("prev", {"additions-glass": "d1"}, "27.9-fake")
+        views = {
+            name: self.same_source(name, name)
+            for name in ("a2", "b2", "c1", "d1", "gone-26", "gone-27")
+        }
+        out = self.prune(dry_run=True)
+        self.assertEqual(
+            {name for name, key in views.items() if key in out["removed"]},
+            {"gone-26", "gone-27"},
+        )
+        for name in ("a2", "b2", "c1", "d1"):  # b2 and d1: what --rollback starts on
+            self.assertEqual(out["kept"][views[name]], "an installed kit uses it")
+        # a phone that is still up on one of them keeps it
+        root = f"{self.own}/{views['gone-26']}/runtime-resources"
+        self.mounts = [
+            ("/var/lib/frostline/sr-12345678/p/runtime-resources", root, "8:1")
+        ]
+        out = self.prune()
+        self.assertEqual(out["kept"][views["gone-26"]], "mounted by a launch")
+        self.assertFalse((self.own / views["gone-27"]).exists())
+        self.assertTrue((self.own / views["gone-26"]).exists())
+        # when the way back goes, its views go
+        shutil.rmtree(self.kits / "prev")
+        self.mounts = []
+        out = self.prune()
+        self.assertEqual(
+            {name for name, key in views.items() if key in out["removed"]},
+            {"b2", "d1", "gone-26"},
+        )
+
+    def test_a_tree_made_on_this_machine_is_in_no_kits_list(self) -> None:
+        # the XCTest files of a person's own Xcode: every kit takes the tree that is there
+        self.additions("new", {"additions": "a1"})
+        self.additions("prev", {"additions": "b1"})
+        xct = self.same_source("xct", "from-xcode")
+        other = self.same_source("other", "from-the-xcode-before")
+        ios27 = self.same_source("ios27", "made-27")
+        made = {"additions-xct": {"receipt_sha256": "from-xcode"}, "icu": {}}
+        opt = {"derived": {"additions-glass": {"receipt_sha256": "made-27"}}}
+        machine = self.store / "machine.json"
+        machine.parent.mkdir()
+        machine.write_text(json.dumps({"derived": made, "runtimes": {"27.9": opt}}))
+        out = self.prune(dry_run=True)
+        self.assertIn(other, out["removed"])
+        self.assertEqual(out["kept"][xct], "an installed kit uses it")
+        self.assertEqual(out["kept"][ios27], "an installed kit uses it")
+        for broken in ("{", "[]", "{}", '{"derived": {"additions": 3}}'):
+            machine.write_text(
+                broken
+            )  # what it says cannot be told: nothing goes by it
+            self.assertNotIn(other, self.prune(dry_run=True)["removed"], broken)
+
+    def test_what_cannot_be_told_keeps_the_view(self) -> None:
+        self.additions("new", {"additions": "a1"})
+        view = self.same_source("view", "x")
+        self.assertNotIn(view, self.prune(True)["removed"])  # "prev" has no list
+        self.additions("prev", {"additions": "b1"})
+        self.assertIn(view, self.prune(True)["removed"])
+        for broken in ("{", "[]", "{}", '{"receipt_sha256": 3}', "[" * 200000):
+            listed = self.kits / "prev/derive/additions/layout.json"
+            listed.write_text(broken)
+            self.assertNotIn(view, self.prune(True)["removed"], broken[:20])
+        listed.write_text(json.dumps({"receipt_sha256": "b1"}))
+        for odd in (None, 3, ["x"]):
+            key = self.same_source(f"odd-{odd}", odd)
+            self.assertNotIn(key, self.prune(True)["removed"])
+
+    def test_a_key_that_is_no_key_stops_nothing(self) -> None:
+        for donor in ({"key": {"view_source": ["x"]}}, {"key": "x"}, {"key": [1]}):
+            (self.own / self.key["gone"] / "donor.json").write_text(json.dumps(donor))
+            self.assertIn(self.key["gone2"], self.prune(dry_run=True)["removed"])
 
     def test_the_whole_prune_counts_views_with_the_caches(self) -> None:
         out = S.prune_published(

@@ -259,7 +259,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
                     f"--free-to {free_to:g} " if free_to else "",
                     "the shared cache of the kit before this one"
                     if before
-                    else f"{caches['count']} shared caches no kit uses",
+                    else GC.unused_words(caches),
                     caches["gb"],
                 )
             )
