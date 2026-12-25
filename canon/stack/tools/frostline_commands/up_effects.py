@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -1201,12 +1202,22 @@ def start_supervisor(
     if host_fd is not None:
         os.close(host_fd)  # L4-0097: and its shared hold on the solo LAUNCH.lock
     a._locks.clear()
-    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_pid"] = proc.pid
     s["supervisor_ino"] = SS.pidfs_inode(
         proc.pid
     )  # an unreaped child keeps its pid: no other task can hold it yet
-    GUARD.return_channel(channel, proc.pid, s["supervisor_ino"])
+    try:
+        GUARD.return_channel(channel, proc.pid, s["supervisor_ino"])
+    except OSError:
+        # The core this step runs for has stopped (a warm pool's refill outlives it): no record names this supervisor and no core
+        # reaches it, yet it would hold LAUNCH.lock, and the device's next up would be refused as busy or wait on its phone.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(
+                proc.pid, signal.SIGKILL
+            )  # its own session (above); unreaped, so the id is still its own
+        proc.wait()
+        raise
+    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_t"] = time.time()
     host.write_session(
         s,
