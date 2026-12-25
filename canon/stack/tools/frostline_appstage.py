@@ -1,12 +1,14 @@
 """Build and stage the generic app inventory used by stock and overlay launches."""
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol, TypedDict
@@ -90,6 +92,18 @@ def require_build(path: str | Path, build: str, fail: Callable[..., Exception]) 
     )
 
 
+@contextmanager
+def one_at_a_time(staging: Path) -> Generator[None]:
+    """only one launch at a time puts a copy in place under STAGING or takes one away. The lock is on the folder itself: it
+    leaves no file, it ends with its holder, and it covers every name, because `remove` also clears what dead launches left."""
+    fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def stage_app(
     path: str | Path,
     staging: Path,
@@ -100,7 +114,8 @@ def stage_app(
     """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
     receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
     bytes, sha256, symlink target) the way the lab fixture's receipt does; bundle id and executable come from
-    Info.plist. An existing staging dir with the same inventory is reused."""
+    Info.plist. An existing staging dir with the same inventory is reused, also when another launch put it there while this
+    one was still copying: a phone may have started from it already, so a whole copy is never replaced."""
     src = Path(path).resolve(strict=True)
     if not src.is_dir() or src.suffix != ".app":
         raise fail("usage", f"--app must name a .app directory: {src}")
@@ -172,9 +187,15 @@ def stage_app(
     digest = hashlib.sha256(body).hexdigest()
     safe_bundle = re.sub(r"[^0-9A-Za-z.-]", "_", bid)
     d = staging / f"{safe_bundle}-{digest[:12]}"
-    if (d / "receipt.json").is_file() and hashlib.sha256(
-        (d / "receipt.json").read_bytes()
-    ).hexdigest() == digest:
+
+    def in_place() -> bool:
+        try:
+            body_there = (d / "receipt.json").read_bytes()
+        except OSError:
+            return False
+        return hashlib.sha256(body_there).hexdigest() == digest
+
+    if in_place():
         remember(d, digest)
         return d, digest, receipt
     import frostline_sessions as SS
@@ -195,8 +216,12 @@ def stage_app(
         q = tmp / "expanded" / src.name / e["path"]
         assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
     (tmp / "receipt.json").write_bytes(body)
-    if d.exists():
-        remove(d)
-    os.rename(tmp, d)
+    with one_at_a_time(staging):
+        if in_place():  # another launch of the same new app was first
+            remove(tmp)
+        else:
+            if d.exists():
+                remove(d)
+            os.rename(tmp, d)
     remember(d, digest)
     return d, digest, receipt
