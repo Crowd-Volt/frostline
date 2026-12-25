@@ -2642,6 +2642,7 @@ hold_core() {
   case "$SELF_KIT" in ("$KITS"/*) by=${SELF_KIT##*/} ;; esac   # a rollback: the installer of the kit that is left
   if [ "$from" = "$KIT_ID" ] && began=$(python3 -I -c "$BEGAN_PY" "${MARK_BEFORE:-}" "$KIT_ID" 2>/dev/null); then IFS="|" read -r from by <<< "$began"; fi
   [ ! -e /etc/frostline/core-switch.lock ] || held=1   # an earlier install that did not finish: its kit may be half-switched
+  python3 -I -c "$KIT_SWITCH_PY" kits "$KITS" "$ROOT_UID" || return 1   # the mark below goes into it, and a machine without Frostline has none yet
   sh -c "$CORE_HOLD_SH" _ "$$" "$PREFIX" "$ACCOUNT_UID" "$KITS" "$from" "$KIT_ID" "$by" || return 1
   user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true
   core_jobs_settle && return 0

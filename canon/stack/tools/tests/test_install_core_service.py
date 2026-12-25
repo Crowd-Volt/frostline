@@ -473,6 +473,42 @@ class CoreService(unittest.TestCase):
             self.assertTrue(lock.is_file() and not lock.is_symlink())
             self.assertTrue(mark.is_file())
 
+    def test_a_machine_without_frostline_gets_the_folder_of_the_mark_first(
+        self,
+    ) -> None:
+        """MEASURED 12-25 on a machine that never had it: "cannot create /opt/frostline-kits/.unfinished.new", and no install at all"""
+        with tempfile.TemporaryDirectory() as d:
+            kits = Path(d, "frostline-kits")
+            script = (
+                f"KITS={kits} KIT_ID=b old_kit= LEGACY=0 SELF_KIT=/tmp/copy PREFIX=/p ACCOUNT_UID=1 ROOT_UID={os.getuid()} MARK_BEFORE=\n"
+                "CORE_HOLD_SH='echo x > \"$4/.unfinished.new\"'\n"
+                f"BEGAN_PY='{code_of('BEGAN_PY')}'\nKIT_SWITCH_PY='{code_of('KIT_SWITCH_PY')}'\n"
+                "user_ctl() { :; }; core_jobs_settle() { :; }\n"
+                + shell_function("hold_core")
+                + "hold_core\n"
+            )
+            for again in (False, True):
+                done = subprocess.run(
+                    [*BASH, "-euo", "pipefail", "-c", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual((done.returncode, done.stderr), (0, ""), again)
+                self.assertEqual(kits.stat().st_mode & 0o777, 0o755)
+                self.assertTrue((kits / ".unfinished.new").is_file())
+            # one that others can write to is refused, as before, and the hold does not begin
+            kits.chmod(0o777)
+            (kits / ".unfinished.new").unlink()
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(done.returncode, 1)
+            self.assertFalse((kits / ".unfinished.new").exists())
+
     def test_an_install_that_goes_on_keeps_where_it_began(self) -> None:
         """cut off after the switch the new kit is the active one: the same command again must not say that it began there, or
         `update --rollback` would not know the way back when that one is cut off too"""
@@ -486,7 +522,7 @@ class CoreService(unittest.TestCase):
         ) -> str:
             script = (
                 f"KITS=/k KIT_ID={to} old_kit=/k/{active} {legacy} SELF_KIT={self_kit} PREFIX=/p ACCOUNT_UID=1 MARK_BEFORE='{before}'\n"
-                "CORE_HOLD_SH='echo \"$5 $6 $7\"'\n"
+                "CORE_HOLD_SH='echo \"$5 $6 $7\"' KIT_SWITCH_PY= ROOT_UID=0\n"
                 f"BEGAN_PY='{code_of('BEGAN_PY')}'\n"
                 "user_ctl() { :; }; core_jobs_settle() { :; }\n"
                 + shell_function("hold_core")
@@ -1706,6 +1742,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
                     "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $3"',
+                    **{"KIT_SWITCH_PY": "", "ROOT_UID": "0"},
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
                     # what the mark of the install says (test_an_install_that_goes_on_keeps_where_it_began)
                     **{"KITS": "/k", "old_kit": "/k/old", "LEGACY": "0"},
