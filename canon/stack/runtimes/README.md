@@ -77,6 +77,13 @@ A change that adds or edits such a line renews the baseline, once each new numbe
 The offset audit tracks hexadecimal literals of five digits or more. The descriptor excludes fixtures, tests, generated receipts and other paths listed in its audit settings. Other extensions
 and paths such as `canon/valtools` are outside the audit.
 
+`feature_flags` (optional) names Apple's feature flags that a device needs other than the runtime's own file has them:
+`{"UIKit": {"flag": {"on": false, "why": "MEASURED ..."}}}`. The view then holds a copy of that one file, made on the person's machine
+from their own runtime, with these flags set and all others as they are; nothing of the file is in the repository. A flag that the file
+does not have stops the start, and so does a runtime without the file. Apple's reader follows no link, so when nothing else is added to the
+flags' folder the other files in it come along as they are, and all are read as before; when a runtime addition is in it (Liquid Glass on
+iOS 26.5), only the files of `NOFOLLOW_FILES` are read, with or without this field. A runtime without the field keeps its files (`runtime/ui-runtime-inputs/resource_view.py`, `_flag_file`).
+
 `dyld_cache.mode` says where a launch gets its libraries: `optional` (26.5: files, and a cache Frostline builds from them), or `required`
 (27.2: they exist only in the cache the runtime brings, `dyld_cache.uuid`; a launch without that cache is refused). `required` and the
 capability `libdyld_in_prebuilt_cache_only` must agree, and `own_cache()` is what a caller asks.

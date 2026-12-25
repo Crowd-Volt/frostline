@@ -40,10 +40,13 @@ MANIFESTS = RD.base_layer_manifests()
 INVENTORIES = RD.base_layer_inventories()   # fingerprint -> (build, version, manifest digest)
 # runtime build -> additions pins (receipt chain, trampolines relative/sha256/size); None fields: no such record
 ADDITIONS = RD.additions_pins()
+# runtime build -> {flag file below the runtime root: {flag: on}}; only the builds that need a flag other than their own file has it
+FEATURE_FLAGS = RD.feature_flags()
 digest = RD.pins_digest
 LINK_VERSIONS = tuple(RD.runtime_values()[k] for k in ('link_min_version', 'link_sdk_version'))   # the default's (ui-frame-probe)
 # everything a verifier reading these pins depends on; view_cache and base_layer_cache key on it (#1255 review R6/R7)
-PINS_DIGEST = digest({'default_build': DEFAULT_BUILD, 'manifests': MANIFESTS, 'additions': ADDITIONS})
+PINS_DIGEST = digest({'default_build': DEFAULT_BUILD, 'manifests': MANIFESTS, 'additions': ADDITIONS,
+                      **({'feature_flags': FEATURE_FLAGS} if FEATURE_FLAGS else {})})
 
 
 def pins_for(record):

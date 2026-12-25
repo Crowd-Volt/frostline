@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import shutil
 import stat
 import types
@@ -507,6 +508,29 @@ NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'Syste
                   'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist'}
 
 
+def _layer_build(base_layer):
+    """The runtime build of the verified base layer. base_layer.verify checks the build in the layer's receipt but does not hand it on, so
+    it is read from there, by the receipt's own pin. A layer without it is refused: nobody could tell which flags its runtime needs."""
+    if base_layer is None:
+        return None
+    raw = (Path(base_layer['directory']) / 'receipt.json').read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == base_layer['receipt_sha256'], 'base layer receipt differs from the verified one'
+    return json.loads(raw)['runtime_build']
+
+
+def _flag_file(source, q, flags):
+    """A copy of the runtime's own flag file SOURCE at Q in which FLAGS ({flag: on}) are set; every other flag stays as Apple has it.
+    The person's own runtime is only read. A flag that this file does not have is refused: the runtime is not the one the
+    descriptor was written for."""
+    own = plistlib.loads(source.read_bytes())
+    missing = sorted(set(flags) - set(own))
+    assert not missing, 'the runtime has no feature flag %s in %s' % (', '.join(missing), source.name)
+    with q.open('xb') as out:
+        out.write(plistlib.dumps({**own, **{flag: {'Enabled': on} for flag, on in flags.items()}}))
+    os.chmod(q, 0o444)
+    return {'source': str(source), 'size': q.stat().st_size, 'copied': True, 'sha256': _file_sha(q), 'flags': dict(sorted(flags.items()))}
+
+
 def _nofollow_dir(rel):
     return any(rel == d or rel.startswith(d + '/') for d in NOFOLLOW_DIRS)
 
@@ -873,7 +897,15 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         additions += [(Path(relative).parts, 'image') for relative in sorted(image_names)]
     if tui:
         additions += [(Path(textinputui.FRAMEWORK).parts, 'textinputui')]
+    flag_files = dict(_PINS.FEATURE_FLAGS.get(_layer_build(base_layer), {}))   # none for the default runtime
+    additions += [(Path(relative).parts, 'flags') for relative in sorted(flag_files)]
     addition_sources = {item['relative']: item for item in (runtime_additions or {}).get('resources', [])}
+    # the flags alone make their folder a real one, which else is one link: its other files then come along as real files too, all readable as before
+    flags_alone = bool(flag_files) and not any(_nofollow_dir(relative) for relative in addition_sources)
+
+    def opened_nofollow(rel):
+        return _nofollow_file(rel) or flags_alone and _nofollow_dir(rel)
+
     addition_copies = []
     taken = {tuple(parts) for parts, _ in additions}
     for relative in addition_sources:
@@ -897,7 +929,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             layer_dirs.append(rel)
             for name in sorted(plan['children'].get(rel, ())):
                 layer_node(rel + '/' + name, q / name)
-        elif kind != 'd' and (_parent(rel) in plan['hardlink_dirs'] or _nofollow_file(rel)) and stat.S_ISREG(source.lstat().st_mode):   # lab 2 C46
+        elif kind != 'd' and (_parent(rel) in plan['hardlink_dirs'] or opened_nofollow(rel)) and stat.S_ISREG(source.lstat().st_mode):   # lab 2 C46
             m = source.lstat()
             try:
                 os.link(source, q, follow_symlinks=False)
@@ -1144,7 +1176,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         materialises (any runtime addition inside it), each regular file is the composed file itself: a hard link, or a
         checked read-only copy when the composed runtime is on another file system (plists, at most 1 MiB)."""
         here = str(destination)[root_cut:] if destination != root else ''
-        if not _nofollow_dir(here) or not _nofollow_file((here + '/' if here else '') + p.name):   # canon4.12 r18: allowlist
+        if not _nofollow_dir(here) or not opened_nofollow((here + '/' if here else '') + p.name):   # canon4.12 r18: allowlist
             return False
         m = p.lstat()
         if not stat.S_ISREG(m.st_mode):
@@ -1307,6 +1339,11 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 addition_copies.append({'relative': item['relative'], 'source': item['source'],
                                         'destination': str(q), 'sha256': item['sha256'], 'size': item['size'],
                                         'mode': item.get('mode', 0o444)})
+            elif kind == 'flags':
+                relative = str(q.relative_to(root))
+                own = original if os.path.lexists(original) else plan['root'] / relative   # composed, or the layer's alone
+                assert own.is_file(), 'the runtime has no feature flag file ' + relative
+                nofollow_copies.append({'relative': relative, **_flag_file(own, q, flag_files[relative])})
             elif kind == 'alias':
                 assert not os.path.lexists(original) or (
                     original.is_symlink() and os.readlink(original) == GLYPH_ALIAS_TARGET

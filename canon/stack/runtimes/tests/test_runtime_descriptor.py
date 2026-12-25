@@ -157,6 +157,22 @@ class Validation(unittest.TestCase):
         d['patch_anchors'] = []
         self.assertInvalid(d, 'status')
 
+    def test_feature_flags_are_told_by_build_and_the_default_has_none(self):
+        table = RD.feature_flags()
+        self.assertNotIn(RD.load_descriptor()['runtime']['build'], table)   # the default runtime's flag files stay its own
+        self.assertEqual(table['24B8117'], {'System/Library/FeatureFlags/Domain/UIKit.plist': {
+            'kbarbiter_in_inputui': False, 'keyboard_frontboard_scenes': False}})
+
+    def test_rejects_feature_flag_mistakes(self):
+        good = {'on': False, 'why': 'MEASURED: no keyboard was seen'}
+        for flags, where in (({}, 'feature_flags'), ({'../UIKit': {'one': good}}, 'feature_flags.../UIKit'), ({'UIKit': {}}, 'feature_flags.UIKit'),
+                             ({'UIKit': {'one': {'on': 0, 'why': good['why']}}}, 'feature_flags.UIKit.one'),
+                             ({'UIKit': {'one': {'on': False, 'why': 'looks right'}}}, 'feature_flags.UIKit.one'),
+                             ({'UIKit': {'one': dict(good, note='')}}, 'feature_flags.UIKit.one')):
+            with self.subTest(flags):
+                self.assertInvalid(dict(copy.deepcopy(shipped()), feature_flags=flags), where)
+        self.assertEqual(RD.validate_descriptor(dict(copy.deepcopy(shipped()), feature_flags={'UIKit': {'one': good}})), [])
+
     def test_rejects_bad_version_build_arch(self):
         d = copy.deepcopy(shipped())
         d['runtime']['version'] = '26.x'

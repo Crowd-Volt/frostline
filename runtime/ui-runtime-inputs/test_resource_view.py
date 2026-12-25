@@ -10,7 +10,9 @@ import errno
 import importlib.util
 import io
 import json
+import lzma
 import os
+import plistlib
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -991,7 +993,13 @@ class ResourceViewTests(unittest.TestCase):
             for name in dirs + files:
                 relative = os.path.relpath(os.path.join(parent, name), layer)
                 entries[relative] = ('d' if name in dirs else 'f', None)
-        return layer, {'root': str(layer), 'entries': entries}, (shared, cryptex, kept)
+        return layer, {'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, (shared, cryptex, kept)
+
+    def layer_receipt(self, build):
+        """what base_layer.verify says of a sealed layer's receipt: where it is and its digest; the build stands only in the file"""
+        folder = self.work / ('sealed-' + build)
+        folder.mkdir(exist_ok=True)
+        return {'directory': str(folder), 'receipt_sha256': receipt(folder / 'receipt.json', {'runtime_build': build})}
 
     def split_mount_view(self, base_layer, **kwargs_install):
         real_link = os.link
@@ -1024,6 +1032,117 @@ class ResourceViewTests(unittest.TestCase):
             self.assertFalse([x for x in record['bundle_executable_links'] if x.get('copied')])
             resource_view.after(record)
 
+    def flagged(self, build, flags, own, addition=True):
+        """a view of a runtime whose own UIKit flag file is OWN, while the descriptor of build 99Z9 asks for FLAGS"""
+        domain = resource_view.NOFOLLOW_DIRS[0] + '/Domain/'
+        write(self.base / (domain + 'UIKit.plist'), plistlib.dumps(own))
+        write(self.base / (domain + 'Other.plist'), b'SYNTHETIC')
+        extra = {}
+        if addition:   # what makes the folder a real one in the view
+            source = self.work / 'added.plist'
+            write(source, b'SYNTHETIC ADDITION')
+            extra['runtime_additions'] = {'receipt_sha256': digest(b'SYNTHETIC RECEIPT'), 'resources': [
+                {'relative': domain + 'Added.plist', 'source': str(source), 'sha256': digest(b'SYNTHETIC ADDITION'),
+                 'size': len(b'SYNTHETIC ADDITION'), 'mode': 0o444}]}
+        layer = self.work / 'flag-layer'
+        layer.mkdir(exist_ok=True)
+        with patch.object(resource_view._PINS, 'FEATURE_FLAGS', {'99Z9': {domain + 'UIKit.plist': flags}}):
+            r = resource_view.install(self.font, self.font_digest, self.prefix(), self.base,
+                                      base_layer={'root': str(layer), 'entries': {}, **self.layer_receipt(build)}, **extra)
+        return r, Path(r['view_root']) / (domain + 'UIKit.plist')
+
+    def test_a_flag_that_the_descriptor_names_is_set_and_the_others_stay(self):
+        own = {'one': {'Enabled': True, 'DevelopmentPhase': 'FeatureComplete'}, 'two': {'Enabled': True}, 'three': {'Enabled': False}}
+        record, file = self.flagged('99Z9', {'one': False}, own)
+        self.assertEqual(plistlib.loads(file.read_bytes()), {**own, 'one': {'Enabled': False}})
+        self.assertEqual(plistlib.loads((self.base / file.relative_to(record['view_root'])).read_bytes()), own)   # the runtime is only read
+        self.assertTrue(stat.S_ISREG(file.lstat().st_mode))   # its reader follows no link
+        resource_view.after(record)
+        file.chmod(0o644)
+        file.write_bytes(plistlib.dumps(own))
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
+    def test_another_build_keeps_its_own_flag_file(self):
+        own = {'one': {'Enabled': True}}
+        record, file = self.flagged('23F77', {'one': False}, own)
+        self.assertEqual(file.stat().st_ino, (self.base / file.relative_to(record['view_root'])).stat().st_ino)   # the very file, as before
+        self.assertNotIn('flags', json.dumps(record['nofollow_files']))
+
+    def test_the_flags_alone_leave_every_other_flag_file_readable(self):
+        def readable(record):   # as libsystem_featureflags opens them
+            folder, seen = Path(record['view_root']) / resource_view.NOFOLLOW_DIRS[0] / 'Domain', set()
+            for name in ('UIKit.plist', 'Other.plist'):
+                with contextlib.suppress(OSError):
+                    os.close(os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW))
+                    seen.add(name)
+            return seen
+        own = {'one': {'Enabled': True}}
+        alone, _ = self.flagged('99Z9', {'one': False}, own, addition=False)
+        self.assertEqual(readable(alone), {'UIKit.plist', 'Other.plist'})   # the folder was one link to the runtime's own before
+        resource_view.after(alone)
+        for build in ('99Z9', '23F77'):   # an addition makes the folder a real one: the allow list decides, flags or no flags
+            with self.subTest(build=build):
+                record, _ = self.flagged(build, {'one': False}, own)
+                self.assertEqual(readable(record), {'UIKit.plist'})
+
+    def sealed_with_a_flag_file(self, own):
+        """a layer of build 99Z9 sealed and checked by base_layer itself: the record that the runner hands to install()"""
+        sys.path.insert(0, str(Path(__file__).parent))
+        import base_layer
+        import test_base_layer_builds as made
+        layer = self.work / 'sealed'
+        (layer / 'RuntimeRoot').mkdir(parents=True)
+        relative = resource_view.NOFOLLOW_DIRS[0] + '/Domain/UIKit.plist'
+        raw = made.tree_and_manifest(layer, {relative: plistlib.dumps(own)}, {})
+        rows = {json.loads(line)['path'] for line in raw.splitlines()}
+        for folder in Path(relative).parents:   # the manifest names every folder, as a real one does
+            path = made.PRE + str(folder)
+            if str(folder) != '.' and path not in rows:
+                raw += (json.dumps({'path': path, 'type': 'dir', 'mode': 0o40755}, sort_keys=True) + '\n').encode()
+        (self.work / 'manifest.xz').write_bytes(lzma.compress(raw))
+        pins = {'99Z9': ('99.9', digest(raw))}
+        with patch.object(base_layer, 'MANIFESTS', dict(base_layer.MANIFESTS, **pins)):
+            sealed, _ = base_layer.make(layer, self.work / 'manifest.xz', label='t')
+            record = base_layer.verify(layer, sealed)
+        self.addCleanup(lambda: [os.chmod(os.path.join(d, n), 0o755) for d, names, _ in os.walk(layer) for n in names])
+        return record, relative
+
+    def test_the_flags_follow_the_build_of_a_layer_that_base_layer_sealed_and_checked(self):
+        own = {'one': {'Enabled': True}, 'two': {'Enabled': True}}
+        layer, relative = self.sealed_with_a_flag_file(own)
+        self.assertNotIn('runtime_build', layer)   # if this ever fails, the record has the build and _layer_build is not needed
+        source = self.work / 'added.plist'
+        write(source, b'SYNTHETIC ADDITION')
+        added = {'receipt_sha256': digest(b'SYNTHETIC RECEIPT'), 'resources': [
+            {'relative': str(Path(relative).with_name('Added.plist')), 'source': str(source), 'sha256': digest(b'SYNTHETIC ADDITION'),
+             'size': len(b'SYNTHETIC ADDITION'), 'mode': 0o444}]}
+        with patch.object(resource_view._PINS, 'FEATURE_FLAGS', {'99Z9': {relative: {'one': False}}}):
+            r = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer, runtime_additions=added)
+            file = Path(r['view_root']) / relative
+            self.assertEqual(plistlib.loads(file.read_bytes()), {'one': {'Enabled': False}, 'two': {'Enabled': True}})
+            self.assertEqual(plistlib.loads((Path(layer['root']) / relative).read_bytes()), own)   # the sealed runtime is only read
+            resource_view.after(r)
+            alone = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer)   # nothing else in that folder
+            self.assertEqual((Path(alone['view_root']) / relative).read_bytes(), file.read_bytes())
+            resource_view.after(alone)
+
+    def test_a_layer_whose_build_nobody_can_read_is_refused(self):
+        layer = {'root': str(self.work), 'entries': {}, **self.layer_receipt('23F77')}
+        (Path(layer['directory']) / 'receipt.json').write_text('{"runtime_build": "24B8117"}')
+        with self.assertRaisesRegex(AssertionError, 'receipt differs'):
+            resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=layer)
+
+    def test_a_flag_that_cannot_be_set_stops_the_start(self):
+        with self.assertRaisesRegex(AssertionError, 'no feature flag gone in UIKit.plist'):
+            self.flagged('99Z9', {'gone': False}, {'one': {'Enabled': True}})
+        _, file = self.flagged('99Z9', {'one': False}, {'one': {'Enabled': True}}, addition=False)   # no other file makes the folder a real one
+        self.assertEqual(plistlib.loads(file.read_bytes()), {'one': {'Enabled': False}})
+        with patch.object(resource_view._PINS, 'FEATURE_FLAGS', {'99Z9': {'System/Library/FeatureFlags/Domain/None.plist': {'one': False}}}), \
+                self.assertRaisesRegex(AssertionError, 'no feature flag file'):
+            resource_view.install(self.font, self.font_digest, self.prefix(), self.base,
+                                  base_layer={'root': str(self.work / 'flag-layer'), 'entries': {}, **self.layer_receipt('99Z9')})
+
     def test_split_mount_framework_with_extensions_has_a_regular_executable(self):
         """LaunchServices registers a framework's extensions only when its executable is a regular Mach-O at its view path.
         A composed image (a link into the layer) and a framework only the layer has both become checked copies there; a
@@ -1043,7 +1162,7 @@ class ResourceViewTests(unittest.TestCase):
             for name in dirs + files:
                 relative = os.path.relpath(os.path.join(parent, name), layer)
                 entries[relative] = ('d' if name in dirs else 'f', None)
-        record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+        record = self.split_mount_view({'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, ls_bundles=True)
         view = Path(record['view_root'])
         for framework, name in ((shared, 'Other'), (only, 'Only')):
             image = view / framework / name
@@ -1077,7 +1196,7 @@ class ResourceViewTests(unittest.TestCase):
             for name in dirs + files:
                 relative = os.path.relpath(os.path.join(parent, name), layer)
                 entries[relative] = ('d' if name in dirs else 'f', None)
-        record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+        record = self.split_mount_view({'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, ls_bundles=True)
         view = Path(record['view_root'])
         program = view / app / 'Service'
         self.assertFalse(program.is_symlink())
@@ -1110,7 +1229,7 @@ class ResourceViewTests(unittest.TestCase):
                 relative = os.path.relpath(path, layer)
                 entries[relative] = (('l', os.readlink(path)) if os.path.islink(path) else
                                      ('d', None) if name in dirs else ('f', None))
-        return layer, {'root': str(layer), 'entries': entries}, panes + (alias,), other
+        return layer, {'root': str(layer), 'entries': entries, **self.layer_receipt('23F77')}, panes + (alias,), other
 
     def test_settings_pane_bundles_are_real_directories_inside_the_view(self):
         """Settings derives a pane's plugin location from the pane bundle's own folder as NSBundle reports it, with symlinks

@@ -95,6 +95,18 @@
       }
     }
   },
+  "feature_flags": {
+    "UIKit": {
+      "kbarbiter_in_inputui": {
+        "on": false,
+        "why": "READ in 24B8117's UIKitCore (_UIKeyboardArbiterInInputUIEnabled): on, UIKit talks to a keyboard arbiter inside InputUI.app; off, to com.apple.UIKit.KeyboardManagement, as 26.5's does"
+      },
+      "keyboard_frontboard_scenes": {
+        "on": false,
+        "why": "MEASURED on 24B8117: on, the keyboard is a FrontBoard scene that another app draws, and none is seen; off, UIKit draws it in the app's process, as 26.5's does"
+      }
+    }
+  },
   "dyld_cache": {
     "mode": "required",
     "note": "the runtime's libraries exist only in the cache it brings; every launch maps it, none starts without it.",
