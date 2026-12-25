@@ -1,0 +1,359 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 14:06:34 +0000
+Subject: [PATCH] perf(iridium): a very large function keeps its loops, and a
+ slow one is named
+
+MetalPerformanceShaders' matrix products for newer chips are single functions of 15,776 and 19,780 blocks. loop-unroll made 57,929 blocks of the
+first, and structurizecfg took 73 s over them, for each. An app that multiplied two matrices waited more than five minutes, without a word.
+
+A function with more than 8,192 blocks, counted once every call is inlined, is no longer unrolled (7 s instead of 73). Its loops are translated
+as loops. FROSTLINE_IRIDIUM_UNROLL_BLOCKS sets the limit; with 0 every function keeps its loops, which is how the tests compare that path.
+
+And a function that takes longer than 3 s is named in the log while it is translated, and again when it is done.
+
+Test: test/slow-function.
+---
+ private-include/iridium/slow-function.hpp | 23 ++++++
+ src/iridium/air.cpp                       | 50 +++++++++++-
+ src/iridium/iridium.cpp                   | 12 +--
+ src/iridium/slow-function.cpp             | 98 +++++++++++++++++++++++
+ test/slow-function/slow-function.cpp      | 65 +++++++++++++++
+ 5 files changed, 236 insertions(+), 12 deletions(-)
+ create mode 100644 private-include/iridium/slow-function.hpp
+ create mode 100644 src/iridium/slow-function.cpp
+ create mode 100644 test/slow-function/slow-function.cpp
+
+diff --git a/private-include/iridium/slow-function.hpp b/private-include/iridium/slow-function.hpp
+new file mode 100644
+index 0000000..d9c75af
+--- /dev/null
++++ b/private-include/iridium/slow-function.hpp
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include <cstddef>
++#include <string>
++
++namespace Iridium {
++	// the process name for limit-hit lines
++	const char* programName();
++
++	// Names a function whose translation takes long: an app that waits for a shader looks as if it hangs. The log says which function it is after
++	// 3 s, again each time that has doubled, and once more when it is done (frostline-limit-hit name=metal-shader-slow).
++	// Translations run one at a time (iridium.cpp's lock), so one object lives at a time.
++	class SlowFunction {
++	public:
++		explicit SlowFunction(const std::string& name);
++		~SlowFunction();
++		SlowFunction(const SlowFunction&) = delete;
++		SlowFunction& operator=(const SlowFunction&) = delete;
++
++		// the number of blocks once every call is inlined, for the line
++		void size(size_t blocks);
++	};
++}
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 5c24be3..4a1167b 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -10,6 +10,7 @@
+ #include <iridium/bits.hpp>
+ #include <iridium/spirv.hpp>
+ #include <iridium/dynamic-llvm.hpp>
++#include <iridium/slow-function.hpp>
+ 
+ #include <llvm-c/BitReader.h>
+ #include <llvm/Config/llvm-config.h>
+@@ -221,6 +222,38 @@ static bool localByteOffset(LLVMTargetDataRef td, LLVMValueRef pointer, LLVMValu
+ 	return false;
+ }
+ 
++// Indium 0106: a function with more blocks than this (all calls inlined) keeps its loops. FROSTLINE_IRIDIUM_UNROLL_BLOCKS=N sets it (default
++// 8192); with 0 every function keeps them, which is how the tests compare the values of that path.
++static size_t unrollBlockLimit() {
++	static const size_t limit = [] {
++		const char* v = getenv("FROSTLINE_IRIDIUM_UNROLL_BLOCKS");
++		return v && *v ? size_t(strtoull(v, nullptr, 10)) : size_t(8192);
++	}();
++	return limit;
++}
++
++static size_t countBlocks(LLVMValueRef function) {
++	size_t blocks = 0;
++	for (auto bb = function ? DynamicLLVM::LLVMGetFirstBasicBlock(function) : nullptr; bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) ++blocks;
++	return blocks;
++}
++
++// the blocks that FUNCTION will have once every call is inlined; asked before the passes run, so that they still run in one go
++static size_t inlinedBlocks(LLVMValueRef function, std::unordered_map<LLVMValueRef, size_t>& known) {
++	auto [entry, isNew] = known.try_emplace(function, 0);
++	if (!isNew) return entry->second;
++	size_t blocks = 0;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++		++blocks;
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			if (DynamicLLVM::LLVMGetInstructionOpcode(inst) != LLVMCall) continue;
++			auto callee = DynamicLLVM::LLVMGetCalledValue(inst);
++			if (DynamicLLVM::LLVMGetValueKind(callee) == LLVMFunctionValueKind) blocks += inlinedBlocks(callee, known);
++		}
++	}
++	return known[function] = blocks;
++}
++
+ static unsigned lowerLocalZeroMemsets(LLVMModuleRef module, LLVMValueRef function) {
+ 	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_MEMSET"); return !(v && !strcmp(v, "0")); }();
+ 	if (!on || !function) return 0;
+@@ -1704,6 +1737,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// A `switch` (the Metal compiler emits them for dense if-chains and unrolled loops, and simplifycfg forms more) becomes
+ 	// conditional branches (lower-switch) before structurizecfg: the translator emits only OpBranch/OpBranchConditional,
+ 	// so a function with a switch was otherwise not translated ("Unhandled instruction opcode").
++	SlowFunction slow(_name);   // Indium 0106
+ 	std::string triple = DynamicLLVM::LLVMGetTarget(moduleRef);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, "spirv64-unknown-unknown");
+ 	auto passOptions = DynamicLLVM::LLVMCreatePassBuilderOptions();
+@@ -1759,8 +1793,18 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// so the loop ran once: every search that leaves its loop early found at most the first element.
+ 	// fix-irreducible: a `case` inside a loop is a second way into it, and structurizecfg takes only loops with one. It dropped that
+ 	// way in, and a thread that came by it left with an undefined value.
+-	if (!passError) passError = DynamicLLVM::LLVMRunPasses(moduleRef,
+-		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)", nullptr, passOptions);
++	// Indium 0106: loop-unroll multiplies the blocks of a large kernel, and structurizecfg's time grows much faster than their number
++	// (MEASURED on MetalPerformanceShaders' matrix product: 15,776 blocks became 57,929 and that pass took 73 s; without unrolling, 7 s).
++	// A loop that stays is translated as a loop.
++	if (!passError) {
++		std::unordered_map<LLVMValueRef, size_t> known;
++		auto entry = DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str());
++		const size_t blocks = entry ? inlinedBlocks(entry, known) : 0;
++		slow.size(blocks);
++		passError = DynamicLLVM::LLVMRunPasses(moduleRef, blocks <= unrollBlockLimit()
++			? "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)"
++			: "always-inline,function(sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)", nullptr, passOptions);
++	}
+ 	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+ 
+@@ -5160,6 +5204,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	//auto tmp = DynamicLLVM::LLVMPrintModuleToString(_module.get());
+ 	//std::cout << "    " << tmp << std::endl;
+ 	//DynamicLLVM::LLVMDisposeMessage(tmp);
++	SlowFunction slow(_name);   // Indium 0106
++	slow.size(countBlocks(_function));
+ 
+ 	auto& funcInfo = outputInfo.functionInfos[_name];
+ 
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index d83d840..c8bee60 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -2,6 +2,7 @@
+ #include <iridium/air.hpp>
+ #include <iridium/spirv.hpp>
+ #include <iridium/dynamic-llvm.hpp>
++#include <iridium/slow-function.hpp>
+ 
+ #include <llvm-c/Core.h>
+ 
+@@ -18,15 +19,6 @@
+ // lab 3 v63 (L3-0348): translations parse bitcode in LLVM's global context, which is not thread-safe. The embedder used to
+ // translate only under its GPU lock; a deferred library translates on the calling thread without it.
+ 
+-// the process name for limit-hit lines: getprogname() on Darwin, glibc's program_invocation_short_name on a Linux host
+-static const char* iridiumProgramName() {
+-#if defined(__APPLE__)
+-	return getprogname();
+-#else
+-	return program_invocation_short_name;
+-#endif
+-}
+-
+ static std::mutex& translationLock() {
+ 	static std::mutex lock;
+ 	return lock;
+@@ -276,7 +268,7 @@ static void reportStub(const std::string& name, int stage) {
+ 	clock_gettime(CLOCK_MONOTONIC, &ts);
+ 	const char* stages[] = { "vertex", "fragment", "kernel" };
+ 	fprintf(stderr, "frostline-limit-hit name=metal-shader-untranslatable lane=lab3 pid=%d proc=%s value=%zu limit=0 real=unbounded "
+-		"action=stub n=%zu t_us=%lld function=%s stage=%s reason=%s\n", (int)getpid(), iridiumProgramName(), seen.size(), seen.size(),
++		"action=stub n=%zu t_us=%lld function=%s stage=%s reason=%s\n", (int)getpid(), Iridium::programName(), seen.size(), seen.size(),
+ 		(long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, name.c_str(), stages[stage], why.c_str());
+ }
+ 
+diff --git a/src/iridium/slow-function.cpp b/src/iridium/slow-function.cpp
+new file mode 100644
+index 0000000..0538ae5
+--- /dev/null
++++ b/src/iridium/slow-function.cpp
+@@ -0,0 +1,98 @@
++#include <iridium/slow-function.hpp>
++
++#include <cerrno>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <ctime>
++#include <mutex>
++#include <system_error>
++#include <thread>
++#include <unistd.h>
++
++namespace {
++
++using Clock = std::chrono::steady_clock;
++constexpr std::chrono::seconds patience { 3 };
++
++struct State {
++	std::mutex mutex;
++	std::string name;             // empty: nothing is being translated
++	size_t blocks = 0;
++	Clock::time_point since;
++	std::chrono::seconds next = patience;
++	unsigned long long lines = 0;
++	bool watched = false;
++};
++
++// never destroyed: the thread may outlive main()
++State& state() {
++	static State* const only = new State;
++	return *only;
++}
++
++void say(State& s, const char* action) {
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	fprintf(stderr, "frostline-limit-hit name=metal-shader-slow lane=lab3 pid=%d proc=%s value=%.0f limit=%lld real=unbounded action=%s n=%llu "
++		"t_us=%lld function=%s blocks=%zu\n", (int)getpid(), Iridium::programName(), std::chrono::duration<double>(Clock::now() - s.since).count(),
++		(long long)patience.count(), action, ++s.lines, (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000, s.name.c_str(), s.blocks);
++}
++
++// Looks once a second and ends after five seconds without work, so an ordinary function, which takes milliseconds, costs a lock and wakes nobody.
++void watch() {
++	auto& s = state();
++	for (unsigned idle = 0;;) {
++		std::this_thread::sleep_for(std::chrono::seconds(1));
++		std::lock_guard<std::mutex> lock(s.mutex);
++		if (s.name.empty()) {
++			if (++idle < 5) continue;
++			s.watched = false;
++			return;
++		}
++		idle = 0;
++		if (Clock::now() - s.since < s.next) continue;
++		say(s, "wait");
++		s.next *= 2;
++	}
++}
++
++}
++
++// the process name for limit-hit lines: getprogname() on Darwin, glibc's program_invocation_short_name on a Linux host
++const char* Iridium::programName() {
++#if defined(__APPLE__)
++	return getprogname();
++#else
++	return program_invocation_short_name;
++#endif
++}
++
++Iridium::SlowFunction::SlowFunction(const std::string& name) {
++	auto& s = state();
++	std::lock_guard<std::mutex> lock(s.mutex);
++	s.name = name;
++	s.blocks = 0;
++	s.since = Clock::now();
++	s.next = patience;
++	if (s.watched) return;
++	try {
++		std::thread(watch).detach();
++		s.watched = true;
++	} catch (const std::system_error&) {
++		// no thread to be had: the translation matters more than its line
++	}
++}
++
++void Iridium::SlowFunction::size(size_t blocks) {
++	auto& s = state();
++	std::lock_guard<std::mutex> lock(s.mutex);
++	s.blocks = blocks;
++}
++
++Iridium::SlowFunction::~SlowFunction() {
++	auto& s = state();
++	std::lock_guard<std::mutex> lock(s.mutex);
++	if (s.next > patience) say(s, "done");
++	s.name.clear();
++}
+diff --git a/test/slow-function/slow-function.cpp b/test/slow-function/slow-function.cpp
+new file mode 100644
+index 0000000..b8c9015
+--- /dev/null
++++ b/test/slow-function/slow-function.cpp
+@@ -0,0 +1,65 @@
++// Copyright (C) 2026 Frostline
++//
++// Iridium names a function whose translation takes long: nothing for a quick one, a line after 3 s, and one when it is done. Then, when the thread
++// that looks has ended, the next slow one is named too.
++
++#include <iridium/slow-function.hpp>
++
++#include <chrono>
++#include <cstdio>
++#include <string>
++#include <thread>
++#include <unistd.h>
++
++namespace {
++
++unsigned failures = 0;
++
++void report(bool ok, const char* what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
++	failures += !ok;
++}
++
++// what the function writes to stderr
++template<typename Body> std::string heard(Body body) {
++	std::fflush(stderr);
++	int saved = dup(2);
++	std::FILE* file = std::tmpfile();
++	dup2(fileno(file), 2);
++	body();
++	std::fflush(stderr);
++	dup2(saved, 2);
++	close(saved);
++	std::rewind(file);
++	std::string text;
++	for (int c; (c = std::fgetc(file)) != EOF;) text.push_back(char(c));
++	std::fclose(file);
++	return text;
++}
++
++void translate(const char* name, double seconds) {
++	Iridium::SlowFunction slow(name);
++	slow.size(12345);
++	std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
++}
++
++size_t count(const std::string& text, const std::string& what) {
++	size_t n = 0;
++	for (size_t at = 0; (at = text.find(what, at)) != std::string::npos; at += what.size()) ++n;
++	return n;
++}
++
++} // namespace
++
++int main() {
++	auto quick = heard([] { for (int i = 0; i < 20; ++i) translate("quick", 0.1); });
++	report(quick.empty(), "2 s of quick functions: no line");
++	auto slow = heard([] { translate("large", 4.6); });
++	report(count(slow, "frostline-limit-hit name=metal-shader-slow ") == 2 && count(slow, " function=large blocks=12345\n") == 2 && count(slow, " action=wait ") == 1 &&
++		count(slow, " action=done ") == 1, "a function of 4.6 s: named while it is at it, and when it is done");
++	std::this_thread::sleep_for(std::chrono::seconds(7));
++	auto later = heard([] { translate("later", 4.6); });
++	report(count(later, " action=wait ") == 1 && count(later, " function=later ") == 2, "after a pause in which the thread has ended: named again");
++	if (failures) std::printf("%s%s%s", quick.c_str(), slow.c_str(), later.c_str());
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

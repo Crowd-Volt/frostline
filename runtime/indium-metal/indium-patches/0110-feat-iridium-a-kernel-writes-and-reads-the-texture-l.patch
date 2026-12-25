@@ -1,0 +1,620 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 15:57:33 +0000
+Subject: [PATCH] feat(iridium): a kernel writes and reads the texture level it
+ chooses
+
+A storage image is one level of a texture, so a write to a level other than 0 was refused ("texture write to a level other than 0") and
+the function left out of its library: mip chains are made this way. A read of a level of a read_write texture was worse: it took level 0
+and said nothing.
+
+Such a texture has a second binding now, an array of storage images with a view of each level (BindingType::TextureLevels), used where the
+level is not the constant 0. The level may differ between the threads of a group, so the index, the pointer and the image are marked
+NonUniform; without that lavapipe took one thread's level for all, or ended the program. Level 0 and every other texture keep the plain
+binding, so other modules translate as before.
+
+Test: test/texture-levels.
+---
+ include/indium/library.hpp                    |   2 +
+ include/iridium/iridium.hpp                   |   2 +
+ .../indium/command-encoder.private.hpp        |  34 ++++
+ private-include/indium/pipeline.private.hpp   |   7 +
+ private-include/iridium/spirv.hpp             |   4 +
+ src/indium/device.cpp                         |   2 +-
+ src/iridium/air.cpp                           |  97 +++++++++++-
+ test/texture-levels/README.md                 |  20 +++
+ .../shadersrc/texture-levels.ll               | 105 +++++++++++++
+ test/texture-levels/texture-levels.cpp        | 146 ++++++++++++++++++
+ 10 files changed, 412 insertions(+), 7 deletions(-)
+ create mode 100644 test/texture-levels/README.md
+ create mode 100644 test/texture-levels/shadersrc/texture-levels.ll
+ create mode 100644 test/texture-levels/texture-levels.cpp
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index 7e37e2e..b34ff62 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -59,6 +59,8 @@ namespace Indium {
+ 		InputAttachment = 4,
+ 		/** lab 3 v139 (Iridium 0063): a bindless texture array: `index` entries, filled from textureForResourceID. */
+ 		TextureHeap = 5,
++		/** The levels of the writable texture at `index`, one storage image each: the shader chooses the level it writes. */
++		TextureLevels = 6,
+ 	};
+ 
+ 	/**
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index 84a841f..9f4cbfe 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -29,9 +29,11 @@ namespace Iridium {
+ 		VertexInput,
+ 		InputAttachment,
+ 		TextureHeap,   // lab 3 v139 (Iridium 0063): `index` = entries; textures by Indium::textureResourceID slot
++		TextureLevels, // the levels of the writable texture at `index`, one storage image each (storageTextureLevels of them)
+ 	};
+ 	// lab 3 v139 (Iridium 0063): entries in a bindless texture array (slot 0 = nil); Indium's registry hands out 1..N-1
+ 	constexpr size_t textureHeapSize = 256;
++	constexpr size_t storageTextureLevels = 15;   // BindingType::TextureLevels: every level of a 16384 texture
+ 
+ 	enum class TextureAccessType {
+ 		Sample,
+diff --git a/private-include/indium/command-encoder.private.hpp b/private-include/indium/command-encoder.private.hpp
+index 2664d13..2977a27 100644
+--- a/private-include/indium/command-encoder.private.hpp
++++ b/private-include/indium/command-encoder.private.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <iridium/iridium.hpp>
+ #include <algorithm>
+ #include <stdexcept>
+ #include <vector>
+@@ -164,6 +165,9 @@ namespace Indium {
+ 		};
+ 
+ 	public:
++		// views made for a descriptor set; they live as long as the sets
++		std::vector<std::shared_ptr<Texture>> keepAliveTextures;
++
+ 		explicit DescriptorPoolChain(VkDevice device): _device(device) {
+ 			addPool();
+ 		};
+@@ -303,6 +307,36 @@ namespace Indium {
+ 						descSet.descriptorCount = 1;
+ 						descSet.pImageInfo = &info;
+ 					}
++				} else if (bindingInfo.type == BindingType::TextureLevels) {
++					// one view per level of the texture; past its last level a null descriptor, or (without nullDescriptor) that level
++					std::shared_ptr<PrivateTexture> texture;
++					if (bindingInfo.index < functionResources.textures.size()) {
++						texture = std::dynamic_pointer_cast<PrivateTexture>(functionResources.textures[bindingInfo.index]);
++					}
++					if (!texture && !privateDevice->nullDescriptorEnabled()) {
++						continue;
++					}
++					size_t levels = texture ? std::min(texture->mipmapLevelCount(), Iridium::storageTextureLevels) : 0;
++					std::shared_ptr<PrivateTexture> view;
++					for (size_t level = 0; level < Iridium::storageTextureLevels; ++level) {
++						if (level < levels) {
++							view = std::dynamic_pointer_cast<PrivateTexture>(texture->newTextureView(texture->pixelFormat(), texture->textureType(), Range<size_t> { level, 1 }, Range<size_t> { 0, texture->arrayLength() }));
++							pools.keepAliveTextures.push_back(view);
++						} else if (privateDevice->nullDescriptorEnabled()) {
++							view = nullptr;
++						}
++						auto& info = imageInfos.emplace_front();
++						info.imageView = view ? view->imageView() : VK_NULL_HANDLE;
++						info.imageLayout = view ? view->imageLayout() : VK_IMAGE_LAYOUT_GENERAL;
++						auto& descSet = writeDescSet.emplace_back();
++						descSet.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++						descSet.dstSet = descriptorSets[i];
++						descSet.dstBinding = bindingInfo.internalIndex;
++						descSet.dstArrayElement = static_cast<uint32_t>(level);
++						descSet.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++						descSet.descriptorCount = 1;
++						descSet.pImageInfo = &info;
++					}
+ 				} else if (bindingInfo.type == BindingType::InputAttachment) {
+ 					std::shared_ptr<PrivateTexture> privateTexture;
+ 					if (bindingInfo.index < functionResources.inputAttachments.size()) {
+diff --git a/private-include/indium/pipeline.private.hpp b/private-include/indium/pipeline.private.hpp
+index 6408d7b..c9f7064 100644
+--- a/private-include/indium/pipeline.private.hpp
++++ b/private-include/indium/pipeline.private.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <iridium/iridium.hpp>
+ #include <indium/library.private.hpp>
+ #include <indium/device.private.hpp>
+ #include <indium/dynamic-vk.hpp>
+@@ -63,6 +64,12 @@ namespace Indium {
+ 					binding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+ 					binding.descriptorCount = static_cast<uint32_t>(bindingInfo.index);
+ 					binding.stageFlags = functionTypeToVkShaderStageFlags(functionInfo.functionType);
++				} else if (bindingInfo.type == BindingType::TextureLevels) {
++					auto& binding = bindings.emplace_back();
++					binding.binding = bindingInfo.internalIndex;
++					binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++					binding.descriptorCount = static_cast<uint32_t>(Iridium::storageTextureLevels);
++					binding.stageFlags = functionTypeToVkShaderStageFlags(functionInfo.functionType);
+ 				} else if (bindingInfo.type == BindingType::InputAttachment) {
+ 					auto& binding = bindings.emplace_back();
+ 					binding.binding = bindingInfo.internalIndex;
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index 37b19a5..f4bb581 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -47,6 +47,7 @@ namespace Iridium {
+ 			Offset = 35,
+ 			NoContraction = 42,
+ 			InputAttachmentIndex = 43,
++			NonUniform = 5300,
+ 		};
+ 
+ 		enum class BuiltinID: uint32_t {
+@@ -100,6 +101,9 @@ namespace Iridium {
+ 			Sampled1D = 43,
+ 			SampledCubeArray = 45,
+ 			Image1D = 44,
++			StorageImageArrayDynamicIndexing = 31,
++			ShaderNonUniform = 5301,
++			StorageImageArrayNonUniformIndexing = 5309,
+ 			SampleRateShading = 35,
+ 			DrawParameters = 4427,
+ 			ImageQuery = 50,
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 9782402..b006dd2 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -1055,7 +1055,7 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* s
+ 		std::unordered_set<size_t> usedInternalIndices;
+ 
+ 		for (const auto& binding: functionReflection.bindings) {
+-			if (static_cast<size_t>(binding.type) > static_cast<size_t>(BindingType::TextureHeap)) {
++			if (static_cast<size_t>(binding.type) > static_cast<size_t>(BindingType::TextureLevels)) {
+ 				return fail("function '" + name + "' has a binding of an unknown type");
+ 			}
+ 
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 991e4f3..8426272 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -4584,6 +4584,73 @@ static Iridium::SPIRV::ResultID convertTexel(Iridium::SPIRV::Builder& builder, I
+ 	return builder.encodeBitcast(toType, value);
+ }
+ 
++// A storage image is one level of a texture. A shader that chooses the level it writes, or asks for the size of one (MEASURED: a
++// blur's downsample kernel, `target.write(c, p, lods.y)` after `target.get_width(lods.y)`), gets the texture's levels as an array
++// of storage images in a binding of its own (BindingType::TextureLevels, one view per level); level 0 stays the plain binding.
++struct StorageLevels { Iridium::SPIRV::ResultID var, imagePtrType, imageType; };
++static thread_local std::unordered_map<LLVMValueRef, StorageLevels> g_storageLevels;
++
++static LLVMValueRef textureLevelOperand(LLVMValueRef call) {
++	using namespace Iridium;
++	size_t len = 0;
++	const char* raw = DynamicLLVM::LLVMIsACallInst(call) ? DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(call), &len) : nullptr;
++	std::string_view name(raw ? raw : "", raw ? len : 0);
++	unsigned operands = DynamicLLVM::LLVMGetNumOperands(call) - 1;
++	const unsigned layer = name.find("_array") != std::string_view::npos ? 1 : 0;
++	if (name.rfind("air.write_texture_", 0) == 0) {   // texture, coordinate, [layer,] texel, level
++		return 3 + layer < operands ? DynamicLLVM::LLVMGetOperand(call, 3 + layer) : nullptr;
++	}
++	if (name.rfind("air.read_texture_", 0) == 0 && name.find("_ms") == std::string_view::npos) {   // texture, [read sampler,] coordinate, [layer,] [offset,] level
++		const bool newer = operands > 1 && DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(call, 1))) == LLVMPointerTypeKind;
++		const unsigned level = 2 + layer + (newer ? 2 : 0);
++		return level < operands ? DynamicLLVM::LLVMGetOperand(call, level) : nullptr;
++	}
++	if (name.rfind("air.get_width_texture_", 0) == 0 || name.rfind("air.get_height_texture_", 0) == 0 || name.rfind("air.get_depth_texture_", 0) == 0) {
++		return operands > 1 ? DynamicLLVM::LLVMGetOperand(call, 1) : nullptr;
++	}
++	return nullptr;
++}
++
++static bool isLevelZero(LLVMValueRef level) {
++	using namespace Iridium;
++	return DynamicLLVM::LLVMIsAConstantInt(level) && DynamicLLVM::LLVMConstIntGetZExtValue(level) == 0;
++}
++
++static bool usesTextureLevel(LLVMValueRef texture) {
++	using namespace Iridium;
++	for (auto use = DynamicLLVM::LLVMGetFirstUse(texture); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++		auto user = DynamicLLVM::LLVMGetUser(use);
++		if (!DynamicLLVM::LLVMIsACallInst(user) || DynamicLLVM::LLVMGetOperand(user, 0) != texture) continue;
++		auto level = textureLevelOperand(user);
++		if (level && !isLevelZero(level)) return true;
++	}
++	return false;
++}
++
++static Iridium::SPIRV::ResultID storageLevelImage(Iridium::SPIRV::Builder& builder, LLVMValueRef texture, LLVMValueRef level, Iridium::SPIRV::ResultID levelZero) {
++	using namespace Iridium;
++	using namespace Iridium::SPIRV;
++	if (isLevelZero(level)) return levelZero;
++	auto levels = g_storageLevels.find(texture);
++	if (levels == g_storageLevels.end()) throw ImpossibleResultID("a level other than 0 of a storage texture that is not an argument");
++	auto u32 = builder.declareType(Type(Type::IntegerTag {}, 32, false));
++	auto value = llvmValueToResultID(builder, level);
++	auto index = DynamicLLVM::LLVMGetIntTypeWidth(DynamicLLVM::LLVMTypeOf(level)) == 32 ? builder.encodeBitcast(u32, value) : builder.encodeOp(Opcode::UConvert, u32, { value });
++	builder.setResultType(index, u32);
++	auto clamped = builder.encodeGLSLOp(GLSLOpcode::UMin, u32, { index, integerConstantOfType(builder, u32, Iridium::storageTextureLevels - 1) });
++	builder.setResultType(clamped, u32);
++	auto pointer = builder.encodeAccessChain(levels->second.imagePtrType, levels->second.var, { clamped });
++	builder.setResultType(pointer, levels->second.imagePtrType);
++	auto image = builder.encodeLoad(levels->second.imageType, pointer);
++	if (!DynamicLLVM::LLVMIsConstant(level)) {
++		// the level may differ between the threads that run together: without this mark a driver takes one thread's level for all
++		builder.requireCapability(Capability::ShaderNonUniform);
++		builder.requireCapability(Capability::StorageImageArrayNonUniformIndexing);
++		for (auto id: { clamped, pointer, image }) builder.addDecoration(id, Decoration { DecorationType::NonUniform, {} });
++	}
++	return image;
++}
++
+ // Translates the AIR texture intrinsics: sampling (with or without a depth comparison), reads and size
+ // queries. Returns false when `name` is not one of them. `samplerFor` resolves a sampler operand (a constant sampler has no value of its own).
+ template<typename SamplerFor>
+@@ -4666,7 +4733,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	if (write) {
+ 		// lab 3 v61: air.write_texture_<dim>[_array].v4<T>(texture, coord, [layer,] texel, lod[, access]): Apple's AIR and
+ 		// flmslc's prelude (build/msl-texture-write) both put the coordinate (an integer scalar or vector of the texture's
+-		// dimension) first and the 4-wide texel next. Only level 0 is written: the storage view Indium binds is one level.
++		// dimension) first and the 4-wide texel next. A level other than 0 goes through storageLevelImage.
+ 		if (!storage) {
+ 			throw ImpossibleResultID("texture write to a texture declared without write access");
+ 		}
+@@ -4696,10 +4763,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		auto texelOperand = DynamicLLVM::LLVMGetOperand(inst, next);
+ 		auto value = operand(next++);
+ 		if (next < operandCount) {
+-			auto lod = DynamicLLVM::LLVMGetOperand(inst, next);
+-			if (!DynamicLLVM::LLVMIsAConstantInt(lod) || DynamicLLVM::LLVMConstIntGetZExtValue(lod) != 0) {
+-				throw ImpossibleResultID("texture write to a level other than 0");
+-			}
++			image = storageLevelImage(builder, DynamicLLVM::LLVMGetOperand(inst, 0), DynamicLLVM::LLVMGetOperand(inst, next), image);
+ 		}
+ 		auto texelType = builder.declareType(Type(Type::VectorTag {}, 4, imageType.targetType));
+ 		builder.requireCapability(Capability::StorageImageWriteWithoutFormat);
+@@ -4755,7 +4819,10 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		// a cube face is 2D: OpImageQuerySizeLod on a Cube image has two components (three when arrayed)
+ 		unsigned sizeDims = imageType.imageDimensionality == Dim::eCube ? 2 : dims;
+ 		auto sizeType = builder.declareType(Type(Type::VectorTag {}, sizeDims + (arrayed ? 1 : 0), int32Type));
+-		// a storage image has no levels to choose from, nor does a multisampled one; the layer count is the same at
++		if (storage && !arraySize) {
++			image = storageLevelImage(builder, DynamicLLVM::LLVMGetOperand(inst, 0), DynamicLLVM::LLVMGetOperand(inst, 1), image);
++		}
++		// a storage image is one level (storageLevelImage chose it), a multisampled one has no others; the layer count is the same at
+ 		// every level, so the array size asks level 0 (it has no level operand)
+ 		auto sizes = storage || multisampled
+ 			? builder.encodeOp(Opcode::ImageQuerySize, sizeType, { image })
+@@ -5018,6 +5085,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 			arguments.push_back(widenImageInteger(builder, operand(lodIndex), llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, lodIndex)))));
+ 		} else {
+ 			builder.requireCapability(Capability::StorageImageReadWithoutFormat);
++			if (auto level = textureLevelOperand(inst)) arguments[0] = storageLevelImage(builder, DynamicLLVM::LLVMGetOperand(inst, 0), level, image);
+ 		}
+ 		value = builder.encodeOp(storage ? Opcode::ImageRead : Opcode::ImageFetch, texelType, arguments);
+ 	}
+@@ -5444,6 +5512,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	slow.size(countBlocks(_function));
+ 
+ 	auto& funcInfo = outputInfo.functionInfos[_name];
++	g_storageLevels.clear();
+ 
+ 	// lab 3 v69: threadgroup element views and the static threadgroup length, for this function only
+ 	std::unordered_map<SPIRV::ResultID, IridiumElementView> elementViews;
+@@ -6574,6 +6643,22 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			builder.setResultType(var, imagePtrType);
+ 
+ 			++internalBindingIndex;
++
++			// a writable texture whose level is chosen in the shader: an array of its levels beside it (storageLevelImage)
++			if (accessType != TextureAccessType::Sample && usesTextureLevel(DynamicLLVM::LLVMGetParam(_function, i))) {
++				SPIRV::Type levelsInst(SPIRV::Type::ArrayTag {}, imageType, Iridium::storageTextureLevels, 0, 1);
++				levelsInst.layoutFree = true;   // opaque: no ArrayStride
++				auto levelsPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::UniformConstant, builder.declareType(levelsInst), 8));
++				auto levelsVar = builder.addGlobalVariable(levelsPtrType, SPIRV::StorageClass::UniformConstant);
++				builder.requireCapability(SPIRV::Capability::StorageImageArrayDynamicIndexing);
++				builder.addDecoration(levelsVar, SPIRV::Decoration { SPIRV::DecorationType::DescriptorSet, { funcInfo.type == FunctionType::Fragment ? 1u : 0u } });
++				builder.addDecoration(levelsVar, SPIRV::Decoration { SPIRV::DecorationType::Binding, { static_cast<uint32_t>(internalBindingIndex) } });
++				builder.referenceGlobalVariable(levelsVar);
++				builder.setResultType(levelsVar, levelsPtrType);
++				funcInfo.bindings.push_back(BindingInfo { BindingType::TextureLevels, funcInfo.bindings.back().index, internalBindingIndex, accessType });
++				g_storageLevels[DynamicLLVM::LLVMGetParam(_function, i)] = { levelsVar, imagePtrType, imageType };
++				++internalBindingIndex;
++			}
+ 		}
+ 	}
+ 
+diff --git a/test/texture-levels/README.md b/test/texture-levels/README.md
+new file mode 100644
+index 0000000..981cecf
+--- /dev/null
++++ b/test/texture-levels/README.md
+@@ -0,0 +1,20 @@
++# texture-levels
++
++A Vulkan storage image is one level of a texture. A kernel that writes a level it chooses (`target.write(c, p, lod)`) was left out of
++its library ("texture write to a level other than 0"), and one that read a level of a `read_write` texture got level 0 without a word.
++The writable texture has a second binding now, an array with one image per level; it is there only for a texture whose level is not the
++constant 0, so other modules stay as they are (Indium 0110).
++
++- `one_level`: every thread writes the level that a buffer names, and asks for its size;
++- `a_level_each`: the threads of one group write four different levels. Without the NonUniform decoration the driver takes one thread's
++  level for all of them;
++- `level_before`: writes a level from the one before it, the way a mip chain is made; `level_before_in_a_layer` the same in a layer of
++  an array, with the older form of the read.
++
++Every texel of every level is compared, those that nobody writes too.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/texture-levels.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh texture-levels
+diff --git a/test/texture-levels/shadersrc/texture-levels.ll b/test/texture-levels/shadersrc/texture-levels.ll
+new file mode 100644
+index 0000000..26dfe03
+--- /dev/null
++++ b/test/texture-levels/shadersrc/texture-levels.ll
+@@ -0,0 +1,105 @@
++; Hand-written AIR (no Metal compiler): kernels that write, read and measure a level of a writable texture that they choose
++; (Indium 0110). texture-levels.cpp runs each and compares every texel of every level with the value computed there.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios18.0.0-simulator"
++
++; dst.write(id + 1, (id, 0), level[0]); out[id] = dst.get_width(level[0]) << 16 | dst.get_height(level[0])
++define void @one_level(ptr addrspace(1) nocapture %dst, ptr addrspace(1) noalias nocapture readonly %level, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %l = load i32, ptr addrspace(1) %level, align 4
++  %c = insertelement <2 x i32> zeroinitializer, i32 %id, i64 0
++  %n = add i32 %id, 1
++  %v = uitofp i32 %n to float
++  %t = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %v, i64 0
++  call void @air.write_texture_2d.v4f32(ptr addrspace(1) %dst, <2 x i32> %c, <4 x float> %t, i32 %l, i32 2)
++  %w = call i32 @air.get_width_texture_2d(ptr addrspace(1) %dst, i32 %l)
++  %h = call i32 @air.get_height_texture_2d(ptr addrspace(1) %dst, i32 %l)
++  %ws = shl i32 %w, 16
++  %wh = or i32 %ws, %h
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %wh, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; the level differs between the threads of a group: l = id & 3; dst.write(id + 1, (id >> 2, 0), l); out[id] = dst.get_width(l)
++define void @a_level_each(ptr addrspace(1) nocapture %dst, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %l = and i32 %id, 3
++  %x = lshr i32 %id, 2
++  %c = insertelement <2 x i32> zeroinitializer, i32 %x, i64 0
++  %n = add i32 %id, 1
++  %v = uitofp i32 %n to float
++  %t = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %v, i64 0
++  call void @air.write_texture_2d.v4f32(ptr addrspace(1) %dst, <2 x i32> %c, <4 x float> %t, i32 %l, i32 2)
++  %w = call i32 @air.get_width_texture_2d(ptr addrspace(1) %dst, i32 %l)
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %w, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; t.write(t.read((id, 0), level[0] - 1) + 100, (id, 0), level[0]), the read as newer compilers write it (sampler and offset)
++define void @level_before(ptr addrspace(1) nocapture %t, ptr addrspace(1) noalias nocapture readonly %level, i32 %id) local_unnamed_addr #0 {
++entry:
++  %l = load i32, ptr addrspace(1) %level, align 4
++  %b = add i32 %l, -1
++  %c = insertelement <2 x i32> zeroinitializer, i32 %id, i64 0
++  %r = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) null, <2 x i32> %c, <2 x i32> zeroinitializer, i32 %b, i32 3)
++  %v = extractvalue { <4 x float>, i8 } %r, 0
++  %n = fadd <4 x float> %v, <float 1.000000e+02, float 1.000000e+02, float 1.000000e+02, float 1.000000e+02>
++  call void @air.write_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> %c, <4 x float> %n, i32 %l, i32 3)
++  ret void
++}
++
++; the same in layer 1 of a texture array, the read in the older form
++define void @level_before_in_a_layer(ptr addrspace(1) nocapture %t, ptr addrspace(1) noalias nocapture readonly %level, i32 %id) local_unnamed_addr #0 {
++entry:
++  %l = load i32, ptr addrspace(1) %level, align 4
++  %b = add i32 %l, -1
++  %c = insertelement <2 x i32> zeroinitializer, i32 %id, i64 0
++  %r = call { <4 x float>, i8 } @air.read_texture_2d_array.v4f32.old(ptr addrspace(1) %t, <2 x i32> %c, i32 1, i32 %b, i32 3)
++  %v = extractvalue { <4 x float>, i8 } %r, 0
++  %n = fadd <4 x float> %v, <float 1.000000e+02, float 1.000000e+02, float 1.000000e+02, float 1.000000e+02>
++  call void @air.write_texture_2d_array.v4f32(ptr addrspace(1) %t, <2 x i32> %c, i32 1, <4 x float> %n, i32 %l, i32 3)
++  ret void
++}
++
++declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)
++declare void @air.write_texture_2d_array.v4f32(ptr addrspace(1), <2 x i32>, i32, <4 x float>, i32, i32)
++declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
++declare { <4 x float>, i8 } @air.read_texture_2d_array.v4f32.old(ptr addrspace(1), <2 x i32>, i32, i32, i32)
++declare i32 @air.get_width_texture_2d(ptr addrspace(1), i32)
++declare i32 @air.get_height_texture_2d(ptr addrspace(1), i32)
++
++attributes #0 = { nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!10, !11, !12, !13}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 5, i32 0}
++!2 = !{!"Metal", i32 3, i32 0, i32 0}
++!3 = !{}
++
++!10 = !{ptr @one_level, !3, !20}
++!20 = !{!21, !22, !23, !24}
++!21 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<float, write>", !"air.arg_name", !"dst"}
++!22 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"level"}
++!23 = !{i32 2, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!24 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++
++!11 = !{ptr @a_level_each, !3, !30}
++!30 = !{!21, !31, !32}
++!31 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!32 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++
++!12 = !{ptr @level_before, !3, !40}
++!40 = !{!41, !22, !32}
++!41 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_name", !"texture2d<float, read_write>", !"air.arg_name", !"t"}
++
++!13 = !{ptr @level_before_in_a_layer, !3, !50}
++!50 = !{!51, !22, !32}
++!51 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_name", !"texture2d_array<float, read_write>", !"air.arg_name", !"t"}
+diff --git a/test/texture-levels/texture-levels.cpp b/test/texture-levels/texture-levels.cpp
+new file mode 100644
+index 0000000..ea97398
+--- /dev/null
++++ b/test/texture-levels/texture-levels.cpp
+@@ -0,0 +1,146 @@
++// Copyright (C) 2026 Frostline
++//
++// A kernel that writes, reads or measures a level of a writable texture that it chooses (Indium 0110): the same level in every
++// thread, another one in each, and the level before the one it writes, also in a layer of an array. Every texel of every level
++// is compared, so a write that lands in another level, or a read that comes from one, is seen.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "texture-levels.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <functional>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++
++void check(const std::string& what, const std::function<bool()>& body) {
++	bool ok = false;
++	try { ok = body(); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); }
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++constexpr size_t width = 8, height = 4, levelCount = 4, layerCount = 2;
++size_t wide(size_t level) { return std::max<size_t>(width >> level, 1); }
++size_t high(size_t level) { return std::max<size_t>(height >> level, 1); }
++float before(size_t level, size_t layer, size_t texel) { return float(1000 * level + 500 * layer + texel); }
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	if (Indium::copyAllDevices().empty()) {
++		std::printf("SKIP no device\n");
++		Indium::finit();
++		return 0;
++	}
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> polling { true };
++		std::thread poll([&]() { while (polling) device->pollEvents(100000000); });
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(texture_levels_metallib, texture_levels_metallib_len);
++		if (!library) throw std::runtime_error("the library does not load");
++
++		auto region = [](size_t level) { return Indium::Region { { 0, 0, 0 }, { wide(level), high(level), 1 } }; };
++		auto texture = [&](bool array) {
++			Indium::TextureDescriptor d {};
++			d.textureType = array ? Indium::TextureType::e2DArray : Indium::TextureType::e2D;
++			d.pixelFormat = Indium::PixelFormat::RGBA32Float;
++			d.width = width;
++			d.height = height;
++			d.mipmapLevelCount = levelCount;
++			d.arrayLength = array ? layerCount : 1;
++			d.usage = Indium::TextureUsage::ShaderRead | Indium::TextureUsage::ShaderWrite;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			auto t = device->newTexture(d);
++			for (size_t layer = 0; layer < (array ? layerCount : 1); ++layer) for (size_t l = 0; l < levelCount; ++l) {
++				std::vector<float> texels(wide(l) * high(l) * 4, 0.0f);
++				for (size_t k = 0; k < wide(l) * high(l); ++k) texels[4 * k] = before(l, layer, k);
++				t->replaceRegion(region(l), l, layer, texels.data(), wide(l) * 16, wide(l) * high(l) * 16);
++			}
++			return t;
++		};
++		auto dispatch = [&](const char* kernel, size_t threads, const std::function<void(Indium::ComputeCommandEncoder*)>& bind) {
++			auto function = library->newFunction(kernel);
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			if (!pipeline) throw std::runtime_error(std::string(kernel) + " did not load");
++			if (pipeline->writtenTextureIndices() != std::vector<size_t> { 0 }) throw std::runtime_error(std::string(kernel) + " does not name its texture as written, once");
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			bind(encoder.get());
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++		};
++		// every texel of every level: `after` where it has one, else as it was
++		auto holds = [&](Indium::Texture& t, size_t layers, const std::function<float(size_t level, size_t layer, size_t texel)>& after) {
++			unsigned wrong = 0;
++			for (size_t layer = 0; layer < layers; ++layer) for (size_t l = 0; l < levelCount; ++l) {
++				std::vector<float> back(wide(l) * high(l) * 4);
++				t.getBytes(region(l), l, layer, back.data(), wide(l) * 16, wide(l) * high(l) * 16);
++				for (size_t k = 0; k < wide(l) * high(l); ++k) {
++					float want = after(l, layer, k);
++					if (back[4 * k] != want && ++wrong <= 4) std::printf("  layer %zu level %zu texel %zu: %g, expected %g\n", layer, l, k, back[4 * k], want);
++				}
++			}
++			return !wrong;
++		};
++		auto numbers = [&](Indium::Buffer& b, size_t n, const std::function<uint32_t(size_t)>& want) {
++			unsigned wrong = 0;
++			for (size_t k = 0; k < n; ++k) {
++				uint32_t got = static_cast<const uint32_t*>(b.contents())[k];
++				if (got != want(k) && ++wrong <= 4) std::printf("  number %zu: 0x%x, expected 0x%x\n", k, got, want(k));
++			}
++			return !wrong;
++		};
++		auto words = [&](size_t n) { std::vector<uint32_t> v(n, 0xA5A5A5A5u); return device->newBuffer(v.data(), n * 4, Indium::ResourceOptions::StorageModeShared); };
++		auto word = [&](uint32_t v) { return device->newBuffer(&v, 4, Indium::ResourceOptions::StorageModeShared); };
++
++		for (uint32_t level = 0; level < levelCount; ++level) check("every thread writes level " + std::to_string(level) + " and asks for its size", [&] {
++			auto t = texture(false);
++			auto out = words(wide(level));
++			dispatch("one_level", wide(level), [&](Indium::ComputeCommandEncoder* e) { e->setTexture(t, 0); e->setBuffer(out, 0, 0); e->setBuffer(word(level), 0, 1); });
++			bool sizes = numbers(*out, wide(level), [&](size_t) { return uint32_t(wide(level) << 16 | high(level)); });
++			return holds(*t, 1, [&](size_t l, size_t layer, size_t k) { return l == level && k < wide(l) ? float(k + 1) : before(l, layer, k); }) && sizes;
++		});
++
++		check("threads of one group write four different levels and ask for their sizes", [&] {
++			auto t = texture(false);
++			auto out = words(32);   // thread 4 x + l writes texel x of level l; the ones past a level's end write nothing
++			dispatch("a_level_each", 32, [&](Indium::ComputeCommandEncoder* e) { e->setTexture(t, 0); e->setBuffer(out, 0, 0); });
++			bool sizes = numbers(*out, 32, [&](size_t k) { return uint32_t(wide(k & 3)); });
++			return holds(*t, 1, [&](size_t l, size_t layer, size_t k) { return k < wide(l) ? float(4 * k + l + 1) : before(l, layer, k); }) && sizes;
++		});
++
++		for (uint32_t level = 1; level < levelCount; ++level) check("level " + std::to_string(level) + " from the level before it", [&] {
++			auto t = texture(false);
++			dispatch("level_before", wide(level), [&](Indium::ComputeCommandEncoder* e) { e->setTexture(t, 0); e->setBuffer(word(level), 0, 1); });
++			return holds(*t, 1, [&](size_t l, size_t layer, size_t k) { return l == level && k < wide(l) ? before(l - 1, layer, k) + 100.0f : before(l, layer, k); });
++		});
++
++		check("level 2 from level 1, in layer 1 of an array", [&] {
++			auto t = texture(true);
++			dispatch("level_before_in_a_layer", wide(2), [&](Indium::ComputeCommandEncoder* e) { e->setTexture(t, 0); e->setBuffer(word(2), 0, 1); });
++			return holds(*t, layerCount, [&](size_t l, size_t layer, size_t k) { return l == 2 && layer == 1 && k < wide(l) ? before(1, 1, k) + 100.0f : before(l, layer, k); });
++		});
++
++		polling = false;
++		device->wakeupEventLoop();
++		poll.join();
++	}
++	Indium::finit();
++	std::printf("%u failures\n", failures);
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

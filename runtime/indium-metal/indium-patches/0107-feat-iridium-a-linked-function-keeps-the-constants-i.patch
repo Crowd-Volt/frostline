@@ -1,0 +1,367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 14:44:47 +0000
+Subject: [PATCH] feat(iridium): a linked function keeps the constants it was
+ made with
+
+An app can make a visible function with function constants of its own and give it to a pipeline: as the body of an `extern [[visible]]`
+function, as a node of a stitched one, or as an entry of a function table. Its module was linked as it stood, so every such constant
+read 0. MetalPerformanceShaders builds its array kernels this way.
+
+A linked function now carries its constants, and the translation cache tells two functions apart by them. An entry of a table that is
+such a function gets the body it was made with, not the library's.
+
+A constant that a function reads without asking whether it is there, and that has no value or one of the wrong size, still reads 0. The
+log names it now.
+
+Tests: test/linked-functions, test/vft-values.
+---
+ include/indium/library.hpp                    |  1 +
+ include/iridium/iridium.hpp                   |  1 +
+ src/indium/library.cpp                        |  1 +
+ src/iridium/air.cpp                           | 41 ++++++++++++++++---
+ src/iridium/cache.cpp                         | 10 ++++-
+ test/linked-functions/README.md               |  4 +-
+ test/linked-functions/linked-functions.cpp    | 15 +++++++
+ .../shadersrc/linked-functions-effects.ll     | 13 ++++++
+ test/vft-values/README.md                     |  4 ++
+ test/vft-values/shadersrc/vft-values.ll       | 11 +++++
+ test/vft-values/vft-values.cpp                | 25 ++++++++++-
+ 11 files changed, 115 insertions(+), 11 deletions(-)
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index d93c8ae..7e37e2e 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -257,6 +257,7 @@ namespace Indium {
+ 		std::vector<StitchedNode> nodes;
+ 		int64_t output = -1;
+ 		std::vector<LinkedFunction> functions;
++		std::vector<FunctionConstantValue> constants;   // Indium 0107: the function constants it was made with
+ 	};
+ 
+ 	class Library {
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index c022b6a..84a841f 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -186,6 +186,7 @@ namespace Iridium {
+ 		std::vector<StitchedNode> nodes;      // a stitched function: its nodes, each after its arguments and dependencies
+ 		int64_t output = -1;                  // the node whose result the stitched function returns (-1: none)
+ 		std::vector<LinkedFunction> functions;   // the functions its nodes call (MTLStitchedLibraryDescriptor.functions)
++		std::vector<FunctionConstant> constants;   // the function constants it was made with (constants not given are undefined; Indium 0107)
+ 	};
+ 	void* translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants,
+ 		const std::vector<LinkedFunction>& linked, size_t& outputSize, OutputInfo& outputInfo);
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index 9bf9382..5726c22 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -212,6 +212,7 @@ static Iridium::LinkedFunction toIridium(const Indium::LinkedFunction& f) {
+ 	Iridium::LinkedFunction out { f.name, f.symbol, f.bitcode, {}, f.output, {} };
+ 	for (auto& n: f.nodes) out.nodes.push_back({ n.function, n.arguments, n.controlDependencies });
+ 	for (auto& g: f.functions) out.functions.push_back(toIridium(g));
++	for (auto& c: f.constants) out.constants.push_back({ c.index, c.name, c.bytes });
+ 	return out;
+ }
+ 
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 4a1167b..1d32f7c 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -876,8 +876,23 @@ static void specializeFunctionConstants(LLVMModuleRef module, LLVMValueRef entry
+ 				}
+ 			}
+ 			if (!supplied) {
+-				// an undefined constant is never read (is_function_constant_defined folds to false); give it a
+-				// constant initializer, since SPIR-V rejects OpUndef as one
++				// An undefined constant that the code asks about (is_function_constant_defined, false then) is not read; it gets a constant
++				// initializer, since SPIR-V rejects OpUndef as one. Indium 0107: any other "needs to be provided" (MTLFunctionConstant.required);
++				// Metal's documents do not say what follows when it is not. It reads 0 here, so the results are wrong without a word: name it.
++				bool asked = false;
++				for (auto use = DynamicLLVM::LLVMGetFirstUse(global); use && !asked; use = DynamicLLVM::LLVMGetNextUse(use)) {
++					auto user = DynamicLLVM::LLVMGetUser(use);
++					if (!DynamicLLVM::LLVMIsACallInst(user)) continue;
++					size_t length = 0;
++					const char* callee = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(user), &length);
++					asked = std::string_view(callee, length) == "air.is_function_constant_defined";
++				}
++				if (constants && !constants->empty() && !asked && DynamicLLVM::LLVMGetFirstUse(global)) {
++					size_t length = 0;
++					const char* function = DynamicLLVM::LLVMGetValueName2(entry, &length);
++					fprintf(stderr, "Iridium: %.*s: its function constant %.*s (index %zu) has no value of its type and reads 0\n", int(length), function,
++						int(constName.size()), constName.data(), index);
++				}
+ 				DynamicLLVM::LLVMSetInitializer(global, DynamicLLVM::LLVMConstNull(DynamicLLVM::LLVMGlobalGetValueType(global)));
+ 				DynamicLLVM::LLVMSetExternallyInitialized(global, false);
+ 			}
+@@ -1196,6 +1211,9 @@ static LLVMValueRef linkFunctionModule(LLVMModuleRef module, const Iridium::Link
+ 		throw std::runtime_error("linked function " + function.name + ": its bitcode defines no function " + symbol);
+ 	}
+ 	DynamicLLVM::LLVMSetValueName2(definition, as.data(), as.size());
++	// Indium 0107: the function was made with constants of its own (newFunctionWithName:constantValues:), which its module declares
++	// like a stage function's
++	specializeFunctionConstants(other, definition, &function.constants);
+ 	// only that function is wanted: whatever else its module defines is its own (helpers, other functions of a library whose
+ 	// modules hold several), so two linked modules never define one name twice
+ 	for (auto f = DynamicLLVM::LLVMGetFirstFunction(other); f; f = DynamicLLVM::LLVMGetNextFunction(f)) {
+@@ -1306,7 +1324,8 @@ static void linkPipelineFunctions(LLVMModuleRef module, const std::vector<Iridiu
+ }
+ 
+ // returns whether the module read a table: its entries then need foldFunctionIDs after the passes
+-static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<Iridium::AIR::VisibleFunctionSource>* visible) {
++static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<Iridium::AIR::VisibleFunctionSource>* visible,
++		const std::vector<Iridium::LinkedFunction>* linked) {
+ 	linkLibraryFunctions(module, visible);
+ 	auto getPointer = DynamicLLVM::LLVMGetNamedFunction(module, "air.get_function_pointer_visible_function_table");
+ 	if (!getPointer || !DynamicLLVM::LLVMGetFirstUse(getPointer)) {
+@@ -1316,7 +1335,13 @@ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<I
+ 		throw std::runtime_error("calls through a visible function table (FROSTLINE_IRIDIUM_VFT=0)");
+ 	}
+ 
+-	if (!visible || visible->empty()) {
++	// Indium 0107: a table can hold a function that the pipeline links with constants of its own. It has the body it was made with, not
++	// the library's, in which each of those constants is 0.
++	std::vector<std::pair<const Iridium::LinkedFunction*, LLVMValueRef>> made;
++	if (linked) for (auto& f: *linked) if (!f.constants.empty() && !f.bitcode.empty()) {
++		made.emplace_back(&f, linkFunctionModule(module, f, "iridium.vft.linked." + std::to_string(made.size())));
++	}
++	if ((!visible || visible->empty()) && made.empty()) {
+ 		throw std::runtime_error("calls through a visible function table, and the library defines no visible function");
+ 	}
+ 
+@@ -1327,8 +1352,12 @@ static bool lowerVisibleFunctionTables(LLVMModuleRef module, const std::vector<I
+ 	auto dispatcherFor = [&](LLVMTypeRef functionType) -> LLVMValueRef {
+ 		for (auto& [type, dispatcher]: dispatchers) if (type == functionType) return dispatcher;
+ 		std::vector<std::pair<uint64_t, LLVMValueRef>> candidates;
+-		for (auto& source: *visible) {
++		for (auto& [f, body]: made) if (DynamicLLVM::LLVMGlobalGetValueType(body) == functionType) {
++			candidates.emplace_back(Iridium::visibleFunctionID(f->name.data(), f->name.size()), body);
++		}
++		if (visible) for (auto& source: *visible) {
+ 			if (!source.tableCallable) continue;
++			if (std::any_of(made.begin(), made.end(), [&](auto& m) { return m.first->name == source.name; })) continue;
+ 			if (auto present = DynamicLLVM::LLVMGetNamedFunction(module, source.name.c_str())) {
+ 				if (!DynamicLLVM::LLVMIsDeclaration(present) && DynamicLLVM::LLVMGlobalGetValueType(present) == functionType) {
+ 					candidates.emplace_back(Iridium::visibleFunctionID(source.name.data(), source.name.size()), present);
+@@ -1762,7 +1791,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// and structurizecfg needs switches lowered first: without lower-switch it folded every comparison to false (MEASURED:
+ 	// the probe's lanes all took the fall-through; `br i1 false` in the dumped IR).
+ 	linkPipelineFunctions(moduleRef, linked);   // Indium 0098
+-	const bool dispatched = lowerVisibleFunctionTables(moduleRef, visible);
++	const bool dispatched = lowerVisibleFunctionTables(moduleRef, visible, linked);
+ 	rebuildMismatchedCalls(moduleRef);
+ 
+ 	// Metal shaders cannot recurse, and the translation emits a single SPIR-V function per entry point, so every
+diff --git a/src/iridium/cache.cpp b/src/iridium/cache.cpp
+index 908891f..3a3df66 100644
+--- a/src/iridium/cache.cpp
++++ b/src/iridium/cache.cpp
+@@ -172,10 +172,15 @@ void Iridium::storeTranslation(const void* inputData, size_t inputSize, const st
+ 	c.store(c.context, inputData, inputSize, request, encode(spirv, size, outputInfo));
+ }
+ 
++static void writeConstants(Writer& w, const std::vector<Iridium::FunctionConstant>& constants) {
++	w.u64(constants.size());
++	for (const auto& c: constants) { w.u64(c.index); w.str(c.name); w.u64(c.bytes.size()); w.raw(c.bytes.data(), c.bytes.size()); }
++}
++
+ std::string Iridium::functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants) {
+ 	Writer w;
+-	w.str("function"); w.str(name); w.u64(constants.size());
+-	for (const auto& c: constants) { w.u64(c.index); w.str(c.name); w.u64(c.bytes.size()); w.raw(c.bytes.data(), c.bytes.size()); }
++	w.str("function"); w.str(name);
++	writeConstants(w, constants);
+ 	return std::string(w.out.begin(), w.out.end());
+ }
+ 
+@@ -190,6 +195,7 @@ static void writeLinked(Writer& w, const Iridium::LinkedFunction& l) {
+ 	}
+ 	w.u64(uint64_t(l.output));
+ 	w.u64(l.functions.size()); for (const auto& f: l.functions) writeLinked(w, f);
++	writeConstants(w, l.constants);   // Indium 0107
+ }
+ 
+ std::string Iridium::functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants, const std::vector<LinkedFunction>& linked) {
+diff --git a/test/linked-functions/README.md b/test/linked-functions/README.md
+index 3d9f151..e6bacb7 100644
+--- a/test/linked-functions/README.md
++++ b/test/linked-functions/README.md
+@@ -15,9 +15,11 @@ The program checks, through Indium's `Library` API:
+   Indium 0102): with the bit clear and nothing linked every thread writes `2x`; with the bit set it is left out;
+ - the same with stubs on, as the Metal layer asks: with the bit set the function waits for the pipeline (nullptr, no stub), linked to
+   `hundred` it writes `100x`, and a pipeline that links nothing gets a stub that writes nothing;
++- `scaled` of the second library, made with a function constant of its own and linked as `shade` (Indium 0107): `x * 5 + t`; with
++  a value of the wrong size the constant reads 0 and the log names it;
+ - a stitched graph whose node is given too few arguments is refused.
+ 
+-Both linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
++The linked translations are written as `call_linked.<case>.spv` and validated with spirv-val.
+ 
+ ## Provenance of the modules
+ 
+diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
+index c025335..fdd32fd 100644
+--- a/test/linked-functions/linked-functions.cpp
++++ b/test/linked-functions/linked-functions.cpp
+@@ -10,6 +10,7 @@
+ //     the bit is clear (the branch is dead), left out when it is set (Indium 0102);
+ //   - the same as the Metal layer asks it, with stubs: first newFunction(name, constants), where nullptr means that the function waits
+ //     for a pipeline, then with the pipeline's links; a pipeline that links nothing gets a stub that draws nothing;
++//   - linked to `scaled`, made with a function constant of its own (Indium 0107): x * 5 + t;
+ //   - a stitched graph whose node is given the wrong number of arguments is refused.
+ // Everything runs twice, the second time with libraries translated a function at a time (FROSTLINE_INDIUM_DEFER_FUNCTIONS=1).
+ // Prints SKIP and exits 0 without a Vulkan device.
+@@ -74,6 +75,7 @@ void writeSPIRV(const char* what, const std::vector<Indium::LinkedFunction>& lin
+ 		Iridium::LinkedFunction out { f.name, f.symbol, f.bitcode, {}, f.output, {} };
+ 		for (auto& n: f.nodes) out.nodes.push_back({ n.function, n.arguments, n.controlDependencies });
+ 		for (auto& g: f.functions) out.functions.push_back(convert(g));
++		for (auto& c: f.constants) out.constants.push_back({ c.index, c.name, c.bytes });
+ 		return out;
+ 	};
+ 	std::vector<Iridium::LinkedFunction> links;
+@@ -131,6 +133,19 @@ int main(int, char** argv) {
+ 			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { mulAdd }), "linked library function",
+ 				[](float x, float t) { return x * 3.0f + t; });
+ 
++			auto scaled = libraryFunction(*effects, "scaled", "shade");
++			const float gain = 5.0f;
++			Indium::FunctionConstantValue g;
++			g.index = 1;
++			g.bytes.assign(reinterpret_cast<const uint8_t*>(&gain), reinterpret_cast<const uint8_t*>(&gain) + sizeof gain);
++			scaled.constants = { g };
++			writeSPIRV("constant", { scaled });
++			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { scaled }), "linked function with a constant of its own",
++				[](float x, float t) { return x * 5.0f + t; });
++			scaled.constants[0].bytes.resize(2);   // half a float is no value: the constant reads 0, and the log names it
++			failures += !run(*device, *queue, library->newFunction("call_linked", {}, { scaled }), "linked function whose constant has the wrong size",
++				[](float, float t) { return t; });
++
+ 			Indium::LinkedFunction stitched;
+ 			stitched.name = "shade";
+ 			stitched.functions = { libraryFunction(*effects, "twice", "twice"), libraryFunction(*effects, "plus", "plus"), libraryFunction(*effects, "touch", "touch") };
+diff --git a/test/linked-functions/shadersrc/linked-functions-effects.ll b/test/linked-functions/shadersrc/linked-functions-effects.ll
+index cfab03a..bd30fff 100644
+--- a/test/linked-functions/shadersrc/linked-functions-effects.ll
++++ b/test/linked-functions/shadersrc/linked-functions-effects.ll
+@@ -2,11 +2,13 @@
+ ;   float mul_add(float a, float b) { return a * 3 + b; }   float twice(float x) { return x * 2; }
+ ;   float plus(float a, float b) { return a + b; }           void touch() { }
+ ;   float hundred(float x) { return x * 100; }
++;   constant float gain [[function_constant(1)]];            float scaled(float a, float b) { return a * gain + b; }   (Indium 0107)
+ ; air-test visible: mul_add
+ ; air-test visible: twice
+ ; air-test visible: plus
+ ; air-test visible: touch
+ ; air-test visible: hundred
++; air-test visible: scaled
+ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+ target triple = "air64-apple-macosx14.0.0"
+ 
+@@ -35,7 +37,18 @@ define void @touch() {
+   ret void
+ }
+ 
++@gain.MTL_FC_INIT_1_f = internal unnamed_addr addrspace(2) externally_initialized constant float undef, section "air.fc_initializer", align 4
++
++define float @scaled(float %a, float %b) {
++  %g = load float, ptr addrspace(2) @gain.MTL_FC_INIT_1_f, align 4
++  %m = fmul float %a, %g
++  %r = fadd float %m, %b
++  ret float %r
++}
++
++!air.function_constants = !{!40}
+ !air.version = !{!20}
+ !air.language_version = !{!21}
+ !20 = !{i32 2, i32 6, i32 0}
+ !21 = !{!"Metal", i32 3, i32 0, i32 0}
++!40 = !{ptr addrspace(2) @gain.MTL_FC_INIT_1_f, !"float", !"gain", i32 1, i1 true}
+diff --git a/test/vft-values/README.md b/test/vft-values/README.md
+index b851e90..1874e78 100644
+--- a/test/vft-values/README.md
++++ b/test/vft-values/README.md
+@@ -22,6 +22,10 @@ Each kernel writes `out[tid] = f(float(tid))` for the entry it chose from a tabl
+ | `vft_null_check` | `table[2 + (tid & 1)]`, called only when it is not null (slot 2 is empty: -1) |
+ | `vft_loop_carry` | `table[0]` on the first of four iterations, `table[1]` after |
+ 
++Two of them run again with a table whose first entry is `vf_scaled`, made with a function constant of its own and linked by the
++pipeline (Indium 0107), under a name the app chose and under the library's: `5x`. Before, the entry had no body, or the library's, in
++which the constant is 0.
++
+ Before: the library does not load. After: every kernel translates, validates (spirv-val, vulkan1.3) and writes the
+ expected values on lavapipe. A call straight through an entry, the form 0036 took, is lowered to the same SPIR-V as before.
+ 
+diff --git a/test/vft-values/shadersrc/vft-values.ll b/test/vft-values/shadersrc/vft-values.ll
+index 2ac72c8..60ab9af 100644
+--- a/test/vft-values/shadersrc/vft-values.ll
++++ b/test/vft-values/shadersrc/vft-values.ll
+@@ -21,6 +21,15 @@ define float @vf_plus10(float %x) {
+   ret float %r
+ }
+ 
++; air-test visible: vf_scaled
++; constant float gain [[function_constant(1)]];   [[visible]] float vf_scaled(float x) { return x * gain; }   (Indium 0107)
++@gain.MTL_FC_INIT_1_f = internal unnamed_addr addrspace(2) externally_initialized constant float undef, section "air.fc_initializer", align 4
++define float @vf_scaled(float %x) {
++  %g = load float, ptr addrspace(2) @gain.MTL_FC_INIT_1_f, align 4
++  %r = fmul float %x, %g
++  ret float %r
++}
++
+ ; F* f = (tid & 1) ? table[0] : table[1];   (a select of two entries)
+ define void @vft_select(ptr addrspace(1) %out, ptr addrspace(1) %table, i32 %tid) {
+ entry:
+@@ -157,3 +166,5 @@ exit:
+ !14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
+ !20 = !{i32 2, i32 6, i32 0}
+ !21 = !{!"Metal", i32 3, i32 0, i32 0}
++!air.function_constants = !{!900}
++!900 = !{ptr addrspace(2) @gain.MTL_FC_INIT_1_f, !"float", !"gain", i32 1, i1 true}
+diff --git a/test/vft-values/vft-values.cpp b/test/vft-values/vft-values.cpp
+index 19ba967..72d8b94 100644
+--- a/test/vft-values/vft-values.cpp
++++ b/test/vft-values/vft-values.cpp
+@@ -37,9 +37,9 @@ uint64_t id(const char* name) {
+ }
+ 
+ void check(Indium::Device* device, Indium::CommandQueue* queue, Indium::Library* library, std::shared_ptr<Indium::Buffer> table, const char* kernel,
+-	const std::function<float(uint32_t)>& want) {
++	const std::function<float(uint32_t)>& want, const std::vector<Indium::LinkedFunction>& linked = {}) {
+ 	try {
+-		auto function = library->newFunction(kernel);
++		auto function = linked.empty() ? library->newFunction(kernel) : library->newFunction(kernel, {}, linked);
+ 		if (!function) throw std::runtime_error("was left out of the library");
+ 		auto pipeline = device->newComputePipelineState(function);
+ 		if (!pipeline) throw std::runtime_error("has no pipeline");
+@@ -104,6 +104,27 @@ int main() {
+ 			check(device.get(), queue.get(), library.get(), table, "vft_helper_arg", [&](uint32_t t) { return (t & 1) ? plus10(t) : twice(t); });
+ 			check(device.get(), queue.get(), library.get(), table, "vft_null_check", [&](uint32_t t) { return (t & 1) ? plus10(t) : -1.0f; });
+ 			check(device.get(), queue.get(), library.get(), table, "vft_loop_carry", [&](uint32_t t) { return twice(t) + 30.0f; });
++
++			// Indium 0107: a table entry that was made with a function constant of its own and is linked by the pipeline: under a name that
++			// the app chose, and under the library's own, whose body without the constant answers 0
++			for (const char* name: { "fivefold", "vf_scaled" }) {
++				Indium::LinkedFunction scaled;
++				scaled.name = name;
++				scaled.symbol = "vf_scaled";
++				scaled.bitcode = library->functionBitcode("vf_scaled");
++				const float gain = 5.0f;
++				Indium::FunctionConstantValue value;
++				value.index = 1;
++				value.bytes.assign(reinterpret_cast<const uint8_t*>(&gain), reinterpret_cast<const uint8_t*>(&gain) + sizeof gain);
++				scaled.constants = { value };
++				std::vector<uint64_t> own { id(name), id("vf_plus10"), 0, id("vf_plus10") };
++				auto linkedTable = device->newBuffer(own.data(), own.size() * sizeof(uint64_t), Indium::ResourceOptions::StorageModeShared);
++				auto fivefold = [](uint32_t t) { return 5.0f * float(t); };
++				for (const char* kernel: { "vft_select", "vft_local_array" }) {
++					const bool select = !std::strcmp(kernel, "vft_select");
++					check(device.get(), queue.get(), library.get(), linkedTable, kernel, [&](uint32_t t) { return bool(t & 1) == select ? fivefold(t) : plus10(t); }, { scaled });
++				}
++			}
+ 		}
+ 
+ 		keepPollingDevice = false;
+-- 
+2.43.0
+
