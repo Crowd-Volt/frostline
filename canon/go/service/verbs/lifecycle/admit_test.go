@@ -56,6 +56,20 @@ func TestAdmitPricesTheNewDeviceByItsAppAndCacheState(t *testing.T) {
 	}
 }
 
+// An up in line knows its app and not yet its build: the core prices the app all the same.
+func TestAdmitPricesAnAppWhoseBuildIsNotNamed(t *testing.T) {
+	var priced load.Key
+	admitCall(t, loadSessions(), `{"bundle":"org.example.app","hold":true}`,
+		func(_ context.Context, units []load.Unit) (load.Sample, error) { return quietBox(units), nil },
+		func(_ context.Context, k load.Key) load.Prediction {
+			priced = k
+			return load.Prediction{Source: load.FromApp, DemandCores: 0.7, AnonBytes: 1 << 30}
+		})
+	if priced.Bundle != "org.example.app" || priced.Build != "" {
+		t.Fatalf("priced %+v: want the app with no build", priced)
+	}
+}
+
 // An up --runtime device has no shared cache, so up asks with uncached and the core prices it so when no cache build
 // is live; without the flag the same box prices it cached.
 func TestAdmitPricesAnUncachedAskUncached(t *testing.T) {
@@ -135,6 +149,44 @@ func TestAdmitCountsStartingDevices(t *testing.T) {
 	}, nil)
 	if obj["admit"] != false || obj["reason"] != string(load.ReasonStarting) {
 		t.Fatalf("2 starting on 4 vCPUs (pace %d): want starting, got %v", load.StartPace(4), obj)
+	}
+}
+
+// A device that is starting takes what its own app takes, not what the asking one does: three starting devices of a heavy app hold
+// 0.1 GiB each and want 2; with 3.5 GiB free over the reserve a light app does not start beside them. One whose record names no app
+// counts as an unknown app.
+func TestAdmitPricesAStartingDeviceAsItsOwnApp(t *testing.T) {
+	box := func(_ context.Context, units []load.Unit) (load.Sample, error) {
+		s := load.Sample{Host: load.Host{VCPUs: 32, WindowS: 1, Busy: 0.1, CPUSome: 1, MemTotal: 32 << 30, MemAvailable: load.MemReserve(32<<30) + 7<<29}}
+		for _, u := range units {
+			s.Units = append(s.Units, load.UnitSample{Unit: u, AnonBytes: 100 << 20})
+		}
+		return s, nil
+	}
+	price := func(_ context.Context, k load.Key) load.Prediction {
+		p := load.Prediction{Source: load.FromApp, DemandCores: 0.3, AnonBytes: 500 << 20}
+		switch {
+		case k.Bundle == "org.example.heavy" && k.Build == admitBuild:
+			p.AnonBytes = 2000 << 20
+		case k.Bundle == "": // an app of which only the name is asked is the light one
+			p = load.Predict(k, load.Figures{}, load.Basis{})
+		}
+		return p
+	}
+	for app, admits := range map[string]bool{
+		`{"bundle_id":"org.example.heavy","receipt_sha256":"` + admitBuild + `"}`: false,
+		`{"bundle_id":"org.example.light","receipt_sha256":"` + admitBuild + `"}`: true,
+		`{}`: false,
+	} {
+		sessions := map[string]string{}
+		for _, d := range []string{"h1", "h2", "h3"} {
+			sessions[d] = `{"id":"s-` + d + `","device":"` + d + `","unit":"ios-linux-app-h85-I-20261214T07260` + d[1:] + `Z-aaaaa` + d[1:] + `","state":"launching",` +
+				`"prefix":"/s/dn-bbbbbb/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5,"app":` + app + `}`
+		}
+		obj := admitCall(t, sessions, `{"bundle":"org.example.light","hold":true}`, box, price)
+		if obj["admit"] != admits || !admits && obj["reason"] != "memory" {
+			t.Fatalf("three starting devices of %s: want admit %v, got %v", app, admits, obj)
+		}
 	}
 }
 

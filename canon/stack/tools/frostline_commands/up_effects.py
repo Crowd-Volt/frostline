@@ -492,6 +492,18 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
     )
 
 
+def app_in_line(a: argparse.Namespace, host: Host) -> dict[str, str] | None:
+    """The app an up asks room for while it stands in line. The core prices it by what this app took here before; an ask that
+    names no app is priced as an unknown one (1.5 GiB), and memory refuses at once. An app's digest is known only once it is
+    staged, after the line, so the bundle id alone is asked: the core takes the newest build it has seen, and the ask under
+    CPUS.lock names the digest."""
+    if x := getattr(a, "xct", None):
+        return {"bundle_id": x["bundle_id"], "receipt_sha256": x["receipt_sha256"]}
+    info = (host.H.app_info(a.app) or {}) if getattr(a, "app", None) else {}
+    bundle = info.get("bundle_id")
+    return {"bundle_id": bundle} if isinstance(bundle, str) and bundle else None
+
+
 def reserve_launch(
     a: argparse.Namespace, host: Host, intent: LaunchIntent
 ) -> Reservation:
@@ -616,7 +628,7 @@ def reserve_launch(
     # a refill waited in line before it took the device's locks
     if not getattr(a, "_admitted", False):
         host.admit_wait(  # lab 4 L4-0245 / DESIGN-density-6-admission: wait in line (checked again under CPUS.lock below)
-            None,
+            app_in_line(a, host),
             getattr(a, "queue", None),
             evict=not getattr(a, "standby", False),
             uncached=bool(getattr(a, "runtime", None)),  # no shared cache

@@ -208,8 +208,11 @@ func (h *Admit) judge(ctx context.Context, a *admitAsk, read func([]load.Unit) (
 // account's start slots and cores for good); one in launch-pending is returned by name so a wait can say so.
 func (h *Admit) want(ctx context.Context, args *schema.InternalAdmitArgs, s *load.Sample, mine []*stored, now time.Time) (load.Want, []string) {
 	key := load.Key{}
-	if args != nil && args.Bundle != nil && args.Build != nil {
-		key.Bundle, key.Build = *args.Bundle, *args.Build
+	if args != nil && args.Bundle != nil {
+		key.Bundle = *args.Bundle
+		if args.Build != nil { // an up in line knows the app and not yet its build
+			key.Build = *args.Build
+		}
 	}
 	if args != nil && args.Uncached != nil && *args.Uncached {
 		key.Uncached = true // up says so: an opt-in runtime (up --runtime) has no shared cache
@@ -246,6 +249,12 @@ func (h *Admit) want(ctx context.Context, args *schema.InternalAdmitArgs, s *loa
 		u := byUnit[str(st.doc, "unit")]
 		if u != nil && u.Predicted != nil {
 			expect, cores = u.Predicted.AnonBytes, u.Predicted.DemandCores
+		} else if h.Price != nil {
+			// The tracker looks at a device once it is ready. Until then it is priced as its own app, not as the one that asks; one whose
+			// record names no app is an unknown app.
+			app, _ := st.doc["app"].(map[string]any)
+			own := h.Price(ctx, load.Key{Bundle: str(app, "bundle_id"), Build: str(app, "receipt_sha256"), Uncached: key.Uncached})
+			expect, cores = own.AnonBytes, own.DemandCores
 		}
 		// Its CPU, until the readout counts it: lab 5 12-14, a wave of cached starts each saw the box before the others'
 		// CPU showed (16 active, 12.7 cores asked of a 10.96 knee).

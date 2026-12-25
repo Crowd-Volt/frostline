@@ -3384,7 +3384,7 @@ def _admit(app=None, hold=False, uncached: bool = False):
     team box's memory is its arbiter's (frostline_arbiter.inside_room). SEC-3049: only `admit: true` starts (F3); a core that is not
     there is ('absent', ...) and one that gave no answer this time ('unanswered', ...): the caller's floor or line decides (F1). A
     refusal or a reply that is no decision stops the up (lab 8 12-14: a misnamed argument was refused, and admitting on it hid that)."""
-    args = dict({'for_device': DEVICE, **({'hold': True} if hold else {}), **({'uncached': True} if uncached else {})}, **({'bundle': app['bundle_id'], 'build': app['receipt_sha256']} if app and app.get('receipt_sha256') else {}))
+    args = dict({'for_device': DEVICE, **({'hold': True} if hold else {}), **({'uncached': True} if uncached else {})}, **({'bundle': app['bundle_id']} if app and app.get('bundle_id') else {}), **({'build': app['receipt_sha256']} if app and app.get('receipt_sha256') else {}))
     try:
         r = __import__('frostline_corecall').core_call('_admit', args, 'the load reader', 'admit')
     except OSError as e:
@@ -3417,9 +3417,9 @@ def _arbiter_status():   # root 12-13: a team box's `slot.status` for this membe
     return (__import__('frostline_memshare').slot_status() or {}) if FC.team_box(unreadable=False) else {}
 
 
-def _room_why():   # what keeps a real up out that a free pool standby's end gives back: the box's figures, or a team box's arbiter
+def _room_why(app=None, uncached: bool = False):   # what keeps a real up out that a free pool standby's end gives back: the box's figures, or a team box's arbiter
     st = _arbiter_status()
-    return _capacity_why(device_budget(), _holders()) or ((st.get('why') or 'the arbiter has no room') if st.get('free') is False else None)
+    return _capacity_why(device_budget(uncached), _holders(), app, uncached=uncached) or ((st.get('why') or 'the arbiter has no room') if st.get('free') is False else None)
 
 
 def _pool_slot_why():   # root 12-13: a refill never takes the box's last device slot, nor a team member's, nor boots a standby uncached
@@ -3437,8 +3437,8 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, unca
         return None
     b, held = device_budget(uncached), _holders()
     why = _capacity_why(b, held, app, hard, hold, line, uncached)
-    if evict and any(h.get('pool') for h in held) and (asked := why or (b.get('admit') or {}).get('why') or _room_why()):   # root 12-13: or a team box's arbiter
-        evicted = _pool_evict_for_capacity(asked)   # the standbys yield themselves (their own supervisors); none is stopped here
+    if evict and any(h.get('pool') for h in held) and (asked := why or (b.get('admit') or {}).get('why') or _room_why(app, uncached)):   # root 12-13: or a team box's arbiter
+        evicted = _pool_evict_for_capacity(asked, app, uncached)   # the standbys yield themselves (their own supervisors); none is stopped here
         if evicted:
             b, held = device_budget(uncached), _holders()
             why = _capacity_why(b, held, app, hard, hold, line, uncached)

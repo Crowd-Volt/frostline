@@ -48,16 +48,75 @@ func TestIdleMinutesDoNotLowerTheActiveCost(t *testing.T) {
 	}
 }
 
+// An app that waits on its start screen is not learned as a small one: idle minutes raise the memory figure and never lower it.
+func TestIdleMinutesOnlyRaiseTheMemory(t *testing.T) {
+	key, f := Key{Bundle: "a", Build: "1"}, Figures{}
+	for range 120 {
+		f = f.Observe(Observation{Cores: 0.01, AnonBytes: 300 << 20})
+	}
+	if p := Predict(key, f, Basis{}); f.AnonN != 0 || p.AnonBytes != int64(AnonPrior) {
+		t.Fatalf("two hours on the start screen: %+v from %+v", p, f)
+	}
+	for range 10 {
+		f = f.Observe(Observation{Cores: 0.5, AnonBytes: 1200 << 20, Active: true})
+	}
+	for range 120 {
+		f = f.Observe(Observation{Cores: 0.01, AnonBytes: 300 << 20})
+	}
+	if f.AnonN != 10 || !near(f.AnonBytes, 1200<<20, 1) {
+		t.Fatalf("idle minutes lowered it: %+v", f)
+	}
+	if f = f.Observe(Observation{Cores: 0.01, AnonBytes: 2400 << 20}); f.AnonN != 11 || f.AnonBytes <= 1200<<20 {
+		t.Fatalf("an idle device that holds more was not learned: %+v", f)
+	}
+	old := Figures{ActiveCores: 0.5, ActiveN: 1, IdleN: 300, AnonBytes: 300 << 20, AnonN: 301} // kept by a core that learned from idle minutes
+	if p := Predict(key, old, Basis{}); p.AnonBytes < 1100<<20 {
+		t.Fatalf("300 idle minutes count as use: %+v", p)
+	}
+}
+
+// The memory figure rises fast and falls slowly, so that an app is not judged light because most of its devices, or its last hour,
+// were. MiB; one look a minute, all in use.
+func TestTheMemoryFigureRisesFastAndFallsSlowly(t *testing.T) {
+	learn := func(f Figures, times int, looks ...int64) Figures {
+		for range times {
+			for _, mib := range looks {
+				f = f.Observe(Observation{Cores: 0.5, AnonBytes: mib << 20, Active: true})
+			}
+		}
+		return f
+	}
+	judged := func(f Figures) int64 { return Predict(Key{Bundle: "a", Build: "1"}, f, Basis{}).AnonBytes >> 20 }
+	for _, c := range []struct {
+		name     string
+		f        Figures
+		min, max int64
+	}{
+		{"half an hour at 1200, then thirty light looks", learn(learn(Figures{}, 30, 1200), 30, 300), 790, 900},
+		{"five devices at once, one at 2000 and four at 300", learn(Figures{}, 60, 2000, 300, 300, 300, 300), 1700, 2000},
+		{"an hour at 400, then five looks at 2000", learn(learn(Figures{}, 60, 400), 5, 2000), 1900, 2000},
+		{"an hour at 2000, then four hours at 400", learn(learn(Figures{}, 60, 2000), 240, 400), 400, 425},
+	} {
+		if got := judged(c.f); got < c.min || got > c.max {
+			t.Errorf("%s: judged at %d MiB, want %d to %d", c.name, got, c.min, c.max)
+		}
+	}
+}
+
 // A new build starts from the previous build's figures at half their samples (here 40 samples count as 2*PriorWeight = 4).
 func TestANewBuildStartsFromThePreviousBuild(t *testing.T) {
 	prev := Figures{ActiveCores: 0.40, ActiveN: 40, AnonBytes: 600 << 20, AnonN: 40}
 	p := Predict(Key{Bundle: "a", Build: "2"}, Figures{}, Basis{Previous: &prev})
-	if p.Source != FromPreviousBuild || p.UnitCores != 0.40 || p.AnonBytes != 600<<20 {
+	if p.Source != FromPreviousBuild || p.UnitCores != 0.40 || p.AnonBytes != Predict(Key{Bundle: "a", Build: "1"}, prev, Basis{}).AnonBytes {
 		t.Fatalf("%+v", p)
 	}
 	own := Figures{ActiveCores: 0.70, ActiveN: 4}
 	if q := Predict(Key{Bundle: "a", Build: "2"}, own, Basis{Previous: &prev}); q.UnitCores != 0.55 || q.Source != FromApp {
 		t.Fatalf("4 own samples at 0.70 against the previous build's 0.40 counting as 4: %+v", q)
+	}
+	once := Figures{ActiveCores: 0.40, ActiveN: 1, AnonBytes: 300 << 20, AnonN: 1} // one look at a build says as little to the next one
+	if q := Predict(Key{Bundle: "a", Build: "2"}, Figures{}, Basis{Previous: &once}); q.AnonBytes>>20 != 1124 {
+		t.Fatalf("after a build that was seen in use for one minute at 300 MiB: %+v", q)
 	}
 }
 
@@ -66,8 +125,12 @@ func TestANewBuildStartsFromThePreviousBuild(t *testing.T) {
 func TestAnUncachedDeviceIsPricedFromTheCachedFigures(t *testing.T) {
 	cached := Figures{ActiveCores: 0.50, ActiveN: 20, AnonBytes: 680 << 20, AnonN: 20}
 	p := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{Cached: &cached})
-	if p.Source != FromCached || p.UnitCores != 0.68 || !near(float64(p.AnonBytes), 680<<20*UncachedAnon, 1<<20) {
+	if p.Source != FromCached || p.UnitCores != 0.68 || !near(float64(p.AnonBytes), (680<<20*UncachedAnon*20+UncachedAnonPrior*2)/22, 1<<20) {
 		t.Fatalf("%+v", p)
+	}
+	once := Figures{ActiveCores: 0.50, ActiveN: 1, AnonBytes: 300 << 20, AnonN: 1} // one look at 300 MiB does not make it a light app
+	if r := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{Cached: &once}); r.AnonBytes>>20 != 2155 {
+		t.Fatalf("after one look with the shared cache: %d MiB", r.AnonBytes>>20)
 	}
 	q := Predict(Key{Bundle: "b", Build: "1", Uncached: true}, Figures{}, Basis{})
 	if q.Source != FromPrior || q.AnonBytes != roundMiB(UncachedAnonPrior) || q.UnitCores != round2(UnitPrior*UncachedCPU) {

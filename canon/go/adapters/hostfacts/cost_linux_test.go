@@ -47,9 +47,9 @@ func tracker(b *loadBox, book *memBook, docs map[string]json.RawMessage, clock *
 		Sessions: func(context.Context) (map[string]json.RawMessage, error) { return docs, nil }}
 }
 
-// The first tick only marks a unit; the next, a minute later, learns the minute: cores asked = used + waited over the gap,
-// active by use, anon (shmem included). A device that started while the shared-cache build ran is keyed uncached for its
-// unit's life; the build itself is never learnt.
+// The first tick only marks a unit, and the first minute teaches nothing: its work is the start's. Each one after it is learned:
+// cores asked = used + waited over the gap, active by use, anon (shmem included). A device that started while the shared-cache build
+// ran is keyed uncached for its unit's life; the build itself is never learnt.
 func TestTheTrackerLearnsAMinuteAskedNotJustUsed(t *testing.T) {
 	b := newLoadBox(t)
 	b.write("cg/user.slice/user-1001.slice/user@1001.service/app.slice/"+unitC+".service/memory.stat", "anon 100\nshmem 0\nfile 5\n")
@@ -70,8 +70,14 @@ func TestTheTrackerLearnsAMinuteAskedNotJustUsed(t *testing.T) {
 	docs["d2"] = session("d2", "s-2", unitC, "dev.frostline.parity.lab") // starts after the build is gone: cached
 	delete(docs, "bgcache")
 	clock = clock.Add(time.Minute)
-	b.usage(unitA, 1_000_000+26_400_000) // 0.44 core used over the minute
-	b.pressure(unitA, 9_000_000)         // and 0.15 core waited
+	b.usage(unitA, 31_000_000) // half a core: the app still starts
+	tr.Tick(t.Context())
+	if len(book.rows) != 0 {
+		t.Fatalf("the start's own minute was learned as use: %+v", book.rows)
+	}
+	clock = clock.Add(time.Minute)
+	b.usage(unitA, 31_000_000+26_400_000) // 0.44 core used over the minute
+	b.pressure(unitA, 9_000_000)          // and 0.15 core waited
 	tr.Tick(t.Context())
 	key := load.Key{Bundle: "xyz.blueskyweb.app", Build: buildA(), Uncached: true}
 	f, ok := book.rows[key]
@@ -82,7 +88,7 @@ func TestTheTrackerLearnsAMinuteAskedNotJustUsed(t *testing.T) {
 	b.usage(unitC, 600_000) // 0.01 core: an idle minute
 	tr.Tick(t.Context())
 	cached := load.Key{Bundle: "dev.frostline.parity.lab", Build: buildA()}
-	if g := book.rows[cached]; g.IdleN != 1 || g.ActiveN != 0 || g.AnonBytes != 100 {
+	if g := book.rows[cached]; g.IdleN != 1 || g.ActiveN != 0 || g.AnonN != 0 {
 		t.Fatalf("the cached device's idle minute: %+v (rows %+v)", g, book.rows)
 	}
 }
@@ -140,6 +146,26 @@ func TestAnnotatedDevicesDriveTheDemand(t *testing.T) {
 	r := load.Assess(&s)
 	if r.ActiveN != 1 || r.DemandCores != u.Predicted.DemandCores || r.DemandCores >= load.ActivePrior {
 		t.Fatalf("demand %v from prediction %+v", r.DemandCores, u.Predicted)
+	}
+}
+
+// A key without a build is priced as the app's newest build: its own figures, scaled while there is no shared cache. An app the book
+// does not know, and a build that is no digest, stay at the prior.
+func TestAnAppWithNoBuildNamedIsPricedAsItsNewest(t *testing.T) {
+	newest := load.Key{Bundle: "a.b", Build: strings.Repeat("b", 64)}
+	book := &memBook{rows: map[load.Key]load.Figures{newest: {ActiveCores: 0.40, ActiveN: 98, AnonBytes: 500 << 20, AnonN: 98}}}
+	tr := &CostTracker{Book: book}
+	exact, asked := tr.Price(t.Context(), newest), tr.Price(t.Context(), load.Key{Bundle: "a.b"})
+	if asked != exact || asked.Source != load.FromApp || asked.AnonBytes > 600<<20 {
+		t.Fatalf("no build named: %+v, the newest build: %+v", asked, exact)
+	}
+	if p := tr.Price(t.Context(), load.Key{Bundle: "a.b", Uncached: true}); p.Source != load.FromCached || p.AnonBytes < 3*500<<20 {
+		t.Fatalf("without the shared cache: %+v", p)
+	}
+	for _, k := range []load.Key{{Bundle: "a.c"}, {}, {Bundle: "a.b", Build: "x"}, {Bundle: "../a.b"}} {
+		if p := tr.Price(t.Context(), k); p.Source != load.FromPrior || p.AnonBytes != int64(load.AnonPrior) {
+			t.Fatalf("%+v: %+v", k, p)
+		}
 	}
 }
 

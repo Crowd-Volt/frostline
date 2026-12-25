@@ -23,6 +23,10 @@ const (
 	PriorWeight = 2.0
 	// MinAlpha is the EWMA's floor: the first samples average, then the last ~10 minutes weigh most.
 	MinAlpha = 0.1
+	// AnonRise and AnonFall are how much of the way one sample moves the memory figure, up and down: a device that the kernel ends
+	// costs a person more than one device fewer.
+	AnonRise = 0.5
+	AnonFall = 0.02
 )
 
 // Key is what a device's cost is kept by: the app's bundle id and build digest (its receipt), and whether it started
@@ -33,8 +37,8 @@ type Key struct {
 	Uncached bool   `json:"uncached,omitempty"`
 }
 
-// Figures are one key's learnt costs: EWMAs of the cores asked while active and while idle, and of the anon memory, with how
-// many samples each has.
+// Figures are one key's learnt costs: EWMAs of the cores asked while active and while idle, and the anon memory (it rises fast and
+// falls slowly), with how many samples each has.
 type Figures struct {
 	ActiveCores float64 `json:"active_cores"`
 	IdleCores   float64 `json:"idle_cores"`
@@ -52,7 +56,9 @@ type Observation struct {
 	Active    bool
 }
 
-// Observe adds one minute to the figures.
+// Observe adds one minute to the figures. Memory is learned from the minutes in which the app did something: a device that waits on
+// its start screen says little about what the app takes in use, so an idle minute only ever raises the figure, and an app that never
+// did anything stays at the prior.
 func (f Figures) Observe(o Observation) Figures {
 	if o.Active {
 		f.ActiveN++
@@ -61,9 +67,9 @@ func (f Figures) Observe(o Observation) Figures {
 		f.IdleN++
 		f.IdleCores = ewma(f.IdleCores, o.Cores, f.IdleN)
 	}
-	if o.AnonBytes > 0 {
+	if o.AnonBytes > 0 && (o.Active || f.AnonN > 0 && float64(o.AnonBytes) > f.AnonBytes) {
 		f.AnonN++
-		f.AnonBytes = ewma(f.AnonBytes, float64(o.AnonBytes), f.AnonN)
+		f.AnonBytes = memory(f.AnonBytes, float64(o.AnonBytes), f.AnonN)
 	}
 	return f
 }
@@ -71,6 +77,21 @@ func (f Figures) Observe(o Observation) Figures {
 func ewma(old, v float64, n int) float64 {
 	return old + max(1/float64(n), MinAlpha)*(v-old)
 }
+
+func memory(old, v float64, n int) float64 {
+	switch {
+	case n == 1:
+		return v
+	case v > old:
+		return old + AnonRise*(v-old)
+	default:
+		return old + AnonFall*(v-old)
+	}
+}
+
+// anonWeight is how many samples the memory figure counts as: no more than the app was seen in use. Rows kept by an older core also
+// learned memory from idle minutes.
+func (f Figures) anonWeight() float64 { return float64(min(f.AnonN, f.ActiveN)) }
 
 // Source says what a prediction stands on.
 type Source string
@@ -108,7 +129,7 @@ func Predict(key Key, own Figures, b Basis) Prediction {
 	cores, anon, wCores, wAnon, src := base(key, b)
 	p := Prediction{Source: src, Samples: own.ActiveN}
 	p.UnitCores = round2(blend(own.ActiveCores, float64(own.ActiveN), cores, wCores))
-	p.AnonBytes = roundMiB(blend(own.AnonBytes, float64(own.AnonN), anon, wAnon))
+	p.AnonBytes = roundMiB(blend(own.AnonBytes, own.anonWeight(), anon, wAnon))
 	if own.ActiveN > 0 {
 		p.Source = FromApp
 	}
@@ -125,13 +146,14 @@ func base(key Key, b Basis) (cores, anon, wCores, wAnon float64, src Source) {
 	case key.Uncached && b.Cached != nil && b.Cached.ActiveN > 0:
 		cores, src = b.Cached.ActiveCores*UncachedCPU, FromCached
 		if b.Cached.AnonN > 0 {
-			anon = b.Cached.AnonBytes * UncachedAnon
+			anon = blend(b.Cached.AnonBytes*UncachedAnon, b.Cached.anonWeight(), UncachedAnonPrior, PriorWeight)
 		}
 	case b.Previous != nil && b.Previous.ActiveN > 0:
 		cores, src = b.Previous.ActiveCores, FromPreviousBuild
 		wCores = math.Min(float64(b.Previous.ActiveN)/2, 2*PriorWeight)
 		if b.Previous.AnonN > 0 {
-			anon, wAnon = b.Previous.AnonBytes, math.Min(float64(b.Previous.AnonN)/2, 2*PriorWeight)
+			anon = blend(b.Previous.AnonBytes, b.Previous.anonWeight(), AnonPrior, PriorWeight) // as that build itself is judged
+			wAnon = math.Min(b.Previous.anonWeight()/2, 2*PriorWeight)
 		}
 	}
 	return cores, anon, wCores, wAnon, src

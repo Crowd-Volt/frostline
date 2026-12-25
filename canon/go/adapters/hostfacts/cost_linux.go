@@ -124,8 +124,8 @@ func liveDevices(docs map[string]json.RawMessage) (devices []costSession, buildi
 	return devices, building
 }
 
-// sample reads one unit, updates its mark and answers the minute since the last mark (ok false on a first sight, an early
-// tick or an unreadable unit).
+// sample reads one unit, updates its mark and answers the minute since the last mark. OK says that the minute is one to learn from: not
+// on a first sight, an early tick or an unreadable unit, and not the first minute, whose work is the start's and not use.
 func (t *CostTracker) sample(s *costSession, now time.Time, building bool) (load.Observation, load.Key, bool) {
 	dir := (&LoadReader{Roots: t.Roots, UID: t.UID}).unitDir(s.Unit)
 	stat, err := readCapped(filepath.Join(dir, "cpu.stat"), loadFileLimit)
@@ -150,9 +150,10 @@ func (t *CostTracker) sample(s *costSession, now time.Time, building bool) (load
 	}
 	usedCores, waitCores := (used-m.used)/1e6/gap, (waited-m.waited)/1e6/gap
 	obs := load.Observation{Cores: usedCores + waitCores, Active: usedCores >= load.ActiveCores, AnonBytes: unitAnon(dir)}
+	first := m.minute == nil
 	m.minute = &load.Minute{Asked: round2(obs.Cores), Used: round2(usedCores), Active: obs.Active}
 	m.at, m.used, m.waited = now, used, waited
-	return obs, m.key, true
+	return obs, m.key, !first
 }
 
 // costKey is a device's key from its session record: empty (not learnt) when the record names no well formed app.
@@ -217,12 +218,16 @@ func (t *CostTracker) Annotate(ctx context.Context, s *load.Sample) {
 	}
 }
 
-// Price is what one active device of key costs, from the book (the prior for a key it has never seen, or an ill-formed one).
+// Price is what one active device of key costs, from the book (the prior for a key it has never seen, or an ill-formed one). A key
+// that names no build is the app's newest one in the book.
 func (t *CostTracker) Price(ctx context.Context, key load.Key) load.Prediction {
-	if !costBundleRE.MatchString(key.Bundle) || !costBuildRE.MatchString(key.Build) {
+	if !costBundleRE.MatchString(key.Bundle) || key.Build != "" && !costBuildRE.MatchString(key.Build) {
 		return load.Predict(key, load.Figures{}, load.Basis{})
 	}
 	kept, _ := t.Book.AppCosts(ctx, key.Bundle)
+	if key.Build == "" && len(kept) > 0 {
+		key.Build = kept[0].Key.Build
+	}
 	own, basis := load.BasisFrom(key, kept)
 	return load.Predict(key, own, basis)
 }
