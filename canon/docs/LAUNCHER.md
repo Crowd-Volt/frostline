@@ -214,7 +214,7 @@ reach. One more entry needs its reason in the table there and a line in `tests/t
 
 ### A walled device (`up --own-localhost`)
 
-A launch that asks for a localhost of its own does so because nobody here trusts its app. Its device gets more than the rules in
+The device of a launch that asks for a localhost of its own gets more than the rules in
 `frostline_forward_lease.LocalWall`: the service hands its tree a root folder, a machine name, a cgroup folder and process numbers of its own
 (`frostline_nsd.py` `Walls`, `fork_apart`). Any other device starts as it always did. The first word about a launch unit stands for its life, so a second tree
 of a walled device is walled too (`LocalWall.walled`), and a wall that cannot be made is a device that does not start.

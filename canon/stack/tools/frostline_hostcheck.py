@@ -361,7 +361,7 @@ def device_walls_check(cfg: 'Config', run: str = '/run/frostline-nsd') -> dict[s
         return _check('device walls', 'warn', '; '.join(f'a device can reach {WALLS[name]}: {why[:300]}' for name, why in broken.items()),
                       'journalctl -u frostline-nsd; put the reason right, then start the devices again')
     whose = (f'your account gives every launch a localhost of its own ({FC.OWN_LOCALHOST_FILE})' if FC.account_own_localhost() else
-             "an app's localhost is this machine, as in Apple's simulator (frostline up --own-localhost shuts it for an app you do not trust)")
+             "an app's localhost is this machine, as in Apple's simulator (frostline up --own-localhost gives one launch a localhost of its own)")
     return _check('device walls', 'ok', "a device does not reach a cloud's metadata addresses; " + whose)
 
 

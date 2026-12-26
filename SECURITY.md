@@ -145,7 +145,7 @@ These are known and accepted for 0.1. Each one is a place where Frostline does n
   network, and an app can connect to any loopback service on the box, including services of other accounts. **That is open by
   default**, because it is what Apple's Simulator does: there `localhost` is the developer's machine, and an app under
   development expects its backend at `localhost:3000`. An app you build yourself is as trusted as any other program of your
-  account. **For an app you do not trust, shut it:** `frostline up APP --own-localhost` gives one launch a `localhost` of its
+  account. **To shut it:** `frostline up APP --own-localhost` gives one launch a `localhost` of its
   own, and `mkdir -p ~/.config/frostline && touch ~/.config/frostline/own-localhost` does so for every launch of your account.
   The launches that Frostline makes of the app by itself, to prepare the next start, follow your last one. `frostline app add`
   starts the app once, so it takes the same word.

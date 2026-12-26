@@ -2537,7 +2537,7 @@ def show_tree_places(uid: int, walled: bool = False) -> list[str]:
     return ["/run", "/dev"]
 
 
-# A walled device (`up --own-localhost`: an app that nobody here trusts) has a root folder of its own. It holds these places of the machine, read-only,
+# A walled device (`up --own-localhost`) has a root folder of its own. It holds these places of the machine, read-only,
 # what root_entries adds (the kit, the state folder, the home folder's cover, /run, /dev, /proc, /tmp), and nothing else: the machine's other
 # folders are not there. An entry is here only with the reason a device needs it.
 WALLED_PLACES = {

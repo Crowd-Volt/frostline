@@ -1131,7 +1131,7 @@ class AddArgs:
         False,
         "--own-localhost",
         action="store_true",
-        help="for an app you do not trust: its first launch, and those that Frostline makes of it by itself, have a localhost of their own, as with frostline up --own-localhost",
+        help="the app's first launch, and those that Frostline makes of it by itself, have a localhost of their own, as with frostline up --own-localhost",
     )
     replace: bool = flag(
         True, "--replace", visibility=Visibility.HIDDEN, action="store_true"
@@ -2117,7 +2117,7 @@ class UpArgs:
         "--own-localhost",
         group="localhost",
         action="store_true",
-        help="give the app a localhost of its own, for an app you do not trust: it reaches no server of this machine (databases, dev servers, debug ports), only what frostline net forward PORT --localhost opens to it; it sees only the few folders of this machine that it needs, another machine name, and none of this machine's processes (this launch only; for every launch of your account, and the only way for frostline test: touch ~/.config/frostline/own-localhost; default: localhost is this machine, as in Apple's simulator)",
+        help="give the app a localhost of its own: it reaches no server of this machine (databases, dev servers, debug ports), only what frostline net forward PORT --localhost opens to it; it sees only the few folders of this machine that it needs, another machine name, and none of this machine's processes (this launch only; for every launch of your account, and the only way for frostline test: touch ~/.config/frostline/own-localhost; default: localhost is this machine, as in Apple's simulator)",
     )
     machine_localhost: bool = flag(
         False,
