@@ -218,6 +218,13 @@ What it still shares with the account:
   measure. (b) Landlock network rules (ABI 4): they allow or refuse TCP ports, not addresses, so they cannot say "only Metro's port" for apps that
   connect to arbitrary ports; not usable as an allowlist. (c) an nftables rule on the device cgroup (`socket cgroupv2`) refusing loopback
   except the leased addresses: the forward guard's family; no plumbing change, nothing for UDP/abstract sockets. Recommendation: (a) with the arbiter.
+  **One thing is refused today: the addresses where a cloud answers any process of a machine as that machine** (AWS, Azure, Google, Oracle,
+  Alibaba; IPv4 and IPv6; `CLOUD_V4` and `CLOUD_V6` in `frostline_forward_lease.py`). The namespace service holds an nftables table of its own,
+  `inet frostline_cloud`, that matches the account's device slice, so the account's other programs still reach them. A connection is reset at
+  once. Port 53 stays open, because the DNS server of some clouds has the same address. The service makes sure of the table before each
+  device starts and every 30 seconds. It takes the table away when no device is left, and looks once more when it is stopped, so an older kit
+  finds nothing of it. **It needs nftables:** without `/usr/sbin/nft`, or when the kernel refuses the rules, devices start and can reach
+  the addresses, and `journalctl -u frostline-nsd` says so with the reason at each start. There is no setting to allow them.
 - **`/proc`.** Each tree mounts a procfs of its own with `hidepid=invisible`, so a device lists and reads only the processes it may ptrace
   (its own Landlock domain's and the ones nested in it), not another account's, a sibling device's or the host's. The tree shares the host's
   PID namespace; a PID namespace per tree is possible (the service is root), changes every pid the runtime reports across the boundary and

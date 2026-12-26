@@ -3122,6 +3122,16 @@ def op_spawn(
             "the core may not ask for a device tree: no tree is started in the core's cgroup",
             "permission",
         )
+    if kind == "tree":
+        import frostline_forward_lease as FL
+
+        if not FL.plain_cgroup(
+            peer.cgroup
+        ):  # no rule could name it, so none would hold
+            raise Refused(
+                "a device starts in a unit of your systemd, not in a cgroup with a name of its own",
+                "cgroup",
+            )
     if peer.device:  # a process of a device unit
         if kind == "tree":
             pass  # a supervisor's own child, or an app asking for a sandbox of its own: no more than it has
@@ -3188,6 +3198,8 @@ def op_spawn(
             (k, tuple(p), *(tuple(m) if isinstance(m, list) else m for m in more))
             for k, p, *more in parent.get("grant") or ()
         ]
+    if kind == "tree":
+        refuse_cloud(peer.cgroup)  # before any code of the device runs
     vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
@@ -3651,6 +3663,40 @@ def guard_forwards() -> None:
         print(f"frostline-nsd: forward guard: {e}", file=sys.stderr, flush=True)
 
 
+CLOUD_WHY = os.path.join(
+    proto.RUN_DIR, "cloud-guard.why"
+)  # why the last call could not: each start and each tick is a process of its own
+
+
+def refuse_cloud(starting: str | None = None) -> None:
+    """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard): made sure of before a device's tree starts in the
+    cgroup `starting`, and on every tick. When it cannot be, the journal says so and why, and the device starts: a machine without
+    nftables, or outside a cloud, runs devices too. A start says it each time, a tick once for each reason."""
+    why = last = ""
+    if not forwards_guarded():
+        why = (
+            f"{FORWARD_NFT} is missing (sudo apt install nftables)" if starting else ""
+        )
+    else:
+        try:
+            import frostline_forward_lease as FL
+
+            FL.CloudGuard().hold(starting)
+        except Exception as e:  # noqa: BLE001  (whatever it is, it stops no device)
+            why = f"{type(e).__name__}: {e}"
+    with contextlib.suppress(OSError), open(CLOUD_WHY) as f:
+        last = f.read()
+    if why != last:
+        with contextlib.suppress(OSError), open(CLOUD_WHY, "w") as f:
+            f.write(why)
+    if why and (starting or why != last):
+        print(
+            f"frostline-nsd: devices are not refused the cloud's metadata addresses: {why}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def require_forward_guard() -> None:
     """a team box makes no namespace (no core, no device) while the device-range guard is not confirmed: one more try, then a
     refusal that says why, so a failed assertion at boot or on a tick, or no nft at all, leaves no member's device reachable by another
@@ -3692,6 +3738,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
     sampling (whose stamp would then never be touched, so every tick would fork)."""
     for name, step in (
         ("forward guard", guard_forwards),
+        ("metadata addresses", refuse_cloud),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
         ("team sync", lambda: ARB.team_sync_waiting(now())),
@@ -3754,6 +3801,17 @@ def tick(workers: dict[int, int], force: bool = False) -> None:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
 
 
+def leave(*_signal_args: object) -> NoReturn:
+    """The service is stopped or restarted, perhaps for another kit or none: one last look, so that a table no device needs any more does
+    not outlive the kit that knows it. With a device up it stays."""
+    signal.signal(
+        signal.SIGTERM, signal.SIG_IGN
+    )  # a second one would wait for the lock that this look holds
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # nft runs as a child of this process
+    refuse_cloud()
+    sys.exit(0)
+
+
 def serve(path: str | None = None, root_path: str | None = None) -> int:
     check_root_path(
         KIT
@@ -3779,7 +3837,7 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
 
     guard_forwards()  # before the first request and before reap(): nft runs as a child of this process here
     signal.signal(signal.SIGCHLD, reap)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, leave)
     print(f"frostline-nsd: serving kit {KIT}", flush=True)
     next_tick = time.monotonic()  # the first tick is at once
     next_short = next_tick + FAST_S
