@@ -579,6 +579,7 @@ def build_parser(
         wa.add_argument("--name", required=True)
         wa.add_argument("--bundle-id", default=None)
         wa.add_argument("--no-warm", action="store_true")
+        wa.add_argument("--own-localhost", action="store_true")
     if wanted("_runtime"):
         rt = sub.add_parser(
             "_runtime"

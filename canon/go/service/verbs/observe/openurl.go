@@ -25,9 +25,9 @@ import (
 type Browser interface {
 	// Provided says the runtime has a Safari to start. known is false when the host cannot tell.
 	Provided(ctx context.Context) (provided, known bool)
-	// Switch stops the session sid (nothing else) and starts Safari with the webkit variant on the call's device. It answers the new
-	// session's id, or why not: Class and Message are the refusal's own words.
-	Switch(ctx context.Context, c *service.Request, sid string) (string, *BrowserRefusal)
+	// Switch stops the session (nothing else) and starts Safari with the webkit variant, and with that session's localhost, on the call's
+	// device. It answers the new session's id, or why not: Class and Message are the refusal's own words.
+	Switch(ctx context.Context, c *service.Request, session *ports.URLSession) (string, *BrowserRefusal)
 }
 
 // BrowserRefusal is a stop or a start of Safari that did not happen. Stopped says the foreground session could not be stopped
@@ -417,7 +417,7 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 	}
 	// Safari takes the place of the session's launch: a stop that names that launch (its caller's teardown) stops Safari.
 	continued := service.Continuing(ctx, service.Continued{Sessions: append([]string{session.ID}, session.Lineage...)})
-	started, refusal := v.Browser.Switch(continued, c, session.ID)
+	started, refusal := v.Browser.Switch(continued, c, session)
 	if refusal != nil {
 		if refusal.Stopped {
 			return device, session, busy()

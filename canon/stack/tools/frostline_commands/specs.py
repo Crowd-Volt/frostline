@@ -1113,6 +1113,12 @@ class AddArgs:
     no_warm: bool = flag(
         False, "--no-warm", action="store_true", help="skip the warm-up launch"
     )
+    own_localhost: bool = flag(
+        False,
+        "--own-localhost",
+        action="store_true",
+        help="for an app you do not trust: its first launch, and those that Frostline makes of it by itself, have a localhost of their own, as with frostline up --own-localhost",
+    )
     replace: bool = flag(
         True, "--replace", visibility=Visibility.HIDDEN, action="store_true"
     )
@@ -2072,6 +2078,20 @@ class UpArgs:
         "--app-logs",
         action="store_true",
         help="the app's Logger and os_log lines, debug ones too, in frostline logs --native, and its print lines at once in logs --app-stdout, as Xcode's console shows them (default: only NSLog lines come at once; the system log is off in the app)",
+    )
+    own_localhost: bool = flag(
+        False,
+        "--own-localhost",
+        group="localhost",
+        action="store_true",
+        help="give the app a localhost of its own, for an app you do not trust: it reaches no server of this machine (databases, dev servers, debug ports), only what frostline net forward PORT --localhost opens to it (this launch only; for every launch of your account, and the only way for frostline test: touch ~/.config/frostline/own-localhost; default: localhost is this machine, as in Apple's simulator)",
+    )
+    machine_localhost: bool = flag(
+        False,
+        "--machine-localhost",
+        group="localhost",
+        action="store_true",
+        help="the app's localhost is this machine for this launch, where your account asks for a localhost of its own for every launch",
     )
     instant_navigation: bool = flag(
         False,

@@ -11,12 +11,14 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
+import frostline_config as FC
 import frostline_errors as ERR
+import frostline_forward_lease as FL
 import frostline_guard as GUARD
 import frostline_labels as LBL
 import frostline_runs as FRU
@@ -205,11 +207,57 @@ def _label_lock(label: str | None, host: Host) -> Generator[int | None]:
         os.close(fd)
 
 
-def _wants_log_lines(a: argparse.Namespace, session: dict[str, Any]) -> bool:
-    """--app-logs is asked of an app that runs without it: only a launch turns the log lines on"""
-    return getattr(a, "app_logs", False) and "applogs" not in (
-        session.get("variant") or ""
-    ).split("+")
+class LaunchOnly(NamedTuple):
+    """An option that only a launch turns on: asked of an app that is up without it, it is refused, never answered as `already`."""
+
+    # whether a launch with these variant tokens is without it
+    lacks: Callable[[Sequence[str]], bool]
+    flag: str
+    without: str  # the app is up without ...
+    turns: str
+    why: str
+
+
+_DECIDED = (
+    "is decided before a device's first code runs, and a relaunch keeps the device."
+)
+LAUNCH_ONLY = {
+    "app_logs": LaunchOnly(
+        lambda tokens: "applogs" not in tokens,
+        "--app-logs",
+        "its log lines",
+        "turns them on",
+        "sets the app's environment, which a running app and a relaunch keep as it was.",
+    ),
+    "own_localhost": LaunchOnly(
+        lambda tokens: "ownlocalhost" not in tokens,
+        "--own-localhost",
+        "a localhost of its own",
+        "gives it one",
+        _DECIDED,
+    ),
+    "machine_localhost": LaunchOnly(
+        lambda tokens: "ownlocalhost" in tokens,
+        "--machine-localhost",
+        "this machine's localhost",
+        "opens it",
+        _DECIDED,
+    ),
+}
+
+
+def _needs_a_launch(
+    a: argparse.Namespace, session: dict[str, Any]
+) -> LaunchOnly | None:
+    tokens = (session.get("variant") or "").split("+")
+    return next(
+        (
+            only
+            for name, only in LAUNCH_ONLY.items()
+            if getattr(a, name, False) and only.lacks(tokens)
+        ),
+        None,
+    )
 
 
 def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
@@ -248,8 +296,8 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     if on != ([a.runtime] if getattr(a, "runtime", None) else []):  # not this runtime
         why = f"{running} is up on {on[0] if on else 'the default runtime'}, not the one asked for"
         raise host.Fail("busy", why + ": frostline down first.", running_app=running)
-    if _wants_log_lines(a, session):
-        why = f"{running} is up without its log lines"
+    if only := _needs_a_launch(a, session):
+        why = f"{running} is up without {only.without}"
         raise host.Fail("busy", why + ": frostline down first.", running_app=running)
     navigation = plan.navigation(session.get("variant"))
     if getattr(a, "instant_navigation", False) and not navigation:
@@ -558,16 +606,17 @@ def reserve_launch(
         filed = _filed(a)
         app = host.H.app_info(filed) if filed else None
         up_now = (s.get("app") or {}).get("bundle_id")
-        if _wants_log_lines(a, s) and app and app["bundle_id"] == up_now:
+        only = _needs_a_launch(a, s)
+        if only and app and app["bundle_id"] == up_now:
             where = f" on device {host.DEVICE}" if host.DEVICE else ""
             raise host.Fail(
                 "busy",
-                f"{h['app']} is up{where} without its log lines, and only a launch turns them on. End it and start it with --app-logs.",
+                f"{h['app']} is up{where} without {only.without}, and only a launch {only.turns}. End it and start it with {only.flag}.",
                 session=s.get("id"),
                 device=host.DEVICE,
                 holders=[h],
                 next=f"{cmd} && {host._same_up_on_device(getattr(a, '_typed_argv', None), host.DEVICE)}",
-                why="--app-logs sets the app's environment, which a running app and a relaunch keep as it was.",
+                why=f"{only.flag} {only.why}",
             )
         raise host.Fail(
             "busy",
@@ -685,6 +734,95 @@ def reserve_launch(
     )
 
 
+class Localhost(NamedTuple):
+    own: bool  # whether the launch gets one of its own
+    said: list[str]  # what was said about this launch, as variant tokens
+    note: (
+        Path | None
+    )  # the app's localhost_note, None for a launch that says nothing about the app
+
+
+def _ran_it(was: dict[str, Any], app: str | None, host: Host) -> bool:
+    """whether the device with the record WAS ran the app that is filed at APP now: another one can have its name by now"""
+    had = was.get("app") or {}
+    if host.readahead_key(had.get("source")) != host.readahead_key(app):
+        return False
+    now = (host.H.app_info(app) or {}) if app else {}
+    return bool(had.get("bundle_id") == now.get("bundle_id"))
+
+
+def whose_localhost(
+    a: argparse.Namespace, host: Host, app: str | None = None
+) -> Localhost:
+    """whose localhost a launch gets, of APP (else a.app); changes nothing. A launch in a device's place (`_stands_in`: the core's; `_was`: the
+    record of the one that ended, which a flow starts again) has that device's, and is no word of anybody's about the app; a flow that finds
+    another app there than the one that ended goes by what is known of that app. Nor is a phone made
+    ready (`standby`): no app runs in it before somebody takes it, and that launch is compared with it (_warm_mismatch). Nor is the start of a
+    build that does not lie under the name, but in its own copy (`OWN_COPY`, as of an `up --state`) or moved aside (`FILED_BUILD`): another app
+    has the name by now."""
+    app = app or getattr(a, "app", None)
+    was: dict[str, Any] | None = getattr(a, "_was", None)
+    ready = getattr(a, "standby", False)
+    again = was is not None and not ready and _ran_it(was, app, host)
+    said = [
+        t
+        for t in ((was or {}).get("variant") or "").split("+")
+        if t == "ownlocalhost" or (t == "machinelocalhost" and (ready or again))
+    ]
+    if getattr(a, "own_localhost", False):
+        said.append("ownlocalhost")
+    if getattr(a, "machine_localhost", False):
+        said.append("machinelocalhost")
+    no_word = (
+        getattr(a, "_stands_in", False)
+        or ready
+        or (app and launch_tree(app) != Path(app))
+        or again
+    )
+    note = localhost_note(host, app) if app and not no_word else None
+    own = FC.own_localhost(said + (a.variant or "").split("+")) or bool(
+        getattr(a, "_by_frostline", False) and note and os.path.lexists(note)
+    )
+    return Localhost(own, said, note)
+
+
+def keep_localhost(a: argparse.Namespace, host: Host, its: Localhost) -> None:
+    """notes what the person who asked for this launch said, for the ones that Frostline makes of the app by itself. Those note nothing: their
+    wall can be the account's file alone, and would outlive it."""
+    if its.note is None or getattr(a, "_by_frostline", False):
+        return
+    if its.own:
+        note_own_localhost(its.note)
+    elif not host.H.RECIPE_READ_ONLY:
+        with contextlib.suppress(OSError):  # it stays: a wall too many
+            its.note.unlink()
+
+
+def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
+    """whose localhost the app has, as a variant token, so that the session's record says it whoever decided it"""
+    its = whose_localhost(a, host)
+    if its.own and not os.access(FL.NFT, os.X_OK):
+        raise host.Fail(
+            "unsupported",
+            "A localhost of its own needs nftables, which this machine does not have. The app was not started.",
+            next="sudo apt install nftables",
+        )
+    keep_localhost(a, host, its)
+    return ["ownlocalhost"] if its.own else its.said
+
+
+def localhost_note(host: Host, app: str) -> Path:
+    """A file that is there when the last launch of APP that somebody asked for had a localhost of its own. Frostline starts apps by itself too
+    (to record their files, for a new shared cache, for the LaunchServices store), and such a launch gives APP no more than that person did."""
+    return Path(host.CFG.protected) / "own-localhost" / host.readahead_key(app)
+
+
+def note_own_localhost(note: Path) -> None:
+    for folder in (note.parent.parent, note.parent):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    note.touch(mode=0o600)
+
+
 def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> int:
     """the options that reach the runner as variant tokens, written into a.variant; answers the device clocks' scale"""
     # canon4.10 H12 (lab 2 H14): scene appearance, the Mac status-bar override and extra app arguments become variant tokens
@@ -693,6 +831,7 @@ def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> 
         + (["sb941"] if getattr(a, "status_bar_941", False) else [])
         + (["posture." + a.posture] if getattr(a, "posture", None) else [])
         + (["applogs"] if getattr(a, "app_logs", False) else [])
+        + localhost_word(a, host)
         + [
             f"set.{n}.{getattr(a, d)}"
             for n, d in host.DEVICE_SETTING_FLAGS

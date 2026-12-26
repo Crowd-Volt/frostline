@@ -622,3 +622,41 @@ func TestAMemberOfATeamBoxIsToldToAddTheirOwnApp(t *testing.T) {
 		t.Fatalf("their own add: code %d, said %s", reply.Code, out)
 	}
 }
+
+type warmSpecs []ports.WarmSpec
+
+func (w *warmSpecs) WarmApp(_ context.Context, _ ports.RunAs, spec *ports.WarmSpec) (ports.Report, error) {
+	*w = append(*w, *spec)
+	return ports.Report{}, nil
+}
+
+// An app that is filed with the word has a localhost of its own in each launch that filing it brings, also when its build was there already
+// and when a launch files it.
+func TestTheWordForAnAppsOwnLocalhostGoesWithIt(t *testing.T) {
+	yes := true
+	kept := map[string]*lifecycle.AppInfo{"Probe|tree:abc": {Name: "Probe", Path: "/state/apps/Probe.app"}}
+	for _, own := range []bool{false, true} {
+		var warmed warmSpecs
+		h := &addHarness{store: &fakeStore{kept: kept}}
+		add := h.handler()
+		add.Warm = WarmThrough(&warmed)
+		for _, raw := range []string{`{"source":"/x/Probe.app","own_localhost":%v}`, `{"source":"/x/Probe.app","source_sig":"tree:abc","own_localhost":%v}`} {
+			c, _ := folderCall(t, 1)
+			c.Args = addArgs(t, fmt.Sprintf(raw, own))
+			if reply, err := add.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+				t.Fatalf("exit %d, %v", reply.Code, err)
+			}
+		}
+		spec := ports.BootSpec{}
+		if own {
+			spec.OwnLocalhost = &yes
+		}
+		c, _ := folderCall(t, 1)
+		if _, failed := add.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &spec, "/x/Probe.app", ""); failed != nil {
+			t.Fatal(failed)
+		}
+		if len(warmed) != 3 || warmed[0].OwnLocalhost != own || warmed[1].OwnLocalhost != own || warmed[2].OwnLocalhost != own {
+			t.Fatalf("asked %v: %+v", own, warmed)
+		}
+	}
+}

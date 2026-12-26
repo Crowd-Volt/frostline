@@ -3185,6 +3185,9 @@ def op_spawn(
         pass
     else:
         raise Refused(f"unknown kind {kind!r}")
+    localhost = req.get("localhost")
+    if localhost not in (None, "own"):
+        raise Refused("localhost is own, or absent", "protocol")
     if kind == "tree" and CORE_UNIT in peer.cgroup.split("/"):
         # the headless listener (frostline_tree.py) admits the account's processes in the core's cgroup, so no device tree is
         # started there (its real asker is the supervisor's child in a launch unit). peer.cgroup, read once at connect, is the
@@ -3269,8 +3272,8 @@ def op_spawn(
             (k, tuple(p), *(tuple(m) if isinstance(m, list) else m for m in more))
             for k, p, *more in parent.get("grant") or ()
         ]
-    if kind == "tree":
-        refuse_cloud(peer.cgroup)  # before any code of the device runs
+    if kind == "tree":  # before any code of the device runs
+        refuse_cloud(peer.cgroup)
         try:
             follow_resolver(starting=True)
         except OSError as e:  # it starts with the older copy, which a tick renews, or without one with the machine's own file
@@ -3279,6 +3282,7 @@ def op_spawn(
                 file=sys.stderr,
                 flush=True,
             )
+        wall_localhost(peer.cgroup, own=localhost == "own")
     vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
@@ -3559,6 +3563,33 @@ def _not_root(p: Peer) -> bool:
     return p.uid != 0
 
 
+def op_localhost_asked(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    """The ports of this machine that a device of the asker's was refused, though a program listens there: `frostline logs` names them."""
+    unit = req.get("unit")
+    if not isinstance(unit, str) or not re.fullmatch(
+        r"ios-linux-app-[A-Za-z0-9_.@-]{1,200}\.service", unit
+    ):
+        raise Refused("localhost.asked takes unit, a launch unit's name", "protocol")
+    walled, ports = asked_locally(peer.uid, unit)
+    return {"ok": True, "walled": walled, "ports": ports}
+
+
+def asked_locally(uid: int, unit: str) -> tuple[bool, list[tuple[str, int, str]]]:
+    if not forwards_guarded():
+        return False, []
+    import frostline_forward_lease as FL
+    import frostline_fwlease as FW
+
+    try:
+        return FL.LocalWall().asked(
+            FW.unit_cgroup_dir(uid, unit).removeprefix(FL.CG_ROOT)
+        )
+    except FL.Refused:  # the table is gone until the next tick: nothing to tell
+        return False, []
+
+
 OPS: dict[str, Op] = {
     "hello": Op(op_hello, lambda p: True),
     "facts": Op(op_facts, lambda p: _not_root(p) and not p.device),
@@ -3569,6 +3600,7 @@ OPS: dict[str, Op] = {
     "store.prune": Op(op_store_prune, lambda p: p.uid == 0 or not p.device),
     "mount": Op(op_mount, _not_root),
     "spawn": Op(op_spawn, _not_root, fds=True),  # the kind-specific rule is in op_spawn
+    "localhost.asked": Op(op_localhost_asked, lambda p: _not_root(p) and not p.device),
 }
 OPS.update(
     ARB.rows(Op, lambda p: not p.device, lambda p: p.uid == 0)
@@ -3756,9 +3788,61 @@ CLOUD_WHY = os.path.join(
 
 
 def refuse_cloud(starting: str | None = None) -> None:
-    """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard): made sure of before a device's tree starts in the
-    cgroup `starting`, and on every tick. When it cannot be, the journal says so and why, and the device starts: a machine without
-    nftables, or outside a cloud, runs devices too. A start says it each time, a tick once for each reason."""
+    """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard)"""
+    keep_table(
+        lambda FL: FL.CloudGuard().hold(starting),
+        CLOUD_WHY,
+        "devices are not refused the cloud's metadata addresses",
+        starting,
+    )
+
+
+LOCAL_WHY = os.path.join(proto.RUN_DIR, "local-wall.why")
+
+
+def wall_localhost(starting: str | None = None, own: bool = False) -> None:
+    """A device whose launch asks for it (OWN: `up --own-localhost`) has a localhost of its own (frostline_forward_lease.LocalWall): before its
+    tree starts in the cgroup `starting`, and on every tick. Asked for and not to be had, the device does not start: whoever asked does not
+    trust its app."""
+    if starting is None:
+        keep_table(
+            lambda FL: FL.LocalWall().hold(),
+            LOCAL_WHY,
+            "a device that asked for a localhost of its own can reach this machine's local services",
+            None,
+        )
+        return
+    import frostline_forward_lease as FL
+
+    try:
+        if own and not forwards_guarded():
+            raise FL.Refused(
+                "own-localhost",
+                f"{FORWARD_NFT} is missing (sudo apt install nftables)",
+            )
+        wall = FL.LocalWall()
+        wall.hold(starting, own)
+        if own:
+            wall.prove(starting)
+    except Exception as e:  # noqa: BLE001  (whatever it is, nobody is told that a wall is there which is not)
+        if own:
+            raise Refused(
+                f"the app was not started: it was to have a localhost of its own, and this machine cannot give it one: {e}",
+                "own-localhost",
+            ) from e
+        print(
+            f"frostline-nsd: not noted whose localhost a device has: {type(e).__name__}: {e}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def keep_table(
+    hold: Callable[[Any], bool], why_file: str, said: str, starting: str | None
+) -> None:
+    """HOLD (it takes frostline_forward_lease) makes sure of an nftables table before a device's tree starts in the cgroup `starting`, and on
+    every tick. When it cannot, the journal says so and why, and the device starts: a machine without nftables runs devices too.
+    A start says it each time, a tick once for each reason."""
     why = last = ""
     if not forwards_guarded():
         why = (
@@ -3768,20 +3852,17 @@ def refuse_cloud(starting: str | None = None) -> None:
         try:
             import frostline_forward_lease as FL
 
-            FL.CloudGuard().hold(starting)
+            hold(FL)
         except Exception as e:  # noqa: BLE001  (whatever it is, it stops no device)
             why = f"{type(e).__name__}: {e}"
-    with contextlib.suppress(OSError), open(CLOUD_WHY) as f:
+    with contextlib.suppress(OSError), open(why_file) as f:
         last = f.read()
     if why != last:
-        with contextlib.suppress(OSError), open(CLOUD_WHY, "w") as f:
+        with contextlib.suppress(OSError), open(why_file, "w") as f:
+            os.fchmod(f.fileno(), 0o644)  # `frostline doctor` reads it, as the account
             f.write(why)
     if why and (starting or why != last):
-        print(
-            f"frostline-nsd: devices are not refused the cloud's metadata addresses: {why}",
-            file=sys.stderr,
-            flush=True,
-        )
+        print(f"frostline-nsd: {said}: {why}", file=sys.stderr, flush=True)
 
 
 def require_forward_guard() -> None:
@@ -3828,6 +3909,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
         ("forward guard", guard_forwards),
         ("metadata addresses", refuse_cloud),
         ("resolver file", follow_resolver),
+        ("devices' localhost", wall_localhost),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
         ("team sync", lambda: ARB.team_sync_waiting(now())),
@@ -3898,6 +3980,7 @@ def leave(*_signal_args: object) -> NoReturn:
     )  # a second one would wait for the lock that this look holds
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # nft runs as a child of this process
     refuse_cloud()
+    wall_localhost()
     sys.exit(0)
 
 

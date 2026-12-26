@@ -271,6 +271,7 @@ class Box:
             H=SimpleNamespace(launch_settings=lambda app: {}),
             _capacity_why=lambda b, held: None,
             _resolve_caller_app=lambda a, name: str(self.app),
+            _claim_localhost=lambda a, s: None,  # test_up_own_localhost's subject
         )
         fakes.update(over)
         ns = _load(**fakes)
@@ -355,6 +356,8 @@ UP_DEFAULTS = dict(
     location=None,
     sigtrace=False,
     app_logs=False,
+    own_localhost=False,
+    machine_localhost=False,
     cpus=None,
     slots=None,
     deadline=None,
@@ -393,6 +396,8 @@ GIVEN = {
     "location": "1,2",
     "sigtrace": True,
     "app_logs": True,
+    "own_localhost": True,
+    "machine_localhost": True,
     "cpus": "2",
     "device_type": "iphone-17",
     "posture": "folded",
@@ -946,6 +951,7 @@ class Refill(unittest.TestCase):
         self,
     ) -> None:
         out = self.request(idle=5.0)
+        self.box.put(dict(self.session, variant="device+ownlocalhost"), alive=False)
         booted = []
 
         class Parser:
@@ -965,6 +971,8 @@ class Refill(unittest.TestCase):
             ("65", "5.0"),
         )
         self.assertEqual(booted[0]._pool["token"], out["requested"])
+        # whose localhost it has: test_up_own_localhost
+        self.assertEqual(booted[0]._was["variant"], "device+ownlocalhost")
         self.assertFalse((self.box.state / "pool-refill.json").exists())
         out = self.request()
         self.box.mem = (False, {"why": "memory: low"})

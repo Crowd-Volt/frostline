@@ -62,6 +62,8 @@ STANDBY_REFUSED = (
     ("status_bar_time", "--status-bar-time"),
     ("auto_allow_alerts", "--auto-allow-alerts"),
     ("app_logs", "--app-logs"),
+    ("own_localhost", "--own-localhost"),
+    ("machine_localhost", "--machine-localhost"),
     ("instant_navigation", "--instant-navigation"),
     ("xct", "--xct"),
     ("dev", "--dev"),
@@ -611,6 +613,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             else fl.DEFAULT_UI_TIMEOUT,
         )  # v198 (P2-9)
         sb = dict(cur.get("standby") or {}, **claim)
+        fl._claimed_localhost(a, app)
         # lab 3 v194 (F1): before the session flips, so a missing folder leaves the standby free. fix b: an expiry is final
         # even while its record still reads free (its write buffered over a core restart)
         cfd, _ctl = fl.control_dir(own)
@@ -847,6 +850,8 @@ WARM_PLAIN_ONLY = (
     "dev",
     "sigtrace",
     "app_logs",  # the standby's app host is up already: its environment is made
+    "own_localhost",  # whose localhost it has was decided at the standby's start (frostline_forward_lease.LocalWall)
+    "machine_localhost",
     "cpus",
     "slots",
     "deadline",
@@ -1010,6 +1015,8 @@ def _warm_mismatch(
         return "the time zone differs from the standby's ({}, now {})".format(
             have.get("tz") or "UTC", want["tz"] or "UTC"
         )
+    if other := fl._claim_localhost(a, s):
+        return other
     if (
         "given" not in sb
     ):  # lab 3 v198 (REVIEW-1266 P2-5): what the standby itself was booted with
@@ -1467,6 +1474,8 @@ def _pool_refill_once(
                 Path(req["app"]).resolve()
             )  # lab 3 v198 (P2-7): the session's staged copy, checked above
             ns._admitted = True  # its place in line is kept: it asks no more under the device's locks
+            # the device's localhost is its ended session's (up_effects.whose_localhost), as for a flow that starts it again
+            ns._was = fl.read_session()
             ns._pool = {
                 "token": req["token"],
                 "refilled_at": time.time(),

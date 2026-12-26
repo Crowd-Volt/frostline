@@ -11,7 +11,7 @@ import (
 )
 
 // testAdminFlags are the routes' admin_flags in verbs.json today (frostline_run.admin_only_flags()).
-var testAdminFlags = []string{"--from", "--take-over-data", "--variant"} //nolint:gochecknoglobals // a test constant
+var testAdminFlags = []string{"--from", "--machine-localhost", "--take-over-data", "--variant"} //nolint:gochecknoglobals // a test constant
 
 const frameStep = "frostline down; frostline up APP --variant framestep"
 

@@ -16,6 +16,8 @@ type URLSession struct {
 	// Name is the app's name for a sentence ("the app" when the record has none), Run its run's record.
 	Name, Run string
 	BundleID  string
+	// Variant is the launch's variant, "+"-joined: whose localhost the launch has (lifecycle.LocalhostWord).
+	Variant string
 	// DeviceType is the id of the device profile the launch runs, from the host's session record (the variant's devicetype.<id>,
 	// else its device_type): never the run's result.json or frames, which the device can rewrite.
 	DeviceType string

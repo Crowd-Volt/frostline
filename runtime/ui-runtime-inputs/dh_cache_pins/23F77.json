@@ -100,6 +100,19 @@
    "source": "arm-genuine-ca/genuine_ca_output.m"
   },
   {
+   "id": "damage.invalidate",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0xe98f8",
+   "bytes": "60420091e1230091e1bd0494",
+   "words": [
+    "91004260",
+    "910023e1",
+    "9404bde1"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
    "id": "sw-raster.dispatch-apply-call",
    "kind": "text",
    "image": "QuartzCore",

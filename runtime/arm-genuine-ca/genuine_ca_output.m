@@ -274,9 +274,31 @@ static void cvdmg_post(void *upd) {
     cvdmg.dtor(upd);
 }
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+/* cvdmg-places-begin (compiled by canon/stack/runner/tests/test_damage_places.py) */
+/* Where the damage history, the animation clock and the demand mode find QuartzCore's functions, by build (the row's name, found by the
+ * LC_UUID of the mapped image). READ, instruction by instruction: the functions do the same on 26.5 and 27.2; on 27.2 only fields inside of
+ * them moved, and Server's vtable has four more entries in front of the raster. A build without a row draws every picture whole. */
+struct cvdmg_places {const char *runtime;uint32_t begin2,addContext,bounds,seed,finish,allowHosted,lock,unlock,nextTime,
+    shapeBounds,unite,invalidate,dtor,unionCall,dtorCall,rasterLoad,rasterCall,rasterSlot;};
+static const struct cvdmg_places cvdmg_builds[]={
+    {"ios-26.5-23F77",0xef228,0xef854,0xefee4,0xeff40,0xeffa8,0xef7a8,0xa7e98,0xa7ea0,0xeff58,
+        0x21835c,0x219084,0xe98c0,0xe8e00,0x239a5c,0x239c08,0x239aa8,0x239ac0,0x1e0},
+    {"ios-27.2-24B8117",0x1148d4,0x114d2c,0x1153e0,0x11542c,0x115494,0x114c80,0xc53ec,0xc53f4,0x115444,
+        0x252aac,0x2537e0,0x10d0c8,0x10c378,0x27327c,0x273434,0x2732d4,0x2732ec,0x200},
+};
+static const struct cvdmg_places *cvdmg_find(const char *runtime) {
+    for(unsigned i=0;runtime && i<sizeof(cvdmg_builds)/sizeof(cvdmg_builds[0]);i++)if(!strcmp(cvdmg_builds[i].runtime,runtime))return &cvdmg_builds[i];
+    return NULL;
+}
+/* the words that must stand at the places before anything is written: bl to, and ldr x9,[x9,#slot] */
+static uint32_t cvdmg_bl(uint32_t site,uint32_t to) {return 0x94000000u|((uint32_t)((int32_t)(to-site)/4)&0x3ffffffu);}
+static uint32_t cvdmg_ldr(uint32_t slot) {return 0xf9400129u|slot/8<<10;}
+/* cvdmg-places-end */
+static const struct cvdmg_places *cvdmg_at;   /* this build's row, set by cvdmg_install */
 DH_CACHE_TEXT("damage.union-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 0x239a5c, 4);
 DH_CACHE_TEXT("damage.update-dtor-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 0x239c08, 4);
 DH_CACHE_TEXT("damage.shape-get-bounds", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x21835c, 0x21835c, 12);
+DH_CACHE_TEXT("damage.invalidate", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xe98c0+0x38, 0xe98f8, 12);
 DH_CACHE_ISLAND("damage.post-render", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 16, 0x239c08);   /* cvdmg_island */
 DH_CACHE_ISLAND("damage.union", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 16, 0x239a5c);   /* cvdmg_hook */
 /* active-density r7: render on demand, the default. QuartzCore prepares and destroys
@@ -403,7 +425,7 @@ static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
     }
     typedef int (*Raster)(void *,void *,void *,void *,uint32_t,uint32_t);
     Raster *vtable=*(Raster **)server;
-    return vtable[0x1e0/sizeof(Raster)](server,update,surface,arg,flags,options);
+    return vtable[cvdmg_at->rasterSlot/sizeof(Raster)](server,update,surface,arg,flags,options);
 }
 
 DH_CACHE_TEXT("demand.raster-slot", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239aa8, 0x239aa8, 4);
@@ -426,8 +448,8 @@ static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t expected,void
 }
 static void cvDemandInstall(const void *base) {
     const unsigned char *image=base;
-    int error=*(const uint32_t *)(image+0x239aa8)==0xf940f129u ?
-        cvdmg_island(base,0x239ac0,0xd63f0120u,(void *)cvDemandRaster) : EPROTO;
+    int error=cvdmg_at && *(const uint32_t *)(image+cvdmg_at->rasterLoad)==cvdmg_ldr(cvdmg_at->rasterSlot) ?
+        cvdmg_island(base,cvdmg_at->rasterCall,0xd63f0120u,(void *)cvDemandRaster) : EPROTO;   /* blr x9 */
     cvDemand.installed=!error;   /* a refused hook renders every tick, as before */
     fprintf(stderr,"frostline-render-demand install=%d\n",error);
     if(cvDemand.installed)(void)cvDemandPage(nowNS());   /* the page is open before the first render, not at the second */
@@ -455,10 +477,10 @@ static void cvcard_install(const void *base) {
 }
 
 static int cvdmg_hook(const void *base) {
-    uint32_t *site=(void *)((uintptr_t)base+0x239a5c);
-    uint32_t expected=0x94000000u|((uint32_t)((0x219084-0x239a5c)>>2)&0x3ffffffu);
+    uint32_t *site=(void *)((uintptr_t)base+cvdmg_at->unionCall);
+    uint32_t expected=cvdmg_bl(cvdmg_at->unionCall,cvdmg_at->unite);
     if(*site!=expected)return EPROTO;
-    cvdmg.unite=(void *)((uintptr_t)base+0x219084);cvdmg.invalidate=(void *)((uintptr_t)base+0xe98c0);
+    cvdmg.unite=(void *)((uintptr_t)base+cvdmg_at->unite);cvdmg.invalidate=(void *)((uintptr_t)base+cvdmg_at->invalidate);
     size_t page=getpagesize();char why[120];
     uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};void *fn=(void *)cvdmg_union;   /* ldr x16,#8; br x16; .quad fn */
     memcpy(words+2,&fn,8);
@@ -478,10 +500,10 @@ static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvd
     cvclk.next=HUGE_VAL;
     if((e && !strcmp(e,"off")) || !p || strcmp(p,"damage"))return 0;   /* only the paced clock needs it */
     *(void **)&cvclk.nextTime=dlsym(image,"CARenderUpdateGetNextTime");
-    if(!cvclk.nextTime || (uintptr_t)cvclk.nextTime!=(uintptr_t)base+0xeff58)return EPROTO;
+    if(!cvdmg_at || !cvclk.nextTime || (uintptr_t)cvclk.nextTime!=(uintptr_t)base+cvdmg_at->nextTime)return EPROTO;
     *(void **)&cvclk.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvclk.mediaTime)return EPROTO;
     if(!(cvdmg.mode && cvdmg.animShape)){   /* damage history did not install the post-render island: install it here */
-        cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);int h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)return h;}
+        cvdmg.dtor=(void *)((uintptr_t)base+cvdmg_at->dtor);int h=cvdmg_island(base,cvdmg_at->dtorCall,cvdmg_bl(cvdmg_at->dtorCall,cvdmg_at->dtor),(void *)cvdmg_post);if(h)return h;}
     /* the two settle ticks after every changed frame existed only to catch commit-free animation steps; the clock now
      * schedules those exactly (MEASURED: a spinner stepping every 50 ms rendered 59 times/s with them, 20 without).
      * FROSTLINE_ANIM_CLOCK=settle keeps them as well (A/B) */
@@ -489,15 +511,19 @@ static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvd
     cvclk.on=1;fprintf(stderr,"frostline-animclock installed damage=%d settle=%d\n",cvdmg.mode,cvclk.settle);return 0;
 }
 static int cvdmg_install(const void *base,void *image) {
-#define DSYM(f,s,o) do{*(void **)&cvdmg.f=dlsym(image,s);if(!cvdmg.f || (uintptr_t)cvdmg.f!=(uintptr_t)base+(o))return EPROTO;}while(0)
-    DSYM(begin2,"CARenderUpdateBegin2",0xef228);DSYM(addContext,"CARenderUpdateAddContext",0xef854);
-    DSYM(bounds,"CARenderUpdateGetBounds",0xefee4);DSYM(seed,"CARenderUpdateGetSeed",0xeff40);
-    DSYM(finish,"CARenderUpdateFinish",0xeffa8);DSYM(allowHosted,"CARenderUpdateSetAllowsHostedContexts",0xef7a8);
-    DSYM(lock,"CARenderContextLock",0xa7e98);DSYM(unlock,"CARenderContextUnlock",0xa7ea0);
-    DSYM(nextTime,"CARenderUpdateGetNextTime",0xeff58);
+    const fl_anchor_row *row=FL_ANCHOR(cvsc_vtable,base);
+    if(!(cvdmg_at=cvdmg_find(row?row->runtime:NULL)))return EPROTO;
+#define DSYM(f,s) do{*(void **)&cvdmg.f=dlsym(image,s);if(!cvdmg.f || (uintptr_t)cvdmg.f!=(uintptr_t)base+cvdmg_at->f)return EPROTO;}while(0)
+    DSYM(begin2,"CARenderUpdateBegin2");DSYM(addContext,"CARenderUpdateAddContext");
+    DSYM(bounds,"CARenderUpdateGetBounds");DSYM(seed,"CARenderUpdateGetSeed");
+    DSYM(finish,"CARenderUpdateFinish");DSYM(allowHosted,"CARenderUpdateSetAllowsHostedContexts");
+    DSYM(lock,"CARenderContextLock");DSYM(unlock,"CARenderContextUnlock");
+    DSYM(nextTime,"CARenderUpdateGetNextTime");
 #undef DSYM
-    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+0x21835c);   /* first words: tbnz w0,#0; ldr w8,[x0,#4]; cmp w8,#0xc */
+    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+cvdmg_at->shapeBounds);   /* first words: tbnz w0,#0; ldr w8,[x0,#4]; cmp w8,#0xc */
      if(f[0]!=0x37000100u || f[1]!=0xb9400408u || f[2]!=0x7100311fu)return EPROTO;cvdmg.shapeBounds=(void *)f;}
+    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+cvdmg_at->invalidate+0x38);   /* add x0,x19,#0x10 (the shape we read at Update+0x10); add x1,sp,#8; bl shape_union */
+     if(f[0]!=0x91004260u || f[1]!=0x910023e1u || f[2]!=cvdmg_bl(cvdmg_at->invalidate+0x40,cvdmg_at->unite))return EPROTO;}
     *(void **)&cvdmg.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvdmg.mediaTime)return EPROTO;
     const char *e=getenv("FROSTLINE_DAMAGE_PAD");cvdmg.pad=e?(int)strtol(e,NULL,10):2;if(cvdmg.pad<0)cvdmg.pad=0;
     e=getenv("FROSTLINE_DAMAGE_FLIP");cvdmg.flip=e && *e=='1';
@@ -510,7 +536,7 @@ static int cvdmg_install(const void *base,void *image) {
     e=getenv("FROSTLINE_DAMAGE_UNDRAWN");if(!e)e=getenv("FROSTLINE_CHILD_ENV_FROSTLINE_DAMAGE_UNDRAWN");
     cvdmg.undrawnOff=e && !strcmp(e,"refresh");   /* density-budget: refresh = every drawn frame after unobserved ticks is full */
     int h=cvdmg_hook(base);if(h)return h;
-    if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}
+    if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+cvdmg_at->dtor);h=cvdmg_island(base,cvdmg_at->dtorCall,cvdmg_bl(cvdmg_at->dtorCall,cvdmg_at->dtor),(void *)cvdmg_post);if(h)cvdmg.animShape=0;}
     cvdmg.mode=1;fprintf(stderr,"frostline-damage installed pad=%d flip=%d prev=%d anim=%s\n",cvdmg.pad,cvdmg.flip,cvdmg.prevMode,
         cvdmg.animShape?"shape":"full");return 0;
 }
@@ -1505,8 +1531,8 @@ static int cvNativeRecording(void) {
      * (cached_images.h) other code lies there, and that its words differ would be luck, not a rule. So they are not tried on it; each comes
      * back when it finds its place by the UUID, as the others here do. */
     const BOOL byPlace=!fl_cached_image_at(_base);
-    if(!byPlace)fprintf(stderr,"frostline-by-place skipped: this QuartzCore has rows, and raster pool, distance memo, secure display, damage (full renders),"
-        " frame clock (1 s fallback), render demand and card search know only the default runtime's places\n");
+    if(!byPlace)fprintf(stderr,"frostline-by-place skipped: this QuartzCore has rows, and raster pool, distance memo, secure display and card search"
+        " know only the default runtime's places\n");
     /* L4-0071: optional; a refused pin leaves the genuine dispatch_apply in place (logged, not fatal) */
     if(byPlace)(void)cvsw_install(_base);
     if(byPlace)(void)cvsdf_install(_base);   /* L4-0071: same policy */
@@ -1519,9 +1545,9 @@ static int cvNativeRecording(void) {
     (void)cvmin_cases_install(_base);   /* glass 12-16: same policy (downsampled captures drawn again) */
     (void)cvvb_install(_base);   /* glass-2 12-16: same policy (backdrop-aware vibrant layers drawn) */
     (void)cvop_install(_base);   /* same policy (the opacityPair filter's layers drawn) */
-    if(byPlace){int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
-    if(byPlace){int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
-    if(byPlace && cvclk.on)cvDemandInstall(_base);
+    {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
+    {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
+    if(cvclk.on)cvDemandInstall(_base);
     if(byPlace)cvcard_install(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");

@@ -3009,8 +3009,8 @@ def readahead_order_key(app, variant):
     """lab 4 L4-0081: the first-touch order record is keyed to the app and the launch variant (it selects the core and the
     compose paths). The middle slot named a lab file no kit carries; it stays 'none', so the keys kits wrote stay the same."""
     rt = 'none'
-    # lab 2 t175: the device profile only changes which services start early, not which of the app's pages are read
-    variant = '+'.join(t for t in (variant or '').split('+') if t and t != 'lean')
+    # lab 2 t175: the device profile only changes which services start early, not which of the app's pages are read; nor does whose localhost it has
+    variant = '+'.join(t for t in (variant or '').split('+') if t not in ('', 'lean', 'ownlocalhost', 'machinelocalhost'))
     src = json.dumps([str(Path(app).resolve()) if app else 'default', rt, variant])
     return 'o' + hashlib.sha256(src.encode()).hexdigest()[:31]
 
@@ -4902,7 +4902,8 @@ def _warm_cli():
         PRESSURE_WAIT_S=PRESSURE_WAIT_S, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
         _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _pool_store_why=_pool_store_why, _room_why=_room_why,
-        _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
+        _claim_bound_check=_claim_bound_check, _claim_localhost=_claim_localhost, _claimed_localhost=_claimed_localhost,
+        _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
         _launch_module=_launch_module, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
         _pool_cancel_request=_pool_cancel_request,
@@ -4955,9 +4956,34 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 
 
 def _launch_up(a):
+    """a launch inside another command, a flow's launchApp or a test's: no person's `up`, so whose localhost the app has stays as it was"""
     from frostline_commands import up_effects
 
+    a._by_frostline = True
     return up_effects.execute(a, CommandHost(globals(), entry_file=CLI_FILE))
+
+
+def _claim_localhost(a: argparse.Namespace, s: dict[str, Any]) -> str | None:
+    """why the ready phone of record S cannot serve the launch A, as to whose localhost it has, or None. It has what it was started with, which
+    is not always what the account's file says now, nor what this app was given (a launch of our own)."""
+    from frostline_commands import up_effects
+
+    host, app = CommandHost(globals(), entry_file=CLI_FILE), getattr(a, 'app', None)
+    if app is None and getattr(a, '_by_frostline', False) and getattr(a, 'target', None):
+        app = _resolve_caller_app(a, a.target)
+    own = up_effects.whose_localhost(a, host, app).own
+    if own == ('ownlocalhost' in (s.get('variant') or '').split('+')):
+        return None
+    return 'this launch has a localhost of its own, the standby has the machine\'s' if own else \
+        'the standby has a localhost of its own, this launch has the machine\'s'
+
+
+def _claimed_localhost(a: argparse.Namespace, app: str) -> None:
+    """A launch that takes a ready phone says as much about APP as one that starts its own."""
+    from frostline_commands import up_effects
+
+    host = CommandHost(globals(), entry_file=CLI_FILE)
+    up_effects.keep_localhost(a, host, up_effects.whose_localhost(a, host, app))
 
 
 def up_poll_verdict(s, sid, supervisor_running):
@@ -7245,7 +7271,7 @@ def _forward_session():
         return None
     if not (unit := launch_unit(s)):   # SEC-2632 F1: the recorded unit, once its controller exists
         return {'id': s['id'], 'starting': True}
-    return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix')}
+    return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix'), 'variant': s.get('variant')}
 
 
 def cmd_forward_ended(a):
@@ -7268,7 +7294,7 @@ def cmd_forward_agent(a):
     bad = FWD.check_spec({'id': a.id, 'port': a.port, 'name': a.name})
     if bad:
         raise Fail(bad[0], bad[1], next='frostline net status')
-    localhost = getattr(a, 'localhost', False)
+    localhost = getattr(a, 'localhost', False) or FWD.IF_OWN
     sys.stdout.flush()
     rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE)
     sys.stdout.flush()
@@ -13127,6 +13153,7 @@ def _flow_step(s, st, out_dir, state):
                 argv.append('--clear-state')
             state['launch_failed'] = True
             up_args = parser().parse_args(argv)
+            up_args._was = cur or None   # the device that ended: whose localhost it had is its word, not its app's last launch's
             res = _launch_up(up_args)
             if not res.get('ok', False):
                 raise StepFailed('launchApp: ' + flow_diagnostic(state, res.get('error') or 'launch failed'))

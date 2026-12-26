@@ -331,15 +331,18 @@ class TheSources(unittest.TestCase):
 
         def asks(name):
             b = body(name)
+            if 'cvdmg_at' in b and 'FL_ANCHOR(' not in b:   # the damage history's table, whose row cvdmg_install finds by the UUID
+                return 'FL_ANCHOR(' in body('cvdmg_install') and text.index('cvdmg_install(_base') < text.index(name + '(_base')
             return 'FL_ANCHOR(' in b or ('cvmin_case_table(' in b and 'FL_ANCHOR(' in body('cvmin_case_table'))
         behind = {}
         for line in text.split('\n'):
             for name in re.findall(r'\b(cv\w*[iI]nstall)\(_base', line):
                 self.assertNotIn(name, behind)
-                behind[name] = line.lstrip().startswith(('if(byPlace)', 'if(byPlace &&'))
+                behind[name] = 'byPlace' in line
         self.assertEqual(sorted(n for n, b in behind.items() if b),
-                         ['cvDemandInstall', 'cvcard_install', 'cvclk_install', 'cvdmg_install', 'cvsdf_install', 'cvsec_install', 'cvsw_install'])
+                         ['cvcard_install', 'cvsdf_install', 'cvsec_install', 'cvsw_install'])
         self.assertEqual({n: not b for n, b in behind.items()}, {n: asks(n) for n in behind})
+        self.assertEqual(text.count('\n    if(cvclk.on)cvDemandInstall(_base);\n'), 1)   # without the clock nothing wakes a phone that draws on demand for an animation
 
     def test_a_framework_file_is_read_only_after_the_cache_was_asked(self):
         for source in (C.BRIDGE, *C.LOADS):

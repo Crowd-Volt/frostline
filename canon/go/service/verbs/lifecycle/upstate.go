@@ -21,6 +21,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/flowplan"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/internal/sampler"
 	"frostline/ports"
@@ -92,6 +93,7 @@ type atStateRecord struct {
 	ID      string          `json:"id"`
 	Phase   string          `json:"state"`
 	Device  string          `json:"device"`
+	Variant string          `json:"variant"`
 	App     json.RawMessage `json:"app"`
 	Up      float64         `json:"t_up"` // when its launch began
 }
@@ -274,13 +276,18 @@ func (h *Up) takeCopy(ctx context.Context, c *service.Request, run *flowRun, sta
 }
 
 // pick is the oldest paused copy of run's step the caller may take: a live record at another key whose note says it was paused
-// there, made by no other agent session. raw is the note as stored, for the claim's compare.
+// there, made by no other agent session, with the localhost of the launch it replaces, if device runs one. raw is the note as stored, for the
+// claim's compare.
 func (u *UpState) pick(ctx context.Context, c *service.Request, run ports.FlowRunID, step int, device string) (string, *atStateRecord, json.RawMessage) {
 	all, err := u.Sessions.Store.Sessions(ctx)
 	if err != nil {
 		return "", nil, nil
 	}
 	now := unixSeconds(u.now())
+	var live map[string]any // the launch that the copy replaces
+	if json.Unmarshal(all[device], &live) != nil || !runsAnApp(live) {
+		live = nil
+	}
 	var best string
 	var bestRec *atStateRecord
 	var bestRaw json.RawMessage
@@ -294,6 +301,9 @@ func (u *UpState) pick(ctx context.Context, c *service.Request, run ports.FlowRu
 		// an agent's call takes only the copies its own session made; a person's, those no agent session made
 		if at == nil || !at.Copy || at.Run != run || at.Step != step || at.FrozenAt == 0 || !claimLapsed(at.Taken, now) || rec.Phase != "ready" ||
 			at.By != runBy(c) {
+			continue
+		}
+		if live != nil && lifecycle.OwnLocalhost(rec.Variant) != lifecycle.OwnLocalhost(str(live, "variant")) {
 			continue
 		}
 		if bestRec != nil && at.FrozenAt >= bestRec.AtState.FrozenAt {
@@ -660,7 +670,9 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	bool, *service.Failure) {
 	device := string(c.Device)
 	r := h.read(ctx, device)
+	var moved map[string]any // the record of a session that goes down here for a fresh launch
 	if r != nil && !terminal(str(r.doc, "state")) && movedIn(r.doc, device) {
+		moved = r.doc
 		// a session a take moved here from its copy's name: its relaunch (the flow's launchApp) leaves its control server
 		// reading the folder of the name it started under (MEASURED lab 4: 30 of 30 replays onto a taken device read no
 		// screen). It goes down and the replay starts from a fresh launch, as on a device that runs none.
@@ -669,7 +681,7 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	}
 	// a warm-pool standby waits for its app: the up below claims it, as any up does (MEASURED lab 4: an up --state that read one
 	// as a device that runs the app left it a standby, not at the state)
-	if r != nil && !terminal(str(r.doc, "state")) && str(r.doc, "state") != "standby" && !unclaimedStandby(r.doc, true) {
+	if r != nil && runsAnApp(r.doc) {
 		app, _ := r.doc["app"].(map[string]any)
 		source := str(app, "source")
 		if runs := str(app, "bundle_id"); run.Build.Bundle != "" && runs != "" && runs != run.Build.Bundle {
@@ -678,6 +690,15 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 		}
 		if run.Build.Bundle == "" && run.App != "" && !strings.HasSuffix(strings.TrimSuffix(source, "/"), "/"+run.App+".app") {
 			return nil, false, cliFail("busy", "device "+device+" runs another app than "+run.App+", the run's",
+				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
+		}
+		own := lifecycle.OwnLocalhost(str(r.doc, "variant"))
+		if isSet(args.OwnLocalhost) && !own || isSet(args.MachineLocalhost) && own { // as a plain up says it
+			without := "a localhost of its own"
+			if own {
+				without = "this machine's localhost"
+			}
+			return nil, false, cliFail("busy", "device "+device+" is up without "+without+": whose localhost it has is decided when it starts",
 				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
 		}
 		return map[string]any{"ok": true, "already": true, "device": device, "session": str(r.doc, "id"), "app": r.doc["app"]}, true, nil
@@ -691,8 +712,19 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	if f := h.runtimeChoice(&sub); f != nil {
 		return nil, false, f
 	}
+	words := map[string]any{}
 	raw, err := json.Marshal(&sub)
+	if err == nil {
+		err = json.Unmarshal(raw, &words)
+	}
+	standsIn := moved != nil && !isSet(args.OwnLocalhost) && !isSet(args.MachineLocalhost)
+	if standsIn {
+		sameLocalhost(words, str(moved, "variant"))
+	}
 	var decoded service.Args
+	if err == nil {
+		raw, err = json.Marshal(words)
+	}
 	if err == nil {
 		decoded, err = h.State.DecodeUp(raw)
 	}
@@ -705,7 +737,7 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	}
 	defer release()
 	inner := *c // its answer comes back as the reply's result: this call answers once, with reached
-	inner.Args, inner.Reply, inner.Stdout = decoded, wire.ReplyTyped, io.Discard
+	inner.Args, inner.Reply, inner.Stdout, inner.StandsIn = decoded, wire.ReplyTyped, io.Discard, standsIn
 	reply, err := h.Handle(start, &inner)
 	if err != nil {
 		return nil, false, failureOf(err)
@@ -719,6 +751,12 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 		return nil, false, cliFail("launch-failed", why, nil)
 	}
 	return answer, false, nil
+}
+
+// runsAnApp says whether the session doc is a live launch of somebody's app, and no warm-pool standby that waits for one.
+func runsAnApp(doc map[string]any) bool {
+	state := str(doc, "state")
+	return doc != nil && !terminal(state) && state != "standby" && !unclaimedStandby(doc, true)
 }
 
 // movedIn says whether the session doc stored at device started under another name (a take, or a prepared device's swap,

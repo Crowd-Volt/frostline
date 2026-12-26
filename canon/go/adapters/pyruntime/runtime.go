@@ -67,13 +67,13 @@ func field(obj map[string]json.RawMessage, key string, into any) error {
 }
 
 func bootRequest(spec *ports.BootSpec) (launchReq, error) {
-	w, err := launchWords(spec, "app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only")
-	return launchReq{Words: w, AppPath: spec.AppPath, AppBuild: spec.AppBuild, AppCopy: spec.AppCopy, AppReceipt: spec.AppReceipt, Secrets: spec.Secrets, Launch: spec.Launch, RecipeReadOnly: spec.RecipeReadOnly}, err
+	w, err := launchWords(spec, "app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in")
+	return launchReq{Words: w, AppPath: spec.AppPath, AppBuild: spec.AppBuild, AppCopy: spec.AppCopy, AppReceipt: spec.AppReceipt, Secrets: spec.Secrets, Launch: spec.Launch, RecipeReadOnly: spec.RecipeReadOnly, StandsIn: spec.StandsIn}, err
 }
 
 // launchReq is a launch's request: the words of its `up`, the registry app an uploaded folder was installed as and which build (or
-// the copy of a device's own build), its secrets, the launch token of the claim it settles, and whether it may replace the app's saved launch options; no word of the grammar
-// carries the last three.
+// the copy of a device's own build), its secrets, the launch token of the claim it settles, whether it may replace the app's saved
+// launch options, and whether it stands in for a device; no word of the grammar carries the last four.
 type launchReq struct {
 	Secrets        map[string]string `json:"secrets,omitempty"`
 	AppPath        string            `json:"app_path,omitempty"`
@@ -83,6 +83,7 @@ type launchReq struct {
 	Launch         string            `json:"launch,omitempty"`
 	Words          []string          `json:"words"`
 	RecipeReadOnly bool              `json:"recipe_read_only,omitempty"`
+	StandsIn       bool              `json:"stands_in,omitempty"`
 }
 
 // Admit implements ports.Booter.

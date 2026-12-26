@@ -406,6 +406,20 @@ class P1TrustAndTimeZone(unittest.TestCase):
         self.tz[0] = "Asia/Kathmandu"
         self.assertIn("time zone", self.ns["_warm_mismatch"](T.up_args(), self.s) or "")
 
+    def test_a_standby_with_another_localhost_falls_back(self) -> None:
+        asked = []
+
+        def other(a: object, s: object) -> str:
+            asked.append((a, s))
+            return "the standby has a localhost of its own"
+
+        ns, a = self.box.ns(_claim_localhost=other), T.up_args()
+        s = self.box.standby(ns)
+        self.assertEqual(
+            ns["_warm_mismatch"](a, s), "the standby has a localhost of its own"
+        )
+        self.assertEqual(asked, [(a, s)])
+
     def test_unchanged_matches(self) -> None:
         self.assertIsNone(self.ns["_warm_mismatch"](T.up_args(), self.s))
 
@@ -494,6 +508,7 @@ class ClaimFakes:
             RELAUNCH_MIN_REMAINING_S=60,
             own_app_run=lambda s: box.root,
             metal_refused=lambda d, variant, target: None,
+            _claimed_localhost=lambda a, app: None,  # test_up_own_localhost
             stage_app=lambda app: (
                 str(staged),
                 "dig",

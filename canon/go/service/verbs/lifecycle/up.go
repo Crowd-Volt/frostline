@@ -281,7 +281,7 @@ func bootSpec(a *schema.UpArgs) ports.BootSpec {
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType,
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
 		Idle: a.Idle, InstantNavigation: a.InstantNavigation, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
-		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
+		Location: a.Location, MachineLocalhost: a.MachineLocalhost, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm, OwnLocalhost: a.OwnLocalhost,
 		Posture: a.Posture, Profile: a.Profile, Queue: a.Queue, Runtime: a.Runtime,
 		Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
 		StandbyIdle: a.StandbyIdle, StatusBar941: a.StatusBar941, StatusBarTime: a.StatusBarTime, TakeOverData: a.TakeOverData,
@@ -371,7 +371,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	spec := bootSpec(args)
 	// a script's or an agent's up (fork's and fl.each's included) replays the person's saved launch options and never replaces
 	// them; only the person's own up saves them
-	spec.RecipeReadOnly = c.RunOwnerOnly
+	spec.RecipeReadOnly, spec.StandsIn = c.RunOwnerOnly, c.StandsIn
 	gave := ownInto(ctx, &spec) // the bundle id of the app this up was given, "" for a name
 	var filed *ports.AppAdded   // the build the caller's folder was filed as
 	uploaded := ""
@@ -952,7 +952,8 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return nil, uploadFailure(err)
 	}
 	if deref(spec.Runtime) == "" { // that prep starts the app on the default runtime, which this one may not run on
-		_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID)}) // the LaunchServices prep, not the warm-up launch
+		// the LaunchServices prep, not the warm-up launch
+		_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), OwnLocalhost: isSet(spec.OwnLocalhost)})
 	}
 	return added, nil
 }

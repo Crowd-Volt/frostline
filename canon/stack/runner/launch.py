@@ -54,6 +54,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'ksm', 'noksm',   # lab 5 r33: device processes join KSM (kernel same-page merging); see ksm_plan()
                       'fullrecord',   # lab 4 L4-0129 (diagnostic: the full run record)
                       'applogs',   # frostline up --app-logs (app_logs_child_env)
+                      'ownlocalhost', 'machinelocalhost',   # frostline up --own-localhost, --machine-localhost (frostline_config.own_localhost)
                       'noaxlazy', 'axlazy'})   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
 SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nopaste', 'noshare', 'nokbd'})
 STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
@@ -2292,7 +2293,9 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
                   '--grant', json.dumps(grant, separators=(',', ':')).replace('$', '$$'), '--']
     # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its
     # arguments and its environment
-    unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree'] + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]
+    unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree']
+                + (['--own-localhost'] if FC.own_localhost((getattr(args, 'variant', None) or '').split('+')) else [])
+                + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]
                 + ['--', worker_script, *worker_args])
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--slice=' + DEVICE_SLICE, '--collect', '--service-type=exec',
