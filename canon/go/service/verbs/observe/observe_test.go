@@ -14,14 +14,21 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
 )
 
 // fakeClock is time that only the waits move: a wait or an await advances it by what it waited.
-type fakeClock struct{ now time.Time }
+type fakeClock struct {
+	now  time.Time
+	real bool // the machine's own clock: a context's deadline is over at once on any other
+}
 
 func (c *fakeClock) Clock() Clock {
+	if c.real {
+		return RealClock()
+	}
 	return Clock{Now: func() time.Time { return c.now }, Wait: func(_ context.Context, d time.Duration) error {
 		c.now = c.now.Add(d)
 		return nil
@@ -47,6 +54,7 @@ type fakeObserver struct {
 	records     []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
 	abortReason string                 // the abort's reason the supervisor recorded with the exit
 	pixels      []byte
+	life        fake.AppLife // the app's life; the zero value runs
 	reads       int
 	// readTakes is how long a read lasts on the clock; a read that a context deadline would cut fails.
 	readTakes time.Duration
@@ -64,6 +72,7 @@ type fakeObserver struct {
 	exited     bool
 }
 
+func (o *fakeObserver) App() ports.AppLife                       { return &o.life }
 func (o *fakeObserver) Geometry() model.Geometry                 { return model.Geometry{Width: 402, Height: 874} }
 func (o *fakeObserver) TimeScale() int64                         { return max(o.scale, 1) }
 func (o *fakeObserver) Check(context.Context) error              { return nil }
@@ -207,6 +216,12 @@ func (a *answer) list(key string) []string {
 // run serves one verb with JSON arguments against the fake and parses the answer the CLI would print.
 func serve(t *testing.T, o *fakeObserver, verb, args string) answer {
 	t.Helper()
+	return serveOn(t, o, o, verb, args)
+}
+
+// serveOn is serve against obs, an observer made of o.
+func serveOn(t *testing.T, obs ports.Observer, o *fakeObserver, verb, args string) answer {
+	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +244,7 @@ func serve(t *testing.T, o *fakeObserver, verb, args string) answer {
 	var out, errs bytes.Buffer
 	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		Commit: func() error { return nil }, Env: o.env}
-	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Text: o.text, Clock: o.clock.Clock()}
+	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return obs, nil }, Text: o.text, Clock: o.clock.Clock()}
 	outcome, _ := verbs.handler(verb)(t.Context(), call)
 	got := answer{stdout: out.String(), code: outcome.Code}
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {

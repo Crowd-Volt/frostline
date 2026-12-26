@@ -544,6 +544,46 @@ func TestTheStatusHandlerCarriesTheCaptureState(t *testing.T) {
 	}
 }
 
+// Asking the app for its capture state can take a while, and the app can end meanwhile: the answer says that it did, and how.
+func TestStatusSaysThatTheAppEndedWhileItWasAsked(t *testing.T) {
+	t.Parallel()
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
+	host := fakeHost{
+		session: func(context.Context, string) (ports.StatusSession, error) {
+			return statusSession(t, ready), nil
+		},
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
+	}
+	records := fakeSteps{"status": {"app_alive": json.RawMessage(`true`)}}
+	h := statusHandlerOf(host, records, func() time.Time { return time.Unix(200, 0) }, nil)
+	h.Capture = func(context.Context, *service.Request) json.RawMessage {
+		records["status"] = map[string]json.RawMessage{"state": json.RawMessage(`"app-exited"`), "app_alive": json.RawMessage(`false`),
+			"app_exit": json.RawMessage(`{"pid":41,"exit_signal":"SIGTRAP","observed_at":"2026-12-25T06:57:24Z"}`)}
+		return nil
+	}
+	var out statusOut
+	c := statusCall(t, "", "")
+	c.Stdout = &out
+	if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+		t.Fatalf("%+v %v", o, err)
+	}
+	var res struct {
+		State string `json:"state"`
+		Exit  struct {
+			Signal string `json:"exit_signal"`
+			At     string `json:"observed_at"`
+		} `json:"app_exit"`
+		Alive bool `json:"app_alive"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.State != "app-exited" || res.Alive || res.Exit.Signal != "SIGTRAP" || res.Exit.At == "" {
+		t.Fatalf("status of an app that ended while it was asked: %q", out.String())
+	}
+}
+
 // A device `device pause` stopped answers status with the paused mark and the call that resumes it, in JSON and in its lines; a
 // device it did not stop has no mark.
 func TestStatusMarksAPausedDevice(t *testing.T) {

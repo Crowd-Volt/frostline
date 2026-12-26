@@ -1,0 +1,105 @@
+package lifecycleverbs
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/ports"
+	"frostline/service"
+)
+
+// A session stays up after its app and its record goes on saying ready: `wait --for ready` does not. It gives a relaunch as long as it
+// gives an `up` that was started beside it, and no more.
+func TestWaitForReadyKnowsAnAppThatHasEnded(t *testing.T) {
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "state": "ready", "first_ui": true, "supervisor_pid": 7, "t_up": 990.0, "boot_id": "b"}
+	exit := json.RawMessage(`{"pid":41,"exit_signal":"SIGTRAP","verified":true}`)
+	for name, tc := range map[string]struct {
+		args    string
+		back    float64 // the app runs again after so many seconds; 0: nobody starts it
+		least   float64
+		took    float64 // at most
+		refused bool
+	}{
+		"nobody starts it again":                {args: `{"cond":["ready"],"timeout":60}`, refused: true, least: waitGraceS, took: waitGraceS + 0.3},
+		"a relaunch beside the wait":            {args: `{"cond":["ready"],"timeout":60}`, back: 7.4, took: 7.8},
+		"no time for one":                       {args: `{"cond":["ready"],"timeout":0}`, refused: true, took: 0},
+		"its first screen was there, and stays": {args: `{"cond":["first-ui"],"timeout":60}`, took: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newWaitRig(t, ready, nil, nil)
+			began := rig.clock
+			rig.h.AppEnded = func(context.Context, string) (json.RawMessage, bool) {
+				return exit, tc.back == 0 || rig.clock.Sub(began).Seconds() < tc.back
+			}
+			reply, body, _ := rig.run(t, tc.args)
+			if took := rig.clock.Sub(began).Seconds(); took > tc.took || took < tc.least {
+				t.Errorf("it took %.2f s, want %.2f to %.2f", took, tc.least, tc.took)
+			}
+			if !tc.refused {
+				if reply.Code != 0 || body["ok"] != true {
+					t.Fatalf("%+v %v", reply, body)
+				}
+				return
+			}
+			message, _ := body["message"].(string)
+			next, _ := body["next"].(string)
+			if reply.Code != 6 || body["error"] != "gone" || body["why"] != "app-exited" || body["app_exit"] == nil ||
+				!strings.HasPrefix(message, "the app ended (SIGTRAP)") || next != "frostline autopsy" || body["hint"] == nil {
+				t.Fatalf("exit %d %v", reply.Code, body)
+			}
+		})
+	}
+}
+
+// Nothing answers look and tap for an app that has ended, so both could be said of it. That it ended is the one that helps.
+func TestWaitForReadySaysTheEndAndNotTheMissingAnswer(t *testing.T) {
+	for _, due := range []bool{true, false} {
+		record := readyRecord(map[string]any{"control_due": due, "control_why": "no pin"})
+		a := &answering{record: record, known: true}
+		rig := newWaitRig(t, record, nil, nil)
+		rig.h.StatusHost = fakeHost{session: func(context.Context, string) (ports.StatusSession, error) { return statusSession(t, record), nil }, liveness: a.liveness}
+		rig.h.AppEnded = func(context.Context, string) (json.RawMessage, bool) {
+			return json.RawMessage(`{"pid":41,"exit_status":0}`), true
+		}
+		reply, body, _ := rig.run(t, `{"cond":["ready"],"timeout":60}`)
+		if waited, _ := body["waited_s"].(float64); reply.Code != 6 || body["why"] != "app-exited" || waited < waitGraceS || waited > waitGraceS+0.3 {
+			t.Errorf("due %v: exit %d %v", due, reply.Code, body)
+		}
+	}
+}
+
+// While a relaunch is under way nothing is to be read again before the record changes: the time that an ended app was given can be over
+// then, and a wait that counted on with it would look every millisecond until the app is back.
+func TestWaitForReadyRestsWhileTheAppIsStartedAgain(t *testing.T) {
+	record := map[string]any{"id": "s1", "run": "/state/runs/s1", "state": "relaunching", "first_ui": true, "supervisor_pid": 7, "t_up": 990.0, "boot_id": "b"}
+	rig := newWaitRig(t, record, nil, nil)
+	rig.h.AppEnded = func(context.Context, string) (json.RawMessage, bool) { return nil, true }
+	c := through(&rig.h.Reads, false, &service.Request{Args: decoded(t, "wait", `{"cond":["ready"]}`), Output: wire.OutputJSON})
+	seen := rig.clock.Add(-time.Minute)
+	run := &waitRun{h: rig.h, c: c, cond: "ready", restartS: waitGraceS, endSeen: &seen}
+	if rep := run.probe(t.Context(), rig.clock); rep.done || rep.stop != nil || run.untilRestart() != waitSafety {
+		t.Errorf("it looks again in %v: %+v", run.untilRestart(), rep)
+	}
+}
+
+// Nothing changes in the record when nobody starts the app again: the wait looks again by itself once the time for it is over.
+func TestWaitForReadyWakesWhenTheTimeForARestartIsOver(t *testing.T) {
+	now := time.Unix(1000, 0)
+	run := &waitRun{h: &Wait{Clock: func() time.Time { return now }}, restartS: waitGraceS}
+	if d := run.untilRestart(); d != waitSafety {
+		t.Errorf("the app runs: %v", d)
+	}
+	seen := now
+	run.endSeen = &seen
+	for _, tc := range []struct{ after, want time.Duration }{
+		{0, 8 * time.Second}, {7900 * time.Millisecond, 100 * time.Millisecond}, {9 * time.Second, time.Millisecond},
+	} {
+		if now = seen.Add(tc.after); run.untilRestart() != tc.want {
+			t.Errorf("%v after the end: %v, want %v", tc.after, run.untilRestart(), tc.want)
+		}
+	}
+}

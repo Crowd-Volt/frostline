@@ -27,8 +27,11 @@ func processOf(session *ControlSession, number int64) int64 {
 	if !ok {
 		return 0
 	}
-	return named(pids(devicecg.UnitDir(devicecg.ManagerDir("/sys/fs/cgroup", uint64(session.Endpoint.UID)), unit)), number)
+	return named(pids(devicecg.UnitDir(devicecg.ManagerDir(cgroupRoot, uint64(session.Endpoint.UID)), unit)), number)
 }
+
+// cgroupRoot is where processOf reads which processes are a launch's: a test has a folder of its own.
+var cgroupRoot = "/sys/fs/cgroup" //nolint:gochecknoglobals // a test's
 
 // named is the one of these processes that its device calls number, 0 for none.
 func named(unit []int, number int64) int64 {

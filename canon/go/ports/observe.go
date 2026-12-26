@@ -145,6 +145,8 @@ type Observer interface {
 	KeepEvidence(name string, body []byte) (string, error)
 	// AppExited says the app of the session has exited, and the abort's reason the supervisor recorded with it ("" when none).
 	AppExited(ctx context.Context) (exited bool, abortReason string)
+	// App is the life of the app the observer was opened on.
+	App() AppLife
 	// Check says the session is still the one the observer was opened on.
 	Check(ctx context.Context) error
 	// Ask sends one text command to the app's observer and returns its answer; forget removes the command and its answer once

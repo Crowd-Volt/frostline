@@ -74,7 +74,7 @@ var SwitchLock = "/etc/frostline/core-switch.lock"
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
 	pause    service.PauseGate
-	owners   hostfacts.StateBook
+	owners   hostfacts.LiveBook
 	r        *pyruntime.Runner
 	tasks    *service.Tasks
 	blobs    *blobStore
@@ -373,6 +373,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Conditions: &conditions.Host{State: state, Kit: home, UID: uid, Owners: bridge.owners},
 	}
 	lifecycle.WaitScreen, lifecycle.Reads.Capture, lifecycle.Reads.Locked = verbs.WaitScreen(), verbs.CaptureState, verbs.Locked
+	lifecycle.Reads.AppEnded = verbs.AppEnded
 	verbs.Stats = lifecycle.StatsHandle()
 	family := verbs.Family()
 	asked := &webgl.Watch{Logs: verbs.Logs, Apps: hostfacts.WebGLApps{State: state, UID: uid}} // an app that asked for WebGL: `look` and `down`

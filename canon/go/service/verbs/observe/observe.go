@@ -106,25 +106,35 @@ func (v *Verbs) Family() service.Family {
 // of an app that `device home` sent to the background too: the display does not show it. ok is false when the read should go
 // on, whatever else may be wrong with it.
 func (v *Verbs) AppGone(ctx context.Context, c *service.Request, verb string) (reply service.Reply, ok bool) {
+	reply, _, stop, ok := v.appGone(ctx, c, verb)
+	stop()
+	return reply, ok
+}
+
+// appGone is AppGone, and for a read that goes on the context it runs on: it ends with the app (ports.AppLife.While). stop is called
+// on every path.
+func (v *Verbs) appGone(ctx context.Context, c *service.Request, verb string) (reply service.Reply, watched context.Context, stop func(), ok bool) {
+	stop = func() {}
 	if c.Commit() != nil {
-		return service.Reply{}, false
+		return service.Reply{}, ctx, stop, false
 	}
 	obs, err := v.Open(ctx, model.DeviceID(c.Device))
 	r := v.begin(c, verb)
 	if err != nil || obs == nil {
 		if f := v.noneOpen(ctx, c, err); f != nil {
-			return r.failed(f), true
+			return r.failed(f), ctx, stop, true
 		}
-		return service.Reply{}, false // the read itself says it: an answer written here would be the first of two
+		return service.Reply{}, ctx, stop, false // the read itself says it: an answer written here would be the first of two
 	}
 	r.scale = obs.TimeScale()
 	if exited, reason := obs.AppExited(ctx); exited {
-		return r.failed(appGone("the app exited while the session stayed up", reason)), true
+		return r.failed(appGone("the app exited while the session stayed up", reason)), ctx, stop, true
 	}
 	if hold := obs.Scene(ctx); hold != ports.SceneShown {
-		return r.failed(inBackground(hold)), true
+		return r.failed(inBackground(hold)), ctx, stop, true
 	}
-	return service.Reply{}, false
+	watched, stop = obs.App().While(ctx)
+	return service.Reply{}, watched, stop, false
 }
 
 // ScreenRun reads one device's screen for a call: the body of look, screenshot or ui-tree.
@@ -134,10 +144,18 @@ type ScreenRun func(context.Context, *service.Request) service.Reply
 // what the read itself answers.
 func (v *Verbs) ScreenRead(name string, run ScreenRun, render func(*service.Request, service.Reply) service.Reply) service.Native {
 	return service.Native{Name: name, Repeat: service.ReadOnly, Handle: func(ctx context.Context, c *service.Request) (service.Reply, error) {
-		if gone, ok := v.AppGone(ctx, c, name); ok {
+		gone, watched, stop, ok := v.appGone(ctx, c, name)
+		defer stop()
+		if ok {
 			return gone, nil
 		}
-		return render(c, run(ctx, c)), nil
+		reply := run(watched, c)
+		if reply.Err != nil && ports.AppIsGone(ctx, watched) { // it ended while it was read: what the read says of that is only that nobody answered
+			if gone, ok = v.AppGone(ctx, c, name); ok {
+				return gone, nil
+			}
+		}
+		return render(c, reply), nil
 	}}
 }
 

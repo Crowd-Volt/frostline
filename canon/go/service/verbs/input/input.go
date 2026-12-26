@@ -288,6 +288,7 @@ func render(call *service.Request, reply *Reply) service.Reply {
 			if w := reply.Watched; w != nil && w.Effect != nil && w.Effect.ScreenMayBeStale {
 				_, _ = fmt.Fprintf(call.Stdout, "  %s\n  Check  %s\n", w.Effect.Note, w.Effect.Check)
 			}
+			_, _ = fmt.Fprint(call.Stdout, reply.Watched.endLines())
 		}
 	}
 	return service.Reply{Result: raw, DeviceNS: int64(reply.DeviceNS), Started: true}
