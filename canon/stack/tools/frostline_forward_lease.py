@@ -644,6 +644,13 @@ class LocalWall(Firewall):
         finally:
             os.close(fd)
 
+    def walled(self, cgroup: str) -> str:
+        """The launch unit of the device in CGROUP when it has its wall, "" when it has none"""
+        unit, state = launch_unit(cgroup), self._state()
+        if state is None:   # it is lost: the kernel's table still knows
+            return unit if unit and unit in (self.there() or ('', {}))[1] else ''
+        return next((p for p, _, is_open in state.values() if p == unit and not is_open), '')
+
     def prove(self, cgroup: str) -> None:
         """The wall as a device in CGROUP meets it, tried there before the device's own code runs: a process of ours reaches no server of this
         machine from inside, and reaches one of its own. Another rule of the machine's firewall can take the numbers away: one that keeps no

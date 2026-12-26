@@ -377,7 +377,7 @@ sudo busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus
 sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1024 >/dev/null   # a box set up by a kit before 0.1 opened ports 80-1023; deleting its file alone keeps them open until a reboot
 sudo rm -f /etc/sysctl.d/*frostline*.conf && sudo sysctl --system >/dev/null   # after it: your own setting, if any, wins
 sudo rm -rf /etc/frostline /opt/frostline /opt/frostline-kits /opt/frostline-toolchain /var/lib/frostline /var/lib/frostline-store \
-  /var/lib/frostline-store.a /var/lib/frostline-store.d /var/log/frostline-install.log* /usr/local/bin/frostline \
+  /var/lib/frostline-store.a /var/lib/frostline-store.d /var/lib/frostline-store.roots /var/log/frostline-install.log* /usr/local/bin/frostline \
   /run/frostline-nsd /run/frostline-install.d /run/frostline-install.lock
 sudo rm -rf ~/.local/state/frostline           # parts of it are read-only, so even your own state needs sudo
 sudo userdel frostline-extract

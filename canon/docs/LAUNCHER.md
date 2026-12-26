@@ -182,8 +182,9 @@ namespace service as the last step before it execs the tree, so it holds for eve
 board plus Darling's own are allowed; mounts, namespaces (unshare, setns, clone with a `CLONE_NEW*` flag), BPF, perf events, keyrings, ptrace
 and `pidfd_getfd`, module and kexec loading, io_uring, userfaultfd, handle-based opens, the kernel log, the clock and the host name answer
 EPERM; `socket` takes unix, inet, inet6 and netlink only (not inet as `SOCK_PACKET`, which the kernel makes an `AF_PACKET`
-socket) and `socketpair` unix only: another family answers EAFNOSUPPORT before the kernel loads or runs its code (the protocol
-argument is not checked, so inet and netlink may still load a protocol's module, such as SCTP); `clone3` and every call outside
+socket) and `socketpair` unix only: another family answers EAFNOSUPPORT before the kernel loads or runs its code (netlink takes the
+routing protocol only; inet's protocol is not checked, so it may still load a protocol's module, such as SCTP); the calls that set a
+process's limits, processors and priorities take the caller itself only (process number 0); `clone3` and every call outside
 the policy answer ENOSYS; a call of another architecture ends the process. `process_vm_readv`/`writev` stay allowed (darlingserver
 reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope and Yama still decide whom they reach.
 
@@ -210,6 +211,35 @@ reach. One more entry needs its reason in the table there and a line in `tests/t
 - **Nothing in a tree can be asked who an account is** when the answer comes over a socket in `/run` (systemd-homed, LDAP, Active Directory). The
   service puts `HOME`, `USER` and `LOGNAME` into the tree's environment (`tree_env`), and what runs there uses those.
 - **A device that was up before an update** keeps the view it started with until it starts again.
+
+### A walled device (`up --own-localhost`)
+
+A launch that asks for a localhost of its own does so because nobody here trusts its app. Its device gets more than the rules in
+`frostline_forward_lease.LocalWall`: the service hands its tree a root folder, a machine name and a cgroup folder of its own
+(`frostline_nsd.py` `Walls`). Any other device starts as it always did. The first word about a launch unit stands for its life, so a second tree
+of a walled device is walled too (`LocalWall.walled`), and a wall that cannot be made is a device that does not start.
+
+| It sees | What that is |
+|---|---|
+| `/usr`, and `/bin`, `/lib`, `/sbin` as links into it | the machine's, read-only (`WALLED_PLACES` has the reason for each entry) |
+| `/etc` with eight names | `alternatives`, `ld.so.cache`, `localtime`, `ssl/openssl.cnf` are the machine's; `hosts` and `nsswitch.conf` are the service's own text (`WALLED_FILES`); `resolv.conf` leads to the copy in `/run`; `frostline` is what every device sees |
+| the kit, the state folder, `/run`, `/dev`, `/proc`, `/tmp`, `/var/tmp`, the home folder's cover | as every device sees them |
+| `/sys/devices/system/cpu`, `/sys/kernel/mm/transparent_hugepage` | read by programs at their start |
+| `/sys/fs/cgroup` with one unit in it | its own, at its own path. It has no cgroup namespace: the runner finds its unit by that path |
+| the machine's name `iphone` | |
+
+Everything else of the machine is not there: `/home`, `/var/log`, `/srv`, the rest of `/etc` and `/sys`, the machine's services, the processes of
+other devices. So its status bar shows a full battery and full Wi-Fi on a laptop too. One more entry needs its reason in the table and a line in
+`tests/test_nsd.py` (`WalledRoot`).
+
+The root folder is an empty one of root's on the machine's disk, `/var/lib/frostline-store.roots/<sum of its entries>`, made at the first start that
+needs it and then used by each. It is not a tmpfs because an app came up 0.2 s later in one (MEASURED). **Never remove or change one while a device
+runs**: a name taken out of it takes away what the device has mounted there. A new kit makes a new one, as the kit's path is among its entries;
+one is some forty empty folders and files. Only root can list them, and what a start that was ended half way had begun goes with the next start that
+makes one (`sweep_half_made`).
+
+**Before you go back to an older kit:** one that does not know the word refuses `up --own-localhost`, but it does not read the account's file
+`own-localhost` either, so there each device starts as an ordinary one and nothing says so. Stop using the file before you go back.
 
 What it still shares with the account:
 
