@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Thu, 24 Dec 2026 18:13:30 +0000
+Subject: [PATCH] feat(iridium): a kernel is tried with its constants alone
+ before it is left out
+
+A kernel compiled for several number types holds all of them behind function
+constants. If one of the types is one that is not translated, the whole kernel
+was left out, also for constants that choose another type. Such a kernel is now
+tried once more with only the variant that its constants choose, and a function
+that the library left out is asked for again when it comes with constants.
+---
+ private-include/iridium/air.hpp               |  6 +++++
+ src/indium/library.cpp                        |  3 ++-
+ src/iridium/air.cpp                           |  6 ++++-
+ src/iridium/iridium.cpp                       | 13 ++++++++-
+ test/kernel-variants/README.md                |  3 +++
+ test/kernel-variants/kernel-variants.cpp      | 21 +++++++++++++++
+ .../shadersrc/kernel-variants.ll              | 27 ++++++++++++++++++-
+ 7 files changed, 75 insertions(+), 4 deletions(-)
+
+diff --git a/private-include/iridium/air.hpp b/private-include/iridium/air.hpp
+index 75889d4..977cd61 100644
+--- a/private-include/iridium/air.hpp
++++ b/private-include/iridium/air.hpp
+@@ -76,6 +76,12 @@ namespace Iridium {
+ 			void analyze(SPIRV::Builder& builder, OutputInfo& outputInfo);
+ 		};
+ 
++		// Indium 0114: while one is alive, this thread's functions keep only the variant that their function constants choose, whatever their size
++		struct OneVariant {
++			OneVariant();
++			~OneVariant();
++		};
++
+ 		class Library {
+ 			friend class Function;
+ 
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index 4f3d1f5..d703cad 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -207,7 +207,8 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ };
+ 
+ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants) {
+-	if (constants.empty() || airData.empty() || (!deferred && _functionInfos.find(name) == _functionInfos.end())) {
++	// Indium 0114: a function that the library left out, because it does not translate without constants, may translate with them
++	if (constants.empty() || airData.empty() || (!deferred && _functionInfos.find(name) == _functionInfos.end() && functionBitcode(name).empty())) {
+ 		return newFunction(name);
+ 	}
+ 	return specialise(name, constants, nullptr);
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 7e05d90..157f460 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2014,6 +2014,10 @@ static bool callsUnlinkedFunction(LLVMModuleRef module) {
+ static std::optional<int64_t> foldStaticInteger(LLVMValueRef value, int depth);
+ static void airStripFunctionConstant(std::vector<LLVMValueRef>& info);
+ 
++static thread_local unsigned oneVariant = 0;   // Indium 0114
++Iridium::AIR::OneVariant::OneVariant() { ++oneVariant; }
++Iridium::AIR::OneVariant::~OneVariant() { --oneVariant; }
++
+ // Indium 0113: `array_ref<device T*> buffers [[buffer(0)]]` is one parameter, a pointer to an array of device pointers, for as many bindings as
+ // the metadata says (often a function constant). The array becomes a local one that is filled at the function's start with
+ // air.frostline_buffer_argument(BINDING), which the translation answers with the address bound there. Where the code asks for a fixed entry, the
+@@ -2214,7 +2218,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	};
+ 	size_t blocks = countInlined();
+ 	LLVMErrorRef passError = nullptr;
+-	if (blocks > unrollBlockLimit()) {
++	if (blocks > unrollBlockLimit() || oneVariant) {
+ 		passError = DynamicLLVM::LLVMRunPasses(moduleRef, "function(sccp,simplifycfg)", nullptr, passOptions);
+ 		if (!passError && foldInitializedGlobals(moduleRef)) {
+ 			passError = DynamicLLVM::LLVMRunPasses(moduleRef, "function(sccp,simplifycfg)", nullptr, passOptions);
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index acfb168..093728b 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -276,7 +276,7 @@ static void* translateFunctionUncached(const void* inputData, size_t inputSize,
+ 	const std::vector<Iridium::LinkedFunction>& linked, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
+ 	using namespace Iridium;
+ 	if (!llvmLoaded(outputSize)) return nullptr;
+-	try {
++	auto attempt = [&] {
+ 		// no values: the function as a whole-library translation gives it (a deferred library's function, L3-0348)
+ 		AIR::Library lib(inputData, inputSize, constants.empty() ? nullptr : &constants, &name, nullptr, linked.empty() ? nullptr : &linked);
+ 		if (lib.functionNames().empty()) {
+@@ -285,7 +285,18 @@ static void* translateFunctionUncached(const void* inputData, size_t inputSize,
+ 		SPIRV::Builder builder;
+ 		lib.buildModule(builder, outputInfo, {});
+ 		return builder.finalize(outputSize);
++	};
++	try {
++		return attempt();
+ 	} catch (const std::exception& e) {
++		// Indium 0114: what cannot be translated may stand in a variant that the constants do not choose (an array kernel holds one for bfloat).
++		// The second attempt has only the chosen one. A function that translates at once is never asked twice and stays as it is.
++		if (!constants.empty()) {
++			try {
++				AIR::OneVariant chosen;
++				return attempt();
++			} catch (const std::exception&) {}
++		}
+ 		fprintf(stderr, "Iridium: translating %s%s%s failed: %s\n", name.c_str(), constants.empty() ? "" : " with function constants",
+ 			linked.empty() ? "" : " with linked functions", e.what());
+ 		lastFailure = e.what();
+diff --git a/test/kernel-variants/README.md b/test/kernel-variants/README.md
+index 5768331..30afb24 100644
+--- a/test/kernel-variants/README.md
++++ b/test/kernel-variants/README.md
+@@ -9,6 +9,9 @@ module keeps all four as before, and with `FROSTLINE_IRIDIUM_UNROLL_BLOCKS=0`, w
+ are compared, with globals that must not be folded among them: one the kernel writes too, one read through an element pointer, one a helper
+ reads before its store, and one that names a buffer's index.
+ 
++`typed` has a variant with a type that the translator cannot hold (`bfloat`). It is refused where the constants choose that variant, and only
++there: a function that fails is translated once more with only its own variant (Indium 0114).
++
+ ## Provenance of the module
+ 
+ No Metal compiler was used. `shadersrc/kernel-variants.ll` is hand-written AIR.
+diff --git a/test/kernel-variants/kernel-variants.cpp b/test/kernel-variants/kernel-variants.cpp
+index f0d77e5..f61d328 100644
+--- a/test/kernel-variants/kernel-variants.cpp
++++ b/test/kernel-variants/kernel-variants.cpp
+@@ -57,6 +57,7 @@ std::string variantsIn(uint32_t kind, uint32_t bias, const char* way) {
+ int main(int, char** argv) {
+ 	const bool large = std::getenv("FROSTLINE_IRIDIUM_UNROLL_BLOCKS") != nullptr;
+ 	const char* way = large ? "large" : "small";
++	setenv("FROSTLINE_INDIUM_STUB", "0", 1);   // a function that does not translate is nullptr, not a stub that does nothing
+ 	Indium::init(nullptr, 0, false);
+ 	unsigned failures = 0;
+ 	{
+@@ -114,6 +115,26 @@ int main(int, char** argv) {
+ 			std::printf("%s %s, variant %u: the module holds %s, expected %s\n", found == want ? "PASS" : "FAIL", way, kind, found.c_str(), want.c_str());
+ 			failures += found != want;
+ 		}
++		// `typed` as a whole cannot be translated: a function whose constants choose the other variant can (Indium 0114)
++		for (uint32_t kind = 0; kind < 2; ++kind) {
++			auto function = library ? library->newFunction("typed", { constant<Indium::FunctionConstantValue>(0, kind), constant<Indium::FunctionConstantValue>(1, 7) }) : nullptr;
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			bool ok = kind == 1 ? !function : bool(pipeline);
++			if (pipeline && ok) {
++				auto out = device->newBuffer(threads * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++				auto commandBuffer = queue->commandBuffer();
++				auto encoder = commandBuffer->computeCommandEncoder();
++				encoder->setComputePipelineState(pipeline);
++				encoder->setBuffer(out, 0, 0);
++				encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++				encoder->endEncoding();
++				commandBuffer->commit();
++				commandBuffer->waitUntilCompleted();
++				for (size_t t = 0; t < threads; ++t) ok = ok && static_cast<const float*>(out->contents())[t] == 0.5f * float(t);
++			}
++			std::printf("%s %s, a kernel with a type that cannot be translated, in the variant %s\n", ok ? "PASS" : "FAIL", way, kind ? "asked for: refused" : "not asked for: its values");
++			failures += !ok;
++		}
+ 		keepPollingDevice = false;
+ 		device->wakeupEventLoop();
+ 		devicePollingThread.join();
+diff --git a/test/kernel-variants/shadersrc/kernel-variants.ll b/test/kernel-variants/shadersrc/kernel-variants.ll
+index d208cca..8ec6384 100644
+--- a/test/kernel-variants/shadersrc/kernel-variants.ll
++++ b/test/kernel-variants/shadersrc/kernel-variants.ll
+@@ -170,7 +170,32 @@ join:
+   ret void
+ }
+ 
+-!air.kernel = !{!0}
++; one variant for numbers of 16 bits that the translator cannot hold (bfloat), one for others
++define void @typed(ptr addrspace(1) %out, i32 %tid) {
++  %at = zext i32 %tid to i64
++  %f = uitofp i32 %tid to float
++  %flag = load i8, ptr addrspace(2) @is_b, align 1
++  %b = icmp ne i8 %flag, 0
++  br i1 %b, label %brain, label %other
++brain:
++  %q = getelementptr inbounds bfloat, ptr addrspace(1) %out, i64 %at
++  %s = fptrunc float %f to bfloat
++  store bfloat %s, ptr addrspace(1) %q, align 2
++  br label %end
++other:
++  %p = getelementptr inbounds float, ptr addrspace(1) %out, i64 %at
++  %h = fmul float %f, 5.000000e-01
++  store float %h, ptr addrspace(1) %p, align 4
++  br label %end
++end:
++  ret void
++}
++; air-test linked-only: typed
++
++!air.kernel = !{!0, !1}
++!1 = !{ptr @typed, !10, !15}
++!15 = !{!12, !16}
++!16 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
+ !air.function_constants = !{!30, !31}
+ !air.version = !{!20}
+ !air.language_version = !{!21}
+-- 
+2.43.0
+
