@@ -5,7 +5,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"frostline/domain/observe"
 )
@@ -21,8 +20,8 @@ func TestSafeNextAsTestCodemodeNext(t *testing.T) {
 	if got, ok := safeNext(dirty, false, testAdminFlags); !ok || got != "[31mrun frostline status[0m now done twice" {
 		t.Errorf("control and BiDi characters: %q %v", got, ok)
 	}
-	if got, _ := safeNext("frostline "+strings.Repeat("a", 500), false, testAdminFlags); utf8.RuneCountInString(got) != nextMax {
-		t.Errorf("the length is not capped: %d", len(got))
+	if got, ok := safeNext("frostline "+strings.Repeat("a", 500), false, testAdminFlags); ok {
+		t.Errorf("a hint that is too long is not dropped: %d", len(got))
 	}
 	for _, hint := range []string{
 		"chmod -R a+rX /home/user/.cache/x",
@@ -95,7 +94,7 @@ func TestSafeNextAsTestCodemodeNext(t *testing.T) {
 }
 
 // TestSafeNextAsPython holds answers of the real frostline_run.safe_next (Python 3.12.3), for the admin and for a member. Python gave a hint
-// back in its plain form (NFKC); here what is kept keeps its letters.
+// back in its plain form (NFKC) and cut at 200 characters; here what is kept keeps its letters, and a long one is kept whole or not at all.
 func TestSafeNextAsPython(t *testing.T) {
 	for _, tc := range []struct {
 		hint, admin, member string
@@ -123,8 +122,9 @@ func TestSafeNextAsPython(t *testing.T) {
 		{"a=/etc", "", "", false, false},
 		{"\uff0fhome\uff0fx\uff0f", "", "", false, false},
 		{"frostline look \u2025 next", "frostline look \u2025 next", "frostline look \u2025 next", true, true},
-		{strings.Repeat("\u2026", 300), strings.Repeat("\u2026", 200), strings.Repeat("\u2026", 200), true, true},
-		{strings.Repeat("\u00e9", 250), strings.Repeat("\u00e9", 200), strings.Repeat("\u00e9", 200), true, true},
+		{strings.Repeat("\u2026", 400), strings.Repeat("\u2026", 400), strings.Repeat("\u2026", 400), true, true},
+		{strings.Repeat("\u2026", 401), "", "", false, false},
+		{strings.Repeat("\u00e9", 250), strings.Repeat("\u00e9", 250), strings.Repeat("\u00e9", 250), true, true},
 		{"ok \U0001f600 \U000e0001tag", "ok \U0001f600 tag", "ok \U0001f600 tag", true, true},
 		{"unassigned \u0378 \U000f0000 end", "unassigned end", "unassigned end", true, true},
 		{"\u0009  lead and trail  \u000a", "lead and trail", "lead and trail", true, true},
