@@ -183,7 +183,7 @@ The app's `localhost` is the box, as Apple's Simulator has it be the Mac. When t
 it at `localhost:3000` without `--forward`. When the backend runs on another machine, `--forward 3000` brings it to the device
 address that `rn up` prints, such as `127.150.2.3:3000`, and the app must use that address.
 
-An app that you do not trust can have a `localhost` of its own instead: with `--up-option=--own-localhost` it reaches only the
+An app can have a `localhost` of its own instead: with `--up-option=--own-localhost` it reaches only the
 ports you forward, each at `localhost:PORT` too. When it asks for another one, `frostline logs` says so once, with the command
 that opens it.
 

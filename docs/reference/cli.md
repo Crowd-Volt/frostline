@@ -124,9 +124,8 @@ Arguments
 Flags
   --name NAME      the name to launch it by (default: the .app name)
   --no-warm        skip the warm-up launch
-  --own-localhost  for an app you do not trust: its first launch, and those that Frostline makes
-                   of it by itself, have a localhost of their own, as with frostline up
-                   --own-localhost
+  --own-localhost  the app's first launch, and those that Frostline makes of it by itself, have a
+                   localhost of their own, as with frostline up --own-localhost
   --keep N         older copies to keep for rollback (default 2)
   --force          copy it again even when this build is already added unchanged
   --check          add nothing: say whether this is the build that is added under its name (or
@@ -224,14 +223,14 @@ Flags
                                 logs --native, and its print lines at once in logs --app-stdout,
                                 as Xcode's console shows them (default: only NSLog lines come at
                                 once; the system log is off in the app)
-  --own-localhost               give the app a localhost of its own, for an app you do not trust:
-                                it reaches no server of this machine (databases, dev servers,
-                                debug ports), only what frostline net forward PORT --localhost
-                                opens to it; it sees only the few folders of this machine that it
-                                needs, another machine name, and none of this machine's processes
-                                (this launch only; for every launch of your account, and the only
-                                way for frostline test: touch ~/.config/frostline/own-localhost;
-                                default: localhost is this machine, as in Apple's simulator)
+  --own-localhost               give the app a localhost of its own: it reaches no server of this
+                                machine (databases, dev servers, debug ports), only what frostline
+                                net forward PORT --localhost opens to it; it sees only the few
+                                folders of this machine that it needs, another machine name, and
+                                none of this machine's processes (this launch only; for every
+                                launch of your account, and the only way for frostline test: touch
+                                ~/.config/frostline/own-localhost; default: localhost is this
+                                machine, as in Apple's simulator)
   --machine-localhost           the app's localhost is this machine for this launch, where your
                                 account asks for a localhost of its own for every launch
   --instant-navigation          pushes, pops and zooms land at once; not for motion
