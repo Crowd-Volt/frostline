@@ -45,9 +45,9 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'device', 'nodevice',   # lab 2 C55
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'extkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
-                      'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'nosecd', 'cpu45', 'cpuall', 'frameprobe',
+                      'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'nosecd', 'cpu45', 'cpuall',
                       'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'hostedtree', 'nohostedtree', 'sbdemo', 'norelaunch', 'instantnav', 'nopark', 'guestroot',
-                      'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'swkbd', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs',
+                      'keepserver', 'rtbase', 'appgroup', 'notifyd', 'nolc', 'swkbd', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs',
                       'nol3v27', 'notccd',
                       'pace30', 'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
                       'dhcache', 'nodhcache',   # lab 2 t176: DisplayHost on the shared cache (self-checked) / not
@@ -55,7 +55,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'fullrecord',   # lab 4 L4-0129 (diagnostic: the full run record)
                       'applogs',   # frostline up --app-logs (app_logs_child_env)
                       'noaxlazy', 'axlazy'})   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
-SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'nokbd'})
+SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nopaste', 'noshare', 'nokbd'})
 STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 
 
@@ -63,6 +63,11 @@ STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|prediction)\.(on|off)'
 # ios27 R1c: runtime.<setup key> = the opt-in runtime `frostline up --runtime` admitted (prepare_installed binds it)
 RUNTIME_TOKEN = r'runtime\.(ios-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?-[0-9A-Za-z]{3,12}-arm64)'
+# devicetype.<id>, lang.<language>, locale.<locale>, tz.<zone with . for />: what `up --device-type`, --language, --locale and --timezone write
+DEVICE_TYPE_TOKEN = r'devicetype\.[a-z0-9][a-z0-9-]{1,40}'
+LANGUAGE_TOKEN = r'lang\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}'
+LOCALE_TOKEN = r'locale\.[A-Za-z]{2,3}(_[A-Za-z0-9]{2,8}){0,3}'
+TIMEZONE_TOKEN = r'tz\.[A-Za-z0-9_-]{1,32}(\.[A-Za-z0-9_-]{1,32}){0,2}'
 ADDITION_TREES = (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
                   ('additions_xct', 'additions-xct'))
 # the other trees setup derives from a runtime -> the runner's flag for each. The default runtime has them all; an opt-in one has those
@@ -87,9 +92,10 @@ def check_variant(variant):
     for tok in [x for x in (variant or '').split('+') if x]:
         ok = (tok in ACCEPTED_TOKENS or tok in SERVICE_TOKENS or tok in ('uislight', 'uisdark', 'sb941')
               or STATUS_BAR_TIME.fullmatch(tok) is not None
-              or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
+              or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})*', tok[4:]) is not None)   # arg. alone: an empty argument
               or re.fullmatch(DEVICE_SETTING_TOKEN, tok) is not None   # lab 2 C188
-              or re.fullmatch(r'logs\.[a-z0-9_]+', tok) is not None
+              or any(re.fullmatch(form, tok) for form in (DEVICE_TYPE_TOKEN, LANGUAGE_TOKEN, LOCALE_TOKEN, TIMEZONE_TOKEN))
+              or re.fullmatch(r'(debug)?logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
               or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
               or re.fullmatch(r'screenscale\.[123]', tok) is not None   # lab 3 v126
@@ -131,57 +137,10 @@ def verified_runner(entry, installed_home):
     return runner, digest, implementation
 
 
-def runner_switches(runner_path, unresolved=None):
-    """lab 2 t140: the run-time switches the runner reads, from its source (ast): fl_switch('NAME', ...), fl_switch(var) inside
-    `for var in ('NAME', ...)` (or `for var, x in (('NAME', ...), ...)`), and the 'FROSTLINE_CHILD_ENV_NAME' lookups of FROSTLINE_ /
-    DARLING names (not DYLD_*: the caller's loader variables stay out). launch.py forwards a caller's plain NAME for each (the
-    installed route gives run.py a fixed environment). An unreadable runner gives none (the FROSTLINE_CHILD_ENV_ form still
-    works). `unresolved` (a list) collects fl_switch calls whose name this cannot see (the unit test keeps it empty).
-    lab 3 v176: also the first element of every row of a module-level `<NAME>_SWITCHES = ((...), ...)` table (run.py's
-    ROLLBACK_SWITCHES, which run.py reads through fl_switch in project_rollback_switches)."""
-    try:
-        tree = ast.parse(Path(runner_path).read_text(errors='replace'))
-    except (OSError, SyntaxError, ValueError):
-        return set()
-    names, seen = set(), set()
-    for st in tree.body:   # lab 3 v176: module-level switch tables
-        if isinstance(st, ast.Assign) and isinstance(st.value, (ast.Tuple, ast.List)) and \
-                any(isinstance(t, ast.Name) and t.id.endswith('_SWITCHES') for t in st.targets):
-            for e in st.value.elts:
-                e = e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e
-                if isinstance(e, ast.Constant) and isinstance(e.value, str):
-                    names.add(e.value)
-
-    def is_switch(n):
-        return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'fl_switch' and n.args
-
-    for loop in ast.walk(tree):
-        if not isinstance(loop, ast.For) or not isinstance(loop.iter, (ast.Tuple, ast.List)):
-            continue
-        var = loop.target if isinstance(loop.target, ast.Name) else \
-            (loop.target.elts[0] if isinstance(loop.target, ast.Tuple) and isinstance(loop.target.elts[0], ast.Name) else None)
-        if var is None:
-            continue
-        calls = [c for st in loop.body for c in ast.walk(st) if is_switch(c) and isinstance(c.args[0], ast.Name) and c.args[0].id == var.id]
-        if not calls:
-            continue
-        for e in loop.iter.elts:
-            e = e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e
-            if isinstance(e, ast.Constant) and isinstance(e.value, str):
-                names.add(e.value)
-        seen.update(id(c) for c in calls)
-    for n in ast.walk(tree):
-        if is_switch(n):
-            a = n.args[0]
-            if isinstance(a, ast.Constant) and isinstance(a.value, str):
-                names.add(a.value)
-            elif id(n) not in seen and unresolved is not None:
-                unresolved.append(getattr(n, 'lineno', 0))
-        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith('FROSTLINE_CHILD_ENV_'):
-            k = n.value[len('FROSTLINE_CHILD_ENV_'):]
-            if k.startswith(('FROSTLINE_', 'DARLING')) and re.fullmatch(r'[A-Z][A-Z0-9_]+', k):
-                names.add(k)
-    return {k for k in names if re.fullmatch(r'[A-Z][A-Z0-9_]+', k)}
+def runner_switches():
+    """The run-time switches the runner reads, which this file forwards. gen_switches.py writes the list from the runner's source when a
+    switch comes or goes (test_switch_forward.py compares the two): parsing that source here took 0.33 s of CPU at every start (MEASURED)."""
+    return json.loads(Path(__file__).with_name('switches.json').read_text())
 
 
 def sha(path):
@@ -489,8 +448,8 @@ def prepare_run(state):
 # or in TEST_ROUTE_EXCEPTIONS.
 # the system demand jobs ('sysd') follow lab 3's rule instead (UI tests with an app under test, `ui_sysd`; test_uitest_system_jobs)
 TEST_ROUTE_PARITY_GATES = ('viewsvc', 'location', 'securecontrol')
-# Gates that stay route-specific on purpose, each marked `# route-exception: NAME` on its line: the opt-in services and their per-app
-# learning (services_auto, services), the share group and Indium/WebKit/dyld-tools rules that already name hosted tests, app group
+# Gates that stay route-specific on purpose, each marked `# route-exception: NAME` on its line: the opt-in services and the need read
+# from the bundle (services_auto, services), the share group and Indium/WebKit/dyld-tools rules that already name hosted tests, app group
 # containers (H12's own test rule), app data (a test run is ephemeral), the car additions (XCTest has its own), xct_label and the
 # learned WebGL variant (a UI test refuses it).
 TEST_ROUTE_EXCEPTIONS = ('services_auto', 'services', 'sharegroup', 'indiummetal', 'dyld_tools', 'appgroup', 'webkit', 'app_data',
@@ -725,7 +684,7 @@ def main():
     tokens -= set(sss)
     # device-sizes step 1: devicetype.<id> = the device profile (frostline up --device-type ID); unset = DEVICE_TYPE_DEFAULT
     dts = [t for t in tokens if t.startswith('devicetype.')]
-    assert len(dts) <= 1 and all(re.fullmatch(r'devicetype\.[a-z0-9][a-z0-9-]{1,40}', t) for t in dts), args.variant
+    assert len(dts) <= 1 and all(re.fullmatch(DEVICE_TYPE_TOKEN, t) for t in dts), args.variant
     device_profile = device_profile_path(dts[0][len('devicetype.'):] if dts else DEVICE_TYPE_DEFAULT)
     tokens -= set(dts)
     # lab 4 t92: lang.<language> / locale.<locale> = the device language and region format (frostline up/test --language/--locale);
@@ -733,8 +692,8 @@ def main():
     langs = [t for t in tokens if t.startswith('lang.')]
     locs_fmt = [t for t in tokens if t.startswith('locale.')]
     assert len(langs) <= 1 and len(locs_fmt) <= 1, args.variant
-    assert all(re.fullmatch(r'lang\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}', t) for t in langs), args.variant
-    assert all(re.fullmatch(r'locale\.[A-Za-z]{2,3}(_[A-Za-z0-9]{2,8}){0,3}', t) for t in locs_fmt), args.variant
+    assert all(re.fullmatch(LANGUAGE_TOKEN, t) for t in langs), args.variant
+    assert all(re.fullmatch(LOCALE_TOKEN, t) for t in locs_fmt), args.variant
     device_language = langs[0][len('lang.'):] if langs else None
     device_locale = locs_fmt[0][len('locale.'):] if locs_fmt else None
     device_locale_force = bool(langs or locs_fmt)
@@ -747,7 +706,7 @@ def main():
     # lab 5 r11: tz.<zone with . for /> = the device time zone (frostline up --timezone; run.py --device-timezone). No token:
     # the device has no zone files and is on UTC, as before.
     tzs = [t for t in tokens if t.startswith('tz.')]
-    assert len(tzs) <= 1 and all(re.fullmatch(r'tz\.[A-Za-z0-9_-]{1,32}(\.[A-Za-z0-9_-]{1,32}){0,2}', t) for t in tzs), args.variant
+    assert len(tzs) <= 1 and all(re.fullmatch(TIMEZONE_TOKEN, t) for t in tzs), args.variant
     device_timezone = tzs[0][len('tz.'):].replace('.', '/') if tzs else None
     tokens -= set(tzs)
     uis = [t for t in tokens if t in ('uislight', 'uisdark')]
@@ -783,18 +742,15 @@ def main():
     # lab 2 C22: the hosted system services, each a launchd demand job (C16: started on the first lookup of one of its names):
     # LaunchServices (lsd stack) with ExtensionKit discovery (extkit), the pasteboard (pasted, the genuine tccd, filecoordinationd),
     # the share sheet (sharingd + the in-process sheet, P138 STOPGAP). canon4.12 r12: SERVICES_DEFAULT (below) decides whether an
-    # --app launch gets them without a token; `services` = on, `noservices` = off; nolsd / nopaste / noshare drop one group.
+    # --app launch gets them without a token; `services` = on, `noservices` = off; nopaste / noshare drop one group.
     # lab 2 C40: the same condition gates the default notifyd (below)
     # canon4.12 r18: the default only where the runtime base layer will be present (same condition as the base-layer flags below)
-    base_layer_default = 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or bool(args.app_directory))
+    base_layer_default = 'runtime_base' in recipe and ('rtbase' in tokens or bool(args.app_directory))
     # canon4.18: services per app, derived from the bundle (app_services_need): on for an app with a File Provider extension
     services_auto = None
     if (not args.xct and args.app_directory and base_layer_default and not SERVICES_DEFAULT   # route-exception: services_auto
             and not {'services', 'noservices', 'noautoservices'} & tokens):
         services_auto = app_services_need(args.app_directory)
-        # canon4.19: or learned for this app by frostline (an app that died without the services gets them once; kept if it then lives)
-        if not services_auto and os.environ.get('FROSTLINE_SERVICES_LEARNED'):
-            services_auto = 'learned: %s' % os.environ['FROSTLINE_SERVICES_LEARNED'][:160]
     # lab 3 v58 (L3-0323): an app-hosted test run may ask for the services with the token (they stay off by default there)
     xct = json.loads(Path(args.xct).read_text()) if args.xct else None
     xct_mode = xct.get('mode') if xct is not None else None
@@ -809,7 +765,7 @@ def main():
                        ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens or services_auto))
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
-    print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)   # read by frostline (learned rule)
+    print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)
     tcc_prompts = None if services_on else app_tcc_prompt_need(args.app_directory, tokens, base_layer_default, xct)
     if tcc_prompts:
         tokens.add('tccdjob')
@@ -819,8 +775,7 @@ def main():
     if not services_on and pasteboard_on_route(xct_mode, tokens, base_layer_default):
         tokens |= {'pasted', 'demand'}
     if services_on:   # lab 2 C29: every app launch route
-        if 'nolsd' not in tokens:
-            tokens |= {'lsd', 'extkit'}
+        tokens |= {'lsd', 'extkit'}
         if 'nopaste' not in tokens:
             tokens |= {'pasted', 'tccdjob'}
             jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
@@ -870,9 +825,8 @@ def main():
         # defaultConfig] -> _LSContextInitReturningError, which aborts the daemon when com.apple.lsd.mapdb is not there (MEASURED
         # lab 2 t26 ss3, daemondiag crash-info; status 0x86). It died before checking in com.apple.sharing.sharesheet, so the app's
         # synchronous ShareSheet call to that name never got an answer and its main thread stayed blocked (lab 4 TRIAGE #24,
-        # canon4.16 test app core step 7). With the LS half: the sheet with Copy, 0 faults (ss-lsd2). nolsd = without it.
-        if 'nolsd' not in tokens:
-            tokens |= {'lsd', 'extkit', 'demand'}
+        # canon4.16 test app core step 7). With the LS half: the sheet with Copy, 0 faults (ss-lsd2).
+        tokens |= {'lsd', 'extkit', 'demand'}
         # lab 2 C101: the file coordination service (filecoordinationd, com.apple.FileCoordination) on the default route too, as
         # a demand job (no prewarm: an app that never coordinates starts nothing). NSFileCoordinator / UIDocument / file
         # providers dial it; without it the connection fails at once ("filecoordinationd crashed") and document apps that
@@ -911,7 +865,7 @@ def main():
     # Speech -> AssistantServices -> CoreFoundation (RESULTS-3, 990 tests never run). Both start only on a lookup of their names.
     if xct_hosted_run and not services_on:
         tokens |= {'assistant', 'demand', 'speechxpc'}
-    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'nokbd'}
+    tokens -= {'services', 'noservices', 'noautoservices', 'nopaste', 'noshare', 'nokbd'}
     # canon4.12 r12 made `demand` imply the late child order: early children (P135) hold the jobs' lookups, and DisplayHost's own start had
     # demand-started containermanagerd_system and waited on it (a deadlock). lab 2 C73: DisplayHost's own lookups of hosted job
     # names answer 124 while the gate is closed, so demand jobs keep the early child order (Simplenote first UI -0.5..-1.1 s,
@@ -1158,9 +1112,9 @@ def main():
     # lab 2 t50: run.py's run-time switches it reads as FROSTLINE_<NAME> or FROSTLINE_CHILD_ENV_FROSTLINE_<NAME>. This route hands run.py
     # only --child-env, so a plain FROSTLINE_<NAME> in the caller's environment never arrived (MEASURED t50: FROSTLINE_HOST_HOME=0 on a
     # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these in child-env form.
-    # lab 2 t140: the names come from the runner's own source (runner_switches), not a hand list: the list missed every switch added
+    # lab 2 t140: the names come from the runner's own source (gen_switches.py), not a hand list: the list missed every switch added
     # after it (MEASURED t139: FROSTLINE_GLASS_NATIVE=0 exported, DisplayHost kept native glass, record glass_switches {}).
-    for k in sorted(runner_switches(runner_source)):
+    for k in runner_switches():
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(SWITCH_VALUE, os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--time-scale', str(time_scale)] if time_scale > 1 else []   # lab 3 v61 L3-0331
@@ -1192,8 +1146,8 @@ def main():
         flags += ['--standby-claim']
     # canon4.8 H10 (lab 2 wave 1b P77 interface, token rtbase): the sealed genuine RuntimeRoot base layer below the
     # composed runtime (frostline setup's RuntimeRoot, the kit build inputs' `runtime`). Default ON for generic apps, opt-in
-    # (rtbase) for the baseline product, which needs nothing from it and would pay ~20 s of launch time; nortbase = off.
-    if 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or args.app_directory):
+    # (rtbase) for the baseline product, which needs nothing from it and would pay ~20 s of launch time.
+    if 'runtime_base' in recipe and ('rtbase' in tokens or args.app_directory):
         rb = recipe['runtime_base']
         assert sha(Path(rb['path']) / 'receipt.json') == rb['receipt_sha256'], 'runtime base layer receipt differs from the recipe'
         flags += ['--runtime-base-layer', rb['path'], '--runtime-base-layer-receipt', rb['receipt_sha256']]
@@ -1217,7 +1171,7 @@ def main():
     else:
         assert 'rtbase' not in tokens, 'VARIANT rtbase but the recipe names no runtime base (frostline setup)'
         if 'own_cache' in recipe.get('runtime_base', {}):
-            raise SystemExit('frostline: this iOS runtime has its libraries in the layer only: it cannot start with nortbase.')
+            raise SystemExit('frostline: this iOS runtime has its libraries in the layer only: a start without an app needs --variant rtbase.')
     # canon4.11 H13: app group container lookups are answered for every --app launch (the interpose only serves lookups the
     # app makes; entitled apps need them, others never call it); noappgroup = off; the baseline product keeps opt-in appgroup
     flags += ['--app-group-containers'] if 'appgroup' in tokens or (args.app_directory and not args.xct and 'noappgroup' not in tokens) else []   # route-exception: appgroup
@@ -1351,6 +1305,8 @@ def main():
     # root per generation.
     flags += ['--view-ls-bundles', '--stable-simulator-root'] if 'lsd' in tokens else []
     flags += ['--lsd-system-store', str(FC.protected_dir(pcfg, 'lsd-store'))] if not overlay_requested and 'lsd' in tokens else []   # lab 2 L2-LS-0014
+    # the runtime's drawn icons, handed to every phone that runs one of its own apps (run.py icon_set)
+    flags += ['--icon-sets', str(FC.protected_dir(pcfg, 'icon-sets'))] if metal_daemons and not overlay_requested else []
     # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
@@ -1431,11 +1387,11 @@ def main():
     flags += ['--device-timezone', device_timezone] if device_timezone else []   # lab 5 r11
     # canon4.10 H12: lab 3 verdict25 (P89-P94) is on by default for generic apps and XCTest runs, as lab 3 runs them
     # (xct_drive5.sh: XCT_HID_TOLERANT/HOST_SYSTEM_CF/BOOTSTRAP_REPLY/FF_RETRY default 1); the baseline product keeps its validated
-    # path; nol3v25 = off.
-    if 'nol3v25' not in tokens and (args.app_directory or args.xct):
+    # path.
+    if args.app_directory or args.xct:
         flags += ['--hid-tolerant-connections', '--host-system-cf', '--first-frame-retry']
     # canon4.12: launchd answers a routine it does not implement with error 45; DisplayHost does the same for every --app/--xct
-    # launch, nol3v25 included (MEASURED: with the AX runtime on, P141, an app sends routine 204 at launch; without the reply
+    # launch (MEASURED: with the AX runtime on, P141, an app sends routine 204 at launch; without the reply
     # DisplayHost ended: 'fatal unsupported-bootstrap-framing', no first UI, 2 of 2)
     if args.app_directory or args.xct:
         flags += ['--bootstrap-unknown-routine-reply']
@@ -1473,7 +1429,6 @@ def main():
     if stored:
         flags += ['--app-data-store', app_data]
     flags += launch_secrets_flags(os.environ)
-    flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
     # lab 4 L4-0114/L4-0119: the provider's daemons map the admitted shared cache by default (L4-0074 was opt-in). MEASURED lab 4
     # turn 28: cold, the C52 share group's sharingd read 669 MB of framework images from disk beside the cache; on the cache
@@ -1958,7 +1913,12 @@ def app_services_need(app_directory):
     return None
 
 
-def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
+# what an app links that loads web pages. Safari's own program names MobileSafariUI alone, and only that one names WebKit: without it
+# `up safari` started a browser in which no page ever loaded.
+WEB_PAGES = (b'/WebKit.framework/', b'/MobileSafariUI.framework/')
+
+
+def app_links_webkit(app_directory, needles=WEB_PAGES):
     """lab 3 v32 WebKit on canon: the app's main executable, or a framework/dylib it embeds, links WebKit.framework (its
     LC_LOAD_DYLIB-family load commands; the arm64 slice of a fat file). Returns the first such image, or None.
     canon4.20: needles = other framework paths to look for (SafariServices / AuthenticationServices for the view services)."""
@@ -1966,7 +1926,7 @@ def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
     return app_bundle_links(apps[0], needles) if apps else None
 
 
-def app_bundle_links(app, needles=(b'/WebKit.framework/',)):
+def app_bundle_links(app, needles=WEB_PAGES):
     """lab 3 v74 L3-0383: app_links_webkit for one .app bundle path (a UI test's app under test is not an input directory)."""
     import plistlib, struct
     app = Path(app)
@@ -2172,9 +2132,9 @@ def cgroup_stop_post_property(tool_path, out_path):
 
 
 def resident_worker_path(plan, home=None):
-    """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None for an overlay, an MSL service plan, or a missing binary. #1184 review 2: the pin check and the exec of the checked descriptor
+    """go-device-worker: the kit's Go launch worker that worker.py execs into (no resident Python), or None for an overlay or a missing binary. #1184 review 2: the pin check and the exec of the checked descriptor
     happen together inside the unit (worker.py's bootstrap), which stays the Python worker on any failure."""
-    if 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl'):
+    if 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan:
         return None
     binary = Path(home or FL_HOME) / 'stack/tools/frostline-resident'
     return str(binary) if binary.is_file() else None
@@ -2462,14 +2422,32 @@ RUN = Path.cwd()
 plan = json.loads((RUN / 'launch.json').read_text())
 
 
+svc = FS = None
+
+
+def _start_shaders():
+    """lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner. Started once, whichever worker runs on."""
+    global svc, FS
+    if not plan.get('flmsl') or FS is not None:
+        return
+    try:
+        sys.path.insert(0, plan['flmsl']['msl_dir'])
+        import flmsl_service as FS
+        svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], plan['flmsl']['home'], log=str(RUN / 'flmsl.log'))
+    except Exception as e:
+        (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
+
+
 def _go_worker():
     """go-device-worker (#1184 review 2): exec the kit's Go launch worker in place when its bytes match the kit pin, checked
     through the very descriptor that is executed (a file swapped after the check is never run). Returns why not; this
-    Python worker then runs as before."""
+    Python worker then runs as before. The exec keeps this process's children: the Go worker is told the shader service's PID
+    and stops it when the runner has ended."""
     path = plan.get('resident_worker')
-    if not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan or plan.get('flmsl'):
+    if not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan:
         return None
     try:
+        json.dumps(plan, ensure_ascii=False).encode()   # a name with bytes that are no UTF-8: Go's JSON would change it, so Python goes on
         import hashlib
         import stat
         pin = Path(path + '.sha256').read_bytes().decode('ascii').split()[0].strip()
@@ -2489,9 +2467,10 @@ def _go_worker():
                 off += len(chunk)
             if h.hexdigest() != pin:
                 return 'digest does not match its pin'
+            _start_shaders()
             sys.stdout.flush()
             sys.stderr.flush()
-            os.execv('/proc/self/fd/%d' % fd, [path, 'launch-worker', '--sha256', pin])
+            os.execv('/proc/self/fd/%d' % fd, [path, 'launch-worker', '--sha256', pin, *(['--shader-service', str(svc.pid)] if svc else [])])
         finally:
             os.close(fd)
     except (OSError, ValueError, IndexError) as error:
@@ -2564,7 +2543,6 @@ if plan['env'].get('FROSTLINE_VIEW_CHANNEL') == '1':
     view_stdin = os.dup(0)
     with open(os.devnull, 'rb') as null:
         os.dup2(null.fileno(), 0)
-svc = FS = None
 
 def stop_overlay(signum, _frame):
     raise InterruptedError(signum)
@@ -2600,13 +2578,7 @@ try:
             err.write(('frostline: %s\n' % error).encode())
             code = 128 + signal.SIGTERM if isinstance(error, InterruptedError) else 2
         else:
-            if plan.get('flmsl'):   # lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner
-                try:
-                    sys.path.insert(0, plan['flmsl']['msl_dir'])
-                    import flmsl_service as FS
-                    svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], plan['flmsl']['home'], log=str(RUN / 'flmsl.log'))
-                except Exception as e:
-                    (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
+            _start_shaders()
             try:
                 try:
                     child = subprocess.Popen(argv, stdin=view_stdin, stdout=out, stderr=err, env=plan['env'], start_new_session=True)

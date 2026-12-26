@@ -33,7 +33,10 @@
  * destination CA first converts (x27 set: a non-8888 target) keeps CA's own case.
  *
  * The island also sends function 0x0e (a shadow that is cut out under its layer) to its case, sw_cut_shadow.h: scanline has one branch to
- * its cases, so there is one island on it. */
+ * its cases, so there is one island on it.
+ *
+ * iOS 27 (READ in 24B8117 and 24C64, the same in both): the two functions are 0x34 and 0x35, because one more came in below them, and
+ * scanline keeps its frame and the span's length elsewhere (cvvb_frames). All numbers above are iOS 26.5's. */
 /* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
 #ifndef FL_ANCHOR_ROW_DEFINED
 #define FL_ANCHOR_ROW_DEFINED 1
@@ -74,28 +77,38 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 #endif
 /* quartzcore.swcontext.scanline-case-branch: CA::OGL::SW::scanline +0x784 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvvb_branch_23F77 = 0x1066b8 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvvb_branch_24B8117 = 0x144ad4 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvvb_branch[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x1066b8, 5, {0x8b08096b,0xb0000dc8,0xb0000dc9,0xd0000dca,0xd61f0160}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x144ad4, 5, {0x8b08096b,0xf0000e68,0xf0000e69,0xb0000e8a,0xd61f0160}, 0, {0}},
 };
 /* quartzcore.swcontext.scanline-unit1-buffer: CA::OGL::SW::scanline +0x5c0 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvvb_buffer_23F77 = 0x1064f4 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvvb_buffer_24B8117 = 0x144920 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvvb_buffer[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x1064f4, 8, {0xd10223a9,0xf8500129,0xf90007e9,0xb90007fa,0x390003e8,0xd100c3a8,0xf8500100,0xd10243a8}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x144920, 8, {0xd10243a9,0xf8500129,0xf90007e9,0xb90007f3,0x390003e8,0xd10103a8,0xf8500100,0xd10263a8}, 0, {0}},
 };
 /* quartzcore.swcontext.scanline-plain-vibrant-case: CA::OGL::SW::scanline +0x20a0 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvvb_case_23F77 = 0x107fd4 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvvb_case_24B8117 = 0x146434 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvvb_case[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x107fd4, 8, {0xf8500115,0x910282a4,0xaa1703e0,0xd10163a8,0xf8500101,0xd101c3a8,0xf8500102,0xaa1a03e3}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x146434, 8, {0xf8500115,0x9102c2a4,0xaa1703e0,0xd10183a8,0xf8500101,0xd101e3a8,0xf8500102,0xaa1303e3}, 0, {0}},
 };
 /* quartzcore.swcontext.scanline-function-load: CA::OGL::SW::scanline +0x75c in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvvb_load_23F77 = 0x106690 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvvb_load_24B8117 = 0x144aac };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvvb_load[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x106690, 4, {0xd10123a8,0xf8500108,0x39404108,0x51000509}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x144aac, 4, {0xd10143a8,0xf8500108,0x39404108,0x51000509}, 0, {0}},
 };
 /* quartzcore.swcontext.scanline-unit1-test: CA::OGL::SW::scanline +0x598 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvvb_unit1_23F77 = 0x1064cc };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvvb_unit1_24B8117 = 0x1448f8 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvvb_unit1[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x1064cc, 8, {0xd101d3a8,0xb8500108,0x36080548,0x39405128,0x7100111f,0x540004e0,0x39404929,0x7100a93f}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x1448f8, 8, {0xd101f3a8,0xb8500108,0x36080528,0x39405128,0x7100111f,0x540004c0,0x39404929,0x7100a93f}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
@@ -108,8 +121,15 @@ DH_CACHE_ISLAND("sw-vibrant", "/System/Library/Frameworks/QuartzCore.framework/Q
 
 /* scanline's frame (x29) slots the case reads, all pinned by the anchors above: ScanState (function +0x10, unit-1 coordinate
  * function +0x14), the unit word, the SWContext (matrix +0xa0), and the two span buffers */
-enum { CVVB_STATE = 0x148, CVVB_UNITS = 0x174, CVVB_CTX = 0x130, CVVB_UNIT0 = 0x170, CVVB_UNIT1 = 0x188, CVVB_MATRIX = 0xa0 };
-enum { CVVB_FUNCTION = 0x33, CVVB_PLAIN = 0x34, CVVB_COORD_NONE = 4, CVVB_DEST = 0x158 };
+enum { CVVB_STATE = 0x148, CVVB_UNITS = 0x174, CVVB_UNIT0 = 0x170, CVVB_UNIT1 = 0x188, CVVB_DEST = 0x158, CVVB_COORD_NONE = 4 };
+/* what else differs by iOS: how much further below x29 the slots above are (cvcs_slots), the SWContext's slot, the matrix in it, the
+ * two function numbers, and the register that holds the span's length */
+static const struct cvvb_frame { uint16_t slots, ctx, matrix; uint8_t function, plain, length; } cvvb_frames[2] = {
+    {0, 0x130, 0xa0, 0x33, 0x34, 26},   /* iOS 26.5 */
+    {8, 0x140, 0xb0, 0x34, 0x35, 19},   /* iOS 27 */
+};
+static const struct cvvb_frame *cvvb_at = &cvvb_frames[0];
+static void cvvb_choose(const char *runtime) { cvvb_at = &cvvb_frames[dh_row_27(runtime)]; cvcs_slots = cvvb_at->slots; }
 
 /* one premultiplied word w (alpha in bits 24..31) through the matrix m: 20 floats, column-major (columns: the channel in bits
  * 16..23, 8..15, 0..7, alpha, then the bias; each column holds the four outputs in that order), as CA stores it */
@@ -148,22 +168,23 @@ static void cvvb_span(uint32_t *out, const uint32_t *backdrop, const uint32_t *i
 static uintptr_t cvvb_tail;   /* the no-draw case: where every case continues (scanline's blend of the span) */
 /* the island's call: scanline's frame, its span buffer and span length; returns where scanline continues */
 static uintptr_t cvvb_case(const unsigned char *fp, uint32_t *out, uint64_t n) {
+    const unsigned char *ctx = *(const unsigned char *const *)(fp - cvvb_at->ctx);
+    fp -= cvvb_at->slots;
     const unsigned char *state = *(const unsigned char *const *)(fp - CVVB_STATE);
     uint32_t units;
     memcpy(&units, fp - CVVB_UNITS, 4);
-    if ((units & 2) && state[0x14] != CVVB_COORD_NONE) {   /* unit 1 was sampled for this span */
-        const unsigned char *ctx = *(const unsigned char *const *)(fp - CVVB_CTX);
+    if ((units & 2) && state[0x14] != CVVB_COORD_NONE)   /* unit 1 was sampled for this span */
         cvvb_span(out, *(const uint32_t *const *)(fp - CVVB_UNIT1), *(const uint32_t *const *)(fp - CVVB_UNIT0), n,
-                  (const float *)(ctx + CVVB_MATRIX));
-    }
+                  (const float *)(ctx + cvvb_at->matrix));
     return cvvb_tail;
 }
 
-/* the in-place case (0x34): the matrix of the destination span, mixed over it by the unit-0 image's alpha */
+/* the in-place case (0x34; iOS 27: 0x35): the matrix of the destination span, mixed over it by the unit-0 image's alpha */
 static uintptr_t cvvb_plain_case(const unsigned char *fp, uint32_t *out, uint64_t n) {
-    const unsigned char *ctx = *(const unsigned char *const *)(fp - CVVB_CTX);
+    const unsigned char *ctx = *(const unsigned char *const *)(fp - cvvb_at->ctx);
+    fp -= cvvb_at->slots;
     cvvb_span(out, *(const uint32_t *const *)(fp - CVVB_DEST), *(const uint32_t *const *)(fp - CVVB_UNIT0), n,
-              (const float *)(ctx + CVVB_MATRIX));
+              (const float *)(ctx + cvvb_at->matrix));
     return cvvb_tail;
 }
 
@@ -184,10 +205,11 @@ static int cvvb_install(const void *qcBase) {
         cvvb_words("plain vibrant case", FL_ANCHOR(cvvb_case, qcBase), qcBase) ||
         cvvb_words("inverted alpha case", FL_ANCHOR(cvcs_case, qcBase), qcBase))
         return EPROTO;
+    cvvb_choose(branch->runtime);
     uint16_t *cases; uintptr_t base;
     if (cvmin_case_table(qcBase, &cases, &base)) return EPROTO;
-    if (cases[CVVB_FUNCTION - 1] != cases[CVMIN_NOOP_FIRST - 1] || cases[CVCS_FUNCTION - 1] != cases[CVMIN_NOOP_FIRST - 1]) {
-        fprintf(stderr, "frostline-sw-vibrant refused: function 0x33 or 0x0e has a case (%u, %u)\n", cases[CVVB_FUNCTION - 1], cases[CVCS_FUNCTION - 1]);
+    if (cases[cvvb_at->function - 1] != cases[CVMIN_NOOP_FIRST - 1] || cases[CVCS_FUNCTION - 1] != cases[CVMIN_NOOP_FIRST - 1]) {
+        fprintf(stderr, "frostline-sw-vibrant refused: function 0x%x or 0x0e has a case (%u, %u)\n", cvvb_at->function, cases[cvvb_at->function - 1], cases[CVCS_FUNCTION - 1]);
         return EPROTO;
     }
     cvvb_tail = cvcs_tail = base + 4u * cases[CVMIN_NOOP_FIRST - 1];
@@ -216,6 +238,9 @@ static int cvvb_install(const void *qcBase) {
         0xd61f0000u,   /* br   x0 */
         0xd503201fu,   /* nop                      (the literals 8-byte aligned) */
         0, 0, 0, 0, 0, 0};   /* 4: .quad cvvb_case  5: .quad cvvb_plain_case  6: .quad cvcs_case */
+    /* the four words that differ by iOS; 26.5's come out as they stand above */
+    code[0] = 0xd10003b0u | (CVVB_STATE - 0x100 + cvvb_at->slots) << 10; code[3] = 0x7100023fu | (uint32_t)cvvb_at->function << 10;
+    code[7] = 0x7100023fu | (uint32_t)cvvb_at->plain << 10; code[18] = 0xaa0003e2u | (uint32_t)cvvb_at->length << 16;
     uintptr_t fn[3] = {(uintptr_t)&cvvb_case, (uintptr_t)&cvvb_plain_case, (uintptr_t)&cvcs_case};
     memcpy(code + 22, fn, sizeof fn);
     char why[120];
@@ -225,6 +250,6 @@ static int cvvb_install(const void *qcBase) {
     uint32_t b = 0x14000000u | ((uint32_t)(d >> 2) & 0x03ffffffu);
     int e = dh_code_write((uintptr_t)site, &b, 4);
     if (e) { fprintf(stderr, "frostline-sw-vibrant: write failed (%d)\n", e); return e; }
-    fprintf(stderr, "MEASURED frostline-sw-vibrant installed (SW draws backdrop-aware vibrancy, functions 0x33 and 0x34, and cut-out shadows, 0x0e) provider=%d\n", getpid());
+    fprintf(stderr, "MEASURED frostline-sw-vibrant installed (SW draws backdrop-aware vibrancy, functions 0x%x and 0x%x, and cut-out shadows, 0x0e) provider=%d\n", cvvb_at->function, cvvb_at->plain, getpid());
     return 0;
 }

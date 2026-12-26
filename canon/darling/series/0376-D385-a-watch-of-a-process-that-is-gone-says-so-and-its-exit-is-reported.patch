@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 15:18:17 +0000
+Subject: [PATCH] fix(libkqueue): a watch of a process that is gone
+ says so, and its exit is reported (D385)
+
+What: registering EVFILT_PROC for a process that has ended answers ESRCH. The server's reason is kept, and kevent no longer
+replaces it by EBADF. And a watch that is opened while its process dies is told the exit: the server refuses to add it to the watches of a
+process whose exit it has told already, and tells it itself. A watch that is added a second time takes the new interests, as on XNU; it told
+the server epoll's bits, and the server then dropped every event; and it dropped a waiting notification that the server went on waiting for.
+
+Why: libdispatch turns ESRCH on a process watch into the exit event (the process ended before the watch was there). With EBADF
+it dropped the source without a word, so a program that starts a child and then watches it lost the end of a short one. The second loss was in the server, between finding the process and
+adding the watch: seen once in some 5,000 children on a busy machine.
+
+Evidence: guest probe dispatch_serial_watch (200 processes in turn), and the pull request.
+
+Origin: written for this tree.
+---
+ .../darlingserver/process.hpp                 |  3 ++-
+ src/external/darlingserver/src/kqchan.cpp     | 25 +++++++++++++++++--
+ src/external/darlingserver/src/process.cpp    |  6 ++++-
+ src/external/libkqueue/src/common/kevent.c    |  4 ++-
+ src/external/libkqueue/src/linux/proc.c       |  5 +++-
+ 5 files changed, 37 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 812f5ef..b273a55 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -210,7 +210,8 @@ namespace DarlingServer {
+ 		static constexpr size_t kqchanLimit = 1024;
+ 		void unregisterKqchan(std::shared_ptr<Kqchan> kqchan);
+ 
+-		void registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan);
++		// Darling D385: false when this process is dead: its exit has been told, and a watch that comes now would never hear of it
++		bool registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan);
+ 		void unregisterListeningKqchan(uintptr_t kqchanID);
+ 
+ 		bool waitForChildAfterFork();
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index b3e387f..15e2386 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -778,7 +778,14 @@ int DarlingServer::Kqchan::Process::setup() {
+ 	{
+ 		std::unique_lock lock(_mutex);
+ 		if (!_attached) {
+-			targetProcess->registerListeningKqchan(shared_from_this());
++			if (!targetProcess->registerListeningKqchan(shared_from_this())) {
++				// Darling D385: it died after it was looked up, and its watches have been told already
++				Event exited;
++				exited.data = 0;
++				exited.events = NOTE_EXIT;
++				exited.newKqchan = nullptr;
++				_events.push_back(std::move(exited));
++			}
+ 			_attached = true;
+ 		}
+ 		if (!_events.empty()) {
+@@ -821,6 +828,16 @@ void DarlingServer::Kqchan::Process::_processMessages() {
+ };
+ 
+ void DarlingServer::Kqchan::Process::_modify(uint32_t flags) {
++	{
++		// Darling D385: the peer drops the notifications that lie before our reply, so they count as acknowledged, as in _read().
++		// They did not: after an earlier event nobody had asked for (NOTE_EXEC), the exit was never notified. What is still in
++		// _events is notified again after the reply (_checkForEventsAsyncFactory).
++		std::unique_lock lock(_notificationMutex);
++		_canSendNotification = true;
++		_deferredNotification = std::nullopt;
++		_deferNotification = true;
++	}
++
+ 	std::unique_lock lock(_mutex);
+ 
+ 	_flags = flags;
+@@ -836,6 +853,7 @@ void DarlingServer::Kqchan::Process::_modify(uint32_t flags) {
+ 
+ 	lock.unlock(); // the outbox has its own lock
+ 	_outbox.push(std::move(msg));
++	_sendDeferredNotification();
+ };
+ 
+ void DarlingServer::Kqchan::Process::_read() {
+@@ -967,7 +985,7 @@ void DarlingServer::Kqchan::Process::_notify(uint32_t event, int64_t data) {
+ 
+ 			auto newKqchan = std::make_shared<Process>(listeningProcess, data & NOTE_PDATAMASK, _flags);
+ 
+-			child->registerListeningKqchan(newKqchan);
++			bool listening = child->registerListeningKqchan(newKqchan);
+ 			{
+ 				std::unique_lock newLock(newKqchan->_mutex);
+ 				newKqchan->_targetProcess = child;
+@@ -977,6 +995,9 @@ void DarlingServer::Kqchan::Process::_notify(uint32_t event, int64_t data) {
+ 			auto childParent = child->parentProcess();
+ 
+ 			newKqchan->_notify(NOTE_CHILD, (childParent ? childParent->nsid() : 0) & NOTE_PDATAMASK);
++			if (!listening) {
++				newKqchan->_notify(NOTE_EXIT, 0);   // Darling D385: the child is dead already
++			}
+ 
+ 			newEvent.newKqchan = newKqchan;
+ 		}
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 1188eec..d68b9a9 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -675,10 +675,14 @@ bool DarlingServer::Process::waitForChildAfterFork() {
+ 	return true;
+ };
+ 
+-void DarlingServer::Process::registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan) {
++bool DarlingServer::Process::registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan) {
+ 	std::unique_lock lock(_rwlock);
++	if (_dead) {   // set under this lock, before the watches are told (notifyDead)
++		return false;
++	}
+ 	uintptr_t id = static_cast<std::shared_ptr<Kqchan>>(kqchan)->_idForProcess();
+ 	_listeningKqchannels[id] = kqchan;
++	return true;
+ };
+ 
+ void DarlingServer::Process::unregisterListeningKqchan(uintptr_t kqchanID) {
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index 874054e..00bca91 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -415,8 +415,10 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+             kn->kev.flags &= ~EV_VANISHED;
+ 
+             if (filt->kn_create(filt, kn) < 0) {
++                /* XNU: ESRCH for a process that is gone (libdispatch reports its exit then), EBADF for a descriptor */
++                int why = src->filter == EVFILT_PROC && errno == ESRCH ? ESRCH : EBADF;
+                 knote_release(kn);
+-                errno = EBADF;
++                errno = why;
+                 return (-1);
+             } 
+             knote_insert(filt, kn);
+diff --git a/src/external/libkqueue/src/linux/proc.c b/src/external/libkqueue/src/linux/proc.c
+index 47ea6a0..c24de1c 100644
+--- a/src/external/libkqueue/src/linux/proc.c
++++ b/src/external/libkqueue/src/linux/proc.c
+@@ -235,6 +235,7 @@ evfilt_proc_knote_create(struct filter *filt, struct knote *kn)
+ 		int ret = _dserver_rpc_kqchan_proc_open_4libkqueue(kn->kev.ident, kn->kev.fflags, &kn->kdata.kn_dupfd);
+ 		if (ret < 0) {
+ 			dbg_printf("evproc_create() failed: %d (%s)\n", ret, strerror(-ret));
++			errno = -ret;	/* ESRCH: gone already; libdispatch reports that as the exit */
+ 			return -1;
+ 		}
+ 
+@@ -261,7 +262,9 @@ evfilt_proc_knote_modify(struct filter *filt, struct knote *kn,
+ 	call.header.number = dserver_kqchan_msgnum_proc_modify;
+ 	call.header.pid = getpid();
+ 	call.header.tid = THREAD_ID;
+-	call.flags = kn->data.events;
++	/* D385: the new interests replace the old (XNU: filt_proctouch()). This sent epoll's bits, and the server then dropped every event */
++	kn->kev.fflags = kev->fflags & ~NOTE_PASSINGFD;
++	call.flags = kn->kev.fflags;
+ 
+ 	do { rv = send(kn->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
+ 	if (rv < 0 && darling_kqchan_gone_errno(errno)) darling_kqchan_server_gone("evfilt_proc_knote_modify send");   /* D225 */

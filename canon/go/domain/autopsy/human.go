@@ -7,6 +7,17 @@ import (
 	"frostline/domain/observe"
 )
 
+// LastPicture is the picture the supervisor leaves in the run of an app that ended at its start (frostline_core._keep_last_picture).
+const LastPicture = "last-picture.png"
+
+// callersPath is a path of the account's device namespace as the account's own shell finds it: the state folder has another name there.
+func callersPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/var/lib/frostline/"); ok {
+		return "~/.local/state/frostline/" + rest
+	}
+	return path
+}
+
 // RenderHuman is render_human: the readable lines of an answer.
 func RenderHuman(o *Obj) []string {
 	v, h, an, ui, run := o.Obj("verdict"), o.Obj("hints"), o.Obj("anomalies"), o.Obj("ui_state"), o.Obj("run")
@@ -79,6 +90,11 @@ func RenderHuman(o *Obj) []string {
 		focus := firstTruthy(foc.Get("label"), foc.Get("id"), "none")
 		lines = append(lines, fmt.Sprintf("  UI        nodes=%s alerts=%d focused=%s frames=%d", pyStr(numOr0(ui.Get("node_count"))),
 			len(ui.List("visible_alerts")), pyStr(focus), len(ui.List("frames"))))
+	}
+	for _, f := range ui.List("frames") {
+		if path := asObj(f).Str("path"); path == LastPicture {
+			lines = append(lines, "  Picture   "+callersPath(pyStr(run.Get("path")))+"/"+path+"   (the screen as the app left it)")
+		}
 	}
 	if truthy(h.Get("rationale")) {
 		lines = append(lines, fmt.Sprintf("  Suspect   %s (%s): %s", pyStr(h.Get("suspected_layer")), pyStr(h.Get("confidence")), pyStr(h.Get("rationale"))))

@@ -10,7 +10,6 @@ import fcntl
 import hashlib
 import json
 import os
-import pwd
 import re
 import resource
 import select
@@ -534,6 +533,9 @@ def test_request(doc: object) -> tuple[str, list[str], dict[str, str], str]:
         key: os.environ[key]
         for key in (
             "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",  # the account, from the service: nothing in a tree can be asked for it (frostline_nsd.tree_env)
             "LANG",
             "LC_ALL",
             "FROSTLINE_HOME",
@@ -543,8 +545,6 @@ def test_request(doc: object) -> tuple[str, list[str], dict[str, str], str]:
         )
         if key in os.environ
     }
-    user = pwd.getpwuid(os.getuid())
-    fixed.update(HOME=user.pw_dir, USER=user.pw_name)
     return session, argv, fixed | env, cwd
 
 

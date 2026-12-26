@@ -40,7 +40,7 @@ RUNNER = {'KEEP_GENERATIONS', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_
           'prune_old_generations', 'carry_device_data', 'APP_GEO_CACHE', 'HELD_CACHES', 'hold_caches', 'held_cache_fault', 'drop_held_cache',
           'SET_ASIDE', 'empty_set_aside',
           'drop_biggest_held', '_load_tool', 'restore_saved', '_cache_folder', 'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_guest_cache_refused', '_stat_at',
-          '_copy_fd', '_write_all', '_sig', '_same_entry', '_cost', '_cache_use', 'app_data_restore', 'HomeFolders', 'home_rel', 'is_link_at',
+          '_copy_fd', '_write_all', '_sig', '_same_entry', '_cost', '_cache_use', 'app_data_restore', 'ICON_GROUP', 'HomeFolders', 'home_rel', 'is_link_at',
           'guest_readlink', 'guest_tree', 'fl_switch'} | GUEST_HELPERS
 
 

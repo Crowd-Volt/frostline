@@ -279,6 +279,16 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             with self.assertRaises(ValueError, msg=argv):
                 tree.test_request(dict(doc, argv=argv))
 
+    def test_a_headless_command_gets_its_account_from_the_tree(self) -> None:
+        """nobody in a tree can be asked who an account is when the answer is behind a socket in /run"""
+        doc = {"session": "s-1", "env": {}, "cwd": "/", "argv": ["test", "--headless"]}
+        who = {"HOME": "/home/ana", "USER": "ana", "LOGNAME": "ana"}
+        with (
+            mock.patch.dict(os.environ, who, clear=True),
+            mock.patch("pwd.getpwuid", side_effect=KeyError("uid not found")),
+        ):
+            self.assertEqual(tree.test_request(doc)[2], who)
+
     def test_a_spawn_env_leaves_the_loaders_and_the_devices_words_alone(self) -> None:
         reserved = frostline_exec.RESERVED_SPAWN_ENV
         for name in (

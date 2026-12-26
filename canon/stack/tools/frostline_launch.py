@@ -44,7 +44,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from typing import NoReturn
+from typing import Any, NoReturn
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KIT = os.path.dirname(os.path.dirname(HERE))  # <kit>/stack/tools/frostline_launch.py
@@ -69,7 +69,8 @@ class Refused(Exception):
 
 
 class ServiceRefused(Refused):
-    """The service answered the spawn with a refusal (its `code`: `slots` for a team box's cap, ARBITER.md): nothing was started."""
+    """The service answered the spawn with a refusal (its `code`: `slots` for a team box's cap, ARBITER.md), or with nothing
+    (service_answer): nothing was started."""
 
     def __init__(self, message: str, code: object = None) -> None:
         super().__init__(message)
@@ -292,11 +293,11 @@ def run_through_service(
             type(queue) is int
         ):  # the service answers at once and then on every change, or every 10 s, while the spawn waits in line
             sock.settimeout(queue + 60)
-        reply, _ = proto.recv_frame(sock)
+        reply = service_answer(sock)
         while isinstance(reply.get("queued"), dict):
             if on_queued is not None:
                 on_queued(reply["queued"])
-            reply, _ = proto.recv_frame(sock)
+            reply = service_answer(sock)
         if not reply.get("ok"):
             raise ServiceRefused(str(reply.get("err", "refused")), reply.get("code"))
         if (
@@ -341,6 +342,16 @@ def run_through_service(
             os.close(wake_w)
             if notify:
                 notify.close()
+
+
+def service_answer(sock: socket.socket) -> dict[str, Any]:
+    """The service's next word on a spawn. A connection that ends without one (its worker was ended) is a refusal `up` can say."""
+    try:
+        return proto.recv_frame(sock)[0]
+    except (EOFError, ConnectionResetError) as e:
+        raise ServiceRefused(
+            "the namespace service closed the connection without an answer (journalctl -u frostline-nsd)"
+        ) from e
 
 
 SIDE_S = 30.0  # a side tool's whole run (a write of one small file)
@@ -1104,10 +1115,11 @@ def op_tree(args: list[str]) -> int:
     return run_through_service("tree", args[i + 1 :], tree_env=env)
 
 
-def op_sync() -> int:
+def op_sync(accounts: list[str]) -> int:
     """The installer's (root): a team box's members pick up the kit that is now active, and /proc is hidden between them; a
-    /proc that could not be hidden is said on stderr and fails the call (the box would show each member the others' processes)."""
-    reply = ask("team.sync")
+    /proc that could not be hidden is said on stderr and fails the call (the box would show each member the others' processes).
+    Without a team: the ACCOUNTS named, which installed Frostline for themselves, and /proc stays as it is."""
+    reply = ask("team.sync", **({"accounts": accounts} if accounts else {}))
     processes = str(reply.get("processes") or "")
     print(
         json.dumps(
@@ -1174,7 +1186,7 @@ def main(argv: list[str]) -> int:
         if op == "supervise":
             return op_supervise(args)
         if op == "sync":
-            return op_sync()
+            return op_sync(args)
         if op == "enter":
             return op_enter(args)
         if op == "tree":

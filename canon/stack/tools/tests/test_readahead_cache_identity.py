@@ -304,6 +304,61 @@ ra.main()
         other.parent.rmdir()
         self.assertIn('names no shared cache', ra.freshness(r, str(self.root), K1)['cache'])
 
+    def test_a_cache_that_has_moved_since_is_stale(self) -> None:
+        # The installer moves an account's cache into the machine's store, and from then on the account sees it at its own folder's place only
+        # by one of the two names. The file is the same, so the record was "current", and no replay could open the file by the name it had.
+        r = self.by_its_other_name(K1 + '/' + ra.CACHE_BASE, K1 + '/' + ra.CACHE_BASE + '.01')
+        record = marshal.loads(Path(r).read_bytes())
+        self.assertIsNone(ra.freshness(r, str(self.root), K1)['stale'])
+        gone = str(Path(record['order'][0][1]).with_name('moved'))
+        record['order'][0] = (0, gone + '/' + ra.CACHE_BASE, *record['order'][0][2:])
+        with mock.patch.object(ra, '_inside', side_effect=lambda path, root, known: K1 + '/' + os.path.basename(path) if K1 in path else None):
+            Path(r).write_bytes(marshal.dumps(record))
+            f = ra.freshness(r, str(self.root), K1)
+            self.assertEqual((f['stale'], f['cache']), ('cache', f'the record names the shared cache by a path that is gone; the launch mapped {K1[:12]}'))
+            self.assertEqual(ra.freshness(r, str(self.root), None)['cache'], None)   # nothing is known of what the launch mapped
+
+    def test_what_lies_below_the_cache_folder(self) -> None:
+        root, known = str(self.root), {}
+        self.assertEqual(ra._inside(f'{root}/{K1}/{ra.CACHE_BASE}', root, known), f'{K1}/{ra.CACHE_BASE}')
+        self.assertEqual(known, {})   # its own name needs no look at the disk
+        for outside in (root, root + 'x/' + K1, f'/{K1}/{ra.CACHE_BASE}', str(self.app)):
+            self.assertIsNone(ra._inside(outside, root, known), outside)
+        account = Path(self.t.name) / 'account'
+        account.symlink_to(self.t.name)
+        (self.root / K1 / 'dyld').mkdir()   # a folder of the same name inside: the outer one is the cache folder
+        self.assertEqual(ra._inside(f'{account}/dyld/{K1}/dyld/x', root, known), f'{K1}/dyld/x')
+        self.assertEqual(known, {f'{account}/dyld/': True})
+        below = Path(self.t.name) / 'x/dyld/dyld'   # and a home below folders of that name
+        below.mkdir(parents=True)
+        (below / 'home').symlink_to(self.t.name)
+        self.assertEqual(ra._inside(f'{below}/home/dyld/{K1}/x', root, known), f'{K1}/x')
+        self.assertIsNone(ra._inside(f'{below}/{K1}/x', root, known))
+        (below.parent.parent / 'dyld/state').mkdir()
+        (below.parent.parent / 'dyld/state/dyld').mkdir()
+        (below.parent.parent / 'dyld/state/dyld/dyld').symlink_to(self.root)   # two in a row share a slash
+        self.assertEqual(ra._inside(f'{below.parent}/state/dyld/dyld/{K1}/x', root, known), f'{K1}/x')
+
+    def compared(self, names: 'dict[str, list[tuple[int, int]]]', record: str) -> 'dict[str, object]':
+        with mock.patch.object(ra, 'launch_processes', return_value=[]), mock.patch.object(ra, 'present', return_value=names):
+            return ra.compare(record, self.t.name + '/launch')
+
+    def test_a_variant_is_compared_by_the_files_not_by_their_names(self) -> None:
+        main = self.root / K1 / ra.CACHE_BASE
+        account = Path(self.t.name) / 'account'
+        account.symlink_to(self.t.name)
+        r = self.rec(account / 'dyld' / K1 / ra.CACHE_BASE, app_n=8192)
+        whole = {str(main): [(0, 1 << 20)], str(self.app): [(0, 8192)]}
+        got = self.compared(whole, r)
+        self.assertEqual((got['miss_bytes'], got['unmapped_bytes'], got['files']), (0, 0, 2))
+        # pages of one file seen under both of its names are one file's
+        half = {str(main): [(0, 1 << 19)], str(account / 'dyld' / K1 / ra.CACHE_BASE): [(1 << 19, 1 << 20)], str(self.app): [(0, 8192)]}
+        self.assertEqual(self.compared(half, r), {**got, 'ms': mock.ANY})
+        # another file is another file: its pages are missed, and those the launch does not map are read for nothing
+        other = self.compared({str(main.with_name(ra.CACHE_BASE + '.01')): [(0, 4096)], str(self.app): [(0, 8192)], '/gone/file': [(0, 4096)],
+                               self.t.name + '/launch/own': [(0, 4096)]}, r)
+        self.assertEqual((other['miss_bytes'], other['unmapped_bytes'], other['files']), (8192, 1 << 20, 3))
+
     def test_a_replay_leaves_another_generation_out_by_either_name(self) -> None:
         for names in ([self.root / K0 / ra.CACHE_BASE, self.root / K1 / ra.CACHE_BASE], None):
             if names is None:

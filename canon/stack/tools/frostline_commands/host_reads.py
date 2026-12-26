@@ -2,6 +2,8 @@
 
 import argparse
 import os
+import sys
+from dataclasses import fields
 from typing import Any
 
 import frostline_config as FC
@@ -36,6 +38,7 @@ STATE_METHODS = {
     "state.run-done": {"run"},
     "state.threads": {"seconds"},
     "state.doctor": set(),
+    "state.way-out": {"free_gb", "want_gb"},
 }
 
 
@@ -52,6 +55,8 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     H = host
     if method == "state.doctor":
         return _doctor_request(spec, H)
+    if method == "state.way-out":
+        return _way_out_request(spec, H)
     if method == "state.status":
         return status.extras(H)
     if method == "state.background":
@@ -105,9 +110,34 @@ def _threads(H: Host, seconds: float) -> Result:
     )
 
 
+def _way_out_request(spec: dict[str, Any], H: Host) -> Result:
+    """`state.way-out`: what of Frostline's can go from a disk that is too full for a call, and the step that makes the room (only looks)."""
+    sizes = []
+    for size in (spec.get("free_gb"), spec.get("want_gb")):
+        if isinstance(size, bool) or not isinstance(size, (int, float)):
+            raise H.Fail("usage", "state.way-out names two sizes in GB")
+        sizes.append(float(size))
+    why, step = H._way_out(*sizes)
+    return {"why": why, "next": step}
+
+
 def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
     """`state.doctor`: the machine check, run for the caller (it takes no words)."""
     return doctor(argparse.Namespace(), H)
+
+
+def _typed(a: GcArgs | argparse.Namespace) -> str:
+    """the options of this `gc` that change what it lists, as they are typed: the command a list ends with deletes, so it has to be about
+    the same list. Read from the declaration, so an option added later is in it too"""
+    words = []
+    for option in fields(GcArgs):
+        value = getattr(a, option.name, option.default)
+        if option.name in ("dry_run", "yes") or value == option.default:
+            continue
+        words.append(option.metadata["flag"].names[0])
+        if value is not True:
+            words.append(str(value).removesuffix(".0"))
+    return "".join(word + " " for word in words)
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
@@ -118,16 +148,21 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     launch_r = GC.launch_roots(
         host.R
     )  # tooling r8: both spellings (STATE/launch/r, STATE/launch/r), each once
-    names = GC.pins(host.R)
+    try:
+        names = GC.pins(host.R)
+    except GC.PinsUnreadable as e:
+        # the installer reads `unreadable`
+        raise host.Fail("error", str(e), next=e.next, unreadable="gc-pins.json") from e
     st = os.statvfs(host.R if host.R.exists() else "/")
     free = st.f_bavail * st.f_frsize / 1e9
     floor = 50.0 if not host.INSTALLED else FC.min_free_gb(host.CFG)
     free_to = getattr(a, "free_to", None)
     # the published shared caches are root's: its service judges them. Those no installed kit uses always go; --free-to also takes
     # the kit before's, before any record under the age rule (a cache is made again, a record is not)
-    caches, before = GC.unused_caches(host.INSTALLED, free, free_to, remove=bool(a.yes))
+    caches, before = GC.unused_caches(host.INSTALLED, free, free_to, remove=False)
+    apps = host.unused_app_copies()
     need = (
-        max(0.0, free_to - free - float(str(caches.get("gb") or 0))) * 1e9
+        max(0.0, free_to - free - float(str(caches.get("gb") or 0)) - apps["gb"]) * 1e9
         if free_to
         else 0
     )
@@ -135,12 +170,38 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         host.RUNS, launch_r, protected, names, a.older_than, a.keep, need_bytes=need
     )
     total = sum(x["bytes"] or 0 for x in pl["remove"])
+
+    def rest(
+        remove: bool,
+    ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+        """what goes beside the records: saved snapshots, a killed take's raw frames, private copies whose call is gone"""
+        return (
+            GC.snapshots(
+                host.R / "appdata-snapshots",
+                older_than_days=a.snapshot_days,
+                remove_stages=remove,
+                remove_stale=bool(remove and a.snapshots),
+            ),
+            host.native_raw_orphans(remove=remove),
+            GC.read_copies(host.R / "tmp", older_than_s=3600, remove=remove),
+        )
+
+    snaps, orphans, stale = rest(False)
+    if a.yes:
+        going = GC.going(pl["remove"], caches, snaps, a.snapshots, orphans, stale, apps)
+        if going:
+            print(f"frostline gc: removing {going}", file=sys.stderr, flush=True)
+        caches, before = GC.unused_caches(host.INSTALLED, free, free_to, remove=True)
+        snaps, orphans, stale = rest(True)
+        apps = host.unused_app_copies({x["path"] for x in apps["copies"]})
+    typed = _typed(a)
+    yes = f"frostline gc {typed}--yes"
     out = {
         "ok": True,
         "dry_run": not a.yes,
         "candidates": pl["remove"],
         "count": len(pl["remove"]),
-        "would_free_gb": round(total / 1e9, 2),
+        "would_free_gb": round(total / 1e9 + apps["gb"], 2),
         "kept": dict(pl["kept"], pinned_names=sorted(names)),
         "free_gb": round(free, 1),
         "floor_gb": floor,
@@ -166,28 +227,20 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         out["caller_stages_note"] = (
             "left by failed hand-overs; they belong to their callers: remove your own with rm -rf PATH"
         )
-    snaps = GC.snapshots(
-        host.R / "appdata-snapshots",
-        older_than_days=a.snapshot_days,
-        remove_stages=bool(a.yes),
-        remove_stale=bool(a.yes and a.snapshots),
-    )
     if (
         snaps["count"] or snaps["stages"]
     ):  # members' saved app-data snapshots: stale ones listed, never removed without --snapshots
         out["snapshots"] = snaps
-        if snaps["stale_count"] and not (a.yes and a.snapshots):
+        if snaps["stale_count"] and not a.snapshots:
             snaps["next"] = (
-                "frostline gc --yes --snapshots   (removes these stale snapshots: members' saved logins), or the owner: frostline state rm NAME"
+                f"{yes} --snapshots   (removes this list and these stale snapshots: members' saved logins), or the owner: frostline state rm NAME"
             )
-    orphans = host.native_raw_orphans(remove=bool(a.yes))
     if orphans[
         "count"
     ]:  # the raw frames of a killed native take: 12.6 MB a frame, written until the session ends
         out["native_raw"] = orphans
-    stale = GC.read_copies(
-        host.R / "tmp", older_than_s=3600, remove=bool(a.yes)
-    )  # private copies of members' folders a killed strip/motion/mux left
+    if apps["count"] or apps["left"] or apps.get("error"):
+        out["app_copies"] = apps
     if stale:
         out["read_copies"] = {
             "count": len(stale),
@@ -195,12 +248,20 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             "folders": stale[:8],
             "rule": "a private copy of a folder a member named, an hour old or more: its call is gone",
         }
+    # asked for by hand, all of them go: this is the way out when a kept icon is wrong
+    if icons := GC.retire_icon_sets(
+        host.CFG.protected / "icon-sets", remove=bool(a.yes), unused_s=0
+    ):
+        out["icon_sets"] = {
+            "sets": icons,
+            "rule": "the kept icons of Settings, a few MB each: with --yes they go, and the next phone with Settings draws them again",
+        }
     if a.yes:
         done, refused = GC.remove(pl["remove"], host.RUNS, launch_r, names, protected)
         st = os.statvfs(host.R if host.R.exists() else "/")
         out.update(
             removed=len(done),
-            freed_gb=round(sum(x["bytes"] or 0 for x in done) / 1e9, 2),
+            freed_gb=round(sum(x["bytes"] or 0 for x in done) / 1e9 + apps["gb"], 2),
             refused=refused,
             free_gb=round(st.f_bavail * st.f_frsize / 1e9, 1),
             free_gb_before=round(free, 1),
@@ -213,17 +274,15 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             )
     else:
         held = sum(r["gb"] for r in pl["roots"])
-        yes = "frostline gc %s--yes   (removes exactly this list)" % (
-            f"--free-to {free_to:g} " if free_to else ""
-        )
+        this_list = f"{yes}   (removes exactly this list)"
         if pl["remove"] and (free_to or free >= floor + 5 or held - total / 1e9 < 1):
-            out["next"] = yes
+            out["next"] = this_list
         elif pl[
             "remove"
         ]:  # the age rule frees something, but the box stays near the floor and younger records hold more
             out["next"] = (
-                yes
-                + f", or frostline gc --dry-run --free-to {int(floor + 10):d}   (the records hold {held:.1f} GB; this takes the oldest until {int(floor + 10):d} GB are free)"
+                this_list
+                + f", or frostline gc --dry-run {typed}--free-to {int(floor + 10):d}   (the records hold {held:.1f} GB; this takes the oldest until {int(floor + 10):d} GB are free)"
             )
         elif held >= 1:
             out["next"] = (
@@ -239,12 +298,12 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             out["next"] = (
                 "nothing old enough: frostline gc --dry-run --older-than 24 --keep 5 looks further"
             )
-        if orphans["count"] and not pl["remove"]:
-            out["next"] = (
-                "frostline gc --yes   (removes the {:.1f} GB of raw frames a killed native take left in {})".format(
-                    orphans["gb"], host.R / "tmp"
-                )
-            )
+        old_saves = a.snapshots and snaps["stale_count"]
+        others = (
+            stale or snaps["stages"] or orphans["count"] or old_saves or apps["count"]
+        )
+        if others and not pl["remove"]:
+            out["next"] = this_list
     if caches:
         if before:
             caches = dict(caches, note=GC.BEFORE_NOTE)
@@ -254,14 +313,12 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             float(str(out[total_key])) + float(str(caches.get("gb", 0))), 2
         )
         if not a.yes and caches.get("count"):
-            out["next"] = (
-                "frostline gc {}--yes   (removes this list and {}, {} GB)".format(
-                    f"--free-to {free_to:g} " if free_to else "",
-                    "the shared cache of the kit before this one"
-                    if before
-                    else f"{caches['count']} shared caches no kit uses",
-                    caches["gb"],
-                )
+            out["next"] = "{}   (removes this list and {}, {} GB)".format(
+                yes,
+                "the shared cache of the kit before this one"
+                if before
+                else f"{caches['count']} shared caches no kit uses",
+                caches["gb"],
             )
     return out
 
@@ -271,6 +328,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     (kit, setup outputs, systemd --user, CPU set, disk, resources). One reply; a failed check makes it ok:false. A run is
     explained by `autopsy`; a bug bundle is `report`."""
     # devx: nothing running and nothing failed -> check this machine and say what to fix
+    import frostline_gc as GC
     import frostline_hostcheck as HC
     from frostline_ext import shipped_extensions
 
@@ -314,7 +372,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
                 {
                     "name": "native recording scratch",
                     "status": "warn",
-                    "fix": "frostline gc --yes",
+                    "fix": f"frostline gc   ({GC.LISTS_FIRST})",
                     "saw": "{:d} folder(s), {:.1f} GB of raw frames in {!s}: their recorder was killed and nothing reads them".format(
                         int(o["count"]), o["gb"], host.R / "tmp"
                     ),

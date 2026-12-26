@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
+	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/service"
 )
 
@@ -122,5 +125,196 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 	// the fold runs on the runtime it needs
 	if _, obj, boot := runtimeUp(t, &reads, `{"target":"Demo","runtime":"99.0","device_type":"Fold"}`); boot.spec == nil || *boot.spec.Runtime != "ios-99.0-99Z99-arm64" {
 		t.Fatalf("fold on 99.0: %v", obj)
+	}
+}
+
+const later = "ios-99.0-99Z99-arm64" // the setup key of the opt-in runtime kitRuntimes has derived
+
+// An app that an `up --runtime` of a later iOS filed is refused by a launch on the default one, by its name as by its folder, with the
+// words of the install, before anything starts.
+func TestAnAppOfALaterIOSRunsOnlyThere(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args string
+		boot bool
+	}{
+		{`{"target":"New","runtime":"99.0"}`, true},
+		{`{"target":"New"}`, false},
+		{`{"target":"New.app","runtime":"26.5"}`, false},
+		{`{"target":"Old"}`, true},
+		{`{"target":"Old","runtime":"99.0"}`, true},
+		{`{"target":"new thing"}`, true},   // a loose name is the launch's to read
+		{`{"target":"Preferences"}`, true}, // iOS's own app, whatever is filed under the name
+		{`{"target":"Safari"}`, true},
+		{`{"target":"Safari.app"}`, false}, // the filed one
+	} {
+		store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"New": {}, "Old": {}, "Preferences": {}, "Safari": {}},
+			needs: map[string]string{"New": later, "Preferences": later, "Safari": later}}
+		boot := &specRecorder{}
+		var out strings.Builder
+		up := &Up{Runtime: boot, Add: (&addHarness{store: store}).handler(), Reads: Reads{Runtimes: kitRuntimes, Types: kitTypes}}
+		if _, err := up.Handle(t.Context(), requiresUp(t, tc.args, &out)); err != nil {
+			t.Fatal(err)
+		}
+		if (boot.spec != nil) != tc.boot {
+			t.Fatalf("%s: booted %v: %s", tc.args, boot.spec != nil, out.String())
+		}
+		for _, said := range []string{" needs " + later, "it is too new", " --runtime " + later} {
+			if !tc.boot && !strings.Contains(out.String(), said) {
+				t.Fatalf("%s: no %q in %s", tc.args, said, out.String())
+			}
+		}
+	}
+}
+
+// The folder a launch sends is measured against the runtime of that launch, also when the same build is filed already.
+func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
+	key := later
+	for name, tc := range map[string]struct { //nolint:govet // a test table
+		spec    ports.BootSpec
+		filed   bool
+		refused bool
+	}{
+		"new, on the runtime asked":             {ports.BootSpec{Runtime: &key}, false, false},
+		"new, on the default":                   {ports.BootSpec{}, false, false}, // the install itself refuses it (adapters/appstore)
+		"filed already, on the runtime asked":   {ports.BootSpec{Runtime: &key}, true, false},
+		"filed already, on the default runtime": {ports.BootSpec{}, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeStore{needs: map[string]string{"Probe": later}}
+			let := false
+			if tc.filed {
+				store.same = map[string]*ports.AppAdded{"Probe": {Path: "/state/apps/Probe.app", Release: func() { let = true }}}
+			}
+			h := &addHarness{store: store}
+			c, _ := folderCall(t, 1<<20)
+			filed, failed := h.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &tc.spec, "/x/Probe.app", "")
+			if (failed != nil) != tc.refused || (filed == nil) != tc.refused {
+				t.Fatalf("%+v %+v", filed, failed)
+			}
+			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "frostline up Probe --runtime "+later) {
+				t.Fatalf("%+v", failed)
+			}
+			if let != (tc.filed && tc.refused) {
+				t.Fatalf("let go of the filed build: %v", let)
+			}
+			if tc.filed {
+				return
+			}
+			if store.plan == nil || store.plan.Runtime != deref(tc.spec.Runtime) || store.plan.Source != "/x/Probe.app" {
+				t.Fatalf("installed with %+v", store.plan)
+			}
+			// the LaunchServices prep starts the app on the default runtime: only for one that was brought there
+			if want := tc.spec.Runtime == nil; (len(h.warmed) == 1) != want {
+				t.Fatalf("prepared %+v", h.warmed)
+			}
+		})
+	}
+}
+
+// A relaunch brings its app to the runtime the device runs.
+func TestARelaunchIsForTheRuntimeOfItsDevice(t *testing.T) {
+	t.Parallel()
+	for doc, want := range map[string]string{
+		`{"id":"s1","variant":"lean+webgl+runtime.` + later + `"}`: later,
+		`{"id":"s1","variant":"lean+webgl"}`:                       "",
+		`{"id":"s1"}`:                                              "",
+		`{`:                                                        "",
+		"":                                                         "",
+	} {
+		h := &Relaunch{Down: &Down{Sessions: appRecord{doc: doc}}}
+		if got := deref(h.runningOn(t.Context(), "")); got != want {
+			t.Fatalf("%s: %q, want %q", doc, got, want)
+		}
+	}
+	if got := (&Relaunch{}).runningOn(t.Context(), "a"); got != nil {
+		t.Fatalf("without sessions: %q", *got)
+	}
+}
+
+// A device that starts again starts the copy it ran: what an `up --runtime` of a later iOS filed under its name since does not stop it.
+func TestAnOwnBuildIsNotMeasuredByWhatHasItsName(t *testing.T) {
+	store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"Runner": {}}, needs: map[string]string{"Runner": later}}
+	boot := &specRecorder{}
+	var out strings.Builder
+	up := &Up{Runtime: boot, Add: (&addHarness{store: store}).handler(), Reads: Reads{Runtimes: kitRuntimes, Types: kitTypes}}
+	if _, err := up.Handle(startingOwn(t.Context(), &mine), requiresUp(t, `{"target":"Runner"}`, &out)); err != nil || boot.spec == nil ||
+		boot.spec.AppCopy != mine.Copy {
+		t.Fatalf("%v, booted %+v: %s", err, boot.spec, out.String())
+	}
+}
+
+// A device that is up is not given an app that needs a later iOS than it runs: the app on it goes on, and the refusal says how the other one
+// is started. What nobody can measure by its name is left to the launch.
+func TestARelaunchRefusesABuildForALaterIOS(t *testing.T) {
+	const other = "Runner needs " + later + "."
+	for name, tc := range map[string]struct {
+		args, device, variant, next string
+	}{
+		"on the default iOS":    {args: `{"app":"Runner"}`, device: "mia-1", next: "frostline --device mia-1 down, then frostline --device mia-1 up Runner --runtime " + later},
+		"as a bundle's name":    {args: `{"app":"Runner.app"}`, variant: "+device", next: "frostline down, then frostline up Runner --runtime " + later},
+		"on the iOS it needs":   {args: `{"app":"Runner"}`, variant: "+device+runtime." + later},
+		"the app that runs":     {args: `{}`},
+		"another app":           {args: `{"app":"Probe"}`},
+		"a name nobody filed":   {args: `{"app":"run"}`},
+		"the path of an app":    {args: `{"app":"/state/apps/Runner.app"}`},
+		"one of iOS's own":      {args: `{"app":"settings"}`},
+		"up to the same iOS":    {args: `{"app":"Runner"}`, variant: "+runtime." + later, device: "mia-1"},
+		"out of the registry":   {args: `{"app":"../Runner"}`},
+		"without a name at all": {args: `{"app":""}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"Runner": {}, "Probe": {}}, needs: map[string]string{"Runner": later, "settings": later}}
+			given := 0
+			runtime := &fake.Runtime{RelaunchFn: func(ports.RunAs, *ports.RelaunchSpec) (ports.Report, error) {
+				given++
+				return fake.ReportOf(`{"ok":true,"session":"s1","device":"d1","state":"ready"}`), nil
+			}}
+			h := &Relaunch{Runtime: runtime, Add: (&addHarness{store: store}).handler(), Down: &Down{Sessions: appRecord{doc: `{"id":"s1","variant":"lean` + tc.variant + `"}`}}}
+			c := &service.Request{Output: wire.OutputJSON, Stdout: io.Discard, Stderr: io.Discard, Args: folderArgs(t, "relaunch", tc.args), Device: wire.DeviceID(tc.device)}
+			reply, err := h.Handle(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.next == "" {
+				if reply.Err != nil || given != 1 {
+					t.Fatalf("%+v, given %d times", reply.Err, given)
+				}
+				return
+			}
+			if reply.Err == nil || given != 0 {
+				t.Fatalf("%+v, given %d times", reply.Err, given)
+			}
+			if f := service.FailureOf("relaunch", reply.Err); f.Message != other || f.Next != tc.next || f.Class != service.ClassUsage {
+				t.Fatalf("%+v", f)
+			}
+		})
+	}
+	if f := (*Add)(nil).runsThere("Runner", "", "frostline up "); f != nil {
+		t.Fatalf("without a registry: %+v", f)
+	}
+}
+
+// The folder that `relaunch --app` brings is filed for the runtime its device runs.
+func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
+	store := &oneName{fakeStore: &fakeStore{}}
+	add := (&addHarness{store: store.fakeStore}).handler()
+	add.Store = store
+	launches := 0
+	runtime := &fake.Runtime{RelaunchFn: func(_ ports.RunAs, spec *ports.RelaunchSpec) (ports.Report, error) {
+		launches++
+		if store.plan == nil || store.plan.Runtime != later {
+			t.Errorf("filed with %+v", store.plan)
+		}
+		if refused := store.copies(spec.AppBuild); refused != nil {
+			return nil, refused
+		}
+		return fake.ReportOf(`{"ok":true,"session":"s1","device":"d1","state":"ready"}`), nil
+	}}
+	c, out := folderCall(t, 4<<20)
+	c.Args = folderArgs(t, "relaunch", `{"app":"/x/Probe.app"}`)
+	h := &Relaunch{Runtime: runtime, Add: add, Down: &Down{Sessions: appRecord{doc: `{"id":"s1","variant":"lean+runtime.` + later + `"}`}}}
+	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || launches != 1 {
+		t.Fatalf("%+v %v after %d launches: %s", reply, err, launches, out)
 	}
 }

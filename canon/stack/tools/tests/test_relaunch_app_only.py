@@ -444,14 +444,11 @@ class RelaunchReplacesTheApp(TRI.RelaunchCase):
     def test_the_first_ui_hands_over_the_new_apps_context(self) -> None:
         """an input sent with the old app's says ok and is lost"""
         SSF.put(self.d, dict(self.record(), context=11))
-        first = "        return False\n\n    def interval"
-        self.assertIn(first, TRI.CHILD)
-        seen = first.replace("False", "setattr(self, 'first_ui', time.time()) or True")
-        with mock.patch.object(TRI, "CHILD", TRI.CHILD.replace(first, seen)):
-            child = self.start("--until", "first-ui")
-            self.taken(child)
-            self.replace()
-            out, err = child.communicate(timeout=30)
+        child = self.start("--until", "first-ui")
+        self.taken(child)
+        self.replace()
+        (self.d / "first-ui").write_text("")
+        out, err = child.communicate(timeout=30)
         self.assertEqual(child.returncode, 0, (out, err))
         self.assertIsNone(self.record()["context"])
 

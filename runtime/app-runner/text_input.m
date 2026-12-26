@@ -325,6 +325,7 @@ static NSArray *tree_last_webviews;       /* L4-0109: the latest tree read's vis
 static BOOL tree_extended(void) { return ax_runtime && [ax_runtime[@"enabled"] boolValue]; }
 
 #include "ax_saved_switch.h"
+#include "ax_drawn_notes.h"
 static void ax_runtime_switch_on(void);
 
 /* Off for this app process whatever the device saved, where run.py writes it off (FROSTLINE_AX_START_OFF=1, accessibility_seed): a UI
@@ -437,6 +438,7 @@ static BOOL ax_runtime_lazy_tree(NSString *argument) {
             @try { initialize(); } @catch (NSException *exception) { ax_runtime[@"lazy_initialize_exception"] = exception.name ?: @"?"; }
         }
     }
+    ax_drawn_notes_install();
     ax_runtime[@"lazy_ms"] = @(round(ms_since(t0) * 10.0) / 10.0);
     ax_runtime[@"lazy_trigger"] = [argument isEqualToString:@"after-first-frame"] ? @"after-first-frame" : @"tree-read";
     fprintf(stderr, "frostline-ax runtime lazy bundles=%d ms=%.1f trigger=%s\n", [ax_runtime[@"lazy_bundles"] boolValue], ms_since(t0),
@@ -4049,10 +4051,9 @@ static void pasteboard_write(NSMutableDictionary *result, NSString *argument) {
  * own motion event: subtype shake, shake state 1 then 0, each sent with -sendEvent: (motionBegan, then motionEnded, down the
  * responder chain to the key window, where RN's dev menu and shake-to-report SDKs listen). MEASURED lab 7: with text typed in a
  * field it raised UIKit's own "Undo Typing" alert. */
-#if !FROSTLINE_HOSTED_TREE
-/* device motion (linux-ui-observer/motion_sim.m, linked into the same observer): the host's sensor sample, rest or status */
+#include "../linux-ui-observer/fl_app_name.h"
+/* device motion (linux-ui-observer/motion_sim.m, linked into the same library): the host's sensor sample, rest or status */
 void fl_motion_command(NSString *argument, NSMutableDictionary *result);
-#endif
 
 static void shake(NSMutableDictionary *result) {
     UIApplication *app = UIApplication.sharedApplication;
@@ -4260,7 +4261,6 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
             write_result(n, result);
             return;
         }
-#if !FROSTLINE_HOSTED_TREE
         if ([verb isEqualToString:@"sensor-motion"]) {   /* steal-shims: frostline device motion */
             fl_motion_command(argument, result);
             result[@"run_ms"] = @(ms_since(start));
@@ -4271,8 +4271,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
         if ([verb isEqualToString:@"sensor-camera"]) {   /* steal-shims: frostline device camera (runtime/linux-camera, dlopened at the first) */
             static void (*camera)(NSString *, NSMutableDictionary *);
             static BOOL tried;
-            const char *bundle = getenv("LINUX_UI_OBSERVER_BUNDLE");
-            if (!bundle || !*bundle || !strncmp(bundle, "com.apple.", 10)) {   /* Apple's apps keep their own: the library is not loaded */
+            if (!fl_app_is_theirs()) {   /* Apple's apps keep their own: the library is not loaded */
                 result[@"status"] = @"ok";
                 result[@"off"] = @"apple-app";
             } else if (!tried) {
@@ -4291,6 +4290,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
             write_result(n, result);
             return;
         }
+#if !FROSTLINE_HOSTED_TREE
         if ([verb isEqualToString:@"motion"]) {   /* lab 4 L4-0196: the per-frame layer export (motion_into) */
             motion_into(result, argument);
             result[@"run_ms"] = @(ms_since(start));
@@ -4318,6 +4318,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
         }
         if ([verb isEqualToString:@"tree"]) {
             ax_runtime_lazy_tree(argument);   /* lab 4 L4-0130: the first agent read switches the AX runtime on */
+            ax_drawn_notes_install();   /* where UIKit loaded its bundles in the launch (axrt) */
             /* lab 4 L4-0175: "hash=<key>" (type's check only): secure inputs also report a keyed hash of their text */
             NSRange hk = [argument rangeOfString:@"hash="];
             NSString *key = nil;
