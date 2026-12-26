@@ -9,6 +9,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -19,7 +21,7 @@ import types
 import unittest
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, ClassVar, NoReturn
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -728,6 +730,26 @@ class Programs(unittest.TestCase):
             with self.assertRaises(N.Refused, msg=bad):
                 self.tree(worker, tree_env=bad)
 
+    def test_a_tree_is_told_who_its_account_is(self) -> None:
+        env = N.tree_env(
+            "ana",
+            "/home/ana",
+            {"TMPDIR": "/t"},
+            {"FROSTLINE_NSGUARD": "1", "FROSTLINE_ORIGIN_MNT_NS": "mnt:[1]"},
+        )
+        self.assertEqual(
+            env,
+            {
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C",
+                "HOME": "/home/ana",
+                "USER": "ana",
+                "LOGNAME": "ana",
+                "TMPDIR": "/t",
+                "FROSTLINE_NSGUARD": "1",
+            },
+        )
+
     def test_the_callers_loader_variables_are_dropped(self) -> None:
         env = N.clean_env(
             {
@@ -1339,6 +1361,7 @@ class Server(unittest.TestCase):
         a, b = socket.socketpair()
         t = threading.Thread(target=N.handle, args=(b, root_socket), daemon=True)
         t.start()
+        a.settimeout(10)  # a service that says nothing is a failure, not a wait
         proto.send_frame(a, req)
         reply, _ = proto.recv_frame(a)
         t.join(5)
@@ -1366,6 +1389,60 @@ class Server(unittest.TestCase):
         os.close(r)
         os.close(w)
         self.assertFalse(reply["ok"])
+
+    def failing(
+        self, error: Exception, before: Callable[[], object] = str
+    ) -> contextlib.AbstractContextManager[object]:
+        """hello fails with ERROR, once BEFORE has run"""
+
+        def handler(*_: object) -> NoReturn:
+            before()
+            raise error
+
+        hello = types.SimpleNamespace(handler=handler, who=lambda _: True, fds=False)
+        return mock.patch.dict(N.OPS, {"hello": hello})
+
+    def test_a_system_error_of_the_operation_is_said_to_the_caller_and_the_journal(
+        self,
+    ) -> None:
+        for error in (
+            FileNotFoundError(errno.ENOENT, "gone", "/run/slot.new"),
+            BlockingIOError(errno.EAGAIN, "no process"),
+            BrokenPipeError(errno.EPIPE, "a pipe of its own"),
+            KeyError(),
+        ):
+            with (
+                self.failing(error),
+                contextlib.redirect_stderr(io.StringIO()) as journal,
+            ):
+                reply = self.talk({"v": 1, "op": "hello"})
+            self.assertEqual(
+                reply,
+                {
+                    "ok": False,
+                    "code": "internal",
+                    "err": "internal error (journalctl -u frostline-nsd)",
+                },
+            )  # and no path: it may be another member's
+            self.assertIn(
+                f"worker error in hello: {type(error).__name__}: {error}",
+                journal.getvalue(),
+            )
+
+    def test_a_connection_that_ended_is_no_error_of_the_service(self) -> None:
+        for error in (
+            BrokenPipeError(errno.EPIPE, "closed"),
+            FileNotFoundError(errno.ENOENT, "gone", "/proc/1/ns/mnt"),
+        ):
+            a, b = socket.socketpair()
+            self.addCleanup(b.close)
+            proto.send_frame(a, {"v": 1, "op": "hello"})
+            with (
+                self.failing(error, a.close),
+                contextlib.redirect_stderr(io.StringIO()) as journal,
+            ):
+                N.handle(b)
+            self.assertEqual(journal.getvalue(), "", error)
 
     @unittest.skipIf(os.getuid() == 0, "the caller here must not be root")
     def test_root_operations_are_refused_on_the_shared_socket_and_to_non_root(
@@ -1784,11 +1861,14 @@ class TreeProc(unittest.TestCase):
     def test_the_tree_mounts_its_own_proc_first(self) -> None:
         order: list[str] = []
         uid, home = 1000, "/home/someone"
-        required = [f"/run/user/{uid}", N.proto.RUN_DIR]
         ng = mock.Mock()
         ng.landlock_abi.return_value = N.LANDLOCK_SCOPES_ABI
         ng.MANDATORY_STATE_HIDES = ()
-        ng.hide.side_effect = lambda *a: order.append("hide") or list(required)
+        ng.hide.side_effect = lambda *a: order.append("hide") or []
+
+        def shown(of: int) -> list[str]:
+            order.append(f"shown {of}")
+            return ["/run", "/dev"]
 
         def mount(
             src: str,
@@ -1802,15 +1882,21 @@ class TreeProc(unittest.TestCase):
         with (
             mock.patch.object(N, "ng", ng),
             mock.patch.object(N, "mount", mount),
-            mock.patch.object(N, "hide_group_access", return_value=[]),
-            mock.patch.object(N, "mount_private_ptys"),
+            mock.patch.object(N, "show_tree_places", shown),
+            mock.patch.object(N, "hide_dirs", return_value=["/var/lib/incus"]),
+            mock.patch.object(
+                N, "mount_private_ptys", lambda: order.append("terminals")
+            ),
             mock.patch.object(N, "set_ro_recursive"),
             mock.patch.object(N, "mountinfo_rows", return_value=[(home, "", "", "")]),
             mock.patch.object(N.os, "unshare"),
             mock.patch.object(N.os, "makedirs") as made,
             mock.patch.object(N.os.path, "isdir", return_value=False),
         ):
-            N.prepare_tree(uid, home, [("dir", ("dn-abcdefgh",))])
+            hidden = N.prepare_tree(uid, home, [("dir", ("dn-abcdefgh",))])
+        self.assertEqual(hidden, [N.STATE_TARGET, "/run", "/dev", "/var/lib/incus"])
+        # in the tree's own mount namespace (hide makes it), before the tree's own terminals are mounted on the covered /dev
+        self.assertEqual(order[2:], [f"shown {uid}", "terminals"])
         self.assertEqual(
             [c.args[0] for c in made.call_args_list],
             [os.path.join(N.STATE_TARGET, *p) for p in N.PROTECTED_PER_DEVICE],
@@ -1899,6 +1985,521 @@ class TreeProc(unittest.TestCase):
                 self.assertIn("Linux 6.12", str(refused.exception))
                 ng.isolate.assert_not_called()
                 unshare.assert_not_called()
+
+
+def _names(top: str) -> list[str]:
+    """every name below `top`: a folder ends in /, a link shows its target"""
+    out = []
+    for here, dirs, files in os.walk(top):
+        for name in dirs + files:
+            path = os.path.join(here, name)
+            shown = os.path.relpath(path, top)
+            if os.path.islink(path):
+                shown += " -> " + os.readlink(path)
+            out.append(shown + ("/" if name in dirs and " -> " not in shown else ""))
+    return sorted(out)
+
+
+class TreePlaces(unittest.TestCase):
+    """A device tree sees a short list of the machine's /run and /dev, never the places themselves. The mounts are real."""
+
+    # The whole list, written out: an entry taken out of frostline_nsd's tables, or one more let in, fails here. Whoever changes it
+    # says in the table why a device needs the entry.
+    DEV: ClassVar[list[str]] = [
+        "fd -> /proc/self/fd",
+        "mqueue/",
+        "null",
+        "ptmx -> pts/ptmx",
+        "pts/",
+        "random",
+        "shm/",
+        "stderr -> /proc/self/fd/2",
+        "stdin -> /proc/self/fd/0",
+        "stdout -> /proc/self/fd/1",
+        "urandom",
+        "zero",
+    ]
+
+    def test_the_machines_run_and_dev_are_the_short_list_and_no_more(self) -> None:
+        has = [d + "/" for d in ("mqueue", "pts", "shm") if os.path.isdir("/dev/" + d)]
+
+        def body() -> dict[str, object]:
+            covered = N.show_tree_places(1234)
+            errors = []
+            for place in ("/run", "/dev"):
+                try:
+                    Path(place, "made").touch()
+                except OSError as e:
+                    errors.append(e.errno)
+            with open("/dev/null", "w") as null, open("/dev/urandom", "rb") as random:
+                null.write("x")
+                got = len(random.read(16))
+            inside = N.ng.inside(1234)
+            return {
+                "covered": covered,
+                "run": _names("/run"),
+                "dev": _names("/dev"),
+                "errors": errors,
+                "random": got,
+                "inside": inside,
+            }
+
+        with (
+            mock.patch.object(N, "RESOLVER", "/etc/passwd"),
+            mock.patch.dict(os.environ, {N.ng.MARK: "1"}),
+        ):
+            got = _in_own_namespace(body)
+        self.assertEqual(
+            got,
+            {
+                "covered": ["/run", "/dev"],
+                "run": ["user/", "user/1234/"],
+                "dev": [e for e in self.DEV if not e.endswith("/") or e in has],
+                "errors": [errno.EROFS, errno.EROFS],
+                "random": 16,
+                "inside": True,
+            },
+        )
+
+    def test_what_is_made_after_the_device_started_is_not_seen(self) -> None:
+        """The place is shared with the machine, as /run is; a socket and a mount are made in it after the cover."""
+
+        def body() -> dict[str, object]:
+            with tempfile.TemporaryDirectory() as place:
+                N.mount("machine", place, "tmpfs", 0)
+                N.mount("none", place, None, N.MS_SHARED)
+                before, later = (socket.socket(socket.AF_UNIX) for _ in range(2))
+                before.bind(place + "/before.sock")
+                before.listen()
+                Path(place, "servers").write_text("one")
+                ready, made = os.pipe(), os.pipe()
+                r, w = os.pipe()
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        os.unshare(os.CLONE_NEWNS)
+                        N.mount("none", "/", None, N.MS_REC | N.MS_SLAVE)
+                        N.show_only(place, [("file", "servers", place + "/servers")])
+                        os.write(ready[1], b"x")
+                        os.read(made[0], 1)
+                        with socket.socket(socket.AF_UNIX) as asks:
+                            tried = [
+                                asks.connect_ex(f"{place}/{n}.sock")
+                                for n in ("before", "later")
+                            ]
+                        os.write(
+                            w,
+                            json.dumps(
+                                {"sees": _names(place), "tried": tried}
+                            ).encode(),
+                        )
+                    finally:
+                        os._exit(0)
+                os.close(w)
+                os.close(ready[1])
+                os.read(ready[0], 1)
+                later.bind(place + "/later.sock")
+                later.listen()
+                os.mkdir(place + "/mounted")
+                N.mount("later", place + "/mounted", "tmpfs", 0)
+                os.write(made[1], b"x")
+                with os.fdopen(r) as f:
+                    device = json.loads(f.read() or "null")
+                os.waitpid(pid, 0)
+                machine = _names(place)
+                before.close()
+                later.close()
+                for m in (place + "/mounted", place):
+                    N._libc.umount2(m.encode(), N.MNT_DETACH)
+                return {"device": device, "machine": machine}
+
+        self.assertEqual(
+            _in_own_namespace(body),
+            {
+                "device": {
+                    "sees": ["servers"],
+                    "tried": [errno.ENOENT, errno.ENOENT],
+                },
+                "machine": ["before.sock", "later.sock", "mounted/", "servers"],
+            },
+        )
+
+    def test_an_entry_that_is_no_file_or_node_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            sock = os.path.join(d, "s")
+            with socket.socket(socket.AF_UNIX) as s:
+                s.bind(sock)
+            os.symlink("/etc/passwd", os.path.join(d, "link"))
+            with mock.patch.object(N, "mount") as mounted:
+                for kind, source in (
+                    ("file", sock),
+                    ("node", sock),
+                    ("file", os.path.join(d, "link")),
+                    ("node", "/etc/passwd"),
+                    ("file", "/dev/null"),
+                ):
+                    with self.subTest(kind=kind, source=source):
+                        with self.assertRaises(N.Refused) as refused:
+                            N.show_only(d, [(kind, "x", source)])
+                        self.assertIn(source, str(refused.exception))
+                with self.assertRaises(FileNotFoundError):
+                    N.show_only(d, [("node", "x", os.path.join(d, "none"))])
+                mounted.assert_not_called()  # nothing is covered before every source is known to be good
+
+    def test_the_resolver_file_is_shown_where_the_machine_keeps_it(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            run, etc = os.path.join(d, "run"), os.path.join(d, "etc")
+            for folder in (run + "/systemd/resolve", run + "/other", etc):
+                os.makedirs(folder)
+            os.symlink(run, d + "/varrun")
+            stub = run + "/systemd/resolve/stub-resolv.conf"
+            Path(stub).write_text("nameserver 192.0.2.1")
+            shown = ("file", "systemd/resolve/stub-resolv.conf", stub)
+            cases: dict[str, tuple[str | None, list[tuple[str, str, str]], str]] = {
+                "a link into /run": (stub, [shown], ""),
+                "a relative link": (
+                    "../run/systemd/resolve/stub-resolv.conf",
+                    [shown],
+                    "",
+                ),
+                "by /var/run": (
+                    d + "/varrun/systemd/resolve/stub-resolv.conf",
+                    [shown],
+                    "",
+                ),
+                "a link to a link": (
+                    run + "/other/resolv.conf",
+                    [
+                        (
+                            "link",
+                            "other/resolv.conf",
+                            "../systemd/resolve/stub-resolv.conf",
+                        ),
+                        shown,
+                    ],
+                    "",
+                ),
+                "an ordinary file": (None, [], ""),
+                "a file elsewhere": ("/etc/passwd", [], ""),
+                "no such file": (run + "/none", [], run + "/none, which is no file"),
+                "a socket": (run + "/s", [], run + "/s, which is no file"),
+                "in a circle": ("resolv.conf", [], "which is no file"),
+            }
+            os.symlink(
+                "../systemd/resolve/stub-resolv.conf", run + "/other/resolv.conf"
+            )
+            with socket.socket(socket.AF_UNIX) as s:
+                s.bind(run + "/s")
+            for name, (target, want, said) in cases.items():
+                path = etc + "/resolv.conf"
+                Path(path).unlink(missing_ok=True)
+                if target is None:
+                    Path(path).write_text("nameserver 192.0.2.1")
+                else:
+                    os.symlink(target, path)
+                with (
+                    self.subTest(name),
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    self.assertEqual(N.run_entries(path, run), want)
+                    self.assertIn(said, err.getvalue())
+                    self.assertEqual(bool(said), bool(err.getvalue()))
+
+    def test_a_machine_without_systemds_run_folder_starts_a_tree(self) -> None:
+        """A plain container: nothing in /run, /etc/resolv.conf an ordinary file. Nothing of /run is needed to cover it."""
+
+        def body() -> list[str]:
+            N.mount("bare", "/run", "tmpfs", 0)
+            N.show_tree_places(1234)
+            return _names("/run")
+
+        with mock.patch.object(N, "RESOLVER", "/etc/passwd"):
+            self.assertEqual(_in_own_namespace(body), ["user/", "user/1234/"])
+
+    def test_a_device_reads_the_resolver_file_and_nothing_beside_it(self) -> None:
+        def body() -> dict[str, object]:
+            N.mount("machine", "/run", "tmpfs", 0)
+            os.makedirs("/run/systemd/resolve")
+            stub = Path("/run/systemd/resolve/stub-resolv.conf")
+            stub.write_text("nameserver 192.0.2.1")
+            with (
+                socket.socket(socket.AF_UNIX) as s,
+                tempfile.TemporaryDirectory() as etc,
+            ):
+                s.bind("/run/systemd/resolve/io.systemd.Resolve")
+                link = os.path.join(etc, "resolv.conf")
+                os.symlink("/run/systemd/resolve/stub-resolv.conf", link)
+                with mock.patch.object(N, "RESOLVER", link):
+                    N.show_tree_places(1234)
+                try:
+                    stub.write_text("x")
+                    wrote: object = True
+                except OSError as e:
+                    wrote = e.errno
+                return {
+                    "run": _names("/run"),
+                    "reads": Path(link).read_text(),
+                    "wrote": wrote,
+                }
+
+        self.assertEqual(
+            _in_own_namespace(body),
+            {
+                "run": [
+                    "systemd/",
+                    "systemd/resolve/",
+                    "systemd/resolve/stub-resolv.conf",
+                    "user/",
+                    "user/1234/",
+                ],
+                "reads": "nameserver 192.0.2.1",
+                "wrote": errno.EROFS,
+            },
+        )
+
+    def test_new_dns_servers_of_the_machine_reach_a_device_that_is_up(self) -> None:
+        """The machine puts a new file in place of the old one; the device, in a mount namespace of its own, reads the new one by the same
+        name, sees nothing else and cannot write it."""
+
+        def body() -> dict[str, object]:
+            N.mount("machine", "/run", "tmpfs", 0)
+            N.mount("none", "/run", None, N.MS_SHARED)
+            os.makedirs("/run/systemd/resolve")
+            stub = Path("/run/systemd/resolve/stub-resolv.conf")
+            stub.write_text("one")
+            with tempfile.TemporaryDirectory() as etc:
+                link = os.path.join(etc, "resolv.conf")
+                os.symlink("/run/systemd/resolve/stub-resolv.conf", link)
+                with mock.patch.object(N, "RESOLVER", link):
+                    N.follow_resolver()  # a tick before the first device: nothing to follow
+                    due = [os.path.exists(N.RESOLVER_COPY), N.resolver_moved()]
+                    N.follow_resolver(starting=True)
+                    (r, w), (asked, ask) = os.pipe(), os.pipe()
+                    pid = os.fork()
+                    if pid == 0:
+                        try:
+                            os.unshare(os.CLONE_NEWNS)
+                            N.mount("none", "/", None, N.MS_REC | N.MS_SLAVE)
+                            N.show_tree_places(1234)
+                            reads = [Path(link).read_text()]
+                            os.write(w, b".")
+                            os.read(asked, 1)
+                            reads.append(Path(link).read_text())
+                            try:
+                                Path(link).write_text("x")
+                                wrote: object = True
+                            except OSError as e:
+                                wrote = e.errno
+                            seen = {
+                                "run": _names("/run"),
+                                "reads": reads,
+                                "wrote": wrote,
+                            }
+                            os.write(w, json.dumps(seen).encode())
+                        finally:
+                            os._exit(0)
+                    os.close(w)
+                    os.read(r, 1)
+                    due.append(N.resolver_moved())
+                    new = Path("/run/systemd/resolve/new")
+                    new.write_text("two")
+                    new.replace(stub)
+                    due.append(N.resolver_moved())
+                    N.follow_resolver()
+                    due.append(N.resolver_moved())
+                    os.write(ask, b".")
+                    with os.fdopen(r) as f:
+                        device = json.loads(f.read() or "null")
+                    os.waitpid(pid, 0)
+                    kept = os.stat(N.RESOLVER_COPY).st_ino
+                    N.follow_resolver()  # nothing new
+                    stub.unlink()  # gone for a moment
+                    N.follow_resolver()
+                    copy = os.stat(N.RESOLVER_COPY)
+                    return {
+                        "device": device,
+                        "due": due,
+                        "kept": copy.st_ino == kept,
+                        "mode": copy.st_mode & 0o777,
+                        "folder": os.listdir(os.path.dirname(N.RESOLVER_COPY)),
+                    }
+
+        self.assertEqual(
+            _in_own_namespace(body),
+            {
+                "device": {
+                    "run": [
+                        "frostline-resolver/",
+                        "frostline-resolver/resolv.conf",
+                        "systemd/",
+                        "systemd/resolve/",
+                        "systemd/resolve/stub-resolv.conf -> ../../frostline-resolver/resolv.conf",
+                        "user/",
+                        "user/1234/",
+                    ],
+                    "reads": ["one", "two"],
+                    "wrote": errno.EROFS,
+                },
+                "due": [False, False, False, True, False],
+                "kept": True,
+                "mode": 0o644,
+                "folder": ["resolv.conf"],
+            },
+        )
+
+    def resolver(self, text: str) -> Path:
+        """the machine's resolver file and the copy, in a folder of the test's"""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, path in (("RESOLVER", "machine"), ("RESOLVER_COPY", "copy/conf")):
+            patch = mock.patch.object(N, name, os.path.join(d, path))
+            patch.start()
+            self.addCleanup(patch.stop)
+        Path(N.RESOLVER).write_text(text)
+        return Path(N.RESOLVER_COPY)
+
+    def test_a_resolver_file_that_is_being_written_is_not_taken(self) -> None:
+        copy = self.resolver("nameserver 192.0.2.1\n")
+        N.follow_resolver(starting=True)
+        for half in ("", "nameserver 198.51.100.7"):
+            with self.subTest(half):
+                Path(N.RESOLVER).write_text(half)
+
+                def go_on(seconds: float) -> None:
+                    Path(N.RESOLVER).write_text("nameserver 198.51.100.77\n")
+
+                with mock.patch.object(N.time, "sleep", side_effect=go_on):
+                    N.follow_resolver()
+                    self.assertEqual(copy.read_text(), "nameserver 192.0.2.1\n")
+                    self.assertTrue(N.resolver_moved(), "the next tick takes it")
+        Path(N.RESOLVER).write_text("")
+        with mock.patch.object(N.time, "sleep", side_effect=go_on):
+            N.follow_resolver(starting=True)  # a start looks again
+        self.assertEqual(copy.read_text(), "nameserver 198.51.100.77\n")
+        Path(N.RESOLVER).write_text("# no servers\n")  # a machine that went offline
+        N.follow_resolver()
+        self.assertEqual(copy.read_text(), "# no servers\n")
+
+    def test_a_tick_is_due_for_the_resolver_file_alone(self) -> None:
+        """A machine without nftables, with nothing else to look after: new DNS servers reach its devices too."""
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(N, "forwards_guarded", return_value=False),
+            mock.patch.object(N.ARB, "limits_due", return_value=False),
+            mock.patch.object(N.ARB, "pressure_due", return_value=False),
+            mock.patch.object(N.ARB, "BUILD_LEASE", os.path.join(d, "lease")),
+            mock.patch.object(N.ARB, "TEAM_SYNC_DUE", os.path.join(d, "sync")),
+        ):
+            self.resolver("nameserver 192.0.2.1\n")
+            N.follow_resolver(starting=True)
+            self.assertFalse(N.tick_due())
+            Path(N.RESOLVER).write_text("nameserver 192.0.2.2\n")
+            self.assertTrue(N.tick_due())
+
+    def test_a_copy_that_cannot_be_renewed_stays_and_leaves_nothing(self) -> None:
+        copy = self.resolver("one")
+        N.follow_resolver(starting=True)
+        Path(N.RESOLVER).write_text("two")
+        for name in ("replace", "fchmod"):
+            with (
+                mock.patch.object(N.os, name, side_effect=OSError(errno.ENOSPC, "x")),
+                self.assertRaises(OSError),
+            ):
+                N.follow_resolver()
+            self.assertEqual(copy.read_text(), "one")
+            self.assertEqual(os.listdir(copy.parent), ["conf"])
+
+    def test_the_resolver_file_is_followed_at_each_start_and_on_every_tick(
+        self,
+    ) -> None:
+        source = Path(N.__file__).read_text()
+        spawn = source[source.index("def op_spawn(") :]
+        self.assertLess(
+            spawn.index("            follow_resolver(starting=True)"),
+            spawn.index("pid = os.fork()"),
+        )
+        with (
+            mock.patch.object(N, "guard_forwards"),
+            mock.patch.object(N, "follow_resolver") as follow,
+            mock.patch.object(N.ARB, "reconcile"),
+            mock.patch.object(N.ARB, "pressure_due", return_value=False),
+        ):
+            N.tick_work()
+        follow.assert_called_once_with()
+
+    def test_a_daemons_folder_under_var_is_hidden_by_its_name(self) -> None:
+        self.assertEqual(
+            [os.path.join(base, *parts) for base, parts in N.HIDDEN_DIRS],
+            ["/var/snap/lxd/common/lxd", "/var/lib/lxd", "/var/lib/incus"],
+        )
+
+        def body() -> dict[str, object]:
+            with tempfile.TemporaryDirectory() as d:
+                for name in ("incus", "other"):
+                    os.mkdir(os.path.join(d, name))
+                    Path(d, name, "unix.socket").touch()
+                hidden = ((d, ("incus",)), (d, ("absent",)))
+                with mock.patch.object(N, "HIDDEN_DIRS", hidden):
+                    covered = N.hide_dirs(N.ng)
+                sees = _names(d)
+                N._libc.umount2(os.path.join(d, "incus").encode(), N.MNT_DETACH)
+                return {
+                    "covered": [os.path.relpath(c, d) for c in covered],
+                    "sees": sees,
+                }
+
+        self.assertEqual(
+            _in_own_namespace(body),
+            {"covered": ["incus"], "sees": ["incus/", "other/", "other/unix.socket"]},
+        )
+
+    def test_a_tree_whose_home_folder_is_not_covered_is_refused(self) -> None:
+        ng = mock.Mock()
+        ng.landlock_abi.return_value = N.LANDLOCK_SCOPES_ABI
+        ng.MANDATORY_STATE_HIDES = ()
+        with (
+            mock.patch.object(N, "ng", ng),
+            mock.patch.object(N, "mount"),
+            mock.patch.object(N, "mount_tree_proc"),
+            mock.patch.object(N, "show_tree_places", return_value=[]),
+            mock.patch.object(N, "hide_dirs", return_value=[]),
+            mock.patch.object(N, "mount_private_ptys"),
+            mock.patch.object(N, "set_ro_recursive"),
+            mock.patch.object(N, "mountinfo_rows", return_value=[("/", "", "", "")]),
+            mock.patch.object(N.os, "unshare"),
+            mock.patch.object(N.os, "makedirs"),
+        ):
+            with self.assertRaises(N.Refused) as refused:
+                N.prepare_tree(1000, "/home/someone", [])
+            self.assertIn("/home/someone is not covered", str(refused.exception))
+            ng.isolate.assert_not_called()
+
+    def test_every_way_to_a_device_goes_through_the_one_cover(self) -> None:
+        """An ordinary start, a spare, a test's runner, the light and the shared-cache start are launch units of one launcher, and
+        `device spawn` and a headless test join the tree of one. Whoever adds another way to run device code adds it here."""
+        service = (TOOLS / "frostline_nsd.py").read_text()
+        # the kinds of process the service starts, and the one that is a device
+        self.assertEqual(
+            re.findall(r"if kind in \((.+)\):\n        pass", service),
+            ['"core", "enter", "supervise", "tree"'],
+        )
+        self.assertEqual(service.count("os.execve(self.argv[0]"), 1)
+        self.assertEqual(service.count("hidden = prepare_tree("), 1)
+        self.assertIn(
+            '            if self.kind == "tree":\n                hidden = prepare_tree(',
+            service,
+        )
+        self.assertEqual(service.count(" *show_tree_places(uid)"), 1)
+        # who asks for a tree: the launcher's `tree` verb, and one caller of it
+        asks, calls = [], []
+        for folder in (TOOLS, TOOLS.parent / "runner"):
+            for f in sorted(folder.glob("*.py")):
+                text = f.read_text()
+                asks += [f.name] * len(
+                    re.findall(r"through_service\(\s*\"tree\"", text)
+                )
+                calls += [f.name] * len(re.findall(r"LAUNCHER, 'tree'", text))
+        self.assertEqual((asks, calls), (["frostline_launch.py"], ["launch.py"]))
 
 
 class TreeState(unittest.TestCase):
@@ -2425,7 +3026,7 @@ class PoolPolicyFolder(unittest.TestCase):
 
     def test_the_policy_folder_is_the_one_the_core_reads(self) -> None:
         go = (TOOLS.parents[1] / "go/adapters/hostfacts/stoptail_linux.go").read_text()
-        self.assertIn(f'WarmPoolFile     = "{N.POOL_DIR}/warm-pool"', go)
+        self.assertIn(f'WarmPoolFile = "{N.POOL_DIR}/warm-pool"', " ".join(go.split()))
         self.assertNotIn("warm-pool", N.ADMIN_FILES)  # one way: bound, not copied
 
     def view(self, host_has: str | None) -> dict[str, object]:

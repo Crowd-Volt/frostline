@@ -54,11 +54,11 @@ func TestOnlyACutCallAsksWhy(t *testing.T) {
 	client := Client{Ended: func(context.Context) string { return "the disk is full" }}
 	own := errors.New("the output is closed")
 	for _, err := range []error{own, nil} {
-		if got := client.whole(t.Context(), err); !errors.Is(got, err) || Refusal("look", got) != nil {
+		if _, got := client.whole(t.Context(), wire.Exit{}, err, nil); !errors.Is(got, err) || Refusal("look", got) != nil {
 			t.Errorf("%v became %v", err, got)
 		}
 	}
-	if got := client.whole(t.Context(), errCut); !errors.Is(got, errCut) || Refusal("look", got) == nil {
+	if _, got := client.whole(t.Context(), wire.Exit{}, errCut, nil); !errors.Is(got, errCut) || Refusal("look", got) == nil {
 		t.Errorf("a cut call: %v", got)
 	}
 }

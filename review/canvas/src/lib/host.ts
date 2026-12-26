@@ -382,6 +382,9 @@ export class Host {
     // a new stream starts with every picture on
     this.streamId = r.headers.get('X-Frostline-Stream')
     this.picturesSet.clear()
+    // and says first which phones are live, naming no other: a live session that ended while no stream watched it is over
+    for (const s of this.live.values()) s.live = false
+    this.bump()
     // the proof holds while this stream is open; once it ends, whatever listens there next proves itself first
     const ended = this.proof.hold()
     ac.signal.addEventListener('abort', () => this.untile())

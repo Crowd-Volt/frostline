@@ -40,7 +40,7 @@ func Refusal(verb string, err error) *render.ClientError {
 }
 
 // ended is err, with the reason in its place when the core has one.
-func (c Client) ended(ctx context.Context, err error) error {
+func (c *Client) ended(ctx context.Context, err error) error {
 	if c.Ended == nil {
 		return err
 	}
@@ -57,7 +57,7 @@ const failLook = 3 * time.Second
 // sayFailures tells the caller why the core failed while the call waits for it, until stop is called. systemd starts the core again by
 // itself, and one that needs long to fail (a disk so slow that the store does not open in its time) never meets the limit that would
 // end the call. Each reason is said once, on a line of its own.
-func (c Client) sayFailures(ctx context.Context, said io.Writer, every time.Duration) (stop func()) {
+func (c *Client) sayFailures(ctx context.Context, said io.Writer, every time.Duration) (stop func()) {
 	if c.Failed == nil || said == nil {
 		return func() {}
 	}

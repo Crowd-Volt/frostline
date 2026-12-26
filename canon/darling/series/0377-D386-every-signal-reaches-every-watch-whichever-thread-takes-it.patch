@@ -1,0 +1,686 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 15:18:17 +0000
+Subject: [PATCH] fix(libkqueue): every signal reaches every watch,
+ whichever thread takes it (D386)
+
+What: the emulation tells libkqueue of every signal the process takes, in its handler and in sigwait; a watch counts from there,
+and reads the signalfd only for a signal that no thread takes. Two watches on one signal both get it, data is the number of
+signals, a watch no longer blocks the signal in the thread that registered it, and SIGCHLD is seen with its default action. As on
+XNU a signal sent to one thread (pthread_kill, a fault) is not reported. A kevent call whose wakeup was nobody's event waits out
+its time instead of returning 0 early, without turning meanwhile. While a thread is about to take a signal the watch leaves it alone and looks
+again every 5 ms: the thread may block it instead, or end, and Linux wakes no signalfd for a signal that is pending already. A fork child has none of the parent's watches or their descriptors (D390).
+
+Why: every signal has a handler of the emulation, so any thread that does not block it takes it, and a signalfd shows only what is
+still pending. A watch saw the signals it found before such a thread did: 69 of 100 in a program with eight idle threads. It also
+took signals from the program: a handler set for a watched signal ran for 55 of 100.
+
+Known gaps: while the only thread that takes a signal is inside a handler, or while threads are being made, every thread blocks it for a
+moment; the watch then reads it, and the program's handler does not run for it. A watched SIGCHLD that the program ignores is not told; on
+XNU it is. XNU tells a watch when the signal is sent, this does when it is taken. A signal that every thread blocks is gone once
+a watch has read it; XNU leaves it pending. A watched SIGCHLD with its default action has a handler here, so it ends a poll or a
+select with EINTR; on XNU it does not.
+
+Evidence: host test run_libkqueue_signal_enable_test.sh, guest probe signal_watch, and the pull request.
+
+Origin: written for this tree.
+---
+ src/external/libkqueue/src/common/kevent.c    |  52 +++
+ src/external/libkqueue/src/common/kqueue.c    |   1 +
+ src/external/libkqueue/src/common/private.h   |   1 +
+ src/external/libkqueue/src/linux/signal.c     | 339 ++++++++++++++----
+ .../src/linux_premigration/signal/sigexc.c    |  15 +
+ .../xnu_syscall/bsd/impl/signal/sigaction.c   |  28 ++
+ .../src/xnu_syscall/bsd/impl/signal/sigwait.c |   8 +-
+ 7 files changed, 380 insertions(+), 64 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index 00bca91..126dc78 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -626,6 +626,47 @@ kevent_impl(int kqfd, const struct kevent *changelist, int nchanges,
+ 
+ extern pthread_mutex_t kq_mtx;
+ 
++#ifndef __NR_clock_gettime
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#endif
++extern long long __fl_ts_n;     /* above 1: device time runs slower than the clock */
++
++/* Linux's monotonic clock */
++static void
++kevent_clock(struct timespec *now)
++{
++    syscall(__NR_clock_gettime, 1L, (long)now, 0L, 0L, 0L, 0L);
++}
++
++/*
++ * What is left of a wait of `ts` that began at `start`, which moves to now; 0 when the time is up. A poll (no time at all) looks
++ * again a few times: an event may stand behind the wakeup. Device time that runs slower than the clock is left as it was.
++ */
++static int
++kevent_time_left(const struct timespec *ts, struct timespec *start, struct timespec *left, int empty)
++{
++    struct timespec now = { 0, 0 };
++    long long ns;
++
++    if (ts->tv_sec == 0 && ts->tv_nsec == 0) {
++        *left = *ts;
++        return (empty < 8);
++    }
++    if (__fl_ts_n > 1)
++        return (0);
++    kevent_clock(&now);
++    ns = (long long)(now.tv_sec - start->tv_sec) * 1000000000 + (now.tv_nsec - start->tv_nsec);
++    *start = now;
++    if (ts->tv_sec > 1000000000)        /* for ever */
++        ns = 0;
++    ns = (long long)(ts->tv_sec > 1000000000 ? 1000000000 : ts->tv_sec) * 1000000000 + ts->tv_nsec - ns;
++    if (ns <= 0)
++        return (0);
++    left->tv_sec = ns / 1000000000;
++    left->tv_nsec = ns % 1000000000;
++    return (1);
++}
++
+ int VISIBLE
+ kevent64_impl(int kqfd, const struct kevent64_s *changelist, int nchanges,
+         struct kevent64_s *eventlist, int nevents,
+@@ -696,6 +737,11 @@ kevent64_impl(int kqfd, const struct kevent64_s *changelist, int nchanges,
+         nevents = MAX_KEVENT;
+     if ((flags & KEVENT_FLAG_ERROR_EVENTS) == 0 && nevents > 0) {
+         const struct timespec* ts = (flags & KEVENT_FLAG_IMMEDIATE) ? (&timeout_zero) : timeout;
++        struct timespec start = { 0, 0 }, left;
++        int woken, empty = 0;
++
++        if (ts != NULL && (ts->tv_sec || ts->tv_nsec))
++            kevent_clock(&start);
+ again:
+         /*
+          * D328: the events kevent_wait() returns point at knotes, and it runs without the kqueue lock. Another thread
+@@ -711,6 +757,7 @@ again:
+ 
+         kqueue_lock(kq);
+         kqueue_wait_leave(kq, wait_gen);
++        woken = rv > 0;
+         if (fastpath(rv > 0)) {
+             rv = kqops.kevent_copyout(kq, rv, eventlist, nevents);
+             ret += rv;
+@@ -724,6 +771,11 @@ again:
+             /* Avoid returning 0 when waiting indefinitely in case of spurious wakeups */
+             if (ts == NULL)
+                 goto again;
++            /* D386: the same for a wait with a timeout: 0 means that the time is up, not that a wakeup was nobody's event */
++            if (woken && kevent_time_left(ts, &start, &left, empty++)) {
++                ts = &left;
++                goto again;
++            }
+         } else {
+             dbg_printf("(%u) kevent_wait failed", myid);
+             goto out;
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index 7791697..e7870e8 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -454,6 +454,7 @@ void VISIBLE kqueue_atfork(void)
+ 	__darling_kqueue_listenregistry_atfork();
+ 	darling_read_knotes_atfork();
+ 	darling_inotify_pool_atfork();
++	darling_signal_sources_atfork();
+ #endif
+ 	if (!kq_init_done) {
+ 		/* no kqueue yet, or another thread was making the first one: the child begins anew */
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index b5970b7..63fa19b 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -247,6 +247,7 @@ void kevent_ghosts_atfork(void);   /* D375 */
+ #ifdef DARLING
+ void darling_read_knotes_atfork(void);   /* D390, linux/read.c */
+ void darling_inotify_pool_atfork(void);   /* D390, linux/vnode.c */
++void darling_signal_sources_atfork(void);   /* D386, linux/signal.c */
+ #endif
+ 
+ /*
+diff --git a/src/external/libkqueue/src/linux/signal.c b/src/external/libkqueue/src/linux/signal.c
+index 36a9819..82907af 100644
+--- a/src/external/libkqueue/src/linux/signal.c
++++ b/src/external/libkqueue/src/linux/signal.c
+@@ -43,8 +43,73 @@ struct signalfd_siginfo
+ };
+ #endif
+ 
++#include <poll.h>
++#include <stdint.h>
++#include <string.h>
++#include <darling/emulation/linux_premigration/ext/for-libkqueue.h>
++#ifndef __NR_eventfd2
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#endif
++
+ extern ssize_t write(int, const void *, size_t);
+ 
++/*
++ * D386: who sees a signal. The emulation has a handler for every signal, so a signal this process takes runs that handler on the
++ * thread Linux chooses, and a signalfd shows only those still pending: a thread that does not block the signal often took it
++ * before the watch looked, and the watch saw nothing. So the handler tells the watches (signal_note, called through
++ * __fl_signal_note): a count and an eventfd for each signal, made at its first watch and kept. A signal that every thread blocks
++ * stays pending and runs no handler: the signalfd shows that one, and the watch that reads it counts it for all of them (it is
++ * gone then; XNU leaves it pending). A signal the guest handles or leaves to its default action is read only when no thread takes
++ * it at that moment (signal_whose). Mostly that leaves it to the guest's handler. Not always: a thread that is being made blocks
++ * every signal, and so does one that is inside a handler; when no other takes the signal, the watch gets it and the handler does not.
++ *
++ * The signalfd is edge-triggered too. It shows a waiting thread the signals sent to that thread alone, and signals another thread
++ * is about to take; neither is ours to read, and level-triggered they woke the wait again and again until somebody took them. One
++ * sent to a thread alone stays pending for that thread. One that another thread is about to take may be blocked by that thread a
++ * moment later, and then nobody would tell: Linux wakes no signalfd for a signal that is pending already. So as long as a thread
++ * is about to take it, the watch looks again every 5 ms (signal_look_again), by a timer made when it is needed first.
++ *
++ * Each watch has its own duplicate of both descriptors (an epoll set takes one file under one number once) and remembers the
++ * count it has reported: data is the number of signals since then, as on XNU. The caller's signal mask is left alone.
++ */
++extern int signum_bsd_to_linux(int signum);
++extern void (*__fl_signal_note)(int linux_signum);        /* sigexc.c: called for every signal the process takes */
++extern void __fl_signal_watched(int linux_signum);        /* sigaction.c: SIGCHLD needs a handler of ours first */
++extern void *sig_handlers[32];                            /* sigaction.c: the guest's, by Linux number */
++
++#define SIGNAL_CLOEXEC 02000000
++#define SIGNAL_NONBLOCK 04000
++#define raw(nr, a, b, c) syscall((nr), (long)(a), (long)(b), (long)(c), 0L, 0L, 0L)
++
++static struct signal_source {
++    uint64_t count;
++    int told;       /* eventfd + 1: written once for every signal, never read */
++    int pending;    /* signalfd + 1 */
++    int owner;      /* the process that made them: a signal that a fork child takes before darling_signal_sources_atfork() is not told */
++} sources[32];
++static pthread_mutex_t sources_mtx = PTHREAD_MUTEX_INITIALIZER;
++
++struct signal_watch {
++    uint64_t seen;
++    int pending;
++    int again;      /* timerfd + 1, or 0 */
++} __attribute__((packed));      /* in kn_extra_buffer; the eventfd's duplicate is kdata.kn_signalfd */
++#define signal_watch(kn) ((struct signal_watch *)(kn)->kn_extra_buffer)
++
++/* async-signal-safe */
++static void
++signal_note(int signum)
++{
++    struct signal_source *s = &sources[signum & 31];
++    int told = __atomic_load_n(&s->told, __ATOMIC_ACQUIRE);
++    uint64_t one = 1;
++
++    if (told == 0 || __atomic_load_n(&s->owner, __ATOMIC_RELAXED) != (int)raw(__NR_getpid, 0, 0, 0))
++        return;
++    __atomic_add_fetch(&s->count, 1, __ATOMIC_SEQ_CST);
++    (void)raw(__NR_write, told - 1, &one, sizeof(one));
++}
++
+ static void
+ signalfd_reset_report(int fd, ssize_t n, int err)
+ {
+@@ -73,103 +138,246 @@ signalfd_reset_report(int fd, ssize_t n, int err)
+     (void)write(2, buf, (size_t)len);
+ }
+ 
+-static void
++/* 1 when a signal sent to the process was pending and has been taken, -1 when it was one sent to this thread alone */
++static int
+ signalfd_reset(int sigfd)
+ {
+     struct signalfd_siginfo sig;
+     ssize_t n;
+ 
+-    /* Discard any pending signal. The read is interruptible (Darling delivers its own signals, e.g. the
++    /* Take one pending signal. The read is interruptible (Darling delivers its own signals, e.g. the
+      * S2C helper signal, to threads blocked here): retry on EINTR. */
+     do {
+         n = read(sigfd, &sig, sizeof(sig));
+     } while (n < 0 && errno == EINTR);
+     if (n == (ssize_t)sizeof(sig))
+-        return;
++        return (sig.ssi_code != -6 /* SI_TKILL */ ? 1 : -1);
+     if (n < 0 && (errno == EWOULDBLOCK || errno == EAGAIN))
+-        return;
++        return (0);
+     /* Best effort: this only drains one pending signal so epoll does not report it again; a failed or short
+      * drain costs at most a spurious wakeup. Aborting here killed DisplayHost and the app together (lab 2,
+      * Liquid Glass enabled). Record the failure mode and carry on. */
+     signalfd_reset_report(sigfd, n, n < 0 ? errno : 0);
++    return (0);
+ }
+ 
++/* whose is a pending signal? */
++enum {
++    SIGNAL_OURS,        /* the watch's: the guest ignores it, or every thread blocks it */
++    SIGNAL_TAKEN,       /* a thread takes it at this moment, or blocks it in the next */
++    SIGNAL_TO_A_THREAD  /* not the process's: it was sent to the thread that asks */
++};
++
++/* is SIGNUM in the set NAME of a /proc status? */
+ static int
+-signalfd_add(int epfd, int sigfd, void *ptr)
++status_has(const char *text, const char *name, int signum)
+ {
+-    struct epoll_event ev;
+-    int rv;
++    const char *t = strstr(text, name);
++    unsigned long long set = 0;
+ 
+-    /* Add the signalfd to the kqueue's epoll descriptor set */
+-    memset(&ev, 0, sizeof(ev));
+-    ev.events = EPOLLIN;
+-    ev.data.ptr = ptr;
+-    rv = epoll_ctl(epfd, EPOLL_CTL_ADD, sigfd, &ev);
+-    if (rv < 0) {
+-        dbg_perror("epoll_ctl(2)");
+-        return (-1);
+-    }
+-
+-    return (0);
++    for (t = t != NULL ? t + strlen(name) : ""; *t && *t != '\n'; t++)
++        set = set << 4 | (unsigned)(*t <= '9' ? *t - '0' : *t - 'a' + 10);
++    return (set >> (signum - 1) & 1);
+ }
+ 
++/* what the thread TID says: SIGNAL_OURS when it blocks the signal or is gone */
+ static int
+-signalfd_create(int epfd, void *ptr, int signum)
++thread_says(int dir, const char *tid, int signum)
+ {
+-    static int flags = SFD_NONBLOCK;
+-    sigset_t sigmask;
+-    int sigfd;
+-
+-    /* Create a signalfd */
+-    sigemptyset(&sigmask);
+-    sigaddset(&sigmask, signum);
+-    sigfd = signalfd(-1, &sigmask, flags);
++    char path[32], text[4096], *t;
++    int i, fd;
++    long n;
++
++    for (i = 0; i < 20 && tid[i]; i++)
++        path[i] = tid[i];
++    memcpy(path + i, "/status", 8);
++    fd = (int)raw(__NR_openat, dir, path, SIGNAL_CLOEXEC);
++    if (fd < 0)
++        return (SIGNAL_OURS);
++    n = raw(__NR_read, fd, text, sizeof(text) - 1);
++    (void)raw(__NR_close, fd, 0, 0);
++    text[n > 0 ? n : 0] = 0;
++    /* gone, or going: Linux then writes 0 for all its sets, and for the number of threads */
++    t = strstr(text, "\nState:\t");
++    if (strstr(text, "\nSigBlk:\t") == NULL || strstr(text, "\nThreads:\t0\n") != NULL || (t != NULL && (t[8] == 'Z' || t[8] == 'X')))
++        return (SIGNAL_OURS);
++    if (!status_has(text, "\nShdPnd:\t", signum))
++        return (SIGNAL_TO_A_THREAD);
++    return (status_has(text, "\nSigBlk:\t", signum) ? SIGNAL_OURS : SIGNAL_TAKEN);
++}
+ 
+-    /* WORKAROUND: Flags are broken on kernels older than Linux 2.6.27 */
+-    if (sigfd < 0 && errno == EINVAL && flags != 0) {
+-        flags = 0;
+-        sigfd = signalfd(-1, &sigmask, flags);
++static int
++signal_whose(int signum)
++{
++    struct { uint64_t ino, off; uint16_t len; uint8_t type; char name[]; } __attribute__((packed)) *e;
++    char buf[2048] __attribute__((aligned(8)));
++    int dir, whose = SIGNAL_OURS;
++    long n, at;
++
++    if (signum == 0 || __atomic_load_n(&sig_handlers[signum], __ATOMIC_RELAXED) == (void *)1 /* SIG_IGN */)
++        return (SIGNAL_OURS);
++    dir = (int)raw(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/task", SIGNAL_CLOEXEC);
++    if (dir < 0)
++        return (SIGNAL_OURS);
++    while (whose == SIGNAL_OURS && (n = raw(__NR_getdents64, dir, buf, sizeof(buf))) > 0) {
++        for (at = 0; whose == SIGNAL_OURS && at < n; at += e->len) {
++            e = (void *)(buf + at);
++            if (e->name[0] != '.')
++                whose = thread_says(dir, e->name, signum);
++        }
+     }
+-    if (sigfd < 0) {
+-        dbg_perror("signalfd(2)");
+-        goto errout;
++    (void)raw(__NR_close, dir, 0, 0);
++    return (whose);
++}
++
++/* a pending signal that no handler will tell about: counted here. 1 when a thread is about to take one: look again later */
++static int
++signal_take(const struct signal_source *s, int signum)
++{
++    struct pollfd p = { .fd = s->pending - 1, .events = POLLIN };
++    int i, own = 0, whose = SIGNAL_OURS, got;
++
++    /* one can be pending for this thread and one for the process, and Linux gives the thread's first */
++    for (i = 0; i < 2 && poll(&p, 1, 0) == 1 && (whose = signal_whose(signum)) == SIGNAL_OURS; i++) {
++        got = signalfd_reset(s->pending - 1);
++        if (got > 0)
++            signal_note(signum);
++        else if (got < 0)
++            own = 1;
+     }
+-    fcntl(_own_4libkqueue(sigfd), F_SETFD, FD_CLOEXEC);
++    /* the thread's own was in the way: it gets it back */
++    if (own && __atomic_load_n(&sig_handlers[signum], __ATOMIC_RELAXED) != (void *)1 /* SIG_IGN */)
++        (void)raw(__NR_tgkill, raw(__NR_getpid, 0, 0, 0), raw(__NR_gettid, 0, 0, 0), signum);
++    return (whose == SIGNAL_TAKEN);
++}
++
++/* in a fork child: it has no watches, and the parent's descriptors are closed with the rest (D390, _close_owned_4libkqueue()) */
++void
++darling_signal_sources_atfork(void)
++{
++    memset(sources, 0, sizeof(sources));
++    pthread_mutex_init(&sources_mtx, NULL);
++}
+ 
+-    /* Block the signal handler from being invoked */
+-    if (sigprocmask(SIG_BLOCK, &sigmask, NULL) < 0) {
+-        dbg_perror("sigprocmask(2)");
+-        goto errout;
++/* the source of a Linux signal, made at its first watch; 0 for a signal Linux does not have (its watch never fires) */
++static struct signal_source *
++signal_source_get(int bsd_signum, int signum)
++{
++    struct signal_source *s = &sources[signum];
++    int told, pending;
++    sigset_t sigmask;
++
++    pthread_mutex_lock(&sources_mtx);
++    if (s->told == 0) {
++        sigemptyset(&sigmask);
++        sigaddset(&sigmask, bsd_signum);
++        pending = _own_4libkqueue(signalfd(-1, &sigmask, SFD_NONBLOCK));
++        told = _own_4libkqueue((int)raw(__NR_eventfd2, 0, SIGNAL_CLOEXEC | SIGNAL_NONBLOCK, 0));
++        if (pending < 0 || told < 0) {
++            dbg_perror("signalfd(2) or eventfd(2)");
++            if (pending >= 0)
++                (void) __close_for_kqueue(pending);
++            if (told >= 0)
++                (void) __close_for_kqueue(told);
++            s = NULL;
++        } else {
++            fcntl(pending, F_SETFD, FD_CLOEXEC);
++            s->pending = pending + 1;
++            __atomic_store_n(&s->owner, (int)raw(__NR_getpid, 0, 0, 0), __ATOMIC_RELAXED);
++            __atomic_store_n(&s->told, told + 1, __ATOMIC_RELEASE);
++        }
+     }
++    pthread_mutex_unlock(&sources_mtx);
++    if (s != NULL) {
++        __atomic_store_n(&__fl_signal_note, signal_note, __ATOMIC_RELEASE);
++        __fl_signal_watched(signum);
++    }
++    return (s);
++}
+ 
+-    signalfd_reset(sigfd);
++static int
++signal_watch_fd(int epfd, void *ptr, int fd, uint32_t events)
++{
++    struct epoll_event ev;
+ 
+-    if (signalfd_add(epfd, sigfd, ptr) < 0)
+-        goto errout;
++    fd = _dup_4libkqueue(fd);
++    if (fd < 0)
++        return (-1);
++    memset(&ev, 0, sizeof(ev));
++    ev.events = events;
++    ev.data.ptr = ptr;
++    if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
++        dbg_perror("epoll_ctl(2)");
++        (void) __close_for_kqueue(fd);
++        return (-1);
++    }
++    return (fd);
++}
+ 
+-    dbg_printf("added sigfd %d to epfd %d (signum=%d)", sigfd, epfd, signum);
++static void
++signal_look_again(struct knote *kn)
++{
++    struct { int64_t every[2], first[2]; } in = { { 0, 0 }, { 0, 5 * 1000 * 1000 } };
++    int fd = signal_watch(kn)->again - 1;
++
++    if (fd < 0) {
++        int timer = _own_4libkqueue((int)raw(__NR_timerfd_create, 1 /* CLOCK_MONOTONIC */, SIGNAL_CLOEXEC | SIGNAL_NONBLOCK, 0));
++        if (timer < 0)
++            return;
++        fd = signal_watch_fd(kn->kn_epollfd, kn, timer, EPOLLIN | EPOLLET);
++        (void) __close_for_kqueue(timer);
++        if (fd < 0)
++            return;
++        signal_watch(kn)->again = fd + 1;
++    }
++    (void)raw(__NR_timerfd_settime, fd, 0, &in);        /* edge-triggered: nobody has to read */
++}
+ 
+-    return (sigfd);
++static int
++signal_watch_open(struct knote *kn, int is_new)
++{
++    const int epfd = kn->kn_epollfd;
++    const int signum = signum_bsd_to_linux((int)kn->kev.ident) & 31;
++    struct signal_source *s = signal_source_get((int)kn->kev.ident, signum);
++    int told, again;
+ 
+-errout:
+-    (void) __close_for_kqueue(sigfd);
+-    return (-1);
++    if (s == NULL)
++        return (-1);
++    signal_watch(kn)->again = 0;
++    /* what is pending now came before a new watch, as on XNU; the others are told */
++    again = signal_take(s, signum);
++    if (is_new)
++        signal_watch(kn)->seen = __atomic_load_n(&s->count, __ATOMIC_SEQ_CST);
++    /* edge-triggered: every write wakes every watch, and nobody has to read */
++    told = signal_watch_fd(epfd, kn, s->told - 1, EPOLLIN | EPOLLET);
++    if (told < 0)
++        return (-1);
++    signal_watch(kn)->pending = signal_watch_fd(epfd, kn, s->pending - 1, EPOLLIN | EPOLLET);
++    if (signal_watch(kn)->pending < 0) {
++        epoll_ctl(epfd, EPOLL_CTL_DEL, told, NULL);
++        (void) __close_for_kqueue(told);
++        return (-1);
++    }
++    if (again)
++        signal_look_again(kn);
++    return (told);
+ }
+ 
+ int
+ evfilt_signal_copyout(struct kevent64_s *dst, struct knote *src, void *x UNUSED)
+ {
+-    int sigfd;
+-
+-    sigfd = src->kdata.kn_signalfd;
++    const int signum = signum_bsd_to_linux((int)src->kev.ident) & 31;
++    uint64_t count;
+ 
+-    signalfd_reset(sigfd);
++    if (signal_take(&sources[signum], signum))
++        signal_look_again(src);
++    count = __atomic_load_n(&sources[signum].count, __ATOMIC_SEQ_CST);
+ 
+     kevent_int_to_64(&src->kev, dst);
+-    /* NOTE: dst->data should be the number of times the signal occurred,
+-       but that information is not available.
+-     */
+-    dst->data = 1;  
++    dst->data = count - signal_watch(src)->seen;
++    if (dst->data == 0)
++        dst->filter = EVFILT_DROP;      /* told before, or taken by a thread whose handler tells us next */
++    signal_watch(src)->seen = count;
+ 
+     return (0);
+ }
+@@ -179,7 +387,8 @@ evfilt_signal_knote_create(struct filter *filt, struct knote *kn)
+ {
+     int fd;
+ 
+-    fd = signalfd_create(filter_epfd(filt), kn, kn->kev.ident);
++    kn->kn_epollfd = filter_epfd(filt);
++    fd = signal_watch_open(kn, 1);
+     /* D330: fd 0 is a signalfd too (the app closed stdin). Taken as a failure, it stayed open in the epoll set pointing
+        at the knote, which the failed EV_ADD then freed: the next signal copied out freed memory. */
+     if (fd >= 0) {
+@@ -211,19 +420,23 @@ evfilt_signal_knote_delete(struct filter *filt, struct knote *kn)
+     if (kn->kdata.kn_signalfd == -1)
+         return (0);
+ 
+-    if (epoll_ctl(filter_epfd(filt), EPOLL_CTL_DEL, sigfd, NULL) < 0) {
++    kn->kdata.kn_signalfd = -1;
++    if (signal_watch(kn)->again) {
++        (void) epoll_ctl(filter_epfd(filt), EPOLL_CTL_DEL, signal_watch(kn)->again - 1, NULL);
++        (void) __close_for_kqueue(signal_watch(kn)->again - 1);
++        signal_watch(kn)->again = 0;
++    }
++    if (epoll_ctl(filter_epfd(filt), EPOLL_CTL_DEL, sigfd, NULL) < 0 ||
++        epoll_ctl(filter_epfd(filt), EPOLL_CTL_DEL, signal_watch(kn)->pending, NULL) < 0) {
+         dbg_perror("epoll_ctl(2)");
+         return (-1);
+     }
+ 
+-    if (__close_for_kqueue(sigfd) < 0) {
++    if (__close_for_kqueue(sigfd) < 0 || __close_for_kqueue(signal_watch(kn)->pending) < 0) {
+         dbg_perror("close(2)");
+         return (-1);
+     }
+ 
+-    /* NOTE: This does not call sigprocmask(3) to unblock the signal. */
+-    kn->kdata.kn_signalfd = -1;
+-
+     return (0);
+ }
+ 
+@@ -237,7 +450,9 @@ evfilt_signal_knote_enable(struct filter *filt, struct knote *kn)
+     dbg_printf("enabling ident %u", (unsigned int) kn->kev.ident);
+     if (kn->kdata.kn_signalfd >= 0)
+         return (0);
+-    return evfilt_signal_knote_create(filt, kn);
++    /* what came while it was disabled is reported now (XNU counts it on the knote) */
++    kn->kdata.kn_signalfd = signal_watch_open(kn, 0);
++    return (kn->kdata.kn_signalfd < 0 ? -1 : 0);
+ }
+ 
+ int
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+index cb45ff9..71943fd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -379,6 +379,19 @@ static void handle_signal_without_server(int linux_signum, struct linux_siginfo*
+ 	LINUX_SYSCALL(__NR_tgkill, pid, tid, linux_signum);
+ }
+ 
++/* D386: set by libkqueue at its first EVFILT_SIGNAL watch */
++__attribute__((visibility("hidden"))) void (*__fl_signal_note)(int linux_signum) = 0;
++
++/* D386: a signal has been taken. XNU tells the watches of each one sent to the process, handled, ignored or kept by a debugger,
++ * and of none sent to a single thread (psignal_internal: PSIG_THREAD, which is pthread_kill and a thread's own fault). */
++__attribute__((visibility("hidden"))) void __fl_signal_taken(int linux_signum, const struct linux_siginfo* info)
++{
++	void (*note)(int) = __atomic_load_n(&__fl_signal_note, __ATOMIC_ACQUIRE);
++
++	if (note && info != NULL && info->si_code != SIGEXC_LINUX_SI_TKILL && !sigexc_is_thread_fault(linux_signum, info))
++		note(linux_signum);
++}
++
+ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+ {
+ 	// arm-hello: when the experimental TPIDRRO emulation is on, it sees a SIGSEGV first, before
+@@ -412,6 +425,8 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
+ 		return;
+ 	}
+ 
++	__fl_signal_taken(linux_signum, info);   /* D386 */
++
+ 	kern_printf("sigexc_handler(%d, %p, %p)\n", linux_signum, info, ctxt);
+ 
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+index 6caa306..9ebe931 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+@@ -29,6 +29,25 @@ bsd_sig_handler* sig_handlers[32] = {
+ int sig_flags[32];
+ unsigned int sig_masks[32];
+ 
++/* D386: SIGCHLD alone keeps Linux's default action until the guest sets a handler. Watched by a kqueue it needs ours. */
++extern void __fl_signal_taken(int linux_signum, const struct linux_siginfo* info);
++static int sigchld_watched;
++
++__attribute__((visibility("hidden"))) void __fl_signal_watched(int linux_signum)
++{
++	struct linux_sigaction sa;
++
++	if (linux_signum != LINUX_SIGCHLD || __atomic_exchange_n(&sigchld_watched, 1, __ATOMIC_ACQ_REL))
++		return;
++	if (LINUX_SYSCALL(__NR_rt_sigaction, linux_signum, NULL, &sa, sizeof(sa.sa_mask)) < 0 || sa.sa_sigaction != (linux_sig_handler*) XNU_SIG_DFL)
++		return;   // a guest handler, whose wrapper tells the watch, or ignored, which is left as it is
++	sa.sa_sigaction = &handler_linux_to_bsd_wrapper;
++	sa.sa_mask = 0;
++	sa.sa_flags = LINUX_SA_SIGINFO | LINUX_SA_RESTART | LINUX_SA_RESTORER;
++	sa.sa_restorer = sig_restorer;
++	LINUX_SYSCALL(__NR_rt_sigaction, linux_signum, &sa, NULL, sizeof(sa.sa_mask));
++}
++
+ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sigaction* osa)
+ {
+ 	int ret, linux_signum;
+@@ -64,6 +83,12 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
+ 		sa.sa_flags = sigflags_bsd_to_linux(nsa->sa_flags) | LINUX_SA_RESTORER;
+ 		sa.sa_restorer = sig_restorer;
+ 
++		if (linux_signum == LINUX_SIGCHLD && nsa->sa_sigaction == XNU_SIG_DFL && __atomic_load_n(&sigchld_watched, __ATOMIC_ACQUIRE))
++		{
++			sa.sa_sigaction = &handler_linux_to_bsd_wrapper;   /* D386 */
++			sa.sa_flags |= LINUX_SA_RESTART;
++		}
++
+ 		ret = LINUX_SYSCALL(__NR_rt_sigaction, linux_signum,
+ 			(nsa != NULL) ? &sa : NULL, &olsa,
+ 			sizeof(sa.sa_mask));
+@@ -176,6 +201,9 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
+ extern int __lab3_irq_depth;   /* lab 3 v52 L3-0295 (mach_traps.c) */
+ extern void __fl_wait_irq_note(int guest_signal);   /* Frostline D297 (mach_traps.c) */
+ static void handler_linux_to_bsd_wrapper(int linux_signum, struct linux_siginfo* info, void* ctxt) {
++	__fl_signal_taken(linux_signum, info);   /* D386 */
++	if (!sig_handlers[linux_signum] || sig_handlers[linux_signum] == (bsd_sig_handler*) SIG_IGN)
++		return;   /* here only for the watch: no guest code runs, so the server need not know */
+ 	__fl_wait_irq_note(1);   /* Frostline D297: a guest signal */
+ 	__atomic_add_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);
+ 	dserver_rpc_interrupt_enter();
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigwait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigwait.c
+index 1fbb463..247b8c0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigwait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigwait.c
+@@ -9,6 +9,8 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
+ 
++extern void __fl_signal_taken(int linux_signum, const struct linux_siginfo* info);   /* D386 (sigexc.c) */
++
+ long sys_sigwait(sigset_t* set, int* sig)
+ {
+ 	CANCELATION_POINT();
+@@ -26,8 +28,10 @@ long sys_sigwait_nocancel(sigset_t* set, int* sig)
+ 	ret = LINUX_SYSCALL(__NR_rt_sigtimedwait, &set_linux, &si, NULL, 8);
+ 
+ 	if (ret < 0)
+-		ret = errno_linux_to_bsd(ret);
+-	else if (sig)
++		return errno_linux_to_bsd(ret);
++
++	__fl_signal_taken(si.si_signo, &si);   /* D386: no handler ran */
++	if (sig)
+ 		*sig = signum_linux_to_bsd(si.si_signo);
+ 
+ 	return ret;

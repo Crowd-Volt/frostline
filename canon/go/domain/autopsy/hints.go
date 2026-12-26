@@ -120,6 +120,12 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		}
 		next = append(next, action("runtime", "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.", "frostline autopsy --json", citations))
 
+	case kind == "exit-early":
+		layer, confidence = "app", "medium"
+		rationale = "The app's own code ended it: it called exit(0), or its main() returned."
+		next = append(next, action("app", "Look for exit() and for a main() that returns; the app's last lines say how far it came.",
+			"frostline logs --run last --native --tail 40", citations))
+
 	case kind == "crash" || kind == "abort" || kind == "exit-nonzero":
 		switch {
 		case len(frames) == 0 && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] >= 3) && !isAppException(verdict):

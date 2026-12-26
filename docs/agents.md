@@ -76,6 +76,8 @@ A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expecta
 
 - Each MCP connection gets its own device. It goes down 120 s after the agent disconnects (`--grace` changes that),
   and so does the app data its runs made. Snapshots it saved stay.
+- A device that is up keeps the build it runs. After the `app` tool added a new one, a script says `d.down()`, then
+  `d.up`. A `d.up` alone answers `already: true`, with `build.same: false` while the device runs an older build.
 - `frostline mcp --device NAME` sends every call that names no device to `NAME`, so you and the agent can look at the
   same screen.
 - On your own box, a device you start from your shell without `--device` holds the whole box. End it

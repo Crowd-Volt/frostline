@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/cli/local"
 )
@@ -21,15 +22,19 @@ func TestACallSaysWhyTheCoreEnded(t *testing.T) {
 	for name, c := range map[string]struct {
 		ended          func(context.Context) string
 		want           string
+		age            time.Duration // of the update's lock
+		account        int           // whose client it is, 0: not said; the lock is this account's
 		listen, update bool
 	}{
-		"cut, and it said why":           {ended: func(context.Context) string { return why }, listen: true, want: why},
-		"nobody listens, it said why":    {ended: func(context.Context) string { return why }, want: why},
-		"cut, no error of the core":      {ended: func(context.Context) string { return "" }, listen: true, want: "call ended before exit"},
-		"nobody listens, no error":       {ended: func(context.Context) string { return "" }, want: "connect to Frostline core"},
-		"cut, and nobody to ask":         {listen: true, want: "call ended before exit"},
-		"nobody listens, nobody to ask":  {want: "connect to Frostline core"},
-		"an update cut it, that is told": {ended: func(context.Context) string { return why }, listen: true, update: true, want: "an update of Frostline cut this command off"},
+		"cut, and it said why":                     {ended: func(context.Context) string { return why }, listen: true, want: why},
+		"nobody listens, it said why":              {ended: func(context.Context) string { return why }, want: why},
+		"cut, no error of the core":                {ended: func(context.Context) string { return "" }, listen: true, want: "call ended before exit"},
+		"nobody listens, no error":                 {ended: func(context.Context) string { return "" }, want: "connect to Frostline core"},
+		"cut, and nobody to ask":                   {listen: true, want: "call ended before exit"},
+		"nobody listens, nobody to ask":            {want: "connect to Frostline core"},
+		"an update cut it, that is told":           {ended: func(context.Context) string { return why }, listen: true, update: true, want: "an update of Frostline cut this command off"},
+		"cut under another account's update":       {ended: func(context.Context) string { return why }, listen: true, update: true, account: os.Getuid() + 1, want: why},
+		"cut, an install that ended left its lock": {ended: func(context.Context) string { return why }, listen: true, update: true, age: 3 * time.Minute, want: why},
 	} {
 		n++
 		t.Run(name, func(t *testing.T) {
@@ -47,13 +52,14 @@ func TestACallSaysWhyTheCoreEnded(t *testing.T) {
 				go func() {
 					if reached, acceptErr := listener.Accept(); acceptErr == nil {
 						if c.update {
-							_ = os.WriteFile(lock, nil, 0o600) //nolint:errcheck // the assertion below notices
+							_ = os.WriteFile(lock, nil, 0o600)                                   //nolint:errcheck // the assertion below notices
+							_ = os.Chtimes(lock, time.Now().Add(-c.age), time.Now().Add(-c.age)) //nolint:errcheck // as above
 						}
 						_ = reached.Close()
 					}
 				}()
 			}
-			_, err := local.Client{Socket: socket, Switch: lock, Ended: c.ended}.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: io.Discard}, nil, nil)
+			_, err := (&local.Client{Socket: socket, Switch: lock, Ended: c.ended, Account: c.account}).Call(t.Context(), tapCall(), nil, local.Streams{Stderr: io.Discard}, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}

@@ -75,13 +75,13 @@ func memoryFix(r *Readout, first bool, free, need int64) string {
 	return ""
 }
 
-// StartPace is how many devices may start at once on a box of vcpus: a burst of starts is what makes first frame slow
+// StartPace is how many devices may start at once on a box that may use cpus: a burst of starts is what makes first frame slow
 // (MEASURED, lab, 8 vCPUs: `up` p50 18 s for 10 at once against 8-9 s for one). A quarter of the CPUs, at least 2, and at
 // least 4 from 8 CPUs on. MEASURED 12-23, lab, 8 vCPUs, with a pace of 2, 3 and 4: 12 asked for at once are all up after 45, 35 and
 // 28 s; the middle tap of 8 devices at work while 4 more start takes 776, 785 and 847 ms (root's limit: 15 % over a pace of 2).
-func StartPace(vcpus int) int {
-	if vcpus >= 8 {
-		return max(4, vcpus/4)
+func StartPace(cpus float64) int {
+	if cpus >= 8 {
+		return max(4, int(cpus/4))
 	}
 	return 2
 }
@@ -115,14 +115,14 @@ func Admit(s *Sample, w *Want) Decision {
 	case free < w.Predicted.AnonBytes:
 		d.Reason, d.Why = ReasonMemory, fmt.Sprintf("%.1f GiB is free over the reserve of %.1f GiB and a device of this app takes about %.1f GiB",
 			gibs(max(0, free)), gibs(r.MemReserve+r.BgReserve), gibs(w.Predicted.AnonBytes))+memoryFix(&r, first, free, w.Predicted.AnonBytes)
-	case starting >= StartPace(s.Host.VCPUs):
-		d.Reason, d.Why = ReasonStarting, fmt.Sprintf("%d devices are starting (at most %d at once on %d vCPUs)", starting,
-			StartPace(s.Host.VCPUs), s.Host.VCPUs)
-	case asked+w.Predicted.DemandCores > r.KneeCores:
+	case starting >= StartPace(s.Host.Usable()):
+		d.Reason, d.Why = ReasonStarting, fmt.Sprintf("%d devices are starting (at most %d at once on %.4g CPUs%s)", starting,
+			StartPace(s.Host.Usable()), s.Host.Usable(), fewerCPUs(&s.Host))
+	case asked > 0 && asked+w.Predicted.DemandCores > r.KneeCores: // with nobody to wait for, a wait frees no CPU: the first one starts
 		d.Reason, d.Why = ReasonCPU, fmt.Sprintf("the running devices ask %.2f cores and this one about %.2f, over the knee of %.2f",
-			asked, w.Predicted.DemandCores, r.KneeCores)
+			asked, w.Predicted.DemandCores, r.KneeCores)+fewerCPUs(&s.Host)
 	case !r.UnderKnee: // the demand guard is the case above: what is over here is the box's pressure, not this account
-		d.Reason, d.Why = ReasonPressure, pressed(&s.Host)+": "+overGuards(r.Guards)
+		d.Reason, d.Why = ReasonPressure, pressed(&s.Host)+fewerCPUs(&s.Host)+": "+overGuards(r.Guards)
 	}
 	d.Admit = d.Reason == ""
 	if d.Admit && preempt != "" {
@@ -133,6 +133,14 @@ func Admit(s *Sample, w *Want) Decision {
 			gibs(w.Predicted.AnonBytes))
 	}
 	return d
+}
+
+// fewerCPUs names the limit behind a number that is smaller than the box looks.
+func fewerCPUs(h *Host) string {
+	if h.CPUsWhy == "" {
+		return ""
+	}
+	return "; " + h.CPUsWhy
 }
 
 // pressed says whose CPU pressure holds the device and how busy the box's CPUs were, when a window measured it.

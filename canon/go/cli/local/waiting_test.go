@@ -176,7 +176,7 @@ func TestTheWaitIsSaid(t *testing.T) {
 			seen := &screen{}
 			call := &wire.Call{V: wire.Version, ID: "a", Verb: tc.verb, Cwd: "/", Args: []byte("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman, TTY: wire.TTY{Stderr: true}, Env: tc.env}
 			go answerLate(listener, waitShown+3*waitDraw+tc.more)
-			if _, err = (Client{Socket: socket, AfterBoot: tc.after}).Call(t.Context(), call, nil, Streams{Stdout: seen, Stderr: seen}, nil, nil); err != nil {
+			if _, err = (&Client{Socket: socket, AfterBoot: tc.after}).Call(t.Context(), call, nil, Streams{Stdout: seen, Stderr: seen}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			waited, core := strings.CutSuffix(seen.String(), "from the core\n")
