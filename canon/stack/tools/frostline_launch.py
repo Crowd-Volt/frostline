@@ -142,8 +142,8 @@ def mount_request(argv: list[str], uid: int | None = None) -> tuple[int, str]:
 
 
 def mount_client(argv: list[str]) -> int:
-    """frostline_mount.py's entry inside the account's namespace (no sudo there): the same three verbs, asked of the service."""
-    if argv[:1] not in (["mount"], ["tmpfs"], ["umount"], ["show"]):
+    """frostline_mount.py's entry inside the account's namespace (no sudo there): the same verbs, asked of the service."""
+    if argv[:1] not in (["mount"], ["tmpfs"], ["umount"], ["show"], ["hold"]):
         print(
             f"frostline_mount: refused: unsupported arguments {argv!r}", file=sys.stderr
         )

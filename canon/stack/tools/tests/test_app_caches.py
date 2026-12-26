@@ -81,6 +81,7 @@ GEO = {
     "_copy_fd",
     "_write_all",
     "_sig",
+    "_same_entry",
     "_cost",
     "_cache_use",
     "guest_dir",

@@ -3029,7 +3029,7 @@ def op_mount(
     if (
         not isinstance(argv, list)
         or not argv
-        or argv[0] not in ("mount", "tmpfs", "umount", "show")
+        or argv[0] not in ("mount", "tmpfs", "umount", "show", "hold")
         or len(argv) > 8
         or not all(isinstance(a, str) and "\0" not in a for a in argv)
     ):
@@ -3102,10 +3102,10 @@ def op_mount(
 
 def undoable(argv: list[str]) -> bool:
     """whether what a mount verb attached is its request's own, to undo for an asker that left: a launch's own runtime view and its
-    prefix's tmpfs are. The shared stable view (sr-*) and a shown folder are not: a later walk takes either as already in place and
-    is answered ok, and an undo would pull it from under that launch. mount_verb refuses a target that is not
+    prefix's tmpfs are, and a cache held in its home. The shared stable view (sr-*) and a shown folder are not: a later walk takes either
+    as already in place and is answered ok, and an undo would pull it from under that launch. mount_verb refuses a target that is not
     canonical, so a verb that attached anything was given its real path"""
-    if argv[0] == "tmpfs":
+    if argv[0] in ("tmpfs", "hold"):
         return True
     return argv[0] == "mount" and not frostline_mount.SR8.fullmatch(
         Path(argv[-1]).parent.parent.name

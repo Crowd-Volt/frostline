@@ -392,6 +392,16 @@ def geo_cache_flags(state, run_name, stored, env):
     return ['--geo-cache-dir', geo] if geo else []
 
 
+def held_store(state, flags):
+    """DEVICE/APP, the saved data whose map and trust caches this launch's phone uses where they lie on disk (frostline_mount `hold`,
+    which the tree's supervisor asks for by this name), or None: only a launch that keeps its caches in the app's own store"""
+    geo, store = flag_value(flags, '--geo-cache-dir'), flag_value(flags, '--app-data-store')
+    root = Path(state) / 'appdata'
+    if not geo or not store or Path(geo) != Path(store) / 'geo-cache' or Path(store).parent.parent != root:
+        return None
+    return str(Path(store).relative_to(root))
+
+
 def prepare_run(state):
     """-> the run name: this launch's run folder STATE/launch/r/<name>, its control folder STATE/control/<name> (0700,
     outside every guest write root) and its DNS-SD daemon's output STATE/arm-dnssd/runs/<name> (0700, empty: serve.py's
@@ -2217,6 +2227,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     tree_helper = ['/usr/bin/python3', '-B', str(tools / 'frostline_tree.py')]
     # systemd expands dollar expressions in ExecStart arguments unless escaped.
     host_args = [str(path).replace('$', '$$') for path in (FL_STATE, prefix)] + [stable_view_key]
+    host_args.append(held_store(FL_STATE, argv) or '-')   # DEVICE/APP: plain names (frostline_mount.SHOWN_NAME checks them)
     overlay_source = getattr(args, 'dev_overlay_source', None)
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),

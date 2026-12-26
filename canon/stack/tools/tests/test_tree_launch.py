@@ -507,14 +507,15 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             state = Path(tmp)
             prefix = state / "dn-12345678/p"
             with mock.patch.object(tree, "host", return_value=0) as host:
-                self.assertEqual(
-                    tree.main(["host", str(state), str(prefix), "a" * 64, "/bin/true"]),
-                    0,
-                )
+                start = ["host", str(state), str(prefix), "a" * 64]
+                self.assertEqual(tree.main([*start, "-", "/bin/true"]), 0)
+                self.assertIsNone(host.call_args.args[2].store)
+                self.assertEqual(tree.main([*start, "dev1/com.a", "/bin/true"]), 0)
             passed_state, _, views, command = host.call_args.args
             self.assertEqual(passed_state, state)
             self.assertEqual(views.target, prefix / "runtime-resources")
             self.assertEqual(views.stable, state / "sr-aaaaaaaa/p/runtime-resources")
+            self.assertEqual((views.store, views.device), ("dev1/com.a", "dn-12345678"))
             self.assertEqual(command, ["/bin/true"])
 
     def test_refuses_to_enter_if_no_new_privileges_cannot_be_set(self) -> None:

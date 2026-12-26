@@ -737,6 +737,7 @@ def _relaunch(
             Path(s["app_data"]["store"]),
             keychain=host._clear_keychain(a),
             force=False,
+            in_use=True,
         )
         # the clear renamed the store aside: the device's tree is shown the store now at its name
         host.show_to_tree(s, host.claim_shown(None, Path(s["app_data"]["store"])))

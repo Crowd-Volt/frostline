@@ -738,7 +738,7 @@ class LaunchExecStopPost(unittest.TestCase):
         from frostline_tree import launch_prefix, launch_stable_view_key
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'shut_own_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names', 'view_tree_flags'}
+        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'shut_own_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names', 'view_tree_flags', 'held_store'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER', 'DEVICE_SLICE', 'VIEW_TREES'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
@@ -1051,8 +1051,9 @@ class LaunchExecStopPost(unittest.TestCase):
             stable_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
             launcher = str(root / 'kit/stack/tools/frostline_launch.py')
             args = cmd.index('--', cmd.index(launcher)) + 1   # what `supervise` hands frostline_tree.py host
-            self.assertEqual(cmd[args:args + 4],
-                             [str(state), str(state / 'dn-12345678/p'), stable_key, str(root / 'kit/stack/tools/frostline_launch.py')])
+            # `-`: this launch names no saved data, so its supervisor mounts no caches (launch.py held_store)
+            self.assertEqual(cmd[args:args + 5],
+                             [str(state), str(state / 'dn-12345678/p'), stable_key, '-', str(root / 'kit/stack/tools/frostline_launch.py')])
 
     def test_launch_in_the_launchers_namespace_has_no_sudo_and_no_new_privs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
