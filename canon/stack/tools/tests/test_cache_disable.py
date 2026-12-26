@@ -9,6 +9,7 @@ import json
 import time
 import secrets
 import stat
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -122,8 +123,10 @@ class CacheDisable(unittest.TestCase):
         execute([node], ctx)
         return ctx['flags']
 
-    def runner(self, root, overlay_doc: dict[str, Any] | None = None, *, refuse: bool = False, winner: bool = False):
+    def runner(self, root, overlay_doc: dict[str, Any] | None = None, *, refuse: bool = False, winner: bool = False,
+               locks: ModuleType | None = None, build: bool = True, wait_s: float | None = None):
         self.carry_waits: list[Any] = []
+        self.lock_waits: list[Any] = []
         node = block(RUNNER, lambda n: isinstance(n, ast.If) and ast.unparse(n.test).startswith('args.dyld_cache_root is not None'))
         switch = block(RUNNER, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'fl_switch')
         calls = []
@@ -137,8 +140,20 @@ class CacheDisable(unittest.TestCase):
         if refuse:
             (root / 'new').mkdir()
         cache = NS(CacheAbsent=provider.CacheAbsent, RebuildRequired=Refusal, HOST_REL=[], GENERATOR='fake', tools=lambda *a: {}, generation=lambda *a: {}, key=lambda g: 'new')
+        if wait_s is not None:
+            cache.BUILD_LOCK_WAIT_S = wait_s
+        if locks is not None:
+            cache.CacheBusy = locks.CacheBusy
+            if hasattr(locks, 'BUILD_LOCK_WAIT_S'):
+                cache.BUILD_LOCK_WAIT_S = locks.BUILD_LOCK_WAIT_S
+
         def admit(*a, **kw):
             calls.append('admit')
+            self.lock_waits.append(kw.get('lock_wait_s'))
+            if locks is not None:   # the real lock, for as long as the runner says
+                wait_s = kw.get('lock_wait_s')
+                with locks._cache_lock(root, timeout=locks.LAUNCH_LOCK_WAIT_S if wait_s is None else wait_s):
+                    return {'directory': str(root / 'new')}
             if refuse and calls == ['admit']:
                 raise Refusal('cached image content differs')
             if winner and calls == ['admit']:
@@ -160,6 +175,7 @@ class CacheDisable(unittest.TestCase):
 
         def carry(*a, **kw):
             calls.append('carry')
+            self.lock_waits.append(kw.get('lock_wait_s'))
             self.carry_waits.append(kw.get('wait_s'))
             if (root / 'new').exists():
                 return {'state': 'already-published'}
@@ -171,7 +187,7 @@ class CacheDisable(unittest.TestCase):
         cache.link_host = cache.link_roots = lambda *a: []
         ctx = dict(os=os, sys=sys, Path=Path, args=NS(dyld_cache_root=root, dyld_cache_tools=root,
                    runtime_base_layer_receipt='base', runtime_receipt='runtime',
-                   daemon_dyld_cache=True, dyld_cache_generate=True),
+                   daemon_dyld_cache=True, dyld_cache_generate=build),
                    load=lambda *a: cache, SRC=root, sha=lambda p: 'sha',
                    runtime={'manifest_sha256': 'manifest'}, build={'artifacts': {'mldr': {'sha256': 'mldr'}}},
                    h=NS(MLDR='mldr'),
@@ -182,6 +198,30 @@ class CacheDisable(unittest.TestCase):
                    preparation_stage=lambda *a: None, dyld_cache_pending=None, dyld_cache_leases=[], overlay_doc=overlay_doc)
         execute([switch, node], ctx)
         return calls, ctx
+
+    def test_a_build_waits_for_the_cache_at_each_step_and_an_ordinary_start_at_none(self) -> None:
+        """its first look, a cache that it takes over from the last kit, and the one that it has just made"""
+        provider = load_runtime('dyld_cache')
+        for build, want in ((True, provider.BUILD_LOCK_WAIT_S), (False, None)):
+            with self.subTest(build=build), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+                (Path(tmp) / 'historical').touch()
+                calls, _ = self.runner(Path(tmp), locks=None, build=build, wait_s=provider.BUILD_LOCK_WAIT_S)
+                self.assertEqual(calls, ['admit', 'carry', 'prune', 'admit'])
+                self.assertEqual(self.lock_waits, [want] * 3)
+        node = block(RUNNER, lambda n: isinstance(n, ast.If) and ast.unparse(n.test) == 'generation == 1 and dyld_cache_pending is not None')
+        assert isinstance(node, ast.If)
+        waits: list[Any] = []
+        record: dict[str, Any] = {'dyld_cache': {}}
+
+        def admit(*_: object, **kw: object) -> dict[str, Any]:
+            waits.append(kw.get('lock_wait_s'))
+            raise ValueError('far enough')
+        ctx = dict(dyld_cache=NS(BUILD_LOCK_WAIT_S=provider.BUILD_LOCK_WAIT_S, generate=lambda *_, **__: {}, admit=admit), generation=1, dyld_cache_pending={},
+                   args=NS(dyld_cache_root='', dyld_cache_tools='', verdict_cache=''), sha=None, verdict_module=NS(protected=True), guest_roots=[], prefix='', cache_view='',
+                   build={'artifacts': {'mldr': {'path': ''}}}, h=NS(MLDR='mldr'), env={}, run=Path(), S={'dyld_cache_leases': []}, view_binding=None, Path=Path,
+                   record=record)
+        execute(node.body[:1], ctx)
+        self.assertEqual((waits, record['dyld_cache']['state']), ([provider.BUILD_LOCK_WAIT_S], 'generation-failed'))
 
     def test_explicit_off_actual_launch_construction(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'FROSTLINE_DYLD_CACHE': 'off', 'FROSTLINE_DYLD_CACHE_GENERATE': '1'}):
@@ -222,6 +262,25 @@ class CacheDisable(unittest.TestCase):
                     sys.argv += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CARRY_WAIT_S=7']
                 self.runner(Path(tmp))
                 self.assertEqual(self.carry_waits, ['7' if route else ''])
+
+    def test_a_builds_start_waits_until_another_start_lets_the_cache_go(self) -> None:
+        """a start that a person waits for goes on without the cache after half a second; nobody waits for a build's, and it failed for good"""
+        provider = load_runtime('dyld_cache')
+        hold = ('import fcntl, os, sys, time\nfd = os.open(sys.argv[1], os.O_RDONLY)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint("held", flush=True)\n'
+                'time.sleep(float(sys.argv[2]))\n')
+        for build, want in ((True, 'admitted'), (False, 'not-admitted')):
+            with self.subTest(build=build), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+                root = Path(tmp)
+                (root / 'new').mkdir()
+                with subprocess.Popen([sys.executable, '-c', hold, tmp, '2'], stdout=subprocess.PIPE, text=True) as other:
+                    assert other.stdout is not None
+                    self.assertEqual(other.stdout.readline(), 'held\n')
+                    calls, ctx = self.runner(root, locks=provider, build=build)
+                    still_held = other.poll() is None
+                    other.kill()
+                self.assertEqual(ctx['record']['dyld_cache']['state'], want, ctx['record']['dyld_cache'])
+                self.assertEqual(still_held, not build)
+                self.assertEqual(calls, ['admit'])
 
     def test_dev_overlay_only_reuses_cache_and_keeps_loader_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):

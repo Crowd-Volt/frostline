@@ -8159,7 +8159,8 @@ def _generations(S):
                         admitted = dyld_cache.admit(args.dyld_cache_root, dyld_cache_pending, sha, verdict_module.protected,
                                                     guest_roots + [Path(prefix)], cache_view, view_binding=view_binding,
                                                     verdict_dir=args.verdict_cache if view_binding else None,
-                                                    lease_fds=S['dyld_cache_leases'], view='xct' if getattr(args, 'xct', None) else 'app')
+                                                    lease_fds=S['dyld_cache_leases'], view='xct' if getattr(args, 'xct', None) else 'app',
+                                                    lock_wait_s=dyld_cache.BUILD_LOCK_WAIT_S)
                         admitted['host_links'] = dyld_cache.link_host(prefix, admitted['directory'])
                         admitted['root_links'] = dyld_cache.link_roots(prefix, cache_view)
                         env['LINUX_CHILD_DYLD_CACHE_DIR'] = '/Volumes/SystemRoot' + admitted['directory']
@@ -10549,12 +10550,13 @@ def main(config=DEFAULT_CONFIG):
                         env['LINUX_DISPLAYHOST_DYLD_CACHE'] = '1'   # launcher.c: daemons still follow LINUX_DAEMON_DYLD_CACHE alone
                         env['LINUX_DISPLAYHOST_ISLANDS'] = islands   # launcher.c keeps it from the app and every daemon
                 cache_view_kind = 'xct' if getattr(args, 'xct', None) else 'app'   # xct-dyld-cache: no background build makes 'xct'
+                cache_lock_wait_s = getattr(dyld_cache, 'BUILD_LOCK_WAIT_S', None) if args.dyld_cache_generate else None   # nobody waits for that start
                 def admit_cache(carried=None):
                     admitted = dyld_cache.admit(args.dyld_cache_root, cache_gen, sha, verdict_module.protected,
                                                 guest_roots + [Path(prefix)], cache_view, view_binding=view_binding,
                                                 verdict_dir=args.verdict_cache if view_binding else None,
                                                 read_only=overlay_doc is not None, lease_fds=dyld_cache_leases,
-                                                view=cache_view_kind)
+                                                view=cache_view_kind, lock_wait_s=cache_lock_wait_s)
                     admitted['host_links'] = dyld_cache.link_host(prefix, admitted['directory'])
                     admitted['root_links'] = dyld_cache.link_roots(prefix, cache_view)
                     env['LINUX_CHILD_DYLD_CACHE_DIR'] = '/Volumes/SystemRoot' + admitted['directory']
@@ -10595,7 +10597,7 @@ def main(config=DEFAULT_CONFIG):
                                         pass
                                 carried = dyld_cache.carry(args.dyld_cache_root, cache_gen, sha, verdict_module.protected,
                                                            guest_roots + [Path(prefix)], cache_view, lineage=lineage,
-                                                           wait_s=fl_switch('FROSTLINE_DYLD_CARRY_WAIT_S', ''))
+                                                           wait_s=fl_switch('FROSTLINE_DYLD_CARRY_WAIT_S', ''), lock_wait_s=cache_lock_wait_s)
                                 admit_cache(carried)
                             elif final.exists() and (missed or (isinstance(error, getattr(dyld_cache, 'RebuildRequired', ())) and not withdrawn)):
                                 admit_cache()  # A winner may have published after the original refusal.

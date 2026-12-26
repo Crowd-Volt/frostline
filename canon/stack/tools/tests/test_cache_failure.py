@@ -11,6 +11,7 @@ import unittest
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import session_store_fake as SSF  # noqa: E402
@@ -409,6 +410,49 @@ class CacheFailure(unittest.TestCase):
         self.lost_core(self.STORE_LOST, live=False, cache={'state': 'not-admitted', 'key': 'k1'},
                        during=lambda: F._bg_want_write('/other/App.app', 'v2', 'queued by an add'))   # queued while this build ran
         self.assertEqual([(r.get('app'), r.get('why')) for r in self.retries], [('/other/App.app', 'queued by an add')])
+
+    BUSY = {'state': 'not-admitted', 'key': 'k1', 'reason': "CacheBusy('dyld cache namespace is busy')"}
+
+    def busy_build(self, cache: dict[str, Any]) -> dict[str, Any]:
+        """one build whose own start came up without the cache for the reason that CACHE has"""
+        shutil.rmtree(self.root / 'native-run', ignore_errors=True)
+        shutil.rmtree(self.root / 'devices', ignore_errors=True)
+        self.retries.clear()
+        self.build(('{"ok":true}\n', '', 0, None), final_cache=cache)
+        return F._bg_record()
+
+    def test_a_build_that_never_had_the_cache_to_itself_comes_again_and_is_no_try(self) -> None:
+        """12-25, two machines: another start held the cache's lock. The build was a failed one, counted against the cache, and nobody asked again"""
+        for n in (1, 2):
+            record = self.busy_build(self.BUSY)
+            self.assertEqual((record['state'], record.get('tries') or {}, record.get('cache_busy')), ('failed', {}, {str(F.CFG.home): n}), record)
+            self.assertIn('another start or an update had the shared cache in hand', record['result']['message'])
+            self.assertIn('a build is queued', record['result']['message'])
+            self.assertEqual([r.get('why') for r in self.retries], ['retry: the shared cache was in use by another start for the whole of the last build'])
+        record = self.busy_build(self.BUSY)   # not for ever
+        self.assertEqual((record['tries'], self.retries), ({'k1': 1}, [{}]))
+        self.assertIn('no retry left: frostline setup starts one', record['result']['message'])
+
+    def test_warm_wait_goes_on_while_a_busy_build_comes_again(self) -> None:
+        """the installer's wait took the first word of a build that was already queued again"""
+        for n, message in ((1, 'was not admitted within'), (F.CACHE_BUSY_RETRIES + 1, 'the last word of that build')):
+            def build(_app: str, n: int = n) -> dict[str, Any]:   # it ended before the wait looks again
+                F._bg_write({'state': 'failed', 'pid': 43, 'started': time.time(), 'kit': str(F.CFG.home), 'cache_busy': {str(F.CFG.home): n},
+                             'result': {'message': 'the last word of that build'}})
+                return {'shared_cache': {'state': 'building'}}
+            F.BG_RECORD.unlink(missing_ok=True)
+            with (self.subTest(n), mock.patch.object(F, '_runtime_settings_app', return_value=self.root), mock.patch.object(F, 'HUMAN', False),
+                  mock.patch.object(F, '_cache_kick_app', side_effect=build), mock.patch.object(F, '_bg_building', return_value=True)):
+                self.assertIn(message, F.cmd_warm_wait(argparse.Namespace(since=None, timeout=0.2))['message'])
+
+    def test_a_busy_word_counts_only_where_the_build_did_nothing(self) -> None:
+        carried = dict(self.BUSY, reason="CacheAbsent('k1')", carry={'state': 'carried-not-admitted', 'reason': "CacheBusy('x')"})
+        self.assertEqual(self.busy_build(carried)['cache_busy'], {str(F.CFG.home): 1})
+        built = dict(carried, state='generation-failed', reason="ValueError('builder exited 1')")
+        record = self.busy_build(built)
+        self.assertNotIn('cache_busy', record)
+        self.assertEqual((record['tries'], self.retries), ({'k1': 1}, [{}]))
+        self.assertNotIn('cache_busy', self.busy_build({'state': 'admitted', 'key': 'k1'}))
 
     def test_a_stopped_build_is_never_a_lost_core(self) -> None:
         # REV-2322 r2 3 / REV-2322-opus 5: a build someone stopped is no try and no retry, even if the core restarted meanwhile
@@ -966,6 +1010,47 @@ class CacheFailure(unittest.TestCase):
         self.assertTrue(doctor['ok'])
         self.assertNotIn('shared_cache', doctor)
         self.assertNotIn('shared cache', {row['name'] for row in doctor['checks']})
+
+    def test_an_old_failure_is_not_told_over_a_cache_that_is_there(self) -> None:
+        """12-25: `wait --for cache-ready` answered "internal" until the next `setup`, beside phones that started with the cache"""
+        key = 'a' * 64
+        receipt = F.CFG.protected / 'dyld' / key / 'receipt.json'
+        failed = {'state': 'failed', 'pid': 42, 'started': 100, 'finished': 200}
+        launched: dict[str, Any] = {}
+        real_stat = Path.stat
+        published: list[float] = []
+
+        def stat(path: Path, **kw: Any) -> Any:  # noqa: ANN401
+            if path == receipt:
+                if not published:
+                    raise FileNotFoundError(path)
+                return SimpleNamespace(st_mtime=published[0])
+            return real_stat(path, **kw)
+
+        def said() -> tuple[str, bool]:
+            state = F._shared_cache_state()
+            return state['background'], F._cache_ready(state)
+
+        with (mock.patch.object(F, '_admitted_shared_cache', return_value=key), mock.patch.object(Path, 'stat', stat),
+              mock.patch.object(F, 'stored_sessions', lambda *_: launched), mock.patch.object(F, 'own_app_run', side_effect=lambda s: s),
+              mock.patch.object(F, '_launch_caches', side_effect=lambda s: {'dyld_cache': s['took']})):
+            F._bg_write(dict(failed, result={'dyld_cache': self.BUSY, 'message': 'busy'}))
+            self.assertEqual(said(), ('superseded', True))
+            # 12-07, golden 4.38.33: the build published the cache and then failed, so its passes did not run. That is still told
+            F._bg_write(dict(failed, result={'up_ok': False, 'message': 'the warm-up did not reach ready'}))
+            published[:] = [150]
+            self.assertEqual(said()[0], 'failed')
+            launched['one'] = {'device': 'one', 't_up': 190, 'took': {'state': 'admitted', 'key': key}}   # it began before the build ended
+            launched['build'] = {'device': F.BG_DEVICE, 't_up': 300, 'took': {'state': 'admitted', 'key': key}}
+            launched['bare'] = {'device': 'bare', 't_up': 300, 'took': {'state': 'not-admitted', 'key': key}}
+            launched['other'] = {'device': 'other', 't_up': 300, 'took': {'state': 'admitted', 'key': 'b' * 64}}
+            self.assertEqual(said()[0], 'failed')
+            launched['two'] = {'device': 'two', 't_up': 300, 'took': {'state': 'admitted', 'key': key}}
+            self.assertEqual(said()[0], 'superseded')
+            launched.clear()
+            self.assertEqual(said()[0], 'failed')
+            published[:] = [250]   # another start brought it after the build had ended
+            self.assertEqual(said()[0], 'superseded')
 
     def test_a_stale_published_generation_points_at_gc_not_setup(self) -> None:
         # lab 10 12-14: a published generation whose view was built again can never be admitted, and `frostline setup` only builds
