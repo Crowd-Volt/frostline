@@ -180,8 +180,9 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := &fakeStore{needs: map[string]string{"Probe": later}}
+			let := false
 			if tc.filed {
-				store.same = map[string]*ports.AppAdded{"Probe": {Path: "/state/apps/Probe.app"}}
+				store.same = map[string]*ports.AppAdded{"Probe": {Path: "/state/apps/Probe.app", Release: func() { let = true }}}
 			}
 			h := &addHarness{store: store}
 			c, _ := folderCall(t, 1<<20)
@@ -191,6 +192,9 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 			}
 			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "a lower target") {
 				t.Fatalf("%+v", failed)
+			}
+			if let != (tc.filed && tc.refused) {
+				t.Fatalf("let go of the filed build: %v", let)
 			}
 			if tc.filed {
 				return
@@ -226,20 +230,29 @@ func TestARelaunchIsForTheRuntimeOfItsDevice(t *testing.T) {
 	}
 }
 
-// The folder that `relaunch --app` brings is filed for the runtime its device runs, the first time and when it is filed again.
+// A device that starts again starts the copy it ran: what an `up --runtime` of a later iOS filed under its name since does not stop it.
+func TestAnOwnBuildIsNotMeasuredByWhatHasItsName(t *testing.T) {
+	store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"Runner": {}}, needs: map[string]string{"Runner": later}}
+	boot := &specRecorder{}
+	var out strings.Builder
+	up := &Up{Runtime: boot, Add: (&addHarness{store: store}).handler(), Reads: Reads{Runtimes: kitRuntimes, Types: kitTypes}}
+	if _, err := up.Handle(startingOwn(t.Context(), mine), requiresUp(t, `{"target":"Runner"}`, &out)); err != nil || boot.spec == nil ||
+		boot.spec.AppCopy != mine.Copy {
+		t.Fatalf("%v, booted %+v: %s", err, boot.spec, out.String())
+	}
+}
+
+// The folder that `relaunch --app` brings is filed for the runtime its device runs.
 func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
 	store := &oneName{fakeStore: &fakeStore{}}
 	add := (&addHarness{store: store.fakeStore}).handler()
 	add.Store = store
 	launches := 0
 	runtime := &fake.Runtime{RelaunchFn: func(_ ports.RunAs, spec *ports.RelaunchSpec) (ports.Report, error) {
-		if launches++; launches == 1 {
-			store.lies = "another"
-		}
+		launches++
 		if store.plan == nil || store.plan.Runtime != later {
-			t.Errorf("launch %d: filed with %+v", launches, store.plan)
+			t.Errorf("filed with %+v", store.plan)
 		}
-		store.plan = nil
 		if refused := store.copies(spec.AppBuild); refused != nil {
 			return nil, refused
 		}
@@ -248,7 +261,7 @@ func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
 	c, out := folderCall(t, 4<<20)
 	c.Args = folderArgs(t, "relaunch", `{"app":"/x/Probe.app"}`)
 	h := &Relaunch{Runtime: runtime, Add: add, Down: &Down{Sessions: appRecord{doc: `{"id":"s1","variant":"lean+runtime.` + later + `"}`}}}
-	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || launches != 2 {
+	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || launches != 1 {
 		t.Fatalf("%+v %v after %d launches: %s", reply, err, launches, out)
 	}
 }

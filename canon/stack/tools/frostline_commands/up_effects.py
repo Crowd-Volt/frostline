@@ -22,6 +22,7 @@ import frostline_labels as LBL
 import frostline_runs as FRU
 import frostline_sessions as SS
 import frostline_stats as ST
+from frostline_appstage import launch_tree
 
 from . import up_plan as plan
 from .host import Host
@@ -225,7 +226,11 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     running = host._holder(host.DEVICE, session)["app"]
     target = a.target
     path = host._resolve_caller_app(a, target) if target else None
-    requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
+    requested = (
+        (host.H.app_info(launch_tree(path) or path) or {}).get("bundle_id")
+        if path
+        else None
+    )
     if requested:
         same_app = requested == app.get("bundle_id")
     else:
@@ -379,7 +384,7 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
         )
     ):
         hit = host._resolve_caller_app(a, a.target)
-        if hit and host.H.recipe_allowed(host.CFG, hit):
+        if hit and host.H.recipe_allowed(host.CFG, hit) and _names_the_app(hit, host):
             recipe_app = hit
             given, replayed = host.H.up_recipe(
                 a, host.H.launch_settings(hit, host.CFG).get("recipe")
@@ -550,7 +555,8 @@ def reserve_launch(
         nxt = host._next_down(h)
         if not host.DEVICE:
             nxt = host.busy_next()
-        app = host.H.app_info(a.app) if getattr(a, "app", None) else None
+        filed = _filed(a)
+        app = host.H.app_info(filed) if filed else None
         up_now = (s.get("app") or {}).get("bundle_id")
         if _wants_log_lines(a, s) and app and app["bundle_id"] == up_now:
             where = f" on device {host.DEVICE}" if host.DEVICE else ""
@@ -714,6 +720,36 @@ def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> 
     return ts_n
 
 
+def _filed(a: argparse.Namespace) -> Path | None:
+    """the folder of the launch's app, for what is read of it before the copy (None: it names none, or its build is gone)"""
+    app = getattr(a, "app", None)
+    return launch_tree(app) if app else None
+
+
+def _names_the_app(path: str, host: Host) -> bool:
+    """whether the app filed at PATH is still the one that this launch starts by its copy: options saved for another are not its own"""
+    if not host.H.OWN_COPY:
+        return True
+    own = launch_tree(path)
+    ids = [(host.H.app_info(p) or {}).get("bundle_id") for p in (path, own) if p]
+    return len(ids) == 2 and ids[0] == ids[1]
+
+
+def _refuse_no_app(a: argparse.Namespace, host: Host) -> None:
+    """refuse a launch whose app is not there; one whose build is gone (None) is refused by its copy, which names what is"""
+    filed = _filed(a)
+    if filed is None or filed.is_dir():
+        return
+    why = host.unreadable_why(a.app)  # lab 3 v50: a permission problem is not "no app"
+    if why:
+        raise host.Fail("usage", why)
+    raise host.Fail(
+        "usage",
+        f"no app at {a.app}",
+        next="frostline app list   (or: frostline app add PATH.app)",
+    )
+
+
 def stage_launch(
     a: argparse.Namespace,
     host: Host,
@@ -791,8 +827,9 @@ def stage_launch(
             "token": f"timescale.{ts_n:d}",
             "clocks": "device time = epoch + (host - epoch) / N",
         }
-        if getattr(a, "app", None) and Path(a.app).is_dir():
-            reads = host.direct_timer_reads(a.app)
+        filed = _filed(a)
+        if filed and filed.is_dir():
+            reads = host.direct_timer_reads(filed)
             s["time_scale"]["direct_timer_reads"] = reads
             if reads:
                 print(
@@ -817,21 +854,8 @@ def stage_launch(
         s["readahead_trace_stop"] = (
             trace_stop  # lab 4 L4-0081: the supervisor creates it at first UI
         )
-    if (
-        getattr(a, "app", None)
-        and not getattr(a, "xct", None)
-        and not Path(a.app).is_dir()
-    ):
-        why = host.unreadable_why(
-            a.app
-        )  # lab 3 v50: a permission problem is not "no app"
-        if why:
-            raise host.Fail("usage", why)
-        raise host.Fail(
-            "usage",
-            f"no app at {a.app}",
-            next="frostline app list   (or: frostline app add PATH.app)",
-        )
+    if not getattr(a, "xct", None):
+        _refuse_no_app(a, host)
     if getattr(
         a, "xct", None
     ):  # canon4.9 H11: frostline test (an XCTest host / test root input, its run config)

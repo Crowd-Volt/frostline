@@ -11,7 +11,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol, TypedDict
+from typing import Any, Protocol, TypedDict
 
 GENERIC_KIND = "frostline-generic-simulator-app-input"
 STAGE_APP_TREE = "stage-app/1 " + GENERIC_KIND
@@ -65,20 +65,43 @@ def app_inventory(
     return entries
 
 
-def require_build(path: str | Path, build: str, fail: Callable[..., Exception]) -> None:
-    """Refuse to start what lies at PATH in the app registry when it is not BUILD, the build the core filed there for this launch
-    (appstore.buildOf: the folder's inode and change time; "" is a launch by name, which takes what is filed now). A folder
-    name is all the registry goes by, and every Flutter app is a Runner.app: another `up` may have filed its own since. The
-    caller holds the install lock over this and the copy, so what is compared is what is copied."""
+def find_filed(path: str | Path, build: str) -> Path | None:
+    """Where BUILD lies, the build the core filed at PATH in the app registry for this launch (appstore.buildOf: the folder's
+    inode and change time; "" is a launch by name, which takes what is filed now). A folder name is all the registry goes by,
+    and every Flutter app is a Runner.app: another `up` may have filed its own since. The core has then moved this one aside,
+    still the same folder (appstore.aside). None: it is in neither place. Without the install lock it may move at any moment."""
+    app = Path(path)
     if not build:
-        return
-    try:
-        now = os.stat(path)
-        same = build == f"{now.st_ino:x}-{now.st_ctime_ns:x}"
-    except OSError:
-        same = False
-    if same:
-        return
+        return app
+    aside = app.parent / f".removed-{build}" / app.name
+    for tree in (app, aside):
+        try:
+            now = os.stat(tree, follow_symlinks=tree is app)
+        except OSError:
+            continue
+        # the move aside gave the folder a new change time: there it goes by the name the core called it, and its inode
+        if f"{now.st_ino:x}" == build.partition("-")[0] and (
+            tree is aside or build == f"{now.st_ino:x}-{now.st_ctime_ns:x}"
+        ):
+            return tree
+    return None
+
+
+def launch_tree(path: str | Path) -> Path | None:
+    """The folder of this launch's app at PATH, for what is read of it before its copy is made: under the name another build may
+    lie by now. None: its own is gone, and the copy says so."""
+    import frostline_human as H
+
+    if H.OWN_COPY:
+        return Path(H.OWN_COPY[0]) / "expanded" / Path(path).name
+    return find_filed(path, H.FILED_BUILD)
+
+
+def filed_tree(path: str | Path, build: str, fail: Callable[..., Exception]) -> Path:
+    """find_filed, and a build that is gone is refused. The caller holds the install lock over this and the copy, so what is
+    found is what is copied."""
+    if (tree := find_filed(path, build)) is not None:
+        return tree
     from frostline_human import app_info
 
     app = Path(path)
@@ -92,25 +115,51 @@ def require_build(path: str | Path, build: str, fail: Callable[..., Exception]) 
     )
 
 
+def own_copy(
+    staging: Path, copy: tuple[str, str], fail: Callable[..., Exception]
+) -> tuple[Path, dict[str, Any]]:
+    """The copy another launch made of its app, for a launch that starts that very build (a fork, a device that starts again).
+    COPY is the folder and the receipt's sha256, as the session's record names them. Answers the folder and its receipt, and
+    refuses when it is gone, or is a device's live slot that was given another build since."""
+    d, digest = Path(copy[0]), copy[1]
+    try:
+        body = b"" if d.is_symlink() else (d / "receipt.json").read_bytes()
+    except OSError:
+        body = b""
+    if d.parent != staging or hashlib.sha256(body).hexdigest() != digest:
+        raise fail(
+            "not-found",
+            "the build that device was started with is not on this machine any more; nothing was started",
+            next="frostline app list   (frostline up NAME starts the build filed under the name now)",
+        )
+    return d, json.loads(body)
+
+
 def stage_app(
     path: str | Path,
     staging: Path,
     verdict_helper: ModuleType | None,
     remove: Callable[[Path], None],
     fail: Callable[..., Exception],
+    tree: Path | None = None,
+    still: Callable[[], bool] | None = None,
 ) -> tuple[Path, str, dict[str, object]]:
     """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
     receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
     bytes, sha256, symlink target) the way the lab fixture's receipt does; bundle id and executable come from
-    Info.plist. An existing staging dir with the same inventory is reused."""
-    src = Path(path).resolve(strict=True)
-    if not src.is_dir() or src.suffix != ".app":
+    Info.plist. An existing staging dir with the same inventory is reused. TREE is where the app filed at PATH lies
+    (filed_tree) when that is not PATH: the copy is the one PATH would have given. STILL says, once all is copied, that TREE was
+    not swapped meanwhile."""
+    aside = tree is not None and Path(tree) != Path(path)
+    src = Path(path).resolve(strict=not aside)
+    tree = Path(tree) if tree is not None and aside else src
+    if not tree.is_dir() or src.suffix != ".app":
         raise fail("usage", f"--app must name a .app directory: {src}")
     from frostline_human import read_app_plist
 
-    info = read_app_plist(src) or {}
+    info = read_app_plist(tree) or {}
     bid, exe = info.get("CFBundleIdentifier"), info.get("CFBundleExecutable")
-    if not bid or not exe or not (src / exe).is_file():
+    if not bid or not exe or not (tree / exe).is_file():
         raise fail(
             "usage",
             "Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing",
@@ -118,7 +167,8 @@ def stage_app(
             executable=exe,
         )
     # Check the source tree before opening the full on-disk digest store.
-    trees = verdict_helper.trees() if verdict_helper else None
+    # It goes by the path, where another build lies by now when this one is aside.
+    trees = verdict_helper.trees() if verdict_helper and not aside else None
     tree_name = f"stage-app:{src}"
     before = None
     if trees is not None:
@@ -154,7 +204,7 @@ def stage_app(
             trees.flush()
 
     verdicts = verdict_helper.store() if verdict_helper else None
-    entries = app_inventory(src, verdicts, fail)
+    entries = app_inventory(tree, verdicts, fail)
     receipt = {
         "kind": GENERIC_KIND,
         "app": str(src),
@@ -185,7 +235,7 @@ def stage_app(
     try:
         (tmp / "expanded").mkdir()
         shutil.copytree(
-            src,
+            tree,
             tmp / "expanded" / src.name,
             symlinks=True,
             copy_function=shutil.copy2,
@@ -194,6 +244,12 @@ def stage_app(
         for e in entries:  # copytree keeps modes; re-check the inventory against the receipt before it is used
             q = tmp / "expanded" / src.name / e["path"]
             assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
+        if still is not None and not still():
+            raise fail(
+                "busy",
+                "that device was given another build while its app was copied; nothing was started",
+                next="the same command again",
+            )
         (tmp / "receipt.json").write_bytes(body)
         over = put_copy(tmp, d, digest)
     except BaseException:

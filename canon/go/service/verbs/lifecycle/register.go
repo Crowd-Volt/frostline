@@ -218,7 +218,7 @@ func (d *Deps) Family() service.Family {
 	}
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
-		fork.FirstUp = firstUp(verbs)
+		fork.FirstUp, fork.Copies = firstUp(verbs), store
 		relaunch.Owners = fork.Owners
 		verbs = append(verbs, fork.Native())
 		if host, ok := d.Fork.(Preparing); ok && d.Pause != nil && d.Sessions != nil {

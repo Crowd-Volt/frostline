@@ -29,11 +29,14 @@ func (s Store) SameBuild(rel string, staged ports.StagedApp) *ports.AppAdded {
 		st.other = build
 		return nil
 	}
-	info := readInfo(dest)
-	if info == nil || buildOf(dest) != build {
+	info, release := readInfo(dest), s.hold(build, dest)
+	if info == nil || buildOf(dest) != build { // looked at once more after the hold: replaced from here on, it is moved aside
+		if release != nil {
+			release()
+		}
 		return nil
 	}
-	return &ports.AppAdded{Info: info, Name: rel, Path: dest, Build: build}
+	return &ports.AppAdded{Info: info, Name: rel, Path: dest, Build: build, Release: release}
 }
 
 // sameTree says whether two app folders hold the same build. Anything it cannot read makes them different.
