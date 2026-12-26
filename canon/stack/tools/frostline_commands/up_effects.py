@@ -22,7 +22,7 @@ import frostline_labels as LBL
 import frostline_runs as FRU
 import frostline_sessions as SS
 import frostline_stats as ST
-from frostline_appstage import launch_tree
+from frostline_appstage import content_signature, launch_tree
 
 from . import up_plan as plan
 from .host import Host
@@ -750,6 +750,25 @@ def _refuse_no_app(a: argparse.Namespace, host: Host) -> None:
     )
 
 
+def app_record(
+    host: Host, filed: str, d: Path, digest: str, rc: dict[str, Any]
+) -> dict[str, Any]:
+    """What a session's record says of the app filed at FILED, from the launch's copy of it: another build may lie there by now"""
+    shown = host.H.app_info(Path(d) / "expanded" / rc["app_name"]) or {}
+    return {
+        "display": shown.get("display"),
+        "source": str(Path(filed).resolve()),
+        "dir": str(d),
+        "receipt_sha256": digest,
+        "signature": content_signature(rc),
+        "bundle_id": rc["bundle_id"],
+        "executable": rc["executable"],
+        "app_name": rc["app_name"],
+        "version": rc.get("version"),
+        "embedded_js_bundle": rc["embedded_js_bundle"],
+    }
+
+
 def stage_launch(
     a: argparse.Namespace,
     host: Host,
@@ -888,20 +907,7 @@ def stage_launch(
             d, digest, rc = host.stage_app(a.app, staging=run / "overlay-app")
         else:
             d, digest, rc = host.stage_app(a.app)
-        s["app"] = {
-            # of the copy: another build may be filed at a.app by now
-            "display": (
-                host.H.app_info(Path(d) / "expanded" / rc["app_name"]) or {}
-            ).get("display"),
-            "source": str(Path(a.app).resolve()),
-            "dir": str(d),
-            "receipt_sha256": digest,
-            "bundle_id": rc["bundle_id"],
-            "executable": rc["executable"],
-            "app_name": rc["app_name"],
-            "version": rc.get("version"),
-            "embedded_js_bundle": rc["embedded_js_bundle"],
-        }
+        s["app"] = app_record(host, a.app, d, digest, rc)
         host.metal_refused(d, a.variant, getattr(a, "target", None) or a.app)
         try:  # lab 4 L4-0140 (§4c step 6): each `up` of a new build used to leave its staged copy and LaunchServices store forever
             if overlay_expected is None:

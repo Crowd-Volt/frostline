@@ -182,13 +182,14 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/extract.go:innerApp",                          // host: the private staging folder
 		"adapters/appstore/install.go:unpack",                            // host: the private staging folder's input copy, O_EXCL
 		"adapters/appstore/install.go:records",                           // host: the registry's records beside the installed app
-		"adapters/appstore/install.go:lock",                              // host: the registry's install lock, O_NOFOLLOW, owner and mode checked
+		"adapters/appstore/install.go:lockAs",                            // host: the registry's install lock, O_NOFOLLOW, owner and mode checked
 		"adapters/appstore/install.go:installed",                         // host: the registry's added-by record
 		"adapters/appstore/install.go:Kept",                              // host: the registry's source record and installed app
 		"adapters/appstore/install.go:MarkAdded",                         // host: the registry's source record
 		"adapters/appstore/install.go:AddedVia",                          // host: the registry's source record
 		"adapters/appstore/install.go:Sig",                               // host: the staged app's own files
 		"adapters/appstore/samebuild.go:sameTree",                        // host: the registered app and the staged one, compared entry by entry
+		"adapters/appstore/samebuild.go:Signature",                       // host: the registered app's own files
 		"adapters/appstore/samebuild.go:sameBytes",                       // host: one file of each, O_NOFOLLOW|O_NONBLOCK
 		"adapters/appstore/dedupe.go:stagedFiles",                        // host: the staged app's files under the private staging folder
 		"adapters/appstore/dedupe.go:shareSources",                       // host: lists the account's registry folder and pins each app folder, O_NOFOLLOW|O_DIRECTORY, openat2 beneath it

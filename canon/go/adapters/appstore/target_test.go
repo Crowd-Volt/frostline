@@ -174,6 +174,28 @@ func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 	}
 }
 
+// The copy that a launch made is measured by its own files, whatever is filed under its name now.
+func TestACopyIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
+	s := testStore(t)
+	write(t, filepath.Join(s.State, "machine.json"), optIn("k"))
+	dir := filepath.Join(s.State, "frostline-apps", "com.example.demo-0123456789ab")
+	app := filepath.Join(dir, "expanded", "Demo.app")
+	if err := os.MkdirAll(app, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(app, "Info.plist"), plistXML)
+	if err := os.WriteFile(filepath.Join(app, "Demo"), thinImage(cpuARM64, platformIOSSim, v(27, 2), v(27, 2)), 0o755); err != nil { //nolint:gosec // an executable
+		t.Fatal(err)
+	}
+	filed := filepath.Join(s.State, "apps", "Demo.app") // nothing lies there
+	if e := s.CopyRuns(dir, filed, "ios-27.2-24B8117-arm64", "again"); e != nil {
+		t.Fatalf("on the runtime it needs: %+v", e)
+	}
+	if e := s.CopyRuns(dir, filed, "", "again"); e == nil || e.Next != "again --runtime 27.2" {
+		t.Fatalf("on the default: %+v", e)
+	}
+}
+
 // The refusal names the oldest runtime set up here that the app runs on: the default one without a flag, never one another kit derived.
 func TestTheRuntimeAnAppRunsOn(t *testing.T) {
 	const beside = `{"kit_recipe_sha256": "k", "generation": {"runtime_version": "26.5"}, "runtimes": {` +

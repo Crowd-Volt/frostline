@@ -430,7 +430,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         app = a.app
     else:
         raise fl.Fail("usage", "a claim needs the app: frostline up APP")
-    from frostline_appstage import launch_tree
+    from frostline_appstage import content_signature, launch_tree
 
     filed = launch_tree(app)  # None: its build is gone, which its copy says below
     if filed is not None and not (filed / "Info.plist").is_file():
@@ -632,6 +632,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "source": str(Path(app).resolve()),
                 "dir": str(d),
                 "receipt_sha256": digest,
+                "signature": content_signature(rc),
                 "bundle_id": rc["bundle_id"],
                 "executable": rc["executable"],
                 "app_name": rc["app_name"],

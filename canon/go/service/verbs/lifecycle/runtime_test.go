@@ -236,7 +236,7 @@ func TestAnOwnBuildIsNotMeasuredByWhatHasItsName(t *testing.T) {
 	boot := &specRecorder{}
 	var out strings.Builder
 	up := &Up{Runtime: boot, Add: (&addHarness{store: store}).handler(), Reads: Reads{Runtimes: kitRuntimes, Types: kitTypes}}
-	if _, err := up.Handle(startingOwn(t.Context(), mine), requiresUp(t, `{"target":"Runner"}`, &out)); err != nil || boot.spec == nil ||
+	if _, err := up.Handle(startingOwn(t.Context(), &mine), requiresUp(t, `{"target":"Runner"}`, &out)); err != nil || boot.spec == nil ||
 		boot.spec.AppCopy != mine.Copy {
 		t.Fatalf("%v, booted %+v: %s", err, boot.spec, out.String())
 	}

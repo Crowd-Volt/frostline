@@ -72,6 +72,8 @@ type AppAdded struct {
 	Name    string
 	Owner   string
 	Path    string
+	// At is when it was filed (HoldFiled's answer).
+	At time.Time
 	// Build names the filed build itself. Another may be filed at Path at any moment, so a launch that copies the app later is
 	// given Build too: it copies that one or refuses.
 	Build string
@@ -155,6 +157,14 @@ type AppCopies interface {
 	// HoldCopy keeps a copy (its folder, and its receipt's sha256) until release, for one more launch of that very build when its
 	// device is down. ok is false when it is not there any more.
 	HoldCopy(ctx context.Context, dir, receipt string) (release func(), ok bool)
+	// CopyRuns is why the copy in dir of the app that was filed at a path cannot run on the runtime with that setup key ("" the default
+	// one), else nil. start is the command that starts it, to which the refusal adds the runtime it needs.
+	CopyRuns(dir, filed, runtime, start string) *AppError
+	// HoldFiled is the app filed at a path of the registry now, kept until its Release; nil when there is none.
+	HoldFiled(path string) *AppAdded
+	// Signature is what the app filed at a path is by its files alone, as `app.signature` of a launch names its own; "" when it cannot be
+	// read. It reads the whole app.
+	Signature(path string) string
 }
 
 // AppRecord is what the app registry (STATE/apps) knows about one entry besides its files: who added a shared app, the identity

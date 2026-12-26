@@ -92,7 +92,7 @@ func TestAnUpOfAnOwnBuildAsksForItsCopy(t *testing.T) {
 			got = *spec
 			return ports.Launch{Done: fake.ReportOf(`{"ok":true,"session":"s1","state":"ready","app":{"bundle_id":"` + runs + `"}}`)}, nil
 		}}}
-		reply, err := h.Handle(startingOwn(t.Context(), mine), &service.Request{Caller: service.Caller{Principal: member}, Reply: wire.ReplyTyped,
+		reply, err := h.Handle(startingOwn(t.Context(), &mine), &service.Request{Caller: service.Caller{Principal: member}, Reply: wire.ReplyTyped,
 			Device: "d2", Args: folderArgs(t, "up", `{"app":"Runner"}`)})
 		if err != nil {
 			t.Fatal(err)
@@ -119,7 +119,7 @@ func TestAnUploadedAppIsKeptByItsName(t *testing.T) {
 		"a record without a copy":  {Path: "/state/apps/Runner.app", Receipt: "r1"},
 		"a copy without a receipt": {Path: "/state/apps/Runner.app", Copy: ownCopy},
 	} {
-		if _, filed := b.filedIn("/state/apps"); filed {
+		if b.filedIn("/state/apps") {
 			t.Errorf("%s would be started from its copy", what)
 		}
 	}

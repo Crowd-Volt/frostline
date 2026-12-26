@@ -196,7 +196,8 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if app == "" || bundle == "" {
 		return refuse("no-session", "device "+parent+"'s record names no app to fork", "frostline --device "+parent+" status"), nil
 	}
-	own, isOwn := recordedBuild(rec).filedIn(h.AppsDir)
+	own := recordedBuild(rec)
+	isOwn := own.filedIn(h.AppsDir)
 	if isOwn && h.Copies != nil {
 		letCopy, there := h.Copies.HoldCopy(ctx, own.Copy, own.Receipt)
 		if !there {
@@ -259,7 +260,7 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	start := ctx
 	if isOwn { // the parent's very build, whatever is filed under its name now
-		start = startingOwn(ctx, own)
+		start = startingOwn(ctx, &own)
 	}
 	out := h.launch(start, c, app, name, ends == agentsession.EndsRun)
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since

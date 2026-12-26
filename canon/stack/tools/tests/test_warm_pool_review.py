@@ -502,6 +502,7 @@ class ClaimFakes:
                     "bundle_id": "b",
                     "executable": "e",
                     "embedded_js_bundle": None,
+                    "entries": [],
                 },
             ),
             _standby_rules_key=lambda: "r",

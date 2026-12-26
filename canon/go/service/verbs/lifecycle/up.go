@@ -711,6 +711,13 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin, waited time.Dur
 	if o["state"] == "booting" {
 		lines[0] = m.OK + " Device is booting · frostline wait --for ready"
 	}
+	if at, ok := o["reached"].(*reached); ok {
+		for _, note := range []string{at.OwnCopy, at.NewerBuild, at.OtherBuild} {
+			if note != "" {
+				lines = append(lines, "  Build       "+note)
+			}
+		}
+	}
 	if shot := str(o, "screenshot"); shot != "" {
 		lines = append(lines, "  Screenshot  "+shot)
 	}
@@ -758,6 +765,9 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	}
 	tgt := launchTarget(c)
 	spec := relaunchSpec(args)
+	if own, ok := ctx.Value(ownBuildKey{}).(ownBuild); ok { // an `up --state`: the build that is filed now
+		spec.AppPath, spec.AppBuild = own.Path, own.Filed
+	}
 	var ups *launches
 	if h.Down != nil {
 		ups = h.Down.ups

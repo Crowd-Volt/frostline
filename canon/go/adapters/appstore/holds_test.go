@@ -140,6 +140,60 @@ func TestTheLastLaunchWaitsForAStepThatStillCopies(t *testing.T) {
 	}
 }
 
+// An `up --state` asks what is filed now, and holds it. Somebody who files at that moment is no reason to say that nothing is.
+func TestWhatIsFiledNowIsFoundWhileOthersFile(t *testing.T) {
+	s := testStore(t)
+	builds := make([]ports.StagedApp, 60) // staged before: a test ends in its own goroutine only
+	for i := range builds {
+		entries := goodApp()
+		entries[1].body = fmt.Sprint(i)
+		builds[i] = mustStage(t, s, tarOf(t, entries))
+	}
+	upload(t, s, "first").Release()
+	filed := make(chan error, 1)
+	go func() {
+		for _, st := range builds {
+			added, err := s.Install(st, &ports.AppPlan{Sig: "tree:upload", Via: "upload"})
+			if err != nil {
+				filed <- err
+				return
+			}
+			added.Release()
+		}
+		filed <- nil
+	}()
+	for asked, over := 0, false; !over; asked++ {
+		select {
+		case err := <-filed:
+			if err != nil {
+				t.Fatal(err)
+			}
+			over = true
+		default:
+		}
+		now := s.HoldFiled(filepath.Join(s.apps(), "Demo.app"))
+		if now == nil {
+			t.Errorf("look %d says that nothing is filed", asked)
+			continue
+		}
+		unlock, err := s.lock() // as a launch step
+		if err != nil {
+			t.Fatal(err)
+		}
+		if copied(now) == "" {
+			t.Errorf("look %d: what it holds is in neither place", asked)
+		}
+		unlock()
+		now.Release()
+	}
+	for _, st := range builds {
+		_ = st.Close()
+	}
+	if left := leftovers(t, s); len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+}
+
 // The name can be taken away in two more ways: an `app remove`, and an `app add` of other files.
 func TestARemoveOrAnAddTakesNoBuildFromALaunch(t *testing.T) {
 	s := testStore(t)
@@ -216,5 +270,29 @@ func TestManyLaunchesOfOneNameNeverCross(t *testing.T) {
 	all.Wait()
 	if left := leftovers(t, s); len(left) != 0 || len(s.holds.wanted) != 0 {
 		t.Fatalf("left %v, held %v", left, s.holds.wanted)
+	}
+}
+
+// What is filed at a path now, held as a launch's own upload is: another build filed over it does not take it away.
+func TestHoldFiledKeepsWhatIsFiledNow(t *testing.T) {
+	s := testStore(t)
+	if now := s.HoldFiled(filepath.Join(s.apps(), "Demo.app")); now != nil {
+		t.Fatalf("held %+v of an empty registry", now)
+	}
+	before := time.Now().Add(-time.Second)
+	first := upload(t, s, "first")
+	first.Release()
+	now := s.HoldFiled(first.Path)
+	if now == nil || now.Build != first.Build || now.Path != first.Path || now.Info.BundleID == nil || *now.Info.BundleID != *first.Info.BundleID ||
+		now.At.Before(before) || now.At.After(time.Now().Add(time.Second)) {
+		t.Fatalf("held %+v, filed %+v", now, first)
+	}
+	upload(t, s, "second").Release()
+	if got := copied(now); got != "first" {
+		t.Fatalf("the launch copies %q", got)
+	}
+	now.Release()
+	if left := leftovers(t, s); len(left) != 0 {
+		t.Fatalf("left %v", left)
 	}
 }

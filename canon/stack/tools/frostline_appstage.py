@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol, TypedDict
@@ -63,6 +63,25 @@ def app_inventory(
             raise fail("usage", f"unsupported entry in the app: {rel}")
         entries.append(e)
     return entries
+
+
+def content_signature(receipt: Mapping[str, Any]) -> str:
+    """What an app is by its files alone, from the hashes its receipt already holds: the same for one build wherever it lies, and
+    under any name. A script gets it from its own folder (tests/test_content_signature.py runs these words):
+
+        cd Runner.app && find . -type f ! -name '._*' ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+
+    A device build is converted when it is filed, so there the folder's own answer differs."""
+    lines = []
+    for e in receipt["entries"]:
+        if e["kind"] == "file":
+            name = "./" + e["path"]
+            row = f"{e['sha256']}  {name}\n"
+            if "\\" in name or "\n" in name:  # as sha256sum writes such a name
+                name = name.replace("\\", "\\\\").replace("\n", "\\n")
+                row = f"\\{e['sha256']}  {name}\n"
+            lines.append((os.fsencode(e["path"]), os.fsencode(row)))
+    return hashlib.sha256(b"".join(row for _, row in sorted(lines))).hexdigest()
 
 
 def find_filed(path: str | Path, build: str) -> Path | None:
@@ -122,7 +141,7 @@ def own_copy(
     COPY is the folder and the receipt's sha256, as the session's record names them. Answers the folder and its receipt, and
     refuses when it is gone, or is a device's live slot that was given another build since."""
     d, digest = Path(copy[0]), copy[1]
-    try:
+    try:  # read once: a live slot can be swapped at any moment
         body = b"" if d.is_symlink() else (d / "receipt.json").read_bytes()
     except OSError:
         body = b""

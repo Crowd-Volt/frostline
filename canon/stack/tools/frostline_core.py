@@ -10945,6 +10945,7 @@ def hide_from_tree(s, shown) -> None:
 
 def _relaunch_after(s, staged):
     """lab 4 L4-0140: the session names its new app (status, the next relaunch's step 8), then prune (§4c step 6)"""
+    from frostline_appstage import content_signature
     rc = staged['receipt']
     cur = read_session() or s
     app = dict(cur.get('app') or {})
@@ -10954,12 +10955,12 @@ def _relaunch_after(s, staged):
                                          'view services': L.app_links_webkit(staged['dir'], (b'/SafariServices.framework/', b'/AuthenticationServices.framework/'))}
     except Exception:
         pass
-    app.update(source=rc['app'], dir=staged['dir'], receipt_sha256=staged['receipt_sha256'], bundle_id=rc['bundle_id'],
+    app.update(source=rc['app'], dir=staged['dir'], receipt_sha256=staged['receipt_sha256'], signature=content_signature(rc), bundle_id=rc['bundle_id'],
                executable=rc['executable'], app_name=rc['app_name'], version=rc.get('version'), embedded_js_bundle=rc['embedded_js_bundle'])
     cur['app'] = app
     cur.setdefault('up_decisions', staged.get('up_decisions'))   # the next relaunch --app checks against the session's start
     write_session(cur, fields=('app', 'relaunch_app_decisions', 'up_decisions'))
-    return {'app': {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256')},
+    return {'app': {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256', 'signature')},
             'pruned': prune_staged(rc['bundle_id'], also_keep=(staged['dir'],))}
 
 

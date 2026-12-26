@@ -26,9 +26,11 @@ type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
 	same       map[string]*ports.AppAdded
-	needs      map[string]string // an app filed as KEY runs only on the runtime with that setup key
-	copies     map[string]string // the launches' copies: folder to receipt
-	let        []string          // and those a launch held and let go
+	needs      map[string]string          // an app filed as KEY, or a copy in the folder KEY, runs only on the runtime with that setup key
+	copies     map[string]string          // the launches' copies: folder to receipt
+	now        map[string]*ports.AppAdded // what is filed at a path
+	sig        string                     // and its signature
+	let        []string                   // and those a launch held and let go
 	noShared   *ports.AppError
 	installErr error
 	stageErr   error
@@ -65,6 +67,9 @@ func (s *fakeStore) CheckRuns(rel, runtime string) *ports.AppError {
 func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
 	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
 }
+func (s *fakeStore) HoldFiled(path string) *ports.AppAdded { return s.now[path] }
+func (s *fakeStore) Signature(string) string               { return s.sig }
+
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }
