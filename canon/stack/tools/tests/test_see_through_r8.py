@@ -4,7 +4,6 @@ code signature says; (c) `gc` scans every launch-record folder, says what each h
 (d) a launch that failed in a helper daemon names the daemon's own stderr line; (e) the session limit is said in help and
 first-hour, and refused at `up`, for as long as the kit's DNS daemon has it.
 Run: cd canon/stack/tools/tests; python3 -m unittest test_see_through_r8"""
-import argparse
 import inspect
 import json
 import os
@@ -17,9 +16,9 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest import mock
 
+from _run_gc import run_gc
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -48,13 +47,6 @@ BITWARDEN = (
     "later line\n")
 ARGPARSE = ('usage: serve.py [-h] --build-record BUILD_RECORD --seconds {1,2,3}\n'
             'serve.py: error: argument --seconds: invalid choice: 7220 (choose from ' + ', '.join(str(i) for i in range(1, 3621)) + ', 86420)\n')
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 class LoaderLine(unittest.TestCase):
@@ -291,7 +283,7 @@ class GcBox(unittest.TestCase):
                 self.assertIn('frostline gc --dry-run --free-to', o['next'])
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 20)]))
                 self.assertEqual([x['name'] for x in o['candidates']], ['r3', 'r2'])   # 26 GB covers the 20 asked: the two oldest
-                self.assertIn('frostline gc --free-to', o['next'])
+                self.assertIn('frostline gc --keep 0 --free-to', o['next'])
                 self.assertNotIn('warning', o)
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 500)]))
                 self.assertEqual(o['count'], 4)

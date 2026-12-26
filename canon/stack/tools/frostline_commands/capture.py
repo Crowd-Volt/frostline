@@ -264,7 +264,7 @@ def _record(
                 "frostline gc --dry-run, or a smaller --max-mb, or another directory"
             )
             if native_rate and (path == scratch or (path == out and copies == 2)):
-                next_hint = "frostline gc --yes   (raw frames of a killed native take), then a smaller --max-mb or --scale 2"
+                next_hint = "frostline gc   (lists the raw frames of killed takes and the command that deletes them), then a smaller --max-mb or --scale 2"
             raise host.Fail(
                 "disk",
                 f"less than {budget} + 2 GB free under {path} ({free / 1e3:.1f} GB free, {needed / 1e3:.1f} GB needed)",

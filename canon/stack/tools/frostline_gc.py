@@ -168,6 +168,11 @@ def _force_remove(path):
     shutil.rmtree(path)
 
 
+# what every advice to clean up says beside the command. No line of ours names `gc --yes` to somebody who has not seen the list: that deletes
+# at once, and the listing ends with the `--yes` command for exactly what it listed
+LISTS_FIRST = 'lists what can go; its last line is the command that deletes it'
+
+
 def snapshots(root, older_than_days=SNAPSHOT_STALE_DAYS, now=None, remove_stages=False, remove_stale=False, cap=20):
     """every member's saved app-data snapshots under ROOT (STATE/appdata-snapshots): totals, the stale ones (older than
     OLDER_THAN_DAYS, by their receipt's time, else the folder's), and leftover hidden stages older than an hour.
@@ -390,6 +395,16 @@ def read_copies(tmp, older_than_s=3600, remove=False, now=None):
             rec['removed'] = not p.exists()
         out.append(rec)
     return out
+
+
+def going(records: list, caches: dict, snaps: dict, old_saves: bool, orphans: dict, copies: list) -> str:
+    """what `gc --yes` is about to remove, by kind and count, '' for nothing: said before the first is gone, so a wrong command is at least seen"""
+    kinds = [x['kind'] for x in records]
+    each = ', '.join(f'{kinds.count(k)} {k}' for k in sorted(set(kinds)))
+    rows = ((f'records ({each})', len(records)), ('shared caches', caches.get('count')),
+            ('old snapshots of saved data', old_saves and snaps['stale_count']), ('half-made snapshots of saved data', len(snaps['stages'])),
+            ('raw frames whose recorder was killed', orphans['count']), ('private copies of folders whose call is gone', len(copies)))
+    return ', '.join(f'{what}: {n}' for what, n in rows if n)
 
 
 def remove(items, runs_dir, launch_r, pin_names, protected):
@@ -1079,7 +1094,7 @@ def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.Pat
     said = f"Can go: {', '.join(can)}."
     if short > 0:
         said += f' That is {short:.1f} GB less than a launch wants: the rest of the disk is yours to free.'
-    return said, f'frostline gc --yes --free-to {to}   (--dry-run in place of --yes lists it first), then retry'
+    return said, f'frostline gc --free-to {to}   ({LISTS_FIRST}), then retry'
 
 
 def floor_check(free_gb, floor_gb, margin_gb=5.0):
@@ -1089,7 +1104,7 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
     saw = f'{free} GB free; launches refuse below {floor_gb:.0f} GB'
     if free_gb < floor_gb:
         to = f'--free-to {int(floor_gb) + 2}'
-        return 'fail', saw, f'frostline gc --dry-run {to}   (what can go and how much it frees), then frostline gc --yes {to}'
+        return 'fail', saw, f'frostline gc {to}   ({LISTS_FIRST})'
     if free_gb < floor_gb + margin_gb:
         return 'warn', saw + ' (%.1f GB of room: one recording or install can cross it)' % (free_gb - floor_gb), \
             'frostline gc --dry-run   (what can go and how much it frees)'

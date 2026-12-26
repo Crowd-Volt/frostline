@@ -95,7 +95,7 @@ const (
 
 const (
 	freeAppsNext = "frostline app list   (what is installed), then frostline app remove NAME"
-	gcNext       = "frostline gc   (what old run records would free), then frostline gc --yes"
+	gcNext       = "frostline gc   (lists what old run records would free; its last line is the command that deletes them)"
 	// AdminDiskNext is the way out of a team box short of disk.
 	AdminDiskNext = "ask an admin of the box: " + gcNext
 	// SmallerNext is the way out when the call itself is the biggest part.
@@ -112,8 +112,7 @@ func freeTo(want uint64) uint64 { return want/1e9 + 2 }
 // DiskNext is the way out for whoever can make room on the disk themselves: what can go until a call that asks to find WANT bytes
 // free has its room. gc runs on the box alone, and the call may have come from another machine.
 func DiskNext(want uint64) string {
-	to := freeTo(want)
-	return fmt.Sprintf("frostline gc --dry-run --free-to %d   (on the box itself: what can go and how much it frees), then frostline gc --yes --free-to %d", to, to)
+	return fmt.Sprintf("frostline gc --free-to %d   (on the box itself: lists what can go and how much it frees; its last line is the command that deletes it)", freeTo(want))
 }
 
 func gib(n uint64) string { return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30)) }

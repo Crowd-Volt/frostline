@@ -2,6 +2,7 @@
 
 import ast
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -192,6 +193,33 @@ class CleanupUnit(unittest.TestCase):
         done = self.run_unit()
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertFalse(launch.exists())
+
+
+class NoLineOfOursDeletesAtOnce(unittest.TestCase):
+    def test_every_advice_lists_first(self) -> None:
+        """`gc --yes` deletes at once. The advice of a refusal, of `status` and of `doctor` told people to type it before they had seen the
+        list; the list itself ends with that command, and is the one place that does"""
+        root = Path(__file__).resolve().parents[4]
+        tools, go = root / "canon/stack/tools", root / "canon/go"
+        ours = {
+            tools / "frostline_commands/host_reads.py": 1,  # the list's own last line
+            tools
+            / "frostline_commands/specs.py": 1,  # an example in the command's own help
+        }
+        files = [
+            *tools.glob("*.py"),
+            *tools.glob("frostline_commands/*.py"),
+            root / "canon/stack/kit/install.sh",
+            *(
+                p
+                for p in go.rglob("*.go")
+                if not p.name.endswith(("_test.go", "_gen.go"))
+            ),
+        ]
+        self.assertGreater(len(files), 500)
+        said = re.compile(r"""frostline gc [^"'`]*--yes""")
+        found = {p: n for p in files if (n := len(said.findall(p.read_text())))}
+        self.assertEqual(found, ours)
 
 
 if __name__ == "__main__":

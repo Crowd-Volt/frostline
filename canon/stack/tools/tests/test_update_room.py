@@ -284,7 +284,7 @@ class Installer(unittest.TestCase):
             "bad disk This update needs about 15.0 GB free and there are 13.0. Nothing was changed.",
             said,
         )
-        self.assertIn("next: frostline gc --yes --free-to 15,", said)
+        self.assertIn("next: frostline gc --free-to 15,", said)
         self.assertIn(
             "can: Can go: 3.3 GB old shared caches, 1.1 GB 3 records of ended sessions.\n",
             said,
@@ -725,7 +725,7 @@ class WayOut(unittest.TestCase):
             why,
             "Can go: 5.0 GB 1 run and launch records of ended sessions, 3.3 GB the shared cache of the kit before this one.",
         )
-        self.assertTrue(way.startswith("frostline gc --yes --free-to 12 "), way)
+        self.assertTrue(way.startswith("frostline gc --free-to 12 "), way)
 
     def test_the_kit_befores_cache_is_named_only_when_the_unused_ones_do_not_do(
         self,
