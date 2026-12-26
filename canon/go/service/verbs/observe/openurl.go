@@ -213,7 +213,6 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	if exited, reason := device.AppExited(ctx); exited { // no observer left to hand the link to: asking would only time out
 		return r.failed(urlAppGone(session, reason)), nil
 	}
-	before, haveBefore := device.Presented(ctx)
 	scheme := observe.LinkScheme(url)
 	if scheme == "" {
 		return r.failed(fail("usage", "Use a URL with a scheme and no literal whitespace (at most 4096 bytes).").With("delivered", encode(false))), nil
@@ -221,6 +220,11 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	if !slices.Contains(session.Schemes, scheme) && (!web || !isSafariWebKit(session)) {
 		return r.failed(fail("usage", "The installed app does not register this URL scheme.").With("url_schemes", encode(session.Schemes)).With("delivered", encode(false))), nil
 	}
+	returned, f := inFront(ctx, r.clock, device)
+	if f != nil {
+		return r.failed(f.With("delivered", encode(false))), nil
+	}
+	before, haveBefore := device.Presented(ctx)
 	reply, err := device.Ask(ctx, "open-url", url, urlAskTimeout, true)
 	if err != nil {
 		return r.failed(readFailure(err).With("delivered", encode(nil))), nil
@@ -247,6 +251,9 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(readFailure(err)), nil
 	}
 	out := newObject().set("ok", true).set("delivered", true).set("scheme", scheme)
+	if returned {
+		out.set("foreground", true)
+	}
 	if notUniversal != "" {
 		out.set("universal_link", false).set("universal_why", notUniversal)
 	}
@@ -334,6 +341,10 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 	if exited, reason := device.AppExited(ctx); exited {
 		return r.failed(urlAppGone(session, reason))
 	}
+	returned, f := inFront(ctx, r.clock, device)
+	if f != nil {
+		return r.failed(f.With("delivered", encode(false)).With("universal_link", encode(true)))
+	}
 	before, haveBefore := device.Presented(ctx)
 	state, err := device.ContinueActivity(ctx, session.BundleID, url, urlAskTimeout)
 	if err != nil {
@@ -358,6 +369,9 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 		return r.failed(readFailure(err))
 	}
 	out := newObject().set("ok", true).set("delivered", true).set("scheme", "https").set("universal_link", true).set("applink", link.Entry)
+	if returned {
+		out.set("foreground", true)
+	}
 	if target.why != "" {
 		out.set("universal_why", target.why) // another installed app claims the link too, and this one won it
 	}
@@ -367,6 +381,17 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 		out.set("frame", frame)
 	}
 	return r.finish(out)
+}
+
+// inFront brings an app that `device home` sent to the background to the front before it is handed a link: the system switches to the
+// app that opens one, and a link that lands behind the home screen shows nobody anything. returned says that it did. A locked device
+// stays locked: the link waits behind the lock, as on a phone.
+func inFront(ctx context.Context, clock Clock, device ports.URLDevice) (returned bool, f *service.Failure) {
+	if device.Scene(ctx) != ports.SceneHome {
+		return false, nil
+	}
+	_, f = foregroundAndWait(ctx, clock, device)
+	return f == nil, f
 }
 
 // inSafari moves a web link to Safari when the foreground app is not a browser and registers no web scheme: the foreground
