@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Thu, 24 Dec 2026 19:32:14 +0000
+Subject: [PATCH] fix(iridium): vectors in scalar threadgroup memory, and a
+ choice of places in it
+
+MetalPerformanceShaders' convolutions add up in threadgroup memory when an image
+has 12, 16 or more channels. The argument is declared `threadgroup float*` and
+used as `float4*` everywhere, and the address of an element goes from one block
+to another through a phi. Both were refused, and the kernel became one that does
+nothing.
+
+- A threadgroup argument whose every access is a vector of two or four of the
+  declared scalar is an array of those vectors.
+- Where addresses of the same argument meet, their indices meet instead, and the
+  address is made from the index. An address that a loop moves on is left alone.
+
+Test: test/threadgroup-places.
+---
+ src/iridium/air.cpp                           |  92 +++++++++++++++-
+ test/threadgroup-places/README.md             |  18 +++
+ .../shadersrc/threadgroup-places.ll           | 104 ++++++++++++++++++
+ .../threadgroup-places/threadgroup-places.cpp |  74 +++++++++++++
+ 4 files changed, 286 insertions(+), 2 deletions(-)
+ create mode 100644 test/threadgroup-places/README.md
+ create mode 100644 test/threadgroup-places/shadersrc/threadgroup-places.ll
+ create mode 100644 test/threadgroup-places/threadgroup-places.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index dc8e0eb..074e238 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2086,6 +2086,80 @@ template<typename Found> static void lowerBufferArrays(LLVMModuleRef module, LLV
+ 	}
+ }
+ 
++// Indium 0117: structurizecfg hands the address of an element of a threadgroup argument from one block to the next, `phi ptr addrspace(3) [ %a, .. ], [ undef, .. ]`.
++// SPIR-V has no such value here: a pointer without a type of its own, and none that is chosen between (VariablePointers). Where every address is the same argument
++// and a sum of steps over one element type, the sum is handed on instead, and the address is made from it. A path that hands on nothing hands on 0; what it leads
++// to does not use the address. A pointer that a loop moves on is left alone.
++static LLVMValueRef threadgroupArgumentPlace(LLVMValueRef pointer, LLVMTypeRef& element, std::vector<LLVMValueRef>& steps) {
++	for (;;) {
++		if (DynamicLLVM::LLVMIsABitCastInst(pointer)) {
++			pointer = DynamicLLVM::LLVMGetOperand(pointer, 0);
++		} else if (DynamicLLVM::LLVMIsAGetElementPtrInst(pointer) && DynamicLLVM::LLVMGetNumOperands(pointer) == 2) {
++			auto type = DynamicLLVM::LLVMGetGEPSourceElementType(pointer);
++			if (element && element != type) return nullptr;
++			element = type;
++			steps.push_back(DynamicLLVM::LLVMGetOperand(pointer, 1));
++			pointer = DynamicLLVM::LLVMGetOperand(pointer, 0);
++		} else {
++			return DynamicLLVM::LLVMGetValueKind(pointer) == LLVMArgumentValueKind ? pointer : nullptr;
++		}
++	}
++}
++
++static unsigned lowerThreadgroupPointerPhis(LLVMValueRef function) {
++	auto context = DynamicLLVM::LLVMGetTypeContext(DynamicLLVM::LLVMTypeOf(function));
++	auto i64 = DynamicLLVM::LLVMInt64TypeInContext(context);
++	unsigned lowered = 0;
++	for (bool again = true; again; ) {   // one that hands on another's address is ready once that one is made
++		again = false;
++		std::vector<LLVMValueRef> phis;
++		for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++			for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst && DynamicLLVM::LLVMGetInstructionOpcode(inst) == LLVMPHI; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++				auto type = DynamicLLVM::LLVMTypeOf(inst);
++				if (DynamicLLVM::LLVMGetTypeKind(type) == LLVMPointerTypeKind && DynamicLLVM::LLVMGetPointerAddressSpace(type) == 3) phis.push_back(inst);
++			}
++		for (auto phi: phis) {
++			const unsigned n = DynamicLLVM::LLVMCountIncoming(phi);
++			LLVMValueRef argument = nullptr;
++			LLVMTypeRef element = nullptr;
++			std::vector<std::vector<LLVMValueRef>> steps(n);
++			bool same = true;
++			for (unsigned k = 0; k < n && same; ++k) {
++				auto value = DynamicLLVM::LLVMGetIncomingValue(phi, k);
++				if (DynamicLLVM::LLVMIsUndef(value)) continue;
++				auto from = threadgroupArgumentPlace(value, element, steps[k]);
++				same = from && (!argument || argument == from);
++				argument = from;
++			}
++			if (!same || !argument || !element) continue;
++			auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, phi);
++			auto index = DynamicLLVM::LLVMBuildPhi(builder, i64, "");
++			for (unsigned k = 0; k < n; ++k) {
++				auto block = DynamicLLVM::LLVMGetIncomingBlock(phi, k);
++				DynamicLLVM::LLVMPositionBuilderBefore(builder, DynamicLLVM::LLVMGetLastInstruction(block));
++				LLVMValueRef sum = nullptr;
++				for (auto step: steps[k]) {
++					if (DynamicLLVM::LLVMTypeOf(step) != i64) step = DynamicLLVM::LLVMBuildSExt(builder, step, i64, "");
++					sum = sum ? DynamicLLVM::LLVMBuildAdd(builder, sum, step, "") : step;
++				}
++				if (!sum) sum = DynamicLLVM::LLVMConstNull(i64);
++				DynamicLLVM::LLVMAddIncoming(index, &sum, &block, 1);
++			}
++			auto after = phi;
++			while (DynamicLLVM::LLVMGetInstructionOpcode(after) == LLVMPHI) after = DynamicLLVM::LLVMGetNextInstruction(after);
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, after);
++			auto place = DynamicLLVM::LLVMBuildGEP2(builder, element, argument, &index, 1, "");
++			DynamicLLVM::LLVMDisposeBuilder(builder);
++			DynamicLLVM::LLVMReplaceAllUsesWith(phi, place);
++			DynamicLLVM::LLVMInstructionEraseFromParent(phi);
++			++lowered;
++			again = true;
++		}
++	}
++	return lowered;
++}
++
+ // After inlining, an entry that is worked out is reached by `getelementptr ptr, array, i`. SPIR-V reaches it through the array's own type.
+ static void rebaseBufferArraySteps(LLVMValueRef array, LLVMTypeRef type, LLVMValueRef from, LLVMValueRef offset) {
+ 	auto context = DynamicLLVM::LLVMGetTypeContext(type);
+@@ -2259,6 +2333,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	}
+ 	if (dispatched) foldFunctionIDs(_function);   // Indium 0094
+ 	if (!_bufferArrays.empty()) rebaseBufferArrays(_function);   // Indium 0113
++	lowerThreadgroupPointerPhis(_function);   // Indium 0117
+ 	foldHandleIntegerRoundTrips(moduleRef, _function);   // lab 3 v82 (Iridium 0048)
+ 	lowerLocalZeroMemsets(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+ 	lowerPieceWrittenLocals(moduleRef, _function);   // Indium 0097
+@@ -3012,7 +3087,7 @@ static LLVMTypeRef threadgroupByteArgumentType(LLVMValueRef argument) {
+ 					if (isByte(type)) type = nullptr; // a byte offset says nothing about the element
+ 					follow = true;
+ 					break;
+-				case LLVMPHI: case LLVMSelect: follow = true; break;
++				case LLVMPHI: case LLVMSelect: case LLVMBitCast: follow = true; break;
+ 				default: return nullptr;
+ 			}
+ 			if (type) {
+@@ -6281,7 +6356,20 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				throw ImpossibleResultID("threadgroup memory argument without a type, a size or a valid index");
+ 			}
+ 			LayoutFreeScope layoutFree(true);
+-			auto accessed = elementSize == 1 ? threadgroupByteArgumentType(llparam) : nullptr;
++			auto accessed = threadgroupByteArgumentType(llparam);
++			// Indium 0117: `threadgroup float* p`, cast to `threadgroup float4*` for every access (MetalPerformanceShaders' convolutions), is an array of
++			// float4: two or four of the declared scalar. Any other pair of types keeps the declared one, and what disagrees is refused as before.
++			if (accessed && elementSize != 1) {
++				bool pieces = false;
++				if (DynamicLLVM::LLVMGetTypeKind(accessed) == LLVMVectorTypeKind) {
++					auto scalar = DynamicLLVM::LLVMGetElementType(accessed);
++					auto kind = DynamicLLVM::LLVMGetTypeKind(scalar);
++					const size_t size = kind == LLVMHalfTypeKind ? 2 : kind == LLVMFloatTypeKind ? 4 : DynamicLLVM::LLVMGetIntTypeWidth(scalar) / 8;
++					const unsigned lanes = DynamicLLVM::LLVMGetVectorSize(accessed);
++					pieces = size == elementSize && (lanes == 2 || lanes == 4);
++				}
++				if (!pieces) accessed = nullptr;
++			}
+ 			auto elementType = accessed ? llvmTypeToSPIRVType(builder, accessed)
+ 				: spirvTypeForAIRTypeName(builder, _module.get(), llvmMDStringToStringView(typeNameNode), llparam, elementSize);
+ 			auto element = builder.reverseLookupType(elementType);
+diff --git a/test/threadgroup-places/README.md b/test/threadgroup-places/README.md
+new file mode 100644
+index 0000000..178d3bd
+--- /dev/null
++++ b/test/threadgroup-places/README.md
+@@ -0,0 +1,18 @@
++# threadgroup-places
++
++MetalPerformanceShaders' convolutions add up in threadgroup memory when an image has many channels. Their argument is declared `threadgroup float*`
++and cast to `float4*`, and the address of an element is worked out on one way and used on another. The translator refused both: the first
++("getelementptr reinterprets threadgroup memory") because the array was one of floats, the second ("cannot resolve pointee of opaque pointer") because
++an address that a block is handed has no type, and SPIR-V has none to choose between here.
++
++An argument whose every access is a vector of two or four of the declared scalar is an array of those vectors now, and where addresses of one argument meet, their
++indices meet instead (Indium 0117).
++
++`sum`: four threads write a float4 each, the place chosen on two ways; the first thread adds them up through an address that comes on one of two ways. Every lane of three
++groups is compared, and which way each thread went.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/threadgroup-places.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh threadgroup-places
+diff --git a/test/threadgroup-places/shadersrc/threadgroup-places.ll b/test/threadgroup-places/shadersrc/threadgroup-places.ll
+new file mode 100644
+index 0000000..0bcfe98
+--- /dev/null
++++ b/test/threadgroup-places/shadersrc/threadgroup-places.ll
+@@ -0,0 +1,104 @@
++; Hand-written AIR (no Metal compiler): a kernel whose threadgroup argument is declared as scalars and used as vectors, and that chooses between places in it.
++;   kernel void sum(device float4* out [[buffer(0)]], device uint* mark [[buffer(1)]], threadgroup float* memory [[threadgroup(0)]],
++;                   uint tid [[thread_index_in_threadgroup]], uint group [[threadgroup_position_in_grid]])
++;   {   threadgroup float4* places = (threadgroup float4*)memory + 1, *place;      // the first place stays free
++;       if (tid & 1) { mark[group * 4 + tid] = 7; place = places + tid; } else { mark[group * 4 + tid] = 9; place = places + 2 + tid - 2; }
++;       *place = float4(1, 10, 100, 1000) * (tid + 1) + group;  barrier;
++;       if (tid == 0) { out[group] = places[0] + places[1] + places[2] + places[3]; } }
++; %after hands on an address on one of its two ways only, and only that way uses it, as structurizecfg leaves it.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios18.0.0-simulator"
++
++define void @sum(ptr addrspace(1) noalias nocapture %out, ptr addrspace(1) noalias nocapture %mark, ptr addrspace(3) nocapture %memory, i32 %tid, i32 %group) local_unnamed_addr #0 {
++entry:
++  %cast = bitcast ptr addrspace(3) %memory to ptr addrspace(3)
++  %places = getelementptr inbounds <4 x float>, ptr addrspace(3) %cast, i64 1
++  %row = mul i32 %group, 4
++  %at = add i32 %row, %tid
++  %at64 = zext i32 %at to i64
++  %marked = getelementptr inbounds i32, ptr addrspace(1) %mark, i64 %at64
++  %tid64 = zext i32 %tid to i64
++  %n = add i32 %tid, 1
++  %nf = uitofp i32 %n to float
++  %gf = uitofp i32 %group to float
++  %n0 = insertelement <4 x float> undef, float %nf, i64 0
++  %n4 = shufflevector <4 x float> %n0, <4 x float> undef, <4 x i32> zeroinitializer
++  %g0 = insertelement <4 x float> undef, float %gf, i64 0
++  %g4 = shufflevector <4 x float> %g0, <4 x float> undef, <4 x i32> zeroinitializer
++  %scaled = fmul <4 x float> %n4, <float 1.0, float 10.0, float 100.0, float 1000.0>
++  %value = fadd <4 x float> %scaled, %g4
++  %bit = and i32 %tid, 1
++  %odd = icmp eq i32 %bit, 1
++  br i1 %odd, label %one, label %other
++
++one:
++  store i32 7, ptr addrspace(1) %marked, align 4
++  %a = getelementptr inbounds <4 x float>, ptr addrspace(3) %places, i64 %tid64
++  br label %chosen
++
++other:
++  store i32 9, ptr addrspace(1) %marked, align 4
++  %b0 = getelementptr inbounds <4 x float>, ptr addrspace(3) %places, i64 2
++  %less = add i32 %tid, -2
++  %b = getelementptr inbounds <4 x float>, ptr addrspace(3) %b0, i32 %less
++  br label %chosen
++
++chosen:
++  %place = phi ptr addrspace(3) [ %a, %one ], [ %b, %other ]
++  store <4 x float> %value, ptr addrspace(3) %place, align 16
++  call void @air.wg.barrier(i32 2, i32 1) #1
++  %first = icmp eq i32 %tid, 0
++  br i1 %first, label %leader, label %after
++
++leader:
++  store i32 5, ptr addrspace(1) %marked, align 4
++  %start = getelementptr inbounds <4 x float>, ptr addrspace(3) %places, i64 0
++  br label %after
++
++after:
++  %handed = phi ptr addrspace(3) [ %start, %leader ], [ undef, %chosen ]
++  %go = phi i1 [ true, %leader ], [ false, %chosen ]
++  br i1 %go, label %add, label %end
++
++add:
++  %v0 = load <4 x float>, ptr addrspace(3) %handed, align 16
++  %p1 = getelementptr inbounds <4 x float>, ptr addrspace(3) %handed, i64 1
++  %v1 = load <4 x float>, ptr addrspace(3) %p1, align 16
++  %p2 = getelementptr inbounds <4 x float>, ptr addrspace(3) %handed, i64 2
++  %v2 = load <4 x float>, ptr addrspace(3) %p2, align 16
++  %p3 = getelementptr inbounds <4 x float>, ptr addrspace(3) %handed, i64 3
++  %v3 = load <4 x float>, ptr addrspace(3) %p3, align 16
++  %s1 = fadd <4 x float> %v0, %v1
++  %s2 = fadd <4 x float> %s1, %v2
++  %s3 = fadd <4 x float> %s2, %v3
++  %group64 = zext i32 %group to i64
++  %to = getelementptr inbounds <4 x float>, ptr addrspace(1) %out, i64 %group64
++  store <4 x float> %s3, ptr addrspace(1) %to, align 16
++  br label %end
++
++end:
++  ret void
++}
++
++declare void @air.wg.barrier(i32, i32) local_unnamed_addr #1
++
++attributes #0 = { nounwind }
++attributes #1 = { convergent nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!10}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 5, i32 0}
++!2 = !{!"Metal", i32 3, i32 0, i32 0}
++!3 = !{}
++
++!10 = !{ptr @sum, !3, !20}
++!20 = !{!21, !22, !23, !24, !25}
++!21 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"out"}
++!22 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"mark"}
++!23 = !{i32 2, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 3, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"memory"}
++!24 = !{i32 3, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!25 = !{i32 4, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"group"}
+diff --git a/test/threadgroup-places/threadgroup-places.cpp b/test/threadgroup-places/threadgroup-places.cpp
+new file mode 100644
+index 0000000..36c8729
+--- /dev/null
++++ b/test/threadgroup-places/threadgroup-places.cpp
+@@ -0,0 +1,74 @@
++// Copyright (C) 2026 Frostline
++//
++// Runs `sum` of threadgroup-places.metallib (shadersrc/threadgroup-places.ll, hand-written AIR): four threads each write a float4 into a place of a
++// threadgroup argument that is declared as floats, the place chosen on two ways, and the first thread adds them up through an address that it
++// was handed on one of two ways. Prints SKIP and exits 0 without a Vulkan device.
++
++#include "threadgroup-places.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <thread>
++#include <vector>
++
++int main() {
++	setenv("FROSTLINE_INDIUM_STUB", "0", 1);   // a function that does not translate is nullptr, not a stub that does nothing
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	auto say = [&](bool ok, const char* what) { std::printf("%s %s\n", ok ? "PASS" : "FAIL", what); failures += !ok; };
++	if (Indium::copyAllDevices().empty()) {
++		std::printf("SKIP no device\n");
++		Indium::finit();
++		return 0;
++	}
++	{
++		constexpr size_t groups = 3, threads = 4;
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> polling { true };
++		std::thread poll([&]() { while (polling) device->pollEvents(100000000); });
++		auto queue = device->newCommandQueue();
++		std::shared_ptr<Indium::Function> function;
++		try {
++			auto library = device->newLibrary(threadgroup_places_metallib, threadgroup_places_metallib_len);
++			function = library ? library->newFunction("sum") : nullptr;
++		} catch (const std::exception& e) { std::printf("  %s\n", e.what()); }
++		auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++		say(pipeline != nullptr, "the kernel is translated");
++		if (pipeline) {
++			std::vector<float> none(groups * 4, -1.0f);
++			std::vector<uint32_t> zeros(groups * threads, 0);
++			auto out = device->newBuffer(none.data(), none.size() * 4, Indium::ResourceOptions::StorageModeShared);
++			auto mark = device->newBuffer(zeros.data(), zeros.size() * 4, Indium::ResourceOptions::StorageModeShared);
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			encoder->setBuffer(out, 0, 0);
++			encoder->setBuffer(mark, 0, 1);
++			encoder->setThreadgroupMemoryLength(16 * (threads + 1), 0);
++			encoder->dispatchThreadgroups(Indium::Size { groups, 1, 1 }, Indium::Size { threads, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			unsigned wrong = 0, marks = 0;
++			for (size_t g = 0; g < groups; ++g) {
++				float scale = 1;   // 1 + 2 + 3 + 4 = 10 of each power of ten, and four times the group's number
++				for (size_t lane = 0; lane < 4; ++lane, scale *= 10) {
++					const float got = static_cast<const float*>(out->contents())[g * 4 + lane], want = 10 * scale + 4 * float(g);
++					if (got != want && ++wrong <= 4) std::printf("  group %zu lane %zu: %g, expected %g\n", g, lane, got, want);
++				}
++				for (size_t t = 0; t < threads; ++t) marks += static_cast<const uint32_t*>(mark->contents())[g * threads + t] == (t == 0 ? 5u : t & 1 ? 7u : 9u);
++			}
++			say(!wrong, "the sums of the four places, every lane");
++			say(marks == groups * threads, "each thread went its own way");
++		}
++		polling = false;
++		poll.join();
++	}
++	Indium::finit();
++	std::printf("%u failures\n", failures);
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+
