@@ -66,9 +66,11 @@ func (s Store) takeOut(plan *ports.AppRemoval) (takenOut, error) {
 		return takenOut{}, fmt.Errorf("name the removed app: %w", randErr)
 	}
 	old := filepath.Join(s.apps(), removedPrefix+hex.EncodeToString(salt[:])) // the registry's own folder: same disk, and short
+	build := buildOf(dest)
 	if renErr := os.Rename(dest, old); renErr != nil {
 		return takenOut{}, fmt.Errorf("take the app out of the registry: %w", renErr)
 	}
+	s.keepHeld(build, old, dest) // a launch that was given this app still copies it
 	var failed error
 	ctx, cancel := recordContext()
 	defer cancel()

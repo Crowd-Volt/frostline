@@ -60,8 +60,24 @@ func TestAnInputsGoneNeedsTheWholeScreen(t *testing.T) {
 		t.Fatal(refused)
 	}
 	if found := expecting.Check(t.Context(), &service.InputDone{}); found.Met != nil || !strings.Contains(a.stdout.String(), "gone 'Beta' (not proven: part of the app was not read: Shop.List answered too slowly)") ||
-		!strings.Contains(a.stdout.String(), `frostline expect --gone \"Beta\" --timeout 40`) {
+		!strings.Contains(a.stdout.String(), `frostline expect --gone Beta --timeout 40`) {
 		t.Fatalf("%+v %s", found, a.stdout.String())
+	}
+}
+
+// A tap where the app took no touches says so when what it should do did not come.
+func TestAFailedExpectationSaysThatTheAppTookNoTouches(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{readTakes: 100 * time.Millisecond, screens: []ports.Screen{navTo("Alpha")}}
+	a := newAround(o, "tap")
+	expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Visible: []string{"Beta"}, Timeout: seconds(1)})
+	if refused != nil || expecting == nil {
+		t.Fatal(refused)
+	}
+	found := expecting.Check(t.Context(), &service.InputDone{TouchesOff: "the app took no touches there"})
+	if printed := a.stdout.String(); found.Failed == nil || !strings.Contains(printed, `"touches_off":"the app took no touches there"`) ||
+		!strings.Contains(printed, "; the app took no touches there\"") {
+		t.Fatalf("%+v %s", found, printed)
 	}
 }
 

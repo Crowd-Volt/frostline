@@ -26,6 +26,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -156,7 +157,7 @@ def device_session(fl, up_app):
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
         if r.returncode != 0:
             raise ExecError(EXIT_EXEC, 'could not start a device (frostline up %s exited %d): %s'
-                            % (up_app, r.returncode, (r.stdout or '').strip()[-300:]))
+                            % (shlex.quote(str(up_app)), r.returncode, (r.stdout or '').strip()[-300:]))
         if own:
             try:
                 fl.set_device(json.loads(r.stdout.strip().splitlines()[-1])['device'])

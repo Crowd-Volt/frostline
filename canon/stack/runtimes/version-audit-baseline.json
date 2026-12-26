@@ -553,6 +553,12 @@
     "digest": "f7671a15ae583b126e1bbeece7cfc8f1d1b8341bacc524665278afd6513561d2"
    }
   },
+  "runtime/arm-genuine-ca/cached_images.h": {
+   "offset": {
+    "count": 103,
+    "digest": "e40f1fddf6c9e5237debcb39df7e8cc0a6300d229b471fe452cc2bdb2540dc51"
+   }
+  },
   "runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": {
    "offset": {
     "count": 9,
@@ -573,6 +579,16 @@
    "offset": {
     "count": 4,
     "digest": "02a95fa6e64532c52dedcab15c331453eca08a1ef3bc37285c623dff15a31ea8"
+   }
+  },
+  "runtime/arm-genuine-ca/display_scale.h": {
+   "offset": {
+    "count": 1,
+    "digest": "e74a3d1085a2796f5a1b1d122a9d8f95d2d128b96c5e122b059134380c7ec6ed"
+   },
+   "version": {
+    "count": 2,
+    "digest": "06adb0cfa519fec29f5e459254f7ffec5886ca278e75c015b82837c83eeb02ec"
    }
   },
   "runtime/arm-genuine-ca/first_hosted_frame_fixture.m": {
@@ -649,12 +665,12 @@
   },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
    "offset": {
-    "count": 7,
-    "digest": "c26125a9f6267b45c82dd5a57caf13327018b5a0019d005c306a16e9c2335939"
+    "count": 8,
+    "digest": "db476800b99c711f9a6212a26f095f6e479e6e1f76cfba5e987c5058d310966f"
    },
    "version": {
-    "count": 2,
-    "digest": "c357bc956b39a7ba715ee01fad681714c947a628012b824ad77da23c2565630d"
+    "count": 4,
+    "digest": "53aa4af777f49b1fdad11639ae708fc747b7d78f05bbc7f8cdaf00f2e26ef946"
    }
   },
   "runtime/arm-genuine-ca/sw_cut_shadow.h": {
@@ -663,8 +679,8 @@
     "digest": "df69c2674cb5805278c3f0b697a4bd963695b0c086662ff4471a4e4b07e8e4d3"
    },
    "version": {
-    "count": 1,
-    "digest": "cb4839b47fc2686cb2fd784be2fa7108dbeb40e2df6b4fad9ef371df78d2c70e"
+    "count": 2,
+    "digest": "ee1edb936d350bbb9a0538b23ae5aeaa107e89c574505d4e531ecaa3907d40bc"
    }
   },
   "runtime/arm-genuine-ca/sw_fill18.h": {
@@ -699,12 +715,22 @@
   },
   "runtime/arm-genuine-ca/sw_minify.h": {
    "offset": {
-    "count": 23,
-    "digest": "922e0c0f4a8ae748a0011febd87e869e0bd3f4e4404efe6fa5fee068367685c1"
+    "count": 33,
+    "digest": "db4fd04edb6a49a6c4fc02a2b1c2bdb40fb873b43a0ea1bb8e893eb57973ee2e"
    },
    "version": {
-    "count": 1,
-    "digest": "1d1adfcad80f64dc529b108f2a87bf05f9f1010181850ba6b2560477298b5dca"
+    "count": 3,
+    "digest": "a6b1ce7359c8f16c1a9d8f65f711adbe7cc6dbe55d375926ea2fe45548ff7642"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_opacity_pair.h": {
+   "offset": {
+    "count": 18,
+    "digest": "4d76312de111582e2fa8c06c27773428d0f3fd34bbb0204b768ceb5a363d1360"
+   },
+   "version": {
+    "count": 5,
+    "digest": "a20bf3f7ec915e884e3a078bf8555b1c7806cfe864e3cba5ccaa51aafb1a1517"
    }
   },
   "runtime/arm-genuine-ca/sw_raster_pool.h": {
@@ -749,12 +775,12 @@
   },
   "runtime/arm-genuine-ca/sw_vibrant.h": {
    "offset": {
-    "count": 31,
-    "digest": "c0f5a8c571d15c0d3dd730893a71022fd15f6abb97fd2bb9b20b83e3d4644b1f"
+    "count": 33,
+    "digest": "a0ada563cebe9d8a6e2cac371509966e221f64b6d129fb9249c94b9c489dac21"
    },
    "version": {
-    "count": 1,
-    "digest": "98498b2e7edade45f6809731dc76e2149f6f14a7a7d763c40d3f178e6bdf8617"
+    "count": 4,
+    "digest": "d38a1c5cc1b8588ff82f2f4e48595821108e2a0e266d82cf197d193f5780d278"
    }
   },
   "runtime/arm-hello/hello.py": {
@@ -909,8 +935,8 @@
     "digest": "1747799fb4d3033337bd3a36fc83b3ee9054bace98d9424174062b20807e669b"
    },
    "version": {
-    "count": 1,
-    "digest": "caed75a75a7693bf1812975a79739b956ff2c14d7dc0ac0467d46c870c9dece9"
+    "count": 2,
+    "digest": "9935ca37144bc6cb359758bffe91fe97641fe16d35fca2d598493120d22f5f22"
    }
   },
   "runtime/arm-uis-initialization/listener.m": {
@@ -1547,6 +1573,12 @@
    "offset": {
     "count": 25,
     "digest": "c956b0b5f354e9cbcc1d1d8f46c6ec21374a37136a57cb161244799a7506aad6"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_own_cache.py": {
+   "offset": {
+    "count": 1,
+    "digest": "8042e0dd7b3b2a6649b8a140197a0217bd73be847e2cb10d4566aa48455c54c4"
    }
   },
   "runtime/ui-runtime-inputs/test_resource_view.py": {

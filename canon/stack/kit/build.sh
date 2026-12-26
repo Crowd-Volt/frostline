@@ -75,6 +75,9 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   # would otherwise run partly with it and partly without, by the hour. The steps are the same either way (MEASURED 12-23: 68 of
   # 68 commands in six pairs of starts), but a variant that only starts without the cache once went through by luck (nol3v25).
   export FROSTLINE_DYLD_CACHE=off
+  # A test run writes its results into the folder it is started in, which is the checkout here, and a release is then refused: it
+  # builds from a clean one. So each run gets a folder of its own elsewhere. They stay when a recording fails.
+  RESULTS=$(mktemp -d "${TMPDIR:-/tmp}/frostline-recording-tests.XXXXXX")
   rec_try() {   # rec_try NAME COMMAND...: the command, again after a failure (a stop in between), its last status when out of tries
     local what=$1 n=1 rc stop said; shift
     while :; do
@@ -99,7 +102,8 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     rec_try "variant $v" rec_up "$v" "$t"
   done
   rec_xct() {   # rec_xct PRODUCTS-DIR [TARGET]
-    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
+    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 \
+      --evidence-dir "$(mktemp -d "$RESULTS/XXXXXX")" < /dev/null | cut -c1-160
   }
   # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer
   # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test xctest` at observer-link
@@ -109,7 +113,8 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     rec_try "xct $d" rec_xct "$d" "$tg"
   done
   rec_ui() {   # rec_ui PRODUCTS-DIR [TARGET]: a UI test turns on its target job, app scene and hosted tree itself (launch.py)
-    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160
+    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 \
+      --evidence-dir "$(mktemp -d "$RESULTS/XXXXXX")" < /dev/null | cut -c1-160
   }
   for x in ${RECUI[@]+"${RECUI[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
@@ -118,6 +123,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     [ "$rc" = 0 ] || { echo "UI prebuilt recording failed (test exit $rc)"; exit "$rc"; }
   done
   [ -n "$(ls -A "$RECORD" 2>/dev/null)" ] || { echo "RECORDING EMPTY: no launch wrote $RECORD: --record names the account's record folder"; exit 3; }
+  rm -rf "$RESULTS"
   echo "RECORDED $(find "$RECORD" -mindepth 1 -maxdepth 1 -type d | wc -l) entries into $RECORD"
   exit 0
 fi

@@ -65,6 +65,9 @@ int main(void) {
     r = &p;
     EXPECT(fl_getpwuid_r(501, &p, buf, 13, &r) == ERANGE);                        /* the caller comes again with more room */
     EXPECT(!fl_getpwuid_r(7, &p, buf, sizeof buf, &r) && r && !strcmp(p.pw_name, "mobile"));   /* an account the phone has */
+    fl_uid = 7;                                                                   /* also when it is the job's own */
+    EXPECT(!fl_getpwuid_r(7, &p, buf, sizeof buf, &r) && r && !strcmp(p.pw_name, "mobile"));
+    fl_uid = 501;
     EXPECT(!fl_getpwuid_r(502, &p, buf, sizeof buf, &r) && !r);                   /* nobody stays nobody */
     EXPECT(fl_getpwuid_r(9, &p, buf, sizeof buf, &r) == EIO);
 

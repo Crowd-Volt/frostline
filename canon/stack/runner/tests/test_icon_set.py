@@ -166,6 +166,7 @@ class IconSet(unittest.TestCase):
             self.receipt(**{"Info.plist": b"other"}),
             self.receipt(**{"Assets.car": b"other pictures"}),
             self.receipt(More=b"a file more"),
+            self.receipt(**{"Base.lproj/../Info.plist": b"plist"}),  # a second name
             self.receipt(link="../../elsewhere"),
             {
                 **self.receipt(),
@@ -501,12 +502,19 @@ class IconSet(unittest.TestCase):
             doc["files"]["../../x"] = "0"
             (cdir / "complete.json").write_text(json.dumps(doc))
 
+        def another_file(cdir: Path) -> None:  # whole, by its digest, and no name of the service's
+            doc = json.loads((cdir / "complete.json").read_text())
+            (cdir / "other.plist").write_bytes(b"x")
+            doc["files"]["other.plist"] = hashlib.sha256(b"x").hexdigest()
+            (cdir / "complete.json").write_text(json.dumps(doc))
+
         def shut(cdir: Path) -> None:
             (cdir / picture(1)).chmod(0)
 
         icons = self.of()
         cdir = self.root / icons["set"]
-        for damage in (empty, gone, cut, nothing_said, outside, shut):
+        damages = (empty, gone, cut, nothing_said, outside, another_file, shut)
+        for damage in damages:
             with self.subTest(damage.__name__):
                 drawn, new = self.phone(), self.phone()
                 self.draw(drawn[1], 1, 2)

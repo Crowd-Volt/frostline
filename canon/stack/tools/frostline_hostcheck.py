@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -79,6 +80,16 @@ CPU_FIX = ('this CPU cannot run Frostline: it lacks %s. Use an ARMv8.4-or-newer 
 # the kernel floors kit/install.sh raises (its `chk` lines; tests/test_floors.py compares them)
 KERNEL_FLOORS = {'fs.inotify.max_user_watches': 262144, 'fs.inotify.max_user_instances': 8192, 'vm.max_map_count': 1048576,
                  'kernel.pid_max': 4194304}
+
+
+def cpus_check() -> dict[str, Any]:
+    """the CPUs the phones may use: those that a limit leaves, on the container or on the phones' own group, when there is one"""
+    import frostline_cgroup
+    import frostline_config as FC
+    cpus, shown = frostline_cgroup.cpus_allowed(phones=FC._unit_cgroup_dir())
+    return _check('cpus', 'ok' if cpus >= 4 else 'warn' if shown >= 2 else 'fail',   # a limit makes it slow, not impossible
+                  f'{cpus:.4g} usable' + (f' (a CPU limit: {cpus:.4g} of the {shown} this machine shows)' if cpus < shown else ''),
+                  None if cpus >= 4 else 'works on 2-3, but launches are faster with 4 or more')
 
 
 def kernel_limits_check(root: str = '/proc/sys') -> dict[str, Any]:
@@ -379,7 +390,7 @@ def team_record_check(team_path: str = TEAM_JSON) -> dict[str, Any] | None:
     if not problem:
         return None
     return _check('team record', 'warn', f"{team_path} {problem}: every member's serve refuses to start on it",
-                  f'look at it with sudo ls -l {team_path}: it must be root\'s, a regular file, mode 0644, written by sudo frostline team')
+                  f'look at it with sudo ls -l {shlex.quote(str(team_path))}: it must be root\'s, a regular file, mode 0644, written by sudo frostline team')
 
 
 def serve_port_check(
@@ -628,12 +639,7 @@ def run(cfg, read_session=None):
     ps = os.sysconf('SC_PAGE_SIZE')
     out.append(_check('page size', 'ok' if ps == 4096 else 'fail', '%d bytes' % ps,
                       None if ps == 4096 else 'boot a 4 KiB-page kernel (16K/64K kernels cannot run Darling arm64)'))
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except OSError:
-        cpus = os.cpu_count() or 1
-    out.append(_check('cpus', 'ok' if cpus >= 4 else 'warn' if cpus >= 2 else 'fail', '%d usable' % cpus,
-                      None if cpus >= 4 else 'works on 2-3, but launches are faster with 4 or more'))
+    out.append(cpus_check())
     try:
         mem = int(next(l for l in open('/proc/meminfo') if l.startswith('MemTotal')).split()[1]) / 1048576
     except (OSError, StopIteration, ValueError):
@@ -653,6 +659,10 @@ def run(cfg, read_session=None):
     out.append(_check('disk', 'ok' if free >= need_free else 'fail', '%.0f GB free in %s' % (free, state),
                       None if free >= need_free else GC.floor_check(free, need_free)[2] if ready else
                       f'free up space: df -h {state}   (setup needs about 30 GB at its peak)'))
+    try:
+        GC.pins(state)
+    except GC.PinsUnreadable as e:   # said here before the disk is full, as no clean-up removes anything meanwhile
+        out.append(_check('kept runs', 'warn', str(e), e.next))
     # tooling lane (audit row 12): free space against the floor launches refuse below (the check above is setup's need)
     try:
         floor = FC.min_free_gb(cfg) if cfg.installed else 50.0
