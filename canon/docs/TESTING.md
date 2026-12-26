@@ -60,6 +60,10 @@ you or a build tool wrote without it, `frostline test xctest` adds it and says s
 another library, or when a binary of the app names XCTest itself: such an app may start its tests on its own. Only if no
 test runs then, `note` names the line.
 
+The phone takes commands while it runs a hosted bundle: `frostline look` shows where a test hangs, and `frostline device …`,
+`frostline tap` or a page that shows the phone may change what the test sees. The run says so in `note`, and `done_by_others` in
+`summary.json` has each command that changed something, with its time in UTC. Not what was typed, and not what only looked.
+
 A hosted run copies the products into the runtime's state (`frostline-apps/xct-*`). The copy is removed when
 the run ends; `--keep-products` keeps it (its path is `products_copy` in `summary.json`).
 
