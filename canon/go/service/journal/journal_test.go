@@ -127,6 +127,41 @@ func (s failedReceiptStore) CompareAndSwapOperation(ctx context.Context, expecte
 	return s.Store.CompareAndSwapOperation(ctx, expected, replacement)
 }
 
+// notTakenDevice is a device that says why nothing took the input: its word is no proof, so the record stays unknown.
+type notTakenDevice struct{ *fake.Device }
+
+func notTaken() model.CommandError {
+	return model.Fail(model.CodeOutcomeUnknown, model.StageInject, model.EffectUnknown, "nothing took the input: why")
+}
+
+func (d *notTakenDevice) Inject(ctx context.Context, plan *model.InputPlan, id model.RequestID, budget model.Budget) (model.ActionReceipt, error) {
+	if _, err := d.Device.Inject(ctx, plan, id, budget); err != nil {
+		return nil, err
+	}
+	return nil, notTaken()
+}
+
+func TestTheDevicesReasonReachesTheCallerAndTheRecordStaysUnknown(t *testing.T) {
+	clock := fake.NewClock(100)
+	store := fake.NewStore(0)
+	device := &notTakenDevice{fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})}
+	c := newContext(t, store, device, clock, model.ModeControl)
+	_, err := execute(t.Context(), c, command())
+	if first := commandError(t, err); first != notTaken() {
+		t.Fatalf("first reply %v", first)
+	}
+	if _, ok := operation(t, store).(request.OutcomeUnknownState); !ok {
+		t.Fatalf("record %#v", operation(t, store))
+	}
+	_, err = execute(t.Context(), c, command())
+	if again := commandError(t, err); again != journal.Unknown() {
+		t.Fatalf("retry %v", again)
+	}
+	if n := len(device.Injections()); n != 1 {
+		t.Fatalf("%d injections", n)
+	}
+}
+
 func TestDurableReceiptWriteFailureDoesNotReplay(t *testing.T) {
 	clock := fake.NewClock(100)
 	store := failedReceiptStore{fake.NewStore(0)}

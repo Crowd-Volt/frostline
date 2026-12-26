@@ -144,7 +144,12 @@ func (j *Journal) RunSettled(ctx context.Context, m *Mutation) (request.State, e
 	case errors.As(err, &refused) && refused.Effect == model.EffectNone && refused.Validate() == nil:
 		return j.finish(ctx, intent, request.InjectionRejected{Error: refused})
 	default:
-		return j.finish(ctx, intent, request.LostReceipt{})
+		state, commitErr := j.finish(ctx, intent, request.LostReceipt{})
+		// the device may have said why nothing took the input: the record stays unknown, and the caller hears the reason
+		if errors.As(err, &refused) && refused.Code == model.CodeOutcomeUnknown && refused.Validate() == nil && state != nil {
+			return state, refused
+		}
+		return state, commitErr
 	}
 }
 
