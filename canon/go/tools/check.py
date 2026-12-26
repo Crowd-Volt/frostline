@@ -28,7 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GO = '1.25.14'
 GOLANGCI = '2.6.2'
 # Executions per fuzz target (about 40,000 a second on an idle core pair): a PR gate (~1 s idle), the release check (~30 s idle),
-# and the nightly `check.py fuzz` (~5 min idle, where long fuzzing belongs).
+# and the nightly `check.py fuzz` (~5 min idle, where long fuzzing belongs). The resident worker's target plays up to 2,000 calls an
+# execution, 0.16 CPU ms (MEASURED 2026-12-23): that makes about 4 s, 2 min and 13 min, so it starts first (fuzz_modules).
 FUZZ_EXECS = {'pr': 50_000, 'release': 1_500_000, 'nightly': 10_000_000}
 # FROSTLINE_KIT_RELEASE=1 is the post-merge check's way to ask for the whole gate (every lane, pins and the jail's suite) on main,
 # where pr_check's diff is empty; the release driver and preflight name a release (alpha-4.38.35). Only a named release fuzzes
@@ -1003,8 +1004,17 @@ def fuzz_targets(listing):
     return found
 
 
+def fuzz_modules():
+    """The Go modules whose targets the fuzz step runs, as folders: each one beside canon/go that has a target, then canon/go (alone on
+    a Mac: the resident worker compiles on Linux only). LINT_MODULES holds every module of the tree (test_every_go_module_in_the_tree_is_linted),
+    so a new one's targets are fuzzed without a word here; one that needs modules it has no vendor/ for turns the step red until somebody
+    says how it runs. A module without a target is not asked."""
+    beside = [ROOT.parent / module for module in LINT_MODULES] if host_name().startswith('linux') else []
+    return [folder for folder in beside if any(FUZZ_TARGET.search(f.read_text(errors='replace')) for f in folder.rglob('*_test.go'))] + [ROOT]
+
+
 def fuzz(env, execs, override='', at_once=1):
-    """Fuzz every target for `execs` executions in total (`-fuzztime=Nx`), never for a span of wall time.
+    """Fuzz every target of every module (fuzz_modules) for `execs` executions in total (`-fuzztime=Nx`), never for a span of wall time.
 
     A wall-time budget is what flaked: when `-fuzztime=2s` ends while a worker still has a call in flight, the Go fuzz
     coordinator can report its own `context deadline exceeded` as the test's failure (seen on a loaded check-pool runner as
@@ -1015,13 +1025,17 @@ def fuzz(env, execs, override='', at_once=1):
     count = override.removesuffix('x') or str(execs)
     if not count.isdigit() or int(count) < 1:
         raise ValueError(f'FROSTLINE_FUZZ_EXECS must be a positive number of executions, got {count!r}')
-    targets = fuzz_targets(run('go', 'list', '-f', RACE_LIST, './...', env=env, capture=True))
-    if not targets:
-        raise ValueError('no fuzz target found in the Go tree: fuzz_targets reads it wrongly')
+    targets = []
+    for folder in fuzz_modules():
+        cwd = None if folder == ROOT else folder
+        found = fuzz_targets(run('go', 'list', '-f', RACE_LIST, './...', env=env, capture=True, cwd=cwd))
+        if not found:
+            raise ValueError(f'no fuzz target found in {folder}: fuzz_targets reads it wrongly, or go leaves the file out of its package')
+        targets += [(cwd, package, name) for package, name in found]
 
     def one(target):
-        package, name = target
-        return lambda: run('go', 'test', '-run=^$', '-fuzz=^' + name + '$', f'-fuzztime={count}x', '-parallel=2', package, env=env)
+        cwd, package, name = target
+        return lambda: run('go', 'test', '-run=^$', '-fuzz=^' + name + '$', f'-fuzztime={count}x', '-parallel=2', package, env=env, cwd=cwd)
 
     if at_once <= 1:
         run_lanes([one(t) for t in targets], False)

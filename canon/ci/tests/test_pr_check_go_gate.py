@@ -614,7 +614,7 @@ class Gate(unittest.TestCase):
             ran = self.gate({'FROSTLINE_GORU_TESTS': '0'}, mode)
             for module in self.G.LINT_MODULES:
                 folder = self.G.ROOT.parent / module
-                lines = [r for r in ran if r.endswith(f'@{folder}') or f'@{folder} ' in r]
+                lines = [r for r in ran if (r.endswith(f'@{folder}') or f'@{folder} ' in r) and not r.startswith('go ')]   # (the fuzz step's go commands)
                 self.assertEqual(len(lines), 2, (mode, module, ran))
                 self.assertIn(f'golangci-lint run -c {config} ', lines[0])   # nilaway after the lint
                 path = self.G.module_path(folder)
@@ -1099,27 +1099,51 @@ class Gate(unittest.TestCase):
             ran = self.gate({'FROSTLINE_GO_PINS': value}, 'tests')
             self.assertEqual(any('go-pins.sh' in r for r in ran), runs, value)
 
-    def test_every_fuzz_target_runs_its_full_count_one_at_a_time_or_several(self):
-        for i, n in enumerate('ABCDE'):
-            (self.tmp / f'p{i}').mkdir()
-            (self.tmp / f'p{i}/a_test.go').write_text(f'package p\n\nfunc Fuzz{n}(f *testing.F) {{\n}}\n')
-        listing = ''.join(f'{self.tmp}/p{i}\tp/{i}\t\ta_test.go\n' for i in range(5))
-        for at_once in (1, 2, 8):
-            ran = []
+    def fuzz(self, listed, host='linux-arm64', **how):
+        """-> (the folders fuzz() lists, the targets it fuzzes as (folder, package, name, the rest)). LISTED(folder): the test files go names
+        there; None as a folder is canon/go."""
+        asked, ran = [], []
 
-            def run(*args, env, capture=False, tee=False):
-                if capture:
-                    return listing
-                ran.append(args)
-                return ''
-            run_mock = mock.MagicMock(side_effect=run)
-            with mock.patch.object(self.G, 'run', run_mock):
-                self.quiet(lambda: self.G.fuzz({}, 1234, at_once=at_once))
-            self.assertEqual(sorted((a[3], a[4], a[5], a[6]) for a in ran),
-                             [('-fuzz=^Fuzz%s$' % n, '-fuzztime=1234x', '-parallel=2', 'p/%d' % i)
-                              for i, n in enumerate('ABCDE')], at_once)
-        with mock.patch.object(self.G, 'run', mock.MagicMock(return_value='')), self.assertRaisesRegex(ValueError, 'no fuzz target found'):
-            self.G.fuzz({}, 1234)
+        def run(*args, env, capture=False, cwd=None):
+            if capture:
+                asked.append(cwd)
+                return ''.join(f'{f.parent}\t{f.parent.name}\t\t{f.name}\n' for f in listed(cwd or self.G.ROOT))
+            ran.append((cwd, args[-1], args[3], args[4:-1]))
+            return ''
+        with mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), mock.patch.object(self.G, 'host_name', return_value=host):
+            self.quiet(lambda: self.G.fuzz({}, 1234, **how))
+        return asked, ran
+
+    def test_every_fuzz_target_of_every_module_runs_its_full_count_one_at_a_time_or_several(self):
+        root, beside = self.tmp / 'canon/go', self.tmp / 'canon/beside'
+        for folder, names in ((root / 'p0', 'A'), (root / 'p1', 'BC'), (beside, 'D'), (self.tmp / 'canon/none', '')):
+            folder.mkdir(parents=True)
+            (folder / 'a_test.go').write_text('package p\n' + ''.join(f'\nfunc Fuzz{n}(f *testing.F) {{\n}}\n' for n in names))
+        how = ('-fuzztime=1234x', '-parallel=2')
+        with mock.patch.object(self.G, 'ROOT', root), mock.patch.object(self.G, 'LINT_MODULES', ('none', 'beside')):
+            for at_once in (1, 2, 8):
+                asked, ran = self.fuzz(lambda folder: sorted(folder.rglob('*_test.go')), at_once=at_once)
+                self.assertEqual(asked, [beside, None])   # a module without a target is not asked: goru-worker's needs modules it has no vendor/ for
+                self.assertEqual(sorted(ran, key=lambda r: r[2]), [(None, 'p0', '-fuzz=^FuzzA$', how), (None, 'p1', '-fuzz=^FuzzB$', how),
+                                                                   (None, 'p1', '-fuzz=^FuzzC$', how), (beside, 'beside', '-fuzz=^FuzzD$', how)], at_once)
+            self.assertEqual(self.fuzz(lambda folder: sorted(folder.rglob('*_test.go')), 'darwin-arm64')[0], [None])   # the resident worker compiles on Linux only
+            for silent in (root, beside):
+                with self.assertRaisesRegex(ValueError, f'^no fuzz target found in {re.escape(str(silent))}: '):
+                    self.fuzz(lambda folder, silent=silent: [] if folder == silent else sorted(folder.rglob('*_test.go')))
+
+    def test_every_fuzz_target_in_the_tree_is_fuzzed(self):
+        """the resident worker's, in a module of its own, never was until 2026-12-23: the step listed canon/go alone"""
+        repo = self.G.ROOT.parents[1]
+        files = subprocess.run(['git', 'ls-files', '--', '*_test.go'], cwd=repo, capture_output=True, text=True)
+        if files.returncode:
+            self.skipTest('not a git checkout: ' + files.stderr.strip())
+        tests = [repo / p for p in files.stdout.splitlines() if '/vendor/' not in p and (repo / p).is_file()]
+        written = {(f.parent, name) for f in tests for name in re.findall(r'^[ \t]*func\s+(Fuzz(?![a-z])\w*)\s*\(', f.read_text(), re.M)}
+        self.assertIn((repo / 'canon/stack/tools/resident-worker', 'FuzzRidLogInterleavings'), written)
+        module = {folder: next(p for p in (folder, *folder.parents) if (p / 'go.mod').is_file()) for folder in {f.parent for f in tests}}
+        _, ran = self.fuzz(lambda folder: [f for f in tests if module[f.parent] == folder])
+        names = [name.removeprefix('-fuzz=^').removesuffix('$') for _, _, name, _ in ran]
+        self.assertEqual(sorted(names), sorted(name for _, name in written))
 
     def test_the_fuzz_targets_are_read_from_the_source_and_the_race_run_is_red_for_one_that_is_not_seen(self):
         """until 2026-12-23 `go test -list` built all 139 test binaries for these names, 32 to 34 s"""
