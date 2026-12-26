@@ -82,7 +82,7 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 	}{
 		{"abandoned", []string{`"error":"relaunch-abandoned"`, `"next":"frostline relaunch"`, `"hint":"or take the device down if you started it"`, "abandoned"}, []string{"no current device session", "is relaunching"}, true, false, false},
 		{"live", []string{`"error":"no-session"`, "the device is relaunching", `"next":"frostline wait --for ready"`, `"hint":"then try again"`}, []string{"abandoned", "no current device session"}, false, false, false},
-		{"none", []string{`"error":"no-session"`, "no current device session", `"next":"frostline app list"`, `"or":["frostline status"]`}, []string{"abandoned", "relaunching"}, false, true, false},
+		{"none", []string{`"error":"no-session"`, "nothing has been started on this box", `"why":"never-started"`, `"next":"frostline app list"`}, []string{"no current device session", "abandoned", "relaunching"}, false, true, false},
 		{"after a down", []string{`"error":"no-session"`, "Hello was stopped (down)", `"why":"down"`, `"next":"frostline up Hello"`}, []string{"no current device session", "relaunching"}, false, false, true},
 	} {
 		state := t.TempDir()
@@ -127,7 +127,10 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 				Stderr: &stderr,
 				Commit: func() error { return nil },
 			}
-			outcome, _ := handlers[verb](t.Context(), call) // the handler prints its answer itself
+			outcome, _ := handlers[verb](t.Context(), call)        // the handler prints its answer itself
+			if n := strings.Count(stdout.String(), "\n"); n != 1 { // the check for an app that has gone wrote its own answer before the read's
+				t.Errorf("%s %s: %d answers, want one: %s", tc.name, verb, n, stdout.String())
+			}
 			if outcome.Err == nil || outcome.Err.Code != wire.CodeNoSession || outcome.Code != 3 {
 				t.Fatalf("%s %s: outcome %+v", tc.name, verb, outcome)
 			}

@@ -105,6 +105,9 @@ type Request struct {
 	// StopAgents ends the inputs an agent's calls are still sending to device (hold.go, stopAgents); nil in a call the server did
 	// not make.
 	StopAgents func(device string)
+	// UpUnderWay says whether an `up` for device is being answered now (hold.go, upUnderWay): its session may not be there for as long
+	// as its app is staged. Nil in a call the server did not make.
+	UpUnderWay func(device wire.DeviceID) bool
 	// AgentClient is the MCP client of the agent session that owns a device (its row in `device list`); nil in a call the
 	// server did not make.
 	AgentClient func(device string) *session.Client
@@ -1021,7 +1024,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, OwnerPass: s.ownerPass, Commit: commit, Artifact: artifact, Event: func(e wire.Event) error { return c.send(e) }, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, Cwd: callerFolder(w), FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, UpUnderWay: s.upUnderWay, AgentClient: s.agentClient, OwnerPass: s.ownerPass, Commit: commit, Artifact: artifact, Event: func(e wire.Event) error { return c.send(e) }, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, Cwd: callerFolder(w), FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY}
 	var tailEnd func()

@@ -647,6 +647,19 @@ func TestStatusSaysTheSessionIsOverWhileTheWorkerStillClaimsToRecord(t *testing.
 	}
 }
 
+func TestARecordingSaysInWordsWhyItsSessionIsOver(t *testing.T) {
+	for reason, want := range map[string]string{
+		"app exited":        "the app had ended, and nobody started it again",
+		"app bound reached": "its --minutes limit ran out",
+		"down":              "it was taken down (frostline down)",
+		"another reason":    "another reason",
+	} {
+		if got := sessionWords(reason); got != want {
+			t.Errorf("%s: %q, want %q", reason, got, want)
+		}
+	}
+}
+
 func TestStatusSaysTheRecorderIsGoneWhenItsProcessIs(t *testing.T) {
 	h := newRecord(t, liveDocs())
 	h.folders.live = doc(t, map[string]any{"state": "waiting-for-motion", "frames_written": 3})

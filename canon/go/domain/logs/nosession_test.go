@@ -1,7 +1,9 @@
 package logs
 
 import (
+	_ "embed"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -75,6 +77,61 @@ func TestAnEndedSessionsNextStepNamesThePhone(t *testing.T) {
 	}
 }
 
+// After a `down` the pool may start its next phone under the device's name. Nobody's app starts on it: a call says that nothing runs, and does
+// not send its reader to wait for it. Once an `up` has taken it, it is that app's start.
+func TestASpareNobodyTookIsNoStartOfAnApp(t *testing.T) {
+	t.Parallel()
+	for record, want := range map[string][2]string{
+		`{"state":"standby","standby":{"pool":true}}`:                                              {"standby", "no app is running: the phone here is a spare that the next up takes"},
+		`{"state":"launching","standby":{"pool":true,"claimed_at":0}}`:                             {"standby", "no app is running: the phone here is a spare that the next up takes"},
+		`{"state":"launching","standby":{"pool":true,"claimed_at":5.5},"app":{"display":"Hello"}}`: {"starting", "the start of Hello is not done yet (state launching)"},
+		`{"state":"launching","standby":false,"app":{"display":"Hello"}}`:                          {"starting", "the start of Hello is not done yet (state launching)"},
+		`{"state":"ended","reason":"down","standby":{"claimed_at":0},"app":{"display":"Hello"}}`:   {"down", "no app is running: Hello was stopped (down)"},
+	} {
+		var facts struct {
+			State string `json:"state"`
+		}
+		_ = json.Unmarshal([]byte(record), &facts)
+		message, fields := NoSession([]byte(record), facts.State, true, "d1")
+		said := map[string]string{}
+		for _, f := range fields {
+			var text string
+			if json.Unmarshal(f.Value, &text) == nil {
+				said[f.Key] = text
+			}
+		}
+		if message != want[1] || said["why"] != want[0] || want[0] == "standby" && said["next"] != "frostline app list" {
+			t.Errorf("%s: %q, %v", record, message, said)
+		}
+	}
+}
+
+// The spare is kept for a while and then ends by itself. The record is its own, with the app it was started with: nobody's session of that app ended
+// then, and no launch of it failed.
+func TestASpareThatEndedIsNoSessionOfItsApp(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		record, state, want string
+	}{
+		{`{"state":"ended","reason":"standby idle expiry","ended":1798182415,"standby":{"pool":true},"app":{"display":"Hello"}}`, "ended", "standby"},
+		{`{"state":"failed","reason":"the standby launch ended before it was ready","standby":{"pool":true},"app":{"display":"Hello"}}`, "failed", "standby"},
+		{`{"state":"standby","standby":{"pool":true},"app":{"display":"Hello"}}`, "standby", "standby"},
+		{`{"state":"ended","reason":"app exited","app_exit":{"pid":7},"standby":{"pool":true,"claimed_at":5.5},"app":{"display":"Hello"}}`, "ended", "app-ended"},
+		{`{"state":"failed","reason":"no first UI","standby":{"pool":true,"claimed_at":5.5},"app":{"display":"Hello"}}`, "failed", "launch-failed"},
+	} {
+		message, fields := NoSession([]byte(c.record), c.state, false, "d1")
+		why := ""
+		for _, f := range fields {
+			if f.Key == "why" {
+				_ = json.Unmarshal(f.Value, &why)
+			}
+		}
+		if why != c.want || (c.want == "standby") != (message == "no app is running: the spare phone that was kept here for the next up has ended") {
+			t.Errorf("%s: %s, %q", c.record, why, message)
+		}
+	}
+}
+
 // A device whose supervisor lives but is not ready is waited for; only a relaunch that nobody finishes is run again. None of them is answered
 // with an `up`: the device has its app.
 func TestADeviceThatIsNotReadyYetNamesWhatEndsTheWait(t *testing.T) {
@@ -101,5 +158,52 @@ func TestADeviceThatIsNotReadyYetNamesWhatEndsTheWait(t *testing.T) {
 		if got["why"] != want[0] || got["next"] != want[1] || message != want[2] {
 			t.Errorf("%s: %q %v", record, message, got)
 		}
+	}
+}
+
+//go:embed testdata/after-its-app.json
+var afterItsApp []byte
+
+// A device whose app had ended by itself, and that was put away because nobody started the app again, is told so: how the app ended,
+// when, and how long after it. It read "because its --minutes ran out" hours before they had. Python reads the same table
+// (stack/tools/tests/test_session_end_reason.py).
+func TestADevicePutAwayAfterItsAppSaysHowTheAppEnded(t *testing.T) {
+	t.Parallel()
+	var table struct {
+		Cases []struct {
+			Name    string          `json:"name"`
+			Device  string          `json:"device"`
+			Message string          `json:"message"`
+			Next    string          `json:"next"`
+			Hint    string          `json:"hint"`
+			Record  json.RawMessage `json:"record"`
+			Or      []string        `json:"or"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(afterItsApp, &table); err != nil || len(table.Cases) == 0 {
+		t.Fatalf("table: %v", err)
+	}
+	for _, c := range table.Cases {
+		message, fields := NoSession(c.Record, "ended", false, c.Device)
+		said, or := map[string]string{}, []string(nil)
+		for _, f := range fields {
+			var text string
+			if json.Unmarshal(f.Value, &text) == nil {
+				said[f.Key] = text
+			}
+			if f.Key == "or" {
+				_ = json.Unmarshal(f.Value, &or)
+			}
+		}
+		if message != c.Message {
+			t.Errorf("%s: %q, want %q", c.Name, message, c.Message)
+		}
+		if said["why"] != "app-ended" || said["next"] != c.Next || said["hint"] != c.Hint || !slices.Equal(or, c.Or) {
+			t.Errorf("%s: %v or %q, want app-ended and %q, %q, %q", c.Name, said, or, c.Next, c.Hint, c.Or)
+		}
+	}
+	// the limit is still the limit
+	if message, _ := NoSession([]byte(`{"reason":"app bound reached","app_seconds":600,"app_exit":{"pid":7}}`), "ended", false, ""); !strings.Contains(message, "its --minutes (10) ran out") {
+		t.Errorf("a session that ran out says %q", message)
 	}
 }

@@ -149,6 +149,17 @@ class RelaunchAppDiffers(unittest.TestCase):
         self.relaunch(build)
         self.assertEqual(self.calls[0], ("stage", build))
 
+    def test_the_next_step_names_the_device_of_the_call(self) -> None:
+        """and never the command that ends a device: a plain `down` ended another one than the one of the call"""
+        other = self.build("Second", "com.example.second")
+        for host in (True, False):
+            self.ns["_device_host"] = lambda s, host=host: host
+            with self.assertRaises(Fail) as caught:
+                self.relaunch(other)
+            said = ERR.settled(caught.exception.extra, "d2")
+            self.assertEqual(said["next"], "frostline --device d2 status")
+            self.assertNotIn("frostline", said["hint"])
+
     def test_a_build_filed_over_the_callers_is_not_taken_for_the_callers_app(
         self,
     ) -> None:
@@ -216,9 +227,7 @@ class RelaunchAppDiffers(unittest.TestCase):
         self.assertEqual(out["receipt"]["bundle_id"], "com.example.first")
 
     def test_the_class_is_registered(self) -> None:
-        import frostline_errors
-
-        self.assertIn("app-differs", frostline_errors.ERROR_CLASSES)
+        self.assertIn("app-differs", ERR.ERROR_CLASSES)
 
 
 if __name__ == "__main__":

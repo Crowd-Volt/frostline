@@ -89,7 +89,7 @@ func TestSoloReachesTheUnnamedSessionOnEveryControlPath(t *testing.T) {
 			if want[0] != "null" {
 				seedSession(t, store, device, []byte(want[0]))
 			}
-			if err := tap(device); !errors.As(err, &none) || none.Error() != want[1] || len(none.Fields) == 0 != (device == "nobody") {
+			if err := tap(device); !errors.As(err, &none) || none.Error() != want[1] || len(none.Fields) == 0 {
 				t.Errorf("tap on %s: %v", device, err)
 			}
 		}

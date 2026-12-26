@@ -49,6 +49,14 @@ def extras(host: Host) -> Result:
                 server_died=gone["what"],
                 next=gone["next"],
             )
+        elif (
+            gone and s.get("state") == "ended"
+        ):  # the session is over: `relaunch` has nothing to start again
+            out.update(
+                app_gone=gone["what"],
+                app_exit=gone["app_exit"],
+                next=host.ERR.no_session(s, alive, host.DEVICE)[1]["next"],
+            )
         elif gone:
             out.update(
                 state="app-exited",

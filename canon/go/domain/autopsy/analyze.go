@@ -383,6 +383,8 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 	ev.daemonLoops()
 	ev.finishProcesses()
+	last := ev.lastDeathOf(sess)
+	ev.only(last)
 
 	// Phase 6: the verdict and the layer. The cuts so far are the scan's for a death; the UI's reads after it are not.
 	if budget.Expired() {
@@ -390,7 +392,7 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 	cuts, cutsDropped := budget.Cuts()
 	samples, samplesDropped := budget.Samples()
-	in := &verdictInput{phone: src.Phone, run: src.Name, syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
+	in := &verdictInput{phone: src.Phone, run: src.Name, syms: syms, ev: ev, sess: sess, last: last, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
 		trustedControl: controller != nil, loader: loaderWords(sess), reaps: src.StageReaps, cuts: cuts, sampled: samples, sampledDropped: samplesDropped}
 	verdict, hints := buildVerdict(in, s)
 

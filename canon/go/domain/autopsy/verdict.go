@@ -11,6 +11,7 @@ import (
 // verdictInput is what the scan found, as the verdict reads it.
 type verdictInput struct {
 	unrecorded  *exitEvent // a failed bootstrap-stage line no host record decided, set by buildVerdict
+	last        *lastDeath // the death it is about, in a session that started its app more than once
 	syms        *symbolTable
 	ev          *evidence
 	sess        *Obj
@@ -660,7 +661,10 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		v.update("kind", "ok", "severity", "ok",
 			"summary", fmt.Sprintf("Run is %s with no crash, hang, OOM, or limit failure detected.", pyStr(in.sess.Get("state"))))
 	}
-	if v.verdict.Str("kind") == "unknown" && len(in.cuts) > 0 {
+	in.last.tell(v)
+	if v.verdict.Str("kind") == "unknown" && len(in.cuts) > 0 && in.last != nil {
+		v.update("summary", fmt.Sprintf("%s The scan was cut: %s.", v.verdict.Str("summary"), cutText(in.cuts[0])))
+	} else if v.verdict.Str("kind") == "unknown" && len(in.cuts) > 0 {
 		// density-5 (REPRO cv-openlink-exit): the app may have died in the part that was not read, so this is never ok, and it says where
 		what := "No crash, abort, hang, or limit failure detected"
 		if okSession(in.sess) {

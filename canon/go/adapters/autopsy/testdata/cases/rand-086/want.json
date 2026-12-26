@@ -12,63 +12,59 @@
    "elapsed_ms": 0
   },
   "verdict": {
-   "kind": "crash",
+   "kind": "abort",
    "severity": "fatal",
-   "summary": "app crashed with SIGSEGV at 0x80a6b637.",
+   "summary": "app aborted (SIGABRT) in main. The app was started again after that (pid 103).",
    "signal": {
-    "number": 11,
-    "name": "SIGSEGV",
-    "code": 1
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
    },
-   "exit_code": 139,
+   "exit_code": 134,
    "fault_address": null,
    "abort_reason": null,
    "faulting_process": {
     "name": "app",
-    "pid": null,
+    "pid": 107,
     "role": "app"
    },
-   "faulting_thread": {
-    "tid": 4,
-    "name": null,
-    "index": null
-   },
+   "faulting_thread": null,
    "signature": null,
    "stack_frames": [
     {
-     "address": "0x80a6b637",
+     "index": 0,
+     "address": null,
      "image": null,
      "offset": null,
-     "symbol": null,
+     "symbol": "main",
      "symbolized_by": "raw",
-     "index": 0,
-     "source": "a.lldb:37"
+     "source": "a.lldb:49"
     },
     {
-     "address": "0x4610274c",
+     "index": 1,
+     "address": null,
      "image": null,
      "offset": null,
-     "symbol": null,
+     "symbol": "x",
      "symbolized_by": "raw",
-     "index": 1,
-     "source": "a.lldb:37"
+     "source": "a.lldb:49"
     }
    ],
    "evidence": [
     {
      "file": "a.lldb",
-     "line": 37,
-     "excerpt": "darling: native-fault tid=4 signal=11 code=1 pc=0x80a6b637 lr=0x4610274c"
+     "line": 49,
+     "excerpt": "frostline-abort pid=107 caller=main frames=x"
     },
     {
      "file": "a.lldb",
-     "line": 37,
-     "excerpt": "0x80a6b637"
+     "line": 49,
+     "excerpt": "main"
     },
     {
      "file": "a.lldb",
-     "line": 37,
-     "excerpt": "0x4610274c"
+     "line": 49,
+     "excerpt": "x"
     },
     {
      "file": "a.lldb",
@@ -200,32 +196,32 @@
    "frames": []
   },
   "hints": {
-   "suspected_layer": "unknown",
-   "confidence": "low",
-   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
    "next_actions": [
     {
-     "layer": "unknown",
-     "action": "Reproduce the crash and read the run's native logs for the faulting frame.",
-     "command": "frostline autopsy --json",
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
      "evidence": [
-      "a.lldb:37",
-      "a.lldb:37",
-      "a.lldb:37",
+      "a.lldb:49",
+      "a.lldb:49",
+      "a.lldb:49",
       "a.lldb:4",
       "a.lldb:17"
      ],
      "evidence_sources": [
       {
-       "source": "a.lldb:37",
+       "source": "a.lldb:49",
        "trust": "app-writable"
       },
       {
-       "source": "a.lldb:37",
+       "source": "a.lldb:49",
        "trust": "app-writable"
       },
       {
-       "source": "a.lldb:37",
+       "source": "a.lldb:49",
        "trust": "app-writable"
       },
       {
@@ -269,17 +265,17 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline autopsy --json"
+  "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [crash / unknown]: app crashed with SIGSEGV at 0x80a6b637.",
-  "  Death     signal=SIGSEGV exit_code=139 process=app",
-  "  #0        0x80a6b637 (raw)",
-  "  #1        0x4610274c (raw)",
+  "Autopsy run-001 [abort / app]: app aborted (SIGABRT) in main. The app was started again after that (pid 103).",
+  "  Death     signal=SIGABRT exit_code=134 process=app",
+  "  #0        main (raw)",
+  "  #1        x (raw)",
   "  Anomalies 2 total (2 shown): mach_xpc_miss=1, enosys_syscall=1",
-  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
-  "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [a.lldb:37, a.lldb:37, a.lldb:37, a.lldb:4, a.lldb:17]",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [a.lldb:49, a.lldb:49, a.lldb:49, a.lldb:4, a.lldb:17]",
   "  Next      Review 1 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [a.lldb:4, a.lldb:17]",
-  "  Command   frostline autopsy --json"
+  "  Command   frostline logs --run last --native --tail 40"
  ]
 }

@@ -212,7 +212,8 @@ type evidence struct {
 	oomHits       []cgroupHit
 	pidsHits      []cgroupHit
 	total         int
-	launchSeen    bool // the log has a launch line (rxLaunched)
+	stamp         int64 // of the line that is read now (stampOf)
+	launchSeen    bool  // the log has a launch line (rxLaunched)
 }
 
 type cgroupHit struct {
@@ -403,6 +404,7 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 	if !inState && !linePrefilter(rawLine) {
 		return
 	}
+	e.stamp = stampOf(rawLine)
 	line := pyRstrip(rawLine)
 	if i := strings.LastIndex(line, "mono_us="); i >= 0 {
 		prefix, stamp := line[:i], line[i+len("mono_us="):]

@@ -1,0 +1,70 @@
+linux-display launched actual-child pid=645705 mono_us=374763528228
+linux-display real-child pid=645705 waited=645705 status=9 mono_us=374780849757
+darling: exit-trace status=137 tid=644082 pc=0x237F6C4F8 mono_us=374780867265
+linux-display bootstrap-stage image pid=644082 waited=644082 status=8900 killed=0 mono_us=374780907757
+darling: exit-trace status=137 tid=643983 pc=0x237F6C4F8 mono_us=374780907871
+linux-display launched actual-child pid=664164 mono_us=374781712437
+linux-display real-child pid=664164 waited=664164 status=0 mono_us=374785477424
+linux-display bootstrap-stage image pid=663321 waited=663321 status=0 killed=0 mono_us=374785528825
+linux-display launched actual-child pid=721739 mono_us=374844262688
+linux-display real-child pid=721739 waited=721739 status=0 mono_us=374848261703
+linux-display bootstrap-stage image pid=721308 waited=721308 status=0 killed=0 mono_us=374848319549
+linux-display launched actual-child pid=764629 mono_us=374897562480
+darling: native-fault tid=764629 signal=5 code=1 pc=0x100001024 lr=0x100000FE0 x0=0x1 sp=0xFFFFF9160 fp=0xFFFFF9180 mono_us=374901281520
+darling: native-fault-addr tid=764629 pid=764629 signal=5 code=1 addr=0x100001024 exe=mldr mono_us=374901281804
+linux-display real-child pid=764629 waited=764629 status=85 mono_us=374901395518
+darling: exit-trace status=133 tid=764152 pc=0x237F6C4F8 mono_us=374901404457
+linux-display bootstrap-stage image pid=764152 waited=764152 status=8500 killed=0 mono_us=374901456010
+darling: exit-trace status=133 tid=764075 pc=0x237F6C4F8 mono_us=374901456095
+linux-display launched actual-child pid=807079 mono_us=374950920963
+linux-display real-child pid=807079 waited=807079 status=0 mono_us=374954821029
+linux-display bootstrap-stage image pid=806691 waited=806691 status=0 killed=0 mono_us=374954889898
+linux-display launched actual-child pid=870177 mono_us=375004621753
+darling: native-fault tid=870177 signal=5 code=1 pc=0x100001024 lr=0x100000FE0 x0=0x1 sp=0xFFFFF8100 fp=0xFFFFF8120 mono_us=375008408556
+darling: native-fault-addr tid=870177 pid=870177 signal=5 code=1 addr=0x100001024 exe=mldr mono_us=375008408755
+linux-display real-child pid=870177 waited=870177 status=85 mono_us=375008520822
+darling: exit-trace status=133 tid=869585 pc=0x237F6C4F8 mono_us=375008528398
+linux-display bootstrap-stage image pid=869585 waited=869585 status=8500 killed=0 mono_us=375008565726
+darling: exit-trace status=133 tid=869442 pc=0x237F6C4F8 mono_us=375008565807
+linux-display launched actual-child pid=913182 mono_us=375058512885
+linux-display real-child pid=913182 waited=913182 status=0 mono_us=375062287841
+linux-display bootstrap-stage image pid=912810 waited=912810 status=0 killed=0 mono_us=375062330539
+linux-display launched actual-child pid=970259 mono_us=375112586544
+darling: native-fault tid=970259 signal=5 code=1 pc=0x100001024 lr=0x100000FE0 x0=0x1 sp=0xFFFFF9160 fp=0xFFFFF9180 mono_us=375116355425
+darling: native-fault-addr tid=970259 pid=970259 signal=5 code=1 addr=0x100001024 exe=mldr mono_us=375116355666
+linux-display real-child pid=970259 waited=970259 status=85 mono_us=375116468875
+darling: exit-trace status=133 tid=969715 pc=0x237F6C4F8 mono_us=375116476648
+linux-display bootstrap-stage image pid=969715 waited=969715 status=8500 killed=0 mono_us=375116519606
+darling: exit-trace status=133 tid=969629 pc=0x237F6C4F8 mono_us=375116519716
+linux-display launched actual-child pid=1018060 mono_us=375167243445
+linux-display real-child pid=1018060 waited=1018060 status=0 mono_us=375171044800
+linux-display bootstrap-stage image pid=1017612 waited=1017612 status=0 killed=0 mono_us=375171118202
+linux-display launched actual-child pid=1076199 mono_us=375221855575
+darling: native-fault tid=1076199 signal=5 code=1 pc=0x100001024 lr=0x100000FE0 x0=0x1 sp=0xFFFFF9160 fp=0xFFFFF9180 mono_us=375225577801
+darling: native-fault-addr tid=1076199 pid=1076199 signal=5 code=1 addr=0x100001024 exe=mldr mono_us=375225578020
+linux-display real-child pid=1076199 waited=1076199 status=85 mono_us=375225685496
+darling: exit-trace status=133 tid=1075251 pc=0x237F6C4F8 mono_us=375225694335
+linux-display bootstrap-stage image pid=1075251 waited=1075251 status=8500 killed=0 mono_us=375225722575
+darling: exit-trace status=133 tid=1075073 pc=0x237F6C4F8 mono_us=375225722648
+linux-display launched actual-child pid=1137444 mono_us=375276629033
+linux-display real-child pid=1137444 waited=1137444 status=0 mono_us=375280870305
+linux-display bootstrap-stage image pid=1136613 waited=1136613 status=0 killed=0 mono_us=375280913461
+linux-display launched actual-child pid=1218251 mono_us=375335909642
+darling: native-fault tid=1218251 signal=5 code=1 pc=0x100001024 lr=0x100000FE0 x0=0x1 sp=0xFFFFF9160 fp=0xFFFFF9180 mono_us=375339701616
+darling: native-fault-addr tid=1218251 pid=1218251 signal=5 code=1 addr=0x100001024 exe=mldr mono_us=375339701813
+linux-display real-child pid=1218251 waited=1218251 status=85 mono_us=375339807473
+darling: exit-trace status=133 tid=1217342 pc=0x237F6C4F8 mono_us=375339816082
+linux-display bootstrap-stage image pid=1217342 waited=1217342 status=8500 killed=0 mono_us=375339852065
+darling: exit-trace status=133 tid=1217197 pc=0x237F6C4F8 mono_us=375339852122
+linux-display launched actual-child pid=1283378 mono_us=375382592326
+linux-display real-child pid=1283378 waited=1283378 status=9 mono_us=375400291558
+darling: exit-trace status=137 tid=1282821 pc=0x237F6C4F8 mono_us=375400302821
+linux-display bootstrap-stage image pid=1282821 waited=1282821 status=8900 killed=0 mono_us=375400339845
+darling: exit-trace status=137 tid=1282703 pc=0x237F6C4F8 mono_us=375400339933
+linux-display launched actual-child pid=1309599 mono_us=375401001466
+darling: native-fault tid=1309599 signal=5 code=1 pc=0x100001024 lr=0x100000FE0 x0=0x1 sp=0xFFFFF9160 fp=0xFFFFF9180 mono_us=375405035566
+darling: native-fault-addr tid=1309599 pid=1309599 signal=5 code=1 addr=0x100001024 exe=mldr mono_us=375405035774
+linux-display real-child pid=1309599 waited=1309599 status=85 mono_us=375405140890
+darling: exit-trace status=133 tid=1308854 pc=0x237F6C4F8 mono_us=375405150361
+linux-display bootstrap-stage image pid=1308854 waited=1308854 status=8500 killed=0 mono_us=375405184477
+darling: exit-trace status=133 tid=1308641 pc=0x237F6C4F8 mono_us=375405184554

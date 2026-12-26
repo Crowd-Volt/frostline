@@ -3,6 +3,7 @@ package observe
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"frostline/domain/nextstep"
 )
@@ -47,6 +48,7 @@ func ReadAppEnd(record []byte) *AppEnd {
 			Stall  *int64 `json:"stall_pct"`
 		} `json:"watchdog"`
 		Signal   string `json:"exit_signal"`
+		FaultAt  string `json:"fault_at"` // "at HelloWorld+0x735e4", when the log says where
 		KilledBy string `json:"killed_by"`
 	}
 	end := &AppEnd{Next: appEndNext()}
@@ -57,7 +59,7 @@ func ReadAppEnd(record []byte) *AppEnd {
 	case account.Status != nil:
 		end.How = fmt.Sprintf(" (exit status %d)", *account.Status)
 	case account.Signal != "":
-		end.How = " (" + account.Signal + ")"
+		end.How = " (" + strings.TrimSpace(account.Signal+" "+account.FaultAt) + ")"
 	}
 	reason := AbortReason(record) // density-5: the abort's reason the supervisor recorded, said as Python's app_gone says it
 	if account.KilledBy != RenderWatchdog || account.Watchdog == nil {

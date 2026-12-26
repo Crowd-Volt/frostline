@@ -328,6 +328,7 @@ type netRig struct {
 	browser   *fakeBrowser
 	clock     *fakeClock
 	held      ports.DeviceConditions // the box's conditions, for device conditions
+	down      ports.LogHost          // the records of a device that is not up: opening it finds no session
 	inputs    []*os.File             // the files after input (a list of in-file arguments)
 	types     []lifecycle.DeviceType // the kit's device profiles, for device posture
 	openTakes time.Duration          // how far opening the device moves the clock
@@ -386,9 +387,12 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 		call.Inputs = append(call.Inputs, service.Input{File: file, Kind: wire.FDInFile})
 	}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser, Claims: r.claims,
-		Report: fakeReport{types: r.types}, Conditions: r.held,
+		Report: fakeReport{types: r.types}, Conditions: r.held, Logs: r.down,
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
+			if r.down != nil {
+				return nil, &ports.ReadError{Kind: ports.ReadNoSession}
+			}
 			r.clock.now = r.clock.now.Add(r.openTakes)
 			if r.opened > 1 && r.second != nil {
 				r.second.clock = r.clock

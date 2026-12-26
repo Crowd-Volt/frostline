@@ -209,14 +209,14 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 }
 
 // NoSession is why the device of a call has no session that answers it, from its record, in the words of every verb that says so: a message and
-// the fields beside it. The message is empty when there is no record, or none that can be read.
+// the fields beside it. The message is empty when the record cannot be read.
 func (v *Verbs) NoSession(ctx context.Context, c *service.Request) (message string, fields []logs.Field) {
 	if v.Logs == nil {
 		return "", nil
 	}
 	l := v.runCall(c, nil)
 	rec, alive, f := l.currentSession(ctx)
-	if f != nil || rec == nil {
+	if f != nil {
 		return "", nil
 	}
 	return l.whyNone(rec, alive)

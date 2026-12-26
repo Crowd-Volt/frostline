@@ -36,6 +36,21 @@ func TestATakeStopsOnlyTheAgentsInputsOnThatDevice(t *testing.T) {
 	}
 }
 
+// A wait beside an `up` asks for it: the `up` of that very device, for as long as its call is answered.
+func TestAnUpIsUnderWayWhileItsCallIsAnswered(t *testing.T) {
+	s := &Server{inflight: map[wire.CallID]*running{
+		"1": {call: &Request{Verb: "up", Device: "b"}}, "2": {call: &Request{Verb: "wait", Device: "c"}}, "3": {call: &Request{Verb: "down", Device: "d"}}}}
+	for device, want := range map[wire.DeviceID]bool{"b": true, "c": false, "d": false, "": false} {
+		if got := s.upUnderWay(device); got != want {
+			t.Errorf("device %q: %v, want %v", device, got, want)
+		}
+	}
+	delete(s.inflight, "1")
+	if s.upUnderWay("b") {
+		t.Error("an `up` that has answered is still under way")
+	}
+}
+
 // The agent hears that a person took over and that part of its input may have landed; an input that had finished keeps its answer.
 func TestAStoppedInputSaysAPersonTookTheDevice(t *testing.T) {
 	s := &Server{}

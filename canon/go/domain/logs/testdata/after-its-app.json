@@ -1,0 +1,52 @@
+{
+ "about": "What a call says of a device whose app had ended by itself and that was put away because nobody started it again: Go's NoSession and Python's no_session read this table (tests/test_session_end_reason.py), so the two never say it differently.",
+ "cases": [
+  {
+   "name": "a crash, on a device of its own",
+   "device": "d2",
+   "record": {"id": "s1", "state": "ended", "reason": "app exited", "ended": 1798182415.4, "app_seconds": 14400, "run": "/r/s1", "app": {"display": "Hello"},
+    "app_exit": {"pid": 7, "verified": true, "observed_at": "2026-12-25T07:05:48Z", "exit_signal": "SIGTRAP", "killed_by": null, "settled": true}},
+   "message": "no app is running: Hello ended at 07:05:48 UTC (SIGTRAP); nobody started it again, and its device was put away 67 s later",
+   "next": "frostline --device d2 autopsy", "hint": "it says why the app ended", "or": ["frostline --device d2 up Hello"]
+  },
+  {
+   "name": "a crash whose place the log says",
+   "device": "",
+   "record": {"id": "s1", "state": "ended", "reason": "app exited", "ended": 1798182415, "app": {"display": "Hello"},
+    "app_exit": {"pid": 7, "observed_at": "2026-12-25T07:05:48Z", "exit_signal": "SIGTRAP", "fault_at": "at Hello+0x735e4"}},
+   "message": "no app is running: Hello ended at 07:05:48 UTC (SIGTRAP at Hello+0x735e4); nobody started it again, and its device was put away 67 s later",
+   "next": "frostline autopsy", "hint": "it says why the app ended", "or": ["frostline up Hello"]
+  },
+  {
+   "name": "an app that left by itself",
+   "device": "",
+   "record": {"id": "s1", "state": "ended", "reason": "app exited", "ended": 1798182434, "app_seconds": 14400, "app": {"display": "Hello App"},
+    "app_exit": {"pid": 7, "verified": true, "observed_at": "2026-12-25T07:05:48Z", "exit_status": 0}},
+   "message": "no app is running: Hello App ended at 07:05:48 UTC (exit status 0); nobody started it again, and its device was put away 86 s later",
+   "next": "frostline autopsy", "hint": "it says why the app ended", "or": ["frostline up 'Hello App'"]
+  },
+  {
+   "name": "an abort that says why",
+   "device": "",
+   "record": {"id": "s1", "state": "ended", "reason": "app exited", "ended": 1798182415, "app": {"display": "Hello"},
+    "app_exit": {"pid": 7, "observed_at": "2026-12-25T07:05:48Z", "exit_signal": "SIGABRT", "abort_reason": "Fatal error: say \"no\""}},
+   "message": "no app is running: Hello ended at 07:05:48 UTC (SIGABRT): its log says it aborted: \"Fatal error: say \\\"no\\\"\"; nobody started it again, and its device was put away 67 s later",
+   "next": "frostline autopsy", "hint": "it says why the app ended", "or": ["frostline up Hello"]
+  },
+  {
+   "name": "Frostline's own watchdog",
+   "device": "",
+   "record": {"id": "s1", "state": "ended", "reason": "app exited", "ended": 1798182415, "app": {"display": "Hello"},
+    "app_exit": {"pid": 7, "observed_at": "2026-12-25T07:05:48Z", "exit_signal": "SIGKILL", "killed_by": "render-watchdog", "watchdog": {"budget_s": 25, "stall_pct": null, "pid": 6}}},
+   "message": "no app is running: Hello ended at 07:05:48 UTC (SIGKILL): Frostline's render watchdog killed the device's DisplayHost, not your app: no frame finished within its 25 s budget. The host was too busy (or a render hung); nobody started it again, and its device was put away 67 s later",
+   "next": "frostline autopsy", "hint": "it says why the app ended", "or": ["frostline up Hello"]
+  },
+  {
+   "name": "a record without times",
+   "device": "",
+   "record": {"id": "s1", "state": "ended", "reason": "app exited", "app": {"display": "Hello"}, "app_exit": {"pid": 7}},
+   "message": "no app is running: Hello ended; nobody started it again, and its device was put away",
+   "next": "frostline autopsy", "hint": "it says why the app ended", "or": ["frostline up Hello"]
+  }
+ ]
+}

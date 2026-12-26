@@ -26,6 +26,36 @@ type sessionFacts struct {
 	Run        json.RawMessage            `json:"run"`
 	AppSeconds json.RawMessage            `json:"app_seconds"`
 	Abandoned  json.RawMessage            `json:"relaunch_abandoned"`
+	AppExit    json.RawMessage            `json:"app_exit"`
+	Standby    json.RawMessage            `json:"standby"`
+}
+
+// spare is a phone of the warm pool that no `up` has taken: it runs, and no app of the caller's is starting on it.
+func (s *sessionFacts) spare() bool {
+	var pool struct {
+		ClaimedAt float64 `json:"claimed_at"`
+	}
+	return strings.HasPrefix(strings.TrimSpace(string(s.Standby)), "{") && json.Unmarshal(s.Standby, &pool) == nil && pool.ClaimedAt == 0
+}
+
+// appExited is the reason of a session that was put away after its app had ended by itself (frostline_runs.end_reason).
+const appExited = "app exited"
+
+// afterItsApp says how the app of such a session ended, when, and how long after it the device was put away: nobody had started the
+// app again. The supervisor's record of the exit (app_exit) says all of it; what it does not hold is left out.
+func (s *sessionFacts) afterItsApp(named string) string {
+	var exit struct {
+		Seen string `json:"observed_at"`
+	}
+	_ = json.Unmarshal(s.AppExit, &exit)
+	at, after := "", ""
+	if seen, err := time.Parse("2006-01-02T15:04:05Z", exit.Seen); err == nil {
+		at = " at " + seen.Format("15:04:05") + " UTC"
+		if passed := rawNumber(s.Ended) - float64(seen.Unix()); passed >= 0 {
+			after = fmt.Sprintf(" %d s later", int(math.RoundToEven(passed)))
+		}
+	}
+	return observe.ReadAppEnd(s.AppExit).Text(named+" ended"+at) + "; nobody started it again, and its device was put away" + after
 }
 
 func rawText(raw json.RawMessage) string {
@@ -136,6 +166,10 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 		add("why", "down")
 		way(upAgain(app, 0))
 		return fmt.Sprintf("no app is running: %s was stopped (down)%s", named, when), fields
+	case s.spare() && (!alive || state == "ended" || state == "failed"): // it was kept for its time, or something ended it: no app of the caller's did
+		add("why", "standby")
+		way(upAgain("", 0))
+		return "no app is running: the spare phone that was kept here for the next up has ended", fields
 	case state == "ended" && reason == "app bound reached":
 		count := ""
 		if minutes != 0 {
@@ -144,6 +178,11 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 		add("why", "minutes")
 		way(upAgain(app, max(60, minutes*2)).Hint("a longer session"))
 		return fmt.Sprintf("no app is running: the session of %s ended%s because its --minutes%s ran out", named, when, count), fields
+	case state == "ended" && reason == appExited && strings.HasPrefix(string(s.AppExit), "{"):
+		add("why", "app-ended")
+		add("app_exit", s.AppExit)
+		way(nextstep.Frostline("autopsy").Hint("it says why the app ended").Or(upAgain(app, 0)))
+		return "no app is running: " + s.afterItsApp(named), fields
 	case state == "failed":
 		detail := ""
 		if reason != "" {
@@ -165,6 +204,10 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 		way(upAgain(app, 0).Hint("the new start cleans up what is left of this one"))
 		return fmt.Sprintf("no app is running: the session of %s (state %s) lost its supervisor, so the launch crashed or was killed; its run record is %s",
 			named, state, rawText(s.Run)), fields
+	case s.spare():
+		add("why", "standby")
+		way(upAgain("", 0))
+		return "no app is running: the phone here is a spare that the next up takes", fields
 	case state == "relaunching" && strings.HasPrefix(strings.TrimSpace(string(s.Abandoned)), "{"):
 		add("why", "relaunch-abandoned")
 		way(observe.RelaunchLeftStep())
