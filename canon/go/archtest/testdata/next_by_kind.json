@@ -1,0 +1,141 @@
+{
+ "ambiguous": {
+  "hint": "add --index N, or give a longer label"
+ },
+ "app-differs": {
+  "next": "frostline --device d1 status",
+  "hint": "relaunch --app takes only another build of the app that is up: start this one with up on a device of its own, or take this device down if you started it"
+ },
+ "busy": {
+  "next": "frostline device list",
+  "hint": "something else is at work there: wait until it ends, or give --device another name"
+ },
+ "capture-start": {
+  "next": "frostline --device d1 status",
+  "hint": "is the app still up? record --status with the take's folder says how far the recording came"
+ },
+ "cleanup-failed": {
+  "hint": "ask the administrator to check the permissions of the cleanup helper, then run down again"
+ },
+ "device-failed": {
+  "next": "frostline --device d1 status",
+  "hint": "is the app still up? Then repeat the call; autopsy says more when it fails again",
+  "or": [
+   "frostline --device d1 autopsy"
+  ]
+ },
+ "disk": {
+  "next": "frostline doctor",
+  "hint": "free disk space, then repeat the call: doctor lists what Frostline keeps"
+ },
+ "error": {
+  "next": "frostline --device d1 autopsy"
+ },
+ "expectation": {
+  "next": "frostline --device d1 look",
+  "hint": "the step before it did not do what the drive assumed: see what is on the screen now"
+ },
+ "flow-failed": {
+  "next": "frostline --device d1 look",
+  "hint": "the screen as the failing step left it"
+ },
+ "full": {
+  "next": "frostline device list"
+ },
+ "gone": {
+  "next": "frostline --device d1 autopsy",
+  "hint": "autopsy says why the app exited; then start it again"
+ },
+ "internal": {
+  "next": "frostline --device d1 report --out /tmp",
+  "hint": "it writes one file to attach to a bug report"
+ },
+ "launch-failed": {
+  "next": "frostline --device d1 autopsy"
+ },
+ "metal-mismatch": {
+  "next": "frostline --device d1 status",
+  "hint": "only a new start turns the Metal renderer on: take the device down if you started it, then start the app again"
+ },
+ "mismatch": {
+  "next": "frostline --device d1 look",
+  "hint": "check what the field holds, then type again"
+ },
+ "no-effect": {
+  "next": "frostline --device d1 look",
+  "hint": "is the target there and uncovered? Then repeat the action"
+ },
+ "no-first-frame": {
+  "next": "frostline --device d1 status",
+  "hint": "check that the device has a display",
+  "or": [
+   "frostline --device d1 look"
+  ]
+ },
+ "no-session": {
+  "next": "frostline app list",
+  "hint": "the list has the names that up starts; status says what is running",
+  "or": [
+   "frostline --device d1 status"
+  ]
+ },
+ "not-drawn": {
+  "next": "frostline --device d1 look",
+  "hint": "is it on the screen? tap --text finds words that are drawn but not in the tree"
+ },
+ "not-found": {
+  "next": "frostline --device d1 look",
+  "hint": "look shows the visible labels; for a label that comes late there is wait, with --timeout"
+ },
+ "not-navigated": {
+  "next": "frostline --device d1 look",
+  "hint": "see where you are, then tap the screen's own close or back control"
+ },
+ "occluded": {
+  "next": "frostline --device d1 key dismiss",
+  "hint": "it puts the keyboard away"
+ },
+ "ownership": {
+  "hint": "record into a new output directory (the existing take is kept as it is)"
+ },
+ "permission": {
+  "hint": "write to a path under /tmp"
+ },
+ "publication": {
+  "hint": "keep the recording named in the message and ask the administrator to check the outputs directory"
+ },
+ "selection-changed": {
+  "next": "frostline --device d1 look",
+  "hint": "the screen changed while it was read: choose again from what it shows now"
+ },
+ "session": {
+  "next": "frostline --device d1 status",
+  "hint": "the session changed: look at it, then repeat the call"
+ },
+ "session-ended": {
+  "next": "frostline --device d1 status",
+  "hint": "a take records one session: start the app with more --minutes; status shows the time left"
+ },
+ "stale-ref": {
+  "next": "frostline --device d1 look --only buttons",
+  "hint": "its rows have the fresh @eN~sG refs"
+ },
+ "still": {
+  "hint": "start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen"
+ },
+ "timeout": {
+  "next": "frostline --device d1 look",
+  "hint": "see what is on the screen; when it is only late, give a longer --timeout"
+ },
+ "tool-failed": {
+  "next": "frostline doctor",
+  "hint": "a host tool failed or is missing"
+ },
+ "unsupported": {
+  "next": "frostline update",
+  "hint": "a newer kit may have it; a person decides this"
+ },
+ "verify": {
+  "next": "frostline doctor"
+ }
+}

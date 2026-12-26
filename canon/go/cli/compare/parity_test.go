@@ -272,7 +272,7 @@ func TestParityWithThePythonCompare(t *testing.T) {
 			if problem != nil {
 				t.Fatalf("parse: %v", problem)
 			}
-			code, result, problem := Run(context.Background(), options, Env{Invoke: invoke, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
+			code, result, problem := Run(context.Background(), options, &Env{Invoke: invoke, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
 			if want.Error != nil {
 				if problem == nil || problem.Kind != want.Error.Kind || problem.Code != want.Error.Code || normText(problem.Message) != want.Error.Message {
 					t.Fatalf("error = %+v, want %+v", problem, want.Error)

@@ -47,6 +47,7 @@ import collections
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import marshal
 import os
@@ -68,7 +69,7 @@ from types import ModuleType, SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import cache as _cache
 from functools import partial as _warm_partial
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from typing import Any, TYPE_CHECKING, Protocol
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
@@ -123,6 +124,7 @@ CORE_STEP = False   # set by main(): this process is a step the core runs itself
 DEVICE_MAX = 16
 # canon4.15: the reserved device that builds the simulator shared cache in the background (never holds the host LAUNCH.lock)
 BG_DEVICE = 'bgcache'
+LS_DEVICE = 'bgls'   # lab 2 C58: the reserved device of the kit's own quiet starts (the LaunchServices prep, setup's first start of a second iOS); no HOST_LOCK either
 SUPERVISED: list[str | None] = [None, None]   # bet2: the session id this process supervises (cmd_supervise) and the key it started under; a swap may move its record to another key
 
 
@@ -133,13 +135,14 @@ def set_device(name):
     LAUNCH_LOCK = STATE / 'LAUNCH.lock'
 
 
-def busy_next():
-    """the busy session is the account's solo one: it holds the whole host, so no device can start beside it"""
-    if DEVICE:
-        return 'frostline --device %s down   (or another device: frostline --device NAME up ...)' % DEVICE
-    return 'frostline down   (the default session takes the whole host; devices start when it ends)'
-
-
+def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False) -> 'ERR.Step':
+    """the way on for an `up` of a device that SESSION has. Whoever started what is there may still need it, so no command here ends it; and none
+    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for"""
+    if (session or {}).get('state') == 'stopping':
+        return ERR.Step('wait', '--for', 'device-gone', '--timeout', 120, hint='it is going down: type the same line again when it is gone')
+    if same_app:
+        return ERR.Step('look', hint=f'this app is up on {DEVICE} already: go on with it there. For one more, give the up another --device name')
+    return ERR.Step('status', hint=f'{DEVICE} is in use: give the up another --device name, or take this one down if you started it, then type the same line again')
 def _device_from_argv():
     d = os.environ.get('FROSTLINE_DEVICE') or None
     argv = sys.argv
@@ -267,7 +270,8 @@ UIO = U.UI(json_out=not HUMAN, verbose=GFLAGS['verbose'], quiet=GFLAGS['quiet'])
 class Fail(Exception):
     def __init__(self, kind, message, **extra):
         if kind in ('busy', 'full') and not extra.get('next'):
-            extra['next'] = 'frostline device list'
+            extra['next'] = NEXT_BY_KIND[kind]
+        ERR.settled(extra, DEVICE)
         if kind == 'launch-failed' and not extra.get('reason'):
             extra['reason'] = message or 'supervisor ended before readiness'
         super().__init__(message)
@@ -275,50 +279,51 @@ class Fail(Exception):
 
 
 # lab 4 L4-0197 (ERGONOMICS-PROPOSAL #2): the next step for an error that does not name its own. Agents act on `next` without
-# reading help; every kind a command can raise has one here (tests/test_motion.py checks the kinds raised in this file).
+# reading help; every kind a command can raise has one here (tests/test_motion.py checks the kinds raised in this file). Go has the same
+# table (domain/nextstep/kinds.go); tests/test_pasted_commands.py holds the two together. No row ends a device: a table cannot know who started it.
 NEXT_BY_KIND = {
-    'capture-start': 'frostline record --status DIR',
-    'cleanup-failed': 'ask the administrator to check cleanup helper permissions and retry down',
-    'no-session': 'frostline up NAME   (frostline app list lists the names; frostline status says what is running)',
-    'busy': 'frostline down   (or use another device: --device d2)',
-    'expectation': 'open the screenshot named in this error; the step before it did not do what the drive assumed',
-    'timeout': 'frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)',
-    'not-navigated': 'frostline look   (where you are), then tap the screen\'s own close/back control (tap NAME)',
-    'not-found': 'frostline look   (the visible labels), or wait LABEL --timeout 10',
-    'session-ended': 'frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)',
-    'gone': 'frostline autopsy   (why the app exited), then frostline up NAME',
-    'usage': 'frostline %s --help',
-    'error': 'frostline autopsy',
-    'permission': 'write under /tmp, e.g. frostline %s /tmp/out',
-    'unsupported': 'frostline update   (a newer kit may have it)',
-    'no-first-frame': 'frostline status, then frostline look --out PATH to check the device display',
-    'still': 'frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   '
-             '(--min-frames 1 keeps a take of a still screen)',
-    'no-effect': 'frostline look --out PATH and frostline look   (is the target there and uncovered?), then the action again',
-    'occluded': 'frostline key return (dismiss the keyboard)',
-    'mismatch': 'frostline look   (check what the field holds), then type again',
-    'not-drawn': 'frostline look --out PATH   (is it on screen?), or tap --text LABEL (OCR)',
-    'launch-failed': 'frostline autopsy',
-    'verify': 'frostline doctor',
-    'flow-failed': 'frostline look --out PATH and frostline look at the failing step',
-    'disk': 'free disk space (frostline doctor lists what Frostline keeps), then retry',
-    'ambiguous': 'add --index N or a longer label', 'selection-changed': 'read the current tree and retry',
-    'ownership': 'record into a new output directory (the existing take is kept as it is)',
-    'publication': 'keep the recording named in the message and ask the administrator to check the outputs directory',
-    'session': 'frostline status   (the session changed), then start the recording again',
-    'device-failed': 'frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats',
-    'tool-failed': 'frostline doctor   (a host tool failed or is missing)',
-    'internal': 'frostline report --out /tmp   (a bundle to attach)',
-    'stale-ref': 'frostline look --only buttons   (or use the fresh @eN~sG refs returned in rows)',
-    'app-differs': 'frostline down, then frostline up APP   (relaunch --app takes a new build of the same app)',
+    'ambiguous': ERR.Step(hint='add --index N, or give a longer label'),
+    'app-differs': ERR.Step('status', hint='relaunch --app takes only another build of the app that is up: start this one with up on a device of its own, '
+                           'or take this device down if you started it'),
+    'busy': ERR.Step('device', 'list', hint='something else is at work there: wait until it ends, or give --device another name'),
+    'capture-start': ERR.Step('status', hint="is the app still up? record --status with the take's folder says how far the recording came"),
+    'cleanup-failed': ERR.Step(hint='ask the administrator to check the permissions of the cleanup helper, then run down again'),
+    'device-failed': ERR.Step('status', ways=[ERR.Step('autopsy')], hint='is the app still up? Then repeat the call; autopsy says more when it fails again'),
+    'disk': ERR.Step('doctor', hint='free disk space, then repeat the call: doctor lists what Frostline keeps'),
+    'error': ERR.Step('autopsy'),
+    'expectation': ERR.Step('look', hint='the step before it did not do what the drive assumed: see what is on the screen now'),
+    'flow-failed': ERR.Step('look', hint='the screen as the failing step left it'),
+    'full': ERR.Step('device', 'list'),
+    'gone': ERR.Step('autopsy', hint='autopsy says why the app exited; then start it again'),
+    'internal': ERR.Step('report', '--out', '/tmp', hint='it writes one file to attach to a bug report'),
+    'launch-failed': ERR.Step('autopsy'),
+    'metal-mismatch': ERR.Step('status', hint='only a new start turns the Metal renderer on: take the device down if you started it, then start the app again'),
+    'mismatch': ERR.Step('look', hint='check what the field holds, then type again'),
+    'no-effect': ERR.Step('look', hint='is the target there and uncovered? Then repeat the action'),
+    'no-first-frame': ERR.Step('status', ways=[ERR.Step('look')], hint='check that the device has a display'),
+    'no-session': ERR.Step('app', 'list', ways=[ERR.Step('status')], hint='the list has the names that up starts; status says what is running'),
+    'not-drawn': ERR.Step('look', hint='is it on the screen? tap --text finds words that are drawn but not in the tree'),
+    'not-found': ERR.Step('look', hint='look shows the visible labels; for a label that comes late there is wait, with --timeout'),
+    'not-navigated': ERR.Step('look', hint="see where you are, then tap the screen's own close or back control"),
+    'occluded': ERR.Step('key', 'dismiss', hint='it puts the keyboard away'),
+    'ownership': ERR.Step(hint='record into a new output directory (the existing take is kept as it is)'),
+    'permission': ERR.Step(hint='write to a path under /tmp'),
+    'publication': ERR.Step(hint='keep the recording named in the message and ask the administrator to check the outputs directory'),
+    'selection-changed': ERR.Step('look', hint='the screen changed while it was read: choose again from what it shows now'),
+    'session': ERR.Step('status', hint='the session changed: look at it, then repeat the call'),
+    'session-ended': ERR.Step('status', hint='a take records one session: start the app with more --minutes; status shows the time left'),
+    'stale-ref': ERR.Step('look', '--only', 'buttons', hint='its rows have the fresh @eN~sG refs'),
+    'still': ERR.Step(hint='start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen'),
+    'timeout': ERR.Step('look', hint='see what is on the screen; when it is only late, give a longer --timeout'),
+    'tool-failed': ERR.Step('doctor', hint='a host tool failed or is missing'),
+    'unsupported': ERR.update_step('a newer kit may have it'),
+    'verify': ERR.Step('doctor'),
 }
 
 
-def default_next(kind, cmd):
-    if kind == 'full':
-        return 'frostline device list'
-    n = ('frostline down; frostline up APP   (restart with the Metal renderer)' if kind == 'metal-mismatch' else NEXT_BY_KIND.get(kind))
-    return n % (cmd or 'CMD') if n and '%s' in n else n
+def default_next(kind: str, cmd: str | None) -> 'ERR.Step | None':
+    """the next step after CMD failed with an error of KIND that names none"""
+    return ERR.Step(*(cmd or '').split(), '--help') if kind == 'usage' else NEXT_BY_KIND.get(kind)
 
 
 # ------------------------------------------------------------------------------------------------ output / session
@@ -354,7 +359,7 @@ def parse_dur(v, what='duration', unit='ms'):
     m = DUR_RE.fullmatch(str(v))
     if not m:
         raise Fail('usage', '%s %r: use a number of %s, 800ms, 1.5s, app:4s or wall:64s' % (what, v, 'ms' if unit == 'ms' else 'seconds'),
-                   next='frostline help time   (durations are app time; wall: gives host time)')
+                   next=ERR.Step('help', 'time', hint='durations are app time; wall: gives host time'))
     k = {'ms': 1.0, 's': 1000.0}[m.group(3) or unit]
     return float(m.group(2)) * k, m.group(1) or 'app'
 
@@ -376,7 +381,7 @@ def dur(v, what, unit='ms', lo=None, hi=None, n=None):
             what, _dur_text((lo or 0) * k), _dur_text(hi * k) if hi is not None else 'any', v, both),
             limit_app_ms=[None if lo is None else lo * k, None if hi is None else hi * k], app_ms=round(app, 3),
             wall_ms=round(app * n, 3), time_scale=n,
-            next='frostline help time   (durations are app time; wall:64s gives host time)')
+            next=ERR.Step('help', 'time', hint='durations are app time; wall: gives host time'))
     DUR_ECHO[what.lstrip('-').replace(' ', '_').replace('-', '_')] = {'app_ms': round(app, 3), 'wall_ms': round(app * n, 3), 'given': str(v)}
     return app / k
 
@@ -446,12 +451,12 @@ def direct_timer_reads(app_dir):
 
 def emit(obj, stream=None):
     import frostline_errors as _GATE
-    obj = _GATE.check_result(obj)   # rule 2: one gate for every error result (a class on the list, a message that says something)
+    obj = _GATE.check_result(_GATE.settled(obj, DEVICE))   # rule 2: one gate for every error result (a class on the list, a message that says something)
     if PRIVATE_PATHS:   # the caller sees the paths they named, not the private ones the core handed this call
         recovery = obj.get('recovery') or []
         obj = {k: v for k, v in obj.items() if k != 'recovery'}
         for private, original in sorted(PRIVATE_PATHS.items(), key=lambda item: -len(item[0])):
-            obj = _unmask(obj, private, original)
+            obj = _GATE.renamed(obj, private, str(original))
         if recovery:
             obj['recovery'] = recovery
     recovery = obj.pop('recovery', None)
@@ -552,7 +557,7 @@ def write_session(s, fields=None, expect=None):
             return SS.merge((SUPERVISED[0] and s.get('id') == SUPERVISED[0] and SUPERVISED[1]) or SS.key(DEVICE), s, fields, expect)
         SS.write(SS.key(DEVICE), dict(s, boot_id=s.get('boot_id') or _boot_id()))
     except SS.TransitionRefused as e:
-        raise Fail('session', e.strerror, next='frostline status') from e
+        raise Fail('session', e.strerror, next=ERR.Step('status')) from e
     return True
 
 
@@ -577,12 +582,10 @@ def read_session_raw():
 
 def live_session(need_ready=True):
     s = read_session()
-    if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
-        msg, extra = ERR.no_session(s, bool(s) and supervisor_alive(s), DEVICE, CU.session_limit(CANON))   # tooling lane: why, and the up line
+    if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s) or (need_ready and s.get('state') != 'ready'):
+        msg, extra = ERR.no_session(s, bool(s) and supervisor_alive(s), DEVICE, CU.session_limit(CANON))   # tooling lane: why, and the way on
         extra.setdefault('state', None)
         raise Fail('no-session', msg, **extra)
-    if need_ready and s.get('state') != 'ready':
-        raise Fail('no-session', 'session is %s, not ready' % s.get('state'), state=s.get('state'))
     return s
 
 
@@ -590,9 +593,17 @@ def app_pid(s):
     try:
         import frostline_runs as FRU
         pid = int(FRU.read_guest_file(Path(s['frames']) / 'client-pid.txt', 64))   # no symlink/FIFO: device-written receipt
-        return pid if os.path.exists('/proc/%d' % pid) and FRU.below_session(s, pid) else None   # lab 3 v163: a device-written receipt
+        there = FRU.walled(s) or os.path.exists('/proc/%d' % pid)
+        return pid if there and FRU.below_session(s, pid) else None   # lab 3 v163: a device-written receipt
     except (OSError, ValueError, KeyError):
         return None
+
+
+def app_process(s: dict) -> int | None:
+    """the app's process as this machine numbers it (frostline_runs.process_of), or None. app_pid is what its device calls it"""
+    import frostline_runs as FRU
+    pid = app_pid(s)
+    return FRU.process_of(s, pid) if pid and FRU.walled(s) else pid   # app_pid has asked whether it is this launch's
 
 
 def app_exit_scrubber(s):
@@ -758,6 +769,8 @@ def frame_bytes(s, *, timeout=None):
 # interface orientation: screenshots are upright, ui-tree/find frames and centres are interface points, and tap/swipe/pinch/
 # multitouch coordinates are interface points, mapped here onto the display the injector takes. Internals (tap-label, OCR, ink)
 # keep display points. Orientation 1 (every portrait app) is the identity. FROSTLINE_INTERFACE_COORDS=0 = display points, as before.
+# Each of them has to be told the screen's size (screen_size): with an iPhone 17's as a default, a call that forgot it lost what lies
+# right of 402 or below 874 points on every other device.
 def scene_orientation(s):
     if os.environ.get('FROSTLINE_INTERFACE_COORDS', '1') == '0':
         return 1
@@ -769,14 +782,14 @@ def scene_orientation(s):
     return v if v in (1, 2, 3, 4) else 1
 
 
-def interface_size(o, size=None):
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+def interface_size(o, size):
+    sw, sh = size
     return (sh, sw) if o in (3, 4) else (sw, sh)
 
 
-def to_display(o, x, y, size=None):
+def to_display(o, x, y, size):
     """an interface point onto the portrait display (the compositor turns LandscapeRight's top to the display's right edge)"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     if o == 3:
         return sw - y, x
     if o == 4:
@@ -786,8 +799,8 @@ def to_display(o, x, y, size=None):
     return x, y
 
 
-def to_interface(o, x, y, size=None):
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+def to_interface(o, x, y, size):
+    sw, sh = size
     if o == 3:
         return y, sw - x
     if o == 4:
@@ -797,10 +810,10 @@ def to_interface(o, x, y, size=None):
     return x, y
 
 
-def rect_to_interface(o, f, size=None):
+def rect_to_interface(o, f, size):
     if o == 1 or not f or len(f) < 4:
         return f
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     x, y, w, h = f[:4]
     if o == 3:
         return [y, sw - x - w, h, w]
@@ -809,7 +822,7 @@ def rect_to_interface(o, f, size=None):
     return [sw - x - w, sh - y - h, w, h]
 
 
-def nodes_to_interface(o, nodes, size=None):
+def nodes_to_interface(o, nodes, size):
     if o == 1:
         return nodes
     out = []
@@ -921,7 +934,10 @@ class ReadyWatch:
     someone answers the alert. `up` then waited out EARLY_S (MEASURED on a lab box, NetNewsWire: 10.4 s on 4.37.4, 18.8 s on
     4.37.5, ready_by settled). The alert on screen IS the app's first state: ready ALERT_S after the alert was shown, once
     there is a first UI (ready_by "system-alert", the title in ready_reason). FROSTLINE_READY_ALERT_S=0: off. 12-18: add's warm-up
-    (id add-warm-) of a held app with no embedded script (a dev client) is ready at its quiet first UI, or CAP_S after it."""
+    (id add-warm-) of a held app with no embedded script (a dev client) is ready at its quiet first UI, or CAP_S after it.
+    12-24: an app that shows a JavaScript error of its own will not mount the content that ui-ready waits for (MEASURED, a
+    project whose first import throws: its red page stood at 8 s, `up` waited until 85 s and called it ready without a word). Ready
+    once the error is in the app's console log and its text on the screen (ready_by "js-error", the error in ready_reason)."""
     try:   # lab 3 v166: a caller's value now crosses sudo; one that is not a number keeps the default
         ALERT_S = float(os.environ.get('FROSTLINE_READY_ALERT_S', '0.5'))
     except ValueError:
@@ -935,6 +951,8 @@ class ReadyWatch:
     DEFERRED_WAIT_S = 3.0
     DEFERRED_CHANGE_SHARE = 0.01
     DEFERRED_LABEL_TIMEOUT_S = 0.075
+    JS_LOOK_S = 0.25
+    JS_LABEL_TIMEOUT_S = 0.5   # the app has said that it failed: there is no launch left to disturb
 
     def __init__(self, s, grace=60.0, from_end=False, settle=True, previous_context=None):
         self.s, self.grace, self.t0 = s, grace, time.time()
@@ -962,6 +980,50 @@ class ReadyWatch:
         self.app_clock_scale = session_time_scale(s)
         self.warm_dev = str(s.get('id') or '').startswith('add-warm-') and not app.get('embedded_js_bundle')
         self.warm_last, self.warm_anchor, self.warm_quiet_t0 = None, None, 0.0
+        self.js_log = Path(frames(s)) / 'frostline-js-console.log' if s.get('frames') else None
+        self.js_offset, self.js_errors, self.js_look_at = 0, [], 0.0
+        if from_end and self.js_log is not None:   # what the app before this one wrote is no error of this one
+            with contextlib.suppress(OSError):
+                self.js_offset = os.lstat(self.js_log).st_size
+
+    def _js_errors(self) -> list[str]:
+        """The first lines of the newest JavaScript errors that would have ended a release of the app, as its own console log has them."""
+        if self.js_log is None:
+            return self.js_errors
+        try:
+            if os.lstat(self.js_log).st_size < self.js_offset:   # the full log was put aside
+                self.js_offset = 0
+        except OSError:
+            return self.js_errors
+        data, _ = _milestone_lines(self.js_log, self.js_offset)
+        data = data[:data.rfind(b'\n') + 1]   # a row that is being written is read whole at the next look
+        self.js_offset += len(data)
+        for line in data.splitlines():
+            if b'"fatal"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                said = row['message'].splitlines()[0].strip() if row.get('fatal') and row.get('kind') in ('js-error', 'js-exception') else ''
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                continue
+            if len(said) >= 8 and said not in self.js_errors:   # a shorter one could stand on any screen
+                self.js_errors = [*self.js_errors, said][-4:]
+        return self.js_errors
+
+    def _shows_js_error(self, now: float) -> bool:
+        if self.js_log is None or self.first_ui is None or now < self.js_look_at:
+            return False
+        self.js_look_at = now + self.JS_LOOK_S
+        errors = self._js_errors()
+        labels = self._ready_labels(*screen_size(self.s), timeout=self.JS_LABEL_TIMEOUT_S) if errors else None
+        for said in reversed(errors):
+            text = said.removeprefix('[runtime not ready]: ')[:60]
+            if any(text in label for label in labels or ()):
+                from frostline_scrub import scrub_text
+                self._mark_ready(b'', now)
+                self.by, self.reason = 'js-error', f'the app shows a JavaScript error: {scrub_text(said)[:300]}'
+                return True
+        return False
 
     def _warm_settle(self, raw: bytes, body: bytes, sw: int, now: float) -> None:
         cur = content_sha(raw, w=sw)
@@ -981,9 +1043,8 @@ class ReadyWatch:
         self.frame_wait = 'served' if raw else 'timeout'
         self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
 
-    def _ready_labels(self, width: int, height: int) -> set[str] | None:
+    def _ready_labels(self, width: int, height: int, timeout: float = DEFERRED_LABEL_TIMEOUT_S) -> set[str] | None:
         # Read the observer's existing accessibility labels without loading the lazy AX bundles at launch.
-        timeout = self.DEFERRED_LABEL_TIMEOUT_S
         if self.deferred_candidate is not None:
             timeout = min(timeout, self.deferred_deadline() - time.time())
         if timeout <= 0:
@@ -1175,7 +1236,7 @@ class ReadyWatch:
     def poll(self):
         now = time.time()
         self.finish_deferred_wait(now)
-        if self.deferred_candidate is not None and self.ready() is not None:
+        if self.ready() is None and self._shows_js_error(now) or self.deferred_candidate is not None and self.ready() is not None:
             return
         early = self.settle and not self.deferred and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
         sample_deferred = self.deferred and self.ready() is None and now >= self.deferred_sample_at
@@ -1305,7 +1366,36 @@ class ReadyWatch:
         return 0.25
 
 
-def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None, boost=None):
+class AppEnded:
+    """Whether the app of a launch still runs, asked while its first screen comes to rest. pid() is the app's process once it has
+    been gone for SURE_S: the runner may start the app again at once. MEASURED 12-23 (proof train): an app that crashed 0.1 s after
+    its first picture was waited for for 120 s, as only its screen was looked at."""
+    LOOK_S = 0.25
+    SURE_S = 1.0
+
+    def __init__(self, s: dict) -> None:
+        self.s, self.next, self.since = s, 0.0, None
+
+    def pid(self) -> int | None:
+        now = time.time()
+        if now < self.next:
+            return None
+        self.next = now + self.LOOK_S
+        import frostline_runs as FRU
+        try:
+            pid = int(FRU.read_guest_file(Path(self.s['frames']) / 'client-pid.txt', 64))
+        except (OSError, ValueError, KeyError):   # no app yet, or the receipt is being written
+            pid = 0
+        if pid <= 1 or app_pid(self.s) is not None:
+            self.since = None
+            return None
+        if self.since is None:
+            self.since = now
+        return pid if now - self.since >= self.SURE_S else None
+
+
+def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None, boost=None, ended: AppEnded | None = None):
+    """until the app is ready, the time is up or the launch ends (None); the app's pid when it ended meanwhile"""
     while proc.poll() is None and watch.ready() is None and not stop_file.exists():
         hold_deadline = watch.hold_deadline()
         now = time.time()
@@ -1320,7 +1410,10 @@ def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_c
             on_candidate(ready_confirm_until=watch.deferred_deadline())
             on_candidate = None
         if watch.ready() is None:
+            if ended is not None and (gone := ended.pid()) is not None:
+                return gone
             time.sleep(watch.interval())
+    return None
 
 
 def small_change(a, b, limit, w=None):
@@ -1471,13 +1564,13 @@ def plan_swipe(x0, y0, x1, y1, ms, ease=None, kick=True):
     return out
 
 
-def plan_multitouch(paths, frame_ms=16, size=None):
+def plan_multitouch(paths, frame_ms=16, *, size):
     """lab 2 glass phase N: fingers = [[(t_ms, x, y), ...], ...] (each finger: its samples in time order; down at its first
     sample, up at its last). Frames every frame_ms from the first down to the last up, positions linearly interpolated; every
     finger in contact is in every frame (moved or stationary), as a device reports it."""
     if not paths or len(paths) > 5:
         raise Fail('usage', 'multitouch: 1..5 fingers')
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     for f in paths:
         if len(f) < 2 or any(f[i + 1][0] < f[i][0] for i in range(len(f) - 1)):
             raise Fail('usage', 'multitouch: each finger needs >= 2 samples in time order')
@@ -1523,7 +1616,7 @@ SWIPE_MAX_MS = 60000   # lab 3 v122: one swipe plan at 8 ms moves (7500 moves) f
 PLAN_MAX_STEPS = 8192   # the injector's CV_PLAN_MAX_STEPS (lab 3 v122: was 512, which forced a 6.5 s drag to 27 ms frames)
 
 
-def plan_multitouch_fit(paths, frame_ms=16, size=None):
+def plan_multitouch_fit(paths, frame_ms=16, *, size):
     """lab 4 L4-0155: plan_multitouch within the injector's PLAN_MAX_STEPS steps. Stationary stretches are merged (holds of any length
     fit); a gesture that still moves too long for its frame_ms is resampled at a coarser frame_ms (reported), not refused."""
     import math
@@ -1536,7 +1629,7 @@ def plan_multitouch_fit(paths, frame_ms=16, size=None):
     raise Fail('usage', 'multitouch: the gesture needs more than %d injector steps even at frame_ms %d; split it' % (PLAN_MAX_STEPS, fm))
 
 
-def plan_pinch(x, y, scale, ms, d0=None, angle=0.0, size=None):
+def plan_pinch(x, y, scale, ms, d0=None, angle=0.0, *, size):
     """two fingers on a line through (x, y) at angle (degrees), separation d0 -> d0 * scale over ms (scale > 1 spreads = zoom in)"""
     import math
     d0 = d0 or (60.0 if scale >= 1 else 160.0)
@@ -1624,6 +1717,16 @@ def _control_stopping(cancelled):
         raise Fail('no-session', 'the device control server is stopping; nothing was sent')
 
 
+def _nothing_took_it(status: str | None, n: int) -> Fail | None:
+    """why nothing of plan N was sent, from the injector's answer (iohid_touch_injector.m); None when it was sent"""
+    if status == 'no-window':   # nothing on the screen could take it
+        return Fail('device-failed', 'nothing took the input: the window it was for is not on the screen', plan=n,
+                    next=ERR.Step('look', hint='it shows what is on the screen now', ways=[ERR.Step('status')]))
+    if status == 'finger-down':   # a UI test's finger was down all the while
+        return Fail('busy', 'nothing took the input: a UI test holds its finger on the screen', plan=n, next=ERR.Step(hint='try again once that finger is up'))
+    return None
+
+
 def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=None, deadline=None, cancelled=None):
     """Writes frostline-input-plan-<n>.bin (n = the session's next index, under the input lock) and waits for the
     injector's frostline-plan-result-<n>.json. Retries once with a re-read context id on an abort."""
@@ -1633,14 +1736,14 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
             n = counter_get(s, 'plan')
             n = _probe_free(fr, ('frostline-input-plan-%d.bin',), n, pinned_frames is not None)
             if not 1 <= n <= 2147483646:
-                raise Fail('session', 'plan sequence exhausted (the input plan numbers ran out at %d); start a new session' % n, next='frostline down; frostline up APP')
+                raise Fail('session', 'plan sequence exhausted (the input plan numbers ran out at %d); start a new session' % n, next=ERR.start_again())
             try:
                 ctx = int(counter_path(s, 'context').read_text())
             except (OSError, ValueError):
                 # lab 2 wave 1b (H13): a generic app may reach ready before its first uis-initialization row; resolve now
                 ctx = s.get('context') or (context_id(fr, bounded=True) if pinned_frames else context_id(fr))
                 if not ctx:
-                    raise Fail('not-found', 'no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)', next='frostline wait --still, then repeat the call')
+                    raise Fail('not-found', 'no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)', next=ERR.Step('wait', '--still', hint='then repeat the call'))
                 ctx = int(ctx)
             payload = struct.pack('<IIII', PLAN_MAGIC, 2, ctx, len(steps)) + b''.join(steps)
             d = OA.dir_beneath(guest_root(fr), fr)   # SEC-H2: never into a folder the guest put in frames/' place
@@ -1678,7 +1781,10 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
             if pinned_frames is not None and not (type(value.get('status')) is str and 0 < len(value['status']) <= 64):
                 raise Fail('device-failed', 'the injector result for plan %d has no usable status' % n, plan=n)
             prune_mailbox(fr, 'plan', n, ident)
-            if value.get('status') == 'done' or attempt == 2 or not retry:
+            if value.get('status') in ('done', 'finger-down') or attempt == 2 or not retry:   # finger-down: the phone has waited already
+                why = _nothing_took_it(value.get('status'), n) if retry else None   # without: the caller sends a text in pieces and says how much arrived
+                if why:
+                    raise why
                 return n, value
         finally:
             if sensitive:
@@ -1765,11 +1871,21 @@ def launch_controller_done(s):
     return '%s%s (%s)' % (ended, ': ' + line if line else '', stderr if line else ctl / 'completion.json')
 
 
+def _trace_abort(s: Mapping[str, Any]) -> None:
+    """A start that ends without a first picture tells its first-touch tracer to quit without a record (readahead.trace polls
+    STOP.abort), as the core's stop does (hostfacts traceAbort). Until that `down` nobody else does: the tracer ran on to its deadline
+    and wrote the failed start's pages over the app's record. Never through a link."""
+    if stop := s.get('readahead_trace_stop'):
+        with contextlib.suppress(OSError):
+            os.close(os.open(stop + '.abort', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600))
+
+
 def end_refused_launch(s, proc, update):   # lab 7 12-07, #3053: a unit that ended before its worker completed fails now
     import frostline_launch as FLA
-    if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'))) is None:   # SEC-2632 F1: the unit this supervisor named
+    if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'), DEVICE)) is None:   # SEC-2632 F1: the unit this supervisor named
         return False
     update(state='failing', **refused)
+    _trace_abort(s)
     stop_run(s, proc)
     update(state='failed', ended=time.time())
     return True
@@ -1851,27 +1967,25 @@ def text_cmd_stall(fr: 'Path | str', n: int, waited_s: float, timeout: float) ->
     started = _marker(base + '.started')
     waited_ms = max(0, round(waited_s * 1000))
     queued_ms = None if started is None or started[1] is None else round(started[1])
-    relaunch = 'if reads keep timing out, frostline relaunch restarts the app and keeps its data'
+    relaunch = ERR.Step('relaunch', hint='if reads keep timing out, relaunch restarts the app and keeps its data')
     if not taken and started is None:
         state = 'no-pickup'
         why = 'the in-app observer did not pick it up in %gs (it is not running)' % timeout
-        nxt = 'frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)'
+        nxt = ERR.Step('relaunch', hint='it restarts the app and keeps its data; a picture shows the screen before that', ways=[ERR.see_screen()])
     elif started is not None:
         state = 'walking'
         walked = min(max(0.0, time.time() - started[0]), max(0.0, waited_s))   # a mark with an old mtime cannot out-wait the wait
         lead = ('started after %.1f s in the main-thread queue and ' % (queued_ms / 1000) if queued_ms is not None else '')
         why = "read %shas not finished walking the tree after %.1f s (the app's main thread is busy or blocked)" % (lead, walked)
-        nxt = 'retry with a longer timeout (frostline wait LABEL --timeout 20), or look (it reads less); ' + relaunch
+        nxt = ERR.Step('look', hint='look reads less; or repeat the call with a longer --timeout', ways=[relaunch])
     elif n > 1 and _stuck_before(base, n):
         state = 'blocked'
         why = "the app's main thread has not started this read or the one before it (blocked)"
-        nxt = ('frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait LABEL --timeout 20) '
-               'only helps if the app is busy rather than blocked')
+        nxt = ERR.Step('relaunch', hint='it restarts the app and keeps its data; a longer --timeout only helps if the app is busy rather than blocked')
     else:
         state = 'queued'
         why = "the app's main thread has not started the read after %.1f s (busy or blocked)" % waited_s
-        nxt = ('retry with a longer timeout (frostline wait LABEL --timeout 20); frostline status shows how busy the host is; '
-               + relaunch)
+        nxt = ERR.Step('status', hint='it shows how busy the host is; repeat the call with a longer --timeout', ways=[relaunch])
     return {'state': state, 'taken': taken, 'started': started is not None, 'queued_ms': queued_ms,
             'waited_ms': waited_ms, 'why': why, 'next': nxt}
 
@@ -1916,6 +2030,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
     clock = time.monotonic if deadline is not None else time.time
     waited_from = clock()
     wait_until = waited_from + timeout
+    import frostline_runs as FRU
     alive = [app_pid(s) if pinned_frames is None else None, waited_from + 0.5]   # density-5: a dead app answers nothing
     if deadline is not None:
         wait_until = min(wait_until, deadline)
@@ -1925,7 +2040,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
         except (OSError, ValueError):
             time.sleep(min(0.005, max(0, wait_until - clock())))
             if alive[0] and clock() >= alive[1]:   # checked twice a second: the wait ends once its process is gone
-                if not os.path.exists('/proc/%d' % alive[0]):   # read again first: a result written as it exited still counts
+                if FRU.pid_reaped(alive[0], s):   # read again first: a result written as it exited still counts
                     alive[0], wait_until = None, min(wait_until, clock() + 0.05)
                     continue
                 alive[1] = clock() + 0.5
@@ -2032,48 +2147,208 @@ def unreadable_why(path):
     return None
 
 
+_HELD: dict[str, int] = {}   # the copies this launch step gave out, each under a shared lock until the step ends
+
+
+def _is_at(fd, path) -> bool:
+    """whether PATH still names the folder open as FD: one that was removed and made again has a lock of its own"""
+    try:
+        return os.path.samestat(os.fstat(fd), os.stat(path, follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
+_GIVEN_AHEAD = 3600 * 10**9
+
+
+def _mark_given(fd: int, locked: bool = True) -> None:
+    """Mark the copy open as FD as given to a launch, for _take_copy, which cannot see a lock that was let go again: the time of its folder,
+    later than any before. An hour ahead without LOCKED, as nothing else shows that launch until its session names the copy.
+    appstore.HoldCopy marks in the same way."""
+    given = max(time.time_ns() + (0 if locked else _GIVEN_AHEAD), os.fstat(fd).st_mtime_ns + 1)
+    with contextlib.suppress(OSError):   # a copy of another account: that one's cleanup sees the lock alone
+        os.utime(fd, ns=(given, given))
+
+
+def _hold_copy(d, digest) -> bool:
+    """Hold the copy at D against prune_staged until this launch step ends: by then its session's record names it. False when the
+    cleanup, or a launch of an older kit, took it away first."""
+    from frostline_appstage import holds
+    until = time.monotonic() + 2
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            locked = True
+        except BlockingIOError:
+            locked = False
+        mine = locked or time.monotonic() > until   # a lock that stays is not a cleanup's: an app can lock its own folder
+        if mine:   # marked, then looked at: a cleanup moves it, then looks at the mark
+            _mark_given(fd, locked)
+        if not _is_at(fd, d) or not holds(Path(d), digest):   # a cleanup that has it locked moves it away at once
+            os.close(fd)
+            return False
+        if mine:
+            break
+        time.sleep(0.01)
+    if str(d) in _HELD:
+        os.close(_HELD[str(d)])
+    _HELD[str(d)] = fd
+    return True
+
+
 def stage_app(path, *, staging: Path | None = None):
-    from frostline_appstage import require_build
+    """a copy of the app at PATH for this launch, which stays as it is and where it is until the launch's session names it"""
+    for _ in range(3):
+        d, digest, receipt = _stage_app(path, staging)
+        if staging is not None or _hold_copy(d, digest):
+            return d, digest, receipt
+    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next=ERR.Step(hint='type the same command again'))
+
+
+def _stage_app(path, staging):
+    from frostline_appstage import filed_tree
     from frostline_appstage import stage_app as stage
 
+    if H.OWN_COPY:
+        return _stage_own(path, H.OWN_COPY, staging)
     with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
-        require_build(path, H.FILED_BUILD, Fail)   # an install waits for this lock: what is compared here is what is copied
+        tree = filed_tree(path, H.FILED_BUILD, Fail)   # an install waits for this lock: what is found here is what is copied
         if staging is not None:
-            return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail)
-        return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail)
+            return stage(path, staging, None, lambda path: rmtree_staged(path, private=True), Fail, tree)
+        return stage(path, APPS, _verdict_helper(), rmtree_staged, Fail, tree)
+
+
+def _stage_own(path: str | Path, copy: tuple[str, str], staging: Path | None) -> tuple[Path, str, dict]:
+    """stage_app for a launch that starts the build another one runs: that launch's own copy, which no name can change. It is taken as
+    it is, so nothing is read or written twice. A device's live slot is copied first: `relaunch --app` swaps it at any moment."""
+    from frostline_appstage import own_copy
+    from frostline_appstage import stage_app as stage
+
+    fd = None
+    with contextlib.suppress(OSError):   # it is gone: own_copy says so
+        fd = os.open(copy[0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)   # before the receipt is read, so that no swap goes unseen after it
+    try:
+        d, receipt = own_copy(APPS, copy, Fail)
+        if staging is None and d.name.endswith('-' + copy[1][:12]):
+            return d, copy[1], receipt
+
+        remove = rmtree_staged if staging is None else (lambda path: rmtree_staged(path, private=True))
+        return stage(path, staging or APPS, _verdict_helper() if staging is None else None, remove, Fail,
+                     d / 'expanded' / receipt['app_name'], lambda: fd is not None and _is_at(fd, copy[0]))   # open, so its inode is no other folder's
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _force_rmtree(root):
+    """Remove the tree ROOT whole. copytree keeps the source's modes, so the copy of a system app (Settings: 0555 directories) is
+    read-only and a plain rmtree fails half way (MEASURED lab 4: PermissionError on every later `--device d2 up settings`, the
+    staged copy left without its receipt, and one .stage-PID copy left per attempt). A refused unlink or rmdir makes only its own
+    directory owner-writable and is retried, inside ROOT only. What another launch removes meanwhile is no error, but a ROOT that is
+    not there is."""
+    import stat
+    root = Path(root).resolve()
+
+    def onexc(fn, p, exc):
+        if isinstance(exc, FileNotFoundError) and Path(p) != root:
+            return
+        parent = Path(os.path.dirname(p))
+        if not (isinstance(exc, PermissionError) and fn in (os.unlink, os.rmdir) and parent.resolve().is_relative_to(root)):
+            raise exc
+        try:
+            os.chmod(parent, stat.S_IMODE(os.lstat(parent).st_mode) | 0o700)
+            fn(p)
+        except FileNotFoundError:
+            pass
+    shutil.rmtree(root, onexc=onexc)
 
 
 def rmtree_staged(path, *, private: bool = False):
-    """lab 4 L4-0209: remove a staged app copy. copytree keeps the source's modes, so a system app (Settings: 0555
-    directories) stages read-only and a plain rmtree fails half way (MEASURED lab 4: PermissionError on every later
-    `--device d2 up settings`, the staged copy left without its receipt, and one .stage-PID copy left per attempt). A refused
-    unlink or rmdir makes only its own directory owner-writable and is retried, inside `path` only. Then this host's dead
-    stagers' .stage-PID-INO leftovers go the same way: a stager is a hidden core step (#2134 B'), so it is judged by a pidfd and
-    its pidfs inode, never by /proc; a .stage-PID name of a kit before that names no live stager of this one."""
-    import stat
+    """lab 4 L4-0209: remove a staged app copy, and then what ended launches left unfinished beside it"""
+    _force_rmtree(path)
+    if not private:
+        _sweep_unfinished()
 
-    def force(root):
-        root = Path(root).resolve()
 
-        def onexc(fn, p, exc):
-            parent = Path(os.path.dirname(p))
-            if not (isinstance(exc, PermissionError) and fn in (os.unlink, os.rmdir) and parent.resolve().is_relative_to(root)):
-                raise exc
-            os.chmod(parent, stat.S_IMODE(os.lstat(parent).st_mode) | 0o700)
-            fn(p)
-        shutil.rmtree(root, onexc=onexc)
-    force(path)
-    for old in () if private else APPS.glob('.stage-*'):
-        pid, _, ino = old.name[len('.stage-'):].partition('-')
-        if not (pid.isdigit() and int(pid) == os.getpid()) and not (pid.isdigit() and ino.isdigit() and SS.runs(int(pid), int(ino))):
-            force(old)
+# .stage-PID[-PIDFSINODE] while a copy is made, -old for a broken one on its way out; .prune-<bundle id>-<d12>-PID for one the cleanup took;
+# .<bundle id>-live-<device>.next-PID while a live slot of `up --dev` is made, and that name or .old-PID for the copy it replaced (swap_slot). A
+# bundle id may begin with any of these words.
+_UNFINISHED = re.compile(r'\.stage-(?P<pid>\d+)(-(?P<ino>\d+))?(-old)?|\.prune-.+-[0-9a-f]{12}-\d+|\.(?P<slot>.+-live-.+)\.(?P<word>next|old)-(?P<maker>\d+)')
+
+
+def _there(pid: int) -> bool:
+    """whether there is a process of that number, whoever's"""
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def _still_run(left: Path, slot: Path, moved_out: bool, dirs: set[str]) -> bool:
+    """Whether a phone may run from LEFT, which an edit that was killed left beside SLOT: the phone follows the folder, not its name. Each
+    finished copy counts while a phone that is up has SLOT (DIRS), whatever build: its record names the last edit that came to its end, and
+    the phone may be shown a later one. What was MOVED_OUT of a slot that is empty goes back there."""
+    from frostline_appstage import one_at_a_time
+    if os.path.realpath(slot) not in dirs or not (left / 'receipt.json').is_file():   # written last: without it, it never was in the slot
+        return False
+    if moved_out:
+        with one_at_a_time(slot.parent), contextlib.suppress(OSError):   # refused when a copy is there
+            os.rename(left, slot)
+    return True
+
+
+def _sweep_unfinished() -> int:
+    """Remove the copies that launches which ended in the middle left behind (killed, a full disk, the machine stopped): .stage-PID-INO
+    of one that was made, .prune-NAME of one that was removed, .SLOT.next-PID and .SLOT.old-PID of a live slot that was swapped. Whoever
+    still works on one has it locked. A stager is also told by a pidfd and its pidfs inode, never by /proc (#2134 B'): one of a kit before
+    the lock has only that. A slot's two names have the number alone, and stay while there is any process of it: such a kit locks neither, and
+    a swap that fails puts the old one back. They also stay while a phone may run from them (_still_run), or nobody can say whether one does.
+    What cannot be opened, locked or removed (another account's) stays, and is no error of this launch. Finished copies have other names.
+    Answers how many went."""
+    n, dirs = 0, None
+    try:
+        left = [(e.path, m) for e in os.scandir(APPS) if (m := _UNFINISHED.fullmatch(e.name))]
+    except OSError:
+        return 0
+    for old, m in left:
+        if m['pid'] and (int(m['pid']) == os.getpid() or m['ino'] and SS.runs(int(m['pid']), int(m['ino']))):
+            continue
+        try:
+            if m['maker']:
+                if _there(int(m['maker'])):
+                    continue
+                dirs = _session_app_dirs() if dirs is None else dirs   # asked with nothing locked
+            fd = os.open(old, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _is_at(fd, old) and not (m['slot'] and _still_run(Path(old), APPS / m['slot'], m['word'] == 'old', dirs or set())):
+                _force_rmtree(old)
+                n += 1
+        except OSError:   # BlockingIOError: somebody works on it
+            pass
+        finally:
+            os.close(fd)
+    return n
 
 
 def live_slot(bid):
     """lab 4 L4-0140: this device's stable live slot for one bundle id (APPS/<bid>-live-<device>): the edit loop's staged copy.
     Its path stays the same across `up --dev` and every `relaunch --app`, so LaunchServices keeps its registration (the
     runner re-registers only when the slot's Info.plist set changes) and the order record keeps its app entries' paths."""
-    return APPS / ('%s-live-%s' % (re.sub(r'[^0-9A-Za-z.-]', '_', bid), DEVICE or 'solo'))
+    return _slot_of(bid, DEVICE)
+
+
+def _slot_of(bid: str, device: str | None) -> Path:
+    return APPS / ('%s-live-%s' % (re.sub(r'[^0-9A-Za-z.-]', '_', bid), device or 'solo'))
 
 
 class _LiveIds:
@@ -2105,38 +2380,49 @@ class _LiveIds:
 
     def flush(self):
         try:
-            tmp = self.path.with_name(self.path.name + '.%d' % os.getpid())
-            tmp.write_text(json.dumps(self.new))
-            os.replace(tmp, self.path)
+            self.path.write_text(json.dumps(self.new))   # one that is cut short is no JSON, and counts as none
         except OSError:
             pass
 
 
 def stage_live(path: str | Path):
-    with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
-        return _stage_live(path)
+    """the device's live slot with the app at PATH in it, held as stage_app's copy is: `gc` takes the slot of a device that is down"""
+    for _ in range(3):
+        with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
+            staged = _stage_live(path)
+        _remove_replaced(staged[0])   # the device is down
+        if _hold_copy(*staged[:2]):
+            return staged
+    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next=ERR.Step(hint='type the same command again'))
 
 
 def _stage_live(path):
     """lab 4 L4-0140: stage a .app into its live slot. Same receipt contract as stage_app (every entry with its sha256), but an
     entry whose path, sha256 and mode equal the slot's current one is hard-linked from it, so an executable-only edit copies one
-    file. The new tree is built beside the slot and swapped in by two renames; the slot's previous tree is then unlinked (a
-    process still running from it keeps its open files). Returns (slot, receipt sha256, receipt, stats)."""
+    file. The new tree is built beside the slot and swapped in. The slot's previous tree is what a running device is still shown: the
+    caller removes it (_remove_replaced) once the device is shown the new one. Returns (slot, receipt sha256, receipt, stats)."""
     import shutil, stat as st_
-    from frostline_appstage import GENERIC_KIND, app_inventory, require_build
+    from frostline_appstage import GENERIC_KIND, app_inventory, filed_tree, lock_folder, own_copy, swap_slot
 
     t0 = time.time()
-    require_build(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
-    src = Path(path).resolve(strict=True)
-    if not src.is_dir() or src.suffix != '.app':
+    if H.OWN_COPY:
+        d, receipt = own_copy(APPS, H.OWN_COPY, Fail)
+        if d == live_slot(receipt['bundle_id']):   # a --dev device that starts again: its slot holds the build it ran
+            return d, H.OWN_COPY[1], receipt, {'slot': str(d), 'entries': len(receipt['entries']), 'linked': 0, 'copied': 0, 'hash_s': 0.0,
+                                               'reused': True, 'seconds': round(time.time() - t0, 3)}
+        tree = d / 'expanded' / receipt['app_name']
+    else:
+        tree = filed_tree(path, H.FILED_BUILD, Fail)   # before the running app's slot is touched; the install lock is held until the end
+    src = Path(path).resolve(strict=tree == Path(path))   # what the receipt names; the bytes are read from TREE
+    if not tree.is_dir() or src.suffix != '.app':
         raise Fail('usage', '--app must name a .app directory: %s' % src)
-    info = H.read_app_plist(src) or {}
+    info = H.read_app_plist(tree) or {}
     bid, exe = info.get('CFBundleIdentifier'), info.get('CFBundleExecutable')
-    if not bid or not exe or not (src / exe).is_file():
+    if not bid or not exe or not (tree / exe).is_file():
         raise Fail('usage', 'Info.plist lacks CFBundleIdentifier/CFBundleExecutable or the executable is missing', bundle_id=bid, executable=exe)
     APPS.mkdir(parents=True, exist_ok=True)
     ids = _LiveIds(APPS / ('.%s.ids.json' % live_slot(bid).name))   # L4-0141 (was the whole verdict store: 0.35 s)
-    entries = app_inventory(src, ids, Fail)
+    entries = app_inventory(tree, ids, Fail)
     ids.flush()
     t_hash = time.time()
     receipt = {'kind': GENERIC_KIND, 'app': str(src), 'app_name': src.name, 'bundle_id': bid, 'executable': exe,
@@ -2160,68 +2446,156 @@ def _stage_live(path):
         base = slot / 'expanded' / cur['app_name']
         prev = {e['path']: (base / e['path'], e['sha256'], e['mode']) for e in cur.get('entries', []) if e.get('kind') == 'file'}
     APPS.mkdir(parents=True, exist_ok=True)
+    _remove_replaced(slot)   # what a launch of this number left
     nxt = APPS / ('.%s.next-%d' % (slot.name, os.getpid()))
-    if nxt.exists():
-        shutil.rmtree(nxt)
-    root = nxt / 'expanded' / src.name
-    root.mkdir(parents=True)
-    dirs = []
-    for e in entries:
-        q = root / e['path']
-        if e['kind'] == 'directory':
-            q.mkdir()
-            dirs.append((q, e['mode']))
-        elif e['kind'] == 'symlink':
-            os.symlink(e['target'], q)
-        else:
-            old = prev.get(e['path'])
-            if old and old[1] == e['sha256'] and old[2] == e['mode']:
-                try:
-                    os.link(old[0], q)
-                    stats['linked'] += 1
-                    continue
-                except OSError:
-                    pass
-            shutil.copy2(src / e['path'], q)
-            os.chmod(q, e['mode'])
-            stats['copied'] += 1
-    for q, mode in reversed(dirs):
-        os.chmod(q, mode)
-    os.chmod(root, st_.S_IMODE(src.stat().st_mode))
-    for e in entries:   # as stage_app: the inventory is re-checked against the receipt before it is used (the runner verifies the bytes)
-        q = root / e['path']
-        assert st_.S_IMODE(q.lstat().st_mode) == e['mode'], e['path']
-    (nxt / 'receipt.json').write_bytes(body)
-    old_tree = None
-    if slot.exists():
-        old_tree = APPS / ('.%s.old-%d' % (slot.name, os.getpid()))
-        os.rename(slot, old_tree)
-    os.rename(nxt, slot)
-    if old_tree is not None:
-        shutil.rmtree(old_tree, ignore_errors=True)
+    making = lock_folder(nxt, _force_rmtree)   # until it is the slot, so that _sweep_unfinished knows it from one a killed launch left
+    try:
+        root = nxt / 'expanded' / src.name
+        root.mkdir(parents=True)
+        dirs = []
+        for e in entries:
+            q = root / e['path']
+            if e['kind'] == 'directory':
+                q.mkdir()
+                dirs.append((q, e['mode']))
+            elif e['kind'] == 'symlink':
+                os.symlink(e['target'], q)
+            else:
+                old = prev.get(e['path'])
+                if old and old[1] == e['sha256'] and old[2] == e['mode']:
+                    try:
+                        os.link(old[0], q)
+                        stats['linked'] += 1
+                        continue
+                    except OSError:
+                        pass
+                shutil.copy2(tree / e['path'], q)
+                os.chmod(q, e['mode'])
+                stats['copied'] += 1
+        for q, mode in reversed(dirs):
+            os.chmod(q, mode)
+        os.chmod(root, st_.S_IMODE(tree.stat().st_mode))
+        for e in entries:   # as stage_app: the inventory is re-checked against the receipt before it is used (the runner verifies the bytes)
+            q = root / e['path']
+            assert st_.S_IMODE(q.lstat().st_mode) == e['mode'], e['path']
+        (nxt / 'receipt.json').write_bytes(body)
+        swap_slot(nxt, slot)
+    except BaseException:
+        if _is_at(making, nxt):   # else it is the slot by now, and NXT names what the phone runs from
+            with contextlib.suppress(OSError):
+                _force_rmtree(nxt)
+        raise
+    finally:
+        fcntl.flock(making, fcntl.LOCK_UN)
+        os.close(making)
     stats.update(reused=False, seconds=round(time.time() - t0, 3))
     return slot, digest, receipt, stats
 
 
+def _remove_replaced(slot: Path) -> None:
+    """remove the copy that _stage_live took out of SLOT in this process; what cannot go now is for _sweep_unfinished"""
+    for word in ('next', 'old'):   # swap_slot: in one step, or by two renames
+        with contextlib.suppress(OSError):
+            _force_rmtree(APPS / ('.%s.%s-%d' % (slot.name, word, os.getpid())))
+
+
 def _session_app_dirs():
-    """staged app dirs used by a live session on any device (solo and d1..dN)"""
+    """staged app dirs used by a live session on any device (solo and d1..dN): the one its record names, and the device's live slot. A record
+    names the slot only once an edit came to its end, and one that did not has shown the device the slot, too. A standby that no `up` has
+    claimed had no edit: one is made after each down, under the name of the device that is down"""
     out = set()
-    for _, x in live_sessions():
-        d = (x.get('app') or {}).get('dir')
-        if d:
-            out.add(str(Path(d)))
+    for _, x in _sessions_reserving():   # with the ones whose supervisor has not named itself yet
+        app = x.get('app') or {}
+        if app.get('dir'):
+            out.add(os.path.realpath(app['dir']))   # the state folder can have two names
+        if app.get('bundle_id') and not _free_standby(x):
+            out.add(os.path.realpath(_slot_of(app['bundle_id'], x.get('device'))))
     return out
+
+
+def _file_bytes(p: Path) -> int:
+    n = 0
+    for q in p.rglob('*'):
+        try:
+            if q.is_file() and not q.is_symlink():
+                n += q.stat().st_size
+        except OSError:
+            pass
+    return n
+
+
+def _take_copy(d: Path, needed: Callable[[], bool]) -> int | None:
+    """Remove the finished copy at D and answer the bytes that went. None when it stays: a launch was given it (_hold_copy), its device is
+    between a down and its next up (appstore.HoldCopy), or NEEDED says that a session has it. NEEDED asks the core, whose answer can take
+    longer than a launch waits for this lock. So it is asked with nothing locked, and a launch that was given the copy meanwhile is known by
+    its mark, whether it still holds it or has ended."""
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # whoever was given it before has ended: its session is there to be asked for
+        given = os.fstat(fd).st_mtime_ns
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        if 0 < given - time.time_ns() <= _GIVEN_AHEAD or needed():
+            return None
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def same(path: Path) -> bool:
+            return _is_at(fd, path) and os.fstat(fd).st_mtime_ns == given
+
+        if not same(d):
+            return None
+        # a live slot has no digest in its name: _UNFINISHED must know what is left when this process ends here
+        name = d.name if re.fullmatch(r'.+-[0-9a-f]{12}', d.name) else d.name + '-' + '0' * 12
+        tmp = APPS / ('.prune-%s-%d' % (name, os.getpid()))
+        os.rename(d, tmp)
+        if not same(tmp):   # between the two lines: swapped for another, or given to a launch that went on without the lock
+            with contextlib.suppress(OSError):   # made again by now: then _sweep_unfinished takes this one
+                os.rename(tmp, d)
+            return None
+        n = _file_bytes(tmp)
+        _force_rmtree(tmp)
+        return n
+    except BlockingIOError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _copies_in_use() -> tuple[set[tuple[str, str]], set[str]]:
+    """what `gc` leaves of the launches' copies: (folder, its receipt's sha256, '' for any) that a phone, a kept flow run, or a phone's last
+    run when that is pinned needs, and the devices whose live slot stays: those that run, and those that ended a moment ago, as an edit goes
+    from `down` to `up`"""
+    import frostline_gc as GC
+    copies, devices, pins = SS.run_copies(), set(), GC.pins(R)
+    running = {key for key, _ in _sessions_reserving()}
+    for key, s in stored_sessions().items():
+        now = key in running or time.time() - _session_touched(s) < GC.MIN_AGE_H * 3600
+        if now:
+            devices.add(_session_device(key) or 'solo')
+        if now or any(p and GC.is_pinned(p, pins) for p in (s.get('run'), s.get('app_run'))):
+            copies.add((str((s.get('app') or {}).get('dir') or ''), ''))
+    return {(os.path.realpath(d), sha) for d, sha in copies if d}, devices   # the state folder can have two names
+
+
+def unused_app_copies(remove: set[str] | None = None) -> dict[str, Any]:
+    """the launches' copies of apps that nothing needs any more, for `gc` (frostline_gc.app_copies). REMOVE: take those of these paths"""
+    import frostline_gc as GC
+    filed = {i['bundle_id'] for i in H.list_apps(CFG)}
+    try:
+        return GC.app_copies(APPS, H.apps_dir(CFG), filed, _copies_in_use, _take_copy, remove)
+    except OSError as e:   # a core of an older kit has no `run-copies`: gc does the rest, as it did
+        return dict(GC.NO_COPIES, error='left out, as this core did not say which of them a run still needs (%s)' % (e.strerror or str(e))[:120])
 
 
 def prune_staged(bid=None, keep=2, also_keep=()):
     """lab 4 L4-0140 (contract §4c step 6): content-addressed staged copies (APPS/<bid>-<d12>) are never deleted, and each `up`
-    of a new build adds one (build stream: 32 dirs, 205 MB after ~3 h). Keep the newest KEEP per bundle id and every dir a live
-    session uses; live slots (APPS/<bid>-live-<device>) are kept while their device has a live session. Then the kept
-    LaunchServices stores (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the
-    newest KEEP per app path. Returns counts; errors are counted, never raised."""
+    of a new build adds one (build stream: 32 dirs, 205 MB after ~3 h). Keep the KEEP last given to a launch per bundle id and every dir a live
+    session uses or a launch holds (locked). Live slots (APPS/<bid>-live-<device>) stay; those of a device that is down are for `gc`.
+    What ended launches left unfinished goes too, whatever its app (_sweep_unfinished). Then the kept LaunchServices stores
+    (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the newest KEEP per app path. Returns counts; errors are counted, never raised."""
     import shutil
-    used = _session_app_dirs() | {str(Path(x)) for x in also_keep}
+    used = _session_app_dirs() | {os.path.realpath(x) for x in also_keep}
     out = {'staged_removed': 0, 'lsd_removed': 0, 'bytes': 0, 'errors': 0}
+    _sweep_unfinished()
     groups = {}
     try:
         cands = [d for d in APPS.iterdir() if d.is_dir() and not d.name.startswith('.') and (d / 'receipt.json').is_file()]
@@ -2237,28 +2611,19 @@ def prune_staged(bid=None, keep=2, also_keep=()):
             groups.setdefault(m.group(1), []).append((d.stat().st_mtime, d))
         except OSError:
             pass
-    def du(p):
-        n = 0
-        for q in p.rglob('*'):
-            try:
-                if q.is_file() and not q.is_symlink():
-                    n += q.stat().st_size
-            except OSError:
-                pass
-        return n
     for _, ds in groups.items():
         for _, d in sorted(ds, reverse=True)[keep:]:
-            if str(d) in used:
+            here = os.path.realpath(d)
+            if here in used:
                 continue
             try:
-                n = du(d)
-                tmp = APPS / ('.prune-%s-%d' % (d.name, os.getpid()))
-                os.rename(d, tmp)
-                shutil.rmtree(tmp)
-                out['staged_removed'] += 1
-                out['bytes'] += n
+                n = _take_copy(d, lambda here=here: here in _session_app_dirs())   # one that has let go since USED was read has a session by now
             except OSError:
                 out['errors'] += 1
+                continue
+            if n is not None:
+                out['staged_removed'] += 1
+                out['bytes'] += n
     try:
         store = Path(FC.protected_dir(CFG, 'lsd-store'))
         by_app = {}
@@ -2273,7 +2638,7 @@ def prune_staged(bid=None, keep=2, also_keep=()):
             for i, (_, d) in enumerate(sorted(ds, reverse=True)):
                 if gone or i >= keep:
                     try:
-                        n = du(d)
+                        n = _file_bytes(d)
                         shutil.rmtree(d)
                         out['lsd_removed'] += 1
                         out['bytes'] += n
@@ -2284,17 +2649,19 @@ def prune_staged(bid=None, keep=2, also_keep=()):
     return out
 
 
-def _bg_processes():
-    """canon4.15: pids of the live background shared-cache build (device bgcache): its systemd app unit's processes (by cgroup)
+def _bg_processes(devices=(BG_DEVICE, LS_DEVICE)):
+    """canon4.15: pids of the kit's own live starts (the shared-cache build on bgcache, a quiet start on bgls): the systemd app unit's processes (by cgroup)
     and every descendant of its supervisor. The unit's processes are read from cgroupfs (its cgroup.procs, every cgroup below
     it), which hidepid does not hide: its supervisor and launch client are not dumpable (#2134 B')."""
-    s = SS.read(BG_DEVICE)
-    if s is None or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
-        return set()
-    out = set(_descendants(s.get('supervisor_pid')))
-    if not (unit := launch_unit(s)):
-        return out
-    return out | unit_pids(unit if unit.endswith('.service') else unit + '.service')   # the record names the bare unit; its cgroup is <unit>.service (4.38.38 check 4)
+    out = set()
+    for device in devices:
+        s = SS.read(device)
+        if s is None or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+            continue
+        out |= set(_descendants(s.get('supervisor_pid')))
+        if unit := launch_unit(s):
+            out |= unit_pids(unit if unit.endswith('.service') else unit + '.service')   # the record names the bare unit; its cgroup is <unit>.service (4.38.38 check 4)
+    return out
 
 
 def unit_pids(unit, cgroup_root=Path('/sys/fs/cgroup')):
@@ -2466,7 +2833,7 @@ def _bg_retune(booting=None):
     processes; a process that ended meanwhile is skipped. Returns the number moved (None: no live build, or the canon4.15 rule)."""
     if os.environ.get('FROSTLINE_BG_CPUS', 'auto') == 'quarter':
         return None
-    pids = _bg_processes()
+    pids = _bg_processes((BG_DEVICE,))
     if not pids:
         return None
     want = _bg_build_cpus(booting)
@@ -2526,15 +2893,27 @@ def _bg_release_if_due():
         _bg_thaw()
 
 
-def auto_gc(budget_s=20.0, force=False):
+# up to 0.3.0 an app that ended once got the optional services at every later start, by a row in one of these; nothing reads them now
+SERVICES_LEARNED_OLD = ('services-learned.json', 'services-learned-2.json')
+
+
+def auto_gc(budget_s=20.0, force=False, join: bool = False):
     """Bounded retention of run and launch records (frostline_gc.auto): leftover view spills, records past 24 h beyond the newest 20, and
     the oldest records past 4 GiB, and the saved data of ended agent sessions and proofs. At most once in 10 minutes, never on a caller's path: a
-    detached job the core starts after a launch's answer when one is due (`_cache-kick --retention`, ports.JobRetention) or after a clean stop's answer (_after_down); in a
-    launch's preflight only when the state disk is below its floor. Never raises.
+    detached job the core starts when one is due after a launch or a stop, and no phone starts beside it (`_cache-kick --retention`, ports.JobRetention); in a
+    launch's preflight only when the state disk is below its floor. JOIN: such a caller waits for a pass that runs already, within its budget. Never raises.
     Soak lab 6: 207 launches held 10.4 GiB of records in two hours, and the daily timer only removes records older than 7 days."""
     try:
+        for old in SERVICES_LEARNED_OLD:   # one that cannot go holds no pass back
+            with contextlib.suppress(OSError):
+                (AGENT_ROOT / old).unlink()
         import frostline_gc as GC
-        sessions, pins = stored_sessions(), GC.pins(R)
+        try:
+            pins = GC.pins(R)
+        except GC.PinsUnreadable as e:
+            GC.put_off(R, str(e))
+            return {'ran': False, 'error': str(e)}
+        sessions = stored_sessions()
         protected, live, devices = GC.held_records(sessions), [], set()   # as `frostline gc` reads them
         for k, s in sessions.items():
             alive = s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
@@ -2542,7 +2921,8 @@ def auto_gc(budget_s=20.0, force=False):
                 live += [s.get('run'), s.get('app_run')]
             if alive or GC.keeps_data(k, s, pins):
                 devices.add(k.rsplit('@', 1)[-1])   # as a saved-data key names it
-        return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, pins, budget_s=budget_s, force=force, appdata_root=APP_DATA, live_devices=devices)
+        return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, pins, budget_s=budget_s, force=force, appdata_root=APP_DATA, live_devices=devices,
+                       icon_sets=CFG.protected / 'icon-sets', join=join)
     except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
         return {'ran': False, 'error': repr(e)[:200]}
 
@@ -2552,11 +2932,13 @@ def _state_free_gb():
     return avail.f_bavail * avail.f_frsize / 1e9
 
 
-def _way_out(free_gb: float, need: float) -> tuple[str, str]:
+def _way_out(free_gb: float, need: float) -> tuple[str, 'ERR.Step']:
     """what of Frostline's can go on a full disk, and the command that does it (frostline_gc.way_out)"""
     import frostline_gc as GC
     try:
         return GC.way_out(INSTALLED, free_gb, need, RUNS, GC.launch_roots(R), GC.held_records(stored_sessions()), GC.pins(R))
+    except GC.PinsUnreadable as e:
+        return f'{e}.', ERR.Step(hint=e.words)
     except Exception:   # noqa: BLE001 - the refusal itself never fails
         return 'Launches need free space for their working copy.', NEXT_BY_KIND['disk']
 
@@ -2565,8 +2947,8 @@ def preflight():
     free_gb = _state_free_gb()
     need = FC.min_free_gb(CFG)
     if free_gb < need:   # a box at its floor gets its old records back before the launch is refused: only then in process
-        auto_gc(budget_s=5.0)
-        free_gb = _state_free_gb()
+        auto_gc(budget_s=5.0, join=True)
+        free_gb = _state_free_gb()   # whoever cleared it
     if free_gb < need or (not INSTALLED and os.statvfs('/').f_bavail * os.statvfs('/').f_frsize / 1e9 < 50):
         why, way = _way_out(free_gb, need)
         raise Fail('disk', f'{R} has {free_gb:.1f} GB free; a launch asks to find {need:g} GB free', why=why, next=way)
@@ -2658,9 +3040,14 @@ def selftest_checks():
     warnings = []
     im = checks.get('indium_metal') or {}
     if im.get('provisioned') and not im.get('usable'):   # lab 4 L4-0197 (dogfood 4.34); first-run-metal 12-14: up refuses them
-        warnings = [{'check': 'indium_metal', 'detail': '; '.join(im.get('missing') or []), 'next': 'sudo apt install ' + ' '.join(im.get('missing_packages') or []),
+        warnings = [{'check': 'indium_metal', 'detail': '; '.join(im.get('missing') or []), 'next': _packages_next(im.get('missing_packages')),
                      'message': 'Metal is not usable here: `frostline up` refuses apps that draw with Metal (Flutter, Skia canvases, maps, games) until it is'}]
     return checks, warnings
+
+
+def _packages_next(names: 'Sequence[str] | None') -> 'ERR.Step':
+    """the way on when the host lacks what Metal needs: its packages, or the check that says what is missing"""
+    return ERR.Step('apt', 'install', *names, program='sudo') if names else ERR.Step('doctor', hint='its row indium_metal says what is missing')
 
 
 READAHEAD_TOOL = Path(CLI_FILE).resolve().parent / 'readahead.py'
@@ -2687,8 +3074,8 @@ def readahead_order_key(app, variant):
     """lab 4 L4-0081: the first-touch order record is keyed to the app and the launch variant (it selects the core and the
     compose paths). The middle slot named a lab file no kit carries; it stays 'none', so the keys kits wrote stay the same."""
     rt = 'none'
-    # lab 2 t175: the device profile only changes which services start early, not which of the app's pages are read
-    variant = '+'.join(t for t in (variant or '').split('+') if t and t != 'lean')
+    # lab 2 t175: the device profile only changes which services start early, not which of the app's pages are read; nor does whose localhost it has
+    variant = '+'.join(t for t in (variant or '').split('+') if t not in ('', 'lean', 'ownlocalhost', 'machinelocalhost'))
     src = json.dumps([str(Path(app).resolve()) if app else 'default', rt, variant])
     return 'o' + hashlib.sha256(src.encode()).hexdigest()[:31]
 
@@ -2869,7 +3256,8 @@ def _order_check(s, a):
         # runtime base (it is in the order key) leaves none, and nothing else would record it. It goes on the background pass's
         # queue like a stale record (the default; a variant is decided against it later, L4-0134).
         base = ra / (readahead_order_key(app, None) + '.order.marshal')
-        if app and not base.exists() and _is_added_app(app) and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
+        # A launch on another runtime queues none: the recording starts the app on the default one, which it may not run on.
+        if app and not base.exists() and _is_added_app(app) and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' and not _runs_elsewhere(variant):
             _order_queue(app, '', key, 'missing')
             return dict(out, state='missing', queued=True)
         return dict(out, state='missing')
@@ -2900,6 +3288,25 @@ def _order_fg_record(app, variant):
                    for x in _order_stale_edit(lambda items: items))
     except Exception:
         return False
+
+
+def _runs_elsewhere(variant: str | None) -> bool:
+    """VARIANT starts a phone on another iOS than the default one (`up --runtime`): what Frostline starts by itself runs on the default"""
+    return any(w.startswith('runtime.') for w in (variant or '').split('+'))
+
+
+def _too_new_here(app: str | Path) -> str | None:
+    """the iOS that APP needs when the default one is older, else None: an `up --runtime` of a later iOS filed it, and no start of
+    Frostline's own (they are all on the default) can load it"""
+    import plistlib
+    try:
+        info = plistlib.loads((Path(app) / 'Info.plist').read_bytes())
+        here = json.loads((R / 'machine.json').read_text())['generation']['runtime_version']
+        needs = str(info.get('MinimumOSVersion') or '0')
+        newer, than = (([int(x) for x in v.split('.')] + [0, 0])[:3] for v in (needs, here))   # a part that is left out is a zero
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.InvalidFileException):
+        return None   # nothing to compare: the start itself says what is wrong
+    return needs if newer > than else None
 
 
 def _is_added_app(app):
@@ -3002,7 +3409,8 @@ def _order_check_spawn(s, a):
     FROSTLINE_ORDER_CHECK=sync keeps the in-line check."""
     ra = readahead_dir()
     import frostline_runs as RUNS   # w2-prewarm-order: a caller's launch (one recording itself too), not the kit's own ones
-    if ra is not None and INSTALLED and getattr(a, 'app', None) and os.environ.get('FROSTLINE_READAHEAD_TRACE') != '1' and not RUNS.is_internal(Path(str(s.get('run') or '')).name):
+    if ra is not None and INSTALLED and getattr(a, 'app', None) and os.environ.get('FROSTLINE_READAHEAD_TRACE') != '1' and not RUNS.is_internal(Path(str(s.get('run') or '')).name) \
+            and not _runs_elsewhere(getattr(a, 'variant', None)):   # the pass that reads this log starts its apps on the default iOS
         _order_launches(a.app)
     if ra is None or not INSTALLED or os.environ.get('FROSTLINE_READAHEAD_TRACE') == '1' or s.get('readahead_trace_stop'):
         return None
@@ -3030,8 +3438,8 @@ def cmd_order_check(a):
 
 
 def _auto_names():
-    """the names `--device auto` tries: d1..d16"""
-    return ['d%d' % n for n in range(1, DEVICE_MAX + 1)]
+    """the names `--device auto` tries: d1..d16, never a private device's, which nobody is handed without its key"""
+    return [name for n in range(1, DEVICE_MAX + 1) if not _has_word(name := 'd%d' % n)]
 
 
 def _another_device_text():
@@ -3083,10 +3491,84 @@ def _session_dir(key):
     return AGENT_ROOT if key == SS.SOLO else AGENT_ROOT / 'devices' / key
 
 
+PRIVATE_DEVICE = 'a private device'
+
+
+def _has_word(device: str) -> bool:
+    """whether DEVICE is a private one (`up --private`): the core keeps a word for it (canon/go/private). One that cannot be looked for counts"""
+    try:
+        os.lstat(R / 'private' / 'devices' / f'{device}.json')
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _reaches(device: str | None) -> bool:
+    """whether a command that the core did not see reaches DEVICE: an ordinary one, or one whose key it holds"""
+    import frostline_runs as FRU
+    return not device or not _has_word(device) or FRU.opens(R, device)
+
+
+def _shut_name(name: str) -> bool:
+    """whether NAME, a word of an answer or a part of a path, is a private device's that a command the core did not see does not reach"""
+    return bool(re.fullmatch(DEVICE_RE, name)) and not _reaches(name)
+
+
+# The front hands every command that the core does not serve to this process (cmd/frostline: CoreRoute is not "public"), so nobody has asked for the
+# key of a private device yet. It is asked here (_ask_key), of each of them but these, which say why. The core's own table is keyFree (service/custody.go).
+KEY_FREE = {
+    'run': 'show and list ask for each run (frostline_runs.hidden_runs); a script asks the core',
+    'gc': 'counts and removes what private devices left as any other does, and names none of them',
+    'artifacts': 'what scripts published, no device',
+    'help': 'no device', 'mcp': 'the front serves it, and its calls ask the core', 'token': 'the front serves it, no device',
+    'setup': 'the runtime, no device', 'update': 'the kit, no device', '_shot': "the first screen of an app's own warm-up, no device",
+    '_cache-build': "the runtime's own files, on a device of its own", '_cache-kick': "the runtime's own files", '_warm-wait': "the runtime's own files",
+    '_views-gc': "the kits' own files", '_ls-prep': "the runtime's own files, on a device of its own",
+    '_supervise': 'the start it belongs to was let through; it answers nobody',
+    **dict.fromkeys(NAMES.CORE_STEPS, "the core's own steps: nobody can type them, and the core has asked"),
+}
+
+
+def _ask_key(argv: Sequence[str]) -> None:
+    """end this command when it names a private device (--device, FROSTLINE_DEVICE) and does not hold its key"""
+    verb = verb_path(argv)
+    if CORE_STEP or GATED or verb in KEY_FREE or _reaches(DEVICE):   # GATED: a child of a command that was let through
+        return
+    if verb in json.loads(Path(__file__).with_name('core-dispatch.json').read_text(encoding='utf-8'))['verbs']:
+        return   # the core asked before it handed this here
+    no = {'ok': False, 'cmd': verb or 'overview', 'error': 'permission', 'refused_by': 'private',
+          'message': f'device {DEVICE} is private: only a call with its key reaches it',
+          'next': ERR.Step(hint="put FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with; without the key "
+                                f'only its saved data can be thrown away, with `state clear --all --private` on device {DEVICE}')}   # Go's shutDevice
+    if verb == '_forward-agent':   # its answers are frames, and so is this one: whoever started it reads the reason there
+        import frostline_forward as FWD
+        FWD.Mux(sys.stdin.buffer, sys.stdout.buffer).send(FWD.BYE, 0, ERR.settled(no))
+    else:
+        emit(no)
+    sys.exit(EXIT['permission'])
+
+
+def _private(device: str | None) -> bool:
+    """whether DEVICE is a private one and not this command's own. The core alone decides who reaches one (service/custody.go);
+    here a message or a record that somebody else reads does not name it."""
+    return bool(device) and device != DEVICE and _has_word(device)
+
+
+def _said(device: str | None) -> str | None:
+    """a device as another device's message may name it"""
+    return PRIVATE_DEVICE if _private(device) else device
+
+
 def _holder(key, x):
-    """one live session for a busy message: device (None = solo), app, state, started, minutes up and ends by; KEY: a stored key or device"""
+    """one live session for a busy message: device (None = solo), app, state, started, minutes up and ends by; KEY: a stored key or device.
+    A private device is counted and says until when it runs, never its name or its app."""
     key, t = SS.key(key), x.get('t_up')
-    row = {'device': _session_device(key), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+    hidden = _private(_session_device(key))
+    row = {'device': _said(_session_device(key)), **({'started_by': x['started_by']} if x.get('started_by') and not hidden else {}),
+           'app': 'an app' if hidden else Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+           **({'private': True} if hidden else {}),
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
     if isinstance(x.get('exec_host'), dict) and (left := exec_idle_left(x, _session_dir(key))) is not None:   # #3073: its idle end
@@ -3110,19 +3592,62 @@ def _run_text(cmd):
 
 
 def _down_cmd(h):
-    if h.get('device') is None:
-        return 'frostline down'
-    return 'frostline --device %s down' % h['device']
+    return _next_down(h).said()['next']
 
 
 def _next_down(h):
-    return _down_cmd(h)
+    """the end of session H, which need not be on the device of this call"""
+    if h.get('device') is None:
+        return ERR.Step(*(('--solo',) if DEVICE else ()), 'down')
+    if h.get('private'):   # its name is not said
+        return ERR.Step('device', 'list', '--private')
+    return ERR.Step('--device', h['device'], 'down')
 
 
-def _same_up_on_device(words=None, device: str | None = 'auto'):
-    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core)"""
-    import shlex
-    return 'frostline ' + (f'--device {device} ' if device else '') + ' '.join(shlex.quote(x) for x in (sys.argv[1:] if words is None else ['up', *words]))
+TYPED_UP: list[str] = []   # what was typed after `frostline`, for an up that the core handed over (lifecycle._launch_args): argv says `_runtime up` there
+
+
+def _same_up_on_device(words: 'Sequence[str] | None' = None, device: str | None = 'auto', hint: str = '') -> 'ERR.Step':
+    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core). Without
+    the command where the app was given arguments: one may be a password, and an answer does not repeat those (Go's lifecycle.upInLine)"""
+    typed = (TYPED_UP or sys.argv[1:]) if words is None else ['up', *words]
+    if any(str(w).split('=', 1)[0] == '--app-arg' for w in (typed[:typed.index('--')] if '--' in typed else typed)):
+        return ERR.Step(hint='; '.join(filter(None, ('type the same line again' + (f' with --device {device}' if device else ''), hint))))
+    end = typed.index('--') if '--' in typed else 0   # the core hands the app over behind it, where a `--json` put at the line's end would be an app too
+    if end and typed[0][:1] != '-' and not any(x[:1] == '-' for x in typed[end + 1:]):
+        typed = [typed[0], *typed[end + 1:], *typed[1:end]]
+    return ERR.Step(*(('--device', device) if device else ()), *typed, hint=hint)
+
+
+QUEUE_MAX_S = 1800   # the longest `up --queue S`
+QUEUE_BARE_S = 600   # a bare --queue
+
+
+def _same_up_in_line(holders: list[dict]) -> 'ERR.Step':
+    """this command again, waiting in line until the phones that hold the machine have ended by themselves (as long as --queue goes);
+    words alone where the command may hold a password"""
+    typed = _same_up_on_device(device=DEVICE)
+    if not typed.commands:
+        return ERR.Step(hint='type the same line again, with --queue at its end: it waits in line and starts by itself')
+    ends = max((x.get('bound_end') or (x.get('t_up') or 0) + (x.get('app_seconds') or 0) for x in holders), default=0)
+    seconds = min(QUEUE_MAX_S, max(QUEUE_BARE_S, math.ceil((ends - time.time()) / 60 + 1) * 60))
+    words = typed.commands[0][1:]
+    end = words.index('--') if '--' in words else len(words)
+    asked = next((i for i, x in enumerate(words[:end]) if x == '--queue' or x.startswith('--queue=')), None)
+    if asked is not None:   # it waited already: the new time takes the place of the old one
+        after = asked + 1 + (words[asked] == '--queue' and asked + 1 < end and words[asked + 1].isdigit())
+        words, end = words[:asked] + words[after:], end - (after - asked)
+    return ERR.Step(*words[:end], '--queue', seconds, *words[end:])
+
+
+def _machine_busy(message: str, why: str, holders: list[tuple[str, dict]], beside: 'ERR.Step | None' = None) -> Fail:
+    """the refusal of an `up` that phones keep out of the machine. It says `waits_for`: the core's `up --queue` waits for their end and asks
+    again. The next step waits for them, or starts BESIDE them; it never ends one, which may be somebody else's work."""
+    step = _same_up_in_line([x for _, x in holders])
+    if beside:
+        step = ERR.Step(ways=[beside, step]) if step.commands else ERR.Step(
+            hint='type the same line again with --device auto, or with --queue at its end: then it waits in line and starts by itself')
+    return Fail('busy', message, holders=[_holder(p, x) for p, x in holders], why=why, waits_for='machine', next=step)
 
 
 def _proc_launch(pid):
@@ -3163,7 +3688,7 @@ def auto_slot(a):
     if stuck:
         raise Fail('cleanup-failed', 'No device could be started. ' + '; '.join('%s: %s' % (n, stuck.get(n, 'in use')) for n in names),
                    next=_next_down({'device': next(iter(stuck)), 'owner': None}))
-    live = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+    live = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
     if pool := sorted((x.get('t_up') or 0, d, x) for p, x in live if (d := _session_device(p)) in names and _free_standby(x) and x['standby'].get('pool')):
         set_device(pool[0][1])
         _pool_discard(pool[0][2], 'every device slot is in use', timeout=20.0)
@@ -3171,7 +3696,7 @@ def auto_slot(a):
             return fd
     raise Fail('busy', 'All %d devices are in use. End one you no longer need (`frostline --device dN down`), then try again.' % DEVICE_MAX,
                holders=[dict(_holder(p, x), **({'pool': True} if _free_standby(x) else {})) for p, x in live],   # lab 3 v198 (P3)
-               next='frostline device list   (who holds which device)')
+               next=ERR.Step('device', 'list', hint='it says who holds which device: end one that you no longer need'))
 
 
 def _free_standby(x):   # lab 3 v197: an unclaimed standby (a pool one is the host's: it yields to a real up)
@@ -3182,18 +3707,18 @@ def busy_if_devices(evict=False):
     """L4-0247: a solo launch refused because device sessions are live: list them and point at --device auto. EVICT (root 12-13: a
     solo up before the host lock): when only free pool standbys are up they yield first (their own supervisors end them, bounded)"""
     if evict:
-        devs = [x for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+        devs = [x for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
         if not devs or not all(_free_standby(x) and x['standby'].get('pool') for x in devs):
             return   # none, or a real device: the host lock and preflight refuse as before
         _pool_evict_for_capacity('a solo launch needs the whole box')
-    devs = [_holder(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+    held = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
+    devs = [_holder(p, x) for p, x in held]
     if devs:
         listed = '; '.join(_holder_text(h) for h in devs[:4]) + ('; and %d more' % (len(devs) - 4) if len(devs) > 4 else '')
-        raise Fail('busy', '%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
-                   'them to end. Start yours on a device instead (`--device auto`), or end them first (%s).' % (
-                       len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed,
-                       '; '.join(_run_text(_down_cmd(h)) for h in devs[:4])),
-                   holders=devs, why='Devices share the box; a solo launch runs alone.', next=_same_up_on_device())
+        raise _machine_busy('%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
+                            'them to end. Start yours on a device beside them instead (`--device auto`).' % (
+                                len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed),
+                            'Devices share the box; a solo launch runs alone.', held, beside=_same_up_on_device())
 
 
 def _proc_started(pid):
@@ -3223,12 +3748,13 @@ def busy_another_launch(name, pid):
         cmd = _down_cmd(h)
         raise Fail('busy', 'A launch that did not shut down cleanly is still running (%s %s, its %s process %s pid %s). '
                    'Clean it up: %s, then try again.' % (
-                       'device ' + h['device'] if h['device'] else 'the solo session', x.get('id'), name, 'is', pid, _run_text(cmd)),
+                       h['device'] if h.get('private') else 'device ' + h['device'] if h['device'] else 'the solo session',
+                       'whose name is not said' if h.get('private') else x.get('id'), name, 'is', pid, _run_text(cmd)),
                    holders=[h], pid=int(pid), why='Its processes outlived the session; down reaps them.', next=_next_down(h))
     raise Fail('busy', 'Another launch is running on this box that this Frostline does not know about (%s pid %s%s%s). It may '
                'belong to another install or to lab work. See what it is with `ps -o pid,user,lstart,args -p %s`; when it has '
                'ended, try again.' % (name, pid, ', user ' + user if user else '', ', since ' + since if since else '', pid),
-               pid=int(pid), user=user, why='A solo launch runs alone on the box.', next='ps -o pid,user,lstart,args -p %s' % pid)
+               pid=int(pid), user=user, why='A solo launch runs alone on the box.', next=ERR.Step('-o', 'pid,user,lstart,args', '-p', pid, program='ps'))
 
 
 OWN_FIRST_START = re.compile(r'prewarm-(\d{8}T\d{6}-[0-9a-f]{6}|order(-again)?-[0-9a-f]{8}-\d{1,12})')   # cmd_prewarm's names, as install.sh's KIT_JOBS has them
@@ -3245,20 +3771,14 @@ def busy_solo_holds_box():
     """L4-0247: a device `up` while the solo session holds the box (the host LAUNCH.lock exclusive)"""
     if own := own_first_start():
         ago = max(0, int(time.time() - float(own.get('t_up') or time.time())))
-        raise Fail('busy', f'Frostline is updating: its own first start of the new kit has run for {ago} s and is not done yet. Nothing is wrong and '
-                   'there is nothing to end; it ends by itself. Try again in a minute.', why='The first start of a new kit runs alone on the machine.',
-                   next='frostline wait --for cache-ready, then this command again')
+        raise _machine_busy(f'Frostline is updating: its own first start of the new kit has run for {ago} s and is not done yet. Nothing is wrong and '
+                            'there is nothing to end; it ends by itself. Try again in a minute.', 'The first start of a new kit runs alone on the machine.', [(None, own)])
     solo = [(p, x) for p, x in live_sessions() if _session_device(p) is None]
     if solo:
-        h = _holder(*solo[0])
-        raise Fail('busy', 'A solo session of %s is using the whole box; devices can start once it ends. Wait for it, or %s '
-                   'and try again.' % (_holder_text(h), _run_text(_down_cmd(h))),
-                   holders=[h], why='A solo session runs alone; devices share the box only with each other.',
-                   next=_next_down(h))
-    hint = 'frostline status'
-    raise Fail('busy', 'A solo launch is starting or stopping and is using the whole box; devices can start once it ends. '
-               'Try again in a minute. Next: %s.' % hint, why='A solo session runs alone on the box.', next=hint)
-
+        raise _machine_busy('A solo session of %s is using the whole box; devices can start once it ends.' % _holder_text(_holder(*solo[0])),
+                            'A solo session runs alone; devices share the box only with each other.', solo[:1])
+    raise _machine_busy('A solo launch is starting or stopping and is using the whole box; devices can start once it ends.',
+                        'A solo session runs alone on the box.', [])
 
 
 def host_cpus():
@@ -3359,7 +3879,7 @@ def _holders():
         if not d or d == DEVICE or d in (BG_DEVICE, LS_DEVICE):
             continue
         row = _holder(path, x)
-        row['device'] = d
+        row['device'] = _said(d)
         row['up_for_min'] = round((time.time() - x.get('t_up', time.time())) / 60, 1)
         if x.get('exec_host'):
             row['exec_host'] = True
@@ -3430,6 +3950,26 @@ def _pool_slot_why():   # root 12-13: a refill never takes the box's last device
             st.get('held', 0) + 2 > st.get('slots', 4096) or st.get('box_held', 0) + 2 > st.get('box_slots', 4096) else None)
 
 
+def _own_apps_kept(key: str) -> bool:
+    return (Path(FC.protected_dir(CFG, 'lsd-store')) / key / 'complete.json').is_file()
+
+
+def _own_apps_missing(s: dict[str, Any]) -> str | None:
+    """the key of the list of iOS's own apps (lsd's system store) that phone S made for itself and that is still not kept. None: it started
+    from a kept one, somebody kept one since, or its record names none"""
+    import frostline_runs as FRU
+    app_run = s.get('app_run') or own_app_run(s)
+    store = ((FRU.read_guest_json(Path(app_run) / 'result.json') if app_run else None) or {}).get('lsd_system_store')
+    key = store.get('key') if isinstance(store, dict) else None
+    return key if isinstance(key, str) and re.fullmatch('[0-9a-f]{24}', key) and not _own_apps_kept(key) else None
+
+
+def _pool_store_why(s: dict[str, Any]) -> str | None:
+    """a standby starts lsd from the kept LaunchServices store and never makes one (run.py --standby-claim), so a refill asks whether the phone
+    before it (S) started from a kept one or left one"""
+    return "the list of iOS's own apps is not kept here yet, and a standby cannot make it" if _own_apps_missing(s) else None
+
+
 def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, uncached: bool = False):
     """lab 4 L4-0245 / DESIGN-density-6-admission PR 3: refuse at once for memory or the administrator's count (HARD=False: any
     reason), naming who holds which device. lab 3 v197: free warm-pool standbys yield first (EVICT; never for a standby's own boot)."""
@@ -3448,12 +3988,13 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, unca
     reason = (b.get('admit') or {}).get('reason', 'memory')
     lim = {'name': reason, 'scope': 'box', 'value': b['max_devices'] if reason == 'devices' else None, 'used': len(held)}
     held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
-    nxt = [_next_down(h) for h in held][:1]
+    # lab 4 L4-0254 (4.36 review): one actionable command, as in every other refusal, and the other ways beside it. Never the end of a
+    # device: which of them can go is not known here, and the first may be somebody's work
+    private = ['--private'] if any(h.get('private') for h in held) else []   # the plain list counts those alone
+    nxt = ERR.Step('device', 'list', *private, hint='it says who holds what: end one that you no longer need')
     if reason == 'memory' and b.get('device_ram_gb') == UNCACHED_DEVICE_RAM_GB and _bg_building():   # the cache makes a device ~4x smaller
-        nxt.insert(0, 'frostline wait --for cache-ready   (then the same up: with the shared cache a device needs a quarter of the memory)')
-    nxt += ['frostline device list   (who holds what)']
-    # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal; the alternatives go in next_options
-    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim)
+        nxt = ERR.Step('wait', '--for', 'cache-ready', hint='then the same up: with the shared cache a device needs a quarter of the memory', ways=[nxt])
+    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt, next_options=nxt, limit=lim)
 
 
 def admit_wait(app=None, wait_s=None, evict=True, uncached: bool = False):
@@ -3516,7 +4057,7 @@ def allocate_cpus(want, slots):
         if n + need_rest > len(free):
             raise Fail('full', '--cpus %d: only %d CPUs are free of fixed budgets (%s; fixed: %s)%s' % (n, len(free), cpu_text(free)
                        or '-', cpu_text(fixed) or '-', '; live auto and share devices keep at least one' if need_rest else ''),
-                next='frostline device list   (who holds what)')
+                next=ERR.Step('device', 'list', hint='it says who holds what'))
         cpus = sorted(free[-n:])
         rest, moved = [c for c in free if c not in cpus], {}
         if auto:
@@ -3524,12 +4065,12 @@ def allocate_cpus(want, slots):
             for k, (path, x) in enumerate(auto):
                 b = blocks[k % len(blocks)]
                 if sorted(x['cpus']) != b:
-                    moved[x.get('device')] = repin_device(path, x, b, len(auto))
+                    moved[_said(x.get('device'))] = repin_device(path, x, b, len(auto))
         for path, x in share:   # off this device's CPUs: the list it runs on now, less them (or every free CPU left)
             now = sorted(x['cpus']) if x.get('cpus') else ([c for c in _cpu_set(app_cpus_stated(x).get('cpus')) if c in host] or host)
             b = [c for c in now if c not in cpus] or rest
             if b != now:
-                moved[x.get('device')] = repin_device(path, x, b, (x.get('cpu_budget') or {}).get('slots'))
+                moved[_said(x.get('device'))] = repin_device(path, x, b, (x.get('cpu_budget') or {}).get('slots'))
         return cpus, {'mode': 'count', 'count': n, 'cpus': cpu_text(cpus), 'pool_cpus': n, 'host': cpu_text(host), 'moved': moved}
     if want and want not in ('auto', 'share'):
         if not CPU_LIST_RX.fullmatch(want):
@@ -3550,7 +4091,7 @@ def allocate_cpus(want, slots):
         if dedicated and not shared:
             raise Fail('full', '--cpus share: every host CPU is dedicated to a --cpus N device (%s); --cpus all shares them' % cpu_text(dedicated))
         # density-5 R3: a device that starts alone gets the runner's default list (the host's reserved CPUs: best-effort at start, not a guarantee); beside other devices every CPU (a test app at 8 devices ran 9 % slower on the default list), and share devices still on that list move onto them. Nothing narrows a re-pinned device back: it keeps every CPU until it goes down
-        moved = {x.get('device'): repin_device(path, x, shared, n) for path, x in _sessions_reserving() if x.get('device') not in (None, '', DEVICE) and (x.get('cpu_budget') or {}).get('mode') == 'share' and not x.get('cpus')}
+        moved = {_said(x.get('device')): repin_device(path, x, shared, n) for path, x in _sessions_reserving() if x.get('device') not in (None, '', DEVICE) and (x.get('cpu_budget') or {}).get('mode') == 'share' and not x.get('cpus')}
         return (shared, dict(rec, cpus=cpu_text(shared), pool_cpus=min(share, len(shared)), dedicated=cpu_text(dedicated), moved=moved)) if dedicated or live else (None, rec)
     # auto: live auto devices that already hold one of the new blocks keep it; the others are moved (re-pinned) to free
     # blocks; this device takes a free block (the largest left). Fixed pins (LIST) are only counted as used CPUs.
@@ -3559,7 +4100,7 @@ def allocate_cpus(want, slots):
         if not x.get('cpus') or x.get('device') == DEVICE or (x.get('cpu_budget') or {}).get('mode') != 'auto':
             continue
         if sorted(x['cpus']) in free:
-            free.remove(sorted(x['cpus'])); keep.append(x.get('device'))
+            free.remove(sorted(x['cpus'])); keep.append(_said(x.get('device')))
         else:
             move.append((path, x))
     fixed = {c for x in others if (x.get('cpu_budget') or {}).get('mode') not in ('auto', 'share', 'all') for c in x['cpus']}
@@ -3570,12 +4111,12 @@ def allocate_cpus(want, slots):
             break
         # L4-0245: the block that keeps most of this device's CPUs (it shrinks in place rather than moving to new CPUs)
         b = min(free, key=lambda b: (-len(set(b) & set(x['cpus'])),) + by_use(b)); free.remove(b)
-        moved[x.get('device')] = repin_device(path, x, b, n)
+        moved[_said(x.get('device'))] = repin_device(path, x, b, n)
     held = lambda b: sum(1 for x in others if set(x['cpus']) & set(b))
     pick = min(free, key=by_use) if free else min(blocks, key=lambda b: (held(b),) + by_use(b))   # more devices than blocks
     return pick, {'mode': 'auto', 'cpus': cpu_text(pick), 'pool_cpus': len(pick), 'host': cpu_text(host), 'slots': n,
                   'blocks': [cpu_text(b) for b in blocks], 'kept': keep, 'moved': moved,
-                  'others': {x.get('device'): cpu_text(x['cpus']) for x in others}, 'shared_with_fixed': len(fixed & set(pick))}
+                  'others': {_said(x.get('device')): cpu_text(x['cpus']) for x in others}, 'shared_with_fixed': len(fixed & set(pick))}
 
 
 _CPU_ENV = ('FROSTLINE_CPUS', 'FROSTLINE_RESERVED_CPUS', 'FROSTLINE_RESERVE_ON_8', 'FROSTLINE_DEVICE_SLOTS', 'FROSTLINE_CPU_LIST')
@@ -4039,10 +4580,11 @@ def _clone_app_data(src, dst, limit_mib=None, *, snapshot_bundle=None, limit_fla
         if error.kind == 'too-big' and quota_hit:
             count, mib = _snapshot_quota()
             raise Fail('full', 'this snapshot would go over your snapshot quota (%d MiB of saved data in total)' % mib,
-                       next='frostline state list   (what you hold), then frostline state rm NAME', **extra) from None
+                       next=ERR.Step('state', 'list', hint='the list is what you hold; `state rm` removes a snapshot you no longer need'), **extra) from None
         if error.kind == 'too-big':
-            extra = dict(extra, next=('retry with %s N (the data is at least %d bytes)' % (limit_flag, extra['bytes'])) if limit_flag
-                         else 'the data is at least %d bytes: over the %d MiB a copy may carry; start without --from' % (extra['bytes'], CLONE_LIMIT_MIB))
+            size = 'the data is at least %d bytes' % extra['bytes']
+            extra = dict(extra, next=ERR.Step(hint=f'{size}: repeat the call with a larger {limit_flag}, in MiB' if limit_flag else
+                                              f'{size}, over the {CLONE_LIMIT_MIB} MiB a copy may carry: start without --from'))
         raise Fail(kinds.get(error.kind, 'internal'), error.message, **extra) from None
 
 
@@ -4051,8 +4593,7 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
     snapshot, snapshot_bundle = _snapshot_source(source)
     if snapshot is None:
         raise Fail('not-found', '--from takes a saved snapshot, and there is none called %s' % source,
-                   next='frostline state list   (your snapshots); to start from another device\'s app data: '
-                        'frostline --device %s fork NEW' % source)
+                   next=ERR.Step('state', 'list', hint="your snapshots; to start from another device's app data there is `fork`, on that device"))
     if snapshot_bundle != bundle_id:
         raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
     return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
@@ -4061,19 +4602,19 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
 def _snapshot_app_target(name):
     _, bundle = _snapshot_source(name)
     if bundle is None:
-        raise Fail('not-found', 'no saved snapshot called %s' % name, next='frostline state list')
+        raise Fail('not-found', 'no saved snapshot called %s' % name, next=ERR.Step('state', 'list'))
     candidates = [app['name'] for app in H.list_apps(CFG) if app['bundle_id'] == bundle]
     if len(candidates) != 1:
         raise Fail('usage', 'pass the app for snapshot %s explicitly (bundle ID %s)' % (name, bundle))
     return candidates[0]
 
 
-def app_data_busy_next(other):
+def app_data_busy_next(other: str) -> 'ERR.Step':
     """DOGFOOD-2 #14: what to do when another session holds this app's saved data"""
-    down = 'frostline down' if other == 'solo' else 'frostline --device %s down' % other
-    if _DEV_ARG and _DEV_ARG != 'auto':
-        return 'end that session first (%s), or pass a --device name other than %s (each name has its own data)' % (down, _DEV_ARG)
-    return 'end that session first (%s), or give this one its own data with --device NAME' % down
+    own = (f'give --device a name other than {_DEV_ARG}: each name has its own data' if _DEV_ARG and _DEV_ARG != 'auto' else
+           'give this one its own data: --device with a name')
+    where = 'the session without a name' if other == 'solo' else other
+    return ERR.Step('device', 'list', hint=f'end {where} first if you started it, or {own}')
 
 
 def app_data_store(bundle_id, device=None):
@@ -4139,12 +4680,13 @@ def _clear_keychain(a):
     return not bool(getattr(a, 'keep_keychain', False))
 
 
-def app_data_clear(store, keychain=True, force=False):
+def app_data_clear(store, keychain=True, force=False, in_use: bool = False):
     """Wipe one app's saved data on one device (up/relaunch --clear-state, `frostline state clear`). Moved aside first, so a
     launch never sees half a tree. canon4.33 L4-0184: like `simctl uninstall` + install on a Mac, this resets the data
     container, the app-group containers, Library/Preferences (group.* suites included), cookies and HTTP storage, caches and
     tmp. canon4.35: the keychain goes too unless keychain=False (--keep-keychain: the Mac simulator keeps the keychain across
-    a reinstall). A group container another installed app on this device also uses is kept (with a warning) unless --force."""
+    a reinstall). A group container another installed app on this device also uses is kept (with a warning) unless --force. IN_USE: a
+    phone runs on this store (relaunch --clear-state) and keeps its map and trust caches, which it uses where they lie in the store."""
     store = Path(store)
     if not store.exists():
         return {'cleared': False, 'why': 'no saved data', 'store': str(store)}
@@ -4169,8 +4711,11 @@ def app_data_clear(store, keychain=True, force=False):
     with appdata.store_lock(store):   # canon4.36 (lab 2 t104): never under a save in progress, and the kept entries back before one
         os.rename(store, aside)
         try:
-            if keep:   # canon4.33 L4-0184: a fresh home, then the kept entries moved back (the keychain and any shared group container)
+            if in_use and os.path.lexists(appdata.geo_cache(aside)):
                 store.mkdir(mode=0o700)
+                os.rename(appdata.geo_cache(aside), appdata.geo_cache(store))
+            if keep:   # canon4.33 L4-0184: a fresh home, then the kept entries moved back (the keychain and any shared group container)
+                store.mkdir(mode=0o700, exist_ok=True)
                 for rel in keep:   # SEC-H2: renamed by folder fd below the aside store, no saved link followed
                     if _store_dir(aside, rel):
                         (store / 'home' / rel.parent).mkdir(parents=True, exist_ok=True)   # the new store: this clear's own
@@ -4181,9 +4726,10 @@ def app_data_clear(store, keychain=True, force=False):
                             os.close(src)
                             os.close(dst)
                 out['kept'] = sorted(str(rel) for rel in keep)
-            shutil.rmtree(aside, ignore_errors=True)
         except OSError:
-            shutil.rmtree(aside, ignore_errors=True)
+            pass
+        with contextlib.suppress(OSError):   # the app made what is in it: a folder it closed goes too, and one nested thousands deep
+            OA.remove_folder(aside)
     return out
 
 
@@ -4213,7 +4759,7 @@ def _launch_secrets(a, sid):
     for the runner to a 0600 file; returns (path, what the session may keep: names only). Values are never printed."""
     args_all = list(getattr(a, 'app_arg', None) or [])
     if any(CU.app_arg_exposes_url(value) for value in args_all if not isinstance(value, _SecretRef)):
-        raise Fail('usage', CU.APP_ARG_URL_ERROR, next='frostline help up')
+        raise Fail('usage', CU.APP_ARG_URL_ERROR, next=ERR.Step('help', 'up'))
     sec_env = list(getattr(a, 'secret_env', None) or [])
     refs = [x for x in args_all if isinstance(x, _SecretRef)]
     if not refs and not sec_env:
@@ -4430,21 +4976,63 @@ def _device_type_variant(a):
         try:
             prof = DEV.resolve_type(dt, _devices_dir())
         except ValueError as e:
-            raise Fail('usage', str(e), next='frostline device types') from None
+            raise Fail('usage', str(e), next=ERR.Step('device', 'types')) from None
         a.variant = '+'.join(x for x in (a.variant, 'devicetype.' + prof['id']) if x)
-        return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+        return _device_summary(prof, getattr(a, 'scale', None))
     m = re.search(r'(?:^|\+)devicetype\.([a-z0-9][a-z0-9-]{1,40})(?:$|\+)', a.variant or '')
     if m:
         try:
             prof = DEV.resolve_type(m.group(1), _devices_dir())
-            return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+            return _device_summary(prof, getattr(a, 'scale', None))
         except ValueError as e:
-            raise Fail('usage', str(e), next='frostline device types') from None
+            raise Fail('usage', str(e), next=ERR.Step('device', 'types')) from None
     try:
         prof = DEV.resolve_type(DEV.DEFAULT_ID, _devices_dir())
-        return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+        return _device_summary(prof, getattr(a, 'scale', None))
     except ValueError:
         return None
+
+
+def _app_for_device(app: str | Path, device_type_id: str | None, typed: list[str] | None = None, running: bool = False,
+                    test: bool = False, tree: Path | None = None) -> None:
+    """An app for iPhone only is refused on an iPad. A real iPad shows it in a window of an iPhone's size, which is not drawn here: across
+    the whole screen it would be a picture that no iPad shows. Only an app that says iPhone and nothing else is refused: every other answer
+    (none, a list in a form of its own) goes through. What to type instead is what was `typed` after `up`, with the device changed; without
+    it, the app by its path. An iPad that is `running` has to go first. `test`: the app of a test run. TREE: the folder of the build that
+    starts, where another one can lie under APP by now (frostline_appstage.launch_tree)."""
+    if not device_type_id or DEV.resolve_type(device_type_id, _devices_dir()).get('idiom') != 'pad':
+        return
+    families = (H.read_app_plist(tree or Path(app)) or {}).get('UIDeviceFamily')
+    families = families if isinstance(families, list) else [families]
+    if families and all(str(f) == '1' for f in families):
+        words = [str(app), '--device-type', DEV.DEFAULT_ID]
+        given = typed or []
+        for i, word in enumerate(given):
+            if word == '--device-type' or word.startswith('--device-type='):
+                words = [*given[:i], '--device-type', DEV.DEFAULT_ID, *given[i + (1 if '=' in word else 2):]]
+        raise Fail('unsupported', '%s is made for iPhone only (UIDeviceFamily). An iPad shows such an app in a window of an iPhone\'s size, and '
+                   'Frostline does not draw that window yet.' % Path(app).name,
+                   next=ERR.Step(hint=f'the same command with --device-type {DEV.DEFAULT_ID}') if test else
+                   ERR.start_again(f'with --device-type {DEV.DEFAULT_ID}', 'this device is an iPad') if running else _same_up_on_device(words, DEVICE))
+
+
+def _app_for_test(a: argparse.Namespace, folder: str | Path, receipt: dict[str, Any]) -> None:
+    """The question of `up`, for a test run: the app under test of a UI test, else the app the tests run in. A test bundle without an app has
+    none. FOLDER, RECEIPT: what frostline_test.prepare made of the products."""
+    target = receipt.get('ui_target')
+    if target or receipt.get('hosted'):
+        app = Path(target['path']) if target else Path(folder) / 'expanded' / receipt['app_name']
+        kind = _device_type_variant(argparse.Namespace(device_type=getattr(a, 'device_type', None), variant=getattr(a, 'variant', None)))
+        _app_for_device(app, (kind or {}).get('id'), test=True)
+
+
+def _device_summary(prof: dict[str, Any], scale: int | str | None) -> dict[str, Any]:
+    """session.json's device_type of a profile. A scale above the device's own is refused: no such device has that screen."""
+    own = int(prof['screen']['scale'])
+    if scale and int(scale) > own:
+        raise Fail('usage', f"{prof.get('name') or prof['id']} has a {own}x screen; --scale {int(scale)} is more than it has",
+                   next=ERR.Step(hint=f'the same command with --scale {own}, or without --scale'))
+    return DEV.profile_summary(prof, scale=scale)
 
 
 _TZ_RE = r'[A-Za-z0-9_-]{1,32}(/[A-Za-z0-9_-]{1,32}){0,2}'
@@ -4505,17 +5093,29 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
+def _asked_runtime(a: argparse.Namespace) -> str | None:
+    """The setup key of the iOS runtime this call's app is for, None for the default one: `up --runtime`; for a call that takes no
+    --runtime (relaunch, a flow) the one the running device has, its variant token runtime.KEY."""
+    if hasattr(a, 'runtime'):
+        return a.runtime
+    s = read_session() or {}
+    if s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+        return None
+    return next((w[8:] for w in (s.get('variant') or '').split('+') if w.startswith('runtime.')), None)
+
+
 def _resolve_caller_app(a, name):
+    runtime = _asked_runtime(a)   # whose Settings app `settings` is
     if route := getattr(a, '_core_registry_app', None):
         if name == getattr(a, '_member_app_snapshot', None):
             return name
-        hit = H.resolve_registry_app(CFG, name)
+        hit = H.resolve_registry_app(CFG, name, runtime)
         if hit is None and route == 'relaunch':
-            raise Fail('not-found', 'no added app matches --app', next='frostline app list')
+            raise Fail('not-found', 'no added app matches --app', next=ERR.Step('app', 'list'))
         return hit
     if IN_RUN:
-        return H.resolve_registry_app(CFG, name)
-    return H.resolve_app(CFG, name)
+        return H.resolve_registry_app(CFG, name, runtime)
+    return H.resolve_app(CFG, name, runtime=runtime)
 
 
 # Pass the current CLI state and operations to the warm-pool module.
@@ -4529,17 +5129,18 @@ def _warm_cli():
         DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LAUNCH_LOCK=LAUNCH_LOCK, LS_DEVICE=LS_DEVICE,
         PRESSURE_WAIT_S=PRESSURE_WAIT_S, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
-        _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
-        _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
+        _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _pool_store_why=_pool_store_why, _room_why=_room_why,
+        _claim_bound_check=_claim_bound_check, _claim_localhost=_claim_localhost, _claimed_localhost=_claimed_localhost,
+        _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
-        _launch_module=_launch_module, _learned_all=_learned_all, _learned_forget=_learned_forget, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
+        _launch_module=_launch_module, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
         _pool_cancel_request=_pool_cancel_request,
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
         _pool_decision_why=_pool_decision_why, _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
         _pool_line_why=_pool_line_why, _pool_refill_once=_pool_refill_once, _pool_request_path=_pool_request_path,
         _pool_should_yield=_pool_should_yield, _pool_staged_app=_pool_staged_app, _pool_standbys=_pool_standbys,
-        _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
+        _pool_wait_gone=_pool_wait_gone, _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
         _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
         _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
         _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
@@ -4568,14 +5169,14 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 (_claim_bound_check, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
  _pool_decision_why, _pool_epoch, _pool_evict_for_capacity, _pool_line_why, _pool_lock, _pool_memory, _pool_psi_some10,
  _pool_reclaim_path, _pool_refill, _pool_refill_decision, _pool_refill_once, _pool_request_path, _pool_should_yield, _pool_staged_app,
- _pool_standbys, _pool_up, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
+ _pool_standbys, _pool_up, _pool_wait_gone, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
  _standby_decisions, _standby_expire, _standby_idle_s, _standby_lock, _standby_profile_decisions, _standby_refusal,
  _standby_rules_key, _standby_stop, _standby_variant_refused, _supervise_standby, _up_warm, _warm_env_settings, _warm_given,
  _warm_kit_id, _warm_mismatch, _warm_pool_args, _warm_trust_digest) = (_warm_partial(_warm_call, n) for n in (
     '_claim_bound_check', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
     '_pool_discard', '_pool_decision_why', '_pool_epoch', '_pool_evict_for_capacity', '_pool_line_why', '_pool_lock', '_pool_memory',
     '_pool_psi_some10', '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_refill_once', '_pool_request_path',
-    '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_standby',
+    '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_gone', '_pool_wait_standby',
     '_pool_withdraw', '_proc_start_wall', '_process_age_s', '_session_bound_end', '_standby_decisions', '_standby_expire',
     '_standby_idle_s', '_standby_lock', '_standby_profile_decisions', '_standby_refusal', '_standby_rules_key',
     '_standby_stop', '_standby_variant_refused', '_supervise_standby', '_up_warm', '_warm_env_settings', '_warm_given',
@@ -4583,9 +5184,34 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 
 
 def _launch_up(a):
+    """a launch inside another command, a flow's launchApp or a test's: no person's `up`, so whose localhost the app has stays as it was"""
     from frostline_commands import up_effects
 
+    a._by_frostline = True
     return up_effects.execute(a, CommandHost(globals(), entry_file=CLI_FILE))
+
+
+def _claim_localhost(a: argparse.Namespace, s: dict[str, Any]) -> str | None:
+    """why the ready phone of record S cannot serve the launch A, as to whose localhost it has, or None. It has what it was started with, which
+    is not always what the account's file says now, nor what this app was given (a launch of our own)."""
+    from frostline_commands import up_effects
+
+    host, app = CommandHost(globals(), entry_file=CLI_FILE), getattr(a, 'app', None)
+    if app is None and getattr(a, '_by_frostline', False) and getattr(a, 'target', None):
+        app = _resolve_caller_app(a, a.target)
+    own = up_effects.whose_localhost(a, host, app).own
+    if own == ('ownlocalhost' in (s.get('variant') or '').split('+')):
+        return None
+    return 'this launch has a localhost of its own, the standby has the machine\'s' if own else \
+        'the standby has a localhost of its own, this launch has the machine\'s'
+
+
+def _claimed_localhost(a: argparse.Namespace, app: str) -> None:
+    """A launch that takes a ready phone says as much about APP as one that starts its own."""
+    from frostline_commands import up_effects
+
+    host = CommandHost(globals(), entry_file=CLI_FILE)
+    up_effects.keep_localhost(a, host, up_effects.whose_localhost(a, host, app))
 
 
 def up_poll_verdict(s, sid, supervisor_running):
@@ -4617,16 +5243,22 @@ def supervisor_merge(sid, s, kw, expect=None):
     return wrote
 
 
-def early_exit_loader_line(s):
+def no_picture_why(s: dict[str, Any]) -> dict[str, Any]:
+    """tooling r8: what the record of a start without a picture says of the reason: dyld's own words when the app is gone, the kit's while it runs"""
+    return _no_picture(s, early_exit_loader_line(s) if s.get('app_exited_before_ui') else early_exit_loader_line(s, ERR.kit_row_line))
+
+
+def early_exit_loader_line(s, said=ERR.loader_line):
     """tooling r8: (dyld's complaint, what to do) from the stderr of the app this session launched, or (None, None). The
-    Bitwarden case: `up` said only "app exited before first UI"; "code signature invalid" was in logs --native."""
+    Bitwarden case: `up` said only "app exited before first UI"; "code signature invalid" was in logs --native.
+    SAID: another reader of that text (ERR.kit_row_line)."""
     try:
         run = Path(s['app_run']) if s.get('app_run') else own_app_run(s)
         if run is None:
             return None, None
         import frostline_runs as FRU
         text = FRU.read_guest_file(run / 'stderr.log', 4 << 20).decode('utf-8', 'replace')   # the loader speaks first: the head is enough
-        return ERR.loader_line(text)
+        return said(text)
     except (OSError, KeyError, TypeError):
         return None, None
 
@@ -4800,7 +5432,7 @@ def boot_breakdown(s, home_wall):
 
     def rel(x):
         return round(x - t0, 2) if x else None
-    b = {'t0': 'frostline up', 'dns_build_start': rel(ph.get('dns-build-start')), 'dns_build_done': rel(ph.get('dns-build-done')),
+    b = {'t0': "the launch step's own start, after the command and the service's part", 'dns_build_start': rel(ph.get('dns-build-start')), 'dns_build_done': rel(ph.get('dns-build-done')),
          'precheck_done': rel(ph.get('precheck-done')), 'launch_start': rel(ph.get('launch-start')),
          'darlingserver': rel(tl.get('darlingserver')), 'app_stderr_open': rel(tl.get('stderr-open')),
          'evaluate_js': rel(tl.get('marker:evaluateJavaScript')), 'first_ui': rel(tl.get('first-ui-frame')),
@@ -4881,6 +5513,7 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
             errors.append(f'{sig}: {error}')
             update(launcher_cleanup_errors=list(errors))
 
+    _trace_abort(s)
     alive = proc.poll() is None
     detail = failure_detail(run)
     if stop_file.exists():
@@ -4890,11 +5523,11 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
         kind, reason, state = 'launch-prefix-timeout', f'launch-prefix still running (pid {proc.pid}, age {age:.1f} s): {detail}', 'launch-pending'
     else:
         kind, reason, state = 'launch-prefix-exit', f'run.sh exited before the launch prefix: {detail}', 'stopping'
-    log_next = f'frostline report --run {sid} --out .'
+    log_next = ERR.Step('report', '--run', sid, '--out', '.')
     if state == 'launch-pending':
-        log_next += ', then frostline down to stop the device'
+        log_next = ERR.Step('report', '--run', sid, '--out', '.', hint='then take the device down if you started it')
     s['reason'] = reason
-    update(state=state, reason=reason, failure_kind=kind, failure_next=log_next)
+    update(state=state, reason=reason, failure_kind=kind, **ERR.failure_fields(log_next, DEVICE))
     stopped = stop_file.exists()
     cleanup_failed = False
     try:
@@ -4920,14 +5553,93 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     return 0 if stopped and not cleanup_failed else 8
 
 
+def _keep_last_picture(s: dict, run: Path) -> str | None:
+    """The screen as the ended app left it, upright, as RUN/last-picture.png (its path): frames/ goes when the device does. The
+    launch's first picture when nothing is on the screen any more; None without either."""
+    import frostline_runs as FRU
+    try:
+        w, h = screen_size(s)
+        for path in (frames(s) / 'display.rgba', run / 'run/first-presented.rgba'):
+            raw = FRU.read_guest_file(path, w * h * 4 + 1)
+            body = raw[STATUS_ROWS * w * 4:]
+            if len(raw) == w * h * 4 and body != body[:4] * (len(body) // 4):
+                break
+        else:
+            return None
+        rgba, w, h = interface_frame(raw, scene_orientation(s), (w, h))
+        kept = run / 'last-picture.png'
+        OA.write_beneath(run.parent, kept, png_bytes(rgba, w=w, h=h), 0o600)
+        return str(kept)
+    except (OSError, KeyError, ValueError):   # no picture is no reason to say less about the crash
+        return None
+
+
+def _how_app_ended(s: dict, pid: int, app_run: object) -> dict:
+    """how app process PID, which is gone, ended, by its log: the record's app_exit"""
+    import frostline_runs as FRU
+    try:
+        exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid, s))
+    except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
+        exit_ = {'pid': pid, 'read_error': type(e).__name__}
+    return dict(exit_, verified=True)
+
+
+def _ended_before_picture(s: dict) -> dict:
+    """what the record says of an app that ended before it drew anything: {} when nothing is known of its process, or a step of ours failed"""
+    import frostline_runs as FRU
+    try:
+        pid = int(FRU.read_guest_file(Path(s['frames']) / 'client-pid.txt', 64))
+    except (OSError, ValueError, KeyError):
+        return {}
+    app_run = s.get('app_run') or own_app_run(s)
+    if s.get('runner_error') or pid <= 1 or FRU.phone_died(s, app_run):
+        return {}
+    exit_ = _how_app_ended(s, pid, app_run)
+    if not {'exit_signal', 'exit_status', 'read_error'} & set(exit_):
+        return {}
+    return {'app_exit': exit_, 'reason_ui': FRU.app_ended(pid, exit_, 'before its first picture')['what'], **({'app_run': str(app_run)} if app_run else {})}
+
+
+def _no_picture(s: dict, loader: tuple) -> dict:
+    """what the record says of a start without a first picture; LOADER: the line that says why, the loader's own or the kit's while the app
+    runs, and what to do about it"""
+    said = {'reason_ui': ERR.no_first_ui(s, loader[0])}
+    if loader[0]:
+        return {**said, 'loader_line': loader[0], 'loader_next': loader[1]}
+    return {**said, **_ended_before_picture(s)} if s.get('app_exited_before_ui') else said
+
+
+def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None], run: Path, pid: int):
+    """The app drew its first picture and ended before its start was finished. The session is kept as one whose app ended before any
+    picture, and its record says at once how the app ended: `up` reads it when the state changes."""
+    import frostline_runs as FRU
+    app_run = s.get('app_run') or own_app_run(s)
+    if died := FRU.phone_died(s, app_run):   # not the app's doing, and nothing is left that a relaunch could use
+        update(state='failing', reason=died[1], failure_kind=died[0],
+               **ERR.failure_fields(ERR.Step('autopsy', hint='it says what ended the phone; then up starts a new one'), DEVICE))
+        stop_run(s, proc)
+        return _supervise_end(s, proc, stop_file, update, terminal_state='failed') or 8
+    exit_ = _how_app_ended(s, pid, app_run)
+    now, boot, picture = time.time(), boot_breakdown(s, None), _keep_last_picture(s, run)
+    update(state='ready', ui=False, ready_at=now, app_exited_before_ui=now, **({'last_picture': picture} if picture else {}), ready_confirm_until=None, boot=boot,
+           **({'app_run': str(app_run)} if app_run else {}),   # with the state: autopsy, asked the moment `up` answers, reads the app's log by it
+           app_exit=exit_, reason_ui=FRU.app_ended(pid, exit_, 'right after its first picture')['what'],
+           bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or now) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
+    SS.boot_write(run.name, boot)
+    return supervise_tail(s, proc, stop_file, update, run, None)
+
+
 def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None],
                          run: Path, deadline: float, boost: LaunchBoost | None = None):
     watch = ReadyWatch(s, grace=60.0)
     claim_deadline = deadline if (s.get('standby') or {}).get('claimed_at') else math.inf
     limit = min(time.time() + 120, claim_deadline)
-    _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost)
+    gone = _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost,
+                           ended=None if s.get('xct') else AppEnded(s))   # a test runner ends when its tests have run: that is no crash
     if boost:
         boost.end()
+    if gone is not None and not stop_file.exists():
+        return _app_ended_at_start(s, proc, stop_file, update, run, gone)
     home_wall = watch.ready()
     update(ready_by=watch.by or 'timeout', ready_detail=watch.detail,
            ready_wait_ms=watch.ready_wait_ms,
@@ -4957,7 +5669,7 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
         if watch.reason:
             boot['ready_reason'] = watch.reason
     update(state='ready', ui=True, ready_at=time.time(), home_wall=home_wall, home_sha=watch.sha, boot=boot,
-           context=ctx, ready_confirm_until=None,
+           context=ctx, ready_confirm_until=None, **_control_due(s),
            bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
     SS.boot_write(run.name, boot)
     return supervise_tail(s, proc, stop_file, update, run, None)
@@ -5079,6 +5791,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         if 'first-ui-frame' in ev:
             first_ui = ev['first-ui-frame']
             break
+        if 'marker:kit-row' in ev:   # a row of this kit is wrong for this iOS and a check refused it: no picture comes
+            break
         if not stop_file.exists() and end_refused_launch(s, proc, update):   # lab 7 12-07: the spawn was refused
             return 8
         if s.get('queue_s'):   # up --queue: in line for a team box's slot, the first-UI clock waits (ARBITER.md "The queue")
@@ -5095,6 +5809,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
                 update(app_exited_before_ui=time.time())
                 break
         time.sleep(0.25)
+    if first_ui is None:
+        _trace_abort(s)
     if overlay_source is not None:
         try:
             native_run = own_app_run(s)
@@ -5118,9 +5834,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         boost.end()
         s = read_session() or s
         boot = boot_breakdown(s, None)
-        loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else (None, None)   # tooling r8: dyld's own words
-        update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=(('app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + loader[0] if loader[0] else '')) if s.get('app_exited_before_ui') else 'no first UI within %d s' % s['ui_timeout']),
-               **({'loader_line': loader[0], 'loader_next': loader[1]} if loader[0] else {}),
+        update(state='ready', ui=False, ready_at=time.time(), boot=boot, **no_picture_why(s), **_control_due(s),
                bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
         SS.boot_write(run.name, boot)
         ra = readahead_dir() if overlay_source is None else None   # lab 4 L4-0051: stock pages touched up to first UI
@@ -5289,12 +6003,17 @@ def _control_session_key(s, pid):
     return json.dumps([s['id'], s.get('boot_id'), s.get('t_up'), pid], separators=(',', ':'))
 
 
+def _controlled(s: dict[str, Any]) -> bool:
+    """whether a control server is to come for this session: only the core's control channel carries one"""
+    return bool(INSTALLED and s.get('frames') and G.channel_fd() is not None)
+
+
 def _control_record(s):
     """The device control server the parked Go supervisor runs for this session (resident-worker ctrlserver.go), or None.
     It serves only the core's control channel (the park record's ctrl_fd, handed to this supervisor at spawn): no endpoint,
     no peer reads. A
     supervisor no core step started has no channel and no server. The key carries this PID, which the exec keeps."""
-    if not INSTALLED or not s.get('frames') or G.channel_fd() is None:
+    if not _controlled(s):
         return None
     try:
         app_scale = int(session_device_type(s).get('scale') or 3)   # native capture's scale 0: the scale the app sees
@@ -5306,6 +6025,13 @@ def _control_record(s):
             'session_key': (SUPERVISED[0] == s['id'] and SUPERVISED[1]) or SS.key(DEVICE), 'sid': s['id'],
             't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
             'screen_w': w, 'screen_h': h}
+
+
+def _control_due(s: dict[str, Any]) -> dict[str, Any]:
+    """What a ready record says of the server that answers `look` and `tap`: it starts when this supervisor parks, about half a second
+    after the app is ready, and the core calls the phone ready once that server serves (domain/status EffectiveState). Nothing for a
+    supervisor that never serves; a kit before this line wrote none, and its record reads as it always did."""
+    return {'control_due': True} if _controlled(s) else {}
 
 
 def supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):
@@ -5365,10 +6091,11 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         except (OSError, ValueError):
             _close_app_pfd()
             return
-        if pid <= 1 or not FRU.below_session(s, pid):
+        here = FRU.process_of(s, pid) if pid > 1 else None   # pid is what the device calls it, and stays that in the record
+        if here is None:
             _close_app_pfd()
             return
-        ticks = _start_ticks(pid)
+        ticks = _start_ticks(here)
         if ticks is None:
             _close_app_pfd()
             return
@@ -5377,10 +6104,10 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
             return
         _close_app_pfd()
         try:
-            fd = os.pidfd_open(pid)
+            fd = os.pidfd_open(here)
         except OSError:
             return
-        if _start_ticks(pid) != ticks or not FRU.below_session(s, pid):
+        if _start_ticks(here) != ticks or FRU.process_of(s, pid) != here:
             os.close(fd)
             return
         app_pfd.update(pid=pid, fd=fd, ticks=ticks, sig=sig)
@@ -5456,6 +6183,8 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
                 why = _park_supervisor(s, proc, stop_file, run, psave, (app_pfd, state_watch, runsh_pfd))
                 if why:
                     print('frostline-resident: supervisor stays in Python: %s' % why, flush=True)
+                    if s.get('control_due'):   # nothing will answer look and tap: whoever waits for this phone is told so now
+                        update(control_due=False, control_why=why)
             _tail_wait(5.0)
             continue
         if time.time() < late and (watch.pixel is None or watch.tree is None):
@@ -5510,7 +6239,7 @@ def _record_dead_app(s, update, known_pid=None):
     if any(r.get('from_pid') == pid for r in relaunches) and relaunches[-1].get('pid') != pid:
         return pid   # `relaunch` ended this app, and has said ready for the next one since this step began
     scrub = app_exit_scrubber(current)
-    reaped = FRU.pid_reaped(pid)   # looked at before the read
+    reaped = FRU.pid_reaped(pid, current)   # looked at before the read
     try:
         got = FRU.app_exit(current, pid, scrub)
         if reaped and not got.get('settled') and ('exit_status' in got or 'exit_signal' in got):
@@ -5524,7 +6253,8 @@ def _record_dead_app(s, update, known_pid=None):
     if evt != last:
         if 'read_error' in evt:
             print(f"frostline: the app (pid {pid}) exit log was not read: {evt['read_error']}", file=sys.stderr)
-        update(app_exit=evt)
+        # not when a relaunch has begun since the session was read: it ends this app, and the next one's session does not say so
+        update(expect={'relaunch_t0': current.get('relaunch_t0')}, app_exit=evt)
     return pid
 
 
@@ -5652,7 +6382,7 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
         app = {'fd': app_pfd['fd'], 'pid': app_pfd['pid'], 'ticks': app_pfd['ticks'], 'sig': list(app_pfd['sig'])}
     rec = {'sid': s['id'], 'app': app, 'timeline_offset': tl_offset, 'stop_file': str(stop_file), 'state_dir': str(stop_file.parent), 'session_key': SS.key(DEVICE), 'session': s,
            'receipt': str(Path(s['frames']) / 'client-pid.txt') if s.get('frames') else '',
-           'app_unit': FRU.launch_unit(s) if s.get('run') else None, 'unit_record': FRU.unit_record(s),   # fixed at park: a session has one unit (relaunch stays in it)
+           'app_unit': FRU.launch_unit(s) if s.get('run') else None, 'own_numbers': FRU.walled(s), 'unit_record': FRU.unit_record(s),   # fixed at park: a session has one unit (relaunch stays in it)
            'app_stderr': str(Path(s['app_run']) / 'stderr.log') if s.get('app_run') else '',
            'repair_real': os.path.join(prefix, 'var', 'run', REAL) if prefix else '',
            'timeline': str(Path(run) / 'run' / 'timeline.jsonl'), 'device': bool(DEVICE), 'runsh_pid': proc.pid,
@@ -5710,8 +6440,8 @@ def _supervise_step(sid, event):
         return 0
     stop_file = STATE / ('stop-' + sid)
 
-    def update(**kw):
-        supervisor_merge(sid, s, kw)
+    def update(expect=None, **kw):
+        supervisor_merge(sid, s, kw, expect)
     if event == 'app-exit' or event.startswith('app-exit:'):
         known = int(event.split(':', 1)[1]) if ':' in event else None
         if not (stop_file.exists() or s.get('state') != 'ready' or time.time() >= (s.get('bound_end') or float('inf'))):
@@ -5763,8 +6493,8 @@ def _supervise_resume(sid, fd, digest):
     run = Path(s['run'])
     stop_file = STATE / ('stop-' + sid)
 
-    def update(**kw):
-        supervisor_merge(sid, s, kw)
+    def update(expect=None, **kw):
+        supervisor_merge(sid, s, kw, expect)
     proc = FR.AdoptedChild(int(s['runsh_pid']))
     if rec.get('event') == 'stay':
         print('frostline-resident: supervisor back in Python: %s' % rec.get('why'), flush=True)
@@ -5953,7 +6683,7 @@ def stop_saved_data_holder(key, holder, store, timeout=120):
         saved = False
     if not saved:
         raise Fail('busy', 'session %s stopped, but Frostline could not verify that it saved its app data' % sid,
-                   holder=holder, next='frostline run show %s   (inspect the stopped session before starting again)' % sid)
+                   holder=holder, next=ERR.Step('run', 'show', sid, hint='inspect the stopped session before starting again'))
     return True
 
 
@@ -5976,20 +6706,21 @@ def app_data_holder(store, sid, bundle_id, take_over=None):
                        'another user\'s' if (took or {}).get('not_yours') else 'it could not be ended: %s' % (took or {}).get('error'))
                 raise Fail('busy', "%s's saved data on device %s is held by flb's build helper (device %s, %s)"
                            % (bundle_id, app_data_device(), dev, why), holder=holder,
-                           next='flb end-own-exec-host   (ends the helper), or wait for the build tool and run this again')
+                           next=ERR.Step(hint="wait until that user's build is done and run this again") if (took or {}).get('not_yours') else
+                           ERR.Step('end-own-exec-host', program='flb', hint='it ends the helper; or wait for the build tool and run this again'))
             if take_over == holder['session'] and stop_saved_data_holder(_p, holder, store):
                 return dict(holder, ended=True)
             age = 'age unknown' if holder['age_s'] is None else 'up %.0f s' % holder['age_s']
             idle = ('no recent input recorded' if holder['last_input_age_s'] is None else
                     'last input %.0f s ago' % holder['last_input_age_s'])
             next_step = app_data_busy_next(dev)
-            next_step += '; retry the same up with --take-over-data %s to end that session and use its data' % holder['session']
+            next_step.hint += '; the same up with --take-over-data %s ends that session and uses its data' % holder['session']
             raise Fail('busy', "%s's saved data is in use by another session on %s (owner local user, %s, %s)"
                        % (bundle_id, dev, age, idle),
                        holder=holder, next=next_step)
     if take_over:
         raise Fail('busy', 'the selected session no longer holds this app data. Retry up without --take-over-data',
-                   next='retry frostline up without --take-over-data')
+                   next=ERR.Step(hint='repeat the same up without --take-over-data'))
     return took
 
 
@@ -6083,7 +6814,7 @@ def _cleanup_unverified(s, error):
                 session=s.get('id'), detail=str(error)[:200],
                 shutdown_resources={'runtime_stopped': None, 'private_mounts': 'unknown', 'retained_shared_caches': [],
                                     'errors': ['process-inspection-or-signal-failed'], 'cleanup_verified': False},
-                next='frostline down   (retry), then frostline doctor')
+                next=ERR.Step('doctor', hint='it says what is left. If you started this device, taking it down once more tries the cleanup again'))
 
 
 _FRAME_LOGS = None   # this supervisor's follower of the device's service logs (frostline_framelogs.FrameLogs)
@@ -6120,30 +6851,6 @@ def stop_run(s, proc, monitor_signalled=False):
         proc.wait(timeout=180)
     except subprocess.TimeoutExpired:
         reap_leftovers(s)
-
-
-SERVICES_LEARNED = AGENT_ROOT / 'services-learned-2.json'   # canon4.19 goal 4; -2: the stop's alive fix (hostfacts learnedFile)
-
-
-def _learned_all():
-    try:
-        return json.loads(SERVICES_LEARNED.read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def _learned_forget(bid):
-    """canon4.27: drop one app's learned row (up --clear-state); returns the row that was there, or None"""
-    row = (d := _learned_all()).pop(bid, None) if bid else None
-    if row is None:
-        return None
-    try:
-        tmp = SERVICES_LEARNED.with_name('services-learned-2.json.%d' % os.getpid())
-        tmp.write_text(json.dumps(d, indent=1, sort_keys=True) + '\n')
-        os.replace(tmp, SERVICES_LEARNED)
-    except OSError:
-        return None
-    return row
 
 
 def _webgl_saved(bid):
@@ -6357,11 +7064,12 @@ def cmd_status_config():
     return dict(CFG.as_dict(), resources=dict(FC.resources(CFG), **{k: v for k, v in device_budget().items() if k in ('max_devices', 'max_from')}))
 
 
-CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'
-CACHE_BUILD = 'frostline wait --for cache-ready   (starts the build, also beside running devices, and waits for it)'
-CACHE_REPORT = 'frostline report --out /tmp   (a bundle to send us: this should not happen)'   # two builds helped no launch: a third is no advice
-CACHE_TOOLS_REPAIR = 'frostline setup --runtime-tools --runtime-tools-dmg /path/to/runtime.dmg'
-CACHE_GC = 'frostline gc --yes   (drops the published shared cache whose view was built again), then frostline wait --for cache-ready'
+CACHE_READY = ERR.Step('wait', '--for', 'cache-ready')
+CACHE_RETRY = ERR.Step('setup', hint='it tries the shared-cache build again; then wait until the cache is ready', ways=[CACHE_READY])
+CACHE_BUILD = ERR.Step('wait', '--for', 'cache-ready', hint='it starts the build, also beside running devices, and waits for it')
+CACHE_REPORT = ERR.Step('report', '--out', '/tmp', hint='one file to send us: this should not happen')   # two builds helped no launch: a third is no advice
+CACHE_TOOLS_REPAIR = ERR.Step('setup', '--help', hint="the runtime's cache tools are missing: setup --runtime-tools --runtime-tools-dmg takes the runtime's .dmg and puts them back")
+CACHE_GC = ERR.Step('gc', hint='it lists the shared cache whose view was built again; its last line is the command that deletes it, and then a new one is built')
 CACHE_WARNING_PREFIX = 'frostline: launching uncached ('
 
 
@@ -6389,7 +7097,7 @@ def _cache_no_room() -> str | None:
     return _bb().no_room(CFG.protected, FC.min_free_gb(CFG))
 
 
-def _cache_impossible() -> tuple[str, str] | None:
+def _cache_impossible() -> 'tuple[str, ERR.Step] | None':
     """(why no shared cache can be made here now, what to do about it), or None"""
     if two := _cache_apart():
         return two, _bb().ONE_FILE_SYSTEM
@@ -6408,7 +7116,7 @@ def _cache_failure(rec):
 def _cache_fix(rec, default=CACHE_RETRY):
     """A failed build's fix: what it recorded, else frostline gc for a stale published generation (the cache's own reason), else default."""
     result = rec.get('result') or {}
-    return result.get('next') or (CACHE_GC if _bb().STALE_PUBLISHED in str((result.get('dyld_cache') or {}).get('reason')) else default)
+    return ERR.step_of(result) or (CACHE_GC if _bb().STALE_PUBLISHED in str((result.get('dyld_cache') or {}).get('reason')) else default)
 
 
 def _bg_record_is_current(rec: dict[str, Any]) -> bool:
@@ -6450,8 +7158,6 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
     tokens = set((variant or '').split('+'))
     if 'nodyldcache' in tokens:
         reason, fix = 'nodyldcache variant', 'remove nodyldcache from --variant'
-    elif 'nortbase' in tokens:
-        reason, fix = 'nortbase variant', 'remove nortbase from --variant'
     elif not generic_app:
         reason, fix = 'this launch does not request a shared cache', 'launch an added app or pass --app'
     elif any(os.environ.get(k) == 'off' for k in ('FROSTLINE_DYLD_CACHE', 'FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE')):
@@ -6463,7 +7169,7 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
     elif missing := _cache_tools_problem():
         reason, fix = missing, CACHE_TOOLS_REPAIR
     elif xct and (miss := _uncached_views().get('xct')) and _admitted_shared_cache():
-        reason, fix = 'the last XCUITest launch was refused it: %s' % str(miss.get('reason'))[:200], 'frostline doctor'
+        reason, fix = 'the last XCUITest launch was refused it: %s' % str(miss.get('reason'))[:200], ERR.Step('doctor')
     else:
         rec, other = _bg_record_for_this_kit()
         if _admitted_shared_cache():
@@ -6476,11 +7182,11 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
             reason, fix = _cache_failure(rec), _cache_fix(rec)
         elif _bg_building() or BG_WANT.exists() or _bg_starting():
             said = _bb().not_finished(rec if rec.get('state') == 'building' and _bg_building() else None, (_bg_frozen_rec() or {}).get('since'))
-            reason, fix = said, 'frostline wait --for cache-ready'
+            reason, fix = said, CACHE_READY
         else:
             reason, fix = 'no completed shared-cache build', CACHE_RETRY
     risk = '; UI tests can fail with "has not loaded accessibility"' if ui_test else ''
-    warning = '%s%s)%s. Fix: %s' % (CACHE_WARNING_PREFIX, reason, risk, fix)
+    warning = '%s%s)%s. Fix: %s' % (CACHE_WARNING_PREFIX, reason, risk, ERR.in_a_line(fix.said(DEVICE)) if isinstance(fix, ERR.Step) else fix)
     print(warning, file=sys.stderr, flush=True)
     return warning
 
@@ -6493,7 +7199,7 @@ def _admitted_shared_cache():
     """Read the same current-kit admission index that the native runner records after admit()."""
     if _cache_disabled():
         return None
-    if _cache_tools_problem():
+    if _cache_tools_problem() or _cache_apart():   # on two disks no launch takes one any more, also before one has tried
         return None
     root = CFG.protected / 'dyld'
     try:
@@ -6572,9 +7278,30 @@ def _refused_shared_cache() -> dict[str, Any] | None:
         if (not rec.get('variant') and _bg_record_is_current(rec) and (rec.get('finished') or 0) > (x.get('t_up') or 0)
                 and ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted'):
             return None
-        return {'device': x.get('device'), 'at': x.get('t_up'), 'key': dc['key'], 'reason': _cache_refusal(dc),
+        return {'device': _said(x.get('device')), 'at': x.get('t_up'), 'key': dc['key'], 'reason': _cache_refusal(dc),
                 **({'given_up': True} if _cache_given_up(dc['key']) else {})}
     return None
+
+
+def _cache_failure_is_over(rec: dict[str, Any], admitted: str) -> bool:
+    """A failed build that says nothing about the cache that launches take now: it never had its turn at it, or that cache was published after the
+    build ended, or a launch that began after it took the cache. `wait --for cache-ready` answered such a failure until the next `setup`, beside
+    phones that started with the cache. A build that published its cache and then failed is not over: its passes did not run."""
+    if _bb().was_busy((rec.get('result') or {}).get('dyld_cache') or {}):
+        return True
+    ended = rec.get('finished') or 0
+    if not ended:
+        return False
+    with contextlib.suppress(OSError):
+        if (CFG.protected / 'dyld' / admitted / 'receipt.json').stat().st_mtime > ended:
+            return True
+    for x in stored_sessions().values():
+        if x.get('device') in (BG_DEVICE, LS_DEVICE) or x.get('xct') or (x.get('t_up') or 0) <= ended:
+            continue
+        took = (_launch_caches(own_app_run(x)) or {}).get('dyld_cache') or {}
+        if (took.get('state'), took.get('key')) == ('admitted', admitted):
+            return True
+    return False
 
 
 def _cache_given_up(key: str) -> bool:
@@ -6582,7 +7309,7 @@ def _cache_given_up(key: str) -> bool:
     return _cache_tries(dict(_bg_record())).get(key, 0) >= 2
 
 
-def _cache_refused_next(refused: dict[str, Any]) -> str:
+def _cache_refused_next(refused: dict[str, Any]) -> 'ERR.Step':
     """the one command after a refused cache: what makes a cache possible here, a failed build's own fix, another build, or, when two did not
     help, a report. Never a command that leads back here."""
     if no := _cache_impossible():
@@ -6617,10 +7344,10 @@ def _shared_cache_state(s=None):
     out['build_queued'] = BG_WANT.exists()
     if admitted := _admitted_shared_cache():
         out.update(admitted_key=admitted, note='the shared cache is admitted for new launches')
-        if _legacy_duplicate_cache_failure(rec):
+        if _legacy_duplicate_cache_failure(rec) or (rec.get('state') == 'failed' and _cache_failure_is_over(rec, admitted)):
             out['background'] = 'superseded'
         if (miss := _uncached_views().get('xct')) is not None:   # the plain view's admission says nothing of XCUITest launches
-            out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next='frostline test xctest PRODUCTS   (the next XCUITest launch tries again; its record keeps the reason)',
+            out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next=ERR.Step('test', 'xctest', '--help', hint='the next XCUITest launch tries again; its record keeps the reason'),
                        note='XCUITest and hosted-test launches run without the shared cache (%s)' % str(miss.get('reason'))[:200])
         if refused := _refused_shared_cache():
             out.update(uncached=True, refused=refused, reason=refused['reason'], next=_cache_refused_next(refused), note=(
@@ -6664,18 +7391,18 @@ def _doctor_shared_cache() -> dict | None:
         pending = None
     if pending:
         note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted; {NO_CACHE_NO_WEBGL}.'
-        return dict(sc, note=note, next='frostline status', check_status='warn')
+        return dict(sc, note=note, next=ERR.Step('status'), check_status='warn')
     missing = _cache_tools_problem()
     # two file systems, or no room: devices run, only without the cache, and no install mends it. As a failure it would end every install here at its self-test
     failed = sc.get('background') in ('failed', 'interrupted') and not _cache_impossible()
     reason = sc.get('reason') or missing or 'no shared cache has been built and admitted for this kit'
     fix = sc.get('next')
-    if fix is None or fix == CACHE_RETRY:
+    if fix is None or fix is CACHE_RETRY:
         if missing:
             fix = CACHE_TOOLS_REPAIR
         else:
             wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
-            fix = shlex.join([wrapper, '_warm-wait', '--timeout', str(TEAM_CACHE_WARM_TIMEOUT_S), '--json'])
+            fix = ERR.Step('_warm-wait', '--timeout', TEAM_CACHE_WARM_TIMEOUT_S, '--json', program=wrapper)
     note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
     note += '; ' + NO_CACHE_NO_WEBGL
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
@@ -6741,11 +7468,11 @@ def native_frame(s, scale=0, timeout=30.0):
         info = FRU.read_guest_json(js, 64 << 10) or {'error': 'an answer that is not a readable JSON file'}
         try:
             if not info.get('ok'):
-                raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline look --out PATH without --native')
+                raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next=ERR.Step('status', hint='is the app still up? Then take the picture again without --native', ways=[ERR.see_screen()]))
             w, h = int(info['w']), int(info['h'])
             raw = FRU.read_guest_file(data, min(w * h * 4, 6000 * 9000 * 4) + 1)   # the largest screen (2000x3000) at 3x
             if len(raw) != w * h * 4:
-                raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline look --out PATH without --native, then frostline autopsy')
+                raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next=ERR.see_screen('without --native; autopsy says more when that fails too'))
             rgba = bytearray(raw)
             rgba[0::4], rgba[2::4] = raw[2::4], raw[0::4]   # BGRA -> RGBA
             return bytes(rgba), w, h, info
@@ -6795,7 +7522,7 @@ def _forward_session():
         return None
     if not (unit := launch_unit(s)):   # SEC-2632 F1: the recorded unit, once its controller exists
         return {'id': s['id'], 'starting': True}
-    return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix')}
+    return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix'), 'variant': s.get('variant')}
 
 
 def cmd_forward_ended(a):
@@ -6817,8 +7544,8 @@ def cmd_forward_agent(a):
     import frostline_forward as FWD
     bad = FWD.check_spec({'id': a.id, 'port': a.port, 'name': a.name})
     if bad:
-        raise Fail(bad[0], bad[1], next='frostline net status')
-    localhost = getattr(a, 'localhost', False)
+        raise Fail(bad[0], bad[1], next=ERR.Step('net', 'status'))
+    localhost = getattr(a, 'localhost', False) or FWD.IF_OWN
     sys.stdout.flush()
     rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE)
     sys.stdout.flush()
@@ -6893,7 +7620,7 @@ def expire_rows(s):
         try:
             _write_rows(p, doc)
         except OSError as e:
-            raise Fail('internal', 'could not invalidate the screen ref frame', next='frostline look --only buttons') from e
+            raise Fail('internal', 'could not invalidate the screen ref frame', next=ERR.Step('look', '--only', 'buttons')) from e
 
 
 def resolve_ref(s, ref):
@@ -6911,11 +7638,11 @@ def resolve_ref(s, ref):
 
     r = get_tree(s, False)
     nodes = r.get('nodes', [])
-    o = scene_orientation(s)
+    o, size = scene_orientation(s), screen_size(s)
     if o != 1:
-        nodes = nodes_to_interface(o, nodes)
+        nodes = nodes_to_interface(o, nodes, size=size)
     scope = doc.get('scope')
-    live = LK.rows_of(nodes, *interface_size(o), only=scope if scope in LK.ONLY_ROLES else 'all')
+    live = LK.rows_of(nodes, *interface_size(o, size=size), only=scope if scope in LK.ONLY_ROLES else 'all')
     now = next((x for x in live if x['base'] == base), None)
 
     why = None
@@ -6937,10 +7664,10 @@ def resolve_ref(s, ref):
             saved['c'][0], saved['c'][1])
     if why:
         new_gen = next_rows_generation(doc)
-        fresh_rows = LK.rows_of(nodes, *interface_size(o), gen=new_gen)
+        fresh_rows = LK.rows_of(nodes, *interface_size(o, size=size), gen=new_gen)
         _save_rows(s, fresh_rows, new_gen, scope='full', active=True)
         extra = {'gen': new_gen, 'rows': [LK.public_row(x) for x in fresh_rows[:60]],
-                 'next': 'the rows above are the screen now; use their refs'}
+                 'next': ERR.Step(hint='the rows here are the screen now; use their refs')}
         if len(fresh_rows) > 60:
             extra['rows_total'] = len(fresh_rows)
         raise Fail('stale-ref', why, **extra)
@@ -6981,7 +7708,7 @@ def ocr_frame(s):
     except LookupError as e:   # canon4.16: fetched on first use into STATE/ocr (frostline_ocr.fetch)
         raise Fail('unsupported', str(e))
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        raise Fail('tool-failed', 'ocr failed: %s' % e, next='frostline doctor   (the OCR helper), or read the screen with frostline look')
+        raise Fail('tool-failed', 'ocr failed: %s' % e, next=ERR.Step('doctor', hint='it checks the OCR helper; or read the screen with look', ways=[ERR.Step('look')]))
 
 
 def _ocr_lines(r):
@@ -6998,7 +7725,7 @@ def cmd_ocr(a):
         if not out['matches']:   # r25 T3: the ordinary "not there" answer has a class, a sentence and a next step, as `find` and `tap --text` give
             raise Fail('not-found', 'no visible text %r in the OCR of the current frame (%d lines read)' % (a.text, len(r['lines'])),
                        matches=[], ocr_ms=r['ms'], engine=r['engine'], visible=[ln['text'] for ln in r['lines']][:30],
-                       next='frostline look   (the labels the app declares), or frostline look --raw   (every node)')
+                       next=ERR.Step('look', hint='the labels the app declares; --raw lists every node', ways=[ERR.Step('look', '--raw')]))
     else:
         out['lines'] = _ocr_lines(r)
     return out
@@ -7055,8 +7782,8 @@ def cmd_tap_text(a):
                 if ready and ready['waited']:
                     out['ready'] = ready
                     if not ready.get('quiet'):
-                        out['next'] = ('the screen did not go quiet within %g s (a video, a game or a spinner keeps it moving) and the '
-                                       'tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait' % TAP_READY_TIMEOUT_S)
+                        out['next'] = ERR.Step(hint='the screen did not go quiet within %g s (a video, a game or a spinner keeps it moving) and the '
+                                               'tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait' % TAP_READY_TIMEOUT_S)
                 return out
         r = ocr_frame(s)
         ms = O.find(r['lines'], a.text, a.contains)
@@ -7092,16 +7819,17 @@ def slowmo_summary(scale, kept, composed_fps, new_fps, missed, strip=None):
 
 def point_check(iw, ih, *points, verb='tap'):
     """DOGFOOD-3 F6 / F26: a point outside the screen is a usage error that says so, for every verb that takes points, and
-    says the likely reason: numbers read off a 3x picture (1206x2622 pixels) where points (402x874) are wanted."""
+    says the likely reason: numbers read off a full picture (3x on an iPhone, 2x on an iPad) where points are wanted."""
     for x, y in points:
         if 0 <= x < iw and 0 <= y < ih:
             continue
         msg = 'point %g,%g is outside the %dx%d screen (points, not pixels)' % (x, y, iw, ih)
-        if all(0 <= px / 3.0 < iw and 0 <= py / 3.0 < ih for px, py in points):
-            fixed = ' '.join('%d %d' % (round(px / 3.0), round(py / 3.0)) for px, py in points)
-            raise Fail('usage', msg + ': these look like pixels of a 3x picture; in points they are ' + fixed,
-                       next='frostline %s %s   (pixels / 3; look gives points)' % (verb, fixed), screen=[iw, ih])
-        raise Fail('usage', msg, next='frostline look   (the frames of what is on screen, in points)', screen=[iw, ih])
+        k = DEV.scale_for_size(iw, ih, _devices_dir())
+        if all(0 <= px / k < iw and 0 <= py / k < ih for px, py in points):
+            fixed = [round(p / k) for point in points for p in point]
+            raise Fail('usage', f"{msg}: these look like pixels of a {k}x picture; in points they are {' '.join(map(str, fixed))}",
+                       next=ERR.Step(*verb.split(), *fixed, hint=f'the pixels divided by {k}; look gives points'), screen=[iw, ih])
+        raise Fail('usage', msg, next=ERR.Step('look', hint='the frames of what is on the screen, in points'), screen=[iw, ih])
 
 
 def tap_target(v):
@@ -7180,14 +7908,14 @@ def cmd_appearance(a):
     if counts and answered and counts['sent'] and (counts['failed'] or counts['timeout']):
         out['ok'] = False
         out['error'] = 'no-effect'
-        out['next'] = ('frostline device appearance %s   (the app did not confirm %d of %d scene update(s) in 2 s; send it again once the screen is still)'
-                       % (a.style.lower(), counts['sent'] - counts['completed'], counts['sent']))
+        out['next'] = ERR.Step('device', 'appearance', a.style.lower(), hint='the app did not confirm %d of %d scene update(s) in 2 s; send it again '
+                               'once the screen is still' % (counts['sent'] - counts['completed'], counts['sent']))
     elif not out['ok']:
-        out['next'] = ('frostline down, then frostline up APP --appearance %s   (this device\'s host did not apply it: %s)'
-                       % (a.style.lower(), 'no answer' if counts is None else 'no app scene took it'))
+        out['next'] = ERR.start_again(f'with --appearance {a.style.lower()}', why="this device's host did not apply it (%s)"
+                                      % ('no answer' if counts is None else 'no app scene took it'))
         out['error'] = 'no-effect'   # canon4.37.10: an ok:false answer names its class (the contract suite found none; the style did not change)
     else:
-        out['next'] = 'frostline look --image'
+        out['next'] = ERR.see_screen()
     return out
 
 def _frames(plan):
@@ -7527,7 +8255,7 @@ def motion_busy(s):
         return
     if pid != os.getpid() and REC.proc_alive(pid, live.get('ticks')):
         raise Fail('busy', 'another take on this device keeps the layer export (pid %d): stop it first' % pid,
-                   next='frostline record --stop DIR   (the running take), then record again')
+                   next=ERR.Step('status', hint="it names the running take: `record --stop` with that take's folder ends it; then record again"))
 
 
 def _claim_motion(s):
@@ -7548,8 +8276,8 @@ def motion_start(s, layers=2000, frames_cap=36000, mb=64):
         if r.get('status') != 'ok':
             if 'unknown' in str(r.get('status')) or r.get('status') is None or r.get('verb') != 'motion' or 'on' not in r:
                 raise Fail('unsupported', "this kit's observer has no motion export (status %r)" % r.get('status'),
-                           next='frostline update   (motion needs canon 4.36 or later)')
-            raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next='frostline status')
+                           next=ERR.update_step('motion needs canon 4.36 or later'))
+            raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next=ERR.Step('status'))
     except BaseException:
         _motion_state(s).unlink(missing_ok=True)
         raise
@@ -7570,9 +8298,9 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
         path, size = M.collect(frames(s), out, max_mb)
     except PermissionError:
         raise Fail('permission', 'cannot write the motion export into %s (permission denied)' % out, path=str(out),
-                   next='frostline record DIR --layers   (a folder you can write)')
+                   next=ERR.Step(hint='record into a folder you can write, for example one under /tmp'))
     except M.MotionError as e:
-        raise Fail('usage', str(e), next='frostline record DIR --layers --background, then the interaction, then frostline record --stop DIR')
+        raise Fail('usage', str(e), next=ERR.Step('record', '--help', hint='start the take with --layers --background, do the interaction, then end it with --stop and its folder'))
     live = {}
     try:
         live = json.loads(_motion_state(s).read_text())
@@ -7595,7 +8323,7 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
     try:
         mo = M.Motion(out)
     except M.MotionError as e:   # nothing was drawn (a frame-step take that holds the clock draws nothing): a class, not an internal error
-        raise Fail('still', str(e), next='frostline frame status   (a held clock draws nothing), then repeat')
+        raise Fail('still', str(e), next=ERR.Step('frame', 'status', hint='a held clock draws nothing; then repeat the take'))
     # L4-0231: a still screen exports one frame (span 0); the span is the capture window (app seconds)
     window_s = None
     if live.get('started'):
@@ -7611,20 +8339,9 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
                 moved=M.moved(mo, 12))
     if summ['moved']:
         top = summ['moved'][0]
-        summ['next'] = 'frostline record analyze %s --element %s' % (out, json.dumps(top['label']) if top.get('label') else top['id'])
+        summ.update(ERR.Step('record', 'analyze', out, '--element', top.get('label') or top['id']).said())
     (out / 'summary.json').write_text(json.dumps(summ, indent=1))
     return summ
-
-
-def _unmask(value, copy, original):
-    """a result that names the private copy names the folder the caller gave instead"""
-    if isinstance(value, str):
-        return value.replace(copy, str(original))
-    if isinstance(value, list):
-        return [_unmask(v, copy, original) for v in value]
-    if isinstance(value, dict):
-        return {k: _unmask(v, copy, original) for k, v in value.items()}
-    return value
 
 
 def record_extras(a, s, out, summ, motion_on):
@@ -7658,8 +8375,7 @@ def slowmo_check(a, s):
     n = session_time_scale(s)
     if n != a.slowmo:
         raise Fail('usage', 'the session runs at time scale %d; --slowmo %d needs the device clocks at 1/%d, set at launch' % (n, a.slowmo, a.slowmo),
-                   time_scale=n, next='frostline down; frostline up %s --time-scale %d   (then trigger the animation and record again)' % (
-                       s.get('session') or 'NAME', a.slowmo))
+                   time_scale=n, next=ERR.start_again(f'with --time-scale {a.slowmo}, trigger the animation and record again'))
 
 
 def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[str]:
@@ -7805,7 +8521,7 @@ def cmd_type(a, *, secret_text=None):
             focus = text_cmd(s, 'query', forget=True)
             if focus.get('status') != 'ok' or not focus.get('still_first_responder'):
                 raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
-                           next='frostline look')
+                           next=ERR.Step('look'))
         elif getattr(a, 'responder_hint', None):
             # flow-speed r2: a secret is typed without any query (review 8), so the flow passes the class of the text input it
             # last tapped (a flow's env-file value typed into a formatted field)
@@ -7865,7 +8581,7 @@ def cmd_type(a, *, secret_text=None):
             out['focus_wait_s'] = round(TYPE_FOCUS_WAIT_S - (end - time.time()), 2)
         if r.get('status') in ('no-first-responder', 'responder-not-key-input'):
             raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
-                       next='frostline look')
+                       next=ERR.Step('look'))
         out.update(observer=r.get('status'), ok=r.get('status') == 'ok')
         # Observer text path does not issue extra tree/query commands: fail closed ('unknown', or True on explicit secure signal).
         cls = r.get('responder') or r.get('field_class')
@@ -8178,7 +8894,7 @@ FLOW_RETRY_STARVED_S = 3.0
 def _app_cpu_wait(s: dict) -> tuple[float, int] | None:
     """(monotonic s, µs some task of the app's cgroup waited for a CPU: its cpu.pressure total); None when it cannot be read"""
     try:
-        cg = Path(f'/proc/{app_pid(s)}/cgroup').read_text().split('::', 1)[1].strip()
+        cg = Path(f'/proc/{app_process(s)}/cgroup').read_text().split('::', 1)[1].strip()
         return time.monotonic(), int((Path('/sys/fs/cgroup' + cg) / 'cpu.pressure').read_text().split('total=', 1)[1].split()[0])
     except (OSError, ValueError, IndexError, TypeError):
         return None
@@ -8210,6 +8926,9 @@ class _AckPorts:
         n, r = send_plan(self.s, steps, timeout=10, retry=False, sensitive=self.sensitive)
         if self.sensitive:
             forget_files(frames(self.s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
+        why = None if self.sent else _nothing_took_it(r.get('status'), n)
+        if why:
+            raise why
         self.sent += 1
         return r.get('status') == 'done'
 
@@ -8239,7 +8958,7 @@ class _AckPorts:
 
     def starved(self) -> bool | None:
         """has the app's main thread waited for a CPU ACK_STARVED_WAIT_SHARE of the time since the last call (None: unknown)"""
-        pid = app_pid(self.s)
+        pid = app_process(self.s)
         got = _main_thread_wait(pid) if pid else None
         if got is None:
             return None
@@ -8596,6 +9315,9 @@ def type_echo(s, text, keys, before):
                 return {'ok': False, 'error': 'verify', 'check': 'echo: caret could not be restored; input not replayed',
                         'confirmed_chars': offset - 1}
         n, result = send_plan(s, plan_text_keys([key]), retry=False, sensitive=True)
+        why = _nothing_took_it(result.get('status'), n) if offset == 1 else None
+        if why:
+            raise why
         if result.get('status') != 'done':
             return {'ok': False, 'error': 'verify', 'check': 'echo: injector did not finish; input not replayed',
                     'confirmed_chars': offset - 1}
@@ -8823,20 +9545,23 @@ def _run_source(run, current=None):
     return saved, {**(saved or {}), 'run': str(actual), 'device': device or 'solo'}
 
 
-def _run_arg(name):
-    """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it."""
+def _run_arg(name, *, keyed: bool = False):
+    """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it.
+    KEYED: the core did not see this command, so a private device's run is asked for its key here (frostline_runs.hidden_runs)."""
     import frostline_runs as FRU
     current = read_session()
-    d, how = FRU.resolve(name, RUNS, current)
+    d, how = FRU.resolve(name, RUNS, current, mine=DEVICE, keyed=keyed)
+    if d is None and how.endswith(FRU.SHUT_RUN):
+        raise Fail('permission', how, next=ERR.Step(hint="put FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with"))
     if d is None:
-        raise Fail('not-found', how, next='frostline run list')
+        raise Fail('not-found', how, next=ERR.Step('run', 'list'))
     saved, _ = _run_source(d, current)
     return FRU, d.resolve(), how, saved
 
 
-def _list_runs(limit, internal=False):
+def _list_runs(limit, internal=False, *, keyed: bool = False):
     import frostline_runs as FRU
-    return FRU.list_runs(RUNS, limit, internal=internal)
+    return FRU.list_runs(RUNS, limit, internal=internal, mine=DEVICE, keyed=keyed)
 
 
 def cmd_run(a):
@@ -9029,7 +9754,7 @@ def place_hosted(s, r, trees, *, deadline: float | None = None):
 
 def core_only_verb(a):
     """a verb the Go core serves; this CLI only declares its arguments."""
-    raise Fail('usage', '%s runs through the Go core' % a.cmd, next='use the installed frostline command')
+    raise Fail('usage', '%s runs through the Go core' % a.cmd, next=ERR.Step(hint='use the installed command'))
 
 
 def hit_annotate(s, nodes, cands):
@@ -9088,7 +9813,7 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
         timeout = {'timeout': _remaining_tree_time(deadline)} if deadline is not None else {}
         r = text_cmd(s, 'tree', ('all' if all_nodes else '') + extra, forget=forget, **timeout, **kwargs)
     if r.get('status') != 'ok':
-        raise Fail('device-failed', 'observer tree failed: the observer answered %s' % r.get('status'), next='frostline status   (is the app still up?), then repeat', observer=r)
+        raise Fail('device-failed', 'observer tree failed: the observer answered %s' % r.get('status'), next=ERR.Step('status', hint='is the app still up? Then repeat the call'), observer=r)
     name_tabs(r.get('nodes', []), s)   # the fixture's synthetic tab-slot names (none for generic apps)
     # lab 2 C96 (W4-16): hosted sheets above the app, as nodes after the app's (topmost), each with its process and pid
     with _tree_phase('hosted-observer', deadline):
@@ -9170,7 +9895,7 @@ FLOW_TAP_QUIET_MS, FLOW_FIRST_CHANGE_S, FLOW_ANIMATION_QUIET_MS, FLOW_TAP_HOLD_M
 SETTLE_PIXEL_HZ = 15       # r7: a pixel settle asks DisplayHost for this many frames a second, up to twice that as a quiet window ends (0.25 s sees >= 3)
 SETTLE_FRAME_TIMEOUT_S = 0.5   # r7: one requested frame may take this long; 4 misses in a row and the settle falls back to the activity signal
 REGIONAL_SHARE = 0.5      # an unproven loop must stay in one rectangle no larger than half the content
-LOOP_HOLD_S = 1.0          # ... and must have been the only thing moving this long
+LOOP_HOLD_S = 2.0          # ... and must have been the only thing moving this long: longer than a tab bar's glass or a switch moves once (1.5 s)
 SETTLE_ACTIONS = ('tap', 'swipe', 'key', 'type', 'gesture')
 ROW_ACTIONS = SETTLE_ACTIONS
 
@@ -9217,9 +9942,9 @@ def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
     return out
 
 
-def _tiles_rect(idx, start_row=STATUS_ROWS, size=None) -> list[int]:
+def _tiles_rect(idx, start_row=STATUS_ROWS, *, size) -> list[int]:
     """the bounding rectangle [x, y, w, h] (points) of a set of tile indexes"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
     xs, ys = [i % TILE_COLS for i in idx], [i // TILE_COLS for i in idx]
@@ -9233,7 +9958,8 @@ class ScreenWatch:
     """watch the screen until it has changed and is still again (or only a small loop keeps moving). Pure bookkeeping over
     (time, tiles) samples, so tests drive it with a fake frame source and clock."""
 
-    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS, size=None):
+    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS, *,
+                 size):
         # watch: the tile indexes that count (None: all). lab 5 r9: wait --still --region / --ignore
         self.base, self.quiet, self.loops, self.watch, self.share = base, quiet_s, loops, watch, loop_share
         self.early_regions = early_regions
@@ -9241,7 +9967,7 @@ class ScreenWatch:
         self.size = size
         self.motion_times = collections.deque()
         self.last, self.changed_at, self.t0 = base, {}, None
-        self.changed, self.changes, self.loop_set = False, 0, None
+        self.changed, self.changes, self.loop_set, self.first_move = False, 0, None, None
         self.seen, self.gaps, self.key, self.t = {}, [], None, 0.0
 
     def moving(self, window_s=1.0):
@@ -9300,6 +10026,8 @@ class ScreenWatch:
             if moved:
                 self.motion_times.append(t)
         if moved:
+            if self.first_move is None:
+                self.first_move = t
             self.changes += 1
             for i in moved:
                 self.changed_at[i] = t
@@ -9322,14 +10050,14 @@ class ScreenWatch:
         self.loop_set = region
         hold = max(self.quiet, LOOP_HOLD_S)
         outside = [at for i, at in self.changed_at.items() if i not in region]
-        if t - max(outside + [self.t0]) >= hold:
+        if t - max(outside + [self.t0 if self.first_move is None else self.first_move]) >= hold:   # the time before the first movement is not a loop's
             return {'still': True, 'animating': _tiles_rect(region, self.start_row, size=self.size)}
         return None
 
 
-def tiles_in(rect, start_row=STATUS_ROWS, size=None):
+def tiles_in(rect, start_row=STATUS_ROWS, *, size):
     """the tile indexes a rectangle [x, y, w, h] (points) touches"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     x, y, w, h = rect
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
@@ -9415,7 +10143,7 @@ def _watch_screen_pixels(s: dict[str, Any], quiet_s: float, limit_s: float, base
             frames_read += 1
         if full_frame and raw is None:
             # A gap cannot count toward a continuous hold.
-            w.t0 = None
+            w.t0 = w.first_move = None
             w.changed_at.clear()
         pending_now = False
         if verify:
@@ -9830,8 +10558,9 @@ class Settle:
         import frostline_surprise as S
 
         config = self.surprise_config
-        before = LK.rows_of(self.nodes, *interface_size(self.orientation))
-        full_after = LK.rows_of(self.after_nodes, *interface_size(orientation))
+        size = screen_size(self.s)
+        before = LK.rows_of(self.nodes, *interface_size(self.orientation, size=size))
+        full_after = LK.rows_of(self.after_nodes, *interface_size(orientation, size=size))
         if orientation != self.orientation or max(len(before), len(full_after)) >= LK.MAX_ROWS:
             return None
         app = self.s.get('app') or {}
@@ -9896,14 +10625,14 @@ _PIXEL_RE = re.compile(r'^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?),
                        r'(?:~(\d+))?(?:@(\d+(?:\.\d+)?)%?)?\s*$')
 
 
-def pixel_spec(text, size=None):
+def pixel_spec(text, size):
     """lab 5 r7: a pixel condition, `X,Y=RRGGBB` (the point is that colour) or `X,Y,W,H=RRGGBB@P` (at least P % of the
     region is), in display points; `~T` = per-channel tolerance (default 24), `!=` = is NOT that colour / fewer than P %."""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     m = _PIXEL_RE.match(str(text))
     if not m:
         raise Fail('usage', 'a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for "not"): got %r' % text,
-                   next='frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2')
+                   next=ERR.Step('expect', '--help', hint='for example --pixel 200,300=ff3b30 for a point, or --pixel 0,400,402,200=ff3b30~40@2 for a region'))
     x, y, w, h = (float(v) if v is not None else None for v in m.group(1, 2, 3, 4))
     region = w is not None
     if x >= sw or y >= sh or (region and (w < 1 or h < 1)):
@@ -9939,8 +10668,10 @@ def pixel_look(raw, spec, size=None):
     return is_colour == spec['want'], seen
 
 
-UNREAD_NEXT = ('frostline expect --gone {} --timeout 40   (a slow part is left out for up to 30 s); '
-                    'if this part is never read, --allow-unread accepts it unread')
+def unread_next(label: str) -> 'ERR.Step':
+    """the way on after `expect --gone LABEL` on a screen that was not read whole"""
+    return ERR.Step('expect', '--gone', label, '--timeout', 40, hint='a slow part is left out for up to 30 s; if this part is never read, --allow-unread accepts it unread',
+                    ways=[ERR.Step('expect', '--gone', label, '--allow-unread')])
 
 
 class Expect:
@@ -10062,7 +10793,7 @@ class Expect:
             unmet.extend(indicators)
         raise Fail('expectation', expectation_message(self.step, self.wanted(), self.timeout, unmet, self.visible,
                                                       screen['labels'], unread),
-            **({'truncated': True, 'next': UNREAD_NEXT.format(json.dumps(g))} if (g := next(
+            **({'truncated': True, 'next': unread_next(g)} if (g := next(
                 (g for g in self.gone if any(u.startswith(f'gone {g!r} (not proven: ') for u in unmet)), None)) is not None else {}),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
             waited_app_ms=round(self.timeout * 1000),
@@ -10197,11 +10928,11 @@ def _root_of(nodes, n):
     return cur.get('i')
 
 
-def occluders(nodes, size=None):
+def occluders(nodes, size):
     """canon4.24: [(rect, window index, why)] that cover content below them: the keyboard (any visible keyboard view, in any
     window), and opaque full-width views of a window above another one (a sheet window, an overlay). Synthetic system-alert
     nodes are already the topmost targets and occlude nothing here (DisplayHost draws the alert; its buttons are matched)."""
-    _, sh = size or (SCREEN_W, SCREEN_H)
+    _, sh = size
     out = []
     roots = [x.get('i') for x in nodes if x.get('p', -1) in (-1, None) and not x.get('synthetic')]
     order = {r: k for k, r in enumerate(roots)}
@@ -10274,7 +11005,7 @@ BACK_GLYPHS = ('chevron.backward', 'chevron.left', 'arrow.backward', 'arrow.left
 BAR_BUTTON_CLS = ('_UIButtonBarButton', 'UINavigationBarBackButton', '_UINavigationBarBackIndicatorView')
 NAV_ZONE = (0, 0, 130, 150)    # points: x, y, w, h of the leading end of the status bar + navigation bar
 STATUS_CLOCK = re.compile(r'\d{1,2}:\d{2}(?:\s?[AP]M)?', re.I)
-NAV_TITLE_ZONE = (0, 40, 402, 80)   # lab 4 t95: the navigation bar's band, full width (its inline title)
+NAV_TITLE_ZONE = (0, 40, float('inf'), 80)   # lab 4 t95: the navigation bar's band, across the whole screen (its inline title)
 # lab 4 L4-0131: with the AccessibilityBundles loaded (axrt/axlazy) UIKit names an image-only bar button after its image asset
 # (MEASURED Kickstarter: the project page's leading _UIButtonBarButton is "icon  cross", from icon--cross), so it is no longer
 # "unnamed" and `back` fell through to an edge swipe the page ignores. A leading bar button whose name has one of these words
@@ -10343,7 +11074,7 @@ def back_choice(s, nodes):
     raise Fail('occluded', 'the back control %r is covered by %s, so a tap there would not reach it; nothing was sent' % (_name(node), by),
                how=kind, label=_name(node) or None, cls=node.get('cls'), navigation_inputs=0,
                covered_by=[{'cls': cover.get('cls'), 'frame': cover.get('f'), 'label': _name(cover) or None}],
-               next="frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down")
+               next=ERR.Step('look', hint="see what covers it, then tap that sheet's own close or back control, or swipe it down"))
 
 
 def nav_sig(nodes):
@@ -10413,7 +11144,7 @@ def nav_blank(nodes: list[dict[str, Any]]) -> bool:
 
 
 
-def back_edge(o, size=None):
+def back_edge(o, size):
     iw, ih = interface_size(o, size=size)
     edge = [2, ih / 2, min(276, iw * .7), ih / 2]
     return edge, (*to_display(o, *edge[:2], size=size), *to_display(o, *edge[2:], size=size))
@@ -10495,14 +11226,14 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
     if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
-                   next='frostline status')   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
+                   next=ERR.Step('status'))   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)
     if ctx:
         counter_set(cur, 'context', ctx)
     with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
         f.write(json.dumps(rec) + '\n')
     extra = _relaunch_after(s, staged) if staged else {}
-    return dict(rec, ok=True, from_pid=old, **extra, next='frostline wait --still (the app may still be settling)',
+    return dict(rec, ok=True, from_pid=old, **extra, next=ERR.Step('wait', '--still', hint='the app may still be settling'),
                 kind='native relaunch, returned at the first UI frame')
 
 
@@ -10549,7 +11280,22 @@ def metal_refused(app_dir, variant, target, app=None):
     cannot give it (metal_refusal: the fix), instead of a ready but blank screen. indiummetal / noindiummetal are the user's choice."""
     if not {'indiummetal', 'noindiummetal'} & set((variant or '').split('+')) and (L := _launch_module()):
         if r := L.metal_refusal(L.flutter_metal_auto(app_dir, L.expand(json.loads(RECIPE.read_text())), app=app)):
-            raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], next=r['next'], instead='frostline up %s %s' % (target, r['or']))
+            raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], instead='frostline up %s %s' % (ERR.shell_word(target), r['or']),
+                       next=ERR.Step(hint='or start it all the same: ' + r['or'], ways=[_packages_next(r['missing']), ERR.Step('up', target, *r['or'].split()[:2])]))
+
+
+def variant_refused(variant: str | None, saved_for: str | None = None) -> None:
+    """refuse, before anything starts, a --variant word that the launcher would only fail on seconds into the start. SAVED_FOR: the app
+    whose saved recipe brought the words. The launcher's own check (check_variant) decides; nothing is listed twice."""
+    if not variant:
+        return
+    try:
+        rules = _launch_module()
+    except OSError:
+        return   # no launcher to ask: the start itself says so
+    if dropped := rules.check_variant(variant)['dropped']:
+        msg, extra = ERR.variant_unknown(dropped, rules.ACCEPTED_TOKENS | rules.SERVICE_TOKENS, saved_for)
+        raise Fail('usage', msg, **extra)
 
 
 def _new_app_metal_on(L, app, recipe):
@@ -10584,7 +11330,7 @@ def _relaunch_same_app(s, bundle_id, app) -> None:
                 'this session recorded no app id, so relaunch --app has no app to take a new build of')
         raise Fail('app-differs', '%s; %s (bundle id %s) starts with its own up' % (said, shlex.quote(str(app)), bundle_id or 'unreadable'),
                    bundle_id=bundle_id, session_bundle_id=cur, needs='down + up',
-                   next='frostline down; frostline up %s' % shlex.quote(str(app)))
+                   next=NEXT_BY_KIND['app-differs'])
 
 
 def _relaunch_stage_locked(s, a):
@@ -10594,17 +11340,18 @@ def _relaunch_stage_locked(s, a):
 
     if not _device_host(s):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
-                   'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
-                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
+                   'jobs restart each generation); a start with --dev has it (or --variant device / services)',
+                   variant=s.get('variant'), needs='down + up', next=ERR.start_again('with --dev and the same --app'))
     app = _resolve_caller_app(a, a.app) or a.app
-    from frostline_appstage import require_build
-    require_build(app, H.FILED_BUILD, Fail)   # before anything is read of it: another app there is not the caller's (the lock is held)
-    if not (Path(app) / 'Info.plist').is_file():
+    from frostline_appstage import filed_tree
+    tree = filed_tree(app, H.FILED_BUILD, Fail)   # before anything is read of it: another app there is not the caller's (the lock is held)
+    if not (tree / 'Info.plist').is_file():
         why = unreadable_why(app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
         if why:
             raise Fail('usage', why)
         raise Fail('usage', '--app must be a .app directory (with Info.plist)')
-    _relaunch_same_app(s, (H.read_app_plist(Path(app)) or {}).get('CFBundleIdentifier'), app)
+    _relaunch_same_app(s, (H.read_app_plist(tree) or {}).get('CFBundleIdentifier'), app)
+    _app_for_device(app, (s.get('device_type') or {}).get('id'), running=True, tree=tree)
     # step 8: what launch.py decided once per `up` from the bundle. A need the running build did not have (a File Provider
     # extension: the services; a WebKit or view-service link: the bridge) means a full `down` + `up`; a need that went away does not.
     cur = s.get('app') or {}
@@ -10628,25 +11375,26 @@ def _relaunch_stage_locked(s, a):
         probe = Path(tempfile.mkdtemp(prefix='.fl-probe-', dir=str(APPS)))
         try:
             (probe / 'expanded').mkdir()
-            os.symlink(str(Path(app).resolve()), probe / 'expanded' / Path(app).resolve().name)
+            os.symlink(str(tree.resolve()), probe / 'expanded' / tree.resolve().name)
             for w, fn in checks:
                 now = fn(L, str(probe))
                 if now and not was.get(w):
-                    raise Fail('usage', 'the new build needs what this session did not start with (%s: %s); run frostline down, then up'
-                               % (w, now), needs='down + up')
+                    raise Fail('usage', 'the new build needs what this session did not start with (%s: %s)' % (w, now),
+                               needs='down + up', next=ERR.start_again('with the new build'))
         finally:
             import shutil
             shutil.rmtree(probe, ignore_errors=True)
     # canon4.33 L4-0184: `relaunch --app` re-checks the Metal auto rule for the new app (decided only at `up`). A Metal app
     # switched into a device that started without Metal would show its own no-Metal alert, so refuse with a `next`, the same
     # shape as the no-device-host answer. The reverse (a Metal device, a non-Metal app) is fine.
-    if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, app, json.loads((CANON / 'core.json').read_text()))):
+    if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, tree, json.loads((CANON / 'core.json').read_text()))):
         raise Fail('metal-mismatch', 'this app needs the Metal renderer (the auto rule would turn it on), but the running '
                    'device started without it; the switch would leave the app with its own no-Metal alert',
-                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % app)
+                   variant=s.get('variant'), needs='down + up', next=NEXT_BY_KIND['metal-mismatch'])
     slot, digest, rc, stats = _stage_live(app)
     _relaunch_same_app(s, rc.get('bundle_id'), app)   # the staged build's own id, read once more before the tree is shown it
     show_to_tree(s, [('apps', slot.name)] if slot.parent == APPS else [])
+    _remove_replaced(slot)   # not before: until here the running app opens its files there
     stats['decision_check'] = check_note
     return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats,
             'up_decisions': was}
@@ -10706,6 +11454,7 @@ def hide_from_tree(s, shown) -> None:
 
 def _relaunch_after(s, staged):
     """lab 4 L4-0140: the session names its new app (status, the next relaunch's step 8), then prune (§4c step 6)"""
+    from frostline_appstage import content_signature
     rc = staged['receipt']
     cur = read_session() or s
     app = dict(cur.get('app') or {})
@@ -10715,12 +11464,12 @@ def _relaunch_after(s, staged):
                                          'view services': L.app_links_webkit(staged['dir'], (b'/SafariServices.framework/', b'/AuthenticationServices.framework/'))}
     except Exception:
         pass
-    app.update(source=rc['app'], dir=staged['dir'], receipt_sha256=staged['receipt_sha256'], bundle_id=rc['bundle_id'],
+    app.update(source=rc['app'], dir=staged['dir'], receipt_sha256=staged['receipt_sha256'], signature=content_signature(rc), bundle_id=rc['bundle_id'],
                executable=rc['executable'], app_name=rc['app_name'], version=rc.get('version'), embedded_js_bundle=rc['embedded_js_bundle'])
     cur['app'] = app
     cur.setdefault('up_decisions', staged.get('up_decisions'))   # the next relaunch --app checks against the session's start
     write_session(cur, fields=('app', 'relaunch_app_decisions', 'up_decisions'))
-    return {'app': {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256')},
+    return {'app': {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256', 'signature')},
             'pruned': prune_staged(rc['bundle_id'], also_keep=(staged['dir'],))}
 
 
@@ -11126,9 +11875,9 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
     return steps
 
 
-def flow_point(spec, state=None, size=None):
+def flow_point(spec, state=None, *, size):
     """Maestro point: "x,y" in points or "x%,y%" of the screen"""
-    sw, sh = size or (SCREEN_W, SCREEN_H)
+    sw, sh = size
     parts = [p.strip() for p in str(spec).split(',')]
     if len(parts) != 2:
         raise StepFailed('point %s is not "x,y" or "x%%,y%%"' % flow_diagnostic(state or {}, spec))
@@ -11609,7 +12358,8 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
     presses anyway. -> (element, nodes, seconds waited or None)"""
     if sel.get('allowOccluded') is True:
         return nd, nodes, None
-    why = _covered(nodes, nd, occluders(nodes))
+    size = screen_size(s)
+    why = _covered(nodes, nd, occluders(nodes, size=size))
     if not why:
         return nd, nodes, None
     t0 = time.time()
@@ -11621,7 +12371,7 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
         hits = _enabled_hits(s, flow_matches(nodes, sel), sel, nodes)
         cur = hits[k] if k < len(hits) else None
         if cur is not None:
-            why = _covered(nodes, cur, occluders(nodes)) or None
+            why = _covered(nodes, cur, occluders(nodes, size=size)) or None
             if not why:
                 return cur, nodes, round(time.time() - t0, 2)
         if time.time() >= deadline:
@@ -12650,6 +13400,7 @@ def _flow_step(s, st, out_dir, state):
                 argv.append('--clear-state')
             state['launch_failed'] = True
             up_args = parser().parse_args(argv)
+            up_args._was = cur or None   # the device that ended: whose localhost it had is its word, not its app's last launch's
             res = _launch_up(up_args)
             if not res.get('ok', False):
                 raise StepFailed('launchApp: ' + flow_diagnostic(state, res.get('error') or 'launch failed'))
@@ -13263,8 +14014,8 @@ class _FlowRun:
                 row.update(status='failed', error=msg)
                 if getattr(e, 'detail', None):   # p-flow-tap-2: what a failed wait saw (flow_wait_detail)
                     row['detail'] = self.red(e.detail)
-                if isinstance(e, Fail) and e.extra.get('next'):   # the step's own next step (no app running: frostline up NAME)
-                    row['next'] = self.red(e.extra['next'])
+                if isinstance(e, Fail) and (e.extra.get('next') or e.extra.get('hint')):   # the step's own next step (no app running: the added apps)
+                    row.update(self.red({k: e.extra[k] for k in ('next', 'hint', 'or') if e.extra.get(k)}))
                 row['ms'] = round((time.time() - t) * 1000)
                 raise _FlowStop(row)
         finally:
@@ -13284,8 +14035,9 @@ class _FlowRun:
                 return
             s = live_session(need_ready=False)
             r = get_tree(s, False)
-            o = scene_orientation(s)
-            rows = LK.rows_of(nodes_to_interface(o, r.get('nodes', [])), *interface_size(o))
+            o, size = scene_orientation(s), screen_size(s)
+            w, h = interface_size(o, size=size)
+            rows = LK.rows_of(nodes_to_interface(o, r.get('nodes', []), size=size), w, h)
             raw = frame_bytes(s)
             if not raw:
                 raise Fail('internal', 'no frame')
@@ -13293,7 +14045,6 @@ class _FlowRun:
             obs.mkdir(exist_ok=True)
             name = '%03d' % int(st['n'])
             (obs / (name + '.png')).write_bytes(png_bytes(raw))
-            w, h = interface_size(o)
             (obs / (name + '.json')).write_text(json.dumps({'n': st['n'], 'cmd': st['cmd'], 'w': w, 'h': h, 'scale': 1,
                                                             'rows': [{k: v for k, v in LK.public_row(x).items() if k != 'ref'} for x in rows]}))
             row['observed'] = name
@@ -13421,7 +14172,7 @@ def flow_env_file(path):
         except OSError as e:
             raise Fail('usage', 'env file: %s' % e.strerror)
         if st.st_mode & 0o077 or st.st_uid != os.getuid():
-            raise Fail('usage', 'env file %s must be yours and mode 600 (chmod 600 %s): it holds secrets' % (p, p))
+            raise Fail('usage', 'env file %s must be yours and mode 600 (chmod 600 %s): it holds secrets' % (p, ERR.shell_word(p)))
         text = p.read_text()
     out = {}
     for n, line in enumerate(text.splitlines(), 1):
@@ -13456,14 +14207,17 @@ def cmd_flow(a, *, inline=None):
     return flows.flow(a, CommandHost(globals(), entry_file=CLI_FILE), inline=inline)
 
 
+_FLOW_AFTER_DOWN = ERR.Step('status', hint='an earlier flow or up left this device running: take it down if you started it, then run this flow again')
+
+
 def flow_launch_options(session, variant, clock):
     current = session.get('variant')
     if clock is not None and H.status_bar_token(clock) not in (current or '').split('+'):
         raise Fail('unsupported', 'YAML cannot change the status-bar clock of an active session',
-                   next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                   next=_FLOW_AFTER_DOWN)
     if variant is not None and H.status_bar_variant(variant, clock) != current:
         raise Fail('unsupported', 'YAML cannot change an active session variant; stop it first',
-                   next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                   next=_FLOW_AFTER_DOWN)
 
 
 def flow_selection(a):
@@ -13487,10 +14241,10 @@ def flow_selection(a):
     if live:
         if selected and (cur.get('app') or {}).get('bundle_id') != selected['bundle_id']:
             raise Fail('unsupported', 'YAML cannot switch an active session to another app; stop it and launch with --app',
-                       next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                       next=_FLOW_AFTER_DOWN)
         if selected and Path((cur.get('app') or {}).get('source') or '').resolve() != Path(selected['app']).resolve():
             raise Fail('unsupported', 'YAML cannot replace an active app build; stop it before selecting another --app',
-                       next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                       next=_FLOW_AFTER_DOWN)
         flow_launch_options(cur, getattr(a, 'variant', None), getattr(a, 'status_bar_time', None))
     return selected
 
@@ -13538,7 +14292,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                 cur = read_session() or {}
                 if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
                     raise Fail('usage', 'YAML cold launch requires --app NAME or PATH; appId alone does not select an installed app',
-                               next='frostline test flow FILE --app NAME   (an added app: frostline app list; over MCP: the flow tool\'s app argument)')
+                               next=ERR.Step('app', 'list', hint="run the flow again with --app and one of these names (over MCP: the flow tool's app argument)"))
             if st['cmd'] in ('launchApp', 'stopApp') and st.get('flow_app_id') != header.get('appId'):
                 raise Fail('unsupported', 'nested flow appId conflicts with the selected flow')
             check_targets(st.get('sub') or [])
@@ -13656,7 +14410,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     if left:
         report['device'] = left
         if not failed:
-            report['next'] = 'frostline down   (this flow left its device up: %s)' % left['note']
+            report.update(ERR.Step('status', hint=left['note']).said(DEVICE))
     report = red(report)
     # in the file the picture is named relative to it: the folder is copied to the caller, an absolute path would not follow
     try:
@@ -13667,15 +14421,17 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     if failed and not failure.keys() - {'launch'} and not any(r.get('cmd') == 'launchApp' for r in rows) and str(failed.get('error', '')).startswith('no app is running'):
         # DOGFOOD-3 F10: nothing was up and the flow never launched anything: the hint is about this flow and its own app,
         # not `up` of whatever ran here last
-        failed['next'] = ERR.flow_no_app_next(a.file, getattr(a, 'app', None), header.get('appId'))
+        failed.pop('hint', None)
+        failed.pop('or', None)
+        failed.update(ERR.flow_no_app_next(a.file, getattr(a, 'app', None), header.get('appId')).said(DEVICE))
     if failed:
         raise Fail('flow-failed', 'step %s (%s) failed: %s%s' % (failed['n'], failed['cmd'], failed['error'], flow_failure_tail(report, failed['error'])),
                    failure={'step': failed['n'], 'cmd': failed['cmd'], 'error': failed['error'], 'screenshot': failed.get('screenshot')},
                    **{k: v for k, v in report.items() if k != 'ok'},
                    # with nothing seen (no app running) the kind's own next stands
-                   **({'next': ('look at %s; ' % report['screenshot'] if report.get('screenshot') else '') +
-                               'frostline wait TEXT --contains --timeout 2   (is it there under another label?)'} if failure.keys() - {'launch'} else
-                      {'next': failed['next']} if failed.get('next') else {}))
+                   **({'next': ERR.Step('look', hint=(f"the picture at the failure is {report['screenshot']}; " if report.get('screenshot') else '') +
+                                        'is it on the screen under another label?')} if failure.keys() - {'launch'} else
+                      {k: failed[k] for k in ('next', 'hint', 'or') if failed.get(k)}))
     return report
 
 
@@ -13690,7 +14446,7 @@ def flow_left_up():
     app = (s.get('app') or {}).get('display') or (s.get('app') or {}).get('bundle_id')
     left = round(s['bound_end'] - time.time()) if s.get('bound_end') else None
     return {'left_up': True, 'app': app, 'remaining_s': left,
-            'note': '%s keeps running%s; another flow on the same build reuses it, another app or build needs frostline down first'
+            'note': '%s keeps running%s; another flow on the same build reuses it, another app or build needs this device taken down first'
                     % (app or 'the app', ' for %d s' % left if left and left > 0 else '')}
 
 
@@ -13717,13 +14473,20 @@ SCRUB_SKIP = {'.png', '.jpg', '.jpeg', '.mp4', '.mov', '.raw', '.rgba', '.gz', '
 def cmd_scrub(a):
     """lab 4 L4-0151 (hidden): redact the scoreboard's secret values in this state's own run dirs, as the CLI's user. An installed
     kit's runs are its service user's (mode 0700), so the caller's scrub could not read them (the build stream's run.py crashed
-    there, canon4.25). stdin: {"paths": [...], "values": [...]}; values never leave this process. Paths outside the state are refused."""
+    there, canon4.25). stdin: {"paths": [...], "values": [...]}; values never leave this process. Paths outside the state are refused,
+    and so are those of a private device whose key this command does not hold."""
     try:
         req = json.loads(sys.stdin.read() or '{}')
     except ValueError:
         raise Fail('usage', 'stdin: {"paths": [...], "values": [...]}')
     vals = sorted({str(v).encode() for v in req.get('values') or [] if str(v)}, key=len, reverse=True)
     root = R.resolve()
+    import frostline_runs as FRU
+    hidden = FRU.hidden_runs(RUNS, DEVICE, keyed=True)
+
+    @_cache
+    def shut(part: str) -> bool:
+        return hidden(part) or _shut_name(part)
     done, refused, unreadable, checked, redacted = [], [], 0, 0, 0
     for raw in req.get('paths') or []:
         try:
@@ -13731,13 +14494,13 @@ def cmd_scrub(a):
         except (OSError, RuntimeError):
             refused.append(raw)
             continue
-        if p != root and root not in p.parents:
+        if p != root and root not in p.parents or any(map(shut, p.relative_to(root).parts)):
             refused.append(raw)
             continue
         files = [p] if p.is_file() else [Path(d) / n for d, _, ns in os.walk(p) for n in ns] if p.is_dir() else []
         anchor, ok = root, True   # SEC-H2: read and written by descriptor below the state root (never swappable), no link followed
         for f in files:
-            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink():
+            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink() or any(map(shut, f.relative_to(root).parts)):
                 continue
             try:
                 limit = (1 << 30) if f.suffix == '.log' else (64 << 20)
@@ -13782,7 +14545,7 @@ budget_args = CU.budget_args
 class JsonParser(argparse.ArgumentParser):
     def error(self, message):
         # tooling lane (audit row 14): a guessed verb or flag is answered with what to run instead (did_you_mean, next)
-        extra = CU.usage_extra(_ROOT_PARSER[0], ARGV, message) if _ROOT_PARSER else {}
+        extra = ERR.settled(CU.usage_extra(_ROOT_PARSER[0], ARGV, message), DEVICE) if _ROOT_PARSER else {}
         message = extra.pop('message', message)
         verb = self.prog.replace('frostline ', '') if self.prog != 'frostline' else next((x for x in ARGV if not x.startswith('-')), '')
         if verb not in CU.public_verbs(_ROOT_PARSER[0]) if _ROOT_PARSER else False:
@@ -13871,6 +14634,38 @@ def parser(*, command=None):
     return root
 
 
+@_cache
+def read_elsewhere() -> frozenset[str]:
+    """the verbs whose words this parser does not read: the Go front's, setup and its like, and the extensions'"""
+    operations = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))['operations']
+    shipped = {p.name.split('.')[0] for p in Path(__file__).parent.glob('*.ext.json')}
+    return frozenset({n for n, o in operations.items() if not o.get('parser')} | shipped | {*CU.EXTRA_VERBS})
+
+
+def refused_call(call: 'Sequence[str]') -> str | None:
+    """why the parser does not take CALL, the words of a command after `frostline`; None when it does (frostline_errors.REFUSED)"""
+    words, _ = H.strip_global_flags(call)
+    while words[:1] in (['--device'], ['--context'], ['--session'], ['--solo']):
+        words = words[1 if words[0] == '--solo' else 2:]
+    if not words or {words[0], ' '.join(words[:2])} & read_elsewhere():
+        return None
+    said, given = io.StringIO(), dict(DUR_ECHO)   # reading a duration notes it for the answer's own `time`
+    try:
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            parser(command=words[0]).parse_args(words)
+    except _FullGrammarRequired as e:
+        return str(e) or 'the parser refuses it'
+    except SystemExit as e:   # its help was asked
+        return None if not e.code else said.getvalue()[-300:]
+    finally:
+        DUR_ECHO.clear()
+        DUR_ECHO.update(given)
+    return None
+
+
+ERR.REFUSED = refused_call
+
+
 def _parse_dispatch(argv):
     if argv and not argv[0].startswith('-') and not CU.help_requested(argv):
         try:
@@ -13918,11 +14713,11 @@ def _phone_of_this_kit(limit_s: float) -> str | None:
         phones = [s for k, s in live_sessions() if _session_device(k) not in (None, BG_DEVICE, LS_DEVICE) and s.get('supervisor_cli') == cli
                   and not _free_standby(s) and s.get('ui') is not False]
         if done := next((s for s in phones if s.get('state') == 'ready'), None):
-            return str(done.get('device'))
+            return str(_said(done.get('device')))
         if not phones or time.monotonic() >= end:
             return None
         if not said:
-            print(ERR.OWN_PHONE_FIRST % phones[0].get('device') + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
+            print(ERR.OWN_PHONE_FIRST % _said(phones[0].get('device')) + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
             said = True
         time.sleep(1)
 
@@ -13937,12 +14732,14 @@ def cmd_prewarm(a):
     cur = read_session()
     if cur and cur.get('state') not in ('ended', 'failed') and supervisor_alive(cur):
         raise Fail('busy', 'A session is live: %s. End it first, then run this again.' % _holder_text(_holder(SS.key(DEVICE), cur)),
-                   next='frostline down')   # L4-0247
+                   next=ERR.Step('status', hint='end it first if you started it, then run this again'))   # L4-0247
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve())]
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     # lab 4 L4-0100: device mode. up/down inherit FROSTLINE_DEVICE; the budget options pass through. The first-touch tracer
     # watches every new process of this user, so with other devices live the order recording is skipped.
     budget = (['--cpus', a.cpus] if getattr(a, 'cpus', None) else []) + (['--slots', str(a.slots)] if getattr(a, 'slots', None) else [])
+    runtime = getattr(a, 'runtime', None)   # an iOS beside the default one: its launch only, no record of its app, which is made on the default
+
     def shared():   # checked right before each traced launch
         return bool(DEVICE) and any(x.get('device') != DEVICE for _, x in live_sessions())
     # #2174: setup's first launches take turns on a team box's build lease (one-time heavy work as a build is: four at once ran
@@ -13961,12 +14758,12 @@ def cmd_prewarm(a):
             gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now' and not _cache_impossible()
             wait = a.timeout + (900 if gen else 0)
             up = _prewarm_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
-                             '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
+                             '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *(['--runtime', runtime] if runtime else []), *budget,
                              env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
-                                      **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
+                                      **({} if runtime or shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
-            own = None
-            if up.get('error') == 'busy' and attempt == 1 and (own := _phone_of_this_kit(wait)) is None:
+            waited, own = round(time.time() - t, 1), None
+            if up.get('error') == 'busy' and attempt == 1 and not runtime and (own := _phone_of_this_kit(wait)) is None:
                 continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))
@@ -13981,6 +14778,7 @@ def cmd_prewarm(a):
                 down = False
             caches['lsd_store'] = lsd_wait
             rows.append(dict({'app': str(path), 'attempt': attempt, 'ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
+                              'waited_s': waited,   # until the launch had answered; first_frame_s begins later, with the launch step's own program
                               'first_frame_s': (up.get('boot') or {}).get('first_frame'), 'screenshot': shot,
                               'message': None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'),
                               # its kind: setup tells the machine's reasons, and somebody's `frostline down`, from the kit's
@@ -13989,7 +14787,7 @@ def cmd_prewarm(a):
                              **({'proved_by': own} if own else {}),
                              **({'limit_s': up.get('limit_s') or wait, 'began': up.get('stage') in ERR.IOS_BEGAN} if up.get('error') == 'timeout' else {}),
                              # a launch refused before iOS: what that means, what to run
-                             **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], 'next': up.get('next')} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))
+                             **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], **{k: up[k] for k in ('next', 'hint', 'or') if up.get(k)}} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))
             # base-layer cache 'custody' = custody used, 'hit' = a verify-cache hit, 'miss' = this launch walked the layer and
             # recorded it; a view 'fallback' (no mount right) is reported, not retried. Anything else (no record yet, a
             # revoked custody) gets one more launch so the user's first `up` is not the one that pays.
@@ -13999,6 +14797,8 @@ def cmd_prewarm(a):
             built = up.get('ok') and attempt == 1 and (caches.get('dyld_cache') or {}).get('generated')
             if not built and (not up.get('ok') or caches.get('custody') in ('custody', 'hit', 'miss') or not caches):
                 break
+        if runtime:
+            continue
         if rows[-1]['ok'] and getattr(a, 'order', 'now') == 'later' and INSTALLED and getattr(a, 'cache', 'now') == 'later':
             # canon4.21 goal 3: the background job records it after its shared-cache build (_bg_reorder_apps reads this list)
             _setup_order_defer(path)
@@ -14321,7 +15121,8 @@ def cmd_warm_wait(a):
         pid, started = d.get('pid'), d.get('started') or 0
         # A queued request may see an earlier worker publish its failure after our first read.
         fresh = started > since - 5 and ((kick or {}).get('state') != 'queued' or started >= kicked_at)
-        if d.get('state') == 'failed' and d.get('kit') == str(CFG.home) and (pid, started) != stale and fresh:
+        comes_again = 0 < (d.get('cache_busy') or {}).get(str(CFG.home), 0) <= CACHE_BUSY_RETRIES
+        if d.get('state') == 'failed' and d.get('kit') == str(CFG.home) and (pid, started) != stale and fresh and not comes_again:
             return {'ok': False, 'state': 'failed', 'seconds': round(time.time() - t0, 1), 'kick': kick,
                     'message': _cache_failure(d)}
         # A different kit's worker may have held the lock, or a spawned worker may have lost the lock race.
@@ -14348,14 +15149,17 @@ def cmd_views_gc(a):
 
 def cmd_cache_kick(a):
     """--app: setup on a set-up state started no build (canon4.24, lab 3 v52 item 5): _cache_kick_app. --after-down: _after_down.
-    --retention: the records' retention pass after a launch's answer (ports.JobRetention). --build: ports.JobCacheBuild.
+    --retention: the records' retention pass (ports.JobRetention). --build: ports.JobCacheBuild.
     --order-due: ports.JobOrderDue."""
     if [bool(a.app), bool(a.after_down), bool(a.retention), bool(a.build), bool(a.order_due)].count(True) != 1:
         raise Fail('usage', '_cache-kick takes one of --app APP, --after-down, --retention, --build or --order-due')
     if a.order_due:
         return _order_due_now()
     if a.after_down or a.retention:
-        return _after_down() if a.after_down else {'ok': True, 'retention': auto_gc()}
+        if a.after_down:
+            return _after_down()
+        asked = _cache_unasked()
+        return {'ok': True, **({'shared_cache': asked} if asked else {}), 'retention': auto_gc()}
     app = a.app or _runtime_settings_app()   # --build: the runtime's own Settings
     return _cache_kick_app(str(app)) if app else {'ok': False, 'message': 'no derived runtime: frostline setup'}
 
@@ -14376,11 +15180,28 @@ def _cache_ask(app: str, variant: str, why: str) -> dict[str, Any]:
     return _cache_spawn(app, variant, why=why)
 
 
+def _cache_unasked() -> dict[str, Any] | None:
+    """An `up --no-wait` answers before its phone is ready, so nobody asks for the shared cache that the phone runs without: a machine whose
+    phones all start that way never got one. Asked for in the quiet minute after it (ports.JobRetention), by the rule of a plain `up`
+    (_cache_lazy), and only while such a phone is up: after a `down` the machine may be done, or about to be updated. The latest one that
+    ran without it counts, not a later one that says nothing of a cache (another iOS, a copy of a phone)."""
+    try:
+        if _admitted_shared_cache():
+            return None
+        up = [s for k, s in stored_sessions().items()
+              if _session_device(k) not in (BG_DEVICE, LS_DEVICE) and s.get('state') == 'ready' and supervisor_alive(s)
+              and ((_launch_caches(own_app_run(s)) or {}).get('dyld_cache') or {}).get('state') == 'not-admitted']
+        return _cache_lazy(max(up, key=lambda s: s.get('ready_at') or 0), None) if up else None
+    except Exception as error:   # noqa: BLE001 - advisory: the clean-up after it still runs
+        return {'error': repr(error)[:200]}
+
+
 def _after_down():
     """go-port-lifecycle L5: what follows a clean foreground stop outside a developer overlay, started by the core after the stop's
     answer as a detached job (`frostline _cache-kick --after-down`, ports.RuntimeJobs; its output goes to bgjobs.log): an
-    order-record pass that left apps pending is due again (lab 4 L4-0122), and the records' retention pass runs if one is due (never
-    on the stop's path: `down` waits for the supervisor's exit). Advisory: it answers what it did and never fails."""
+    order-record pass that left apps pending is due again (lab 4 L4-0122), and the list of
+    iOS's own apps is made if the phone could not keep it (_own_apps_after_down). Not the records' retention pass: the next phone often starts at this
+    moment, so the core starts that one later (Stopper.tidyUp). Advisory: it answers what it did and never fails."""
     try:
         kick = _cache_reorder_kick()
     except Exception as error:   # noqa: BLE001 - advisory
@@ -14389,8 +15210,13 @@ def _after_down():
     if kick:
         out['order_records'] = kick
     if not _bg_busy() and (nxt := _bg_yield_to_build()):   # onboarding-3: the build a device paused, queued for this down
-        out['shared_cache'] = nxt
-    out['retention'] = auto_gc()
+        out['shared_cache'] = nxt   # its own start of Settings makes the list of iOS's own apps too, and there is one lock for both
+    else:
+        try:
+            if made := _own_apps_after_down():
+                out['own_apps'] = made
+        except Exception as error:   # noqa: BLE001 - advisory
+            out['own_apps'] = {'error': repr(error)[:200]}
     return out
 
 
@@ -14399,6 +15225,7 @@ def _bg_launch(argv, env, timeout, stdin=None, cancel=None):
 
 
 CORE_LOST_RETRIES = 2   # BUG-cache-build-under-load: automatic retries of a build that failed only because the core was unreachable
+CACHE_BUSY_RETRIES = 2   # ... and of one that never had the shared cache to itself (frostline_bgbuild.was_busy)
 
 
 def _bg_cache_diagnostics(up, dc, exit_status, error, stdout, stderr, app_run):
@@ -14459,7 +15286,7 @@ def cmd_cache_build(a):
         rows = _bg_reorder(me, {k: v for k, v in env.items() if k != 'FROSTLINE_DYLD_CACHE_GENERATE'}, key) if key and done and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' else None
         if rows is not None:
             rec = _bg_record(); rec.update(reorder=rows, reorder_pending=_reorder_pending(rows)); _bg_write(rec)
-        out = {'ok': True, 'ls_prep': done, 'reorder': rows, 'restale': None if BG_WANT.exists() else _bg_restale_drain(me, env)}
+        out = {'ok': True, 'own_apps': _own_apps_note(), 'ls_prep': done, 'reorder': rows, 'restale': None if BG_WANT.exists() else _bg_restale_drain(me, env)}
         os.close(fd)   # canon4.24: the lock goes before a queued build starts
         out['yielded_to_build'] = _bg_yield_to_build()
         return out
@@ -14604,6 +15431,8 @@ def cmd_cache_build(a):
         bs = read_background_session()
         app_run = own_app_run(bs) if bs.get('id') == name else None
         before = _launch_caches(app_run)
+        if still_live and up.get('ok'):
+            _icons_drawn(app_run)   # Settings is up and nobody waits: its icons are kept for every phone of this runtime (run.py icon_set)
         if still_live:
             down = down_own(me, name, 'cache build: its own launch')
             _, down_stderr, down_exit, down_error = _bg_launch(down, env, 240)
@@ -14629,7 +15458,11 @@ def cmd_cache_build(a):
             n = 0
         if n or lost:
             rec['core_lost'] = dict(lost, **({kit: n} if n else {}))
-        if dc.get('key') and not ok and not stopped and not 0 < n <= CORE_LOST_RETRIES:   # lab 4 t95: a stopped build is no try
+        waited = (rec.pop('cache_busy', None) or {}).get(kit, 0)
+        busy = waited + 1 if not (ok or oom or stopped or n) and _bb().was_busy(dc) else 0
+        if busy:
+            rec['cache_busy'] = {kit: busy}
+        if dc.get('key') and not ok and not stopped and not 0 < n <= CORE_LOST_RETRIES and not 0 < busy <= CACHE_BUSY_RETRIES:   # lab 4 t95: a stopped build is no try
             tries = _cache_tries(rec)   # one that was admitted counts only when no launch can take it (_cache_lazy)
             tries[dc['key']] = tries.get(dc['key'], 0) + 1
         if silent and not ok:
@@ -14638,11 +15471,15 @@ def cmd_cache_build(a):
             if n <= CORE_LOST_RETRIES and not BG_WANT.exists() and not _admitted_shared_cache():   # never over a queued build
                 _bg_want_write(a.app, a.variant, 'retry: frostline-core was unreachable during the last build')
             reason = '%s; %s' % ((reason or '').rstrip('. '), 'a build is queued' if n <= CORE_LOST_RETRIES else 'no retry left: frostline setup starts one')
+        if busy:   # it comes again, also when a cache is there by now: its start takes that one, and then the passes after a build run
+            if busy <= CACHE_BUSY_RETRIES and not BG_WANT.exists():
+                _bg_want_write(a.app, a.variant, 'retry: the shared cache was in use by another start for the whole of the last build')
+            reason = '%s; %s' % (reason, 'a build is queued' if busy <= CACHE_BUSY_RETRIES else 'no retry left: frostline setup starts one')
         rec.update(state='done' if ok else 'failed', finished=time.time(), seconds=round(time.time() - t, 1),
                    exit_status=0 if ok else EXIT['error'],
                    result={'up_ok': bool(up.get('ok')), 'dyld_cache': dc, 'build_s': caches.get('dyld_cache_build_s'),
                            'exit_status': up_exit, 'up_error': up.get('error'), 'output_tail': tail, 'message': None if ok else (missing or reason),
-                           **({'next': CACHE_TOOLS_REPAIR} if missing else {}),
+                           **(CACHE_TOOLS_REPAIR.said() if missing else {}),
                            'down_exit_status': down_exit,
                            **({'down_error': down_error or down_stderr.strip()[-400:]} if down_exit != 0 else {})})
         if ok:
@@ -14653,6 +15490,9 @@ def cmd_cache_build(a):
             lease = None
         if not ok:   # after the lease (SEC-3120 F2: the prune can take minutes)
             _bg_heal_after_build(rec, dc, a.app, a.variant)
+            _bg_write(rec)
+        elif INSTALLED and (gone := _bb().clear_replaced()):   # the retired kit's cache, which this one was made from, and its view
+            rec['cleared'] = gone
             _bg_write(rec)
         if ok and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
             _bg_holder_write('reorder')
@@ -14955,6 +15795,8 @@ def _bg_record_one(me, env, rp, old, path, variant, gen_seeds, recheck=None):
     foreground session interrupted is discarded and due again; its record is put back as it was (OLD bytes, or none).
     L4-0141: recheck() runs before the recording; a reason (str) means the record no longer needs one (a foreground launch re-recorded it, or
     a prewarm, while this pass ran), so nothing is recorded."""
+    if not _runs_elsewhere(variant) and (needs := _too_new_here(path)):   # with no launch log yet the pass takes every filed app
+        return {'app': str(path), 'ok': True, 'current': f'needs iOS {needs}: not recorded on the default one'}
     if held := _order_held():
         return {'app': str(path), 'skipped': held}
     # L4-0141: a pass can run for minutes: check again before a recording launch. MEASURED turn 41: Wikipedia was recorded a second time after
@@ -15216,6 +16058,19 @@ def _bg_restale_items(me, env, items):
     return rows
 
 
+def _icons_drawn(app_run: str | None, limit: float = 40.0) -> dict | None:
+    """wait until this launch of Settings has kept the runtime's drawn icons (run.py icons_look, about 20 s after its start), at most
+    LIMIT s. -> what its record says of them, or None when it takes no part"""
+    import frostline_runs as FRU
+    end = time.monotonic() + limit
+    while app_run:
+        icons = (FRU.read_guest_json(Path(app_run) / 'result.json') or {}).get('icons')
+        if not icons or icons.get('done') or time.monotonic() > end:
+            return icons
+        time.sleep(1)
+    return None
+
+
 def _prewarm_lsd_store(app_run, limit=240.0):
     """canon4.12 r18: when this launch seeded the hosted lsd's system store (run.py lsd_system_store source 'seed'), wait until
     run.py's keeper saved it (<cache>/complete.json), at most `limit` s. Returns {'source', 'waited_s', 'saved'} or None."""
@@ -15450,7 +16305,6 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=(), taken: '_Foregro
                 message=None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'))
 
 
-LS_DEVICE = 'bgls'   # lab 2 C58: the reserved device of the LaunchServices prep
 LS_LOCK = AGENT_ROOT / 'lsprep.lock'
 
 
@@ -15476,7 +16330,7 @@ def cmd_ls_prep(a):
         app = Path(next((i['path'] for i in H.list_apps(CFG) if a.app in (i.get('name'), Path(i['path']).stem)), a.app))
     app = app.resolve()
     if not (app / 'Info.plist').is_file():
-        raise Fail('usage', 'not an app: %s' % app, next='frostline app list   (an app name, or an .app directory)')
+        raise Fail('usage', 'not an app: %s' % app, next=ERR.Step('app', 'list', hint='it takes an app name, or an .app directory'))
     if _ls_kept(app):
         return {'ok': True, 'app': str(app), 'kept': _ls_kept(app), 'skipped': 'already kept'}
     fd = os.open(LS_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
@@ -15521,14 +16375,8 @@ def _ls_prep_wait(a, deadline=None):
     app = Path(a.app).resolve()
     if _ls_kept(app):
         return None
-    if 'services' not in tokens:
-        try:
-            import plistlib
-            bid = plistlib.loads((app / 'Info.plist').read_bytes()).get('CFBundleIdentifier')
-        except Exception:   # noqa: BLE001 - an unreadable Info.plist: the launch reports it
-            return None
-        if not _app_needs_services(app, bid):
-            return None
+    if 'services' not in tokens and not _app_needs_services(app):
+        return None
     # canon4.20 r4: the drain `add` spawns takes seconds to write its lsprep session (MEASURED fresh VM r2v1: `up iSH` 1 s after
     # `add` saw no live prep and raced it, 172.6 s). A prep counts as running while this app is still queued and the background
     # job says it is the drain. Behind a build or an order-record pass the app is only queued, and the launch registers it itself: an
@@ -15568,8 +16416,8 @@ def _ls_prep_wait(a, deadline=None):
     return out
 
 
-def _app_needs_services(app, bid=None):
-    """canon4.19: why an added app needs the hosted services (canon4.18's File Provider rule, or learned on), else None"""
+def _app_needs_services(app):
+    """canon4.19: why an added app needs the hosted services (canon4.18's File Provider rule), else None"""
     import plistlib
     for ex in sorted(Path(app).glob('PlugIns/*.appex')):
         try:
@@ -15578,8 +16426,6 @@ def _app_needs_services(app, bid=None):
             continue
         if point == 'com.apple.fileprovider-nonui':
             return 'File Provider extension %s' % ex.name
-    if bid and (_learned_all().get(bid) or {}).get('state') == 'on':
-        return 'learned'
     return None
 
 
@@ -15619,6 +16465,10 @@ def _bg_ls_drain(env):
     """canon4.19: every queued LaunchServices prep, on device bgcache (BG_LOCK is held by the caller)"""
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE]
     env = dict(env); env.pop('FROSTLINE_DYLD_CACHE_GENERATE', None)
+    if not _ls_pending():   # else the first of them makes the list by its own start, without saved data
+        _bg_holder_write('own-apps')   # it registers no app: an `up` does not wait for it, and ends it (_ls_prep_wait, _bg_stop_recording)
+        _own_apps_make(me, env)
+        _bg_holder_write('ls')
     done = []
     while True:
         rows = _ls_pending()
@@ -15636,6 +16486,92 @@ def _bg_ls_drain(env):
     if done:
         rec = _bg_record(); rec['ls_prep'] = (rec.get('ls_prep') or [])[-8:] + done; _bg_write(rec)
     return done
+
+
+OWN_APPS = AGENT_ROOT / 'own-apps.json'   # the list of iOS's own apps that is wanted: {store, runtime, app, kit, due, tries, said}
+OWN_APPS_TRIES = 2       # starts of one iOS that kept none, per kit; then the person's own starts make it as before
+OWN_APPS_WAIT_S = 15     # after the `down`: who starts the next phone at once is not disturbed
+OWN_APPS_ROOM_GB = 1.1   # as a standby (frostline_warm_pool.STANDBY_COST_GB)
+
+
+def _own_apps_note() -> dict[str, Any]:
+    try:
+        d = json.loads(OWN_APPS.read_text())
+        return d if {'store', 'runtime', 'app'} <= set(d) and isinstance(d.get('tries'), dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _own_apps_write(row: dict[str, Any]) -> None:
+    AGENT_ROOT.mkdir(parents=True, exist_ok=True)
+    tmp = OWN_APPS.with_name('own-apps.json.%d' % os.getpid())
+    tmp.write_text(json.dumps(row) + '\n')
+    os.replace(tmp, OWN_APPS)
+
+
+def _own_apps_after_down() -> dict[str, Any] | None:
+    """A start without a kept list of iOS's own apps makes one, 20 s of its time, and keeps it only when no saved app data came into its home
+    (run.py lsd_system_store_start: the next phones of this account trust the list). So where every app has saved data, each start paid for it
+    again: other accounts after an update, an update without its first start. This `down` asks the background worker for one start without saved data."""
+    s = read_session() or {}
+    if not INSTALLED or DEVICE in (BG_DEVICE, LS_DEVICE) or s.get('state') not in ('ended', 'failed') or not (key := _own_apps_missing(s)):
+        return None
+    runtime = next((t[len('runtime.'):] for t in (s.get('variant') or '').split('+') if t.startswith('runtime.')), None)
+    app = H.runtime_layer(CFG, runtime)
+    app = app and app / 'RuntimeRoot/Applications/Preferences.app'
+    if not app or not (app / 'Info.plist').is_file():
+        return {'skipped': 'no Settings of this iOS'}
+    was, kit = _own_apps_note(), Path(os.path.realpath(CFG.home)).name
+    tries = was['tries'] if was.get('kit') == kit else {}
+    if tries.get(runtime or '', 0) >= OWN_APPS_TRIES:   # by iOS, not by the key: a guest can write the record that names it
+        return {'skipped': 'its last quiet starts kept none'}
+    _own_apps_write({'store': key, 'runtime': runtime, 'app': str(app), 'kit': kit, 'due': True, 'tries': tries,
+                     'asked': s.get('ended') or time.time()})   # when the phone was gone: this job begins later than an `up` typed right after the `down`
+    return _cache_spawn(app, '', why="the list of iOS's own apps", ls_only=True)   # a job that runs already makes the list by its own start
+
+
+def _phone_started_since(t: float) -> bool:
+    return any(x.get('device') not in (BG_DEVICE, LS_DEVICE) and not _free_standby(x)
+               and max(x.get('t_up') or 0, (x.get('standby') or {}).get('claimed_at') or 0) >= t for x in stored_sessions().values())
+
+
+def _own_apps_make(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
+    """the list _own_apps_after_down asked for: one start of iOS's own Settings without saved data, on the worker's device. A person's phone goes
+    first: one that starts before it calls it off, one that starts during it ends it (_bg_stop_recording). Neither is a try; the next `down` asks again"""
+    want = _own_apps_note()
+    if not want.get('due'):
+        return None
+    t0, said = time.time(), 'kept meanwhile'
+    asked = min(want.get('asked') or t0, t0)   # the `down`: this worker needs a moment to begin, and `down` then `up` in one line does not wait
+    if not _own_apps_kept(want['store']):
+        while not (called := _phone_started_since(asked)) and time.time() - t0 < OWN_APPS_WAIT_S:
+            time.sleep(1)
+        room, facts = _pool_memory(OWN_APPS_ROOM_GB)
+        said = 'a phone started' if called else None if room else facts['why']
+    if said is None:
+        name = 'prewarm-%s-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), want['store'][:6])   # install.sh KIT_JOBS: an update ends it
+        out, _, _, _ = _bg_launch([*me, *_UP_STEP], env, 520, stdin=_up_request(
+            '--ephemeral', '--name', name, '--app', want['app'], '--minutes', '10', '--timeout', '400', '--ui-timeout', '400', '--cpus', _bg_cpus(),
+            *(['--runtime', want['runtime']] if want['runtime'] else [])))
+        try:
+            up = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            up = {}
+
+        def ended() -> bool:   # by that `up` (it ends this start before it writes a record of its own), or by an update
+            s = SS.read(BG_DEVICE) or {}
+            return s.get('id') == name and bool(s.get('stop_by'))
+        until = time.time() + (120 if up.get('ok') else 0)   # Settings shows before lsd's list is saved
+        while not (kept := _own_apps_kept(want['store'])) and not ended() and time.time() < until:
+            time.sleep(1)
+        called = bool(up.get('stopped_by')) or ended()
+        _bg_launch(down_own(me, name, "the list of iOS's own apps: its own launch"), env, 180)
+        said = 'kept' if kept else 'ended' if called else up.get('message') or 'its start kept none'
+        if not kept and not called:
+            want['tries'][want['runtime'] or ''] = want['tries'].get(want['runtime'] or '', 0) + 1
+    row = dict(want, due=False, said=str(said)[:300], seconds=round(time.time() - t0, 1), at=round(time.time()))
+    _own_apps_write(row)
+    return row
 
 
 def _ls_prep_once(app, me, env):
@@ -15664,7 +16600,7 @@ def _core_step_only(name, also=False):
     """REVIEW-1787 B1: a step of the core's own verbs (core_role "step" in the catalog) is nobody's to type, whoever they are"""
     assert name in NAMES.CORE_STEPS, name
     if not (CORE_STEP or also):
-        raise Fail('usage', 'unknown command %s' % name, next='frostline help')
+        raise Fail('usage', 'unknown command %s' % name, next=ERR.Step('help'))
 
 
 _UP_STEP = ('_runtime', 'up')
@@ -15730,7 +16666,7 @@ def _record_io(a, words):
                 or not isinstance(identity.get('session_id'), str) or not identity['session_id']):
             raise ValueError('invalid private recording identity')
     except (OSError, ValueError):
-        _refuse('record', ('invalid private recording directory', 'retry through the frostline command'))
+        _refuse('record', ('invalid private recording directory', _THROUGH_THE_COMMAND))
     a.core_record_session, a.core_record_instance = identity['session_id'], identity['instance']
     a.core_record_work, a.core_record_words = str(work), words
     a.out = str(output)
@@ -15749,7 +16685,7 @@ def cmd_record_capture(a):
             raise ValueError(a.argv)
         args = _parse_dispatch(['record', *words])
     except (ValueError, SystemExit):
-        raise Fail('usage', 'the capture step is asked with the words of one take', next='frostline record --help')
+        raise Fail('usage', 'the capture step is asked with the words of one take', next=ERR.Step('record', '--help'))
     args.background, args.stop, args.status = a.phase == 'start', False, False
     _record_io(args, words)
     return capture.record(args, CommandHost(globals(), entry_file=CLI_FILE))
@@ -15783,17 +16719,17 @@ def cmd_trust(a):
     try:
         roots_dir = trm.device_roots(R, _DEV_ARG or DEVICE)
     except (OSError, ValueError) as error:
-        raise Fail('usage', str(error), next='Use frostline --device NAME device list.') from None
+        raise Fail('usage', str(error), next=ERR.Step('device', 'list')) from None
     s0 = read_session()
     live = s0 if s0 and s0.get('state') not in ('ended', 'failed') and s0.get('prefix') and supervisor_alive(s0) else None
     home = Path(live['prefix']) / 'Users' / 'runner' if live else None
     if live and live.get('device') != DEVICE:
-        raise Fail('permission', 'The live session does not belong to the selected device.', next='Use frostline device list.')
+        raise Fail('permission', 'The live session does not belong to the selected device.', next=ERR.Step('device', 'list'))
     if home:
         try:
             trm.device_store(home)
         except (OSError, ValueError) as error:
-            raise Fail('permission', str(error), next='Restart the selected device.') from None
+            raise Fail('permission', str(error), next=ERR.start_again()) from None
 
     def in_device(path):
         # lab 5 r17: is the root filed in the live device's store under the subject the device looks up? (the file the
@@ -15806,7 +16742,7 @@ def cmd_trust(a):
         if a.cmd == 'device trust':
             cert = trm.der_from(Path(a.certificate).expanduser().read_bytes())
             info = trm.add(roots_dir, cert)
-            out = {'ok': True, 'added': info, 'next': 'frostline up APP (the next launch trusts it); then frostline status lists it under trusted_roots'}
+            out = {'ok': True, 'added': info, 'next': ERR.Step('app', 'list', hint='the next up of one of these apps trusts it; status then lists it under trusted_roots')}
             odd = trm.unmeasured_types(cert)
             if odd:   # lab 5 r17: never say a plain ok for a subject whose filing was not compared with the device
                 out['warning_subject'] = ('this root\'s subject uses %s, a string type whose handling by the device was never measured: '
@@ -15814,13 +16750,13 @@ def cmd_trust(a):
                                           'certificate). Reissue the root with UTF8String or PrintableString names if that happens' % ', '.join(odd))
             if live:
                 out['in_device'] = in_device(info['path'])
-                out['next'] = 'the device that is up keeps the store it started with: frostline down, then frostline up APP'
+                out['next'] = ERR.start_again(why='the device that is up keeps the store it started with')
             if not info['self_issued']:
                 out['warning'] = 'not self-issued: trusted as an anchor anyway (as simctl does)'
             return out
         if a.all == bool(a.certificate):
             raise Fail('usage', 'device untrust needs a certificate file or 8+ hex digits of its sha256, or --all',
-                       next='frostline status   (trusted_roots lists them)')
+                       next=ERR.Step('status', hint='trusted_roots lists them'))
         if a.all:
             removed = [trm.remove(roots_dir, r['sha256']) for r in trm.listing(roots_dir) if 'error' not in r]
             return {'ok': True, 'removed': removed}
@@ -15885,7 +16821,7 @@ def _core_io(a):
         return
     core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '')
     if not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
-        _refuse('flow', ('flow runs through the installed frostline command', 'frostline test flow FILE.yaml'))
+        _refuse('flow', ('flow runs through the installed frostline command', ERR.Step('test', 'flow', '--help')))
     try:
         work = Path(core_io)
         parent = (R / 'core-io').resolve(strict=True)
@@ -15896,7 +16832,7 @@ def _core_io(a):
                 or stat.S_IMODE(st.st_mode) != 0o700):
             raise ValueError('invalid private caller I/O directory')
     except (OSError, ValueError):
-        _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
+        _refuse(a.cmd, ('invalid private caller I/O directory', _THROUGH_THE_COMMAND))
     try:
         original, root = Path(a.file), Path(a.flow_root or '')
         if ('\x00' in a.file or not original.is_absolute() or '..' in original.parts
@@ -15922,13 +16858,16 @@ def _core_io(a):
             PRIVATE_PATHS[str(work / 'failure.png')] = a.failure_as
             a.failure_as = str(work / 'failure.png')
     except (OSError, ValueError):
-        _refuse(a.cmd, ('invalid flow input', 'retry through the frostline command'))
+        _refuse(a.cmd, ('invalid flow input', _THROUGH_THE_COMMAND))
 
 
 def _stop_flow_recorders():
     """a flow's recorders end with the command, whatever way it ends"""
     for recorder in list(_FLOW_RECORDERS):
         recorder.stop()
+
+
+_THROUGH_THE_COMMAND = ERR.Step(hint='type it again through the installed command')
 
 
 def _refuse(cmd, refused, **extra):
@@ -16001,8 +16940,9 @@ def main(*, headless_tree=None):
         emit({'ok': False, 'cmd': argv[0] if argv else '', 'error': 'usage', 'message': problem})
         sys.exit(EXIT['usage'])
     if removed := CU.removed_box_command(argv):
-        emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed})
+        emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed[0], 'next': removed[1]})
         sys.exit(EXIT['usage'])
+    _ask_key(argv)
     spawning = argv[:2] == ['device', 'spawn']
     if headless_tree is not None and not (spawning or argv[:1] == ['test'] and '--headless' in argv):
         sys.exit(EXIT['usage'])
@@ -16025,7 +16965,7 @@ def main(*, headless_tree=None):
     if argv[:1] == ['mcp']:
         # Ruling 34: the Go front serves MCP as the member; the service account never does.
         emit({'ok': False, 'cmd': 'mcp', 'error': 'usage', 'message': 'run frostline mcp from your own account',
-              'next': 'frostline mcp'})
+              'next': ERR.Step('mcp')})
         sys.exit(EXIT['usage'])
     if not argv:   # devx: a short overview, not a usage error
         if HUMAN:
@@ -16142,7 +17082,7 @@ def main(*, headless_tree=None):
         exp = Expect.from_args(a) if a.cmd in EXPECT_ACTIONS else None   # lab 5 r5: --expect-* (armed before the action)
         if exp and held:
             raise Fail('usage', '--expect reads the screen, and a frame-step take holds the device clock (the app cannot answer until '
-                       'it steps on): check the frames instead', next='frostline frame step 60 --out DIR')
+                       'it steps on): check the frames instead', next=ERR.Step('frame', 'step', 60, '--out', 'frostline-frames'))
         if exp:
             exp.arm()
         settle = None if held else Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
@@ -16186,11 +17126,12 @@ def main(*, headless_tree=None):
     except Fail as f:
         disarm()
         extra = dict(f.extra)
-        if not extra.get('next') and default_next(f.kind, gate_cmd or a.cmd):   # lab 4 L4-0197: every error says what to do next
-            extra['next'] = default_next(f.kind, gate_cmd or a.cmd)   # an internal step (_runtime) names the verb it serves
+        if not extra.get('next') and not extra.get('hint') and (step := default_next(f.kind, gate_cmd or a.cmd)):   # lab 4 L4-0197: every error says
+            extra.update(step.said(DEVICE))   # what to do next; an internal step (_runtime) names the verb it serves
         typed = ERR.typed_paths(sys.argv[1:])   # 4.38.8 smoke: the caller's own paths are never swapped out of their answer
         message, hidden = ERR.caller_readable(f.message, typed=typed)   # DJ trace audit: never point at a file the caller cannot open
-        for key in ('next', 'reason', 'failure_text'):
+        hidden += ERR.without_private_files(extra, typed)
+        for key in ('reason', 'failure_text'):
             if isinstance(extra.get(key), str):
                 extra[key], more = ERR.caller_readable(extra[key], typed=typed)
                 hidden += more
@@ -16204,7 +17145,7 @@ def main(*, headless_tree=None):
         sys.exit(EXIT['usage'])
     except KeyboardInterrupt:
         emit({'ok': False, 'error': 'cancelled', 'cmd': a.cmd, 'message': 'frostline %s was interrupted (Ctrl-C or a signal) before it finished: nothing after the interruption ran' % a.cmd,
-              'next': 'frostline status   (what is up now), then repeat the command'})
+              'next': ERR.Step('status', hint='what is up now; then repeat the command')})
         sys.exit(130)
     except PermissionError as e:   # tooling lane: the path, its owner and mode, and the fix (was a raw PermissionError(13, ...))
         msg, extra = ERR.permission(e, a.cmd, os.environ.get('FROSTLINE_SERVICE_USER') or ('frostline' if INSTALLED else None), R)
@@ -16217,7 +17158,7 @@ def main(*, headless_tree=None):
     except Exception as e:   # unexpected: still one JSON line, and a sentence an agent can act on
         if isinstance(e, OSError) and getattr(e, 'errno', None) in (28, 122, 30):   # a full disk, a quota, a read-only mount: the file, the operation, the room left
             msg, extra = ERR.oserror_where(e, 'running frostline %s' % a.cmd)   # (lab 4: "[Errno 28] No space left on device" alone)
-            emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next='frostline gc --dry-run   (what can go), then frostline doctor'))
+            emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next=ERR.Step('gc', '--dry-run', hint='what can go; doctor lists what Frostline keeps', ways=[ERR.Step('doctor')])))
             sys.exit(EXIT['disk'])
         msg, extra = ERR.unexpected(e, a.cmd)
         emit(dict(extra, ok=False, cmd=a.cmd, error='internal', message=msg))

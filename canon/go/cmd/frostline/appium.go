@@ -12,6 +12,7 @@ import (
 
 	"frostline/cli/appium"
 	"frostline/cli/selfcall"
+	"frostline/domain/nextstep"
 	"frostline/internal/teambox"
 	"frostline/render"
 )
@@ -25,7 +26,7 @@ func (app *frontend) routeAppium(ctx context.Context, tokens []string, jsonMode 
 		return 0, false
 	}
 	refuse := func(kind render.ClientErrorKind, message string) (int, bool) {
-		return writeCommandError(app.stdout, app.stderr, "appium", jsonMode, kind, message, "frostline help appium", 2), true
+		return app.refuse("appium", jsonMode, kind, message, nextstep.Frostline("help", "appium"), 2), true
 	}
 	options, problem := appium.Parse(tokens[1:])
 	switch {
@@ -62,7 +63,7 @@ func (app *frontend) routeAppium(ctx context.Context, tokens []string, jsonMode 
 	})
 	if failure != nil {
 		kind := render.ClientErrorKind(failure.Kind)
-		return writeCommandError(app.stdout, app.stderr, "appium", jsonMode, kind, failure.Message, "frostline help appium", failure.Code), true
+		return app.refuse("appium", jsonMode, kind, failure.Message, nextstep.Frostline("help", "appium"), failure.Code), true
 	}
 	if jsonMode {
 		data, _ := json.Marshal(map[string]any{"ok": true, "cmd": "appium", "stopped": true})

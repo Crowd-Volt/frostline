@@ -61,7 +61,7 @@ func (k *Kit) Manifest(ctx context.Context) ([]byte, error) {
 	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "_enroll", Args: args, Reply: wire.ReplyText,
 		Output: wire.OutputJSON, Origin: wire.OriginServe, Cwd: "/", Env: map[string]string{}, FDs: []wire.FDSpec{}}
 	var stderr strings.Builder
-	exit, err := local.Client{Socket: k.socket}.Call(ctx, call, nil, local.Streams{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &limited{w: &stderr, n: 4 << 10}}, nil, nil)
+	exit, err := (&local.Client{Socket: k.socket}).Call(ctx, call, nil, local.Streams{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &limited{w: &stderr, n: 4 << 10}}, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("serve: ask the core for the signed manifest: %w", err)
 	}

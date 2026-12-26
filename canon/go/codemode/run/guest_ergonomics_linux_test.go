@@ -186,6 +186,34 @@ func TestGuestErgonomicsUpRequiresAndLookNow(t *testing.T) {
 		!slices.Equal(argv, []string{"up", "--requires", "push,keychain", "Demo"}) {
 		t.Fatalf("up = %q %v", argv, err)
 	}
+	for app, want := range map[string]string{ // a path is told the two steps that open it
+		"./build/Demo.app": "not a path. Add the build first, in a shell: frostline app add ./build/Demo.app   then d.up({app: \"Demo\"})",
+		"/x/" + strings.Repeat("deep/", 60) + "D.app": "not a path: add the build first (frostline app add, in a shell), then start it by its name",
+		"/x/My Builds/D.app":                          "frostline app add '/x/My Builds/D.app'   then d.up({app: \"D\"})",
+		"./My App.app":                                "frostline app add './My App.app'   then d.up({app: \"My App\"})",
+		"build/Demo.app":                              "frostline app add build/Demo.app   then",
+		"../../etc":                                   "up starts an added app by its name (d.app.list() has them)",
+		"--app=/x/Demo.app":                           "up starts an added app by its name (d.app.list() has them)",
+	} {
+		if _, err := translate("up", runjson.Object{"app": app}); err == nil || !isValueError(err) || !strings.HasSuffix(err.Error(), want) && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", app, err)
+		}
+	}
+	long := "./" + strings.Repeat("b", 110) + "/Demo.app"
+	reply := handled(t, b, `{"op": "device", "args": {"path": "up", "options": {"app": "`+long+`"}}}`)
+	if said := runjson.Text(reply["message"]); !strings.Contains(said, "frostline app add "+long+"   then d.up({app: \"Demo\"})") {
+		t.Errorf("the script reads %s", runjson.Encode(reply))
+	}
+	for given, name := range map[string]string{"Demo.app": "Demo", "My App": "My App", "My App.app": "My App", "ana/Über uns": "ana/Über uns", "com.example.app-x": "com.example.app-x"} {
+		if argv, err := translate("up", runjson.Object{"app": given}); err != nil || !slices.Equal(argv, []string{"up", name}) {
+			t.Errorf("%s: %q %v", given, argv, err)
+		}
+	}
+	for _, given := range []string{"", "-x", "--app=x", ".hidden", "a/b/c", "a/../b", "../x", "a/.b", "two\nlines", "/abs", "a/"} {
+		if argv, err := translate("up", runjson.Object{"app": given}); err == nil {
+			t.Errorf("%q became %q", given, argv)
+		}
+	}
 	if _, err := translate("up", runjson.Object{"app": "Demo", "requires": []any{"push"}}); err == nil || !isValueError(err) {
 		t.Fatalf("up with a list of requires = %v, want a value error", err)
 	}

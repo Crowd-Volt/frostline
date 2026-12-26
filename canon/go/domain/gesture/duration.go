@@ -25,7 +25,7 @@ func ParseTime(value, what, unit string, scale int64) (Time, error) {
 			spelled = "ms"
 		}
 		return Time{}, &UsageError{Message: what + " " + pyRepr(value) + ": use a number of " + spelled +
-			", 800ms, 1.5s, app:4s or wall:64s", Next: "frostline help time   (durations are app time; wall: gives host time)"}
+			", 800ms, 1.5s, app:4s or wall:64s", Next: TimeHelp().Said("").Next, Step: TimeHelp()}
 	}
 	if parts[3] != "" {
 		unit = parts[3]

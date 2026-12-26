@@ -116,15 +116,20 @@ Examples
   frostline app add MyApp.app --name my-r3 --keep all
 
 Arguments
-  SOURCE       MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS
-               simulator build, or a device build not encrypted by the App Store)
+  SOURCE           MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS
+                   simulator build, or a device build not encrypted by the App Store)
 
 Flags
-  --name NAME  the name to launch it by (default: the .app name)
-  --no-warm    skip the warm-up launch
-  --keep N     older copies to keep for rollback (default 2)
-  --force      copy it again even when this build is already added unchanged
-  --shared     refused on a team box: every member adds their own apps
+  --name NAME      the name to launch it by (default: the .app name)
+  --no-warm        skip the warm-up launch
+  --own-localhost  for an app you do not trust: its first launch, and those that Frostline makes
+                   of it by itself, have a localhost of their own, as with frostline up
+                   --own-localhost
+  --keep N         older copies to keep for rollback (default 2)
+  --force          copy it again even when this build is already added unchanged
+  --check          add nothing: say whether this is the build that is added under its name (or
+                   --name): `same` true or false
+  --shared         refused on a team box: every member adds their own apps
 
 See also
   frostline app add --help-all (every flag in full)
@@ -217,9 +222,25 @@ Flags
                                 logs --native, and its print lines at once in logs --app-stdout,
                                 as Xcode's console shows them (default: only NSLog lines come at
                                 once; the system log is off in the app)
+  --own-localhost               give the app a localhost of its own, for an app you do not trust:
+                                it reaches no server of this machine (databases, dev servers,
+                                debug ports), only what frostline net forward PORT --localhost
+                                opens to it; it sees only the few folders of this machine that it
+                                needs, another machine name, and none of this machine's processes
+                                (this launch only; for every launch of your account, and the only
+                                way for frostline test: touch ~/.config/frostline/own-localhost;
+                                default: localhost is this machine, as in Apple's simulator)
+  --machine-localhost           the app's localhost is this machine for this launch, where your
+                                account asks for a localhost of its own for every launch
   --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
+  --private FILE                a private device: only commands with the key in FILE reach it
+                                (your file, mode 0600; make one: (umask 077; head -c 32
+                                /dev/urandom | base64 > FILE)). Later commands name the file in
+                                FROSTLINE_DEVICE_KEY. What its apps save stays private after down,
+                                until state clear --all --private. It keeps out other pages,
+                                scripts and mistakes, not a program that runs as your account
   --take-over-data SESSION      end the session that holds the app's data, then start
   --clear-state                 erase this app's saved data first (a fresh install)
   --location LOCATION           simulated location LAT,LON (default: none)
@@ -227,13 +248,14 @@ Flags
                                 --requires)
   --cpus CPUS                   CPU budget: share (default), auto, all, a list or a count
   --slots N                     with --cpus auto or share: plan for N devices
-  --queue [S]                   wait in line up to S seconds (default 600, at most 1800): while
-                                the box is at its CPU knee or start pace (an up without --queue
-                                waits 600 s there too), and on a team box whose device slots are
-                                full, for one, instead of being refused full or busy at once;
-                                members take turns, the reply says your place, and leaving
-                                (`frostline down`, or the up that waits ending) gives the place
-                                up. Put it after APP
+  --queue [S]                   wait in line up to S seconds (default 600, at most 1800) and start
+                                then, instead of being refused busy or full at once: while a phone
+                                without a name has the whole machine (or this one has none and
+                                others run), while the box is at its CPU knee or start pace (an up
+                                without --queue waits 600 s there too), and on a team box whose
+                                device slots are full; members take turns, the reply says your
+                                place, and leaving (`frostline down`, or the up that waits ending)
+                                gives the place up. Put it after APP
   --state RUN:STATE             start at one state of an earlier flow run, RUN:STATE (STATE: a
                                 state the flow declares, or a step number): a paused copy of it is
                                 resumed, else the run's flow replays to it; the answer's reached
@@ -282,7 +304,7 @@ Usage
 
 Examples
   frostline down
-  # every device of yours, and check that nothing is left
+  # every device of this account, whoever started it, and check that nothing is left
   frostline down --all --wait
 
 Flags
@@ -506,11 +528,13 @@ Usage
 Examples
   frostline device list --json
   frostline device list --all
-  # stop your devices and check nothing is left
-  frostline down --all --wait
+  # what one of them shows
+  frostline --device NAME look
 
 Flags
-  --all  also ended and failed sessions and the runtime's own background device
+  --all      also ended and failed sessions and the runtime's own background device
+  --private  also the names, states and ages of private devices (up --private), which are only
+             counted otherwise; their key shows the rest
 ```
 
 #### `frostline device location`
@@ -846,6 +870,8 @@ Arguments
 Flags
   --all            every app's data on this device
   --keep-keychain  keep the app's keychain items (as a Mac simulator reinstall does)
+  --private        with --all: end a private device (up --private) and erase all it saved, with
+                   its key or without; no key opens the records of its runs any more
 ```
 
 #### `frostline state list`
@@ -1300,7 +1326,8 @@ Flags
   --or-after S        with --still: give up after S seconds without failing
   --region X,Y,W,H    with --still: watch only this rectangle (repeatable)
   --ignore X,Y,W,H    with --still: ignore this rectangle (repeatable)
-  --for CONDITION...  a host condition: ready, device-gone, quiet, file PATH...
+  --for CONDITION...  a host condition: ready (exit 8: that start failed), device-gone, quiet,
+                      file PATH...
   --timeout SECONDS   seconds to wait (default 10; --still 15; --for 300)
   --hold SECONDS      with --for quiet: stay quiet this many seconds
 
@@ -1440,6 +1467,9 @@ Flags
   --tail N         the last N lines
   --head N         with --run: the first N lines
   --grep GREP      only lines matching this regular expression
+  --source {js,native,app-stdout}
+                   which log, by the name a script gives it: the same as --js, --native or
+                   --app-stdout
 
 See also
   frostline autopsy
@@ -1520,7 +1550,7 @@ Examples
   frostline gc --yes
   # the oldest records first until 60 GB are free
   frostline gc --dry-run --free-to 60
-  # keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN
+  # keep a run for good; names also in STATE/gc-pins.json; FROSTLINE_GC_PIN pins for one gc
   touch RUN/PINNED
 
 Flags
@@ -1593,8 +1623,8 @@ Flags
   --app APP               added app name or authorized .app path; a YAML flow needs it unless that
                           app is already running (appId asserts identity)
   --live                  .json: run on the app that is up now (no up, no down)
-  --status-bar-time H:MM  show the time as typed, for example 9:41 or 09:41. App clocks, signal
-                          and battery are independent.
+  --status-bar-time H:MM  show the time as typed, for example 9:41 or 09:41. App clocks, signal,
+                          battery and the date in an iPad's bar are independent.
   --secrets SECRETS       .json: JSON {"FIXTURE.KEY": value} for the flow's secret steps ("-" =
                           stdin); never printed
   --no-fixtures           .json: do not start the flow's fixtures (your own servers)
@@ -1661,7 +1691,7 @@ Flags
   --time-scale N              device clocks at 1/N (frostline up --time-scale); --test-hang and
                               the stall bound are app seconds
   --status-bar-time H:MM      show the time as typed, for example 9:41 or 09:41. App clocks,
-                              signal and battery are independent.
+                              signal, battery and the date in an iPad's bar are independent.
   --stall SECONDS             stop when the test process printed no suite line after this many
                               seconds
   --junit FILE                JUnit XML output path (default RUN.test/junit.xml)
@@ -1928,7 +1958,7 @@ Examples
 Commands
   add          add a Linux account to the team and print its install line
   invite       a new install line for a member, or withdraw an unused one
-  remove       take a member off the box
+  remove       take a member off the box; it ends everything that account runs there
   set          how many devices a member may run, and whether they may read the lists
   box          the box's total of devices; makes a personal box a team box
   ls           the members, or with --devices who runs what
@@ -2316,6 +2346,7 @@ Arguments
 Flags
   --to localhost:P  the target on this machine's loopback (default: localhost:PORT)
   --end             end the forward of PORT
+  --localhost       the running app reaches it at its own localhost:PORT too
 ```
 
 #### `frostline net probe`
@@ -2368,7 +2399,8 @@ bytecode, and adds the app, or writes it to --out. It refuses when the project's
 changed since that build.
 
 Usage
-  frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]
+  frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL [--timeout SECONDS]]
+  [--queue SECONDS]
   frostline rn up --attach | rn down | rn status
   frostline rn reload [--expect LABEL] [--settle SECONDS]
   frostline rn devmenu
@@ -2388,7 +2420,8 @@ Commands
                        project: Expo Go
   down                 stop it and its forwards
   status               what is running, and the last failed launch's run folder
-  reload               reload the JavaScript bundle
+  reload               reload the JavaScript bundle; over Expo Go's error page, open the project
+                       again
   devmenu              open the app's React Native dev menu (Metro's d)
   push                 put the project's JavaScript into a release build and add it as APP; later
                        pushes reuse the build
@@ -2399,10 +2432,16 @@ Flags
   --port PORT          Metro's port on this machine's 127.0.0.1 (default 8081)
   --forward PORT       a backend on 127.0.0.1 the app calls, at the device address rn up prints
                        (repeat up to 7 times)
-  --wait-for LABEL     return once LABEL is on screen
+  --wait-for LABEL     return once LABEL is on screen, or, with what is there instead, once the
+                       screen without it stands still for 5 s
+  --timeout SECONDS    up: wait this long for that LABEL, also on a screen that stands still (a
+                       slow answer is to come)
+  --queue SECONDS      up: another phone has the machine or this device: wait in line until it
+                       ends, and start then (at most 1800)
   --attach             up: hold the session in this process (default: return once ready)
   --expect LABEL       reload: wait for LABEL after reloading
-  --settle SECONDS     reload: how long to wait for the screen to settle
+  --settle SECONDS     reload: how long after the reload before it (default 20; a second one right
+                       after the first can end the app)
   --shell PATH.app     push: the release build to start from (default: the one the last push of
                        APP used)
   --out PATH.app       push: write the app there and add nothing; needs no device
@@ -2425,14 +2464,16 @@ See also
 ```text
 Change or roll back the kit
 
-Move to a fixed kit in one command (no reinstall), and roll back.
+Move to the newest release, or to a kit you name, and roll back.
 
 Usage
   frostline update [flags]
 
 Flags
-  --from SRC              the kit tarball: a path or an https URL
+  --from SRC              a kit you name instead of the newest release: a path or an https URL
   --sha256 SHA256         the tarball sha256 (REQUIRED for a URL; checks a path too when given)
+  --yes                   move to the newest release without the question (needed off a terminal;
+                          a person decides this)
   --rollback              move back to the previous kit
   --list                  the kits on this box and which is active
   --no-derive             switch without re-deriving (for a byte-identical kit)

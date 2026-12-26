@@ -169,7 +169,7 @@ func (a *Adapter) callWith(ctx context.Context, verb string, args any, stdin []b
 			return reply.JSON, &rpcError{Code: codeInvalidArgs, Message: "the ref belongs to an older snapshot", Reason: "ref_frame_expired",
 				Hint: "take a new snapshot and use its refs"}
 		}
-		return nil, &rpcError{Code: codeFailed, Message: f.Message, Hint: f.Next}
+		return nil, &rpcError{Code: codeFailed, Message: f.Message, Hint: f.hint()}
 	}
 	return reply.JSON, nil
 }

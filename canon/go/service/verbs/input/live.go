@@ -18,6 +18,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -184,9 +185,11 @@ func deviceWent(err error) string {
 	if !errors.As(err, &read) || read == nil {
 		return ""
 	}
-	switch read.Kind { //nolint:exhaustive // the two ends a viewer can act on
+	switch read.Kind { //nolint:exhaustive // the ends a viewer can act on
 	case ports.ReadRelaunching:
 		return "the device is relaunching: run live again once it is ready"
+	case ports.ReadRelaunchLeft:
+		return "the device relaunch was abandoned and nothing finishes it: relaunch the device, then run live again"
 	case ports.ReadNoSession:
 		return "the device has ended: start it with frostline up"
 	default:
@@ -217,10 +220,10 @@ func endWhy(ctx context.Context, obs ports.Observer, err error) string {
 // Handle runs the session until stdin ends, the caller goes or the device's session changes.
 func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	if _, ok := service.TypedArguments(request.Call.Args).(*schema.LiveArgs); !ok {
-		return Reply{}, refusal("frostline live --help", "live takes no arguments")
+		return Reply{}, refusal(nextstep.Help("live"), "live takes no arguments")
 	}
 	if request.Call.Stdin == nil || request.Call.Stdout == nil {
-		return Reply{}, refusal("frostline live --help", "live needs the caller's stdin and stdout")
+		return Reply{}, refusal(nextstep.Help("live"), "live needs the caller's stdin and stdout")
 	}
 	device := model.DeviceID(request.Call.Device)
 	obs, err := h.verbs.screens(ctx, device)

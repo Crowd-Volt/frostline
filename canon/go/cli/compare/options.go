@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"frostline/cli/argparse"
+	"frostline/domain/nextstep"
 )
 
 // Verdicts of a step and of a compare.
@@ -30,14 +31,14 @@ var Exit = map[string]int{Same: 0, Approved: 0, Changed: 41, RecipeFailed: 11, I
 type Error struct {
 	Kind    string
 	Message string
-	Next    string
+	Next    nextstep.Step
 	Code    int
 }
 
 func (e *Error) Error() string { return e.Message }
 
 func usage(format string, args ...any) *Error {
-	return &Error{Kind: "usage", Message: fmt.Sprintf(format, args...), Code: 2, Next: "frostline help compare"}
+	return &Error{Kind: "usage", Message: fmt.Sprintf(format, args...), Code: 2, Next: nextstep.Help("compare")}
 }
 
 // Options are the words after `compare`.

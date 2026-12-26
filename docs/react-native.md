@@ -86,10 +86,19 @@ one) matches a plain space. When a label is not found, the answer lists the near
 `rn up` returns when the app is ready, and a background process keeps the forwards open until the device goes down. Between
 commands, drive the app as usual: `frostline tap`, `frostline look`, or an agent's script.
 
-When the `--wait-for` label does not show within 60 s, `rn up` answers `ok: false` with `"error": "not-ready"` and
-`"session_kept": true`: the app, the device and the forwards stay up, as `up` leaves a device whose launch check failed. Run
-`rn up` again with the same app and ports and a label from `app_ready.near_matches`: it uses the running session (`"already":
-true`) and only checks the label, with no relaunch. `rn up` with another app or other ports is refused until `frostline rn down`.
+When the `--wait-for` label is not there and the screen without it has stood still for 5 s, `rn up` answers `ok: false` with
+`"error": "not-ready"`, `"session_kept": true` and the labels that are there: the app, the device and the forwards stay up, as
+`up` leaves a device whose launch check failed. A screen that still moves or loads is waited for up to 60 s. For a label that
+comes late on a screen that stands still (the answer of a slow server), say how long: `--timeout 120`. Run `rn up` again with
+the same app and ports and a label that is there: it uses the running session (`"already": true`) and only checks the label,
+with no relaunch. `rn up` with another app or other ports is refused until `frostline rn down`.
+
+When the app stops with a JavaScript error, `rn up` and `rn reload` answer `"error": "js-error"` with the error's own words and
+the project's file and line (`at`, `code`, `stack`). The device stays up. Mend the file, then run
+`frostline rn reload --expect LABEL`: where the app shows Expo Go's error page, it taps "Try again" there and says so.
+
+When another phone has the whole machine, `rn up` is refused at once and says whose it is and until when. `--queue 600` waits in
+line for up to that many seconds instead, and starts by itself.
 
 ## Two ways to set it up
 
@@ -160,9 +169,15 @@ Add `--forward PORT` for each server the app talks to, up to seven:
 frostline rn up MyApp --forward 3000 --forward 4000 --wait-for "Home"
 ```
 
-The device's own `localhost` is not the machine your backend runs on, even when both are on the box. The app must use the
-device address that `rn up` prints for each port, such as `127.150.2.3:3000`. The address stays the same for a device name, so
-you can read it first and give it to the app's configuration:
+The app's `localhost` is the box, as Apple's Simulator has it be the Mac. When the backend runs on the box itself, the app finds
+it at `localhost:3000` without `--forward`. When the backend runs on another machine, `--forward 3000` brings it to the device
+address that `rn up` prints, such as `127.150.2.3:3000`, and the app must use that address.
+
+An app that you do not trust can have a `localhost` of its own instead: with `--up-option=--own-localhost` it reaches only the
+ports you forward, each at `localhost:PORT` too. When it asks for another one, `frostline logs` says so once, with the command
+that opens it.
+
+The device address stays the same for a device name, so you can read it first and give it to the app's configuration:
 
 ```sh
 ADDR=$(frostline --device my-device net status --json | sed -n 's/.*"address": *"\([^"]*\)".*/\1/p')
@@ -175,6 +190,15 @@ frostline --device my-device rn up MyApp --forward 3000 --wait-for "Home"
 `EXPO_PUBLIC_BASE_URL` is an example: use the variable your app reads. A device name you have not used before works: `rn up`
 creates the device. A backend that is already on your private network or the internet needs no `--forward`; the device
 reaches those hosts itself.
+
+An app that must ask for `localhost:3000` itself, because its address is built in, gets the machine's port there too:
+
+```sh
+frostline --device my-device net forward 3000 --localhost      # where the backend runs: on your laptop, or on the box for an app with a localhost of its own
+frostline --device my-device net forward 3000 --end            # end it
+```
+
+Start it when the device is up, or at most two minutes before. Leave out `--forward 3000` then: a device takes each port once.
 
 Before it touches the device, `rn up` checks that Metro and every `--forward` port answer on `127.0.0.1`. If one does not, it
 stops and names the port. It carries only your own servers: the listener must belong to your account, or be a port that
@@ -196,7 +220,9 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 |---|---|
 | `--port PORT` | `up`: Metro's port (default 8081) |
 | `--forward PORT` | `up`: a backend port; repeat it, or write `--forward 3000,4000` |
-| `--wait-for LABEL` | `up`: return once LABEL is on screen |
+| `--wait-for LABEL` | `up`: return once LABEL is on screen, or, with what is there instead, once the screen without it stands still |
+| `--timeout SECONDS` | `up`: wait this long for that LABEL, also on a screen that stands still |
+| `--queue SECONDS` | `up`: another phone has the machine: wait in line until it ends, and start then |
 | `--minutes N` | `up`: how long the device runs (default 60, at most 1440) |
 | `--app-arg=VALUE` | `up`: one more launch argument for the app |
 | `--attach` | `up`: stay in the foreground until the device goes down; Ctrl-C closes the forwards |
@@ -271,14 +297,14 @@ Metro for, and `forward.log` what the box said. The output of a Metro that `rn u
 | What you see | What to do |
 |---|---|
 | `preflight`, naming a port | start that server on `127.0.0.1`, or drop the port. The device was not touched |
-| `busy`, naming another project | the device or the port serves that project: `next` has the commands for both ways out |
-| `no-metro` | the app is up, but its Metro has ended, or another server has its port: `next` says how to start it, and where its last words are |
+| `busy`, naming another project | the device or the port serves that project: `next` shows that session, and `hint` and `or` have the ways out |
+| `no-metro` | the app is up, but its Metro has ended, or another server has its port: `next` is the command, and `hint` says what to do after it and where Metro's last words are |
 | `not-ready`, "has not asked Metro" | Expo Go is up and shows nothing of your project after a minute: `frostline look` says what it shows instead |
 | "is a release build" | add a development build, or use [`rn push`](#release-builds-without-a-mac) |
 | `cold-bundle` | Metro could not build the bundle: read Metro's own output, then `frostline rn up` |
 | a red error screen after an edit | `frostline look` prints its text, with the file, the line and the code. Fix it and save; if the red screen stays, run `rn reload` |
 | the device is already up | `frostline down`, then `frostline rn up` |
-| the device forward closed before startup | read the reason after it, and the `next` line |
+| the device forward closed before startup | read the reason after it, and the `next` and `hint` lines |
 
 If the answer says `"device_started": true`, run `frostline down` before you try again.
 

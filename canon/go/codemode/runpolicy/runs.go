@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"frostline/codemode/runjson"
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 )
 
@@ -303,7 +304,7 @@ func underscoresOut(s string) string {
 func AgentRuns(ctx context.Context, argv []string, device *string, cli func(ctx context.Context, argv []string) (jsonValue, error)) (jsonValue, error) {
 	show := len(argv) >= 2 && argv[0] == "run" && argv[1] == "show"
 	if show && len(argv) > 2 {
-		return runjson.Object{"ok": false, "cmd": "run", "error": "permission", "refused_by": "custody", "next": "run frostline run NAME from a shell",
+		return runjson.Object{"ok": false, "cmd": "run", "error": "permission", "refused_by": "custody", "hint": "run it by its name from a shell",
 			"message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's"}, nil
 	}
 	last, err := cli(ctx, []string{"run", "show"})
@@ -317,7 +318,7 @@ func AgentRuns(ctx context.Context, argv []string, device *string, cli func(ctx 
 			mine = "device " + *device
 		}
 		lastObj = runjson.Object{"ok": false, "cmd": "run", "error": "not-found", "message": mine + " has no run record of its own to read as its last run",
-			"next": "frostline run list"}
+			"next": nextstep.Frostline("run", "list").Said("").Next} // (runs take no phone)
 		last = lastObj
 	}
 	if show || !isObj || !runjson.Truthy(lastObj["ok"]) && !pyEqual(lastObj["error"], "not-found") {
@@ -339,7 +340,15 @@ func AgentRuns(ctx context.Context, argv []string, device *string, cli func(ctx 
 			rows = append(rows, row)
 		}
 	}
-	return runjson.Object{"ok": true, "cmd": "run", "runs": rows, "count": len(rows), "next": "frostline run show"}, nil
+	return runjson.Object{"ok": true, "cmd": "run", "runs": rows, "count": len(rows), "next": nextstep.Frostline("run", "show").Said(phoneOf(device)).Next}, nil
+}
+
+// phoneOf is the phone that a call named, "" for none.
+func phoneOf(device *string) string {
+	if device == nil {
+		return ""
+	}
+	return *device
 }
 
 // iterable is the items of `x or []`: a list's items, nothing for anything else (an object's keys and a text's characters are
@@ -408,7 +417,13 @@ func onlyMyRuns(ctx context.Context, out []byte, device *string, limit int, runs
 		}
 	}
 	rows = rows[:min(limit, len(rows))]
-	return withLast(lines, runjson.Object{"ok": okOf(r), "runs": rows, "count": len(rows), "next": "frostline run show NAME"})
+	mine := runjson.Object{"ok": okOf(r), "runs": rows, "count": len(rows)}
+	if len(rows) != 0 {
+		if name := runjson.Text(rows[0].(runjson.Object)["run"]); name != "" { //nolint:forcetypeassert // the rows above are objects
+			mine["next"] = nextstep.Frostline("run", "show", name).Said(phoneOf(device)).Next
+		}
+	}
+	return withLast(lines, mine)
 }
 
 // onlyMyDevices is `devices` for a pinned token: its own devices only (review 3 L4: not the box's live count or CPU set either).

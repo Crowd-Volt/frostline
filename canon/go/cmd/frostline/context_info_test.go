@@ -141,9 +141,12 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 	for want, argv := range map[string][]string{
 		"topic pages are text in the box's kit": {"help", "media"},
 	} {
-		if code := r.run(t, argv...); code != 2 || !strings.Contains(strings.ToLower(r.stderr.String()), want) || !strings.Contains(r.stderr.String(), "ssh YOU@box.example frostline help "+argv[1]) {
+		if code := r.run(t, argv...); code != 2 || !strings.Contains(strings.ToLower(r.stderr.String()), want) || !strings.Contains(r.stderr.String(), "  Hint:  run it in a shell on box.example\n") {
 			t.Errorf("%v: %d %s %s", argv, code, r.stdout, r.stderr)
 		}
+	}
+	if code := r.run(t, "help", "my topic"); code != 2 || !strings.Contains(r.stderr.String(), "  Hint:  run it in a shell on box.example\n") {
+		t.Errorf("a topic of two words: %d %s", code, r.stderr)
 	}
 	if r.got.n != 0 || *r.local != 0 {
 		t.Fatalf("help ran something: %d remote, %d local", r.got.n, *r.local)

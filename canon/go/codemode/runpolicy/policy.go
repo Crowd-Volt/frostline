@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"frostline/codemode/runjson"
+	"frostline/domain/nextstep"
 )
 
 // MCPAuthEnv carries the authenticated daemon's policy to its MCP child (mcp_run_auth reads it).
@@ -108,12 +109,11 @@ func verbScopes() map[string][]string {
 	return table
 }
 
-// Refused is a call the policy refuses: an HTTP-like status, the error kind, the message, and the one command that would let it
-// through (Next, "" when there is none).
+// Refused is a call the policy refuses: an HTTP-like status, the error kind, the message, and what would let it through (Step).
 type Refused struct {
 	Kind    string
 	Message string
-	Next    string
+	Step    nextstep.Step
 	Status  int
 }
 
@@ -160,8 +160,8 @@ func ScopeRefusal(rec runjson.Object, what string, allowed []string) *Refused {
 		holds = "no scopes"
 	}
 	r := refused(403, "scope", fmt.Sprintf("%s requires %s permission. This token holds %s.", what, strings.Join(allowed, " or "), holds))
-	r.Next = fmt.Sprintf("mint a token with the %s scope yourself on the box, outside this token: frostline token create --name NAME --scope %s",
-		allowed[0], strings.Join(append(slices.Clone(held), allowed[0]), ","))
+	r.Step = nextstep.Help("token create").Hint(fmt.Sprintf("a token cannot raise itself: on the box, outside this token, create one with --scope %s",
+		strings.Join(append(slices.Clone(held), allowed[0]), ",")))
 	return r
 }
 

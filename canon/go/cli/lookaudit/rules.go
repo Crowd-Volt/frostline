@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"frostline/cli/lookdiff"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
@@ -128,7 +129,7 @@ type screen struct {
 	nodes    []node
 	controls []control
 	unread   string // why a part of the screen is not in the tree, and what to do
-	next     string
+	next     nextstep.Step
 	unseen   []Unmeasured
 	texts    int // the texts and icons whose contrast matters
 	// textsUnseen are those of them that could not be measured.

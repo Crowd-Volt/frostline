@@ -306,6 +306,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 with (patch.dict('os.environ', {'FROSTLINE_HOME': t, 'FROSTLINE_STATE': t}),
                       patch.dict(sys.modules, {'frostline_ui': Mock(UI=Mock(return_value=ui))}),
                       patch.object(self.S, 'SETUP_DATA', root),
+                      patch.object(self.S, 'free_bytes', return_value=10**12),
                       patch.dict(self.S.BUILDS, {key: row}),
                       patch.object(self.S, '_fetch', return_value=Mock(   # the download route (frostline_fetch)
                           run_setup_stream=Mock(return_value={'key': key, 'complete': True}),
@@ -331,9 +332,9 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 else:
                     self.assertFalse(machine.exists())
 
-    def said(self, status, *args, already=False):
-        """What setup prints for 27.2 with that status: (before the first byte is fetched, on stderr; the result, on stdout)."""
-        key, before = 'ios-27.2-24B8117-arm64', []
+    def said(self, status, *args, already=False, key='ios-27.2-24B8117-arm64'):
+        """What setup prints for KEY with that status: (before the first byte is fetched, on stderr; the result, on stdout)."""
+        before = []
         prov = {'key': key, 'complete': True, 'files': 3, 'already': already}
         sys.path.insert(0, str(TOOLS))
         self.addCleanup(sys.path.remove, str(TOOLS))
@@ -347,6 +348,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                   patch.dict(self.S.STATUS, {key: status}),
                   patch.object(self.S, '_fetch', return_value=route),
                   patch.object(self.S, 'layer_dir', return_value=Path(t) / 'layer'),
+                  patch.object(self.S, 'free_bytes', return_value=10**12),
                   patch.object(self.S, 'already_set_up', return_value=prov),
                   patch.object(self.S, 'installer_command', return_value=None),
                   patch.object(self.S, 'image_layer'),
@@ -365,7 +367,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 self.assertIn('iOS 27.2 is only laid down as data, this kit cannot start it yet. For a runtime that starts apps: frostline setup\n', before)
                 self.assertNotIn('Frostline needs', before)
         before = self.said('opt-in')[0]
-        self.assertIn("Frostline needs Apple's iOS 27.2", before)
+        self.assertIn("This gets Apple's iOS 27.2", before)   # somebody asked for it; what Frostline needs is iOS 26.5
         self.assertNotIn('cannot start', before)
 
     def test_setup_ends_without_a_next_step_for_a_runtime_that_does_not_start(self):
@@ -377,24 +379,25 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                     self.assertNotIn(word, out)
                 out = self.said('opt-in', already=already)[1]
                 self.assertIn('is set up. Nothing to do.' if already else 'iOS 27.2 is ready', out)
-                self.assertIn('Next', out)
+                self.assertRegex(out, r'  Next: +frostline up settings --runtime 27\.2\n')
                 self.assertNotIn('cannot start', out)
         self.assertEqual(json.loads(self.said('partial', '--json')[1])['note'], self.S.DATA_ONLY)
         self.assertNotIn('note', json.loads(self.said('opt-in', '--json')[1]))
 
     def test_a_runtime_that_is_only_laid_down_is_told_nothing_of_a_shared_cache(self):
         with patch.object(self.S, 'kick_shared_cache', return_value={'state': 'unavailable', 'note': 'no room'}) as asked:
-            for already in (False, True):
-                with self.subTest(already=already):
-                    self.assertNotIn('cache', self.said('partial', already=already)[1])
-            asked.assert_not_called()   # no phone starts on it
-            out = self.said('complete', already=True)[1]   # one that phones start on is told
+            for status in ('partial', 'opt-in'):   # no phone starts on it; one beside the default brings its own cache, or starts without
+                for already in (False, True):
+                    with self.subTest(status=status, already=already):
+                        self.assertNotIn('cache', self.said(status, already=already)[1])
+            asked.assert_not_called()
+            out = self.said('complete', already=True, key=self.S.DEFAULT_KEY)[1]   # the one that phones start on is told
             self.assertIn('is set up.\n  Phones work here', out)
             self.assertIn('Why: no room', out)
 
     def test_list_says_which_runtime_does_not_start(self):
         key = 'ios-27.2-24B8117-arm64'
-        for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --key ' + key), ('opt-in', ' · opt-in: --key ' + key)):
+        for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --key 27.2'), ('opt-in', ' · opt-in: --key 27.2')):
             with self.subTest(status=status), patch.dict(self.S.STATUS, {key: status}), patch.dict('os.environ', {'FROSTLINE_OUTPUT': 'human'}):
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(self.S.main(['--list']), 0)
@@ -442,8 +445,10 @@ class R6CustodyRefreshIdentity(unittest.TestCase):
         blc = load('blc_r6', INPUTS / 'base_layer_cache.py')
         bl = load('bl_r6', INPUTS / 'base_layer.py')
         path = INPUTS / 'base_layer.py'
-        writer = blc.custody_modules(bl, path)
-        self.assertEqual(writer[0], blc._module_id(bl, path))
+        with tempfile.TemporaryDirectory() as layer:
+            (Path(layer) / 'receipt.json').write_text('{"runtime_build": "23F77"}')
+            writer = blc.custody_modules(bl, path, layer)
+            self.assertEqual(writer[0], blc._module_id(bl, path, layer))
         self.assertNotEqual(writer[0], blc._sha(path))      # the pins digest is part of the identity
         src = (TOOLS / 'frostline_setup.py').read_text()
         self.assertIn('blc.custody_modules(', src)
@@ -456,9 +461,54 @@ class R7ViewKeyCoversPins(unittest.TestCase):
         args = (INPUTS / 'resource_view.py', {'a': 1}, '/r', 'tree', None, None, '/x/n-1/p')
         k1, d1 = vc.key(*args)
         self.assertIn('view_pins', d1)
-        vc._view_pins = lambda view_source: 'changed'
+        vc._view_pins = lambda view_source, install_args: 'changed'
         k2, _ = vc.key(*args)
         self.assertNotEqual(k1, k2)
+
+
+class KeysTakeTheirOwnRuntimesPins(unittest.TestCase):
+    """A view of 0.6 GB and the check of 727,770 entries are kept under a key that holds the pins they were checked against. The pins of
+    another runtime are none of theirs: a new one for 27.x must not cost every 26.5 machine both."""
+
+    def keys(self, catalog: Path) -> dict:
+        """{build: (the view's key, the base layer's module identity)} with the descriptors in CATALOG"""
+        inputs = catalog.parents[2] / 'runtime/ui-runtime-inputs'
+        vc, blc = load('vc_own', inputs / 'view_cache.py'), load('blc_own', inputs / 'base_layer_cache.py')
+        bl, keys = load('bl_own', inputs / 'base_layer.py'), {}
+        for build in ('23F77', '24B8117'):
+            tree = catalog.parents[2] / build
+            tree.mkdir(exist_ok=True)
+            (tree / 'receipt.json').write_text(json.dumps({'runtime_build': build}))
+            view, _ = vc.key(inputs / 'resource_view.py', {'directory': tree, 'glyph_directory': None, 'digest': 'x'}, '/r', 'tree', None, None, '/x/n-1/p')
+            keys[build] = view, blc._module_id(bl, inputs / 'base_layer.py', tree)
+        return keys
+
+    def test_a_pin_of_one_runtime_changes_no_key_of_another(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            catalog = root / 'canon/stack/runtimes'
+            shutil.copytree(RUNTIMES, catalog, ignore=shutil.ignore_patterns('tests', '__pycache__'))
+            shutil.copytree(INPUTS, root / 'runtime/ui-runtime-inputs', ignore=shutil.ignore_patterns('test_*', '__pycache__'))
+            before = self.keys(catalog)
+            self.assertNotEqual(before['23F77'], before['24B8117'])
+
+            def after(name: str, group: str, field: str) -> list:
+                """which of (26.5's view, 26.5's layer, 27.2's view, 27.2's layer) keep their key when NAME's pins.GROUP.FIELD is another"""
+                file = catalog / (name + '.json')
+                old = file.read_text()
+                d = json.loads(old)
+                value = d['pins'][group].get(field)   # none: 27.2's fingerprint is not pinned yet, and will be
+                d['pins'][group][field] = 'e' * 64
+                text = json.dumps(d)
+                file.write_text(text.replace(value, 'e' * 64) if value else text)   # wherever the descriptor names it
+                now = self.keys(catalog)
+                file.write_text(old)
+                return [a == b for build in ('23F77', '24B8117') for a, b in zip(before[build], now[build], strict=True)]
+            self.assertEqual(after(D272, 'font', 'sha256'), [True, True, False, True])
+            self.assertEqual(after(D272, 'base_layer', 'full_manifest_sha256'), [True, True, False, False])
+            self.assertEqual(after(D272, 'base_layer', 'inventory_sha256'), [True, True, True, False])
+            self.assertEqual(after(D265, 'base_layer', 'inventory_sha256'), [True, False, True, True])
+            self.assertEqual(after(D265, 'additions', 'trampolines_receipt_sha256'), [False, True, True, True])
 
 
 class R8OneRuntimeIdentity(unittest.TestCase):

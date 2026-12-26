@@ -84,8 +84,7 @@ func TestAnAgentsLastRunIsTheOneTheBrokerGives(t *testing.T) {
 		case f == nil && run != c.Want.Run:
 			t.Errorf("%s: read %q, want %q (or %s %q)", c.Case, run, c.Want.Run, c.Want.Error, c.Want.Message)
 		case f != nil:
-			var next string
-			_ = json.Unmarshal(f.Fields["next"], &next)
+			next := f.Step.Said("").Next
 			if string(f.Class) != c.Want.Error || f.Message != c.Want.Message || next != c.Want.Next {
 				t.Errorf("%s: %s %q (next %q), want %s %q (next %q)", c.Case, f.Class, f.Message, next, c.Want.Error, c.Want.Message, c.Want.Next)
 			}

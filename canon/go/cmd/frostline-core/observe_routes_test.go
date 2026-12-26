@@ -46,7 +46,7 @@ func TestObservationErrorsPreserveClasses(t *testing.T) {
 		{&ctrl.RemoteError{Code: "not-found"}, wire.CodeEvidenceUnavailable, 21},
 	}
 	for _, tc := range cases {
-		got := captureFailure(fmt.Errorf("observe: %w", tc.input))
+		got := captureFailure("", fmt.Errorf("observe: %w", tc.input))
 		if got.Code != tc.exit || got.Err == nil || got.Err.Code != tc.code {
 			t.Errorf("%v: got %+v, want %s exit %d", tc.input, got, tc.code, tc.exit)
 		}

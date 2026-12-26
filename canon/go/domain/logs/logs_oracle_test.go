@@ -115,7 +115,7 @@ func TestCompileNamesWhatPythonHasAndRE2DoesNot(t *testing.T) {
 	for pattern, mention := range map[string]string{"foo(?=bar)": "lookahead", "(?<!x)y": "negative lookbehind", `(a)\1`: "backreference", "a(": "not a valid pattern"} {
 		_, err := Compile(pattern)
 		var pe *PatternError
-		if err == nil || !asPattern(err, &pe) || pe == nil || !bytes.Contains([]byte(pe.Message), []byte(mention)) || pe.Next == "" {
+		if err == nil || !asPattern(err, &pe) || pe == nil || !bytes.Contains([]byte(pe.Message), []byte(mention)) || pe.Step.IsZero() {
 			t.Errorf("%q: %v", pattern, err)
 		}
 	}

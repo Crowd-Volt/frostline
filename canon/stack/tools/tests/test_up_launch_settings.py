@@ -89,6 +89,37 @@ class LaunchSettings(unittest.TestCase):
                 got = self.launch(case["words"], case["recipe"])
                 self.assertEqual(got, {k: case[k] for k in got})
 
+    def test_an_ipad_asks_the_build_that_starts_and_not_the_one_with_its_name(
+        self,
+    ) -> None:
+        """A fork or a restart starts its device's own copy, while another app can have the name by now (every Flutter app is a Runner.app)."""
+        copy = Path(self.cfg.state) / "copy"
+        own = copy / "expanded" / self.app.name
+        host = F.CommandHost(vars(F), entry_file=F.CLI_FILE)
+        words = json.dumps(["--device-type", "ipad-a16"])
+
+        def made_for(app: Path, *families: int) -> None:
+            app.mkdir(parents=True, exist_ok=True)
+            of = {"CFBundleIdentifier": app.parent.name, "UIDeviceFamily": [*families]}
+            (app / "Info.plist").write_bytes(plistlib.dumps(of))
+
+        def start() -> None:
+            step = argparse.Namespace(argv=words, app_path=str(self.app))
+            ua = lifecycle._launch_args(host, "up", step)
+            self.assertIsInstance(
+                up_effects.configure_launch(ua, host), up_effects.LaunchIntent
+            )
+
+        with mock.patch.object(F.H, "OWN_COPY", (str(copy), "0" * 64)):
+            made_for(self.app, 1)
+            start()  # the copy is gone: the launch says so where it takes it
+            made_for(own, 1, 2)
+            start()
+            made_for(self.app, 1, 2)
+            made_for(own, 1)
+            with self.assertRaisesRegex(F.Fail, "is made for iPhone only"):
+                start()
+
     def test_the_recipes_profile_beats_the_environments(self) -> None:
         with mock.patch.dict(os.environ, {"FROSTLINE_DEVICE_PROFILE": "warm"}):
             got = self.launch(["--", "Demo"], {"variant": "lean"})

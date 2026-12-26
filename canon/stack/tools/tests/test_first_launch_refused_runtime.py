@@ -90,7 +90,7 @@ class UpOnTheRunnerEndedRoute(unittest.TestCase):
         self.assertEqual(f.kind, "launch-failed")
         self.assertIn(WORDS, f.message)
         self.assertNotIn("RuntimeError", f.message)
-        self.assertIn("frostline down", f.message)
+        self.assertIn("frostline --device d1 down", f.message)
         self.assertEqual(f.extra["step"], "runtime-before")
         self.assertTrue(f.extra["next"].startswith("frostline doctor"), f.extra)
 
@@ -115,7 +115,9 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         app.mkdir()
         (app / "Info.plist").write_bytes(b"")
         ups = [
-            subprocess.CompletedProcess([], 1, json.dumps(answer) + "\n", "")
+            subprocess.CompletedProcess(
+                [], 1, json.dumps(ERR.settled(answer)) + "\n", ""
+            )
             for answer in answers
         ]
         ended = down or subprocess.CompletedProcess([], 0, "", "")
@@ -149,6 +151,37 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
             )
         self.assertEqual(run_up.call_count, len(answers))
         return out["apps"]
+
+    def test_a_row_says_how_long_the_launch_was_waited_for(self) -> None:
+        """14 s until it had answered, of which its own clock knows 9; the stop after it takes 26 s more"""
+        now = [1000.0]
+
+        def launch(*_a: object, **_k: object) -> dict[str, Any]:
+            now[0] += 14
+            return {"ok": True, "boot": {"first_frame": 9.0}}
+
+        def stopped(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+            now[0] += 26
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        with (
+            mock.patch.object(core.time, "time", lambda: now[0]),
+            mock.patch.object(core, "_prewarm_up", side_effect=launch),
+            mock.patch.object(core, "_prewarm_lsd_store", return_value=None),
+            mock.patch.object(core.subprocess, "run", side_effect=stopped),
+            mock.patch.object(core, "read_session", return_value=None),
+            mock.patch.object(core, "_launch_caches", return_value={"custody": "hit"}),
+            mock.patch.object(core, "down_own", return_value=["true"]),
+            mock.patch.object(core, "INSTALLED", new=False),
+            tempfile.TemporaryDirectory() as d,
+        ):
+            (Path(d) / "Info.plist").write_bytes(b"")
+            asked = Namespace(
+                app=[d], shot=None, timeout=60, variant="", cache="later", order="later"
+            )
+            row = core.cmd_prewarm(asked)["apps"][0]
+        took = (row["waited_s"], row["first_frame_s"], row["seconds"])
+        self.assertEqual(took, (14.0, 9.0, 40.0))
 
     def test_the_phone_of_a_person_who_was_first_is_the_check_of_the_kit(self) -> None:
         """An `up` that waited for an update gets in before the update's own first start"""
@@ -208,7 +241,8 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         }
         row = self.row(answer)
         self.assertFalse(row["ok"])
-        self.assertEqual((row["refused"], row["next"]), (WORDS, NEXT))
+        self.assertEqual(row["refused"], WORDS)
+        self.assertEqual({k: row[k] for k in ("next", "hint")}, NEXT.said())
 
     def test_a_row_names_the_kind_and_a_launch_without_an_answer_is_out_of_time(
         self,
@@ -299,7 +333,7 @@ class SetupsFirstLaunchStage(unittest.TestCase):
     def said(self, row: dict[str, Any]) -> tuple[str, str]:
         ui = UI()
         reply = subprocess.CompletedProcess(
-            [], 1, json.dumps({"ok": False, "apps": [row]}) + "\n", ""
+            [], 1, json.dumps(ERR.settled({"ok": False, "apps": [row]})) + "\n", ""
         )
         with (
             self.box() as layer,

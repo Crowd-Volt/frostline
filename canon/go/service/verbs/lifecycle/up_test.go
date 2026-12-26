@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
 	"frostline/ports"
@@ -135,12 +136,12 @@ func TestUpLinesSayTheLifeOfASlowedClock(t *testing.T) {
 	t.Parallel()
 	o := map[string]any{"app": map[string]any{"display": "Settings"}, "boot": map[string]any{"first_frame": 5.0},
 		"lifetime": map[string]any{"time_scale": 6.0, "host_minutes": 240.0, "app_minutes": 40.0}}
-	text := strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n")
+	text := strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI, 0), "\n")
 	if !strings.Contains(text, "Lives       240 host min = 40 app min at --time-scale 6") || !strings.Contains(text, "Settings is on screen") {
 		t.Fatal(text)
 	}
 	o["lifetime"] = map[string]any{"time_scale": 1.0}
-	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n"), "Lives") {
+	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI, 0), "\n"), "Lives") {
 		t.Fatal("a plain clock has no Lives line")
 	}
 }
@@ -193,19 +194,19 @@ func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	m := status.UnicodeMarks
 	busy := cliFail("busy", "Demo is already running on device a1.", map[string]any{
 		"why": "One app runs per device (or in the solo session) at a time.", "next_options": []string{"frostline down", "frostline --device d2 up Demo"},
-		"log": "/var/lib/frostline/runs/r1/launch.log"})
+		"log": "/var/lib/frostline/runs/r1/launch.log", "next": nextstep.Frostline("down").Hint("one of them has to end")})
 	want := []string{m.Fail + " Demo is already running on device a1.", "  One app runs per device (or in the solo session) at a time.", "  Next:  frostline down",
-		"  Or:    frostline --device d2 up Demo", "  Log:   /var/lib/frostline/runs/r1/launch.log"}
-	if got := launchFailureLines(m, busy, "frostline down"); !slices.Equal(got, want) {
+		"  Or:    frostline --device d2 up Demo", "  Hint:  one of them has to end", "  Log:   /var/lib/frostline/runs/r1/launch.log"}
+	if got := launchFailureLines(m, busy); !slices.Equal(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
-	if got := launchFailureLines(m, cliFail("busy", "Another launch.", nil), "frostline devices"); len(got) != 3 || got[1] != "  Another launch is using this box or device." {
+	if got := launchFailureLines(m, cliFail("busy", "Another launch.", nil)); len(got) != 2 || got[1] != "  Another launch is using this box or device." {
 		t.Fatalf("a class's own why: %q", got)
 	}
-	if got := launchFailureLines(m, cliFail("launch-failed", "app exited", nil), "frostline autopsy"); len(got) != 2 {
+	if got := launchFailureLines(m, cliFail("launch-failed", "app exited", nil)); len(got) != 1 {
 		t.Fatalf("a class with no why says none: %q", got)
 	}
-	if got := launchFailureLines(m, cliFail("busy", "Another launch is using this box or device", nil), "x"); len(got) != 2 {
+	if got := launchFailureLines(m, cliFail("busy", "Another launch is using this box or device", nil)); len(got) != 1 {
 		t.Fatalf("a why the message already says is not said twice: %q", got)
 	}
 }
@@ -236,6 +237,13 @@ func TestProgressDrawsOneLineOnATerminalAndSpeaksRarelyOffOne(t *testing.T) {
 	var none *launchProgress
 	none.look(t0, "booting", "") // a call with nowhere to say it
 	none.done()
+	plain.Reset()
+	q.turn(t0.Add(time.Minute), 48*time.Second) // it stood in line until now
+	q.look(t0.Add(61*time.Second), "launching", "")
+	q.look(t0.Add(75*time.Second), "launching", "")
+	if got := plain.String(); !strings.Contains(got, "after 48 s in line; it starts") || !strings.Contains(got, ", 15 s so far") || strings.Count(got, "\n") != 2 {
+		t.Errorf("after a wait in line: %q", got)
+	}
 	if newLaunchProgress(nil, true, "Demo", t0) != nil {
 		t.Fatal("no stderr, no progress")
 	}
@@ -260,9 +268,10 @@ func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
 		catalogSkip   []string
 		specSkip      []string
 	}{
-		// launch and recipe_read_only: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
-		// "-": Say, which no request carries; state and paused: up --state is the core's (upstate.go), never the runtime's launch
-		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused"}, []string{"app_path", "app_build", "secrets", "launch", "recipe_read_only", "-"}},
+		// launch, recipe_read_only, stands_in and started_by: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
+		// "-": Say, which no request carries; state and paused: up --state is the core's (upstate.go), never the runtime's launch;
+		// private: the word of a private device is the core's alone, and the runtime is never told of it (privatedevice.go)
+		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused", "private"}, []string{"app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in", "started_by", "-"}},
 		{schema.RelaunchArgs{}, ports.RelaunchSpec{}, nil, []string{"app_path", "app_build"}},
 	} {
 		want, got := tags(tc.catalog, tc.catalogSkip...), tags(tc.spec, tc.specSkip...)

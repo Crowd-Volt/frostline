@@ -310,8 +310,8 @@ type fakeBrowser struct {
 }
 
 func (b *fakeBrowser) Provided(context.Context) (bool, bool) { return b.provided, b.known }
-func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string) (string, *BrowserRefusal) {
-	b.switched = append(b.switched, sid)
+func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, session *ports.URLSession) (string, *BrowserRefusal) {
+	b.switched = append(b.switched, session.ID)
 	b.lineage = append(b.lineage, service.ContinuedOf(ctx).Sessions)
 	return b.next, b.refusal
 }
@@ -501,7 +501,7 @@ func TestNetProbeReachesATailnetMachineOnlyOnTheAdministratorsLine(t *testing.T)
 	device.observed[origin] = true
 	rig := newRig(device)
 	refused := rig.serve(t, "net", `{"action":"probe","url":"`+origin+`/health"}`)
-	if refused.flag("ok") || !strings.Contains(refused.str("next"), "add the line "+origin+" to /etc/frostline/probe-origins") || len(device.asked) != 0 {
+	if refused.flag("ok") || !strings.Contains(refused.str("hint"), "add the line "+origin+" to /etc/frostline/probe-origins") || len(device.asked) != 0 {
 		t.Fatalf("without the line: %s", refused.stdout)
 	}
 	rig.facts.admin = map[string]struct{}{origin: {}}
@@ -535,7 +535,7 @@ func TestNetProbeMapsTheDevicesAnswers(t *testing.T) {
 	device := probeDevice()
 	device.answers["net-probe-origin-v1"] = `{"status":"refused"}`
 	got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test"}`)
-	if !strings.Contains(got.str("next"), "add the line https://api.example.test to /etc/frostline/probe-origins") || !strings.Contains(got.str("next"), "100.100.100.0/24") {
+	if !strings.Contains(got.str("hint"), "add the line https://api.example.test to /etc/frostline/probe-origins") || !strings.Contains(got.str("hint"), "100.100.100.0/24") {
 		t.Fatalf("next: %s", got.stdout)
 	}
 }
@@ -633,6 +633,47 @@ func TestOpenURLDeliversToTheAppAndAnswersWithTheFrameThatFollowed(t *testing.T)
 	}
 }
 
+// The system switches to the app that opens a link: a link after `device home` lands on a screen somebody sees.
+func TestOpenURLBringsTheAppToTheFront(t *testing.T) {
+	t.Parallel()
+	home := func() *fakeDevice {
+		device := appDevice()
+		device.png, device.hold = shot(t), ports.SceneHome
+		device.answers["window-context"] = `{"status":"ok","context":3939755087}`
+		device.presented = []ports.Presented{{Count: 5}, {Count: 6}, {Count: 6}, {Count: 8}} // around the return, then around the link
+		return device
+	}
+	device := home()
+	got := newRig(device).serve(t, "device open-url", `{"url":"toy://fixture/list"}`)
+	if !got.flag("ok") || !got.flag("foreground") || !slices.Equal(device.scenes, []bool{true}) || !slices.Equal(device.retargeted, []uint32{3939755087}) ||
+		!slices.Equal(device.asked, []string{"window-context ", "open-url toy://fixture/list"}) || !strings.Contains(string(got.body["frame"]), `"present_count":8`) {
+		t.Fatalf("%s: scenes %v, asked %v, retargeted %v", got.stdout, device.scenes, device.asked, device.retargeted)
+	}
+	device = home() // a link the app does not take moves nothing
+	if got = newRig(device).serve(t, "device open-url", `{"url":"other://x"}`); got.flag("ok") || len(device.scenes) != 0 {
+		t.Fatalf("%s: scenes %v", got.stdout, device.scenes)
+	}
+	device = home() // the display host refuses: the link is not sent behind the home screen
+	device.errno = 11
+	if got = newRig(device).serve(t, "device open-url", `{"url":"toy://x"}`); got.flag("ok") || string(got.body["delivered"]) != "false" || len(device.asked) != 0 {
+		t.Fatalf("%s: asked %v", got.stdout, device.asked)
+	}
+	device = universalDevice(t) // a universal link goes the same way
+	device.hold = ports.SceneHome
+	device.answers["window-context"] = `{"status":"ok","context":3939755087}`
+	if got = newRig(device).serve(t, "device open-url", `{"url":"https://example.test/a"}`); !got.flag("ok") || !got.flag("universal_link") || !got.flag("foreground") ||
+		!slices.Equal(device.scenes, []bool{true}) || len(device.activities) != 1 {
+		t.Fatalf("%s: scenes %v, activities %v", got.stdout, device.scenes, device.activities)
+	}
+	for _, hold := range []ports.SceneHold{ports.SceneShown, ports.SceneLocked} {
+		device = home()
+		device.hold = hold
+		if got = newRig(device).serve(t, "device open-url", `{"url":"toy://x"}`); !got.flag("ok") || got.flag("foreground") || len(device.scenes) != 0 {
+			t.Fatalf("hold %v: %s: scenes %v", hold, got.stdout, device.scenes)
+		}
+	}
+}
+
 func TestOpenURLRefusesWhatTheAppDoesNotTakeBeforeSendingAnything(t *testing.T) {
 	t.Parallel()
 	for url, want := range map[string]string{"other://x": "does not register", "nothing": "scheme and no literal whitespace", "toy:": "scheme and no literal whitespace",
@@ -655,9 +696,9 @@ func mustJSON(v any) json.RawMessage { out, _ := json.Marshal(v); return out }
 func TestOpenURLADeclinedOrUnacknowledgedURLIsNotADelivery(t *testing.T) {
 	t.Parallel()
 	for answer, c := range map[string]struct{ message, delivered, next string }{
-		`{"status":"ok","delivered":false}`: {"UIKit declined the URL.", "false", "frostline status"},
-		`{"status":"ok"}`:                   {"did not acknowledge", "null", "typed URL delivery"},
-		`{"status":"error"}`:                {"did not acknowledge", "null", "typed URL delivery"},
+		`{"status":"ok","delivered":false}`: {"UIKit declined the URL.", "false", "frostline --device d1 status"},
+		`{"status":"ok"}`:                   {"did not acknowledge", "null", "frostline version"},
+		`{"status":"error"}`:                {"did not acknowledge", "null", "frostline version"},
 	} {
 		device := appDevice()
 		device.answers["open-url"] = answer
@@ -681,7 +722,7 @@ func TestOpenURLAnAcceptedURLWithNoFrameIsASuccessUnlessTheAppDied(t *testing.T)
 	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
 	rig := newRig(device)
 	got := rig.serve(t, "device open-url", `{"url":"toy://x","wait":"0.5"}`)
-	if !got.flag("ok") || string(got.body["frame"]) != "null" || !strings.Contains(got.str("next"), "frostline expect --visible LABEL") {
+	if !got.flag("ok") || string(got.body["frame"]) != "null" || got.str("next") != "frostline --device d1 look --out frostline-screen.png" {
 		t.Fatalf("no new frame: %s", got.stdout)
 	}
 	if waited := rig.clock.now.Sub(time.Unix(1000, 0)); waited < 500*time.Millisecond {
@@ -749,7 +790,7 @@ func TestOpenURLChecksWaitBeforeItOpensAnything(t *testing.T) {
 func TestOpenURLAWebLinkStaysInASafariWebKitAndReloadsWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	device := appDevice()
-	device.session = ports.URLSession{ID: "s1", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}}
+	device.session = ports.URLSession{ID: "s1", BundleID: safariBundle, WebPages: true, Schemes: []string{}}
 	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
 	device.png = shot(t)
 	rig := newRig(device)
@@ -762,11 +803,34 @@ func TestOpenURLAWebLinkStaysInASafariWebKitAndReloadsWithoutWaiting(t *testing.
 	}
 }
 
+// A Safari that cannot load a page (`up safari --variant nowebkit`, or one that an older Frostline started) is started anew for a link.
+func TestOpenURLAWebLinkStartsASafariThatLoadsNoPagesAnew(t *testing.T) {
+	t.Parallel()
+	blank := appDevice()
+	blank.session = ports.URLSession{ID: "s1", BundleID: safariBundle, Schemes: []string{}}
+	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, WebPages: true, Schemes: []string{}},
+		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
+	rig := newRig(blank)
+	rig.second, rig.browser.next = safari, "s2"
+	got := rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`)
+	if !got.flag("ok") || !slices.Equal(rig.browser.switched, []string{"s1"}) || len(blank.asked) != 0 || !slices.Equal(safari.asked, []string{"open-url https://example.test/page"}) {
+		t.Fatalf("answer %s (switched %v, before %v, after %v)", got.stdout, rig.browser.switched, blank.asked, safari.asked)
+	}
+	// another app that has a web view is no browser: the link goes to Safari
+	toy := appDevice()
+	toy.session.WebPages = true
+	rig = newRig(toy)
+	rig.second, rig.browser.next = safari, "s2"
+	if got = rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`); !got.flag("ok") || len(rig.browser.switched) != 1 {
+		t.Fatalf("an app with a web view: %s (switched %v)", got.stdout, rig.browser.switched)
+	}
+}
+
 func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 	t.Parallel()
 	toy := appDevice()
 	toy.session.Lineage = []string{"s0"} // a relaunch's launch: it took s0's place
-	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}},
+	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, WebPages: true, Schemes: []string{}},
 		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
 	rig := newRig(toy)
 	rig.second, rig.browser.next = safari, "s2"

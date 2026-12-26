@@ -260,7 +260,7 @@ func TestARealDotDotBundleIDIsFiled(t *testing.T) {
 
 func TestAFolderWithNoInfoPlistHoldsNoApp(t *testing.T) {
 	_, err := stage(t, testStore(t), tarOf(t, []entry{{name: "Demo", body: "x"}}), "Demo.app")
-	if e := refusal(t, err); e.Class != "usage" || e.What != "No .app inside Demo.app." || e.Next != "frostline app add path/to/MyApp.app" {
+	if e := refusal(t, err); e.Class != "usage" || e.What != "No .app inside Demo.app." || e.Why != "It needs an iOS simulator build (a folder ending in .app)." || !e.Step.IsZero() {
 		t.Fatalf("got %+v", e)
 	}
 }
@@ -293,9 +293,19 @@ func TestAMachOLongerThanItsSignatureIsRefused(t *testing.T) {
 			}
 			continue
 		}
-		if e := refusal(t, err); e.What != want || !strings.Contains(e.Next, "stat -c %s Demo") {
+		if e := refusal(t, err); e.What != want || !strings.Contains(e.Step.Said("").Hint, "stat -c %s Demo)") {
 			t.Fatalf("got %+v", e)
 		}
+	}
+	app := []entry{{name: "Info.plist", body: plistXML}, {name: "Demo", body: string(macho(0)), mode: 0o755}, {name: "Plug In", body: string(macho(7)), mode: 0o755}}
+	st, err := stage(t, s, tarOf(t, app), "Demo.app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Install(st, &ports.AppPlan{Alias: ptr("sig2")})
+	_ = st.Close()
+	if e := refusal(t, err); !strings.Contains(e.Step.Said("").Hint, "stat -c %s 'Plug In')") {
+		t.Fatalf("got %+v", e)
 	}
 }
 
@@ -599,5 +609,5 @@ func testStore(t *testing.T) Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = book.Close() })
-	return Store{State: t.TempDir(), Book: book}
+	return Store{State: t.TempDir(), Book: book, holds: &holds{wanted: map[string]int{}}}
 }

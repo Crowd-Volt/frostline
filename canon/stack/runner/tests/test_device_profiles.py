@@ -1,6 +1,7 @@
 """device-sizes step 1: the device profiles (canon/stack/devices), run.py's profile loader, environment and generated
 capabilities record, and launch.py's devicetype resolution. Host-only; nothing is launched."""
 import copy
+import hashlib
 import importlib.util
 import json
 import plistlib
@@ -51,7 +52,7 @@ BASE17 = {'capabilities': {
 
 class Profiles(unittest.TestCase):
     def test_the_five_sizes_load_and_match_the_mac(self):
-        ios26 = [p.stem for p in DEVICES.glob('*.json') if 'requires_runtime' not in json.loads(p.read_text())]
+        ios26 = [p.stem for p in DEVICES.glob('iphone-*.json') if 'requires_runtime' not in json.loads(p.read_text())]
         self.assertEqual(sorted(ios26), sorted(MAC))
         for pid, (pts, top, bottom, bar, corner, model, subtype, msc) in MAC.items():
             d = dp.load(DEVICES / (pid + '.json'))
@@ -129,6 +130,84 @@ class DualPanel(unittest.TestCase):
                              [d['screen'][k] for k in ('points', 'scale', 'pixels')])
             self.assertRegex(d['requires_runtime']['min_version'], r'^[0-9]+\.[0-9]+$')
             self.assertTrue(all(isinstance(k, str) and k for k in d['unmeasured']))
+
+
+class IPad(unittest.TestCase):
+    """The iPad (A16): 1640 x 2360 px at 264 ppi (Apple's specifications), 820 x 1180 pt at 2x, no sensor housing."""
+    pad = dp.load(DEVICES / 'ipad-a16.json')
+
+    def test_the_screen_is_apples_and_twice_the_points(self):
+        self.assertEqual((self.pad['screen']['points'], self.pad['screen']['scale'], self.pad['screen']['pixels']),
+                         ([820, 1180], 2, [1640, 2360]))
+        self.assertEqual(self.pad['identity']['artwork_subtype'], 2360)
+        self.assertFalse(self.pad['default'])
+
+    def test_every_process_hears_pad_and_no_island(self):
+        e = dp.env(self.pad)
+        self.assertEqual((e['FROSTLINE_SCREEN_PT'], e['FROSTLINE_SCREEN_IDIOM']), ('820,1180', 'pad'))
+        self.assertNotIn('FROSTLINE_SCREEN_ISLAND', e)
+
+    def test_the_runner_takes_the_ipads_pictures_and_an_edge_without_a_housing(self):
+        self.assertEqual((dp.asset_suffix(self.pad), dp.display_edge(self.pad)), ('ipad', '2360'))
+        runner = (REPO / 'runtime/app-runner/run.py').read_text()
+        self.assertEqual(runner.count('SIMULATOR_LEGACY_ASSET_SUFFIX=profiles.asset_suffix(device_profile)'), 1)
+        self.assertEqual(runner.count("env['FROSTLINE_UIS_DISPLAY_EDGE'] = profiles.display_edge(device_profile)"), 1)
+
+    def test_the_record_is_an_ipads_with_nothing_left_of_the_phone(self):
+        base = plistlib.loads((HERE.parents[1] / 'capabilities/iphone-17.capabilities.plist').read_bytes())
+        c = dp.capabilities(base, self.pad)['capabilities']
+        self.assertEqual((c['idiom'], c['ipad'], c['ArtworkTraits']['ArtworkDeviceIdiom'], c['device-name']), ('pad', True, 'pad', 'iPad Simulator'))
+        self.assertEqual((c['telephony'], c['sms'], c['contains-cellular-radio'], c['DeviceSupportsDynamicIsland']), (False,) * 4)
+        for phone_only in ('IsLargeFormatPhone', 'cellular-data', 'MainScreenClass'):
+            self.assertNotIn(phone_only, c)
+        self.assertEqual(c['ScreenDimensionsCapability'], {'main-screen-class': 23, 'main-screen-height': 1180, 'main-screen-orientation': 0.0,
+                                                           'main-screen-pitch': 132, 'main-screen-scale': 1.0, 'main-screen-width': 820})
+        self.assertNotIn('iPhone', json.dumps(c))
+
+    def test_half_an_ipad_is_refused(self):
+        good = json.loads((DEVICES / 'ipad-a16.json').read_text())
+        phone = json.loads((DEVICES / 'iphone-16.json').read_text())
+        bad = [('idiom', dict(good, idiom='tv')), ('capabilities', {k: v for k, v in good.items() if k != 'capabilities'}),
+               ('chrome.island_exclusion_rect', dict(good, chrome=dict(good['chrome'], island_exclusion_rect=[300, 11, 125, 36]))),
+               ('identity.model_identifier', dict(good, identity=dict(good['identity'], model_identifier='iPhone17,3'))),
+               ('identity.model_identifier', dict(phone, identity=dict(phone['identity'], model_identifier='iPad15,7')))]
+        with tempfile.TemporaryDirectory() as t:
+            for why, d in bad:
+                (Path(t) / 'p.json').write_text(json.dumps(d))
+                with self.assertRaises(ValueError, msg=why) as cm:
+                    dp.load(Path(t) / 'p.json')
+                self.assertEqual(str(cm.exception), why)
+
+
+class PhonesStayAsTheyWere(unittest.TestCase):
+    """What is made of a phone's description, byte for byte, as before the first iPad (sha256 of env and record, taken on 491f0c6d with
+    the record below, so that a new answer in the real one does not touch this test)."""
+    RECORD = {'capabilities': {'ScreenDimensionsCapability': {'main-screen-width': 402, 'main-screen-height': 874, 'main-screen-scale': 1,
+                                                        'main-screen-pitch': 153},
+                              'ArtworkTraits': {'ArtworkDeviceIdiom': 'phone', 'ArtworkDeviceSubType': 2622}, 'telephony': True, 'idiom': 'phone'}}
+    BEFORE = {'iphone-16-plus': 'b45d88d32e6fb553',
+              'iphone-16': '0b0051103e36b078',
+              'iphone-17-pro-max': '9492e08ebeb33a0b',
+              'iphone-17': '0d106079658020cf',
+              'iphone-air': '143cda59328e2b4d',
+              'iphone-duo-closed': 'ac021ad1b3fc09e3',
+              'iphone-duo': '61f80f715ac5cbfe'}
+
+    def test_not_a_byte_of_an_iphone_changes(self):
+        now = {}
+        for p in sorted(DEVICES.glob('iphone-*.json')):
+            d = dp.load(p)
+            given = json.dumps(dp.env(d)).encode() + plistlib.dumps(dp.capabilities(copy.deepcopy(self.RECORD), d), fmt=plistlib.FMT_XML, sort_keys=True)
+            now[p.stem] = hashlib.sha256(given).hexdigest()[:16]
+        self.assertEqual(now, self.BEFORE)
+
+    def test_a_phones_pictures_and_edge_are_the_ones_of_before(self):
+        self.assertEqual((dp.asset_suffix(None), dp.display_edge(None)), ('iphone', '2622,138.33,14,125.34,36.67'))
+        for p in sorted(DEVICES.glob('iphone-*.json')):
+            d = dp.load(p)
+            rect = d['chrome']['island_exclusion_rect']
+            self.assertEqual((dp.asset_suffix(d), dp.display_edge(d)),
+                             ('iphone', '%d,%g,%g,%g,%g' % (d['identity']['artwork_subtype'], *rect)), p.stem)
 
 
 def _runtime(root, version):

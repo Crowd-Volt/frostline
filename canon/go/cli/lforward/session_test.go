@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -334,6 +335,29 @@ func TestAStartTheBoxEndsIsReportedWithItsReason(t *testing.T) {
 	}
 }
 
+// A box end that a rule refuses (a private device without its key) says so and what to do, and the command ends as each other refused one.
+func TestAForwardThatARuleRefusesSaysWhyAndWhatToDo(t *testing.T) {
+	for _, row := range []struct {
+		bye, kind, next string
+		code            int
+	}{
+		{`{"error":"permission","message":"device d is private: only a call with its key reaches it","hint":"give the key's file"}`, notAllowed, "give the key's file", 2},
+		{`{"error":"usage","message":"a port is 1-65535"}`, "no-forward", "", 1},
+	} {
+		store, spec := Store{Root: privateRoot(t)}, Spec{ID: "8081", Port: 8081, To: "localhost:8081"}
+		serve := newFakeServe(func(int) (*fakeChan, error) { return newFakeChan(""), nil })
+		daemon := NewDaemon(&Config{Dial: serve.Dial, Store: store, Context: "c", Device: "d", Spec: spec, Timing: fastTiming()})
+		_, fail := Start(t.Context(), store, "c", "d", spec, launcher(func() {
+			go func() { _ = serve.channel(t).box.Send(FrameBye, 0, []byte(row.bye)) }()
+			daemon.Run(t.Context())
+			time.Sleep(time.Second)
+		}), wait)
+		if fail == nil || fail.Kind != row.kind || fail.Said("d").Hint != row.next || fail.Said("d").Next != "" || fail.Code != row.code || !strings.Contains(row.bye, fail.Message) {
+			t.Fatalf("%s: %+v", row.bye, fail)
+		}
+	}
+}
+
 func TestDialingAnUnreachableTargetFailsOneConnectionNotTheForward(t *testing.T) {
 	ln := listen(t)
 	dead := ln.Addr().String()
@@ -348,5 +372,18 @@ func TestDialingAnUnreachableTargetFailsOneConnectionNotTheForward(t *testing.T)
 	st := h.state(t, func(s *State) bool { return s.TargetHealth == "unreachable" })
 	if Health(&st) != "listening" {
 		t.Fatalf("health %q", Health(&st))
+	}
+}
+
+// The note of a forward that did not start names the phone of its call.
+func TestAStartsErrorNoteNamesThePhoneOfTheCall(t *testing.T) {
+	d := NewDaemon(&Config{Store: Store{Root: t.TempDir()}, Context: "c", Device: "d1", Spec: Spec{Port: 8081}})
+	if err := os.MkdirAll(filepath.Dir(d.statePath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.writeErr("exists", "port 8081 is already forwarded", endForward("c", 8081))
+	data, err := readPrivate(strings.TrimSuffix(d.statePath(), ".json") + ".err")
+	if err != nil || !strings.Contains(string(data), `"next":"frostline --device d1 --context c `) {
+		t.Fatalf("error note %q, %v", data, err)
 	}
 }

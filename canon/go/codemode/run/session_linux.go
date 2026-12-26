@@ -74,7 +74,7 @@ func Pump(ctx context.Context, w *Worker, boot *Boot, broker Answerer) Pumped {
 		if crash != "" {
 			return Pumped{Internal: crash}
 		}
-		if err := writeFrame(conn, reply, maxReply); err != nil {
+		if err := writeFrame(conn, orderedReply(reply, replyLevels), maxReply); err != nil {
 			if strings.Contains(err.Error(), "exceeds byte limit") {
 				return Pumped{Protocol: true}
 			}

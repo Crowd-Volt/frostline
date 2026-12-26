@@ -29,6 +29,7 @@ probes=(
     run_libkqueue_signal_enable_test.sh
     run_libkqueue_listen_registry_test.sh
     run_dup2_kqueue_test.sh
+    run_workloop_kick_pipe_test.sh
     run_rpc_retry_controllen_test.sh
     run_semaphore_restart_test.sh
     run_rpc_sender_test.sh
@@ -59,6 +60,7 @@ probes=(
     run_mig_object_guard_test.py
     run_proc_peer_stat_test.sh
     run_tpidrro_cached_reprotect_test.sh
+    run_tpidrro_file_uuid_test.sh
     run_dserver_fatal_altstack_test.sh
     run_fork_wait_dead_parent_test.sh
     run_dserver_kernel_sync_test.sh

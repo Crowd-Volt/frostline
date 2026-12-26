@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,8 @@ import (
 	"frostline/cli/frontargs"
 	"frostline/cli/lookcompare"
 	"frostline/cli/lookdiff"
+	"frostline/domain/domaintest"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -65,7 +68,7 @@ type outcome struct {
 	reply          struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
-		Next    string `json:"next"`
+		nextstep.Said
 		Cmd     string `json:"cmd"`
 		Compare struct {
 			Diff      *string            `json:"diff"`
@@ -103,7 +106,7 @@ func run(t *testing.T, f *fake, jsonMode bool, argv ...string) *outcome {
 	var stdout, stderr bytes.Buffer
 	got := &outcome{}
 	got.code = lookcompare.Run(t.Context(), parsed.Args, &lookcompare.Front{
-		JSON: jsonMode, Stdout: &stdout, Stderr: &stderr, Home: t.TempDir(),
+		JSON: jsonMode, Stdout: &stdout, Stderr: &stderr, Home: t.TempDir(), Device: "d1",
 		Look: func(_ context.Context, args schema.RawArgs, out, notes io.Writer) int {
 			plain := map[string]any{}
 			data, _ := json.Marshal(args)
@@ -117,8 +120,8 @@ func run(t *testing.T, f *fake, jsonMode bool, argv ...string) *outcome {
 			_, _ = notes.Write(answer.err)
 			return answer.code
 		},
-		Refuse: func(kind, message, next string, code int) int {
-			line, _ := json.Marshal(map[string]any{"ok": false, "cmd": "look", "error": kind, "message": message, "next": next, "exit": code})
+		Refuse: func(kind, message string, next nextstep.Said, code int) int {
+			line, _ := json.Marshal(map[string]any{"ok": false, "cmd": "look", "error": kind, "message": message, "next": next.Next, "hint": next.Hint, "or": next.Or, "exit": code})
 			stdout.Write(append(line, '\n'))
 			return code
 		},
@@ -159,7 +162,7 @@ func fails(t *testing.T, got *outcome) {
 
 func refused(t *testing.T, got *outcome, words ...string) {
 	t.Helper()
-	if got.code != 2 || got.reply.OK || got.reply.Error != "usage" || got.reply.Next == "" {
+	if got.code != 2 || got.reply.OK || got.reply.Error != "usage" || got.reply.IsZero() {
 		t.Fatalf("want a usage refusal, got exit %d: %s", got.code, got.stdout)
 	}
 	for _, word := range words {
@@ -215,7 +218,7 @@ func TestOnePixelFailsAnExactCompare(t *testing.T) {
 	if len(c.Regions) != 1 || c.Regions[0].X != 400 || c.Regions[0].Y != 864 || c.Regions[0].W != 2 || c.Regions[0].H != 10 {
 		t.Fatalf("regions %+v", c.Regions)
 	}
-	if !strings.Contains(got.reply.Next, "--diff-out") || !strings.Contains(got.reply.Next, "frostline look --out") {
+	if !strings.Contains(got.reply.Next, "--diff-out") || len(got.reply.Or) != 1 || !strings.HasPrefix(got.reply.Or[0], "frostline --device d1 look --out ") {
 		t.Errorf("next %q", got.reply.Next)
 	}
 }
@@ -348,6 +351,7 @@ func TestLabelMaskTakesOneControlMadeOfTwoButtons(t *testing.T) {
 
 // A mask is rounded outward to the pixels of the compared picture, not to whole points first.
 func TestNativeMaskHidesOnlyThePixelsItNames(t *testing.T) {
+	domaintest.NoneStarted(t)
 	path := baseline(t, blank(1206, 2622))
 	mask := []string{"--compare", path, "--mask", "20.9,200,0.2,0.2"} // native columns 62 and 63, row 600
 	passes(t, run(t, showing(blank(1206, 2622).set(62, 600, rgb{0, 0, 0}).set(63, 600, rgb{0, 0, 0})), true, mask...))
@@ -389,6 +393,7 @@ func TestLabelMaskRefusals(t *testing.T) {
 
 // Every device the product has can be compared, in points and native, upright and on its side, and its masks reach its own edges.
 func TestEveryDeviceCompares(t *testing.T) {
+	domaintest.NoneStarted(t)
 	for _, s := range schema.Screens {
 		for _, k := range []int{1, s.Scale} {
 			for _, side := range []bool{false, true} {
@@ -407,7 +412,7 @@ func TestEveryDeviceCompares(t *testing.T) {
 					passes(t, run(t, corner, true, "--compare", path, "--mask", mask))
 				}
 				top := showing(blank(w*k, h*k).set(w*k-1, (s.StatusBar+5)*k-1, rgb{0, 0, 0}))
-				if side {
+				if side && !s.Pad {
 					refused(t, run(t, top, true, "--compare", path, "--mask", "status-bar"), "shows no status bar")
 					continue
 				}
@@ -445,8 +450,8 @@ func TestNativeScale(t *testing.T) {
 	if f.asked[0]["scale"] != "native" {
 		t.Fatalf("asked %v", f.asked)
 	}
-	if !strings.Contains(got.reply.Next, "--scale native") {
-		t.Errorf("next %q does not say how to save a native baseline", got.reply.Next)
+	if len(got.reply.Or) != 1 || !strings.Contains(got.reply.Or[0], "--scale native") {
+		t.Errorf("or %q does not say how to save a native baseline", got.reply.Or)
 	}
 	got = run(t, showing(changed), true, "--compare", path, "--mask", "20,200,10,5")
 	passes(t, got)
@@ -474,8 +479,8 @@ func TestDiffImage(t *testing.T) {
 	changed := points().set(100, 300, rgb{0, 0, 0}).set(200, 500, rgb{103, 100, 100}).set(5, 5, rgb{0, 0, 0})
 	got := run(t, showing(changed), true, "--compare", path, "--tolerance", "3", "--mask", "status-bar", "--diff-out", out)
 	fails(t, got)
-	if got.reply.Compare.Diff == nil || *got.reply.Compare.Diff != out || !strings.Contains(got.reply.Next, out) {
-		t.Fatalf("diff %v, next %q", got.reply.Compare.Diff, got.reply.Next)
+	if got.reply.Compare.Diff == nil || *got.reply.Compare.Diff != out || !strings.Contains(got.reply.Hint, out) {
+		t.Fatalf("diff %v, hint %q", got.reply.Compare.Diff, got.reply.Hint)
 	}
 	image := decode(t, out)
 	if image.W != 402 || image.H != 874 {
@@ -571,8 +576,8 @@ func TestUnreadableBaseline(t *testing.T) {
 		}
 		got := run(t, showing(points()), true, "--compare", path)
 		refused(t, got, "cannot be read")
-		if !strings.Contains(got.reply.Next, "frostline look --out") {
-			t.Errorf("next %q", got.reply.Next)
+		if got.reply.IsZero() {
+			t.Errorf("no way on: %s", got.stdout)
 		}
 	}
 }
@@ -602,7 +607,7 @@ func TestHumanLines(t *testing.T) {
 	}
 	changed := points().run(0, 100, 402, 6465, rgb{0, 0, 0}) // 1.84 %
 	got = run(t, showing(changed), false, "--compare", path, "--threshold", "0.5")
-	if got.code != 1 || !strings.HasPrefix(got.stderr, "✗ 1.84% of pixels differ (threshold 0.5%)\n  Next:  ") {
+	if got.code != 1 || !strings.HasPrefix(got.stderr, "✗ 1.84% of pixels differ (threshold 0.5%)\n  Next:  frostline --device d1 look --compare ") {
 		t.Fatalf("exit %d: %q", got.code, got.stderr)
 	}
 	out := filepath.Join(t.TempDir(), "d.png")
@@ -620,8 +625,14 @@ func TestNextQuotesAPathWithASpace(t *testing.T) {
 	}
 	got := run(t, showing(points().set(0, 0, rgb{0, 0, 0})), true, "--compare", path)
 	fails(t, got)
-	if !strings.Contains(got.reply.Next, "frostline look --out '"+path+"'") {
-		t.Errorf("next %q", got.reply.Next)
+	if !strings.Contains(got.reply.Next, " --compare '"+path+"' ") || !slices.Equal(got.reply.Or, []string{"frostline --device d1 look --out '" + path + "'"}) {
+		t.Errorf("next %q or %q", got.reply.Next, got.reply.Or)
+	}
+	out := filepath.Join(t.TempDir(), "my diff.png")
+	got = run(t, showing(points().set(0, 0, rgb{0, 0, 0})), true, "--compare", path, "--diff-out", out)
+	fails(t, got)
+	if !strings.HasPrefix(got.reply.Hint, "see what changed in "+out+";") {
+		t.Errorf("hint %q", got.reply.Hint)
 	}
 }
 
@@ -640,7 +651,22 @@ func TestOversizeBaseline(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused(t, run(t, showing(points()), true, "--compare", path), "above 8 MiB")
+	refused(t, run(t, showing(points()), true, "--compare", path), fmt.Sprintf("above %d MiB", lookdiff.MaxPNGBytes>>20))
+}
+
+// The heaviest picture there is, pure noise with alpha on the largest screen, compares: no picture that `look --out` saves is heavier.
+func TestTheHeaviestFrameCompares(t *testing.T) {
+	for _, s := range schema.Screens {
+		if s.Width*s.Height*s.Scale*s.Scale != schema.MostPixels() {
+			continue
+		}
+		noise := blank(s.Width*s.Scale, s.Height*s.Scale)
+		_, _ = rand.NewChaCha8([32]byte{1}).Read(noise.pix)
+		if n := len(noise.png()); n > lookdiff.MaxPNGBytes || n < len(noise.pix) {
+			t.Fatalf("%s: a file of %d bytes, the limit is %d", s.ID, n, lookdiff.MaxPNGBytes)
+		}
+		passes(t, run(t, showing(noise), true, "--compare", baseline(t, noise)))
+	}
 }
 
 func TestInterruptedLookSaysNothing(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 	"frostline/render"
 )
@@ -82,22 +83,22 @@ func Connect(ctx context.Context, in *ConnectInput) (Connected, error) {
 	if err != nil {
 		return Connected{}, usage(err.Error())
 	}
-	sshLine := "ssh " + strings.Join(link.Words(), " ")
+	onBox := func(words ...string) nextstep.Step { return nextstep.Program("ssh", append(link.Words(), words...)...) }
 	if err = box.Master(ctx); err != nil {
-		return Connected{}, &Failure{Kind: render.ClientUnreachable, Message: err.Error(), Next: sshLine + "   (it must log you in)", Code: 1}
+		return Connected{}, &Failure{Kind: render.ClientUnreachable, Message: err.Error(), Next: onBox("true").Hint("ssh must log you in by itself"), Code: 1}
 	}
 	out, err := box.Run(ctx, "_connect", "grant", "--json")
 	if err != nil {
-		return Connected{}, &Failure{Kind: render.ClientPermission, Message: err.Error(), Next: sshLine + " frostline doctor", Code: 1}
+		return Connected{}, &Failure{Kind: render.ClientPermission, Message: err.Error(), Next: onBox("frostline", "doctor"), Code: 1}
 	}
 	answer, where, err := ParseAnswer(out)
 	if err != nil {
-		return Connected{}, &Failure{Kind: render.ClientUsage, Message: err.Error(), Next: sshLine + " frostline version", Code: 1}
+		return Connected{}, &Failure{Kind: render.ClientUsage, Message: err.Error(), Next: onBox("frostline", "version"), Code: 1}
 	}
 	inv, err := ParseInvite(answer.Invite)
 	if err != nil || inv.Pin != where.Pin || inv.Port != int(where.Addr.Port()) || inv.Host != where.Addr.Addr().String() {
 		return Connected{}, &Failure{Kind: render.ClientUsage, Message: "the box's answer does not hold together (its invite names another address or key)",
-			Next: sshLine + " frostline doctor", Code: 1}
+			Next: onBox("frostline", "doctor"), Code: 1}
 	}
 	c := &Context{Name: name, Device: device, SSH: &link}
 	done, err := redeem(ctx, in.Say, store, c, inv, in.Build, in.Installer)
@@ -121,7 +122,7 @@ func Connect(ctx context.Context, in *ConnectInput) (Connected, error) {
 func (f *Failure) Error() string { return f.Message }
 
 func usage(message string) *Failure {
-	return &Failure{Kind: render.ClientUsage, Message: message, Next: SSHUsage, Code: 2}
+	return &Failure{Kind: render.ClientUsage, Message: message, Next: nextstep.Help("connect"), Code: 2}
 }
 
 // redeem logs in with the invite, and tries again while a box that is still starting refuses it as unavailable: the invite is

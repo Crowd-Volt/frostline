@@ -4,6 +4,7 @@ package run
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,32 @@ func TestWebGLRestartReachesTheScript(t *testing.T) {
 	if out["replaced"] != "device" || out["why"] != "WebGL" || out["restarted"] != true || out["session"] != "s2" || out["webgl_note"] != webglNote ||
 		!reflect.DeepEqual(out["webgl"], map[string]any{"on": true, "by": "learned"}) {
 		t.Fatalf("relaunch reply %v", out)
+	}
+}
+
+// An agent adds a new build and calls d.up() while its device still runs the one before: `already: true` alone looks like the new one.
+func TestAnOlderBuildOnTheDeviceReachesTheScript(t *testing.T) {
+	const older = "d1 runs build aaaaaaaaaaaa of My App, and bbbbbbbbbbbb is filed now; to start that one: d.down(), then this up again"
+	build := map[string]any{"runs": strings.Repeat("a", 64), "filed": strings.Repeat("b", 64), "same": false}
+	reply := map[string]any{"ok": true, "already": true, "newer_build": older,
+		"build": map[string]any{"runs": build["runs"], "filed": build["filed"], "same": false, "path": "/s/x"}}
+	if out := deviceReply("up", reply); out["newer_build"] != older || out["already"] != true || !reflect.DeepEqual(out["build"], build) {
+		t.Fatalf("up reply %v", out)
+	}
+	const own = "nothing is filed as Runner now; this is the run's own app, dev.test.mine, from its copy"
+	at := map[string]any{"run": "0123456789ab", "state": "the cart", "step": 3, "via": "replay", "ms": 812.5, "paused": true,
+		"own_copy": own, "other_build": "not the build of the run", "newer_build": older}
+	sent := map[string]any{"fallback": "copy d1-c1 could not be thawed (open /s/x: no such file)", "bits": 3}
+	for k, v := range at {
+		sent[k] = v
+	}
+	if got := deviceReply("up", map[string]any{"ok": true, "reached": sent})["reached"]; !reflect.DeepEqual(got, at) {
+		t.Fatalf("up with a state: %v", got)
+	}
+	for _, field := range []string{"build", "newer_build", "reached"} {
+		if _, kept := deviceReply("up", map[string]any{"ok": true, "already": true})[field]; kept {
+			t.Fatal(field, "named without one")
+		}
 	}
 }
 

@@ -7,16 +7,16 @@ description: Use when running an arm64 iOS simulator build on arm64 Linux with F
 
 ## The model
 
-Use your own device. In a shell, `export FROSTLINE_DEVICE=NAME` once or pass `--device NAME`. MCP `execute` takes `device`: the name of a device you started (`frostline --device NAME up APP`); left out, it is your session's own. In a script `d` is that device. `d.on("b")` (the same as `d.on({name: "b"})`) is another of yours, same API (a new name: `d.on("b", {create: true})`); `.up("App")` starts it, `.down()` stops it. On a team box device names are yours alone (only you see, drive or stop them); slot caps (default 6/member, 24/box) cap how many run (`busy`/`full`). Address the screen in points from the top-left. Durations are app time unless marked wall time. Read `ok`, then `error` and `next` on failure.
+Your MCP session has its own device: `execute` and, on the box, your shell's commands go there when they name none. Another is `device` in `execute`, the name of a device you started, in the shell too (`--device NAME`). With no session, `export FROSTLINE_DEVICE=NAME` once. In a script `d` is that device; `d.on("b")` (or `d.on({name: "b"})`) is another of yours, same API (a new name: `d.on("b", {create: true})`), `.up("App")` starts it, `.down()` stops it, and `fl.each(["a", "b"], (d) => ...)` drives several side by side. On a team box device names are yours alone (only you see, drive or stop them); slot caps (default 6/member, 24/box) cap how many run (`busy`/`full`). Address the screen in points from the top-left. Durations are app time unless marked wall time. Read `ok`, then `error` and `next` on failure.
 
 ## Code mode first
 
 Use MCP `execute` (on the box also `frostline run check.ts`) for anything with more than one step: a script calls typed, synchronous `d.*` methods. Find them with MCP `search` or `search("deep link")` in a script (MCP resource `frostline://run/fl.d.ts` has them all).
-- **Lifecycle and input:** `d.up`, `d.status`, `d.relaunch`, `d.down`; `d.look` reads the screen (`{image: true}` adds a 1x picture, 3x with `scale: "native"`, `{zoom}` a 3x crop; CLI `look --out PATH`; `labels` are what a person sees, as `{label, role, x, y}`; covered views, keyboard keys, id-only text and repeats are dropped (`nodes_hidden`, `labels_note`); `{allLabels: true}` lifts the 50 cap, `{raw: true}` lists everything; with `only`, `rows` with refs join `labels`); `d.tap`, `d.type`, `d.swipe`, `d.gesture` (pinch, rotate, fingers), `d.key`. Act and check in one call: `d.tap("Log in", {expect: {visible: "Home"}})`.
+- **Lifecycle and input:** `d.up`, `d.status`, `d.relaunch`, `d.down`; `d.look` reads the screen (`{image: true}` adds a 1x picture, 3x with `scale: "native"`, `{zoom}` a 3x crop; you see a run's first 3, `image_path` is each one's file, to show a person; CLI `look --out PATH`; `labels` are what a person sees, as `{label, role, x, y}`; covered views, keyboard keys, id-only text and repeats are dropped (`nodes_hidden`, `labels_note`); `{allLabels: true}` lifts the 50 cap, `{raw: true}` lists everything; with `only`, `rows` with refs join `labels`); `d.tap`, `d.type`, `d.swipe`, `d.gesture` (pinch, rotate, fingers), `d.key`.
 - **Events:** `d.when("alert", e => e.tap("Allow"))`, also `"screen"`, `"log"`, `"crash"`: handlers run between calls; an alert-blocked wait reruns.
 - **Clock and timeout:** `Date.now()` follows `run_elapsed_ms` (app time since the run started) and moves between calls. A script stops after 300 s of wall time by default; raise it with `--timeout N` (`frostline run`) or `timeout` (MCP `execute`), up to 600.
 - **Type check:** a wrong method, option or name anywhere runs nothing (`// @ts-nocheck` skips).
-- **Failures:** a failed call throws a `FrostlineError` with `code`, `message`, `call`, `reply` and the evidence (`next`, `first_unmet`, `screen`). Catch `not-found`, `expectation`, `busy`, `no-effect`, `unsupported`, refusals and a verb's own timeout, and the run goes on: `try { d.tap("Skip") } catch (e) { if (e.code !== "not-found") throw e }`. A lost reply, a broken device, the run deadline or 2000 calls end the run; later calls throw `run-stopped`. Bad arguments throw a `TypeError` that prints the accepted shape.
+- **Failures:** a failed call throws a `FrostlineError` with `code`, `message`, `call`, `reply`, `next` (a command), `or`, `hint` and the evidence (`first_unmet`, `screen`). Catch `not-found`, `expectation`, `busy`, `no-effect`, `unsupported`, refusals and a verb's timeout, and go on: `try { d.tap("Skip") } catch (e) { if (e.code !== "not-found") throw e }`. A lost reply, a broken device, the run deadline or 2000 calls end the run; later calls throw `run-stopped`. Bad arguments: `TypeError` with the accepted shape.
 - **Expectations:** an unmet `d.expect` (or the `{expect: ...}` option) throws code `expectation` whose message names what was expected, the closest label on screen and the screen (`e.first_unmet`, `e.screen.labels`).
 - **Settling:** an action returns at its first effect; the next look or action waits for the screen to settle. `d.tap`, `d.type`, `d.swipe`, `d.key` answer `settled: false`, `first_effect_ms`; the next call carries it as `previous_input` (`effect.navigated`, `effect.covered`). `{settle: true}` (CLI `--settle`) waits and returns `effect`; `{expect}` checks in the call.
 - **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`. A keyboard extension: `frostline device keyboard add ID`, the globe `Next keyboard`; another app's: `relaunch --app` it first (`up --dev`).
@@ -25,11 +25,11 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 - **CLI only:** `artifacts save`. **MCP tools on a laptop login, run there:** `app`, `rn`, `net`.
 - **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 
-To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar`, `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two carry more than their name:
+To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar` (`source: "native"` is `--source native`), `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two carry more than their name:
 
 - `d.wait`: `d.wait("Home")`, `d.wait({label: "Spinner", gone: true})`, `d.wait({still: true})`, `d.wait({ms: 500})` (app time; refused past the run's end), `d.wait(() => cond, {timeout, every})` for a condition you compute (`.value`: first truthy result; timeout error's `last`: final one), `d.wait({for: "quiet"})` (a box condition).
 - `key back` (`d.key("back")`) presses the nav bar's back button, else the edge swipe; `d.key("escape")` closes a sheet.
-Shell one-offs: `frostline help VERB`; box guides `frostline help TOPIC`, code-mode examples `frostline help first-hour`.
+Shell one-offs: `frostline help VERB`; a good `up`, `status` or `down` you type answers in short, `--verbose` in full; box guides `frostline help TOPIC`, code-mode examples `frostline help first-hour`.
 
 <!-- cli -->
 Examples: `frostline status`, `frostline tap "Settings"`, `frostline up "Ice Cubes"`.
@@ -37,10 +37,10 @@ Examples: `frostline status`, `frostline tap "Settings"`, `frostline up "Ice Cub
 
 ## The loop
 
-1. Build where you like, upload with `frostline app add PATH` (MCP: `app`), and launch with `frostline up APP`.
-2. Reach the target screen with a flow (`frostline test flow PATH`) or a script. Save repeatable paths as Maestro YAML in your checkout, ending in an assertion (`frostline help loop` has an example).
-3. Act and check in one call, for example `d.tap("Open", {expect: {visible: "Details"}})`.
-4. Inspect what changed with `d.look({diff: true})`, or read the current screen with `frostline look`. Repeat from the screen you now see.
+1. Add each build (`frostline app add PATH`, MCP: `app`), `frostline down` if a device is up, then `frostline up APP`.
+2. Reach the screen with a flow (`frostline test flow PATH`) or a script. Save repeatable paths as Maestro YAML, ending in an assertion (example: `frostline help loop`).
+3. Act and check in one call: `d.tap("Open", {expect: {visible: "Details"}})`.
+4. See what changed with `d.look({diff: true})`; repeat from the screen you now see.
 
 ```sh
 frostline tap "Open" --expect-visible "Details"
@@ -48,7 +48,7 @@ frostline tap "Open" --expect-visible "Details"
 
 ## A saved check
 
-Keep repeatable checks as `.ts` files in the repo; run them with MCP `execute({file: PATH})`, or in CI on the box with `frostline run checks/sign-in.ts`. The app is already running, and the check ends in an assertion:
+Keep checks as `.ts` files in the repo; run them with MCP `execute({file: PATH})`, or in CI on the box with `frostline run checks/sign-in.ts`. The app is already running, and the check ends in an assertion:
 
 ```ts
 // checks/sign-in.ts: starts on the phone number screen.
@@ -65,14 +65,13 @@ Teammate and laptop setup: `frostline help team`.
 
 ## State, network, React Native
 
-Stop the app before `frostline state save NAME --app APP` or `state restore NAME` (`d.state.save`, `d.state.restore`); restore before launch to skip login. `d.fork()` (`frostline --device A fork B`) starts B with A's app data as of now. Photos, videos, contacts and other files go in with `frostline state push` (`frostline help media`).
+Stop the app before `frostline state save NAME --app APP` or `state restore NAME` (`d.state.save`, `d.state.restore`); restore before launch to skip login. `d.fork()` (`frostline --device A fork B`) starts B with A's app data of now. Photos, contacts and other files go in with `frostline state push` (`frostline help media`).
 React Native cells often have no label of their own: tap them by point, `d.tap(x, y)`. For a cell's frame, take a labelled text inside it (`labels[i].frame` of `d.look()` is `[x, y, w, h]` in points), read it off `d.look({image: true})` (one pixel is one point), or find the view in `frostline look --raw --json` (`cls`, frame `f`). App text often has no-break spaces: match it with `contains` or a regex.
-In an Expo project, plain `frostline rn up` opens it in Expo Go, with no build, or names the packages that need one.
-For a development build, run `frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home` where Metro runs, or with no shell the MCP tool `rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"})`. `--forward` ports are backends on your machine; `frostline net status` (`d.net.status()`) gives the address the app uses for them (read it before you start Metro). Start Metro first. Forwards stay until `rn down`.
-Any other backend: `net forward PORT` where it runs, with your server's own port, never a guess (MCP tool `net({action: "forward", port: 3000})`; no `d.net.forward` in scripts; `--end` or `end: true` stops it). Probe from the device with `frostline net probe URL` or `d.net.probe`.
+In an Expo project, plain `frostline rn up` opens it in Expo Go, with no build.
+For a development build, `frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home` where Metro runs, or with no shell the MCP tool `rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"})`. `--forward` ports are backends on your machine; `frostline net status` (`d.net.status()`) gives the address the app uses for them (read it before you start Metro). Start Metro first. Forwards stay until `rn down`.
+Any other backend: `net forward PORT` where it runs, with your server's own port (MCP tool `net({action: "forward", port: 3000})`; no `d.net.forward` in scripts; `--end` or `end: true` stops it). Probe from the device with `frostline net probe URL` or `d.net.probe`.
 
 ## When something breaks
 
-`frostline autopsy` summarizes a failure, `frostline logs` has detail, `frostline doctor` diagnoses launch and host problems. File a bug with `frostline report --out /tmp` and the reproduction steps.
-A device's host CPU and memory are in its unit, `unit` in `frostline status --json`; never take the first `ios-linux-app-*` unit.
-Wait on conditions, not pauses; give each action one check.
+`frostline autopsy` summarizes a failure, `frostline logs` has detail (React Native's `console.log`: `d.logs().console`), `frostline doctor` diagnoses launch and host problems. File a bug with `frostline report --out /tmp` and the reproduction steps.
+A device's host CPU and memory are in its unit, `unit` in `frostline status --json`.

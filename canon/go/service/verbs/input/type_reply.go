@@ -13,6 +13,8 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/service"
 )
@@ -125,25 +127,30 @@ const effectApplied = wire.EffectApplied
 
 // unreadType is a read that did not answer while typing, in the CLI's words.
 func unreadType(err error) *typeFailure {
-	out := &typeFailure{kind: "device-failed", class: service.ClassDeviceFailed, next: "frostline status   (is the app still up?), then repeat",
+	out := &typeFailure{kind: "device-failed", class: service.ClassDeviceFailed, next: nextstep.OfKind("device-failed", ""),
 		message: err.Error()}
 	var read *ports.ReadError
 	if errors.As(err, &read) {
 		switch read.Kind {
 		case ports.ReadNoSession:
-			out.kind, out.class, out.next = "no-session", service.ClassNoSession, "frostline up APP"
+			out.kind, out.class, out.next = "no-session", service.ClassNoSession, nextstep.OfKind("no-session", "")
 			out.message = "no app is running"
 		case ports.ReadStale:
-			out.kind, out.class, out.next = "stale-session", service.ClassFailed, nextLook
+			out.kind, out.class, out.next = "stale-session", service.ClassFailed, nextstep.Frostline("look")
 			out.message = "the session changed while type ran"
 		case ports.ReadStalled, ports.ReadTimedOut:
-			out.kind, out.class, out.next = "timeout", service.ClassTimeout, "frostline look --out PATH, then frostline wait --still --timeout 20"
-		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadRelaunching:
+			out.kind, out.class, out.next = "timeout", service.ClassTimeout, nextstep.Frostline("look").Hint("see what the field holds; when the app is only late, wait until the screen stands still").
+				Or(nextstep.Frostline("wait", "--still", "--timeout", "20"))
+		case ports.ReadRelaunching:
+			out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchingText, observe.RelaunchingStep()
+		case ports.ReadRelaunchLeft:
+			out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchLeftText, observe.RelaunchLeftStep()
+		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadNoTarget:
 		}
 	}
 	var typed model.CommandError
 	if errors.As(err, &typed) && typed.Code == model.CodeStaleSession {
-		out.kind, out.class, out.next = "stale-session", service.ClassFailed, nextLook
+		out.kind, out.class, out.next = "stale-session", service.ClassFailed, nextstep.Frostline("look")
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		out.kind, out.class = "timeout", service.ClassTimeout
@@ -152,6 +159,10 @@ func unreadType(err error) *typeFailure {
 }
 
 func (e *typeFailure) outcome(call *service.Request, start time.Time) service.Reply {
+	said := e.said
+	if said.IsZero() {
+		said = e.next.Said(string(call.Device))
+	}
 	reply := e.body
 	if reply == nil {
 		reply = newFields()
@@ -159,9 +170,7 @@ func (e *typeFailure) outcome(call *service.Request, start time.Time) service.Re
 		reply.set("cmd", string(call.Verb))
 		reply.set("error", e.kind)
 		reply.set("message", e.message)
-		if e.next != "" {
-			reply.set("next", e.next)
-		}
+		sayNext(reply.set, said)
 		for _, m := range e.extra {
 			reply.set(m.key, m.value)
 		}
@@ -176,7 +185,11 @@ func (e *typeFailure) outcome(call *service.Request, start time.Time) service.Re
 		message = "type failed: " + e.kind
 	}
 	f := service.Fail(e.class, message)
-	f.Name, f.Next, f.Code, f.Started = e.kind, e.next, codeOf(e.kind), e.applied
+	f.Name, f.Code, f.Started = e.kind, codeOf(e.kind), e.applied
+	sayNext(func(key string, value any) {
+		one, _ := json.Marshal(value)
+		f.Set(key, one)
+	}, said)
 	if e.applied {
 		f.Effect = wire.EffectApplied
 	}

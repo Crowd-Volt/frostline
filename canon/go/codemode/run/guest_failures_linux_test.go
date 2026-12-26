@@ -371,11 +371,12 @@ func TestGuestFailuresTakeTheVerbRefusedIsCatchableAndAnUncaughtOneIsTheRuns(t *
 	}
 }
 
-func TestGuestFailuresImageBudgetIsStillCatchable(t *testing.T) {
-	run := failuresRun(t, "const got = []; for (let i = 0; i < 4; i++) { try { d.look({image: true}); got.push('ok') } catch (e) { got.push(e.code) } }\nreturn got",
+// What the script did and read before its fourth picture is not lost with it.
+func TestGuestFailuresAFourthPictureDoesNotEndTheScript(t *testing.T) {
+	run := failuresRun(t, "const got = []; for (let i = 0; i < 4; i++) { const seen = d.look({image: true}); got.push(seen.image_attached ? 'shown' : seen.image_reason) }\nreturn got",
 		newDevice(map[string]guestReply{"look": runjson.Object{"ok": true, "cmd": "look", "rows": []any{}, "png_b64": failuresPNG}}), &BrokerOptions{CaptureImages: true})
 	got, _ := run.value(t).([]any)
-	if len(got) != 4 || got[3] != "image-budget" {
+	if len(got) != 4 || got[2] != "shown" || got[3] != imageInFile {
 		t.Fatalf("got %v", got)
 	}
 	failuresNoFailure(t, run)

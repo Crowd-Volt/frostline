@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -100,7 +101,7 @@ class ServerDeath(unittest.TestCase):
         self.assertEqual(
             (sd["log_tail"], sd["dserver_log_tail"]), (["b", "c", "d"], ["x", "y", "z"])
         )
-        self.assertIn("frostline-server-died", out["next"])
+        self.assertIn("frostline-server-died", out["next"].said()["next"])
         self.assertEqual(
             R.server_death_line({"exit_status": 3, "exit_signal": None}),
             "darlingserver died (exit status 3)",
@@ -177,7 +178,7 @@ class AppGone(unittest.TestCase):
         _, s = self.session(pid)
         g = R.app_gone(s, True)
         self.assertEqual((g["why"], g["pid"]), ("app-exited", pid))
-        self.assertIn("frostline relaunch", g["next"])
+        self.assertIn("frostline relaunch", g["next"].said()["or"])
         self.assertIsNone(
             R.app_gone(dict(s, state="relaunching"), True)
         )  # between two generations: not gone
@@ -248,7 +249,7 @@ class AppGone(unittest.TestCase):
             )
             self.assertIn("Frostline's render watchdog killed", g["what"])
             self.assertIn("100 s budget (host stall 75%", g["what"])
-            self.assertIn("frostline device list", g["next"])
+            self.assertEqual(g["next"].said()["next"], "frostline device list")
             msg, extra = ERR.app_gone(s)
             self.assertIn("render watchdog", msg)
             self.assertEqual(extra["killed_by"], "render-watchdog")
@@ -341,7 +342,7 @@ class AppGone(unittest.TestCase):
             (out["end"]["why"], out["end"]["session_up"]), ("app-exited", True)
         )
         self.assertIn("exited while the session stayed up", out["end"]["cause"])
-        self.assertIn("frostline relaunch", out["next"])
+        self.assertIn("frostline relaunch", out["next"].said()["or"])
         self.assertIsNone(out["times"]["remaining_s"])
         d, s = self.session(os.getpid())
         out = R.show(d, s, "last", None, "lab", "frostline", alive=True, now=10.0)
@@ -363,7 +364,7 @@ class AppGone(unittest.TestCase):
             d, s = self.session(pid, death=death)
             with mock_session(F, s):
                 # the Go core builds the base answer from the session record; the step overrides what the runtime knows is gone
-                st = {
+                st: dict[str, Any] = {
                     "state": s["state"],
                     "reason": None,
                     **STATUS_STEP.extras(F.CommandHost(vars(F))),
@@ -373,14 +374,14 @@ class AppGone(unittest.TestCase):
                 show = R.show(d, s, "last", None, "lab", "frostline", alive=True)
                 self.assertEqual(show["state"], st["state"])  # one source of truth
                 if want[0] == "app-exited":
-                    self.assertIn("frostline relaunch", str(st["next"]))
+                    self.assertIn("frostline relaunch", st["next"].said()["or"])
                     self.assertEqual(st["app_gone"], show["end"]["cause"])
                 if want[1] == "server-died":
                     self.assertEqual(
                         st["server_died"],
                         "darlingserver died (SIGKILL) 6.3 s into generation 1",
                     )
-                    self.assertIn("frostline run show", str(st["next"]))
+                    self.assertEqual(st["next"].said()["next"], "frostline run show")
 
 
 class mock_session:

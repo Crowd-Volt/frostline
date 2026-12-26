@@ -62,6 +62,7 @@ admitted (kit-generations.json): a profile of another runtime or generation is n
 """
 import ctypes
 import fcntl
+import functools
 import hashlib
 import json
 import marshal
@@ -557,7 +558,8 @@ def trace(out, stop, seeds):
         if stop_seen is None and os.path.exists(stop):
             stop_seen = ts
         if os.path.exists(stop + '.abort'):   # also after STOP: the background pass gave way to a phone somebody started
-            # lab 4 L4-0143: `down` of a launch that never reached its first UI (the core's stop: hostfacts traceAbort). No record (it would
+            # lab 4 L4-0143: a launch that never reached its first UI, said by its supervisor (frostline_core._trace_abort) or by `down` (the
+            # core's stop: hostfacts traceAbort). No record (it would
             # replace the app's with a partial one) and no more polling: the tracer ran on to TRACE_DEADLINE (240 s), and every
             # later `add` waited for it (MEASURED lab 4 turn 44: three failed warm launches left three tracers polling 4 min)
             for x in (stop, stop + '.abort'):
@@ -568,6 +570,9 @@ def trace(out, stop, seeds):
             stats.update(aborted='the launch ended before its first UI' if stop_seen is None else 'the recording gave way', stop_ms=t)
             return stats
         if (stop_seen is not None and ts - stop_seen >= TAIL) or ts - t0 > TRACE_DEADLINE:
+            if stop_seen is None and os.path.exists(out):   # no first UI in all this time: a record there is of a launch that had one
+                stats.update(aborted='no first UI before the deadline: the record that is there stays', stop_ms=t)
+                return stats
             break
         for name in os.listdir('/proc'):
             if not name.isdigit():
@@ -765,26 +770,46 @@ def cache_identity(dyld_root, key):
     return (path, _dev_id(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _inside(path: str, root: str, known: dict[str, bool]) -> str | None:
+    """the part of PATH below the folder ROOT ('KEY/file'), None when PATH is not in it. The account's state folder has two names in a
+    launch's namespace, /var/lib/frostline and its own place in the home folder, and a recorder writes either of them (_stable_paths
+    prefers the second): a folder of ROOT's name counts when it is ROOT itself. KNOWN keeps the answer for each folder."""
+    if path.startswith(root + '/'):
+        return path[len(root) + 1:]
+    name = '/' + os.path.basename(root) + '/'
+    at = path.find(name)
+    while at >= 0:   # the home folder itself may lie below a folder of that name
+        folder, rest = path[:at + len(name)], path[at + len(name):]
+        if folder not in known:
+            try:
+                known[folder] = os.path.samefile(folder, root)
+            except OSError:
+                known[folder] = False
+        if known[folder]:
+            return rest
+        at = path.find(name, at + len(name) - 1)
+    return None
+
+
 def freshness(record, dyld_root, key):
     """lab 4 L4-0133: (see the module notes) stale = 'generation' when the record names shared-cache files of other generations
     and none of KEY's; 'files' when less than FRESH_IDENT_MIN of its bytes are in files whose identity still matches (an app or
     kit update in place, a rebuilt generation under the same key); None = current. A fresh record keeps ~0.95 (lab 4 t35: the
     per-launch files it names are gone after `down`)."""
     t0 = time.monotonic()
-    root = os.path.realpath(dyld_root).rstrip('/') + '/'
+    root = os.path.realpath(dyld_root).rstrip('/')
     total = ok = cache_bytes = 0
-    gens, ident, caches = {}, {}, set()
+    moved = False
+    gens, ident, caches, known = {}, {}, set(), {}
     for e in _load_any(record):
         if len(e) != 7:
             continue
         n = sum(length for _, length in e[6])
         total += n
-        if e[1].startswith(root):
-            g = e[1][len(root):].split('/', 1)[0]
+        if (inside := _inside(e[1], root, known)) is not None:
+            g = inside.split('/', 1)[0]
             gens[g] = gens.get(g, 0) + n
             cache_bytes += n
-            if os.path.basename(e[1]) == CACHE_BASE:   # L4-0140: the cache file it was recorded against, with its identity
-                caches.add((e[1],) + tuple(e[2:6]))
         cur = ident.get(e[1], ident)   # one stat per file (a record has ~3 entries per file, one per time bucket)
         if cur is ident:
             try:
@@ -793,6 +818,9 @@ def freshness(record, dyld_root, key):
                 cur = ident[e[1]] = None
         if cur is not None and _matches(cur, e[2:6]):
             ok += n
+        if inside is not None and os.path.basename(e[1]) == CACHE_BASE:   # L4-0140: the cache file it was recorded against, with its identity
+            caches.add((os.path.join(root, inside),) + tuple(e[2:6]))
+            moved |= cur is None   # the installer moved the cache into the machine's store: no replay opens it by the name the record has
     ident = round(ok / total, 3) if total else 0.0
     # lab 4 L4-0140 (root note 2026-11-10): the generation test above needs KEY, and a launch that ran without the cache (lab 3
     # v48: the cache refused after a core swap) has none, so a record of the OLD cache stayed "current" while that cache's files
@@ -806,6 +834,8 @@ def freshness(record, dyld_root, key):
     elif cur is not None:
         if not caches:
             why_cache = 'the record names no shared cache; the launch mapped %s' % key[:12]
+        elif moved:
+            why_cache = f'the record names the shared cache by a path that is gone; the launch mapped {key[:12]}'
         elif not any(c[0] == cur[0] and _matches(os.stat(cur[0]), c[1:]) for c in caches):
             why_cache = 'the record names another shared cache file (%s) than the one the launch mapped (%s)' % (
                 ', '.join(sorted(os.path.relpath(c[0], root).split('/', 1)[0][:12] + ('' if os.path.exists(c[0]) else ' (gone)') for c in caches)), key[:12])
@@ -853,14 +883,24 @@ def compare(record, prefix):
     (lab 4 turn 36: the thresholds in frostline.py come from it)."""
     t0 = time.monotonic()
     root = os.path.realpath(prefix).rstrip('/') + '/'
+
+    @functools.cache
+    def file(name: str) -> tuple[int, int] | None:
+        """the file itself: the launch's processes and the record can have two names for it (see _inside)"""
+        try:
+            st = os.stat(name)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
     have = {}
     for name, ranges in present(launch_processes(prefix)).items():
         if not name.startswith(root):
-            have[name] = _merge(ranges, 0)   # exact pages (the record's ranges keep their replay gaps)
+            have.setdefault(file(name) or name, []).extend(ranges)
+    have = {k: _merge(v, 0) for k, v in have.items()}   # exact pages (the record's ranges keep their replay gaps)
     rec = {}
     for e in _load_any(record):
-        if len(e) == 7 and os.path.exists(e[1]):
-            rec.setdefault(e[1], []).extend((s, s + n) for s, n in e[6])
+        if len(e) == 7 and (at := file(e[1])):
+            rec.setdefault(at, []).extend((s, s + n) for s, n in e[6])
     rec = {k: _merge(v, 0) for k, v in rec.items()}
     lb = miss = 0
     for name, rr in have.items():
@@ -1467,10 +1507,11 @@ def replay_order(directory, key, v1key, gen_dir=None):
     # time buckets keep first-touch order; inside a bucket, file and offset order (fewer seeks)
     order = sorted(order, key=lambda e: (e[0] // BUCKET_MS, e[1], e[6][0][0] if e[6] else 0))
     jobs = []
-    gen_root = os.path.dirname(gen_dir.rstrip('/')) + '/' if gen_dir else None
-    gen_dir = gen_dir.rstrip('/') + '/' if gen_dir else None
+    gen_root, gen = os.path.split(gen_dir.rstrip('/')) if gen_dir else (None, None)
+    known = {}
     for tt, path, dev, inode, size, mtime_ns, ranges in order:
-        if gen_root and path.startswith(gen_root) and not path.startswith(gen_dir):   # L4-0133: another generation's cache
+        inside = _inside(path, gen_root, known) if gen_root else None
+        if inside is not None and inside.split('/', 1)[0] != gen:   # L4-0133: another generation's cache
             other_gen += sum(length for _, length in ranges)
             continue
         for start, length in ranges:

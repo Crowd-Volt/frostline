@@ -159,10 +159,14 @@ func (t *typist) MainThreadWait(ctx context.Context) (time.Duration, bool) {
 		return 0, false
 	}
 	pid, err := strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
-	if err != nil || pid <= 1 || !belowSession(&t.session.session, pid) { // a device-written file only names a candidate
+	if err != nil || pid <= 1 {
 		return 0, false
 	}
-	name := strconv.FormatInt(pid, 10)
+	here := processOf(&t.session.session, pid) // a device-written file only names a candidate
+	if here == 0 {
+		return 0, false
+	}
+	name := strconv.FormatInt(here, 10)
 	stat, err := os.ReadFile("/proc/" + name + "/task/" + name + "/schedstat") //nolint:gosec // a checked process id
 	if err != nil {
 		return 0, false

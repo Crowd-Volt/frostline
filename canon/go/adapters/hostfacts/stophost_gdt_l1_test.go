@@ -21,6 +21,8 @@ type gdtL1Fg struct {
 
 func (g gdtL1Fg) ForegroundLive(context.Context) (bool, error) { return false, g.err }
 
+func (g gdtL1Fg) Starting(context.Context) (bool, error) { return false, g.err }
+
 func gdtL1Begin(b *stopBox) (ports.StopBegin, error) {
 	return b.stopper().Begin(context.Background(), ports.RunAs{Device: "d1", Solo: true}, ports.StopSpec{})
 }
@@ -75,7 +77,7 @@ func TestBeginRefusesWhenThePoolLockCannotBeOpenedOrIsALinkAndNamesThePath(t *te
 			_, err := gdtL1Begin(b)
 			var refused *ports.StopFailure
 			lock := filepath.Join(b.d1(), "pool.lock")
-			if !errors.As(err, &refused) || refused.Class != "error" || !strings.Contains(string(refused.Fields["next"]), lock) {
+			if !errors.As(err, &refused) || refused.Class != "error" || !strings.Contains(string(refused.Fields["hint"]), lock) {
 				t.Fatalf("err = %v (fields %s), want a refusal whose next names %s", err, refused.Fields, lock)
 			}
 			if b.read(filepath.Join(b.d1(), "pool-epoch")) != "3" {

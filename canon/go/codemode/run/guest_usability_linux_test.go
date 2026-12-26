@@ -552,12 +552,12 @@ func TestGuestUsabilityTheVerbsOwnWordsSurvive(t *testing.T) {
 
 func TestGuestUsabilityFrameFreezeUnsupportedSaysWhyAndWhatToDo(t *testing.T) {
 	said := "this device started without frame stepping (no FRAMES/display.step: a launch from an older kit, or --variant noframestep)"
-	hint := "frostline down; frostline up APP"
-	device := newDevice(map[string]guestReply{"frame": runjson.Object{"ok": false, "cmd": "frame", "error": "unsupported", "message": said, "next": hint}})
+	next := "frostline up MyApp --variant framestep"
+	device := newDevice(map[string]guestReply{"frame": runjson.Object{"ok": false, "cmd": "frame", "error": "unsupported", "message": said, "next": next}})
 	run := runGuest(t, "try { d.frame.freeze() } catch (e) { return [e.code, e.next, e.reply.next, e.message] }", device, nil)
 	got := usabilityList(t, run.value(t))
 	message, _ := got[3].(string)
-	if !jsonEqual(t, got[:3], []any{"unsupported", hint, hint}) || !strings.HasPrefix(message, said) {
+	if !jsonEqual(t, got[:3], []any{"unsupported", next, next}) || !strings.HasPrefix(message, said) {
 		t.Fatalf("got %v", got)
 	}
 }

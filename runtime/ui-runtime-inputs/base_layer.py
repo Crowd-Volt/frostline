@@ -44,10 +44,15 @@ _PINS = _runtime_pins()
 # (runtime version, decompressed manifest sha256). A manifest selects its row by its own digest (lab 3 v190, #1232).
 MANIFESTS = _PINS.MANIFESTS
 FULL_MANIFEST = MANIFESTS[_PINS.DEFAULT_BUILD][1]   # the default runtime's
-# base_layer_cache adds this to the module identity: a verdict cached under this file's hash must not outlive the pins
 # fingerprint -> (build, version, full-manifest digest): what an import with no manifest is sealed as (pins.base_layer)
 INVENTORIES = _PINS.INVENTORIES
-PINS_DIGEST = _PINS.digest({'manifests': MANIFESTS, 'inventories': INVENTORIES})
+
+
+def pins_digest(build):
+    """of the pins that a check of runtime BUILD's layer reads: another runtime's pins leave the verdicts of this one as they are"""
+    return _PINS.digest({'manifest': MANIFESTS.get(build), 'inventories': {k: v for k, v in INVENTORIES.items() if v[0] == build}})
+
+
 MANIFEST_PREFIX = 'Contents/Resources/RuntimeRoot/'
 ROOT = 'RuntimeRoot'
 INVENTORY = 'inventory.jsonl.xz'

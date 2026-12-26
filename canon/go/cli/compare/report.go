@@ -129,6 +129,9 @@ func reportLines(res *Result) []string {
 	if res.Next != "" {
 		lines = append(lines, "next: "+res.Next)
 	}
+	if res.Hint != "" {
+		lines = append(lines, "hint: "+res.Hint)
+	}
 	if len(lines) > maxReport {
 		lines = lines[:maxReport]
 	}

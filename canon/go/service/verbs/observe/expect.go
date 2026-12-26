@@ -13,6 +13,7 @@ import (
 
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
@@ -193,30 +194,24 @@ func (e *expectation) tell(f *service.Failure, unmet []string, cut *observe.Tree
 	}
 	for _, v := range e.visible {
 		if cut != nil && slices.Contains(unmet, "visible "+observe.PyRepr(v)) {
-			f.With("truncated", encode(true)).Set("next", encode(cut.SearchNext(quote(v))))
+			f.With("truncated", encode(true)).Step = cut.SearchStep(v)
 			return
 		}
 	}
 	for _, g := range e.gone {
 		if cut != nil && slices.Contains(unmet, cut.NotProven(g)) {
-			f.With("truncated", encode(true)).Set("next", encode(cut.GoneNext("frostline expect --gone "+quote(g)+containsFlag(e.contains))))
+			f.With("truncated", encode(true)).Step = cut.GoneStep(goneAgain(g, e.contains))
 			return
 		}
 	}
 	if slices.Contains(unmet, e.navUnproven(cut)) {
-		f.With("truncated", encode(true)).Set("next", encode(navUnprovenNext))
+		f.With("truncated", encode(true)).Step = navUnprovenStep()
 	}
 }
 
-// navUnprovenNext does not say "again": --navigated compares with the screen it finds when it starts, which may be the new one now.
-const navUnprovenNext = `frostline look   (which screen this is); a label of the new screen is the surer check: frostline expect --visible "LABEL"`
-
-// containsFlag is the --contains of a command that asks the same question again.
-func containsFlag(contains bool) string {
-	if contains {
-		return " --contains"
-	}
-	return ""
+// navUnprovenStep does not say "again": --navigated compares with the screen it finds when it starts, which may be the new one now.
+func navUnprovenStep() nextstep.Step {
+	return nextstep.Frostline("look").Hint("which screen this is; a label of the new screen is the surer check, with `expect --visible`")
 }
 
 // goneHitLimit is how many matches of a gone label one check asks the hit test about; the rest count as shown.
@@ -468,27 +463,37 @@ func (e *expectation) evidence(ctx context.Context, f *service.Failure, nodes []
 	f.Set("visible", encode(labels))
 	png, err := e.obs.PNG(ctx)
 	if err != nil {
-		f.Set("evidence_error", encode("evidence not saved: "+truncateText(err.Error(), 280)))
+		evidenceLost(f, err)
 		return
 	}
 	f.Set("image_reason", encode("failed-expectation"))
 	if ownerOnly {
 		f.Set("png_b64", encode(base64.StdEncoding.EncodeToString(png)))
+		f.After = append(f.After, "  Screenshot:  no file is kept for an agent's session; the answer has the picture with --json (png_b64)")
 		return
 	}
 	stem := e.run.clock.Now().UTC().Format("150405") + "-" + truncateText(evidenceStep.ReplaceAllString(e.step, "_"), 40)
 	path, err := e.obs.KeepEvidence(stem+".png", png)
 	if err != nil {
-		f.Set("evidence_error", encode("evidence not saved: "+truncateText(err.Error(), 280)))
+		evidenceLost(f, err)
 		return
 	}
 	f.Set("screenshot", encode(path))
+	f.After = append(f.After, "  Screenshot:  "+path)
 	tree, err := e.obs.KeepEvidence(stem+".tree.json", treeJSON(nodes))
 	if err != nil {
-		f.Set("evidence_error", encode("evidence not saved: "+truncateText(err.Error(), 280)))
+		evidenceLost(f, err)
 		return
 	}
 	f.Set("tree", encode(tree))
+}
+
+// evidenceLost says that a file of the evidence could not be kept, and why.
+func evidenceLost(f *service.Failure, err error) {
+	const lost = "vidence not saved: "
+	why := truncateText(err.Error(), 280)
+	f.Set("evidence_error", encode("e"+lost+why))
+	f.After = append(f.After, "  E"+lost+why)
 }
 
 // treeJSON is the nodes as the observer wrote them, as one JSON list.

@@ -84,8 +84,7 @@ func (st *pushStaged) fill(ctx context.Context, in ports.PushInput) error {
 	}
 	size, copyErr := in.Copy(ctxWriter{ctx, out}, pushMaxBytes)
 	if closeErr := out.Close(); copyErr != nil || closeErr != nil {
-		return &ports.AppError{Class: "usage", What: "could not take the source: " + strings.TrimSpace(strings.TrimPrefix(fmt.Sprint(copyErr), "refused: ")),
-			Next: "frostline state push --help"}
+		return &ports.AppError{Class: "usage", What: "could not take the source: " + strings.TrimSpace(strings.TrimPrefix(fmt.Sprint(copyErr), "refused: "))}
 	}
 	if !in.Tree {
 		st.file = input

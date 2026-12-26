@@ -9,11 +9,13 @@ import (
 	"strconv"
 	"strings"
 
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
 // Options selects the display mode and terminal width.
 type Options struct {
+	Device   string // the phone the call named, for the next step of a usage error
 	Columns  int
 	JSON     bool
 	JSONSet  bool // JSON asked for by name (FROSTLINE_OUTPUT=json), not by stdout being no terminal
@@ -37,8 +39,17 @@ type UsageError struct {
 	Message     string
 	Usage       string
 	Verb        string
-	Next        string
+	device      string // the phone the call named
+	Next        nextstep.Step
 	Suggestions []Suggestion
+}
+
+// Said is the next step as the answer says it, for the phone the call named. A line that has none of its own is told where the verb's options are.
+func (e *UsageError) Said() nextstep.Said {
+	if e.Next.IsZero() {
+		return nextstep.Help(e.Verb).Said(e.device)
+	}
+	return e.Next.Said(e.device)
 }
 
 // Suggestion offers a replacement for an unknown flag.

@@ -78,7 +78,7 @@ func refusedAs(t *testing.T, f *Folders, given, rule string, leaks ...string) *F
 		t.Fatalf("%s: %q, want it to name %q", given, refusal.Message, rule)
 	}
 	for _, leak := range leaks {
-		if leak != "" && (strings.Contains(refusal.Message, leak) || strings.Contains(refusal.Next, leak)) {
+		if leak != "" && (strings.Contains(refusal.Message, leak) || strings.Contains(strings.Join(refusal.Step.Said("").Lines(), " "), leak)) {
 			t.Fatalf("%s: the refusal %q echoes %q", given, refusal.Message, leak)
 		}
 	}
@@ -136,9 +136,17 @@ func TestAPathIsReadOnlyInsideTheFolders(t *testing.T) {
 	outside := filepath.Join(p.outside, "Other.app")
 	mkdir(t, outside)
 	r := refusedAs(t, f, outside, "the path is outside the folders open to this agent", outside, p.outside)
-	if !strings.Contains(r.Message, p.project) || !strings.Contains(r.Message, "frostline mcp install --folder DIR") ||
-		!strings.Contains(r.Next, "--folder DIR") || r.Missing {
-		t.Fatalf("the refusal does not list the folders and how to open one: %+v", r)
+	// first what the agent can do in the same session; no agent restarts itself or opens a folder to itself
+	said := r.Step.Said("")
+	if !strings.Contains(r.Message, p.project) || strings.Contains(r.Message, "restart") || said.Next != "" ||
+		!strings.HasPrefix(said.Hint, "put it under "+p.project+" and give that path; only a person opens another folder") || r.Missing || r.Denied {
+		t.Fatalf("the refusal does not list the folders and the way on: %+v", r)
+	}
+	if r = refusedAs(t, f, ".git/x.app", "a path cannot go through a version-control folder"); !r.Denied || strings.Contains(r.Step.Said("").Hint, "put it") {
+		t.Fatalf("a name that no agent reads through is moved: %+v", r)
+	}
+	if _, _, none := (&Folders{}).Resolve(outside); none == nil || !strings.HasPrefix(none.Step.Said("").Hint, "only a person opens another folder") {
+		t.Fatalf("no folder is open: %+v", none)
 	}
 	// .. that leaves the folder, to one beside it in home
 	mkdir(t, filepath.Join(p.beside, "Beside.app"))
@@ -195,8 +203,8 @@ func TestAnAgentStartedInHomeOrAtTheTopHasNoDefaultFolder(t *testing.T) {
 			t.Fatalf("%s: folders %v", workdir, f.roots)
 		}
 		r := refusedAs(t, f, app, "No folder of this machine is open to this agent", p.home+"/")
-		if !strings.Contains(r.Message, "The agent's working folder is not one") || !strings.Contains(r.Message, "--folder DIR") {
-			t.Fatalf("%q", r.Message)
+		if !strings.Contains(r.Message, "The agent's working folder is not one") || !strings.Contains(r.Step.Said("").Hint, "--folder DIR") {
+			t.Fatalf("%+v", r)
 		}
 	}
 	if r := refusedAs(t, NewFolders(p.home, nil, p.home), "proj/MyApp.app", "no folder"); !strings.Contains(r.Message, "home folder") {

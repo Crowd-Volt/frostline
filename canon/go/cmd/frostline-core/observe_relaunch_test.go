@@ -23,7 +23,7 @@ import (
 func TestAnAbandonedRelaunchIsNamedWithTheCommandToRun(t *testing.T) {
 	t.Parallel()
 	abandoned := fmt.Errorf("read session: %w", &hostfacts.RelaunchError{Abandoned: true})
-	out := captureFailure(abandoned)
+	out := captureFailure("d1", abandoned)
 	if out.Err == nil || out.Err.Code != wire.CodeNoSession || out.Code != 3 || !strings.Contains(out.Err.Message, "abandoned") {
 		t.Fatalf("outcome %+v", out)
 	}
@@ -31,8 +31,8 @@ func TestAnAbandonedRelaunchIsNamedWithTheCommandToRun(t *testing.T) {
 		output wire.OutputMode
 		want   []string
 	}{
-		{wire.OutputJSON, []string{`"error":"relaunch-abandoned"`, `"next":"frostline relaunch   (or frostline down)"`, `"ok":false`, `"cmd":"look"`}},
-		{wire.OutputHuman, []string{"x the device relaunch was abandoned", "Next:  frostline relaunch"}},
+		{wire.OutputJSON, []string{`"error":"relaunch-abandoned"`, `"next":"frostline --device d1 relaunch"`, `"hint":"or take the device down if you started it"`, `"ok":false`, `"cmd":"look"`}},
+		{wire.OutputHuman, []string{"x the device relaunch was abandoned", "Next:  frostline --device d1 relaunch", "Hint:  or take the device down if you started it"}},
 	} {
 		var stdout, stderr bytes.Buffer
 		call := &service.Request{Verb: "look", Reply: wire.ReplyText, Output: mode.output, Stdout: &stdout, Stderr: &stderr}
@@ -48,21 +48,21 @@ func TestAnAbandonedRelaunchIsNamedWithTheCommandToRun(t *testing.T) {
 
 func TestALiveRelaunchAndAMissingSessionStaySeparate(t *testing.T) {
 	t.Parallel()
-	live := captureFailure(&hostfacts.RelaunchError{})
+	live := captureFailure("d1", &hostfacts.RelaunchError{})
 	if live.Err == nil || live.Err.Code != wire.CodeNoSession || !strings.Contains(live.Err.Message, "is relaunching") || strings.Contains(live.Err.Message, "abandoned") {
 		t.Fatalf("live relaunch: %+v", live)
 	}
 	var detail struct{ Error, Next string }
-	if err := json.Unmarshal(live.Err.Data, &detail); err != nil || detail.Error != "no-session" || !strings.Contains(detail.Next, "wait --still") {
+	if err := json.Unmarshal(live.Err.Data, &detail); err != nil || detail.Error != "no-session" || detail.Next != "frostline --device d1 wait --for ready" {
 		t.Fatalf("live relaunch detail %s (%v)", live.Err.Data, err)
 	}
-	plain := captureFailure(hostfacts.ErrNoControlSession)
-	if plain.Err == nil || plain.Err.Message != "no current device session" || len(plain.Err.Data) != 0 {
+	plain := captureFailure("d1", hostfacts.ErrNoControlSession)
+	if plain.Err == nil || plain.Err.Message != "no current device session" {
 		t.Fatalf("no session: %+v", plain)
 	}
 	var stdout bytes.Buffer
 	renderObservationFailure(&service.Request{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &stdout, Stderr: &bytes.Buffer{}}, plain)
-	if strings.Contains(stdout.String(), "next") || !strings.Contains(stdout.String(), `"error":"no-session"`) {
+	if !strings.Contains(stdout.String(), `"next":"frostline app list"`) || !strings.Contains(stdout.String(), `"error":"no-session"`) {
 		t.Fatalf("no session reply: %s", stdout.String())
 	}
 }
@@ -77,9 +77,13 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 		want      []string
 		refuse    []string
 		abandoned bool
+		none      bool
+		ended     bool
 	}{
-		{"abandoned", []string{`"error":"relaunch-abandoned"`, `"next":"frostline relaunch   (or frostline down)"`, "abandoned"}, []string{"no current device session"}, true},
-		{"live", []string{`"error":"no-session"`, "the device is relaunching", `"next":"frostline wait --still   (then try again)"`}, []string{"abandoned", "no current device session"}, false},
+		{"abandoned", []string{`"error":"relaunch-abandoned"`, `"next":"frostline relaunch"`, `"hint":"or take the device down if you started it"`, "abandoned"}, []string{"no current device session", "is relaunching"}, true, false, false},
+		{"live", []string{`"error":"no-session"`, "the device is relaunching", `"next":"frostline wait --for ready"`, `"hint":"then try again"`}, []string{"abandoned", "no current device session"}, false, false, false},
+		{"none", []string{`"error":"no-session"`, "no current device session", `"next":"frostline app list"`, `"or":["frostline status"]`}, []string{"abandoned", "relaunching"}, false, true, false},
+		{"after a down", []string{`"error":"no-session"`, "Hello was stopped (down)", `"why":"down"`, `"next":"frostline up Hello"`}, []string{"no current device session", "relaunching"}, false, false, true},
 	} {
 		state := t.TempDir()
 		agent := filepath.Join(state, "frostline-agent")
@@ -94,12 +98,17 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 		if tc.abandoned {
 			doc["relaunch_abandoned"] = map[string]any{"t0": doc["relaunch_t0"], "phase": map[string]any{}, "at": 1.0}
 		}
+		if tc.ended {
+			doc["state"], doc["reason"], doc["app"] = "ended", "down", map[string]string{"display": "Hello"}
+		}
 		body, err := json.Marshal(doc)
 		if err != nil {
 			t.Fatal(err)
 		}
 		store := testOwners(t)
-		seedSession(t, store, sqlite.SoloSession, body)
+		if !tc.none {
+			seedSession(t, store, sqlite.SoloSession, body)
+		}
 		uid := uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
 		handlers := observationHandlers(state, &legacyBridge{owners: store, r: &pyruntime.Runner{State: state}}, uid)
 		for _, verb := range []string{"look"} {
@@ -118,12 +127,14 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 				Stderr: &stderr,
 				Commit: func() error { return nil },
 			}
-			served, _ := handlers[verb](t.Context(), call)
-			outcome := renderObservationFailure(call, served)
+			outcome, _ := handlers[verb](t.Context(), call) // the handler prints its answer itself
 			if outcome.Err == nil || outcome.Err.Code != wire.CodeNoSession || outcome.Code != 3 {
 				t.Fatalf("%s %s: outcome %+v", tc.name, verb, outcome)
 			}
 			reply := stdout.String()
+			if !json.Valid(stdout.Bytes()) { // two answers of one call are no JSON, and the first of them had another next step
+				t.Errorf("%s %s: not one answer: %q", tc.name, verb, reply)
+			}
 			for _, want := range tc.want {
 				if !strings.Contains(reply, want) && !strings.Contains(strings.ReplaceAll(reply, `&`, "&"), want) {
 					t.Errorf("%s %s: reply %q lacks %q", tc.name, verb, reply, want)

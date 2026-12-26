@@ -52,9 +52,6 @@ func (l Listen) warning(ports string) string {
 	return ""
 }
 
-// Usage is the serve command's options.
-const Usage = "frostline serve [--listen IP:PORT] [--i-understand-public]"
-
 // ParseArgs reads the options of `frostline serve` (the words after it) into a ListenInput on this box's interfaces; an error
 // is a usage message.
 func ParseArgs(args []string) (ListenInput, error) {

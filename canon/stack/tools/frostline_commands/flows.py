@@ -26,17 +26,22 @@ def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail(
             "usage",
             "run executes scripts as you, through the installed frostline command, never as the service account or root",
-            next="frostline help run",
+            next=host.ERR.Step("help", "run"),
         )
     if a.action == "list":
-        rows = host._list_runs(a.limit, a.all)
+        # `run` runs in the caller's own process: no core has asked for a key
+        rows = host._list_runs(a.limit, a.all, keyed=True)
         return {
             "ok": True,
             "runs": rows,
             "count": len(rows),
-            "next": "frostline run show NAME",
+            **(
+                {"next": host.ERR.Step("run", "show", rows[0]["name"])}
+                if rows and rows[0].get("name")
+                else {}
+            ),
         }
-    runs, directory, how, session = host._run_arg(a.name)
+    runs, directory, how, session = host._run_arg(a.name, keyed=True)
     version = host.kit_version()
     secrets = FR.gather_secrets(host.CFG, directory)
     return runs.show(
@@ -54,7 +59,7 @@ def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:
 
 def read_run(a: ReadRunArgs, host: Host) -> Result:
     """Authorize an MCP continuation without loading any log text."""
-    _, _, _, session = host._run_arg(a.run)
+    _, _, _, session = host._run_arg(a.run, keyed=True)
     if a.session != (session or {}).get("id"):
         raise host.Fail("permission", "The log source session changed.")
     return {"ok": True}
@@ -93,5 +98,7 @@ def flow(
         raise host.Fail(
             "internal",
             red(str(e)),
-            next="frostline report --out /tmp   (a bundle to attach)",
+            next=host.ERR.Step(
+                "report", "--out", "/tmp", hint="one file to attach to a bug report"
+            ),
         ) from None

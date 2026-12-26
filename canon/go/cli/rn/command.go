@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"frostline/domain/nextstep"
 )
 
 // ErrUsage is a command line the verb does not accept.
@@ -97,14 +100,14 @@ func (v *verbFlags) one(name string) (string, bool) {
 	return list[len(list)-1], true
 }
 
-func (v *verbFlags) number(name string, low, high int) (int, bool, error) {
+func (v *verbFlags) number(name string, high int) (int, bool, error) {
 	text, found := v.one(name)
 	if !found {
 		return 0, false, nil
 	}
 	n, err := strconv.Atoi(text)
-	if err != nil || n < low || n > high {
-		return 0, false, fmt.Errorf("%w: %s takes a whole number from %d to %d", ErrUsage, name, low, high)
+	if err != nil || n < 1 || n > high {
+		return 0, false, fmt.Errorf("%w: %s takes a whole number from 1 to %d", ErrUsage, name, high)
 	}
 	return n, true, nil
 }
@@ -201,184 +204,6 @@ func exitFor(answer map[string]any) int {
 	return 1
 }
 
-func (e *Env) runReload(ctx context.Context, args []string) (int, error) {
-	flags, err := parseWords(args, []string{"--expect", "--settle"}, nil)
-	if err != nil || len(flags.words) > 0 {
-		return 0, errors.Join(ErrUsage, err)
-	}
-	expect, hasExpect := flags.one("--expect")
-	settle, hasSettle := flags.one("--settle")
-	if !hasExpect && !hasSettle {
-		return e.runControl(ctx, "reload"), nil
-	}
-	wait := reloadSettle
-	if hasSettle {
-		seconds, perr := strconv.ParseFloat(settle, 64)
-		if perr != nil || seconds < 0 {
-			return 0, fmt.Errorf("%w: --settle takes seconds", ErrUsage)
-		}
-		wait = time.Duration(seconds * float64(time.Second))
-	}
-	dir, err := e.stateDirectory()
-	if err != nil {
-		return failure(e.IO.Stdout, err), nil
-	}
-	result, err := e.reloadWithProof(ctx, dir, expect, wait, 120*time.Second)
-	if err != nil {
-		return failure(e.IO.Stdout, err), nil
-	}
-	printJSON(e.IO.Stdout, result)
-	return reloadExit(result), nil
-}
-
-// reloadExit is rn reload --expect's exit code: exitFor's, and exitNotReloaded for a reload that fetched nothing while the label
-// was on screen before and after.
-func reloadExit(result map[string]any) int {
-	if text(result, "error") == notReloaded {
-		return exitNotReloaded
-	}
-	return exitFor(result)
-}
-
-// reloadWithProof reloads through the front and proves it: a fresh bundle request after the reload, its successful response,
-// then the expected label on screen (when one is given).
-func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, timeout time.Duration) (map[string]any, error) {
-	lastFile := filepath.Join(dir, "last-reload")
-	var last float64
-	if data, err := readPrivateText(lastFile); err == nil {
-		last, _ = strconv.ParseFloat(strings.TrimSpace(data), 64)
-	}
-	waited := max(0, settle-time.Duration((float64(time.Now().UnixNano())/1e9-last)*float64(time.Second)))
-	select {
-	case <-time.After(waited):
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	// An edit that Fast Refresh already applied puts the label on screen before any reload, and some apps fetch no new bundle
-	// after one (MEASURED 2026-12-19, an flb-built Expo SDK 58 debug build: 2 reloads sent, no fetch in 120 s). The reload is still
-	// sent, but then the bundle wait is short. A label on screen does not prove the edit (it may predate it), so no fetch is
-	// still a failure, with its own exit code.
-	onScreen := expect != "" && e.labelOnScreen(ctx, expect, 1)
-	bundleWait := timeout
-	if onScreen {
-		bundleWait = min(timeout, reloadOnScreenWait)
-	}
-	t0 := float64(time.Now().UnixNano()) / 1e9
-	sent, err := e.controlWithin(ctx, dir, "reload", reloadControlWait)
-	if err != nil {
-		return nil, err
-	}
-	if !ok(sent) {
-		code := text(sent, "error")
-		if code == "" {
-			code = "not-ready"
-		}
-		return map[string]any{"ok": false, "error": code, "reload_sent": sent["reload_sent"],
-			"message": "the app has no open connection to Metro, so the reload was not sent",
-			"next": "frostline look (is the app still running, or showing an error?). A release build never connects to Metro: " +
-				"frostline rn push puts this project's JavaScript into it"}, nil
-	}
-	deadline := time.Now().Add(timeout)
-	// The keeper answers when the app's bundle request after t0 has ended: it waits on the bundle record's own changes.
-	status, serr := e.awaitBundle(ctx, dir, t0, bundleWait)
-	if serr == nil && text(status, "error") == "timeout" && bundleWait < timeout && e.bundleInFlight(ctx, dir, t0) {
-		// SEC-3510 F2: a fetch that began after the reload is still running: wait for it up to the full bound.
-		status, serr = e.awaitBundle(ctx, dir, t0, timeout-bundleWait)
-		bundleWait = timeout
-	}
-	if serr != nil {
-		return nil, serr
-	}
-	if !ok(status) {
-		if text(status, "error") == "usage" { // a keeper that predates the wait verb
-			return nil, errors.New("this RN session was started by an older frostline and cannot be waited on: frostline rn down, then frostline rn up")
-		}
-		if text(status, "error") != "timeout" {
-			return nil, fmt.Errorf("the session refused the bundle wait: %s", text(status, "error"))
-		}
-		if onScreen && e.labelOnScreen(ctx, expect, 5) {
-			if werr := writePrivateText(lastFile, strconv.FormatFloat(float64(time.Now().UnixNano())/1e9, 'f', 6, 64)); werr != nil {
-				return nil, werr
-			}
-			return map[string]any{"ok": false, "error": notReloaded, "reload_sent": sent["reload_sent"], "reloaded": false,
-				"label_on_screen": true, "message": fmt.Sprintf("no new bundle within %d s of the reload; %q was already on screen "+
-					"before it", int(bundleWait.Seconds()), expect),
-				"next": "if --expect names text your edit added, Fast Refresh already applied it (exit 3 means only this); " +
-					"if the label was there before the edit, nothing reloaded: check Metro (CI unset)"}, nil
-		}
-		return map[string]any{"ok": false, "reload_sent": sent["reload_sent"], "reloaded": false,
-			"message": fmt.Sprintf("the app did not load a fresh bundle within %d s", int(bundleWait.Seconds())),
-			"next": "check Metro's output; if Metro runs with CI set (CI runners set it), it does not watch your files: unset CI, restart Metro, " +
-				"then run frostline rn reload again"}, nil
-	}
-	app, _ := status["app"].(map[string]any)
-	bundle, _ := app["bundle"].(map[string]any)
-	started, _ := bundle["started"].(float64)
-	seconds, _ := bundle["seconds"].(float64)
-	state, _ := bundle["state"].(string)
-	out := map[string]any{"reload_sent": sent["reload_sent"], "reloaded": true, "settle_wait_s": round(waited.Seconds(), 1), "bundle_request_s": round(started-t0, 3), "bundle": state}
-	if state != "loaded" {
-		reason, _ := bundle["error"].(string)
-		if reason == "" {
-			reason = state
-		}
-		out["ok"], out["message"] = false, "the reloaded bundle failed: "+reason
-		return out, nil
-	}
-	out["bundle_ok_s"] = round(started+seconds-t0, 3)
-	if expect != "" {
-		left := max(5, int(time.Until(deadline).Seconds()))
-		seen, serr := e.CLI.JSON(ctx, []string{"wait", expect, "--timeout", strconv.Itoa(left)}, 180*time.Second)
-		if serr != nil || !ok(seen) {
-			out["ok"], out["message"] = false, fmt.Sprintf("the expected label %q is not on screen after the reload", expect)
-			return out, nil //nolint:nilerr // the reload's answer says what failed; this is not the call's own error
-		}
-		out["ready_s"] = round(float64(time.Now().UnixNano())/1e9-t0, 3)
-	}
-	if werr := writePrivateText(lastFile, strconv.FormatFloat(float64(time.Now().UnixNano())/1e9, 'f', 6, 64)); werr != nil {
-		return nil, werr
-	}
-	out["ok"] = true
-	return out, nil
-}
-
-// reloadOnScreenWait is how long a reload waits for a new bundle when the --expect label was already on screen before it.
-var reloadOnScreenWait = 15 * time.Second
-
-// reloadControlWait bounds the control 'reload' call: the front's POST /reload (10 s answer) and then its message-socket
-// fallback (3 s answer), each after its own dial.
-const reloadControlWait = 45 * time.Second
-
-// notReloaded is the error of a reload --expect that fetched no new bundle while the label was on screen before and after;
-// rn reload exits exitNotReloaded for it.
-const (
-	notReloaded     = "not-reloaded"
-	exitNotReloaded = 3
-)
-
-// awaitBundle asks the session for the app's bundle request that began at or after t0 and has ended, for up to wait.
-func (e *Env) awaitBundle(ctx context.Context, dir string, t0 float64, wait time.Duration) (map[string]any, error) {
-	return e.controlWithin(ctx, dir, fmt.Sprintf("bundle %.6f %d", t0, int(wait.Seconds())), wait+10*time.Second)
-}
-
-// bundleInFlight is whether the app's latest bundle request began at or after t0 and is still loading.
-func (e *Env) bundleInFlight(ctx context.Context, dir string, t0 float64) bool {
-	status, err := e.control(ctx, dir, "status")
-	if err != nil {
-		return false
-	}
-	app, _ := status["app"].(map[string]any)
-	bundle, _ := app["bundle"].(map[string]any)
-	started, _ := bundle["started"].(float64)
-	return started >= t0 && text(bundle, "state") == "loading"
-}
-
-// labelOnScreen is the box's wait for LABEL, given SECONDS to appear.
-func (e *Env) labelOnScreen(ctx context.Context, label string, seconds int) bool {
-	seen, err := e.CLI.JSON(ctx, []string{"wait", label, "--timeout", strconv.Itoa(seconds)}, time.Duration(seconds+30)*time.Second)
-	return err == nil && ok(seen)
-}
-
 func round(value float64, places int) float64 {
 	scale := 1.0
 	for range places {
@@ -414,8 +239,11 @@ func (e *Env) runDown(ctx context.Context) int {
 // starts no program of the project (its Metro, Expo's tools, which run the project's own files).
 const RunningMetroFlag = "--running-metro"
 
+// pickedFlag tells the keeper that the caller named no app, so that the commands it prints name none (Options.picked).
+const pickedFlag = "--picked"
+
 func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
-	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--up-option", "--forward", "--prewarm-limit", "--config-path", "--metro-project"}, []string{"--attach", "--keeper", RunningMetroFlag})
+	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--timeout", "--queue", "--up-option", "--forward", "--prewarm-limit", "--config-path", "--metro-project"}, []string{"--attach", "--keeper", pickedFlag, RunningMetroFlag})
 	if err != nil {
 		return 0, err
 	}
@@ -426,11 +254,11 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	if len(flags.words) == 1 {
 		o.App = flags.words[0]
 	}
-	port, hasPort, err := flags.number("--port", 1, 65535)
+	port, hasPort, err := flags.number("--port", 65535)
 	if err != nil {
 		return 0, err
 	}
-	if o.Minutes, _, err = flags.number("--minutes", 1, maxMinutes); err != nil {
+	if o.Minutes, _, err = flags.number("--minutes", maxMinutes); err != nil {
 		return 0, err
 	}
 	if o.Minutes == 0 {
@@ -445,6 +273,14 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	}
 	o.WaitFor, _ = flags.one("--wait-for")
 	o.ConfigPath, _ = flags.one("--config-path")
+	labelSeconds, _, err := flags.number("--timeout", labelWaitMost)
+	if err != nil {
+		return 0, err
+	}
+	o.LabelWait = time.Duration(labelSeconds) * time.Second
+	if o.Queue, _, err = flags.number("--queue", queueMost); err != nil {
+		return 0, err
+	}
 	if limit, found := flags.one("--prewarm-limit"); found {
 		seconds, perr := strconv.ParseFloat(limit, 64)
 		if perr != nil {
@@ -465,6 +301,7 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 		}
 	} else {
 		o.Project, _ = flags.one("--metro-project")
+		o.picked = flags.on[pickedFlag]
 		if o.Port == 0 {
 			o.Port = 8081
 		}
@@ -514,6 +351,9 @@ func (e *Env) resolveUp(o *Options, hasPort, forwardGiven bool) error {
 	if o.WaitFor == "" {
 		o.WaitFor = cfg.Ready
 	}
+	if o.LabelWait > 0 && o.WaitFor == "" {
+		return errors.New("--timeout is the time that the label of --wait-for has: name the label too")
+	}
 	seen := map[int]bool{o.Port: true}
 	for _, port := range o.Forward {
 		switch {
@@ -560,16 +400,23 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 			_ = ready
 		})
 	}
-	if live, err := e.control(ctx, dir, "status"); err == nil && ok(live) {
-		result := e.adopt(ctx, o, live)
+	if live, err := e.liveSession(ctx, dir); err == nil && ok(live) {
+		result := e.adopt(ctx, o, dir, live)
 		printJSON(e.IO.Stdout, result)
 		e.humanSummary(result)
 		return exitFor(result)
 	}
 	if o.Attach {
+		if o.Queue > 0 {
+			e.awaitTurn(ctx, time.Now().Add(time.Duration(o.Queue)*time.Second))
+			o.Queue = int(queueIn / time.Second)
+		}
 		return e.launch(ctx, o, dir, answer)
 	}
-	result, _, code := e.spawnSession(ctx, o, dir, upDeadline)
+	result, code := e.startInTurn(ctx, o, func(o *Options) (map[string]any, int) {
+		result, _, code := e.spawnSession(ctx, o, dir, upDeadline+o.LabelWait+queueIn)
+		return result, code
+	})
 	if o.fetched != nil {
 		result["expo_go"] = o.fetched
 	}
@@ -591,7 +438,7 @@ func kept(result map[string]any) bool {
 // adopt is `rn up` over a session that already runs on this device. As a second `up` of the running app answers already, the
 // same app on the same Metro port and forward ports is that session again: it is checked for --wait-for, never relaunched. A
 // session of another app, project or port is refused with the way out, and so is one whose Metro has ended: no edit would show.
-func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[string]any {
+func (e *Env) adopt(ctx context.Context, o *Options, dir string, live map[string]any) map[string]any {
 	app, _ := live["rn_app"].(string)
 	port, _ := live["metro_port"].(float64)
 	if app != o.App || int(port) != o.Port || !samePorts(live["forward_ports"], o.Forward) {
@@ -599,19 +446,18 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 		if app != "" {
 			what = fmt.Sprintf("an RN session of %s (Metro port %d)", app, int(port))
 		}
-		return map[string]any{"ok": false, "error": "busy", "message": what + " is already active on this device",
-			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". The same app, Metro port and forward ports use the running session."}
+		return e.withNext(map[string]any{"ok": false, "error": "busy", "message": what + " is already active on this device"}, o,
+			elsewhere(ctx, o).Hint("the same app, Metro port and forward ports would use the running session"))
 	}
 	if shown := text(live, "project"); o.Project != "" && !sameFolder(shown, o.Project) {
 		if shown == "" {
 			shown = "another project"
 		}
-		return map[string]any{"ok": false, "error": "busy", "message": "this device shows " + shown + ", not " + o.Project,
-			"next": e.line("rn", "down") + ", then " + e.upLine(o, o.Port) + ". Or show both: frostline --device second rn up --port " + strconv.Itoa(freePortAfter(ctx, o))}
+		return e.withNext(map[string]any{"ok": false, "error": "busy", "message": "this device shows " + shown + ", not " + o.Project}, o, elsewhere(ctx, o))
 	}
 	shown, _ := live["app"].(map[string]any)
-	if trouble := e.trouble(ctx, o, text(live, "project"), text(live, "metro_log"), shown); trouble != nil {
-		trouble["ok"], trouble["next"] = false, e.typed(o, text(trouble, "next"))
+	if trouble := e.trouble(ctx, o, text(live, "project"), text(live, "metro_log"), shown, false); trouble != nil {
+		trouble["ok"] = false
 		return trouble
 	}
 	result := map[string]any{"ok": true, "already": true, "session": live["session"], "keeper_pid": live["keeper_pid"],
@@ -627,19 +473,25 @@ func (e *Env) adopt(ctx context.Context, o *Options, live map[string]any) map[st
 	if o.ConfigPath != "" {
 		result["config"] = o.ConfigPath
 	}
-	if o.WaitFor != "" {
-		ready, err := e.CLI.JSON(ctx, []string{"wait", o.WaitFor, "--timeout", "60"}, 90*time.Second)
-		if err != nil {
-			ready = map[string]any{"ok": false, "message": err.Error()}
-		}
-		result["app_ready"], result["ok"] = ready, ok(ready)
-		if !ok(ready) {
-			result["error"], result["session_kept"] = "not-ready", true
-			result["message"] = fmt.Sprintf("the app is up, but %q did not show within 60 s", o.WaitFor)
-			result["next"] = "copy the label from app_ready.near_matches and run this again; " + e.line("rn", "down") + " ends the session"
+	place, moving := e.askPlace(dir), func() bool { return e.bundleInFlight(ctx, dir, 0) }
+	trouble := e.errorTrouble(o, e.shownError(ctx, 0, place))
+	if trouble == nil && o.WaitFor != "" {
+		seen := e.awaitLabel(ctx, &labelAsk{label: o.WaitFor, given: o.LabelWait, place: place, moving: moving})
+		if trouble = e.labelTrouble(o, seen); trouble == nil {
+			result["app_ready"] = seen.box
 		}
 	}
+	maps.Copy(result, trouble)
+	e.settle(result, o)
 	return result
+}
+
+// elsewhere is the next step where this device has another session. That one may be somebody's work: it is looked at first, and a second device
+// shows this app beside it.
+func elsewhere(ctx context.Context, o *Options) nextstep.Step {
+	second := append([]string{"--device", "second"}, upWords(o, freePortAfter(ctx, o))...)
+	return nextstep.Frostline("rn", "status").Or(nextstep.Frostline(second...)).
+		Hint("when that session is yours, end it with rn down and run this again; the other command starts a second device beside it")
 }
 
 // samePorts says whether a session's forward ports (a JSON list) are exactly these, in any order.
@@ -668,6 +520,12 @@ func keeperArgs(o *Options) []string {
 	if o.WaitFor != "" {
 		args = append(args, "--wait-for", o.WaitFor)
 	}
+	if o.LabelWait > 0 {
+		args = append(args, "--timeout", strconv.Itoa(int(o.LabelWait/time.Second)))
+	}
+	if o.Queue > 0 {
+		args = append(args, "--queue", strconv.Itoa(o.Queue))
+	}
 	for _, port := range o.Forward {
 		args = append(args, "--forward", strconv.Itoa(port))
 	}
@@ -685,6 +543,9 @@ func keeperArgs(o *Options) []string {
 	}
 	if o.Project != "" {
 		args = append(args, "--metro-project", o.Project)
+	}
+	if o.picked {
+		args = append(args, pickedFlag)
 	}
 	if o.RunningMetro {
 		args = append(args, RunningMetroFlag)
@@ -757,8 +618,8 @@ func (e *Env) spawnSession(ctx context.Context, o *Options, dir string, limit ti
 	}
 	if result == nil {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-		result = map[string]any{"ok": false, "error": "rn", "message": "the RN session did not report a launch result",
-			"next": "read " + filepath.Join(dir, "keeper.log") + ", then run frostline down"}
+		result = e.withNext(map[string]any{"ok": false, "error": "rn", "message": "the RN session did not report a launch result"}, o,
+			nextstep.Frostline("status").Hint("why is in "+filepath.Join(dir, "keeper.log")+"; a device that this launch left up ends with down"))
 	}
 	endSession(cmd, reaped)
 	code := status.ExitStatus()

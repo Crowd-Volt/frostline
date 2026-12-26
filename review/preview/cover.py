@@ -80,14 +80,14 @@ def _spread(cell: bytes) -> int:
     return len(cell) * sum(v * v for v in cell) - sum(cell) ** 2
 
 
-def look(under: list[bytes] | None, top: list[bytes] | None) -> str | None:
-    """'covered', 'shows' or None: what the picture `top` has of the picture `under` (the module's head has the words)"""
+def look(under: list[bytes] | None, top: list[bytes] | None, bar: float = S.STATUS_BAR_PT) -> str | None:
+    """'covered', 'shows' or None: what the picture `top` has of the picture `under` below the status bar (the module's head has the words)"""
     if not under or not top:
         return None
     n = CELL_W * CELL_H
     ink, faint, plain = ((level * n) ** 2 for level in (INK, FAINT, PLAIN))
     drawn = same = quiet = blank = 0
-    for y in range(S.STATUS_BAR_PT + 1, min(len(under), len(top)) - CELL_H + 1, CELL_H):
+    for y in range(int(bar) + 1, min(len(under), len(top)) - CELL_H + 1, CELL_H):
         for x in range(0, min(len(under[y]), len(top[y])) - CELL_W + 1, CELL_W):
             a = b''.join(line[x:x + CELL_W] for line in under[y:y + CELL_H])
             if max(a) - min(a) < INK or (va := _spread(a)) < ink:
@@ -137,7 +137,7 @@ def under(base: S.State, head: S.State, pairs: list[tuple[S.State, S.State]]) ->
         rows = held(ub, base), held(uh, head)
         if None in rows:
             continue
-        how = tuple(look(picture(u.shot, u.width), picture(t.shot, t.width)) for u, t in ((ub, base), (uh, head)))
+        how = tuple(look(picture(u.shot, u.width), picture(t.shot, t.width), t.bar) for u, t in ((ub, base), (uh, head)))
         if None in how or 'covered' not in how:
             continue
         lines = [Counter(t.lines[i] for i in r) for t, r in zip((base, head), rows, strict=True)]

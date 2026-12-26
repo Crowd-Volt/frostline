@@ -45,9 +45,7 @@ func bkVerdict(t *testing.T, after pictures.Action, previous any) any {
 		}
 		b.afterAction = after
 		result := bkFrame(previous)
-		if issue := b.lookReply(result, runjson.Object{}); issue != "" {
-			t.Fatal(issue)
-		}
+		b.lookReply(result, runjson.Object{})
 		if b.afterAction != pictures.NoAction {
 			t.Fatal("the verdict is spent once a look has read it")
 		}

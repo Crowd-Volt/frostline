@@ -108,6 +108,17 @@ def finish_effect(
     return out["effect"]
 
 
+class TitleBand(unittest.TestCase):
+    def test_a_title_counts_across_the_whole_bar(self) -> None:
+        """also right of x 402: on a wide iPhone, an iPhone on its side and an iPad"""
+        for x in (200, 415, 700, 1100):
+            was, now = (
+                [node(title, 80, c=[x, 80]), node("General", 300)]
+                for title in ("Settings", "General")
+            )
+            self.assertEqual(FL.nav_changed(was, now), "navigation", x)
+
+
 class StatusBarTest(unittest.TestCase):
     def test_clock_wifi_battery_and_carrier_are_status_bar_items(self) -> None:
         for label in (

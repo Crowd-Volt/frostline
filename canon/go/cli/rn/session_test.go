@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,12 +47,8 @@ func fakeFront(args []string) int {
 		if _, err := os.Stat(filepath.Join(dir, "in-use")); err == nil {
 			return say(`{"ok":true,"supervisor_alive":true}`)
 		}
-		if data, err := os.ReadFile(filepath.Join(dir, "status")); err == nil { //nolint:gosec // the test's own file: one answer a line, the last one stays
-			first, rest, more := strings.Cut(string(data), "\n")
-			if more && rest != "" {
-				_ = os.WriteFile(filepath.Join(dir, "status"), []byte(rest), 0o600) //nolint:gosec // the test's own file
-			}
-			return say(first)
+		if answer, found := nextAnswer(filepath.Join(dir, "status")); found {
+			return say(answer)
 		}
 		return say(`{"ok":true,"supervisor_alive":false}`)
 	case "net":
@@ -71,8 +68,35 @@ func fakeFront(args []string) int {
 		if script := os.Getenv("RN_FAKE_WHILE_UP"); script != "" { // what happens while the phone starts
 			_ = exec.Command("sh", "-c", script).Run() //nolint:gosec,noctx // the test's own words
 		}
+		if answer, found := nextAnswer(filepath.Join(dir, "up-says")); found {
+			return say(answer)
+		}
 		return say(`{"ok":true,"session":"s-1"}`)
+	case "look":
+		if answer, found := nextAnswer(filepath.Join(dir, "looks")); found { // before what stays there
+			return say(answer)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "look")); err == nil { //nolint:gosec // the test's own file
+			return say(string(data))
+		}
+		return say(`{"ok":true,"labels":[{"label":"10:27\u202fPM"},{"label":"Fern"},{"label":"Continue"}]}`)
+	case "logs":
+		if data, err := os.ReadFile(filepath.Join(dir, "logs")); err == nil { //nolint:gosec // the test's own file
+			return say(string(data))
+		}
+		return say(`{"ok":true,"lines":[]}`)
+	case "tap":
+		_ = appendFile(filepath.Join(dir, "tap.log"), strings.Join(args[1:], " ")+"\n")
+		_ = os.Rename(filepath.Join(dir, "look-tapped"), filepath.Join(dir, "look")) // what the tap brings
+		_ = os.Remove(filepath.Join(dir, "wait-miss"))
+		return say(`{"ok":true}`)
 	case "wait":
+		if len(args) > 1 && args[1] == "--still" {
+			if _, err := os.Stat(filepath.Join(dir, "moving")); err == nil {
+				return say(`{"ok":false,"error":"timeout"}`)
+			}
+			return say(`{"ok":true}`)
+		}
 		if script := os.Getenv("RN_FAKE_WHILE_WAITING"); script != "" {
 			_ = exec.Command("sh", "-c", script).Run() //nolint:gosec,noctx // the test's own words
 		}
@@ -198,6 +222,19 @@ func portOf(t *testing.T, addr net.Addr) int {
 	return tcp.Port
 }
 
+// nextAnswer is what the fake box says next: one answer a line of the test's file, the last one stays.
+func nextAnswer(file string) (string, bool) {
+	data, err := os.ReadFile(file) //nolint:gosec // the test's own file
+	if err != nil {
+		return "", false
+	}
+	first, rest, more := strings.Cut(string(data), "\n")
+	if more && rest != "" {
+		_ = os.WriteFile(file, []byte(rest), 0o600) //nolint:gosec // the test's own file
+	}
+	return first, true
+}
+
 type fakeBox struct {
 	env      *Env
 	metro    *httptest.Server
@@ -221,7 +258,14 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 	dir := t.TempDir()
 	metro := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
+			if project, rerr := os.ReadFile(filepath.Join(dir, "metro-root")); rerr == nil { //nolint:gosec // the test's own file
+				w.Header().Set("X-React-Native-Project-Root", string(project))
+			}
 			_, _ = io.WriteString(w, "packager-status:running")
+			return
+		}
+		if r.URL.Path == "/symbolicate" {
+			fakeSymbolicate(w, r, dir)
 			return
 		}
 		_, _ = io.WriteString(w, "{}")
@@ -636,8 +680,11 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 	if code == 0 || ok(result) || result["session_kept"] != true || result["error"] != "not-ready" || result["keeper_pid"] == nil {
 		t.Fatalf("missed label: %v (%d)", result, code)
 	}
-	if next := text(result, "next"); !strings.Contains(next, "frostline --device d1 rn up MyApp --wait-for") {
+	if next := text(result, "next"); next != "frostline --device d1 rn up MyApp --port "+port+" --wait-for 'Welcome to Expo'" {
 		t.Fatalf("next: %q", next)
+	}
+	if said := text(result, "message"); !strings.Contains(said, `no "Welcome" on it`) || !strings.Contains(said, "Fern, Continue.") {
+		t.Fatalf("message: %q", said)
 	}
 	keeper, _ := result["keeper_pid"].(float64)
 	t.Cleanup(func() { _ = syscall.Kill(int(keeper), syscall.SIGTERM) }) // a failed check leaves no detached keeper
@@ -661,7 +708,7 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 		t.Fatalf("the app was launched again: %q", launches)
 	}
 	other, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.backTCP))
-	if code == 0 || other["error"] != "busy" || !strings.Contains(text(other, "next"), "rn down") {
+	if code == 0 || other["error"] != "busy" || text(other, "next") != "frostline --device d1 rn status" || !strings.Contains(text(other, "hint"), "rn down") {
 		t.Fatalf("another port: %v (%d)", other, code)
 	}
 	if down, code := box.run(t, "down"); code != 0 || down["rn_session"] != "ended" {
@@ -698,8 +745,8 @@ func TestAReleaseBuildIsNotReadyForEdits(t *testing.T) {
 			if code == 0 || ok(result) || result["error"] != "unsupported" || result["keeper_pid"] != nil {
 				t.Fatalf("a release build was called ready: %v (%d)", result, code)
 			}
-			if next := text(result, "next"); !strings.Contains(next, "frostline rn push MyApp") || !strings.Contains(next, "frostline --device d1 rn down") {
-				t.Fatalf("next: %q", next)
+			if said := nextIn(result); said.Next != "frostline --device d1 rn down" || !slices.Equal(said.Or, []string{"frostline --device d1 rn push MyApp"}) {
+				t.Fatalf("next: %+v", said)
 			}
 		})
 	}
@@ -716,116 +763,10 @@ func TestALaunchRefusedForUDP5353NamesExposBonjour(t *testing.T) {
 	if code == 0 || ok(result) || !strings.Contains(text(result, "message"), held5353) {
 		t.Fatalf("a launch the box refused: %v (%d)", result, code)
 	}
-	if next := text(result, "next"); !strings.Contains(next, "EXPO_UNSTABLE_BONJOUR=0") {
-		t.Fatalf("next: %q", next)
+	if said := nextIn(result); !strings.Contains(said.Hint, "EXPO_UNSTABLE_BONJOUR=0") || !strings.HasPrefix(said.Next, "frostline --device d1 rn up MyApp") {
+		t.Fatalf("next: %+v", said)
 	}
 	if down, code := box.run(t, "down"); code != 0 {
 		t.Fatalf("down %v", down)
-	}
-}
-
-// fakeControl is a session control socket: reload answers 2 sent; each bundle wait is recorded (its seconds) and answered by
-// fetch: "none" times out, "loaded" has the bundle loaded, "late" times out first with a fetch still loading in status (begun
-// after the reload) and has it loaded on the next wait.
-func fakeControl(t *testing.T, dir, fetch string) <-chan string {
-	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "unix", filepath.Join(dir, "control"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	waits := make(chan string, 4)
-	go func() {
-		bundleWaits := 0
-		for {
-			conn, aerr := ln.Accept()
-			if aerr != nil {
-				return
-			}
-			line, _ := bufio.NewReader(conn).ReadString('\n')
-			fields := strings.Fields(line)
-			answer := `{"ok":true,"reload_sent":2}`
-			switch {
-			case len(fields) == 3 && fields[0] == "bundle":
-				waits <- fields[2]
-				bundleWaits++
-				answer = `{"ok":false,"error":"timeout"}`
-				if fetch == "loaded" || (fetch == "late" && bundleWaits > 1) {
-					answer = `{"ok":true,"app":{"bundle":{"started":` + fields[1] + `,"seconds":0.1,"state":"loaded"}}}`
-				}
-			case len(fields) == 1 && fields[0] == "status" && fetch == "late":
-				answer = `{"ok":true,"app":{"bundle":{"started":` + strconv.FormatFloat(float64(time.Now().UnixNano())/1e9, 'f', 6, 64) +
-					`,"state":"loading"}}}`
-			case len(fields) == 1 && fields[0] == "status":
-				answer = `{"ok":true,"app":{"bundle":{"started":1,"state":"loading"}}}` // a fetch from before the reload
-			}
-			_, _ = io.WriteString(conn, answer+"\n")
-			_ = conn.Close()
-		}
-	}()
-	return waits
-}
-
-// root 12-19 (build-revive repro), SEC-3510 F1/F2: with the --expect label already on screen, the bundle wait is short; a reload
-// that fetched nothing is still a failure, with its own error and exit 3 (the label may predate the edit), and a fetch that
-// began after the reload and is still loading is waited for up to the full bound. Without the label it is the 120 s failure.
-func TestReloadExpectWithTheLabelAlreadyOnScreen(t *testing.T) {
-	box := newFakeBox(t, false)
-	for _, tc := range []struct {
-		name, fetch, waits, error string
-		onScreen, ok, reloaded    bool
-		gone                      bool // on screen before the reload only
-		exit                      int
-	}{
-		{"on screen, no fetch", "none", "15", notReloaded, true, false, false, false, exitNotReloaded},
-		{"on screen, fetched", "loaded", "15", "", true, true, true, false, 0},
-		{"on screen, a slow fetch in flight", "late", "15 105", "", true, true, true, false, 0},
-		{"not on screen, no fetch", "none", "120", "", false, false, false, false, 1},
-		{"gone after the reload, no fetch", "none", "15", "", true, false, false, true, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir, err := os.MkdirTemp("", "c") // short: a unix socket path
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(dir) })
-			miss, once := filepath.Join(box.dir, "wait-miss"), filepath.Join(box.dir, "wait-once")
-			_, _ = os.Remove(miss), os.Remove(once)
-			if !tc.onScreen || tc.gone {
-				if err = os.WriteFile(miss, nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.gone {
-				if err = os.WriteFile(once, nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			waits := fakeControl(t, dir, tc.fetch)
-			result, err := box.env.reloadWithProof(t.Context(), dir, "Hello from the edit", 0, 120*time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if ok(result) != tc.ok || result["reloaded"] != tc.reloaded || result["reload_sent"] != 2.0 || text(result, "error") != tc.error {
-				t.Fatalf("result %v", result)
-			}
-			if code := reloadExit(result); code != tc.exit {
-				t.Fatalf("exit %d, want %d", code, tc.exit)
-			}
-			var got []string
-			for len(waits) > 0 {
-				got = append(got, <-waits)
-			}
-			if strings.Join(got, " ") != tc.waits {
-				t.Fatalf("the bundle waits were given %v s, want %s", got, tc.waits)
-			}
-			if tc.error == notReloaded && (strings.Contains(text(result, "message"), "applied") ||
-				!strings.Contains(text(result, "message"), "no new bundle") || !strings.Contains(text(result, "message"), "already on screen")) {
-				t.Fatalf("message: %q", text(result, "message"))
-			}
-			if !tc.ok && tc.error == "" && !strings.Contains(text(result, "next"), "unset CI") {
-				t.Fatalf("next: %q", text(result, "next"))
-			}
-		})
 	}
 }

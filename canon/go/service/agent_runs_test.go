@@ -22,8 +22,8 @@ func TestAnAgentsNamedRunIsRefusedAsTheBrokerRefusesIt(t *testing.T) {
 			Ask  *string `json:"ask"`
 			Case string  `json:"case"`
 			Want struct {
-				Error, Message, Next string
-				RefusedBy            string `json:"refused_by"`
+				Error, Message, Next, Hint string
+				RefusedBy                  string `json:"refused_by"`
 			} `json:"want"`
 		} `json:"cases"`
 	}
@@ -52,9 +52,9 @@ func TestAnAgentsNamedRunIsRefusedAsTheBrokerRefusesIt(t *testing.T) {
 		case c.Ask == nil:
 		case d == nil:
 			t.Errorf("%s: an agent's call that names run %q passed the custody check", c.Case, *c.Ask)
-		case string(DenialFailure(d).Class) != c.Want.Error || d.Rule != c.Want.RefusedBy || d.Message != c.Want.Message || d.Next != c.Want.Next:
-			t.Errorf("%s: %s by %s %q (next %q), want %s by %s %q (next %q)", c.Case, DenialFailure(d).Class, d.Rule, d.Message, d.Next,
-				c.Want.Error, c.Want.RefusedBy, c.Want.Message, c.Want.Next)
+		case string(DenialFailure(&d.Denial).Class) != c.Want.Error || d.Rule != c.Want.RefusedBy || d.Message != c.Want.Message ||
+			d.Step.Said("").Next != c.Want.Next || d.Step.Said("").Hint != c.Want.Hint:
+			t.Errorf("%s: %s by %s %q (%+v), want %+v", c.Case, DenialFailure(&d.Denial).Class, d.Rule, d.Message, d.Step.Said(""), c.Want)
 		}
 	}
 	if named < 3 {

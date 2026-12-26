@@ -96,7 +96,8 @@ func deliberate() map[string]string {
 	// D367 (#3039): the runner's frostline-server-fatal line (darlingserver's own fatal-signal line, copied at its death) adds the signal
 	// code, fault address and thread to a darlingserver death; Python had no such line
 	const fatal = "a darlingserver death carries the code, fault address or sender and thread of the runner's frostline-server-fatal line"
-	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason,
+	const phone = "a command names the phone of the run: without it, it is about the last run of another one"
+	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason, "engine-saved-session-no-extra-roots": phone,
 		"missing-and-partial-artifacts-graceful-01": nul, "lines-crlf-and-binary": nul}
 	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only"} {
 		out[c] = long
@@ -134,6 +135,20 @@ func deliberate() map[string]string {
 		}
 		out[c] += stage
 	}
+	const quoted = "words, programs and places from a log stand in quotation marks unless they are one plain name"
+	for _, c := range []string{"crash-text-report-segv", "discovery-subdir-extra-dirs", "engine-not-in-runs-folder",
+		"extras-missing-and-symlink", "fatal-abort-word", "fatal-assertion", "fatal-bug-in-client", "fatal-displayhost", "fatal-exc-line",
+		"fatal-js", "fatal-js-redbox", "fatal-secret-in-line", "fatal-swift-error", "fatal-uncaught-exception", "ips-non-ascii",
+		"lines-crlf-and-binary", "lines-invalid-utf8", "logs-3mib-head-and-tail", "logs-5mib-head-only", "pem-end-without-begin",
+		"rand-004", "rand-050", "rand-096", "rand-102", "rand-115", "rand-117", "rand-125", "rand-132", "rand-141", "rand-145", "rand-149",
+		"rand-152", "real-ips-codeapp-extension", "real-ips-fullmoon", "redact-long-lines", "redact-mono-us-suffix", "redact-pem-inline",
+		"redact-private-key-unclosed", "redact-secrets-known", "redact-shapes-and-pem", "secret-redaction-tokens-pem-and-known-se-01",
+		"text-cmd-marker", "ui-tree-rich"} {
+		if out[c] != "" {
+			out[c] += "; "
+		}
+		out[c] += quoted
+	}
 	return out
 }
 
@@ -157,7 +172,9 @@ func runCase(t *testing.T, dir, name string) {
 	readJSON(t, filepath.Join(dir, "case.json"), &c)
 	state := filepath.Join(t.TempDir(), "state")
 	build(t, dir, &c, state)
-	want, err := domain.ParseObject(string(mustRead(t, filepath.Join(dir, "want.json"))))
+	// the recorded calls read the log of the phone's last run; since then a call names the run the answer is about
+	recorded := strings.ReplaceAll(string(mustRead(t, filepath.Join(dir, "want.json"))), " logs --run last ", " logs --run "+filepath.Base(c.Run)+" ")
+	want, err := domain.ParseObject(recorded)
 	if err != nil {
 		t.Fatal(err)
 	}

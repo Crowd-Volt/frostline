@@ -3,9 +3,11 @@
 It is held for the whole kit switch by a lock the units and the core honor, released
 and started only on the new kit, as the installing account's own user service."""
 
+import contextlib
 import hashlib
 import json
 import os
+import pty
 import pwd
 import re
 import shutil
@@ -15,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -25,6 +28,7 @@ import frostline_runs  # noqa: E402
 KIT = Path(__file__).resolve().parents[2] / "kit"
 GO = Path(__file__).resolve().parents[3] / "go"
 LOCK = "/etc/frostline/core-switch.lock"
+REMOVES_THE_MARK = '[ "$PHASE" != apply ] || rm -f -- "$KITS/.unfinished"'
 INSTALL = (KIT / "install.sh").read_text()
 # every bash here reads nothing of the caller's: no rc or profile file (a stdin that is a socket, as over ssh, makes
 # bash read /etc/bash.bashrc, whose PS1 line fails under `bash -u`), no stdin, and no env beyond PATH (BASH_ENV, ENV)
@@ -385,7 +389,7 @@ class CoreService(unittest.TestCase):
         # /etc/frostline (root's: the lock and the admin's switches) exists before the lock is made
         self.assertLess(
             hold.index("install -d -o root -g root -m 0755 /etc/frostline"),
-            hold.index(f"install -o root -g root -m 0644 /dev/null {LOCK}"),
+            hold.index('mv -fT "$lock.new" "$lock"'),
         )
         # the lock first, then stopped, socket included, whether it was running or not (no is-active condition)
         stop = shell_function("hold_core")
@@ -403,6 +407,276 @@ class CoreService(unittest.TestCase):
             'doit "Active kit: $PREFIX -> $KITS/$KIT_ID"',
         ):
             self.assertLess(held, pos(later), later)
+
+    def test_the_lock_counts_only_while_its_installer_lives(self) -> None:
+        # MEASURED 12-23: after `kill -9` or a power cut a plain file stayed, and no phone started, after a reboot either
+        with tempfile.TemporaryDirectory() as d:
+            run, lock = Path(d, "run"), Path(d, "etc/core-switch.lock")
+            run.mkdir()
+            unit = Path(d, "systemd-run")
+            unit.write_text(  # what a unit with a RuntimeDirectory does: the folder is there as long as its process
+                "#!/bin/bash\nfor a; do case $a in RuntimeDirectory=*) f=$RUN/${a#*=} ;; --pid=*) p=${a#*=} ;; ExecStopPost=*) e=${a#*=} ;; esac; done\n"
+                'mkdir -- "$f"; (while kill -0 "$p" 2>/dev/null; do sleep 0.05; done; $e; rmdir -- "$f") > /dev/null 2>&1 &\n'
+            )
+            unit.chmod(0o755)
+            code = (
+                code_of("CORE_HOLD_SH")
+                .replace("-o root -g root ", "")
+                .replace("/etc/frostline", f"{d}/etc")
+                .replace("/run/", f"{run}/")
+            )
+            env = {"PATH": f"{d}:{os.environ['PATH']}", "RUN": str(run)}
+            old, new = Path(d, "0.2.0"), Path(d, "new")
+            for kit, code_in_it in (
+                (old, "import os\n"),
+                (new, (KIT.parent / "tools/frostline_update.py").read_text()),
+            ):
+                (kit / "stack/tools").mkdir(parents=True)
+                (kit / "stack/tools/frostline_update.py").write_text(code_in_it)
+            mark = Path(d, ".unfinished")
+            for active in (new, old):
+                installer = self.enterContext(subprocess.Popen(["sleep", "60"]))
+                self.addCleanup(installer.kill)
+                ids = [str(os.getuid()), d, active.name, "k-to", "k-by"]
+                hold = ["sh", "-c", code, "_", str(installer.pid), str(active), *ids]
+                subprocess.run(hold, env=env, check=True, timeout=20)
+                self.assertTrue(lock.is_symlink() and lock.exists())
+                folder = lock.readlink()
+                self.assertEqual(folder.name, f"frostline-switch-{installer.pid}")
+                # what `doctor` and `update` read when this one is cut off, and the folder that says whether it is
+                self.assertEqual(
+                    json.loads(mark.read_text()),
+                    {
+                        "from": active.name,
+                        "to": "k-to",
+                        "by": "k-by",
+                        "runs": str(folder),
+                    },
+                )
+                self.assertEqual(mark.stat().st_mode & 0o777, 0o644)
+                installer.kill()
+                installer.wait()
+                end = time.monotonic() + 20
+                while folder.exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertFalse(lock.exists())
+                # the core of a kit without this code (0.2.0) does not follow the link (Lstat), so there it goes
+                self.assertEqual(lock.is_symlink(), active is new)
+            # a plain file was left by an older installer: it stays, as before, and the mark is written all the same
+            lock.unlink(missing_ok=True)
+            lock.touch()
+            mark.unlink()
+            another = self.enterContext(subprocess.Popen(["sleep", "60"]))
+            self.addCleanup(another.kill)
+            hold[4] = str(another.pid)  # one that lives, as every installer that holds
+            subprocess.run(hold, env=env, check=True, timeout=20)
+            self.assertTrue(lock.is_file() and not lock.is_symlink())
+            self.assertTrue(mark.is_file())
+
+    def test_a_machine_without_frostline_gets_the_folder_of_the_mark_first(
+        self,
+    ) -> None:
+        """MEASURED 12-25 on a machine that never had it: "cannot create /opt/frostline-kits/.unfinished.new", and no install at all"""
+        with tempfile.TemporaryDirectory() as d:
+            kits = Path(d, "frostline-kits")
+            script = (
+                f"KITS={kits} KIT_ID=b old_kit= LEGACY=0 SELF_KIT=/tmp/copy PREFIX=/p ACCOUNT_UID=1 ROOT_UID={os.getuid()} MARK_BEFORE=\n"
+                "CORE_HOLD_SH='echo x > \"$4/.unfinished.new\"'\n"
+                f"BEGAN_PY='{code_of('BEGAN_PY')}'\nKIT_SWITCH_PY='{code_of('KIT_SWITCH_PY')}'\n"
+                "user_ctl() { :; }; core_jobs_settle() { :; }\n"
+                + shell_function("hold_core")
+                + "hold_core\n"
+            )
+            for again in (False, True):
+                done = subprocess.run(
+                    [*BASH, "-euo", "pipefail", "-c", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual((done.returncode, done.stderr), (0, ""), again)
+                self.assertEqual(kits.stat().st_mode & 0o777, 0o755)
+                self.assertTrue((kits / ".unfinished.new").is_file())
+            # one that others can write to is refused, as before, and the hold does not begin
+            kits.chmod(0o777)
+            (kits / ".unfinished.new").unlink()
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(done.returncode, 1)
+            self.assertFalse((kits / ".unfinished.new").exists())
+
+    def test_an_install_that_goes_on_keeps_where_it_began(self) -> None:
+        """cut off after the switch the new kit is the active one: the same command again must not say that it began there, or
+        `update --rollback` would not know the way back when that one is cut off too"""
+
+        def began(
+            before: str,
+            active: str,
+            to: str,
+            self_kit: str = "/tmp/copy",
+            legacy: str = "LEGACY=0",
+        ) -> str:
+            script = (
+                f"KITS=/k KIT_ID={to} old_kit=/k/{active} {legacy} SELF_KIT={self_kit} PREFIX=/p ACCOUNT_UID=1 MARK_BEFORE='{before}'\n"
+                "CORE_HOLD_SH='echo \"$5 $6 $7\"' KIT_SWITCH_PY= ROOT_UID=0\n"
+                f"BEGAN_PY='{code_of('BEGAN_PY')}'\n"
+                "user_ctl() { :; }; core_jobs_settle() { :; }\n"
+                + shell_function("hold_core")
+                + "hold_core\n"
+            )
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            return done.stdout.strip()
+
+        cut = '{"from": "a", "to": "b", "by": "b", "runs": "/run/x"}'
+        self.assertEqual(began("", "a", "b"), "a b b")
+        self.assertEqual(began("", "a", "b", "/k/a"), "a b a", "a rollback")
+        self.assertEqual(began(cut, "b", "b"), "a b b", "it goes on")
+        self.assertEqual(began(cut, "b", "b", "/k/b"), "a b b", "from its own folder")
+        self.assertEqual(began(cut, "b", "c"), "b c c", "another kit")
+        self.assertEqual(began(cut, "c", "c"), "c c c", "a mark of other kits")
+        self.assertEqual(began("{", "b", "b"), "b b b", "a mark that does not read")
+        unversioned = began("", "frostline", "b", legacy="LEGACY=1 OLD_ID=a")
+        self.assertEqual(unversioned, "a b b", "the name its folder gets")
+
+    def test_an_install_outlives_whoever_reads_what_it_prints(self) -> None:
+        """MEASURED 12-23: an agent's shell ended the install line after 120 s, and root's part died of the closed pipe at its next line"""
+        start = pos("SAYS=(); ON_TERMINAL=0\n")
+        relay = INSTALL[start : INSTALL.index("\nfirst_setup_ended() {", start)]
+        script = (
+            f"{relay}\n"
+            "trap '[ -z \"${SAYS:-}\" ] || said_all' EXIT; outlive_reader\n"
+            'for i in 1 2 3 4; do echo "out $i"; echo "err $i" >&2; sleep 0.1; done\n'
+            'echo done > "$1"; [ "$2" != child ] || sleep 4 & echo last; exit 7\n'
+        )
+        with tempfile.TemporaryDirectory() as d:
+
+            def run(name: str, reader: str) -> tuple[Path, str]:
+                end = Path(d, name)
+                shell = f'bash -euo pipefail -c "$0" _ {end} {name} {reader}'
+                done = subprocess.run(
+                    ["bash", "-c", shell, script],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                return end, done.stdout
+
+            end, said = run("gone", "2>&1 | head -n 1")
+            self.assertEqual(said, "out 1\n")
+            waited = time.monotonic() + 10
+            while not end.exists() and time.monotonic() < waited:
+                time.sleep(0.05)
+            self.assertTrue(end.exists(), "it came to its end with nobody reading")
+            both = "".join(f"out {i}\nerr {i}\n" for i in range(1, 5))
+            # one file for both keeps the order, the last line is there before it is over, and its answer stays its own
+            _, said = run("whole", "2>&1; echo rc $?")
+            self.assertEqual(said, f"{both}last\nrc 7\n")
+            # two files stay two
+            _, said = run("apart", f"2> {d}/errors")
+            self.assertEqual(
+                said, "".join(f"out {i}\n" for i in range(1, 5)) + "last\n"
+            )
+            errors = Path(d, "errors").read_text()
+            self.assertEqual(errors, "".join(f"err {i}\n" for i in range(1, 5)))
+            # a step that keeps the output open is not waited for to its end, and does not change the answer
+            before = time.monotonic()
+            _, said = run("child", "> /dev/null 2>&1; echo rc $?")
+            self.assertEqual(said, "rc 7\n")
+            took = time.monotonic() - before
+            self.assertLess(took, 3.7)
+            self.assertGreater(took, 2, "the last lines had their time")
+            # a terminal that closes: every step would get HUP, and every line an error
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.execvp(
+                    "bash",
+                    ["bash", "-euo", "pipefail", "-c", script, "_", f"{d}/tty", "tty"],
+                )
+            os.read(terminal, 5)
+            os.close(terminal)
+            _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 7)
+            self.assertTrue(Path(d, "tty").exists())
+            # behind the relay a step on a terminal still shows its time spent
+            ticker = INSTALL[pos("doit_tick() {") : pos('doit() { # doit "what"')]
+            step = "outlive_reader; tick_start Slow; sleep 1.5; tick_stop; said_all\n"
+            shown = f"VERBOSE=0 G= N= D= R= TICK=\n{relay}\n{ticker}{step}"
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.execvp("bash", ["bash", "-euo", "pipefail", "-c", shown])
+            drawn = b""
+            with contextlib.suppress(OSError):  # EIO: the terminal's last user is gone
+                while piece := os.read(terminal, 4096):
+                    drawn += piece
+            os.close(terminal)
+            os.waitpid(pid, 0)
+            self.assertIn(b"Slow", drawn)
+        # from the hold on, and before it nothing: a run that is cut off there has changed nothing
+        self.assertLess(
+            pos("MARK_BEFORE=; outlive_reader; fi"),
+            pos('doit "Hold the Frostline core for the switch"'),
+        )
+        self.assertLess(pos('doit "All of it on the disk"'), pos(REMOVES_THE_MARK))
+        self.assertLess(pos(REMOVES_THE_MARK), INSTALL.index("selftest_end; exit 4"))
+
+    def test_what_a_killed_installer_left_behind_goes(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            kits, copies = Path(d, "kits"), Path(d, "tmp")
+            names = (
+                (kits / "4.12.0-new.partial", 0, False),
+                (kits / "4.12.0-old", 9999, True),
+                (copies / "frostline-update.AbCdEfGh", 9999, False),
+                (copies / "frostline-kit.AbCdEfGh", 9999, False),
+                (copies / "frostline-update.JustNow1", 0, True),  # another's copy
+                (copies / "frostline-update-account", 9999, True),  # not root's
+                (copies / "frostline-kit.zzzstuck", 9999, True),  # rm fails: it goes on
+            )
+            for path, age, _ in names:
+                (path / "in").mkdir(parents=True)
+                then = time.time() - age
+                os.utime(path, (then, then))
+            link = copies / "frostline-kit.linklink"
+            link.symlink_to(kits / "4.12.0-old")
+            os.utime(link, (1, 1), follow_symlinks=False)
+            script = (
+                'log(){ echo "$*"; }\nrm() { [[ $* != *.zzzstuck ]] && command rm "$@"; }\n'
+                + shell_function("broken_off_goes")
+                + f"broken_off_goes {kits} {copies}\n"
+            )
+            done = subprocess.run(
+                [*BASH, "-euc", script], capture_output=True, text=True, timeout=20
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            for path, _, stays in names:
+                self.assertEqual(path.exists(), stays, path)
+                self.assertEqual(f"removed: {path}\n" in done.stdout, not stays, path)
+            self.assertTrue(link.is_symlink())  # a link is nobody's leftover
+        # under the install lock, before the room is reckoned
+        call = pos('|| broken_off_goes "$KITS" /var/tmp')
+        self.assertLess(pos('if ! flock -n "$install_lock"; then\n    holder='), call)
+        self.assertLess(call, pos('need_gb=0 why_gb=""'))
+        # a check and an install that something refused already change nothing
+        line = INSTALL[INSTALL.rindex("\n", 0, call) + 1 : INSTALL.index("\n", call)]
+        for mode, fail, goes in (
+            ("install", 0, "went\n"),
+            ("install", 1, ""),
+            ("check", 0, ""),
+        ):
+            script = f"KITS=/k MODE={mode} FAIL={fail}\nbroken_off_goes() {{ echo went; }}\n{line}\n"
+            done = subprocess.run(
+                [*BASH, "-euc", script], capture_output=True, text=True, timeout=20
+            )
+            self.assertEqual((done.returncode, done.stdout), (0, goes), (mode, fail))
 
     def test_both_units_and_the_core_refuse_to_start_while_the_lock_exists(
         self,
@@ -520,6 +794,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         team: dict[str, list[dict[str, object]] | str] | None = None,
         units_up: bool = False,
         registry: str | None = None,
+        alone: dict[str, list[dict[str, object]] | str] | None = None,
         setup_stuck: bool = False,
         record: str = "",
     ) -> tuple[int, list[str], str]:
@@ -527,7 +802,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
         empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr). TEAM: the
         team registry's other members, each one's `device list` answering its rows (then nothing); their calls are logged
-        "MEMBER: argv". REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
+        "MEMBER: argv". ALONE: the same for accounts with their own Frostline on a machine without a team.
+        REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
         has no account on the box. RECORD: the first setups an earlier guard ended (FIRST_SETUP_STOPPED); whether a record is
         left after the call is in self.record_left. The kit's own directory is "KIT" in the calls."""
 
@@ -561,14 +837,17 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             registry_file = Path(d, "team.json")
             if team is not None:
                 registry_file.write_text(json.dumps({"members": ["me", *team]}))
-                for member, member_rows in team.items():
-                    Path(d, member).mkdir()
-                    Path(d, member, "list0").write_text(
-                        member_rows
-                        if isinstance(member_rows, str)
-                        else json.dumps({"devices": member_rows})
-                    )
-                    Path(d, member, "list1").write_text("")
+            Path(d, "others").write_text(
+                "".join(f"{n}\t2000\t{d}/home-{n}/s\n" for n in alone or ())
+            )
+            for member, member_rows in {**(team or {}), **(alone or {})}.items():
+                Path(d, member).mkdir()
+                Path(d, member, "list0").write_text(
+                    member_rows
+                    if isinstance(member_rows, str)
+                    else json.dumps({"devices": member_rows})
+                )
+                Path(d, member, "list1").write_text("")
             if registry is not None:
                 registry_file.write_text(registry)
             if docs is not None:
@@ -606,7 +885,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
                 'doit() { shift; "$@" || exit 1; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
-                "STANDBY_SETTLE_S=0\n"
+                "STANDBY_SETTLE_S=0 STORE_VIEWS=/views\n"
+                'others_here() { cat "$DIR/others"; }\n'
                 + shell_function("guard_accounts")
                 + shell_function("device_rows")
                 + shell_function("first_setup_stopped")
@@ -1115,12 +1395,19 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             )
             done = subprocess.run(
                 [*BASH, "-uo", "pipefail", "-c", script],
-                env={**CLEAN_ENV, "PREFIX": d, "FIRST_SETUP_STOPPED": str(record_file)},
+                env={
+                    **CLEAN_ENV,
+                    "PREFIX": d,
+                    "WORK": d,
+                    "FIRST_SETUP_STOPPED": str(record_file),
+                },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
+            silent = Path(d, "silent")
+            self.silent = silent.read_text() if silent.exists() else None
             left = record_file.read_text() if record_file.exists() else None
             return done.returncode, left, done.stdout
 
@@ -1147,6 +1434,13 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             json.dumps({"restarted": [], "deferred": ["m2"], "skipped": ["m1"]})
         )
         self.assertEqual((rc, left), (0, "m1 2000\n"))
+
+    def test_the_members_whose_systemd_did_not_answer_are_named(self) -> None:
+        answer = {"restarted": ["m1"], "deferred": [], "skipped": []}
+        for silent, named in ((["m2", "m3"], "m2, m3"), ([], ""), (None, "")):
+            more = {} if silent is None else {"silent": silent}  # none: an older kit's
+            self.assertEqual(self.sync(json.dumps(answer | more))[0], 0)
+            self.assertEqual(self.silent, named)
 
     def test_a_sync_answer_that_cannot_be_read_keeps_the_whole_record(self) -> None:
         for answer in (
@@ -1262,12 +1556,28 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(calls[-1], "HOLD")
 
+    def test_without_a_team_the_other_accounts_devices_refuse_it_too(self) -> None:
+        """12-23, release 0.2.0: a second account's install did not see the first one's phone, and took its store file away under it"""
+        up: list[dict[str, object]] = [
+            {"device": "d1", "session": "s1", "standby": False}
+        ]
+        rc, calls, err = self.stop([], alone={"ana": up})
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "1 device is up (device/session ana:d1/s1): as ana run frostline down --all, then this installer again",
+            err,
+        )
+        self.assertFalse([c for c in calls if "HOLD" in c or " down " in c], calls)
+        rc, calls, _ = self.stop([], alone={"ana": []})
+        self.assertEqual(rc, 0)
+        self.assertTrue([c for c in calls if c.startswith("ana: ")], calls)
+
     def test_an_unreadable_registry_refuses(self) -> None:
         for text in ("{", json.dumps({"members": ["me", "m 2;x"]})):
             rc, calls, err = self.stop([], registry=text)
             self.assertEqual(rc, 1, text)
             self.assertNotIn("HOLD", calls)
-            self.assertIn("the members' devices could not be counted", err)
+            self.assertIn("their devices could not be counted", err)
 
     def test_the_devices_check_runs_before_anything_is_changed(self) -> None:
         """`frostline update` runs the active kit's installer with --devices-check (as root) before it hands off: that mode is
@@ -1348,7 +1658,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             "systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket",
             err,
         )
-        self.assertIn("then run this installer again (it resumes)", err)
+        self.assertIn("then run the same install command again (it resumes)", err)
         self.assertNotRegex(
             INSTALL, r"user_ctl[^\n]*clean --what=fdstore"
         )  # the account's call, never the installer's
@@ -1449,11 +1759,16 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "PATH": os.environ["PATH"],
                     "DIR": d,
                     "ACCOUNT": "me",
+                    "PREFIX": "/opt/frostline",
                     "ACCOUNT_UID": str(os.getuid() if uid is None else uid),
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
-                    "CORE_HOLD_SH": f"touch {lock}",
+                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $3"',
+                    **{"KIT_SWITCH_PY": "", "ROOT_UID": "0"},
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
+                    # what the mark of the install says (test_an_install_that_goes_on_keeps_where_it_began)
+                    **{"KITS": "/k", "old_kit": "/k/old", "LEGACY": "0"},
+                    **{"KIT_ID": "new", "SELF_KIT": "/tmp/copy"},
                 },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -1475,6 +1790,8 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(job.wait(timeout=10), -15)  # SIGTERM, by its pidfd
         self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
         self.assertNotIn("start frostline-core.socket", ctl)
+        # the front asks the lock whose core is stopped (canon/go/cli/local Client.held)
+        self.assertIn(f"the lock is of {os.getuid()}\n", out)
 
     def test_the_cores_detached_cache_job_left_in_its_unit_is_ended(self) -> None:
         """12-23: `_cache-build` waits up to 30 minutes for a quiet machine to record what is left; nothing of a switch waits for it"""
@@ -1504,6 +1821,48 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(replay.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {replay.pid}", out)
 
+    def test_the_same_kit_again_ends_a_cache_build_that_runs_in_the_cores_unit(
+        self,
+    ) -> None:
+        """12-23: an install was cut off, the first `up` asked for the shared cache, and the same install command again ended with rc 1:
+        the build's phone was left in the core's unit. A build outside of it goes on (setup started it)"""
+        tool = "/opt/frostline-kits/k/stack/tools/frostline.py"
+        build = self.spawn(tool, "_cache-build", "--app", "x")
+        phone = self.spawn(tool, "_supervise", "bgcache-20261223T142416")
+        keyboard = self.spawn(tool, "_supervise", "kbd-20261223T142416")
+        other = self.spawn(tool, "_supervise", "agent-20261223T142416-1-mine")
+        kick = self.spawn(tool, "_cache-kick", "--retention")
+        with tempfile.TemporaryDirectory() as d:
+            unit = Path(d, "core")
+            unit.mkdir()
+            script = (
+                'user_ctl() { echo "$UNIT"; }\n'
+                + (
+                    shell_function("core_unit_pids") + shell_function("build_in_core")
+                ).replace("/sys/fs/cgroup", d)
+                + "build_in_core\n"
+            )
+            for procs, there, found in (
+                ([kick, build], "/core", True),
+                ([phone], "/core", True),
+                ([keyboard], "/core", True),
+                ([kick, other], "/core", False),
+                ([], "/core", False),
+                ([build], "", False),  # no core here: a first install
+            ):
+                pids = "".join(f"{p.pid}\n" for p in procs)
+                (unit / "cgroup.procs").write_text(pids)
+                Path(d, "cgroup.procs").write_text(pids)
+                done = subprocess.run(
+                    [*BASH, "-uo", "pipefail", "-c", script],
+                    env={"PATH": os.environ["PATH"], "UNIT": there},
+                    timeout=20,
+                )
+                self.assertEqual(done.returncode == 0, found, (pids, there))
+        start = pos('if [ "$UPGRADE" = 1 ] || build_in_core; then')
+        self.assertLess(pos('doit "End the free warm-pool standbys"'), start)
+        self.assertLess(start, pos('doit "Reconcile the background shared-cache job"'))
+
     def test_the_recorder_of_a_refused_start_left_in_its_unit_is_ended(self) -> None:
         """12-23: a start that iOS never came up for leaves `readahead.py trace` for 240 s, and people update just then"""
         trace = self.spawn(
@@ -1517,6 +1876,117 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertTrue(held)
         self.assertEqual(trace.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+
+    def recorder(
+        self, d: str, up: int, seconds: int = 120, before: list[str] | None = None
+    ) -> subprocess.Popen[bytes]:
+        """a page recorder that UP started, as frostline_core.readahead_start makes it; it ends by itself after SECONDS"""
+        p = subprocess.Popen(
+            [
+                *(before or []),
+                *(sys.executable, "-c", f"import time; time.sleep({seconds})"),
+                "/opt/frostline-kits/k/stack/tools/readahead.py",
+                *(
+                    "trace",
+                    f"{d}/o1.order.marshal",
+                    f"{d}/.trace-1-ab.stop",
+                    f"{d}/v1.marshal",
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            env={**CLEAN_ENV, "FROSTLINE_READAHEAD_TRACE_PID": str(up)},
+        )
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
+        threading.Thread(target=p.wait, daemon=True).start()
+        return p
+
+    def ended_up(self) -> int:
+        """the number of an `up` that has ended"""
+        up = subprocess.Popen(["true"], stdin=subprocess.DEVNULL)
+        up.wait()
+        return up.pid
+
+    def test_the_recorder_of_a_phone_that_is_gone_is_ended_at_once(self) -> None:
+        """12-23: an update stopped the core 8 s into somebody's `up`; its recorder held the switch for CORE_SETTLE_S, and the
+        same `up` typed again was refused for half a minute"""
+        with tempfile.TemporaryDirectory() as d:
+            trace = self.recorder(d, self.ended_up())
+            began = time.monotonic()
+            rc, _, out, held = self.hold(trace, settle=20)
+            took = time.monotonic() - began
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+        self.assertLess(took, 10)
+
+    def test_the_recorder_of_a_phone_that_runs_is_waited_for(self) -> None:
+        """the `up` still runs, a supervisor started after the recorder, or the first screen was there (STOP): it ends by itself"""
+        for phone in ("up", "supervisor", "first screen"):
+            with self.subTest(phone), tempfile.TemporaryDirectory() as d:
+                up = self.spawn("up").pid if phone == "up" else self.ended_up()
+                trace = self.recorder(d, up, seconds=3)
+                if phone == "supervisor":
+                    self.spawn("/k/stack/tools/frostline.py", "_supervise", "s-1")
+                if phone == "first screen":
+                    Path(d, ".trace-1-ab.stop").touch()
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0)  # not signalled
+                self.assertNotIn("ended the core job", out)
+
+    def test_the_stop_file_is_looked_for_where_the_recorder_sees_it(self) -> None:
+        """an installed kit mounts the account's state folder in the account's namespace only: from the installer's side the
+        recorder's folder is empty (the reader of #338 found it)"""
+        apart = ["unshare", "-Urm", "sh", "-c"]
+        if subprocess.run([*apart, "true"], capture_output=True).returncode:
+            self.skipTest("no user namespace here")
+        for first_screen in (True, False):
+            with (
+                self.subTest(first_screen=first_screen),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                real, seen = Path(d, "real"), Path(d, "seen")
+                real.mkdir()
+                seen.mkdir()
+                if first_screen:
+                    (real / ".trace-1-ab.stop").touch()
+                trace = self.recorder(
+                    str(seen),
+                    self.ended_up(),
+                    seconds=4,
+                    before=[
+                        *(*apart, 'mount --bind "$0" "$1"; shift; exec "$@"'),
+                        *(str(real), str(seen)),
+                    ],
+                )
+                line = Path(f"/proc/{trace.pid}/cmdline")
+                while not line.read_bytes().startswith(sys.executable.encode()):
+                    time.sleep(0.02)  # until it is the recorder
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0 if first_screen else -15)
+
+    def test_a_recorder_whose_folder_cannot_be_seen_is_waited_for(self) -> None:
+        trace = self.recorder("/no/such/folder", self.ended_up(), seconds=3)
+        rc, _, out, held = self.hold(trace, settle=20)
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), 0)
+
+    def test_nothing_else_is_ended_before_the_wait_is_over(self) -> None:
+        """beside a gone phone's recorder: a cache job, and a recorder that does not say which `up` made it"""
+        code, k = "import time; time.sleep(4)", "/k/stack/tools"
+        kick = [sys.executable, "-c", code, f"{k}/frostline.py", "_cache-kick"]
+        old = [sys.executable, "-c", code, f"{k}/readahead.py", "trace", "/r", "/s"]
+        with tempfile.TemporaryDirectory() as d:
+            others = [subprocess.Popen(c, env=CLEAN_ENV) for c in (kick, old)]
+            for p in others:
+                threading.Thread(target=p.wait, daemon=True).start()
+            gone = self.recorder(d, self.ended_up())
+            rc, _, out, _ = self.hold(gone, *others, settle=20)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p.wait(timeout=10) for p in others], [0, 0])
+        self.assertEqual(out.count("ended the core job"), 1, out)
+        self.assertEqual(gone.wait(timeout=10), -15)
 
     def test_another_readahead_command_or_another_program_is_never_signalled(
         self,
@@ -1608,6 +2078,15 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         )
         self.assertIsNone(other.poll())
 
+    def test_the_way_on_is_the_command_the_person_typed(self) -> None:
+        """who came by `curl ... | bash` has no installer they know of, and get.sh takes its copy away: no path of it is printed"""
+        lines = [x for x in INSTALL.splitlines() if "resumes)" in x]
+        self.assertGreater(len(lines), 5)
+        for line in lines:
+            self.assertRegex(
+                line, r"[Rr]un the same install command again \(it resumes\)"
+            )
+
     def test_a_kept_lock_names_rerunning_the_installer_not_starting_the_socket(
         self,
     ) -> None:
@@ -1621,7 +2100,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual((rc, held), (1, True))
         self.assertIn("end it by the pid above (kill PID), then", out)
         self.assertIn(
-            "run this installer again: the core's switch lock stays until an install finishes, and no start of"
+            "run the same install command again: the core's switch lock stays until an install finishes, and no start of"
             " frostline-core.socket or .service runs while it is there",
             out,
         )

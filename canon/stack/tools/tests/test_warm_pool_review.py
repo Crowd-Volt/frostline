@@ -18,6 +18,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
+import frostline_errors as ERR  # noqa: E402
 import test_warm_pool_auto as T  # noqa: E402
 
 Record = dict[str, Any]
@@ -226,7 +227,7 @@ class SoloUpBesideAStandby(unittest.TestCase):
             self,
             box,
             DEVICE=None,
-            _same_up_on_device=lambda: "frostline --device auto up",
+            _same_up_on_device=lambda **_: ERR.Step("--device", "auto", "up"),
         )
         ns["_holder"] = lambda p, x: {"device": p, "session": x["id"]}
         ns["_holder_text"] = lambda h: f"{h['session']} on {h['device']}"
@@ -256,6 +257,15 @@ class SoloUpBesideAStandby(unittest.TestCase):
         )
         ns["busy_if_devices"]()  # no busy
 
+    def test_it_yields_beside_the_kits_own_quiet_start_too(self) -> None:
+        box = T.Box(self, device="a-1")
+        pool_standby(box, "a-2", "p-1", 10)
+        ns = self.solo(box, ends=True)
+        box.put({"id": "quiet", "state": "booting", "t_up": 9}, device=ns["LS_DEVICE"])
+        ns["busy_if_devices"](evict=True)
+        self.assertNotIn("p-1", box.alive)
+        ns["busy_if_devices"]()  # no busy
+
     def test_a_claimed_standby_is_a_real_device(self) -> None:
         box = T.Box(self, device="a-1")
         box.put(
@@ -282,8 +292,10 @@ class SoloUpBesideAStandby(unittest.TestCase):
         ns = self.solo(box, ends=False)
         with self.assertRaises(Fail) as cm:
             ns["busy_if_devices"](evict=True)
-        self.assertIn("p-1 on a-2", str(cm.exception))  # named, with its down
-        self.assertIn("'device': 'a-2'", str(cm.exception))
+        self.assertIn(
+            "p-1 on a-2", str(cm.exception)
+        )  # named, and nothing offers to end it
+        self.assertNotIn("down", str(cm.exception))
         self.assertLessEqual(ns["_now"] - ns["_t0"], 25)  # bounded (fake clock)
 
     def test_a_claim_at_the_lock_wins_and_the_solo_up_is_busy(self) -> None:
@@ -406,6 +418,20 @@ class P1TrustAndTimeZone(unittest.TestCase):
         self.tz[0] = "Asia/Kathmandu"
         self.assertIn("time zone", self.ns["_warm_mismatch"](T.up_args(), self.s) or "")
 
+    def test_a_standby_with_another_localhost_falls_back(self) -> None:
+        asked = []
+
+        def other(a: object, s: object) -> str:
+            asked.append((a, s))
+            return "the standby has a localhost of its own"
+
+        ns, a = self.box.ns(_claim_localhost=other), T.up_args()
+        s = self.box.standby(ns)
+        self.assertEqual(
+            ns["_warm_mismatch"](a, s), "the standby has a localhost of its own"
+        )
+        self.assertEqual(asked, [(a, s)])
+
     def test_unchanged_matches(self) -> None:
         self.assertIsNone(self.ns["_warm_mismatch"](T.up_args(), self.s))
 
@@ -486,7 +512,7 @@ class ClaimFakes:
 
         self.fakes: Record = dict(
             _resolve_caller_app=lambda a, name: str(box.app),
-            _standby_lock=lambda dv, t: os.open(
+            _standby_lock=lambda _target: os.open(
                 box.state / "claim.lock", os.O_RDWR | os.O_CREAT
             ),
             launch_controller_done=lambda run: None,
@@ -494,6 +520,7 @@ class ClaimFakes:
             RELAUNCH_MIN_REMAINING_S=60,
             own_app_run=lambda s: box.root,
             metal_refused=lambda d, variant, target: None,
+            _claimed_localhost=lambda a, app: None,  # test_up_own_localhost
             stage_app=lambda app: (
                 str(staged),
                 "dig",
@@ -502,13 +529,13 @@ class ClaimFakes:
                     "bundle_id": "b",
                     "executable": "e",
                     "embedded_js_bundle": None,
+                    "entries": [],
                 },
             ),
             _standby_rules_key=lambda: "r",
             _standby_decisions=lambda *a: {"x": 1},
             _launch_module=lambda: None,
-            _standby_refusal=lambda prof, want, learned: None,
-            _learned_all=lambda: {},
+            _standby_refusal=lambda prof, want: None,
             _webgl_saved=lambda bid: "",
             app_data_store=lambda bid: None,
             H=SimpleNamespace(app_info=lambda app: {}, launch_settings=lambda a: {}),
@@ -576,28 +603,6 @@ class P2ClaimCommitsTheObservedRecord(unittest.TestCase):
         except Fail as error:
             out = error.extra
         self.assertNotEqual(out.get("session"), "other")
-
-    def claim_sees(self, clear: bool) -> list[object]:
-        box = T.Box(self)
-        cf = ClaimFakes(self, box)
-        rows, seen = {"b": {"state": "on"}}, []
-        cf.fakes.update(
-            _learned_all=lambda: dict(rows),
-            _learned_forget=lambda bid: rows.pop(bid, None),
-            _standby_refusal=lambda prof, want, learned: seen.append(learned),
-        )
-        ns = box_ns(self, box, _real_claim=True, **cf.fakes)
-        claimable(box, ns)
-        try:
-            ns["_up_warm"](T.up_args(no_wait=True, clear_state=clear))
-        except Fail:
-            pass
-        return seen
-
-    def test_a_clear_state_claim_forgets_the_apps_learned_row_first(self) -> None:
-        # as a normal up: --clear-state forgets what frostline learned of the app's services, before the standby's refusal reads it
-        self.assertEqual(self.claim_sees(True), [None])
-        self.assertEqual(self.claim_sees(False), [{"state": "on"}])
 
     def test_a_concurrent_claim_is_busy_not_a_discard(self) -> None:
         box = T.Box(self)

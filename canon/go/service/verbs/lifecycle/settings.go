@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -41,7 +42,7 @@ func appearanceUsage(a service.Args) *service.Failure {
 	if ok && args.Style != nil && slices.Contains([]string{"light", "dark"}, strings.ToLower(*args.Style)) {
 		return nil
 	}
-	return cliFail("usage", "appearance is light or dark", map[string]any{"next": "frostline device appearance dark"})
+	return cliFail("usage", "appearance is light or dark", map[string]any{"next": nextstep.Help("device appearance")})
 }
 
 func rotateUsage(a service.Args) *service.Failure {
@@ -52,7 +53,7 @@ func rotateUsage(a service.Args) *service.Failure {
 			return nil
 		}
 	}
-	return cliFail("usage", "orientation must be one of "+strings.Join(orientations(), ", ")+" or 1..6", map[string]any{"next": "frostline device rotate portrait"})
+	return cliFail("usage", "orientation must be one of "+strings.Join(orientations(), ", ")+" or 1..6", map[string]any{"next": nextstep.Help("device rotate")})
 }
 
 func (h *Settings) appearance(ctx context.Context, c *service.Request) (service.Reply, error) {

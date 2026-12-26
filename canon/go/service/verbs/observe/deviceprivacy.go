@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -38,7 +39,7 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(fail("usage", "invalid device privacy arguments")), nil
 	}
 	usage := func(message string) service.Reply {
-		return r.failed(fail("usage", message).With("next", encode("frostline help device privacy")))
+		return r.failed(fail("usage", message).WithStep(nextstep.Help("device privacy")))
 	}
 	if args.Change == nil || !slices.Contains(privacyActions(), *args.Change) {
 		return usage("device privacy takes grant, revoke or reset first: device privacy grant org.example.app camera"), nil
@@ -61,8 +62,10 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	if session.BundleID != *args.Bundle {
 		return r.failed(fail("usage", "device privacy sets a permission of the app that is up, "+strconv.Quote(session.BundleID)+
-			", not "+strconv.Quote(*args.Bundle)).With("next", encode("frostline device privacy "+*args.Change+" "+
-			shownBundle(&session, "BUNDLE")+" "+*args.Service))), nil
+			", not "+strconv.Quote(*args.Bundle)).WithStep(forShownApp(&session, func(bundle string) nextstep.Step {
+			words := []string{"device", "privacy", *args.Change, bundle, *args.Service}
+			return nextstep.Frostline(words...)
+		}))), nil
 	}
 	state, err := device.Privacy(ctx, *args.Change, *args.Bundle, *args.Service, privacyWait)
 	if err != nil {
@@ -80,10 +83,10 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 	case "done":
 	case "no-tcc":
 		return r.failed(fail("unsupported", "No TCC service runs on this device, so "+privacyServiceName(state.Service)+
-			" cannot be set."+others).With("next", encode("frostline up "+shownBundle(&session, "APP")+"   (a plain launch hosts TCC)"))), nil
+			" cannot be set."+others).WithStep(startAgain.Hint("a plain launch, without --variant, hosts TCC"))), nil
 	case "not-running": // the display host's own check: no app of that bundle runs on the device (yet)
 		return r.failed(fail("device-failed", "The display host does not run "+strconv.Quote(*args.Bundle)+" yet, so it set "+
-			"nothing.").With("next", encode("frostline look   (then set it again once the app is up)"))), nil
+			"nothing.").WithStep(nextstep.Frostline("look").Hint("set it again once the app is up"))), nil
 	case "no-engine":
 		return r.failed(fail("unsupported", "This device's display host does not host the notification settings, so "+
 			"notifications cannot be set."+others)), nil
@@ -102,8 +105,8 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	out := newObject().set("ok", true).set("change", *args.Change).set("bundle", *args.Bundle).set("services", services)
 	if *args.Change == "revoke" {
-		out.set("next", "the app reads it on its next check; iOS also ends the app on a revoke, Frostline does not: frostline "+
-			"relaunch for a cold start")
+		r.way(out, nextstep.Frostline("relaunch").Hint("the app reads it on its next check; iOS also ends the app on a revoke, Frostline "+
+			"does not: relaunch for a cold start"))
 	}
 	return r.finish(out), nil
 }
@@ -121,11 +124,11 @@ func privacyServiceName(service string) string {
 func privacyFailure(ctx context.Context, err error) *service.Failure {
 	if ctx.Err() != nil {
 		return fail("timeout", "The request was cut off before the display host answered; the permission may already be set.").
-			With("next", encode("frostline device privacy ...   (setting it again is safe)"))
+			WithStep(nextstep.Help("device privacy").Hint("it is safe to set it again"))
 	}
 	var read *ports.ReadError
 	if errors.As(err, &read) && read.Kind == ports.ReadTimedOut {
-		return fail("unsupported", "The device's display host did not answer the privacy request.").With("next", encode(oldKitNext))
+		return fail("unsupported", "The device's display host did not answer the privacy request.").WithStep(oldKitNext)
 	}
 	return readFailure(err)
 }

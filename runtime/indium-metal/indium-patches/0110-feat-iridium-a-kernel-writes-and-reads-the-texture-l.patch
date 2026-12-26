@@ -31,7 +31,7 @@ Test: test/texture-levels.
  create mode 100644 test/texture-levels/texture-levels.cpp
 
 diff --git a/include/indium/library.hpp b/include/indium/library.hpp
-index 7e37e2e..b34ff62 100644
+index 2c34eba..917b9e6 100644
 --- a/include/indium/library.hpp
 +++ b/include/indium/library.hpp
 @@ -59,6 +59,8 @@ namespace Indium {
@@ -44,7 +44,7 @@ index 7e37e2e..b34ff62 100644
  
  	/**
 diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
-index 84a841f..9f4cbfe 100644
+index e30b49f..6563906 100644
 --- a/include/iridium/iridium.hpp
 +++ b/include/iridium/iridium.hpp
 @@ -29,9 +29,11 @@ namespace Iridium {
@@ -142,7 +142,7 @@ index 6408d7b..c9f7064 100644
  					auto& binding = bindings.emplace_back();
  					binding.binding = bindingInfo.internalIndex;
 diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
-index 37b19a5..f4bb581 100644
+index df0970f..0624179 100644
 --- a/private-include/iridium/spirv.hpp
 +++ b/private-include/iridium/spirv.hpp
 @@ -47,6 +47,7 @@ namespace Iridium {
@@ -177,10 +177,10 @@ index 9782402..b006dd2 100644
  			}
  
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index 991e4f3..8426272 100644
+index 81544e7..0dda7c0 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
-@@ -4584,6 +4584,73 @@ static Iridium::SPIRV::ResultID convertTexel(Iridium::SPIRV::Builder& builder, I
+@@ -4611,6 +4611,73 @@ static Iridium::SPIRV::ResultID convertTexel(Iridium::SPIRV::Builder& builder, I
  	return builder.encodeBitcast(toType, value);
  }
  
@@ -254,7 +254,7 @@ index 991e4f3..8426272 100644
  // Translates the AIR texture intrinsics: sampling (with or without a depth comparison), reads and size
  // queries. Returns false when `name` is not one of them. `samplerFor` resolves a sampler operand (a constant sampler has no value of its own).
  template<typename SamplerFor>
-@@ -4666,7 +4733,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+@@ -4693,7 +4760,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
  	if (write) {
  		// lab 3 v61: air.write_texture_<dim>[_array].v4<T>(texture, coord, [layer,] texel, lod[, access]): Apple's AIR and
  		// flmslc's prelude (build/msl-texture-write) both put the coordinate (an integer scalar or vector of the texture's
@@ -263,7 +263,7 @@ index 991e4f3..8426272 100644
  		if (!storage) {
  			throw ImpossibleResultID("texture write to a texture declared without write access");
  		}
-@@ -4696,10 +4763,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+@@ -4723,10 +4790,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
  		auto texelOperand = DynamicLLVM::LLVMGetOperand(inst, next);
  		auto value = operand(next++);
  		if (next < operandCount) {
@@ -275,7 +275,7 @@ index 991e4f3..8426272 100644
  		}
  		auto texelType = builder.declareType(Type(Type::VectorTag {}, 4, imageType.targetType));
  		builder.requireCapability(Capability::StorageImageWriteWithoutFormat);
-@@ -4755,7 +4819,10 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+@@ -4782,7 +4846,10 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
  		// a cube face is 2D: OpImageQuerySizeLod on a Cube image has two components (three when arrayed)
  		unsigned sizeDims = imageType.imageDimensionality == Dim::eCube ? 2 : dims;
  		auto sizeType = builder.declareType(Type(Type::VectorTag {}, sizeDims + (arrayed ? 1 : 0), int32Type));
@@ -287,7 +287,7 @@ index 991e4f3..8426272 100644
  		// every level, so the array size asks level 0 (it has no level operand)
  		auto sizes = storage || multisampled
  			? builder.encodeOp(Opcode::ImageQuerySize, sizeType, { image })
-@@ -5018,6 +5085,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+@@ -5045,6 +5112,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
  			arguments.push_back(widenImageInteger(builder, operand(lodIndex), llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, lodIndex)))));
  		} else {
  			builder.requireCapability(Capability::StorageImageReadWithoutFormat);
@@ -295,7 +295,7 @@ index 991e4f3..8426272 100644
  		}
  		value = builder.encodeOp(storage ? Opcode::ImageRead : Opcode::ImageFetch, texelType, arguments);
  	}
-@@ -5444,6 +5512,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -5471,6 +5539,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  	slow.size(countBlocks(_function));
  
  	auto& funcInfo = outputInfo.functionInfos[_name];
@@ -303,7 +303,7 @@ index 991e4f3..8426272 100644
  
  	// lab 3 v69: threadgroup element views and the static threadgroup length, for this function only
  	std::unordered_map<SPIRV::ResultID, IridiumElementView> elementViews;
-@@ -6574,6 +6643,22 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -6601,6 +6670,22 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  			builder.setResultType(var, imagePtrType);
  
  			++internalBindingIndex;

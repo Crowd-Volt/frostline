@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -24,9 +25,6 @@ type Remove struct {
 	Store ports.AppRemover
 	Reads
 }
-
-// removeNext is where a caller who named no app goes.
-const removeNext = "frostline app list"
 
 // Handle answers one remove call.
 func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
@@ -54,7 +52,7 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 			return rel, found
 		},
 		Busy: func(isApp func(string) bool) *ports.AppError {
-			busy, err := h.running(ctx, isApp, path.Base(rel))
+			busy, err := h.running(ctx, c.Reaches, isApp, path.Base(rel))
 			sessionErr = err
 			if err != nil {
 				return &ports.AppError{Class: "device-failed", What: "the session records could not be read"}
@@ -72,8 +70,8 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		for i := range listed {
 			names = append(names, listed[i].Name)
 		}
-		return h.refuseApp(c, "app remove", started, &ports.AppError{Class: "not-found", What: "no added app called " + observe.PyRepr(target),
-			Next: removeNext}, map[string]any{"apps": names})
+		return h.refuseApp(c, "app remove", started, refusedApp("not-found", "no added app called "+observe.PyRepr(target),
+			nextstep.Frostline("app", "list")), map[string]any{"apps": names})
 	case errors.As(err, &refusal):
 		return h.refuseApp(c, "app remove", started, refusal, nil)
 	case err != nil:
@@ -88,7 +86,7 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		saved = id
 	}
 	res := map[string]any{"ok": true, "removed": name, "path": removed.Path,
-		"note": fmt.Sprintf("its saved data stays on each device (frostline state clear %s)", saved)}
+		"note": fmt.Sprintf("its saved data stays on each device (frostline state clear %s)", observe.ShellQuote(saved))}
 	return h.reply(c, "app remove", started, res, func(m status.Marks) []string {
 		return []string{fmt.Sprintf("%s remove · removed %s, path %s, note %s", m.OK, name, removed.Path, res["note"])}
 	})
@@ -115,8 +113,8 @@ func (h *Remove) pick(listed []lifecycle.App, target string, picked *lifecycle.A
 }
 
 // running refuses while a live session runs the app: a session record that is not ended or failed, whose supervisor is alive
-// and whose app source is the app being removed.
-func (h *Remove) running(ctx context.Context, isApp func(string) bool, stem string) (busy *ports.AppError, err error) {
+// and whose app source is the app being removed. A device the call does not reach (a private one) is not named.
+func (h *Remove) running(ctx context.Context, reaches func(device string) bool, isApp func(string) bool, stem string) (busy *ports.AppError, err error) {
 	sessions, err := h.load(ctx)
 	if err != nil {
 		return nil, err
@@ -134,12 +132,16 @@ func (h *Remove) running(ctx context.Context, isApp func(string) bool, stem stri
 		if !isApp(source) {
 			continue
 		}
-		device := str(s.doc, "device")
-		where, next := "the solo session", "frostline down"
-		if device != "" {
-			where, next = device, "frostline down --device "+device
+		where, look := "the solo session", nextstep.Frostline("status")
+		if device := str(s.doc, "device"); device != "" {
+			where, look = device, nextstep.Frostline("--device", device, "status")
 		}
-		return &ports.AppError{Class: "busy", What: fmt.Sprintf("%s is running on %s; stop it first", stem, where), Next: next}, nil
+		if !reaches(str(s.doc, "device")) {
+			where, look = aPrivateDevice, nextstep.Frostline("device", "list", "--private")
+		}
+		// somebody may be at work on it: the step looks, and stopping it is the reader's own choice
+		return &ports.AppError{Class: "busy", What: fmt.Sprintf("%s is running on %s; stop it first, once nobody works on it", stem, where),
+			Step: look}, nil
 	}
 	return
 }

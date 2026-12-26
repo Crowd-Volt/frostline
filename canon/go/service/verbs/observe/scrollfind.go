@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/service"
@@ -81,7 +82,7 @@ func (v *Verbs) scrollFind(ctx context.Context, c *service.Request, r *run, obs 
 			return last, report, fail("usage", "find --scroll has no swipe to move the screen with")
 		}
 		if err = v.Pages.Page(ctx, c, report.Pages+1, x0, y0, x1, y1, observe.ScrollSwipeMS); err != nil {
-			return last, report, fail("device-failed", "the swipe that scrolls the screen failed: "+err.Error()).With("next", encode("frostline status   (is the app still up?), then repeat"))
+			return last, report, fail("device-failed", "the swipe that scrolls the screen failed: "+err.Error()).WithStep(nextstep.Frostline("status").Hint("is the app still up? Then repeat the call"))
 		}
 		report.Pages++
 		_ = r.clock.Wait(ctx, scrollSettle)

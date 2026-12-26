@@ -358,14 +358,14 @@ class AppleHashes:
 
 
 def recorded_pins() -> set:
-    """The file hashes PIN_TABLES record (tpidrro rows' images, descriptors' trampolines and anchor images), lower-case hex."""
+    """The file hashes PIN_TABLES record (tpidrro rows' images, descriptors' trampolines, font and anchor images), lower-case hex."""
     out = set()
     for pattern in PIN_TABLES:
         for p in sorted(CANON.glob(pattern)):
             d = json.loads(p.read_text())
             hashes = [i.get('sha256') for i in d.get('images', [])]
             tr = ((d.get('pins') or {}).get('additions') or {}).get('trampolines') or {}
-            hashes += [tr.get('sha256')] + [a.get('image_sha256') for a in d.get('patch_anchors', [])]
+            hashes += [tr.get('sha256'), ((d.get('pins') or {}).get('font') or {}).get('sha256')] + [a.get('image_sha256') for a in d.get('patch_anchors', [])]
             out |= {h.encode() for h in hashes if isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) and h.strip('0')}
     return out
 

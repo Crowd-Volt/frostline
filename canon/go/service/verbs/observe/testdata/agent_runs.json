@@ -15,12 +15,12 @@
     {"case": "its own session's run", "device": "", "record": "r-mine", "ask": null, "want": {"run": "r-mine"}, "list": ["r-mine"]},
     {"case": "its own session's run, on a named device", "device": "d1", "record": "r-mine", "ask": null, "want": {"run": "r-mine"}, "list": ["r-mine"]},
     {"case": "another session's run by name", "device": "", "record": "r-mine", "ask": "r-other-agent",
-     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}},
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "hint": "run it by its name from a shell"}},
     {"case": "another session's run by name, with no record of its own", "device": "d1", "record": null, "ask": "r-other-agent",
-     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}},
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "hint": "run it by its name from a shell"}},
     {"case": "its own run by name", "device": "", "record": "r-mine", "ask": "r-mine",
-     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}},
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "hint": "run it by its name from a shell"}},
     {"case": "last by name", "device": "", "record": "r-mine", "ask": "last",
-     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "next": "run frostline run NAME from a shell"}}
+     "want": {"error": "permission", "refused_by": "custody", "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's", "hint": "run it by its name from a shell"}}
   ]
 }

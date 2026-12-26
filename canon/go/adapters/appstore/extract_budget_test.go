@@ -62,7 +62,7 @@ func TestAnArchiveThatExpandsPastTheBudgetIsRefusedEarly(t *testing.T) {
 			l := &ledger{cap: 4 << 20}
 			_, err := s.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, body)), Shown: shown, Grow: l.grow})
 			e := refusal(t, err)
-			if e.Class != "usage" || !strings.Contains(e.What, shown+" unpacks to more than this box has room for") || e.Why == "" || e.Next == "" {
+			if e.Class != "usage" || !strings.Contains(e.What, shown+" unpacks to more than this box has room for") || !strings.Contains(e.Step.Said("").Hint, "unpack it yourself") {
 				t.Fatalf("got %+v", e)
 			}
 			if l.calls == 0 {

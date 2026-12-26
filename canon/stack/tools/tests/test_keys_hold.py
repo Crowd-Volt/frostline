@@ -42,7 +42,7 @@ class Keys(unittest.TestCase):
 
 class Hold(unittest.TestCase):
     def test_20s_hold_fits(self):
-        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (20000, 105, 165)]], 50)
+        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (20000, 105, 165)]], 50, size=(402, 874))
         self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
         self.assertEqual(fm, 50)
         self.assertEqual(sum(U(s)[1] for s in plan if U(s)[0] == F.STEP_TOUCH_FRAME), 20000)
@@ -51,10 +51,10 @@ class Hold(unittest.TestCase):
 
     def test_long_drag_resampled(self):
         # lab 3 v122 (L3-0434): the injector takes 8192 steps, so a 20 s drag keeps its frames; only a longer one is resampled
-        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (300, 185, 165), (20000, 186, 110)]], 50)
+        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (300, 185, 165), (20000, 186, 110)]], 50, size=(402, 874))
         self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
         self.assertEqual(fm, 50)
-        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (300, 185, 165), (600000, 186, 110)]], 50)
+        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (300, 185, 165), (600000, 186, 110)]], 50, size=(402, 874))
         self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
         self.assertGreater(fm, 50)
 
@@ -62,11 +62,11 @@ class Hold(unittest.TestCase):
 class BackOrientation(unittest.TestCase):
     def test_edge_stays_on_interface_left(self):
         for o in (1,2,3,4):
-            edge, points = F.back_edge(o)
+            edge, points = F.back_edge(o, (402, 874))
             self.assertEqual(edge[0], 2)
-            self.assertEqual(edge[1], F.interface_size(o)[1] / 2)
-            self.assertEqual(F.to_interface(o, *points[:2]), tuple(edge[:2]))
-            self.assertEqual(F.to_interface(o, *points[2:]), tuple(edge[2:]))
+            self.assertEqual(edge[1], F.interface_size(o, (402, 874))[1] / 2)
+            self.assertEqual(F.to_interface(o, *points[:2], size=(402, 874)), tuple(edge[:2]))
+            self.assertEqual(F.to_interface(o, *points[2:], size=(402, 874)), tuple(edge[2:]))
 
 
 class RecordTimeScale(unittest.TestCase):

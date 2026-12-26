@@ -46,8 +46,9 @@ def why_not(
     if not isinstance(display, int) or display <= 0:
         return "this device cannot replace its app alone"
     with contextlib.suppress(OSError, ValueError, StopIteration):
-        held = len(os.listdir(f"/proc/{display:d}/fd"))
-        limits = Path(f"/proc/{display:d}/limits").read_text().splitlines()
+        here = FRU.numbered_here(s, display)
+        held = len(os.listdir(f"/proc/{here:d}/fd"))
+        limits = Path(f"/proc/{here:d}/limits").read_text().splitlines()
         most = next(
             int(row.split()[3]) for row in limits if row.startswith("Max open files")
         )

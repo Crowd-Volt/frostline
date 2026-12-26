@@ -138,7 +138,10 @@ def protected_keys(root):
     return keys
 
 
-LAUNCH_LOCK_WAIT_S = 0.5
+LAUNCH_LOCK_WAIT_S = 0.5   # a person waits for this start: without the cache it is slower, and it is there
+# Nobody waits for the background build's start, and one that gives up leaves a failed build behind. The lock is held for a start's check of
+# 3 GB, a publication's writes, and for as long as root moves the account's caches into the shared store.
+BUILD_LOCK_WAIT_S = 300.0
 
 
 class CacheBusy(ValueError):
@@ -374,7 +377,8 @@ def _remove_dead_partials(root):
     builder's process group, and the `except` in generate() never runs: each <key>.staging-<pid> kept the 3-6 GB copy of its
     inputs and output (MEASURED lab 3: 5 of them, 26.5 GB, after five launches on new kits; 37 GB on lab 3 earlier). On
     start, every <64 hex>.staging-<pid> and .carry-<pid> or .relocate-<pid> whose process is gone is removed; a live pid (a build running in
-    another launch, or a reused pid) is left alone; liveness is _pid_alive's, never a /proc lookup. Nothing is chmod-ed: unlinking needs only the 0700 directories.
+    another launch, or a reused pid) is left alone; liveness is _pid_alive's, never a /proc lookup. A directory of store_carry.work_dir (a second number in its
+    name) is told by its lock instead: a walled device's process number says nothing outside it. Nothing is chmod-ed: unlinking needs only the 0700 directories.
     Returns [(name, bytes)] of what was removed."""
     removed = []
     root = Path(root)
@@ -383,8 +387,10 @@ def _remove_dead_partials(root):
     except OSError:
         return removed
     for p in entries:
-        m = re.fullmatch(r'(?:\.gc-)?[0-9a-f]{64}\.(?:staging|carry|relocate|refused|retired)-(\d+)(?:-\d+)?', p.name)
-        if not m or _pid_alive(int(m.group(1))) or p.is_symlink() or not p.is_dir():
+        m = re.fullmatch(r'(?:\.gc-)?[0-9a-f]{64}\.(staging|carry|relocate|refused|retired)-(\d+)(-\d+)?', p.name)
+        if not m or p.is_symlink() or not p.is_dir():
+            continue
+        if store_carry.worked_in(p) if m[3] and m[1] in store_carry.WORK else _pid_alive(int(m[2])):
             continue
         size = 0
         for dirpath, _, names in os.walk(p):
@@ -606,8 +612,9 @@ def _verdict_path(verdict_dir, gen_key):
 
 
 def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *, read_only=False,
-          lease_fds=None, view=None):
-    """Admit a generation. When requested, transfer a lease fd to the launch under the namespace lock."""
+          lease_fds=None, view=None, lock_wait_s=None):
+    """Admit a generation. When requested, transfer a lease fd to the launch under the namespace lock. lock_wait_s: how long it waits for
+    that lock before it is CacheBusy (None: a start that somebody waits for)."""
     root = Path(root).resolve(strict=True)
     def attempt(relocate=False):
         instance = _instance(root / key(gen))
@@ -624,13 +631,14 @@ def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=No
             lease_fds.append(_generation_lock(out['directory'], fcntl.LOCK_SH))
         return out
 
+    wait_s = LAUNCH_LOCK_WAIT_S if lock_wait_s is None else lock_wait_s
     try:
-        with _cache_lock(root, fcntl.LOCK_SH, timeout=LAUNCH_LOCK_WAIT_S):
+        with _cache_lock(root, fcntl.LOCK_SH, timeout=wait_s):
             return attempt()
     except (MovedCache, HealRequired):
         if read_only:
             raise
-    with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S):
+    with _cache_lock(root, timeout=wait_s):
         return attempt(relocate=True)
 
 
@@ -1155,8 +1163,7 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
     gen = receipt['generation'] if generation is None else generation
     final = directory.parent / key(gen)
     _remove_dead_partials(directory.parent)
-    work = directory.with_name('%s.relocate-%d' % (directory.name, os.getpid()))
-    work.mkdir(mode=0o700)
+    work, held_work = store_carry.work_dir(directory.parent, directory.name + '.relocate')
     try:
         staged = work / final.name
         staged.mkdir(mode=0o700)
@@ -1200,11 +1207,13 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
                   'rebound': len(rebind), 'copied': copy, 'timing': timing, 'images': receipt['images'],
                   'aliases': len(receipt.get('aliases', []))}
     except BaseException:
+        store_carry.release(held_work)
         try:
             _remove_tree(work)
         except OSError:
             pass
         raise
+    store_carry.release(held_work)
     try:
         _remove_tree(work)
         result['pruned'] = _prune(directory.parent, final.name)
@@ -1213,7 +1222,7 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
     return result
 
 
-def carry(root, gen, sha, protection, writable_roots, view_root, log=None, lineage=None, wait_s=None):
+def carry(root, gen, sha, protection, writable_roots, view_root, log=None, lineage=None, wait_s=None, lock_wait_s=None):
     """Publish gen by carrying forward an existing generation with the same runtime and builder inputs
     that is exactly what a build for this launch's view would produce
     (_carry_check). Its cache files are hard-linked (same bytes, same digests), the host copies are copied and re-hashed, and
@@ -1235,12 +1244,12 @@ def carry(root, gen, sha, protection, writable_roots, view_root, log=None, linea
         except CacheBusy:
             pass   # an admission holds the lock (it hashes a new copy under it): the next carry reaps them
         try:
-            return dict(_carry(root, gen, sha, protection, writable_roots, view_root, lineage, leases), waited_s=waited)
+            return dict(_carry(root, gen, sha, protection, writable_roots, view_root, lineage, leases, lock_wait_s), waited_s=waited)
         finally:
             store_carry.release(leases)
 
 
-def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, leases):
+def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, leases, lock_wait_s=None):
     started = time.monotonic()
     if os.environ.get(CARRY_ENV, '1') == '0':
         raise ValueError('carry-forward off (%s=0)' % CARRY_ENV)
@@ -1288,7 +1297,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
                     not _device_is(ident[0], dev) for ident in r['identities'].values()):
                 if not current:
                     raise ValueError('a cache of the older generator is not relocated')
-                with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S):   # a relocation runs under the namespace lock, as before
+                with _cache_lock(root, timeout=lock_wait_s or LAUNCH_LOCK_WAIT_S):   # a relocation runs under the namespace lock, as before
                     out = _relocate(p, r, view_root, sha, protection, writable_roots, generation=gen)
                 out['seconds'] = round(time.monotonic() - started, 2)
                 return out
@@ -1301,8 +1310,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             continue
         full, rebind, timing = checked[1], checked[2], checked[3]
         t_check = time.monotonic() - started
-        staging = root / ('%s.carry-%d' % (key(gen), os.getpid()))
-        staging.mkdir(mode=0o700)
+        staging, held_work = store_carry.work_dir(root, key(gen) + '.carry')
         try:
             copy = store_carry.links_across(p, staging)   # a published donor is another mount: copies, host rows rebound
             timing['copied_mb'] = store_carry.copy_room(p, staging, HOST) >> 20 if copy or not current else 0
@@ -1352,9 +1360,10 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             store_carry.sync_tree(staging, _sync)   # most of a copy's 30 s, before the namespace lock
             if copy or not current:
                 store_carry.leaves_room(staging, 0)
-            with _cache_lock(root, timeout=store_carry.PUBLISH_LOCK_WAIT_S):
+            with _cache_lock(root, timeout=max(lock_wait_s or 0, store_carry.PUBLISH_LOCK_WAIT_S)):
                 if instance is None or _instance(p) != instance:
                     raise OSError('cache donor changed before publication')
+                store_carry.release(held_work)   # under the namespace lock: published, its lock is the generation's lease
                 if not _publish(staging, final):
                     _remove_tree(staging)
                     return {'state': 'already-published'}
@@ -1370,6 +1379,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, lease
             return out
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
+            store_carry.release(held_work)
             raise
     raise ValueError('; '.join(reasons)[:600])
 
@@ -1970,8 +1980,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
         if os.path.lexists(final):
             return {'state': 'already-published', 'directory': str(final), 'key': key(gen)}
     remove_dead_partials(root)   # lab 3 v82 (L3-0405)
-    staging = root / ('%s.staging-%d' % (key(gen), os.getpid()))
-    staging.mkdir(mode=0o700)
+    staging, held_work = store_carry.work_dir(root, key(gen) + '.staging')
     try:
         host = staging / 'host'
         host.mkdir(mode=0o700)
@@ -2047,6 +2056,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
         shutil.rmtree(out)
         store_carry.leaves_room(staging, 0)
         with _cache_lock(root):
+            store_carry.release(held_work)   # under the namespace lock: published, its lock is the generation's lease
             published = _publish(staging, final)
             if not published:
                 _restore_host(prefix, staging)
@@ -2068,4 +2078,5 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
         # Never leave the prefix linked to a directory that is about to disappear.
         _restore_host(prefix, staging if staging.exists() else final)
         shutil.rmtree(staging, ignore_errors=True)
+        store_carry.release(held_work)
         raise

@@ -41,7 +41,7 @@ def looping(t):
 
 
 def feed(frames, limit=6.0, step=0.05, **kw):
-    w = F.ScreenWatch(None, 0.25, **kw)
+    w = F.ScreenWatch(None, 0.25, size=(402, 874), **kw)
     t = 0.0
     while t < limit:
         r = w.feed(t, frames(t))
@@ -58,7 +58,9 @@ class Watch(unittest.TestCase):
         m = w.moving()
         self.assertEqual(set(m["tiles"]), TOP)
         self.assertEqual(m["pct"], 50.0)
-        self.assertEqual(F._tiles_rect(m["tiles"])[:2], [0, F.STATUS_ROWS])
+        self.assertEqual(
+            F._tiles_rect(m["tiles"], size=(402, 874))[:2], [0, F.STATUS_ROWS]
+        )
         self.assertIsNone(w.loop_ms())
 
     def test_ignoring_the_animation_settles(self):
@@ -143,14 +145,17 @@ class Watch(unittest.TestCase):
         )
 
     def test_tiles_in_a_rectangle(self):
-        self.assertEqual(F.tiles_in([0, 0, F.SCREEN_W, F.SCREEN_H]), set(range(NT)))
+        self.assertEqual(
+            F.tiles_in([0, 0, F.SCREEN_W, F.SCREEN_H], size=(402, 874)), set(range(NT))
+        )
         th = (F.SCREEN_H - F.STATUS_ROWS) // F.TILE_ROWS
         self.assertEqual(
-            F.tiles_in([0, F.STATUS_ROWS, F.SCREEN_W, th]), set(range(F.TILE_COLS))
+            F.tiles_in([0, F.STATUS_ROWS, F.SCREEN_W, th], size=(402, 874)),
+            set(range(F.TILE_COLS)),
         )
-        self.assertEqual(F.tiles_in([1, F.STATUS_ROWS + 1, 2, 2]), {0})
+        self.assertEqual(F.tiles_in([1, F.STATUS_ROWS + 1, 2, 2], size=(402, 874)), {0})
         self.assertEqual(
-            F.tiles_in([0, 0, 402, 50]), set()
+            F.tiles_in([0, 0, 402, 50], size=(402, 874)), set()
         )  # the status bar is never watched
 
 

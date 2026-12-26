@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"frostline/domain/nextstep"
 )
 
 // A screen of two processes misses what either of them misses, whichever is joined to the other.
@@ -67,15 +69,19 @@ func TestAScreenReadInSeveralLooks(t *testing.T) {
 func TestTheWordsPromiseNoMoreThanIsTrue(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []TreeCut{{Slow: true, RetryS: 3}, {Unfinished: true}, {Slow: true, Unfinished: true, RetryS: 3}} {
-		_, look := cut.Words()
-		gone, search := cut.GoneNext("frostline wait \"X\" --gone"), cut.SearchNext(`"X"`)
+		words := func(step nextstep.Step) string { return strings.Join(step.Said("d1").Lines(), "\n") }
+		_, seen := cut.Words()
+		look, search := words(seen), words(cut.SearchStep("X"))
+		gone := words(cut.GoneStep(func(options ...string) nextstep.Step {
+			return Asking("wait", "X", append([]string{"--gone"}, options...)...)
+		}))
 		for _, words := range []string{look, gone, search} {
 			if strings.Contains(words, "read again in 3 s") != cut.Slow || strings.Count(words, "at the earliest") != strings.Count(words, "read again in") ||
 				strings.Contains(words, "left out until") || strings.Contains(words, "each look goes on") {
 				t.Errorf("%+v: %q", cut, words)
 			}
 		}
-		if strings.Contains(gone, "reads on") || strings.Contains(search, "reads on") != cut.Unfinished || cut.Unfinished && !strings.Contains(look, "wait LABEL") {
+		if strings.Contains(gone, "reads on") || strings.Contains(search, "reads on") != cut.Unfinished || cut.Unfinished && !strings.Contains(look, "a wait for a label searches all of it") {
 			t.Errorf("%+v: %q, %q, %q", cut, look, gone, search)
 		}
 	}

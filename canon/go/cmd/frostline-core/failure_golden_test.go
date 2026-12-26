@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"frostline/api/wire"
+	"frostline/domain/observe"
 	"frostline/service"
 	"frostline/service/servicetest"
 )
@@ -32,7 +33,7 @@ func TestEveryCoreRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	}
 	g.Both("observe/next", func(c *service.Request) service.Reply {
 		c.Verb = "look"
-		return renderObservationFailure(c, observeNext(wire.CodeNoSession, "the device is relaunching", "no-session", "frostline wait --still   (then try again)"))
+		return renderObservationFailure(c, observeNext(c.Device, wire.CodeNoSession, observe.RelaunchingText, "no-session", observe.RelaunchingStep()))
 	})
 	g.Both("observe/evidence", func(c *service.Request) service.Reply {
 		c.Verb = "look"
@@ -43,12 +44,12 @@ func TestEveryCoreRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	for _, state := range []string{"no-pickup", "blocked", "queued", "walking"} {
 		g.Both("observe/stall-"+state, func(c *service.Request) service.Reply {
 			c.Verb = "look"
-			return renderObservationFailure(c, observerStallOutcome(&stallReport{ReadState: state, WaitedMS: 4100, QueuedMS: &queued}))
+			return renderObservationFailure(c, observerStallOutcome(c.Device, &stallReport{ReadState: state, WaitedMS: 4100, QueuedMS: &queued}))
 		})
 	}
 	g.Both("observe/stall-nil", func(c *service.Request) service.Reply {
 		c.Verb = "look"
-		return renderObservationFailure(c, observerStallOutcome(nil))
+		return renderObservationFailure(c, observerStallOutcome(c.Device, nil))
 	})
 	for _, e := range []struct {
 		err  error

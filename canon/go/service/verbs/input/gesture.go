@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -34,13 +35,13 @@ func GestureRoute(args service.Args, _ map[string]string) (service.Impl, error) 
 // gestureValues are the numbers the kind's positionals name, or a usage refusal in the kind's words.
 func gestureValues(args *schema.GestureArgs, count int, usage string) ([]float64, error) {
 	if len(args.Values) != count {
-		return nil, refusal("frostline gesture --help", "%s", usage)
+		return nil, refusal(nextstep.Help("gesture"), "%s", usage)
 	}
 	out := make([]float64, count)
 	for i, text := range args.Values {
 		value, err := strconv.ParseFloat(text, 64)
 		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-			return nil, refusal("frostline gesture --help", "%s", usage)
+			return nil, refusal(nextstep.Help("gesture"), "%s", usage)
 		}
 		out[i] = value
 	}
@@ -58,10 +59,10 @@ func (h *Gesture) Handle(ctx context.Context, request Request) (Reply, error) {
 		kind = *args.Kind
 	}
 	if args.PlanJson != nil && kind != "multitouch" {
-		return Reply{}, refusal("frostline gesture --help", "--plan-json goes with gesture multitouch")
+		return Reply{}, refusal(nextstep.Help("gesture"), "--plan-json goes with gesture multitouch")
 	}
 	if args.Distance != nil && kind != "rotate" {
-		return Reply{}, refusal("frostline gesture --help", "--distance goes with gesture rotate")
+		return Reply{}, refusal(nextstep.Help("gesture"), "--distance goes with gesture rotate")
 	}
 	switch kind {
 	case "rotate":
@@ -71,7 +72,7 @@ func (h *Gesture) Handle(ctx context.Context, request Request) (Reply, error) {
 	case "multitouch":
 		return (&Multitouch{verbs: h.verbs}).handle(ctx, request, args)
 	}
-	return Reply{}, refusal("frostline gesture --help", "gesture is pinch, drag, rotate or multitouch")
+	return Reply{}, refusal(nextstep.Help("gesture"), "gesture is pinch, drag, rotate or multitouch")
 }
 
 // drag is `swipe X1 Y1 X2 Y2 --hold-ms N`: a held finger, then the move, at constant speed.

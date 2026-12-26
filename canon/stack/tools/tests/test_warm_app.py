@@ -106,6 +106,39 @@ class WarmApp(unittest.TestCase):
         self.assertIsNone(warm["screenshot"])  # never another session's screen
         host.frame_bytes.assert_not_called()
 
+    def test_a_failed_warm_up_says_whether_it_was_the_app(self) -> None:
+        """The core tells "this app does not start" from "no device was free" by the launch's own error code (add.go doesNotStart)."""
+        for error, message in (
+            ("launch-failed", "app exited before first UI: dyld: Library not loaded"),
+            ("busy", "every device is in use"),
+        ):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as d:
+                host = _host(Path(d), [])
+                host.down_own.side_effect = None
+                host.down_own.return_value = None
+                host.subprocess.run.side_effect = None
+                host.subprocess.run.return_value = SimpleNamespace(
+                    stdout=json.dumps(
+                        {"ok": False, "error": error, "message": message, "run": "/r"}
+                    ),
+                    stderr="",
+                    returncode=1,
+                )
+                got = lifecycle.warm_app(
+                    argparse.Namespace(
+                        app="/s/apps/alice/X.app",
+                        name="alice/X",
+                        bundle_id="b.x",
+                        no_warm=False,
+                    ),
+                    host,
+                )
+            warm = cast("dict[str, Any]", got["warm"])
+            self.assertEqual(
+                (warm["ok"], warm["error"], warm["message"], warm["run"]),
+                (False, error, message, "/r"),
+            )
+
     def test_no_warm_asks_only_for_the_services_prep(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             runs: list[tuple[list[str], dict[str, Any]]] = []
@@ -121,6 +154,47 @@ class WarmApp(unittest.TestCase):
             )
         self.assertEqual(got, {"ls_prep": {"state": "queued", "why": "learned"}})
         self.assertEqual(runs, [])
+
+    def test_the_word_for_a_localhost_of_its_own_is_noted_before_anything_starts(
+        self,
+    ) -> None:
+        """Its own launch and the LaunchServices prep, queued here, read the note (test_up_own_localhost)."""
+        walled = {"state": "ready", "variant": "lean+ownlocalhost"}
+        for own, device, want in (
+            (False, None, []),
+            (True, None, ["key"]),
+            (False, walled, ["key"]),  # relaunch --app DIR: the device goes on
+            (False, {"state": "ready", "variant": "lean"}, []),
+            (False, {"state": "ended", "variant": "ownlocalhost"}, []),
+        ):
+            with (
+                self.subTest(own=own, device=device),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                host = _host(Path(d), [], needs="learned")
+                host.CFG.protected = Path(d)
+                host.readahead_key.return_value = "key"
+                host.read_session.return_value = device
+                host.supervisor_alive.return_value = (
+                    device is not None and device["state"] == "ready"
+                )
+                noted: list[str] = []
+                host._bg_ls_queue.side_effect = lambda *_a, d=d, noted=noted: (
+                    noted.extend(p.name for p in Path(d).glob("own-localhost/*"))
+                    or {"state": "queued"}
+                )
+                lifecycle.warm_app(
+                    argparse.Namespace(
+                        app="/s/apps/alice/X.app",
+                        name="alice/X",
+                        bundle_id="b.x",
+                        no_warm=True,
+                        own_localhost=own,
+                    ),
+                    host,
+                )
+                host._bg_ls_queue.assert_called_once()
+                self.assertEqual(noted, want)
 
     def test_warm_launches_the_registry_app_as_its_caller_then_ends_its_own_session(
         self,
@@ -147,6 +221,8 @@ class WarmApp(unittest.TestCase):
             self.assertEqual(Path(warm["screenshot"]).read_bytes(), PNG)  # it wrote it
         self.assertTrue(warm["ok"])
         self.assertEqual(warm["first_frame_s"], 5.5)
+        # this clock moves a second at each look: until the launch had answered, then with the picture taken and the phone stopped
+        self.assertEqual((warm["waited_s"], warm["seconds"]), (1, 3))
         self.assertEqual(Path(warm["screenshot"]).name, "alice-X-first.png")
         argvs = [argv for argv, _ in runs]
         self.assertEqual(

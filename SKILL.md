@@ -38,7 +38,7 @@ If `sudo` asks for a password, ask the person to run the install line in step 2 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/crowd-volt/frostline/main/get.sh -o get.sh
 cat get.sh                                     # optional: read it before running it
-FROSTLINE_VERSION=v0.2.0 bash get.sh
+FROSTLINE_VERSION=v0.3.0 bash get.sh
 ```
 
 `get.sh` downloads that release from this repository's GitHub releases and refuses it unless its `SHA256SUMS` carries a
@@ -77,7 +77,7 @@ From the shell, then stop that device:
 
 ```sh
 frostline tap "Tabs" --expect-visible "Feed Pane"
-frostline down --all
+frostline down
 ```
 
 The same through the MCP server, as an agent script. `execute` gets a device of its own, so the script starts the app.
@@ -85,8 +85,7 @@ Stop the shell's device first: a device started from the shell without `--device
 itself while it runs, and the script's `up` then fails with `full`.
 
 ```sh
-frostline mcp call execute '{"script": "d.up({app: \"ParityLab\"}); d.tap(\"Tabs\", {expect: {visible: \"Feed Pane\"}}); console.log(d.look().labels.map(l => l.label).join(\", \"))"}'
-frostline down --all
+frostline mcp call execute '{"script": "d.up({app: \"ParityLab\"}); d.tap(\"Tabs\", {expect: {visible: \"Feed Pane\"}}); console.log(d.look().labels.map(l => l.label).join(\", \")); d.down()"}'
 ```
 
 Each prints `ok` (or `"ok": true`) when the tap opened the Feed pane.

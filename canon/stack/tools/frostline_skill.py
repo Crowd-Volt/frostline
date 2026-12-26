@@ -70,8 +70,9 @@ frostline test xctest --headless path/to/MyAppTests.xctest --only MyTests/testLo
 _10. Update and roll back (run as the admin user, without sudo)_
 
 ```sh
+frostline update                              # is there a newer release? Changes nothing for you: a person decides, then --yes (~2-3 min)
 frostline update --list                       # active kit and the kits kept
-frostline update --from ./frostline-kit.tar --sha256 HEX   # apps and their data are kept; ~2-2.5 min first time
+frostline update --from ./frostline-kit.tar --sha256 HEX   # a kit you name; apps and their data are kept
 frostline update --rollback                   # back to the previous kit (only if update --list shows one)
 frostline --version
 ```
@@ -119,7 +120,7 @@ _Setup check_
 ```sh
 frostline doctor --json      # this machine: CPU, disk floor, runtime, kit, systemd --user, every host tool a verb needs; read nested *.usable fields in `selftest`, not only top-level ok
 frostline device list --json                 # what is up: devices, apps, time left, leftover processes; a row with standby: true is a warm-pool standby, not yours
-frostline gc --dry-run              # disk: what can be removed (old run records); gc --yes removes exactly that list
+frostline gc                        # disk: lists what can be removed (old run records); its last line is the command that removes it
 frostline setup --status --json     # iOS runtime installed?
 frostline status --json             # a session running? state, run dir, remaining_s
 frostline app list --json               # apps you can `up` by name
@@ -143,8 +144,8 @@ frostline status --json                       # is the session still there, and 
 frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; prints its path
 ```
 
-- Every error says why and what to run next (`next`). A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `autopsy` or `doctor`.
-- `error: disk` (exit 9, free space is under the floor `doctor` shows): `frostline gc --dry-run`, then `frostline gc --yes` (`touch RUN/PINNED` keeps a run).
+- Every error says why and what to run next (`next`, one whole command; `hint` says the rest in words). Where the `hint` says "a person decides this" or "ask the person …" you pass it on, never run it unasked: it changes the machine for all on it. A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `autopsy` or `doctor`.
+- `error: disk` (exit 9, free space is under the floor `doctor` shows): `frostline gc` lists what can go and ends with the command that deletes exactly that (`touch RUN/PINNED` keeps a run).
 - `autopsy` lists the app's own errors first; known runtime noise comes last.
 - `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.
 - A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. `--deadline` is the whole command's host-seconds limit and the only option of its kind (it is not listed in each verb's help); on verbs that wait for a condition (`expect`, `wait`) `--timeout` is that condition's own limit. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait`.

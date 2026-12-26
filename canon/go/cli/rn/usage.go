@@ -14,7 +14,7 @@ var UsagePage = argparse.Page{
 		"with no Mac: it exports here, compiles Hermes bytecode, and adds the app, or writes it to --out. It refuses " +
 		"when the project's native code changed since that build.",
 	Usage: []string{
-		"frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]",
+		"frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL [--timeout SECONDS]] [--queue SECONDS]",
 		"frostline rn up --attach | rn down | rn status",
 		"frostline rn reload [--expect LABEL] [--settle SECONDS]",
 		"frostline rn devmenu",
@@ -27,7 +27,7 @@ var UsagePage = argparse.Page{
 			{Label: "up", Text: "launch the app against Metro and leave it running; no APP in an Expo project: Expo Go"},
 			{Label: "down", Text: "stop it and its forwards"},
 			{Label: "status", Text: "what is running, and the last failed launch's run folder"},
-			{Label: "reload", Text: "reload the JavaScript bundle"},
+			{Label: "reload", Text: "reload the JavaScript bundle; over Expo Go's error page, open the project again"},
 			{Label: "devmenu", Text: "open the app's React Native dev menu (Metro's d)"},
 			{Label: "push", Text: "put the project's JavaScript into a release build and add it as APP; later pushes reuse the build"},
 			{Label: "stamp", Text: "record the project's native inputs in a build made from it, so a push refuses a native change"},
@@ -36,10 +36,12 @@ var UsagePage = argparse.Page{
 			{Label: "--port PORT", Text: "Metro's port on this machine's 127.0.0.1 (default 8081)"},
 			{Label: "--forward PORT", Text: "a backend on 127.0.0.1 the app calls, at the device address rn up prints " +
 				"(repeat up to 7 times)"},
-			{Label: "--wait-for LABEL", Text: "return once LABEL is on screen"},
+			{Label: "--wait-for LABEL", Text: "return once LABEL is on screen, or, with what is there instead, once the screen without it stands still for 5 s"},
+			{Label: "--timeout SECONDS", Text: "up: wait this long for that LABEL, also on a screen that stands still (a slow answer is to come)"},
+			{Label: "--queue SECONDS", Text: "up: another phone has the machine or this device: wait in line until it ends, and start then (at most 1800)"},
 			{Label: "--attach", Text: "up: hold the session in this process (default: return once ready)"},
 			{Label: "--expect LABEL", Text: "reload: wait for LABEL after reloading"},
-			{Label: "--settle SECONDS", Text: "reload: how long to wait for the screen to settle"},
+			{Label: "--settle SECONDS", Text: "reload: how long after the reload before it (default 20; a second one right after the first can end the app)"},
 			{Label: "--shell PATH.app", Text: "push: the release build to start from (default: the one the last push of APP used)"},
 			{Label: "--out PATH.app", Text: "push: write the app there and add nothing; needs no device"},
 			{Label: "--project DIR", Text: "push, stamp: the project (default this folder); its dependencies must be installed"},

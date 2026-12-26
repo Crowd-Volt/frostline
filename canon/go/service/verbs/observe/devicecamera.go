@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -91,9 +92,9 @@ func cameraOff(code string) *service.Failure {
 		return fail("unsupported", "The app has not loaded AVFoundation's capture classes, so it has no camera to show.")
 	case "layout":
 		return fail("unsupported", "This iOS runtime's capture framework is not the one the device's camera was built for, so the app sees none.").
-			With("next", encode(oldKitNext))
+			WithStep(oldKitNext)
 	}
-	return fail("unsupported", "The app's observer has no camera.").With("next", encode(oldKitNext))
+	return fail("unsupported", "The app's observer has no camera.").WithStep(oldKitNext)
 }
 
 // cameraRefused is the failure for a set the observer did not take, by its code.
@@ -102,9 +103,9 @@ func cameraRefused(code string) *service.Failure {
 	case "picture-file", "picture-name":
 		return fail("device-failed", "The app's camera could not read the picture from the device's inbox; nothing changed.")
 	case "picture-unreadable":
-		return fail("usage", "The app's camera could not decode the picture; nothing changed.").With("next", encode("use another PNG or JPEG"))
+		return fail("usage", "The app's camera could not decode the picture; nothing changed.").WithStep(nextstep.Words("use another PNG or JPEG"))
 	}
-	return fail("device-failed", "The app's camera did not take the change ("+code+"); nothing changed.").With("next", encode(oldKitNext))
+	return fail("device-failed", "The app's camera did not take the change ("+code+"); nothing changed.").WithStep(oldKitNext)
 }
 
 // cameraFailure is readFailure, with the picture's own refusals.
@@ -112,12 +113,12 @@ func cameraFailure(err error) *service.Failure {
 	switch {
 	case errors.Is(err, ports.ErrMediaBusy):
 		return fail("busy", "Other media calls of yours, or files an app in one of your devices still holds, take as many bytes as the core allows; nothing was written.").
-			With("next", encode("run it again when the other calls end"))
+			WithStep(nextstep.Words("run it again when the other calls end"))
 	case errors.Is(err, ports.ErrMediaNoRoom):
 		return fail("full", "The device has no room for the picture; nothing was written ("+innermost(err)+").")
 	case errors.Is(err, ports.ErrMediaInboxHeld):
 		return fail("device-failed", "An app in the device holds the camera inbox, so nothing was written ("+innermost(err)+").").
-			With("next", encode("frostline relaunch   (or take the device down and up)"))
+			WithStep(nextstep.Frostline("relaunch").Hint("or take the device down and up"))
 	}
 	return readFailure(err)
 }
@@ -130,7 +131,7 @@ func (v *Verbs) camera(ctx context.Context, c *service.Request) (service.Reply, 
 		return r.failed(fail("usage", "invalid device camera arguments")), nil
 	}
 	usage := func(message string) service.Reply {
-		return r.failed(fail("usage", message).With("next", encode("frostline help device camera")))
+		return r.failed(fail("usage", message).WithStep(nextstep.Help("device camera")))
 	}
 	change := ""
 	if args.Change != nil {

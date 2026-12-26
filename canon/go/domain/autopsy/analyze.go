@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"frostline/domain/nextstep"
 )
 
 // RootError is why a folder could not be opened as a root. Class is the kind of failure, named as the engine named it in the notes
@@ -46,6 +48,8 @@ type Source struct {
 	Session    *Obj
 	Device     value
 	Name, Path string
+	// Phone is the device whose run it is, as a command of the answer names it ("" for none).
+	Phone string
 	// ControllerParent is the folder the runner's controller folders are in, "" when this run may name none.
 	ControllerParent string
 	Extra            []ExtraRoot
@@ -227,7 +231,9 @@ func Analyze(src *Source, opt Options) *Obj {
 			if e == ".ips" {
 				ipsFiles = append(ipsFiles, namedRoot{r, rel})
 			}
-			if hasSuffixAny(low, skipBuildSuffixes) || binaryExts[e] {
+			// bootstrap-<n>.msg are the raw requests of the phone's processes to its bootstrap server, up to 512 a phone: bytes, no
+			// lines. They filled the list of a phone in use, so its autopsy never said "ok", only that something was not read.
+			if hasSuffixAny(low, skipBuildSuffixes) || binaryExts[e] || e == ".msg" && strings.HasPrefix(low, "bootstrap-") {
 				return true
 			}
 			found = append(found, discovered{root: r, rel: rel, priority: filePriority(rel)})
@@ -288,14 +294,14 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 
 	var timelineEnd *Row
-	firstUI := false
+	firstUI := sess.Get("ui") == true // the record of a device that came up says so; a native app's timeline does not
 	timelineRel := ""
 	for _, r := range roots {
 		for _, cand := range []string{"run/timeline.jsonl", "timeline.jsonl"} {
 			for _, row := range r.ReadJSONL(cand) {
 				timelineRel = r.Display(cand)
 				ev := row.Doc.Get("event")
-				if ev == "first-ui" || ev == "first_ui" || ev == "ui-ready" {
+				if ev == "first-ui" || ev == "first-ui-frame" || ev == "first_ui" || ev == "ui-ready" {
 					firstUI = true
 				}
 				if ev == "end" || truthy(row.Doc.Get("reason")) {
@@ -384,8 +390,8 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 	cuts, cutsDropped := budget.Cuts()
 	samples, samplesDropped := budget.Samples()
-	in := &verdictInput{syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
-		trustedControl: controller != nil, reaps: src.StageReaps, cuts: cuts, sampled: samples, sampledDropped: samplesDropped}
+	in := &verdictInput{phone: src.Phone, run: src.Name, syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
+		trustedControl: controller != nil, loader: loaderWords(sess), reaps: src.StageReaps, cuts: cuts, sampled: samples, sampledDropped: samplesDropped}
 	verdict, hints := buildVerdict(in, s)
 
 	// Phase 7: the UI at death and the last frames
@@ -454,8 +460,8 @@ func Analyze(src *Source, opt Options) *Obj {
 	if len(cuts) > 0 && verdict.Str("kind") == "unknown" {
 		hints.Set("rationale", "No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): "+
 			"the app may have died in the part that was not.")
-		read := action("unknown", "Search the whole native log for an abort or a fatal line the scan did not read.",
-			fmt.Sprintf("frostline logs --run %s --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'", src.Name), nil)
+		read := in.action("unknown", "Search the whole native log for an abort or a fatal line the scan did not read.",
+			nextstep.Frostline("logs", "--run", src.Name, "--native", "--all", "--grep", `frostline-abort|libc\+\+abi|Fatal error|Unhandled JS Exception`), nil)
 		hints.Set("next_actions", append([]value{read}, hints.List("next_actions")...))
 	} else if budget.Truncated && verdict.Str("kind") == "ok" {
 		hints.Set("confidence", "low")
@@ -464,10 +470,10 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 	elapsed := roundTenth(float64(opt.Now().Sub(t0)) / float64(time.Millisecond))
 	kind := verdict.Str("kind")
-	next := fmt.Sprintf("frostline logs --run %s --native --tail 40", src.Name)
+	next := nextstep.Frostline("logs", "--run", src.Name, "--native", "--tail", "40").Said(src.Phone).Next
 	if acts := hints.List("next_actions"); len(acts) > 0 {
-		if c := asObj(acts[0]).Get("command"); truthy(c) {
-			next = pyStr(c)
+		if command := asObj(acts[0]).Str("command"); command != "" {
+			next = command
 		}
 	}
 	device := firstTruthy(src.Device, sess.Get("device"))
@@ -591,7 +597,7 @@ func mapRunState(kind string, sess *Obj) string {
 		return "hung"
 	case "daemon-crash-loop":
 		return "failed"
-	case "exit-nonzero":
+	case "exit-nonzero", "exit-early":
 		return "exited"
 	}
 	if truthy(sess.Get("state")) {

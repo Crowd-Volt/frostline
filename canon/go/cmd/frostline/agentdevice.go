@@ -10,6 +10,7 @@ import (
 	"frostline/cli/callerio"
 	"frostline/cli/local"
 	"frostline/cli/remote"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -29,7 +30,7 @@ func (app *frontend) routeAgentDevice(ctx context.Context, tokens []string, json
 		problem = "--device NAME is required: the adapter serves one named device"
 	}
 	if problem != "" {
-		return writeCommandError(app.stdout, app.stderr, "agent-device", jsonMode, render.ClientUsage, problem, "frostline help agent-device", 2), true
+		return app.refuse("agent-device", jsonMode, render.ClientUsage, problem, nextstep.Frostline("help", "agent-device"), 2), true
 	}
 	send, rc, err := app.frontSend(contextName)
 	if err != nil {

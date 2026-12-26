@@ -19,6 +19,7 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_cliux as CU  # noqa: E402
 import frostline_core as F  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 
 CLI = [sys.executable, '-B', str(HERE / 'frostline.py')]
 
@@ -37,7 +38,7 @@ class RetiredWorkflows(unittest.TestCase):
     def test_down_purge_is_removed_at_the_service_entry_point(self) -> None:
         reply = last_json(run('down', '--purge', '--json')[1])
         self.assertEqual(reply['error'], 'removed')
-        self.assertEqual(reply['message'], 'Build on your machine or build service, then upload the app with `frostline app add PATH`.')
+        self.assertEqual((reply['message'], reply['next']), ('Build on your machine or build service, then upload the app.', 'frostline app add --help'))
 
 
 class Minutes(unittest.TestCase):
@@ -75,12 +76,15 @@ class Guessed(unittest.TestCase):
         self.assertEqual((code, last_json(out)['error']), (2, 'removed'))
 
     def test_unknown_verbs_say_what_to_run(self):
-        for word, want in (('tap-text', 'frostline tap --text'), ('location', 'up NAME --location'), ('lok', 'look'),
-                           ('statsu', 'status'), ('launch', 'frostline up')):
+        for word, nxt, want in (('tap-text', 'tap --help', 'tap --text'), ('location', 'help', 'up NAME --location'), ('lok', 'look --help', 'look'),
+                                ('statsu', 'status --help', 'status'), ('launch', 'up --help', 'up NAME'), ('info', 'status', ''),
+                                ('sessions', 'device list', ''), ('kill', 'down --help', 'down'), ('files', 'state push --help', 'state push APP FILE'),
+                                ('nothing-like-it', 'help', 'every verb')):
             code, out, _ = run(word)
             o = last_json(out)
             self.assertEqual((code, o['error']), (2, 'usage'), word)
-            self.assertIn(want, o['message'] + ' ' + o['next'], word)
+            self.assertEqual(o['next'], 'frostline ' + nxt, word)
+            self.assertIn(want, o['message'] + ' ' + o.get('hint', ''), word)
             self.assertNotIn('choose from', o['message'])
             self.assertLess(len(o['usage']), 120)
 
@@ -92,9 +96,27 @@ class Guessed(unittest.TestCase):
             code, out, _ = run(*argv)
             o = last_json(out)
             self.assertEqual((code, o['error']), (2, 'usage'), argv)
-            self.assertIn(want, o['next'], argv)
+            self.assertEqual(o['next'], f'frostline {argv[0]} --help')
+            self.assertIn(want, o['hint'], argv)
             self.assertEqual(o['cmd'], argv[0])
             self.assertIn('usage: frostline %s' % argv[0], o['usage'])
+
+    def test_a_word_that_names_a_device_is_answered_with_the_command_for_it(self) -> None:
+        for argv, nxt in (
+            (['down', 'phone1'], 'frostline --device phone1 down'),
+            (['down', '--wait', 'phone1'], 'frostline --device phone1 down'),
+            (['down', 'all'], 'frostline down --help'),   # --all ends the devices of others too
+            (['logs', 'native'], 'frostline logs --native'),
+            (['report', 'out'], 'frostline report --help'),
+            (['down', 'phone1', 'phone2'], 'frostline down --help'),
+            (['down', './My.app'], 'frostline down --help'),
+            (['gc', 'all'], 'frostline gc --help'),
+        ):
+            said = CU.usage_extra(F.parser(), argv, 'unrecognized arguments: ' + ' '.join(w for w in argv[1:] if not w.startswith('-')))
+            self.assertEqual(ERR.settled(said)['next'], nxt, argv)
+        go = (HERE.parent.parent / 'go/cli/argparse/diagnostic.go').read_text()
+        verbs = ', '.join(f'"{v}"' for v in CU.ON_ONE_DEVICE)
+        self.assertIn(f'onOneDevice = []string{{{verbs}}}', go)
 
     def test_look_positional_path_points_to_out(self) -> None:
         for tail in (['PATH'], ['--image', 'my screen.png'], ['--', '-screen.png']):
@@ -102,7 +124,7 @@ class Guessed(unittest.TestCase):
                 code, out, _ = run('look', *tail)
                 reply = last_json(out)
                 self.assertEqual((code, reply['error'], reply['cmd']), (2, 'usage', 'look'))
-                self.assertEqual(reply['next'], 'frostline look --out PATH')
+                self.assertEqual(reply['next'], 'frostline look --out frostline-screen.png')
                 self.assertEqual(reply['message'], 'look saves a file only with --out: `frostline look --out PATH` '
                                                    '(or `look --image` for inline JSON)')
 

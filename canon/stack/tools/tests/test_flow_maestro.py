@@ -459,6 +459,12 @@ class EnvFile(unittest.TestCase):
         os.chmod(p, 0o644)
         with self.assertRaisesRegex(F.Fail, 'mode 600'):
             F.flow_env_file(p)
+        spaced = p.with_name('my flow.env')
+        spaced.write_text('A=1\n')
+        spaced.chmod(0o644)
+        with self.assertRaises(F.Fail) as e:
+            F.flow_env_file(spaced)
+        self.assertIn(f"(chmod 600 '{spaced}')", str(e.exception))
         os.chmod(p, 0o600)
         self.assertEqual(F.flow_env_file(p), {'TOKEN': 'abc def', 'PHONE': '555'})
         p.write_text('not a pair\n')

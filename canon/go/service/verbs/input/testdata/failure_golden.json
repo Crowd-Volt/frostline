@@ -57,12 +57,12 @@
  },
  {
   "name": "refusal/restart/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 status\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 status\",\"ok\":false}",
   "wire_data": {
    "id": "r1"
   },
@@ -71,12 +71,12 @@
  },
  {
   "name": "refusal/restart/human",
-  "stdout": "✗ This device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent).\n  Next:  frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\n",
+  "stdout": "✗ This device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent).\n  Next:  frostline --device d2 status\n  Hint:  only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 status\",\"ok\":false}",
   "wire_data": {
    "id": "r1"
   },
@@ -85,12 +85,12 @@
  },
  {
   "name": "refusal/restart-solo/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline status\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline status\",\"ok\":false}",
   "wire_data": {
    "id": "r1"
   },
@@ -99,12 +99,12 @@
  },
  {
   "name": "refusal/restart-solo/human",
-  "stdout": "✗ This device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent).\n  Next:  frostline down   (then frostline up APP; relaunch keeps the old supervisor)\n",
+  "stdout": "✗ This device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent).\n  Next:  frostline status\n  Hint:  only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline status\",\"ok\":false}",
   "wire_data": {
    "id": "r1"
   },
@@ -113,12 +113,12 @@
  },
  {
   "name": "refusal/screen/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -127,12 +127,12 @@
  },
  {
   "name": "refusal/screen/human",
-  "stdout": "✗ Point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3.\n  Next:  frostline swipe 300 7 3 3   (pixels / 3; look gives points)\n",
+  "stdout": "✗ Point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3.\n  Next:  frostline swipe 300 7 3 3\n  Hint:  the pixels divided by 3; look gives points\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -141,12 +141,12 @@
  },
  {
   "name": "refusal/pixels/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -155,12 +155,12 @@
  },
  {
   "name": "refusal/pixels/human",
-  "stdout": "✗ Point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233.\n  Next:  frostline swipe 300 200 333 233   (pixels / 3; look gives points)\n",
+  "stdout": "✗ Point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233.\n  Next:  frostline swipe 300 200 333 233\n  Hint:  the pixels divided by 3; look gives points\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -169,12 +169,12 @@
  },
  {
   "name": "outside/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -183,12 +183,12 @@
  },
  {
   "name": "outside/human",
-  "stdout": "✗ Point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7.\n  Next:  frostline tap 167 7   (pixels / 3; look gives points)\n",
+  "stdout": "✗ Point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7.\n  Next:  frostline tap 167 7\n  Hint:  the pixels divided by 3; look gives points\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -197,12 +197,12 @@
  },
  {
   "name": "outside-pixels/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -211,12 +211,12 @@
  },
  {
   "name": "outside-pixels/human",
-  "stdout": "✗ Point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200.\n  Next:  frostline tap 300 200   (pixels / 3; look gives points)\n",
+  "stdout": "✗ Point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200.\n  Next:  frostline tap 300 200\n  Hint:  the pixels divided by 3; look gives points\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"hint\":\"the pixels divided by 3; look gives points\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -225,12 +225,12 @@
  },
  {
   "name": "stale-ref/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"hint\":\"its rows have the fresh @eN~sG refs\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "that ref is from an older screen",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"hint\":\"its rows have the fresh @eN~sG refs\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}",
   "wire_data": {
    "id": "r1"
   },
@@ -239,12 +239,12 @@
  },
  {
   "name": "stale-ref/human",
-  "stdout": "✗ That ref is from an older screen.\n  Next:  frostline look --only buttons\n",
+  "stdout": "✗ That ref is from an older screen.\n  Next:  frostline look --only buttons\n  Hint:  its rows have the fresh @eN~sG refs\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "that ref is from an older screen",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"hint\":\"its rows have the fresh @eN~sG refs\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}",
   "wire_data": {
    "id": "r1"
   },
@@ -281,12 +281,12 @@
  },
  {
   "name": "no-session/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"],\"state\":null,\"why\":\"never-started\"}\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"],\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
   },
@@ -295,12 +295,12 @@
  },
  {
   "name": "no-session/human",
-  "stdout": "✗ No app is running: nothing has been started.\n  Next:  frostline up NAME   (frostline app list lists the names)\n",
+  "stdout": "✗ No app is running: nothing has been started.\n  Next:  frostline app list\n  Or:    frostline status\n  Hint:  the list has the names that up starts; status says what is running\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"],\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
   },
@@ -309,12 +309,12 @@
  },
  {
   "name": "no-session-device/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline --device d2 status\"],\"state\":null,\"why\":\"never-started\"}\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started on device d2",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline --device d2 status\"],\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
   },
@@ -323,14 +323,56 @@
  },
  {
   "name": "no-session-device/human",
-  "stdout": "✗ No app is running: nothing has been started on device d2.\n  Next:  frostline --device d2 up NAME   (frostline app list lists the names)\n",
+  "stdout": "✗ No app is running: nothing has been started on device d2.\n  Next:  frostline app list\n  Or:    frostline --device d2 status\n  Hint:  the list has the names that up starts; status says what is running\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started on device d2",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline --device d2 status\"],\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "no-session-ended/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"last_session\":{\"app\":\"My App\",\"reason\":\"down\",\"run\":\"r1\",\"session\":\"s1\",\"state\":\"ended\"},\"message\":\"no app is running: My App was stopped (down)\",\"ms\":0,\"next\":\"frostline --device d2 up 'My App'\",\"ok\":false,\"state\":\"ended\",\"why\":\"down\"}\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "no app is running: My App was stopped (down)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"last_session\":{\"app\":\"My App\",\"reason\":\"down\",\"run\":\"r1\",\"session\":\"s1\",\"state\":\"ended\"},\"message\":\"no app is running: My App was stopped (down)\",\"ms\":0,\"next\":\"frostline --device d2 up 'My App'\",\"ok\":false,\"state\":\"ended\",\"why\":\"down\"}",
+  "wire_data": {
+   "id": "r1",
+   "last_session": {
+    "app": "My App",
+    "reason": "down",
+    "run": "r1",
+    "session": "s1",
+    "state": "ended"
+   }
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "no-session-ended/human",
+  "stdout": "✗ No app is running: My App was stopped (down).\n  Next:  frostline --device d2 up 'My App'\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "no app is running: My App was stopped (down)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"last_session\":{\"app\":\"My App\",\"reason\":\"down\",\"run\":\"r1\",\"session\":\"s1\",\"state\":\"ended\"},\"message\":\"no app is running: My App was stopped (down)\",\"ms\":0,\"next\":\"frostline --device d2 up 'My App'\",\"ok\":false,\"state\":\"ended\",\"why\":\"down\"}",
+  "wire_data": {
+   "id": "r1",
+   "last_session": {
+    "app": "My App",
+    "reason": "down",
+    "run": "r1",
+    "session": "s1",
+    "state": "ended"
+   }
   },
   "exit": 3,
   "started": false
@@ -429,15 +471,14 @@
   "row": "{\"cmd\":\"tap\",\"error\":\"no-effect\",\"message\":\"the screen did not change\",\"ms\":0,\"ok\":false,\"screen_changed\":false}",
   "wire_data": {
    "error": "no-effect",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 18,
   "started": false
  },
  {
   "name": "no-effect/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-effect\",\"message\":\"the screen did not change\",\"ms\":0,\"ok\":false,\"screen_changed\":false}\n",
+  "stdout": "✗ The screen did not change.\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "the screen did not change",
@@ -445,8 +486,7 @@
   "row": "{\"cmd\":\"tap\",\"error\":\"no-effect\",\"message\":\"the screen did not change\",\"ms\":0,\"ok\":false,\"screen_changed\":false}",
   "wire_data": {
    "error": "no-effect",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 18,
   "started": false
@@ -469,7 +509,7 @@
  },
  {
   "name": "back/not-navigated/human",
-  "stdout": "{\"cmd\":\"back\",\"error\":\"not-navigated\",\"message\":\"back did not leave this screen\",\"ms\":0,\"next\":\"frostline look\",\"ok\":false,\"screen_changed\":false}\n",
+  "stdout": "✗ Back did not leave this screen.\n  Next:  frostline look\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "back did not leave this screen",
@@ -493,15 +533,14 @@
   "row": "{\"cmd\":\"back\",\"error\":\"device-failed\",\"message\":\"the screen could not be read: boom\",\"ms\":0,\"ok\":false}",
   "wire_data": {
    "error": "device-failed",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 20,
   "started": false
  },
  {
   "name": "back/device-failed/human",
-  "stdout": "{\"cmd\":\"back\",\"error\":\"device-failed\",\"message\":\"the screen could not be read: boom\",\"ms\":0,\"ok\":false}\n",
+  "stdout": "✗ The screen could not be read: boom.\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "the screen could not be read: boom",
@@ -509,10 +548,77 @@
   "row": "{\"cmd\":\"back\",\"error\":\"device-failed\",\"message\":\"the screen could not be read: boom\",\"ms\":0,\"ok\":false}",
   "wire_data": {
    "error": "device-failed",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 20,
+  "started": false
+ },
+ {
+  "name": "tap/not-found/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"not-found\",\"hint\":\"look shows the visible labels; for a label that comes late there is wait, with --timeout\",\"message\":\"no visible node labelled 'Don't Allow'\",\"ms\":0,\"next\":\"frostline --device d2 look\",\"ok\":false,\"or\":[\"frostline --device d2 wait 'Don'\\\"'\\\"'t Allow' --timeout 10\"]}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "no visible node labelled 'Don't Allow'",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"not-found\",\"hint\":\"look shows the visible labels; for a label that comes late there is wait, with --timeout\",\"message\":\"no visible node labelled 'Don't Allow'\",\"ms\":0,\"next\":\"frostline --device d2 look\",\"ok\":false,\"or\":[\"frostline --device d2 wait 'Don'\\\"'\\\"'t Allow' --timeout 10\"]}",
+  "wire_data": {
+   "error": "not-found",
+   "hint": "look shows the visible labels; for a label that comes late there is wait, with --timeout",
+   "id": "r1",
+   "next": "frostline --device d2 look",
+   "or": [
+    "frostline --device d2 wait 'Don'\"'\"'t Allow' --timeout 10"
+   ]
+  },
+  "exit": 7,
+  "started": false
+ },
+ {
+  "name": "tap/not-found/human",
+  "stdout": "✗ No visible node labelled 'Don't Allow'.\n  Next:  frostline --device d2 look\n  Or:    frostline --device d2 wait 'Don'\"'\"'t Allow' --timeout 10\n  Hint:  look shows the visible labels; for a label that comes late there is wait, with --timeout\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "no visible node labelled 'Don't Allow'",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"not-found\",\"hint\":\"look shows the visible labels; for a label that comes late there is wait, with --timeout\",\"message\":\"no visible node labelled 'Don't Allow'\",\"ms\":0,\"next\":\"frostline --device d2 look\",\"ok\":false,\"or\":[\"frostline --device d2 wait 'Don'\\\"'\\\"'t Allow' --timeout 10\"]}",
+  "wire_data": {
+   "error": "not-found",
+   "hint": "look shows the visible labels; for a label that comes late there is wait, with --timeout",
+   "id": "r1",
+   "next": "frostline --device d2 look",
+   "or": [
+    "frostline --device d2 wait 'Don'\"'\"'t Allow' --timeout 10"
+   ]
+  },
+  "exit": 7,
+  "started": false
+ },
+ {
+  "name": "tap/gone/json",
+  "stdout": "{\"app_exit\":{\"exit_status\":3,\"pid\":7},\"cmd\":\"tap\",\"error\":\"gone\",\"hint\":\"autopsy says why it exited, logs shows its last lines; then relaunch starts it again\",\"message\":\"the app (pid 7) exited while the session stayed up (exit status 3)\",\"ms\":0,\"next\":\"frostline --device d2 autopsy\",\"ok\":false,\"or\":[\"frostline --device d2 logs --native --tail 40\",\"frostline --device d2 relaunch\"],\"pid\":7,\"why\":\"app-exited\"}\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "the app (pid 7) exited while the session stayed up (exit status 3)",
+  "wire_effect": "none",
+  "row": "{\"app_exit\":{\"exit_status\":3,\"pid\":7},\"cmd\":\"tap\",\"error\":\"gone\",\"hint\":\"autopsy says why it exited, logs shows its last lines; then relaunch starts it again\",\"message\":\"the app (pid 7) exited while the session stayed up (exit status 3)\",\"ms\":0,\"next\":\"frostline --device d2 autopsy\",\"ok\":false,\"or\":[\"frostline --device d2 logs --native --tail 40\",\"frostline --device d2 relaunch\"],\"pid\":7,\"why\":\"app-exited\"}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 6,
+  "started": false
+ },
+ {
+  "name": "tap/gone/human",
+  "stdout": "✗ The app (pid 7) exited while the session stayed up (exit status 3)\n  Next:  frostline --device d2 autopsy\n  Or:    frostline --device d2 logs --native --tail 40\n  Or:    frostline --device d2 relaunch\n  Hint:  autopsy says why it exited, logs shows its last lines; then relaunch starts it again\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "the app (pid 7) exited while the session stayed up (exit status 3)",
+  "wire_effect": "none",
+  "row": "{\"app_exit\":{\"exit_status\":3,\"pid\":7},\"cmd\":\"tap\",\"error\":\"gone\",\"hint\":\"autopsy says why it exited, logs shows its last lines; then relaunch starts it again\",\"message\":\"the app (pid 7) exited while the session stayed up (exit status 3)\",\"ms\":0,\"next\":\"frostline --device d2 autopsy\",\"ok\":false,\"or\":[\"frostline --device d2 logs --native --tail 40\",\"frostline --device d2 relaunch\"],\"pid\":7,\"why\":\"app-exited\"}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 6,
   "started": false
  },
  {
@@ -533,7 +639,7 @@
  },
  {
   "name": "type/usage/human",
-  "stdout": "{\"cmd\":\"type\",\"error\":\"usage\",\"message\":\"type takes TEXT\",\"ms\":0,\"next\":\"frostline type --help\",\"ok\":false}\n",
+  "stdout": "✗ Type takes TEXT.\n  Next:  frostline type --help\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "type takes TEXT",
@@ -557,15 +663,14 @@
   "row": "{\"cmd\":\"type\",\"error\":\"verify\",\"message\":\"the field does not hold the text\",\"ms\":0,\"ok\":false}",
   "wire_data": {
    "error": "verify",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 10,
   "started": true
  },
  {
   "name": "type/verify/human",
-  "stdout": "{\"cmd\":\"type\",\"error\":\"verify\",\"message\":\"the field does not hold the text\",\"ms\":0,\"ok\":false}\n",
+  "stdout": "✗ The field does not hold the text.\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "the field does not hold the text",
@@ -573,8 +678,7 @@
   "row": "{\"cmd\":\"type\",\"error\":\"verify\",\"message\":\"the field does not hold the text\",\"ms\":0,\"ok\":false}",
   "wire_data": {
    "error": "verify",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 10,
   "started": true
@@ -589,15 +693,14 @@
   "row": "{\"check\":\"echo: field unavailable; input not replayed\",\"error\":\"verify\",\"message\":\"echo: field unavailable; input not replayed\",\"ok\":false,\"text\":\"hello\",\"via\":\"hid\"}",
   "wire_data": {
    "error": "verify",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 10,
   "started": true
  },
  {
   "name": "type/verify-body/human",
-  "stdout": "{\"check\":\"echo: field unavailable; input not replayed\",\"error\":\"verify\",\"message\":\"echo: field unavailable; input not replayed\",\"ok\":false,\"text\":\"hello\",\"via\":\"hid\"}\n",
+  "stdout": "✗ Echo: field unavailable; input not replayed.\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "echo: field unavailable; input not replayed",
@@ -605,8 +708,7 @@
   "row": "{\"check\":\"echo: field unavailable; input not replayed\",\"error\":\"verify\",\"message\":\"echo: field unavailable; input not replayed\",\"ok\":false,\"text\":\"hello\",\"via\":\"hid\"}",
   "wire_data": {
    "error": "verify",
-   "id": "r1",
-   "next": ""
+   "id": "r1"
   },
   "exit": 10,
   "started": true

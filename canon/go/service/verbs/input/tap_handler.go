@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -14,7 +15,9 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/budget"
 	"frostline/domain/locator"
+	"frostline/domain/logs"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/settle"
 	domaintap "frostline/domain/tap"
@@ -278,7 +281,7 @@ func configureSettle(device *tapservice.Call) error {
 	if err != nil {
 		return fmt.Errorf("tap settle loop: %w", err)
 	}
-	device.Loop = &settle.LoopPolicy{MaxShare: loopShare, Hold: hold}
+	device.Loop = &settle.LoopPolicy{MaxShare: loopShare, Hold: hold, FromMovement: true}
 	return nil
 }
 
@@ -291,10 +294,12 @@ const (
 )
 
 // The loop rule of the Python tap (LOOP_SHARE and LOOP_HOLD_S): movement that stays within this share of the content tiles
-// for this long, while the rest is still, is a spinner, a caret or a looping banner, and does not hold the wait.
+// for this long, while the rest is still, is a spinner, a caret or a looping banner, and does not hold the wait. The time is longer
+// than the system's own controls move once: the glass of a tab bar, a switch or a segmented control moves for up to 1.5 s, and taken
+// for a loop it would be left out of what the tap changed.
 const (
 	loopShare                       = 0.12
-	loopHold  model.AppMilliseconds = 1000
+	loopHold  model.AppMilliseconds = 2000
 )
 
 // coordinateReply keeps the legacy reply's key order (ok, x, y, plan, injector, ..., cmd, ms), so it is not reordered for alignment.
@@ -309,7 +314,7 @@ type coordinateReply struct { //nolint:govet // wire key order
 	Command string    `json:"cmd"`
 	Millis  float64   `json:"ms"`
 	Ready   *tapReady `json:"ready,omitempty"`
-	Next    string    `json:"next,omitempty"`
+	nextstep.Said
 	// AppMS and TimeScale: on a --time-scale N device the reply also says the app's time (ms is the host's), as Python does.
 	AppMS     *float64 `json:"app_ms,omitempty"`
 	TimeScale int64    `json:"time_scale,omitempty"`
@@ -357,7 +362,7 @@ func writeTapReply(call *service.Request, input *model.TapArgs, orientation mode
 	if orientation != model.Portrait {
 		reply.Orientation = orientation
 	}
-	reply.Ready, reply.Next = readyReply(ready)
+	reply.Ready, reply.Said = readyReply(ready)
 	if timing != nil {
 		reply.Time = timing
 		if timing.Scale > 1 {
@@ -449,10 +454,18 @@ var errTapAim = errors.New("tap takes X Y or REF")
 
 var errTapNoTree = errors.New("the screen cannot be read before the tap")
 
-// TapNoSession marks an absent host session for a coordinate command.
-type TapNoSession struct{ Device model.DeviceID }
+// TapNoSession marks an absent host session for a coordinate command: why there is none (logs.NoSession), or only the device when nothing
+// has been started on it.
+type TapNoSession struct {
+	Device  model.DeviceID
+	Message string
+	Fields  []logs.Field
+}
 
 func (e *TapNoSession) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	if e.Device == "" {
 		return "no app is running: nothing has been started"
 	}
@@ -461,8 +474,8 @@ func (e *TapNoSession) Error() string {
 
 //nolint:govet // field order is part of the recorded CLI JSON stream.
 type tapLegacyError struct {
-	Why     string           `json:"why,omitempty"`
-	Next    string           `json:"next"`
+	Why string `json:"why,omitempty"`
+	nextstep.Said
 	Screen  []int64          `json:"screen,omitempty"`
 	State   *json.RawMessage `json:"state,omitempty"`
 	OK      bool             `json:"ok"`
@@ -485,34 +498,27 @@ func writeTapFailureWith(call *service.Request, start time.Time, err error, fiel
 	var refused *service.Failure
 	switch {
 	case errors.As(err, &refused) && refused.Class == service.ClassUsage:
-		reply.Error, reply.Next = "usage", refused.Next
+		reply.Error = "usage"
 		_ = json.Unmarshal(refused.Fields["screen"], &reply.Screen)
-		if reply.Next == "" {
-			reply.Next = "frostline " + reply.Command + " --help"
-		}
+		refused.Default(nextstep.Help(reply.Command))
+		reply.Said = refused.For(call.Device).Said()
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.As(err, &refused) && refused.Class == service.ClassBusy:
-		reply.Error, reply.Next = "busy", refused.Next
+		reply.Error, reply.Said = "busy", refused.For(call.Device).Said()
 		_ = json.Unmarshal(refused.Fields["why"], &reply.Why)
 		err = model.Fail(model.CodeBusy, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.As(err, &staleRef):
-		reply.Next, reply.Error = "frostline look --only buttons", "stale-ref"
+		reply.Said, reply.Error = nextstep.OfKind("stale-ref", "").Said(string(call.Device)), "stale-ref"
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.As(err, &outside):
-		setOutsideScreenReply(&reply, outside)
+		setOutsideScreenReply(&reply, outside, call.Device)
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.As(err, &missing):
-		reply.Why, reply.Error = "never-started", "no-session"
-		state := json.RawMessage("null")
-		reply.State = &state
-		command := "frostline"
-		if missing.Device != "" {
-			command += " --device " + string(missing.Device)
-		}
-		reply.Next = command + " up NAME   (frostline app list lists the names)"
+		reply.Error = "no-session"
+		fields = missing.say(&reply, fields)
 		err = model.Fail(model.CodeStaleSession, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.Is(err, errTapAim):
-		reply.Next, reply.Error = "frostline tap --help", "usage"
+		reply.Said, reply.Error = nextstep.Help("tap").Said(""), "usage"
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	default:
 		return tapFailureWith(call.RequestID, verbError(reply.Command, err), fields)
@@ -527,33 +533,67 @@ func writeTapFailureWith(call *service.Request, start time.Time, err error, fiel
 			_, _ = fmt.Fprintln(call.Stdout, string(raw))
 		default: // a person at a terminal reads what went wrong and what to run, as the other verbs print it
 			_, _ = fmt.Fprintf(call.Stdout, "✗ %s\n", humanSentence(reply.Message))
-			if reply.Next != "" {
-				_, _ = fmt.Fprintf(call.Stdout, "  Next:  %s\n", reply.Next)
+			for _, line := range reply.Lines() {
+				_, _ = fmt.Fprintln(call.Stdout, line)
 			}
 		}
 	}
 	return out
 }
 
-func setOutsideScreenReply(reply *tapLegacyError, outside *domaintap.OutsideScreen) {
+// say puts why there is no session into a reply, and returns the fields of it that the reply has no place for, beside those of the call.
+func (e *TapNoSession) say(reply *tapLegacyError, fields map[string]any) map[string]any {
+	state := json.RawMessage("null")
+	reply.State = &state
+	if len(e.Fields) == 0 {
+		reply.Why, reply.Said = "never-started", nextstep.OfKind("no-session", "").Said(string(e.Device))
+		return fields
+	}
+	out := maps.Clone(fields)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for _, field := range e.Fields {
+		switch field.Key {
+		case "why":
+			_ = json.Unmarshal(field.Value, &reply.Why)
+		case "next":
+			_ = json.Unmarshal(field.Value, &reply.Next)
+		case "hint":
+			_ = json.Unmarshal(field.Value, &reply.Hint)
+		case "or":
+			_ = json.Unmarshal(field.Value, &reply.Or)
+		case "state":
+			state = field.Value
+		default:
+			out[field.Key] = field.Value
+		}
+	}
+	return out
+}
+
+func setOutsideScreenReply(reply *tapLegacyError, outside *domaintap.OutsideScreen, device wire.DeviceID) {
 	x, y := outside.Point.X, outside.Point.Y
 	width, height := outside.Width, outside.Height
 	reply.Error = "usage"
 	reply.Screen = []int64{width, height}
 	reply.Message = fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", x, y, width, height)
-	reply.Next = "frostline look   (the frames of what is on screen, in points)"
-	if x >= 0 && x/3 < float64(width) && y >= 0 && y/3 < float64(height) {
-		fixed := fmt.Sprintf("%.0f %.0f", math.RoundToEven(x/3), math.RoundToEven(y/3))
-		reply.Message += ": these look like pixels of a 3x picture; in points they are " + fixed
-		reply.Next = "frostline tap " + fixed + "   (pixels / 3; look gives points)"
+	next := framesNext()
+	scale := schema.ScaleOf(int(width), int(height))
+	k := float64(scale)
+	if x >= 0 && x/k < float64(width) && y >= 0 && y/k < float64(height) {
+		fixed := []string{fmt.Sprintf("%.0f", math.RoundToEven(x/k)), fmt.Sprintf("%.0f", math.RoundToEven(y/k))}
+		reply.Message += fmt.Sprintf(": these look like pixels of a %dx picture; in points they are %s", scale, strings.Join(fixed, " "))
+		next = inPoints("tap", fixed, scale)
 	}
+	reply.Said = next.Said(string(device))
 }
 
 // readyReply reports a tap-ready wait the way Python does: the account, and when the screen never went quiet a hint naming the
 // switch that taps without waiting. A tap that did not wait reports nothing.
-func readyReply(ready *tapservice.Ready) (*tapReady, string) {
+func readyReply(ready *tapservice.Ready) (*tapReady, nextstep.Said) {
 	if ready == nil || !ready.Waited {
-		return nil, ""
+		return nil, nextstep.Said{}
 	}
 	out := &tapReady{Waited: true, Quiet: ready.Quiet, WaitS: float64(ready.WaitMS) / 1000}
 	if ready.LastPresent >= 0 {
@@ -561,9 +601,10 @@ func readyReply(ready *tapservice.Ready) (*tapReady, string) {
 		out.LastPresent = &age
 	}
 	if ready.Quiet {
-		return out, ""
+		return out, nextstep.Said{}
 	}
-	return out, "the screen did not go quiet within 2 s (a video, a game or a spinner keeps it moving) and the tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait"
+	return out, nextstep.Words("the screen did not go quiet within 2 s (a video, a game or a spinner keeps it moving) and the tap went anyway: " +
+		"FROSTLINE_TAP_READY=0 taps at once, without this wait").Said("")
 }
 
 // humanSentence is a refusal's message as a sentence: its first letter upper case and a full stop at the end.

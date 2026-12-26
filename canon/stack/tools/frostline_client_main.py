@@ -29,6 +29,8 @@ from functools import cache
 from pathlib import Path
 from typing import NoReturn
 
+import frostline_errors as ERR
+
 ENTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'frostline_client.py')   # the command's entry point: it runs from the bytecode cache
 
 
@@ -314,13 +316,14 @@ def handover(argv, interactive, env):
     os.execve(command[0], command, env)
 
 
-def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission', recovery=None):
-    if error == 'removed':
-        sys.stderr.write(f'removed: {msg}\n')
-    else:
-        sys.stderr.write('x %s\n  Next:  %s\n' % (msg[0].upper() + msg[1:], nxt))
+def _out_fail(cmd: str, json_out: bool, msg: str, step: ERR.Step | None, code: int = 2, error: str = 'permission', recovery: object = None) -> int:
+    said = step.said(DEVICE_ARG) if step else {}
+    import frostline_human as H
+
+    first = f'removed: {msg}' if error == 'removed' else f'x {msg[0].upper()}{msg[1:]}'
+    sys.stderr.write('\n'.join([first, *H.next_lines(said, '  ')]) + '\n')
     if json_out:
-        print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, 'next': nxt, 'exit': code, **({'recovery': recovery} if recovery else {})}))
+        print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, **said, 'exit': code, **({'recovery': recovery} if recovery else {})}))
     return code
 
 
@@ -395,7 +398,7 @@ def _json_usage_parser(verb: str, description: str | None = None) -> argparse.Ar
     class Parser(argparse.ArgumentParser):
         def error(self, message: str) -> NoReturn:
             print(json.dumps({'ok': False, 'cmd': verb, 'error': 'usage', 'message': message,
-                              'next': 'frostline %s --help' % verb}, ensure_ascii=False))
+                              **ERR.Step(*verb.split(), '--help').said()}, ensure_ascii=False))
             sys.exit(2)
 
     return Parser(prog='frostline ' + verb, description=description)
@@ -485,13 +488,13 @@ def dispatch_extension(raw, env_dev, session):
     try:
         device = device or env_dev or read_default_device()
         if problem := NAMES.device_name_error(device):
-            sys.exit(_out_fail(verb, json_out, problem, 'frostline help', error='usage'))
+            sys.exit(_out_fail(verb, json_out, problem, ERR.Step('help'), error='usage'))
         try:
             EXT.exec_extension(path, tail, device=device, session=session, json_out=json_out,
                                fd=fd, wrapper=os.environ.get('FROSTLINE_WRAPPER'), restricted=False)
         except OSError as e:
             sys.exit(_out_fail(verb, json_out, 'cannot run the extension (%s)' % e.strerror,
-                               'check that frostline-%s is executable' % verb, code=126))
+                               ERR.Step(hint='check that frostline-%s is executable' % verb), code=126))
     finally:
         os.close(fd)
 
@@ -513,22 +516,22 @@ def main():
     json_out = H.wants_json(flags['json'])
     cmd = argv[0] if argv else ''
     if removed := CU.removed_box_command(argv):
-        sys.exit(_out_fail(cmd, json_out, removed, 'frostline help', error='removed'))
+        sys.exit(_out_fail(cmd, json_out, *removed, error='removed'))
     dispatch_extension(raw, env_dev, session)
     saved_dev = read_default_device()
     import frostline_names as NAMES
     if cmd == 'up' and CU.argv_exposes_app_url(argv[1:]):
-        sys.exit(_out_fail(cmd, json_out, CU.APP_ARG_URL_ERROR, 'frostline help up', code=2, error='usage'))
+        sys.exit(_out_fail(cmd, json_out, CU.APP_ARG_URL_ERROR, ERR.Step('help', 'up'), code=2, error='usage'))
     if cmd.split('=', 1)[0] == '--dev-overlay':
         sys.exit(_out_fail('up', json_out, '--dev-overlay is not offered by the installed command', None))
     if cmd in GO_FRONT_VERBS and not CU.help_requested(argv[1:]):   # ruling 34: these verbs run in the Go front
         sys.exit(_out_fail(cmd, json_out, 'frostline %s runs in the frostline front, not this client' % cmd,
-                           'frostline %s' % cmd, code=2, error='usage'))
+                           ERR.Step(hint='use the installed command'), code=2, error='usage'))
     DEVICE_ARG = explicit_dev or env_dev or (saved_dev if cmd != 'mcp' else None)
     if DEVICE_ARG:
         os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
     if problem := NAMES.device_name_error(DEVICE_ARG, allow_auto=argv[:2] != ['app', 'add']):
-        sys.exit(_out_fail(cmd, json_out, problem, 'frostline help ' + cmd, error='usage'))
+        sys.exit(_out_fail(cmd, json_out, problem, ERR.Step('help', *([cmd] if cmd else [])), error='usage'))
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
     import frostline_guard as G
@@ -541,12 +544,12 @@ def main():
         handover(passthrough, interactive, env_for(json_out))
     if argv[:1] and argv[0] in RESTRICTED_FORWARD_STEPS and origin:
         sys.exit(_out_fail(cmd, json_out, 'forward changes require a direct shell as your Unix account',
-                           'frostline net status', error='permission'))
+                           ERR.Step('net', 'status'), error='permission'))
     if argv[:1] == ['_forward-agent']:   # the box end of a laptop's forward: this account's own agent, which asks the namespace service for its lease
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
         os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[1:]])
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
-        sys.exit(_out_fail('run', json_out, 'frostline run runs in the frostline front, not this client', 'frostline run',
+        sys.exit(_out_fail('run', json_out, 'frostline run runs in the frostline front, not this client', ERR.Step('run', '--help'),
                            code=2, error='usage'))
     if wants_expectation(argv) and not_service_user():   # lab 5 r9: the evidence of an unmet expectation, readable by you
         sys.exit(expect_as_caller(passthrough, argv[0], json_out, interactive, flags['quiet']))
@@ -558,7 +561,6 @@ def journal_cli(argv, code, t0m: float, t0u: float):
     CLIENT (the member's own process) writes the line, from what it has: the verb, the times and the exit code (1 is `other`). An MCP server's own CLI
     children are not counted twice: FROSTLINE_JOURNAL_VIA is set for them, and `mcp` itself is journaled per call by the proxy."""
     try:
-        import frostline_errors as ERR
         if not ERR.journal_path() or os.environ.get(ERR.JOURNAL_VIA_ENV):
             return
         import frostline_human as H

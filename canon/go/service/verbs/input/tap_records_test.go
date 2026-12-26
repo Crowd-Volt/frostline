@@ -175,7 +175,8 @@ func TestATapOnADeviceWhoseAppExitedAnswersGoneBeforeSending(t *testing.T) {
 				t.Fatalf("a tap went out (%d) or a record was kept (%d)", len(run.device.Injections()), records.keepCalls)
 			}
 			want := `{"why":"app-exited","pid":4242,"app_exit":{"pid":4242,"observed_at":"2026-11-28T10:00:00Z","exit_status":3,"verified":true},` +
-				`"next":"frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch",` +
+				`"next":"frostline --device '{device}' autopsy","hint":"autopsy says why it exited, logs shows its last lines; then relaunch starts it again",` +
+				`"or":["frostline --device '{device}' logs --native --tail 40","frostline --device '{device}' relaunch"],` +
 				`"ok":false,"cmd":"tap","error":"gone","message":"the app (pid 4242) exited while the session stayed up (exit status 3)","ms":`
 			if !strings.HasPrefix(run.stdout, want) {
 				t.Fatalf("reply:\n%s\nwant prefix\n%s", run.stdout, want)
@@ -195,7 +196,7 @@ func TestTheRenderWatchdogIsNamedInTheGoneAnswer(t *testing.T) {
 	if run.reply.Code != 6 || !strings.Contains(run.stdout, `"killed_by":"render-watchdog","pid":9,`) ||
 		!strings.Contains(run.stdout, "the app (pid 9) exited while the session stayed up: Frostline's render watchdog killed the device's DisplayHost, "+
 			"not your app: no frame finished within its 40 s budget (host stall 70% when it was armed). The host was too busy (or a render hung)") ||
-		!strings.Contains(run.stdout, `"next":"frostline device list   (fewer devices`) {
+		!strings.Contains(run.stdout, `"next":"frostline device list","hint":"run fewer devices`) {
 		t.Fatalf("reply %+v\n%s", run.reply, run.stdout)
 	}
 }

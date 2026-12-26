@@ -180,7 +180,7 @@ func TestConnectRefusals(t *testing.T) {
 			if err := os.WriteFile(env.Admin.TeamFile, []byte(team), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, says: "sudo frostline team invite dev", code: 2},
+		}, says: "ask an administrator of the box for an invite for dev", code: 2},
 		"damaged team record": {arrange: func(t *testing.T, env *Env, _ *ownerBox) {
 			env.Admin.Owner = uint32(os.Getuid()) //nolint:gosec // G115: a uid
 			if err := os.WriteFile(env.Admin.TeamFile, []byte("{"), 0o600); err != nil {

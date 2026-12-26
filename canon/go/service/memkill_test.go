@@ -33,7 +33,7 @@ func TestACallOnADeviceEndedAtItsMemoryCeilingSaysWhenAndHowMuch(t *testing.T) {
 	yes := true
 	look := Verb{Name: "look", Guard: Guard{Screen: &yes}}
 	f := g.Refusal(t.Context(), &look, "d1")
-	if f == nil || f.Class != ClassSession || f.Next != "frostline limits   (your memory), then frostline --device d1 up 'Big Feed'" || f.Text("reason") != "out-of-memory" {
+	if f == nil || f.Class != ClassSession || f.Next != "frostline limits" || !slices.Equal(f.Said().Or, []string{"frostline --device d1 up 'Big Feed'"}) || f.Text("reason") != "out-of-memory" {
 		t.Fatalf("%+v", f)
 	}
 	for _, said := range []string{"the kernel ended device d1 at its memory ceiling 3 min ago (2026-12-14T00:01:02Z)", "it reached 3.9 GB of its 4.0 GB memory limit",
@@ -52,7 +52,7 @@ func TestACallOnADeviceEndedAtItsMemoryCeilingSaysWhenAndHowMuch(t *testing.T) {
 	}
 	// the solo device, with no end time, no size, and an app name a shell would read as an option
 	f = g.Refusal(t.Context(), &look, "")
-	if f == nil || f.Next != "frostline limits   (your memory), then frostline up APP" || !strings.HasPrefix(f.Message, "the kernel ended the device at its memory ceiling. ") {
+	if f == nil || f.Next != "frostline limits" || !slices.Equal(f.Said().Or, []string{"frostline app list"}) || !strings.HasPrefix(f.Message, "the kernel ended the device at its memory ceiling. ") {
 		t.Fatalf("solo: %+v", f)
 	}
 	for _, v := range []Verb{{Name: "up", Guard: Guard{Screen: &yes}}, {Name: "relaunch", Guard: Guard{Screen: &yes}}, {Name: "down", Guard: Guard{Screen: &yes}},
