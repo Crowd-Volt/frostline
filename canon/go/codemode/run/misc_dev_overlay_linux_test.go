@@ -15,8 +15,8 @@ import (
 func TestTheBrokerRefusesOverlayInputsBeforeDispatch(t *testing.T) {
 	caller := &fakeCaller{reply: func([]string) jsonValue { return runjson.Object{"ok": true} }}
 	for _, c := range []struct{ request, error string }{
-		{`{"op": "up", "args": {"app": "--dev-overlay"}}`, "added app alias"},
-		{`{"op": "up", "args": {"app": "--dev-overlay=/unused"}}`, "added app alias"},
+		{`{"op": "up", "args": {"app": "--dev-overlay"}}`, "an added app by its name"},
+		{`{"op": "up", "args": {"app": "--dev-overlay=/unused"}}`, "an added app by its name"},
 		{`{"op": "up", "args": {"app": "Example", "dev_overlay": "/unused"}}`, "d.up does not take dev_overlay"},
 		{`{"op": "_supervise", "args": {}}`, "not allowed"},
 	} {

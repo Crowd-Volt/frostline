@@ -4,6 +4,7 @@ screenshot and the tree (lab 3 ft2: a search result came later than a fixed wait
 import importlib.util
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -269,6 +270,14 @@ class Expectations(unittest.TestCase):
                 "already changing" in e.check().get("note", ""), flagged, age
             )
 
+    def test_the_step_after_gone_is_read_as_it_stands(self) -> None:
+        """a label may begin with a hyphen: the printed command says it so that the command line does not take it for an option"""
+        for label in ("Total", "-5%", "--json", "- item", "it's"):
+            step = fl.unread_next(label).said()
+            for line in (step["next"], *step["or"]):
+                read = fl.parser().parse_args(shlex.split(line)[1:])
+                self.assertEqual(read.gone, [label], line)
+
     def test_gone_needs_the_whole_screen(self) -> None:
         """a label that was not seen may be in the part that was not read: not sure must not pass"""
         d = self.device()
@@ -282,8 +291,14 @@ class Expectations(unittest.TestCase):
                 x.exception.extra["unmet"], [f"gone 'Loading' (not proven: {part})"]
             )
             self.assertNotIn("still on screen", x.exception.message)
-            self.assertIn('--gone "Loading" --timeout 40', x.exception.extra["next"])
-            self.assertIn("--allow-unread", x.exception.extra["next"])
+            self.assertIn("--gone Loading --timeout 40", x.exception.extra["next"])
+            self.assertEqual(
+                x.exception.extra["or"],
+                ["frostline expect --gone Loading --allow-unread"],
+            )
+            with self.assertRaises(fl.Fail) as x:
+                fl.Expect({"run": d.run}, gone=["Pay `id`"], timeout=1).arm().check()
+            self.assertIn("--gone 'Pay `id`' --timeout", x.exception.extra["next"])
             with self.assertRaises(fl.Fail) as x:
                 fl.Expect({"run": d.run}, visible=["Buy"], timeout=1).arm().check()
             self.assertIn(f"visible 'Buy' (not found, and {part})", x.exception.message)

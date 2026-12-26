@@ -191,24 +191,24 @@ func TestANextCommandNeverCarriesAForgedBundleID(t *testing.T) {
 	location := locationDevice("no-locationd")
 	location.session.BundleID = forged
 	got := newRig(location).serve(t, "device location", `{"change":"set","points":"1,2"}`)
-	if next := got.str("next"); got.str("error") != "unsupported" || strings.Contains(next, "pwned") || !strings.HasPrefix(next, "frostline up APP --location") {
+	if next := got.str("next"); got.str("error") != "unsupported" || strings.Contains(got.stdout, "pwned") || next != "frostline --device d1 status" {
 		t.Errorf("location next with a forged bundle: %s", got.stdout)
 	}
 	plain := locationDevice("no-locationd")
 	got = newRig(plain).serve(t, "device location", `{"change":"set","points":"1,2"}`)
-	if next := got.str("next"); !strings.HasPrefix(next, "frostline up org.example.toy --location") {
+	if next := got.str("next"); next != "frostline --device d1 status" || !strings.Contains(got.str("hint"), "start the app again") {
 		t.Errorf("location next with a plain bundle: %q", next)
 	}
 	push := locationDevice("done")
 	push.session.BundleID = forged
 	got = newRig(push).serve(t, "device push", `{"bundle":"org.example.toy","payload_text":"{\"aps\":{\"alert\":\"hi\"}}"}`)
-	if next := got.str("next"); got.str("error") != "usage" || strings.Contains(next, "pwned") || next != "frostline device push BUNDLE payload.json" {
+	if next := got.str("next"); got.str("error") != "usage" || strings.Contains(next+got.str("hint"), "pwned") || next != "frostline --device d1 status" {
 		t.Errorf("push next with a forged bundle: %s", got.stdout)
 	}
 	privacy := locationDevice("done")
 	privacy.session.BundleID = forged
 	got = newRig(privacy).serve(t, "device privacy", `{"change":"grant","bundle":"org.example.toy","service":"camera"}`)
-	if next := got.str("next"); got.str("error") != "usage" || strings.Contains(next, "pwned") || next != "frostline device privacy grant BUNDLE camera" {
+	if next := got.str("next"); got.str("error") != "usage" || strings.Contains(next+got.str("hint"), "pwned") || next != "frostline --device d1 status" {
 		t.Errorf("privacy next with a forged bundle: %s", got.stdout)
 	}
 }

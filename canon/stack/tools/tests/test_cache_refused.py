@@ -112,7 +112,7 @@ class TheStateSaysIt(Machine):
         row = F._doctor_shared_cache() or {}
         self.assertEqual((row["check_status"], row["reason"]), ("warn", LEFT))
         self.assertIn(
-            "wait --for cache-ready", row["next"]
+            "wait --for cache-ready", row["next"].said()["next"]
         )  # doctor's command for a build that is missing
 
     def test_it_is_ready_again_when_a_launch_takes_it_or_its_own_is_published(
@@ -233,10 +233,12 @@ class TheStateSaysIt(Machine):
         F._bg_write(
             {
                 "state": "failed",
-                "result": {"message": "m", "next": "frostline gc --yes"},
+                "result": {"message": "m", "next": "frostline gc --dry-run"},
             }
         )
-        self.assertEqual(F._shared_cache_state()["next"], "frostline gc --yes")
+        self.assertEqual(
+            F._shared_cache_state()["next"].said(), {"next": "frostline gc --dry-run"}
+        )
         F._bg_write({"state": "done"})
         self.assertEqual(F._shared_cache_state()["next"], F.CACHE_BUILD)
 

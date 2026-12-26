@@ -61,7 +61,11 @@ func TestWaitForAFileTheServiceCannotReadStopsWithItsWords(t *testing.T) {
 	files := &fakeFileWatch{look: map[string]ports.FileLook{"/srv/x/y": {Denied: true, Account: "svc"}}}
 	o, obj, text := fileRig(t, files).run(t, `{"cond":["file","/srv/x/y"]}`)
 	if o.Code != 1 || obj["why"] != "permission" || !strings.Contains(obj["message"].(string), "cannot look at /srv/x/y as svc (permission denied)") || //nolint:forcetypeassert // a test reads the JSON it asked for
-		obj["next"] != "pick a path you can read, or fix its folder: chmod a+rX /srv/x" {
+		obj["next"] != "ls -ld /srv/x" || !strings.Contains(str(obj, "hint"), "Pick a path you can read") {
 		t.Fatalf("%+v %q", o, text)
+	}
+	files = &fakeFileWatch{look: map[string]ports.FileLook{"/srv/a b/y": {Denied: true, Account: "svc"}}}
+	if _, obj, _ = fileRig(t, files).run(t, `{"cond":["file","/srv/a b/y"]}`); obj["next"] != "ls -ld '/srv/a b'" {
+		t.Fatalf("a folder with a space: %q", obj["next"])
 	}
 }

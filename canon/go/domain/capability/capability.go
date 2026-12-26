@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"frostline/domain/nextstep"
 )
 
 // Status is how far this kit, launch and box provide a capability.
@@ -44,8 +46,8 @@ type Capability struct {
 	Status Status
 	// Detail: for partial, what is missing; for unsupported, why; for supported, a note or "".
 	Detail string
-	// Next is what to do instead, or how to turn it on ("" for none).
-	Next string
+	// Step is what to do instead, or how to turn it on (the zero Step for none).
+	Step nextstep.Step
 	// Fact is the box fact it needs ("" for none).
 	Fact string
 	// NoVerb is the planned Frostline command whose absence is why it is unsupported ("" for none): the tests fail once the
@@ -75,11 +77,11 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "bluetooth-le", Title: "Bluetooth LE (CoreBluetooth central)", Status: Supported, Off: []string{"nosysd"},
 		Detail: "apps that are not Apple's scan, connect, read, write and subscribe to the virtual peripherals frostline device " +
 			"bluetooth set makes, set again after each launch; no app-as-peripheral and no Bluetooth Classic",
-		Next: "frostline device bluetooth set --peripherals JSON"},
+		Step: nextstep.Help("device bluetooth").Hint("`device bluetooth set` takes the peripherals as JSON")},
 	{Name: "camera", Title: "Camera (AVFoundation capture)", Status: Supported,
 		Detail: "a back and a front camera in apps that are not Apple's, once frostline device camera set shows one a picture, " +
 			"a QR code the app's scanner reads, or a test pattern; a camera screen opened before the set sees it when the app opens it again",
-		Next: "frostline device camera set --code TEXT"},
+		Step: nextstep.Help("device camera").Hint("`device camera set` shows a picture, or a QR code of the text after --code")},
 	{Name: "contacts", Title: "Contacts (CNContactStore)", Status: Supported,
 		Detail:   "an app with contacts access saves and reads contacts; frostline device privacy grants the access",
 		Services: []string{"com.apple.contactsd"}},
@@ -97,7 +99,7 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Detail: "frostline device keyboard add enables a keyboard extension of an app this session ran, and the globe key " +
 			"switches to it. A keyboard of a separate keyboard app is not on the device: relaunch --app takes only new builds " +
 			"of the session's own app",
-		Next: "frostline device keyboard list names the keyboards there are"},
+		Step: nextstep.Frostline("device", "keyboard", "list").Hint("the keyboards there are")},
 	{Name: "keychain", Title: "Keychain", Status: Supported, Services: []string{"com.apple.securityd"}, Off: []string{"nosecd"},
 		Detail: "kept with the app's data; up --clear-state erases it unless --keep-keychain"},
 	{Name: "live-activities", Title: "Live Activities (ActivityKit)", Status: Supported,
@@ -108,7 +110,7 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "location", Title: "Location (CoreLocation)", Status: Supported,
 		Detail: "a fresh device reports no location, as on a Mac; frostline device location set|route|clear changes it on a " +
 			"running device",
-		Next:     "frostline up APP --location LAT,LON, or frostline device location set LAT,LON",
+		Step:     nextstep.Help("device location").Hint("`device location set` places a running device, and `up` takes --location for a new one"),
 		Services: []string{"com.apple.locationd", "com.apple.nanoregistryd", "com.apple.systemstatusd"}},
 	{Name: "maps", Title: "Maps (MapKit)", Status: Supported,
 		Detail:   "a region's first look shows the loading grid for a few seconds while its map data downloads",
@@ -116,14 +118,14 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "metal", Title: "Metal, SceneKit and SpriteKit drawing", Status: Partial,
 		Detail: "drawn on the CPU: heavy 3D scenes are slow, some shader features are missing (some Bevy scenes; " +
 			"React Native Skia on Graphite draws blank), and video inside a Metal scene can stall at the 3x screen",
-		Next: "frostline up APP --scale 1 for video in a Metal scene; Skia's Ganesh renderer draws", Off: []string{"noindiummetal"}},
+		Step: nextstep.Words("start the app with --scale 1 for video in a Metal scene; Skia's Ganesh renderer draws"), Off: []string{"noindiummetal"}},
 	{Name: "metal-runtime-shaders", Title: "Metal shaders compiled at run time", Status: Supported,
 		Detail: "apps that compile Metal shader source while running (React Native Skia, MapLibre)", Fact: FactShaderTools,
 		Off: []string{"noindiummetal"}},
 	{Name: "motion", Title: "Motion sensors (Core Motion)", Status: Supported,
 		Detail: "accelerometer, gyro, magnetometer and device motion in apps that are not Apple's: face up and still until " +
 			"frostline device motion set moves the device",
-		Next: "frostline device motion set --attitude 0,90,0"},
+		Step: nextstep.Frostline("device", "motion", "set", "--attitude", "0,90,0").Hint("--attitude is how the device is held")},
 	{Name: "pasteboard", Title: "Copy and paste", Status: Supported, Services: []string{"com.apple.pasteboard.pasted"},
 		Off: []string{"nopaste", "noservices"}},
 	{Name: "photo-library", Title: "Photo library (PhotoKit)", Status: Supported,
@@ -139,7 +141,7 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Detail: "frostline device push delivers a simulated payload to the app that is up (willPresent, the banner, a tap's " +
 			"didReceive, a content-available push's background fetch); nothing contacts APNs (apsd is not hosted), and a " +
 			"notification service extension is not run",
-		Next: "frostline device push APP payload.json"},
+		Step: nextstep.Help("device push").Hint("`device push` takes the app's bundle id and a file with the payload")},
 	{Name: "safari-view", Title: "SFSafariViewController and ASWebAuthenticationSession", Status: Supported,
 		Services: []string{"com.apple.uikit.viewservice.SafariViewService"}, Off: []string{"nowebkit"}},
 	{Name: "share-sheet", Title: "Share sheet", Status: Supported,
@@ -149,10 +151,11 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Missing: []string{"com.apple.storekitd"}},
 	{Name: "universal-links", Title: "Universal links", Status: Partial,
 		Detail: "no apple-app-site-association fetch: Frostline trusts the app's own applinks: entitlement without fetching the site file",
-		Next:   "frostline device open-url https://HOST/path opens it in the app that claims HOST (--no-universal: Safari)"},
+		Step: nextstep.Help("device open-url").Hint("`device open-url` opens an https link in the app that claims its host, with " +
+			"--no-universal in Safari")},
 	{Name: "webgl", Title: "WebGL in web views", Status: Partial, Off: []string{"nowebgl"},
 		Detail: "off until the app first asks for it; drawn on the CPU; HDR environment maps draw black; test xctest refuses it",
-		Next:   "frostline up APP --variant webgl turns it on from the first launch"},
+		Step:   nextstep.Words("start the app with --variant webgl to turn it on from the first launch")},
 	{Name: "webkit", Title: "Web views (WKWebView)", Status: Supported, Off: []string{"nowebkit"}},
 	{Name: "xctest", Title: "XCTest and XCUITest bundles", Status: Supported, Fact: FactXCTest,
 		Detail: "frostline test xctest runs them"},
@@ -160,8 +163,9 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 
 // Fact is one box fact as the host read it.
 type Fact struct {
-	// Saw is what the host found when not OK (or why it could not tell); Fix how to provide it.
+	// Saw is what the host found when not OK (or why it could not tell); Step how to provide it, or Fix in words.
 	Saw, Fix string
+	Step     nextstep.Step
 	// Known is false when the host could not tell; OK when the fact holds.
 	Known, OK bool
 }
@@ -175,7 +179,7 @@ type Result struct {
 	Title  string `json:"title"`
 	Status Status `json:"status"`
 	Detail string `json:"detail,omitempty"`
-	Next   string `json:"next,omitempty"`
+	nextstep.Said
 }
 
 // Report answers a list of required capabilities: OK when none is unsupported.
@@ -239,6 +243,8 @@ func find(name string) (Capability, bool) {
 // Launch is the variant a launch runs with: the tokens its --variant gives, and those its app's saved recipe replays (an up
 // without --variant or --no-recipe replays the variant of the app's last launch that worked).
 type Launch struct {
+	// Device is the device of the call, which each answer's next step names ("" when the call names none).
+	Device  string
 	Variant []string
 	Recipe  []string
 }
@@ -262,18 +268,19 @@ func Check(names []string, launch Launch, box Box) Report {
 }
 
 func answer(c *Capability, launch Launch, box Box) Result {
-	r := Result{Name: c.Name, Title: c.Title, Status: c.Status, Detail: c.Detail, Next: c.Next}
+	r := Result{Name: c.Name, Title: c.Title, Status: c.Status, Detail: c.Detail, Said: c.Step.Said(launch.Device)}
 	if c.Status == Unsupported {
 		return r
 	}
 	for _, off := range c.Off {
 		switch {
 		case slices.Contains(launch.Variant, off):
-			r.Status, r.Detail, r.Next = Unsupported, "switched off by the launch's --variant "+off, "launch without "+off
+			r.Status, r.Detail = Unsupported, "switched off by the launch's --variant "+off
+			r.Said = nextstep.Words("launch without " + off).Said("")
 			return r
 		case slices.Contains(launch.Recipe, off):
 			r.Status, r.Detail = Unsupported, "switched off by "+off+" in the app's saved variant, which this up replays"
-			r.Next = "add --no-recipe, or give a --variant without " + off
+			r.Said = nextstep.Words("add --no-recipe, or give a --variant without " + off).Said("")
 			return r
 		}
 	}
@@ -287,9 +294,12 @@ func answer(c *Capability, launch Launch, box Box) Result {
 		if ok && f.Saw != "" {
 			r.Detail += " (" + f.Saw + ")"
 		}
-		r.Next = "frostline doctor checks this box"
+		r.Said = nextstep.Frostline("doctor").Hint("it checks this box").Said("")
 	case !f.OK:
-		r.Status, r.Detail, r.Next = Unsupported, f.Saw, f.Fix
+		r.Status, r.Detail, r.Said = Unsupported, f.Saw, f.Step.Said(launch.Device)
+		if f.Step.IsZero() {
+			r.Said = nextstep.Words(f.Fix).Said("")
+		}
 	}
 	return r
 }
@@ -308,8 +318,10 @@ func Lines(rep *Report, marks map[Status]string) []string {
 			line += ": " + r.Detail
 		}
 		lines = append(lines, line)
-		if r.Next != "" && r.Status != Supported {
-			lines = append(lines, fmt.Sprintf("  %s  %s", strings.Repeat(" ", width), r.Next))
+		if r.Status != Supported {
+			for _, line := range r.Lines() {
+				lines = append(lines, strings.Repeat(" ", width+2)+line)
+			}
 		}
 	}
 	lines = append(lines, "")

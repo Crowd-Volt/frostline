@@ -14,6 +14,7 @@ import (
 
 	"frostline/domain/fls1"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
@@ -132,10 +133,10 @@ var errSceneBye = errors.New("the tap ended the stream")
 // Handle runs the session until the caller's stdin ends (the caller goes), the device's session ends or the tap stops.
 func (h *Scene) Handle(ctx context.Context, request Request) (Reply, error) {
 	if _, ok := service.TypedArguments(request.Call.Args).(*schema.SceneArgs); !ok {
-		return Reply{}, refusal("frostline scene --help", "scene takes no arguments")
+		return Reply{}, refusal(nextstep.Help("scene"), "scene takes no arguments")
 	}
 	if request.Call.Stdin == nil || request.Call.Stdout == nil {
-		return Reply{}, refusal("frostline scene --help", "scene needs the caller's stdin and stdout")
+		return Reply{}, refusal(nextstep.Help("scene"), "scene needs the caller's stdin and stdout")
 	}
 	device := model.DeviceID(request.Call.Device)
 	obs, err := h.verbs.screens(ctx, device)

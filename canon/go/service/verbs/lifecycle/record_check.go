@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"fmt"
+	"frostline/domain/nextstep"
 	"frostline/service"
 	"math"
 	"regexp"
@@ -43,15 +44,8 @@ func roundTo(v float64, places int) float64 {
 	return math.RoundToEven(v*scale) / scale
 }
 
-func usageFailure(message string, next string, fields map[string]any) *service.Failure {
-	if next == "" {
-		next = "frostline record --help"
-	}
-	if fields == nil {
-		fields = map[string]any{}
-	}
-	fields["next"] = next
-	return cliFail("usage", message, fields)
+func usageFailure(message string) *service.Failure {
+	return cliFail("usage", message, map[string]any{"next": nextstep.Help("record")})
 }
 
 // seconds is frostline_core.dur for a duration in seconds: the app-time value of what the call gave, at time scale n (a bare
@@ -68,8 +62,8 @@ func (e echoSet) seconds(value *schema.NumberOrText, fallback float64, what stri
 	}
 	match := durationText.FindStringSubmatch(text)
 	if match == nil {
-		return 0, given, usageFailure(fmt.Sprintf("%s %s: use a number of seconds, 800ms, 1.5s, app:4s or wall:64s", what, observe.PyRepr(text)),
-			"frostline help time   (durations are app time; wall: gives host time)", nil)
+		return 0, given, usageFailure(fmt.Sprintf("%s %s: use a number of seconds, 800ms, 1.5s, app:4s or wall:64s", what, observe.PyRepr(text))).
+			WithStep(nextstep.Frostline("help", "time").Hint("durations are app time; wall: gives host time"))
 	}
 	number, _ := strconv.ParseFloat(match[2], 64)
 	ms := number
@@ -91,7 +85,7 @@ func (e echoSet) seconds(value *schema.NumberOrText, fallback float64, what stri
 func checkRecord(args *schema.RecordArgs, echo echoSet) *service.Failure {
 	crop := args.Element != nil || args.Rect != nil
 	if crop && (deref(args.Region) != "" || (args.Element != nil && args.Rect != nil)) {
-		return usageFailure("choose one crop target, with PNG frames and without --region", "", nil)
+		return usageFailure("choose one crop target, with PNG frames and without --region")
 	}
 	if region := deref(args.Region); region != "" {
 		parts := strings.Split(region, ",")
@@ -102,7 +96,7 @@ func checkRecord(args *schema.RecordArgs, echo echoSet) *service.Failure {
 			}
 		}
 		if !ok {
-			return usageFailure("--region x,y,w,h (points)", "", nil)
+			return usageFailure("--region x,y,w,h (points)")
 		}
 	}
 	// Either time unit requested above the wall ceiling is impossible, even before the device is resolved: app seconds can only
@@ -112,23 +106,23 @@ func checkRecord(args *schema.RecordArgs, echo echoSet) *service.Failure {
 		return failed
 	}
 	if requested <= 0 {
-		return usageFailure("--seconds must be more than 0", "", nil)
+		return usageFailure("--seconds must be more than 0")
 	}
 	if requested > recordHostCap {
-		return usageFailure(fmt.Sprintf("--seconds %s exceeds the %d host seconds a take may last", given, recordHostCap), "",
-			map[string]any{"host_cap_s": recordHostCap})
+		return usageFailure(fmt.Sprintf("--seconds %s exceeds the %d host seconds a take may last", given, recordHostCap)).WithInt("host_cap_s", recordHostCap)
 	}
 	if s := deref(args.Scale); s != "" && s != "native" && s != "1" && s != "2" && s != "3" {
-		return usageFailure("--scale native|1|2|3", "", nil)
+		return usageFailure("--scale native|1|2|3")
 	}
 	if args.MinFrames != nil && *args.MinFrames < 1 {
-		return usageFailure("--min-frames is 1 or more (the default 1 keeps a take of a still screen; 2 fails it)", "", nil)
+		return usageFailure("--min-frames is 1 or more (the default 1 keeps a take of a still screen; 2 fails it)")
 	}
 	if args.MaxMb != nil && (*args.MaxMb < 1 || *args.MaxMb > recordCoreMaxMB) {
-		return usageFailure(fmt.Sprintf("--max-mb must be between 1 and %d for core recordings", recordCoreMaxMB), "", nil)
+		return usageFailure(fmt.Sprintf("--max-mb must be between 1 and %d for core recordings", recordCoreMaxMB))
 	}
 	if args.Owner != nil && !ownerSpec.MatchString(*args.Owner) {
-		return usageFailure("--owner is PID:START_TICKS (field 22 of /proc/PID/stat)", "frostline record DIR --background   (without --owner)", nil)
+		return usageFailure("--owner is PID:START_TICKS (field 22 of /proc/PID/stat)").
+			WithStep(nextstep.Help("record").Hint("a take with --background needs no --owner"))
 	}
 	return nil
 }
@@ -142,7 +136,8 @@ func checkRecordSession(args *schema.RecordArgs, scale float64, echo echoSet) *s
 		return failed
 	}
 	if isSet(args.Native) && deref(args.Region) != "" {
-		return usageFailure("--region is not supported with --native", "frostline record DIR --native --seconds 5", nil)
+		return usageFailure("--region is not supported with --native").
+			WithStep(nextstep.Help("record").Hint("a --native take has the whole screen: leave out --region"))
 	}
 	return nil
 }
@@ -172,8 +167,7 @@ func checkRemote(args *schema.RecordArgs) *service.Failure {
 	if len(refused) == 0 {
 		return nil
 	}
-	return usageFailure("not offered to a remote caller: "+strings.Join(refused, ", ")+" (a recording of a remote caller takes --seconds, --fps, --max-mb, --min-frames, --scale and --video)",
-		"frostline record DIR --seconds 5 --video", nil)
+	return usageFailure("not offered to a remote caller: " + strings.Join(refused, ", ") + " (a recording of a remote caller takes --seconds, --fps, --max-mb, --min-frames, --scale and --video)")
 }
 
 // TakeCaps are the most a take's folder may reach (megabytes) and hold (entries): what it is held at when its call does not bound it.

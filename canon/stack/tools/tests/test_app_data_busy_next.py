@@ -22,13 +22,15 @@ class BusyNext(unittest.TestCase):
 
     def test_solo_box_with_a_name_given(self):
         with mock.patch.object(F, '_DEV_ARG', 'd1'):
-            n = F.app_data_busy_next('solo')
-        self.assertIn('other than d1', n)
-        self.assertNotIn('--device NAME', n)
+            said = F.app_data_busy_next('solo').said()
+        self.assertEqual(said['next'], 'frostline device list')   # never the end of a session that may be somebody else's
+        self.assertIn('other than d1', said['hint'])
 
     def test_solo_box_without_a_name(self):
         with mock.patch.object(F, '_DEV_ARG', None):
-            self.assertIn('--device NAME', F.app_data_busy_next('solo'))
+            said = F.app_data_busy_next('solo').said()
+        self.assertIn('--device with a name', said['hint'])
+        self.assertNotIn('other than', said['hint'])
 
 
 if __name__ == '__main__':

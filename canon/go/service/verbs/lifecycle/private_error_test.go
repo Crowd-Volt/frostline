@@ -40,7 +40,7 @@ func TestHandBackFailuresNameNoPrivateFolder(t *testing.T) {
 		}
 		private(t, s, out.String()+errOut.String())
 		if obj := answerOf(t, out); obj["message"] != "what the tool wrote could not be handed back: a written file could not be read" ||
-			!strings.HasPrefix(str(obj, "next"), service.InCoreLog) {
+			str(obj, "next") != "frostline --device u1002-d1 report --out /tmp" || !strings.HasSuffix(str(obj, "hint"), service.InCoreLog) {
 			t.Fatalf("answer %v", obj)
 		}
 	})
@@ -56,7 +56,7 @@ func TestHandBackFailuresNameNoPrivateFolder(t *testing.T) {
 		}
 		private(t, s, out.String()+errOut.String())
 		if obj := answerOf(t, out); obj["message"] != "the headless run's output could not be handed back: the run's headless.stdout could not be read" ||
-			!strings.HasPrefix(str(obj, "next"), service.InCoreLog) {
+			str(obj, "next") != "frostline --device u1002-d1 report --out /tmp" || !strings.HasSuffix(str(obj, "hint"), service.InCoreLog) {
 			t.Fatalf("answer %v", obj)
 		}
 	})
@@ -100,8 +100,8 @@ func TestARecordWhoseSessionRecordCannotBeReadNamesNoFolder(t *testing.T) {
 		Output: wire.OutputJSON, Args: recordArgs(t, `{"out":"`+callerPath+`"}`), Device: "d1"}
 	_, err := h.record.Handle(t.Context(), c)
 	var f *service.Failure
-	if !errors.As(err, &f) || f.Message != "the device's session record could not be read" || f.Next != service.InCoreLog ||
+	if !errors.As(err, &f) || f.Message != "the device's session record could not be read" || f.Said().Hint != service.InCoreLog ||
 		strings.Contains(f.Message+out.String(), state) {
-		t.Fatalf("got %v (next %q), %q", err, f.Next, out.String())
+		t.Fatalf("got %v (%+v), %q", err, f.Said(), out.String())
 	}
 }

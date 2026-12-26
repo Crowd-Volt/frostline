@@ -32,7 +32,7 @@ const lifecycleOracleDir = "../../service/verbs/lifecycle/testdata"
 // names, which `down` and `stats` read.
 var lifecycleExtras = map[string]bool{"cmd": true, "ms": true, "pids": true, "prefix": true,
 	// what `device list` carries of what `ps` told of each live device (the devices oracle is `devices`, from before the merge)
-	"age_s": true, "remaining_s": true, "supervisor_pid": true, "processes": true, "forwards": true, "status": true, "next": true, "launch_failure": true,
+	"age_s": true, "remaining_s": true, "supervisor_pid": true, "processes": true, "forwards": true, "status": true, "next": true, "hint": true, "launch_failure": true,
 	// the runtime's own work that is up (bgcache), which no Python reply named (BUG-kit-swap-bgcache-core)
 	"background": true}
 
@@ -201,9 +201,15 @@ func TestPsMatchesPythonOracle(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
+		next  string // the command after it, where Python wrote a sentence with commands in it
+		hint  string
 		rows  []int
 		procs []lifecycle.DeviceProc
-	}{{"leftover", []int{0, 1}, procs}, {"empty", nil, nil}, {"clean_live", []int{1}, procs[:1]}} {
+	}{
+		{"leftover", "frostline doctor", "by its exact PID (7, 8, 9)", []int{0, 1}, procs},
+		{"empty", "", "", nil, nil},
+		{"clean_live", "", "", []int{1}, procs[:1]},
+	} {
 		docs := map[string]json.RawMessage{}
 		var alive []int
 		for _, i := range tc.rows {
@@ -225,7 +231,16 @@ func TestPsMatchesPythonOracle(t *testing.T) {
 		reads.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return tc.procs, nil }
 		h := &lifecycleverbs.Ps{Reads: reads}
 		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}}
-		if d := sameJSON("ps["+tc.name+"]", o.Cases[tc.name], runLifecycleVerb(t, h.Handle, c)); d != "" {
+		want, _ := o.Cases[tc.name].(map[string]any)
+		got := runLifecycleVerb(t, h.Handle, c)
+		if tc.hint != "" {
+			delete(want, "next")
+			next, _ := got["next"].(string)
+			if hint, _ := got["hint"].(string); next != tc.next || !strings.Contains(hint, tc.hint) {
+				t.Errorf("ps[%s]: next %q, hint %q", tc.name, next, hint)
+			}
+		}
+		if d := sameJSON("ps["+tc.name+"]", want, got); d != "" {
 			t.Error(d)
 		}
 	}
@@ -241,7 +256,7 @@ func TestPsFailureShape(t *testing.T) {
 		next  string
 		exit  int
 	}{
-		{lifecycle.ErrProcDeadline, wire.CodeDeadline, "timeout", "retry frostline doctor", 5},
+		{lifecycle.ErrProcDeadline, wire.CodeDeadline, "timeout", "frostline doctor", 5},
 		{os.ErrPermission, wire.CodeDeviceFailure, "internal", "frostline doctor", 22},
 	} {
 		reads := fixtureReads(t, map[string]json.RawMessage{}, 1100, nil)

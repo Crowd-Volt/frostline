@@ -121,7 +121,7 @@
  },
  {
   "name": "observe/next/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"the device is relaunching\",\"next\":\"frostline wait --still   (then try again)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"no-session\",\"hint\":\"then try again\",\"message\":\"the device is relaunching\",\"next\":\"frostline wait --for ready\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "no-session",
   "wire_message": "the device is relaunching",
@@ -129,7 +129,8 @@
   "row": "",
   "wire_data": {
    "error": "no-session",
-   "next": "frostline wait --still   (then try again)"
+   "hint": "then try again",
+   "next": "frostline wait --for ready"
   },
   "exit": 3,
   "started": false
@@ -137,14 +138,15 @@
  {
   "name": "observe/next/human",
   "stdout": "",
-  "stderr": "x the device is relaunching\n  Next:  frostline wait --still   (then try again)\n",
+  "stderr": "x the device is relaunching\n  Next:  frostline wait --for ready\n  Hint:  then try again\n",
   "wire_code": "no-session",
   "wire_message": "the device is relaunching",
   "wire_effect": "none",
   "row": "",
   "wire_data": {
    "error": "no-session",
-   "next": "frostline wait --still   (then try again)"
+   "hint": "then try again",
+   "next": "frostline wait --for ready"
   },
   "exit": 3,
   "started": false
@@ -183,7 +185,7 @@
  },
  {
   "name": "observe/stall-no-pickup/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the in-app observer did not pick the read up in 4.1 s (it is not running)\",\"next\":\"frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)\",\"ok\":false,\"read_state\":\"no-pickup\",\"waited_ms\":4100}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"hint\":\"the picture needs no answer of the app; relaunch restarts the app and keeps its data\",\"message\":\"the in-app observer did not pick the read up in 4.1 s (it is not running)\",\"next\":\"frostline look --out frostline-screen.png\",\"ok\":false,\"or\":[\"frostline relaunch\"],\"read_state\":\"no-pickup\",\"waited_ms\":4100}\n",
   "stderr": "",
   "wire_code": "deadline",
   "wire_message": "the in-app observer did not pick the read up in 4.1 s (it is not running)",
@@ -191,7 +193,11 @@
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)",
+   "hint": "the picture needs no answer of the app; relaunch restarts the app and keeps its data",
+   "next": "frostline look --out frostline-screen.png",
+   "or": [
+    "frostline relaunch"
+   ],
    "read_state": "no-pickup",
    "waited_ms": 4100
   },
@@ -201,14 +207,18 @@
  {
   "name": "observe/stall-no-pickup/human",
   "stdout": "",
-  "stderr": "x the in-app observer did not pick the read up in 4.1 s (it is not running)\n  Next:  frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)\n",
+  "stderr": "x the in-app observer did not pick the read up in 4.1 s (it is not running)\n  Next:  frostline look --out frostline-screen.png\n  Or:    frostline relaunch\n  Hint:  the picture needs no answer of the app; relaunch restarts the app and keeps its data\n",
   "wire_code": "deadline",
   "wire_message": "the in-app observer did not pick the read up in 4.1 s (it is not running)",
   "wire_effect": "none",
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)",
+   "hint": "the picture needs no answer of the app; relaunch restarts the app and keeps its data",
+   "next": "frostline look --out frostline-screen.png",
+   "or": [
+    "frostline relaunch"
+   ],
    "read_state": "no-pickup",
    "waited_ms": 4100
   },
@@ -217,7 +227,7 @@
  },
  {
   "name": "observe/stall-blocked/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the app's main thread has not started this read or the one before it (blocked)\",\"next\":\"frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked\",\"ok\":false,\"read_state\":\"blocked\",\"waited_ms\":4100}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"hint\":\"it restarts the app and keeps its data; trying again only helps if the app is busy rather than blocked\",\"message\":\"the app's main thread has not started this read or the one before it (blocked)\",\"next\":\"frostline relaunch\",\"ok\":false,\"read_state\":\"blocked\",\"waited_ms\":4100}\n",
   "stderr": "",
   "wire_code": "deadline",
   "wire_message": "the app's main thread has not started this read or the one before it (blocked)",
@@ -225,7 +235,8 @@
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked",
+   "hint": "it restarts the app and keeps its data; trying again only helps if the app is busy rather than blocked",
+   "next": "frostline relaunch",
    "read_state": "blocked",
    "waited_ms": 4100
   },
@@ -235,14 +246,15 @@
  {
   "name": "observe/stall-blocked/human",
   "stdout": "",
-  "stderr": "x the app's main thread has not started this read or the one before it (blocked)\n  Next:  frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked\n",
+  "stderr": "x the app's main thread has not started this read or the one before it (blocked)\n  Next:  frostline relaunch\n  Hint:  it restarts the app and keeps its data; trying again only helps if the app is busy rather than blocked\n",
   "wire_code": "deadline",
   "wire_message": "the app's main thread has not started this read or the one before it (blocked)",
   "wire_effect": "none",
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked",
+   "hint": "it restarts the app and keeps its data; trying again only helps if the app is busy rather than blocked",
+   "next": "frostline relaunch",
    "read_state": "blocked",
    "waited_ms": 4100
   },
@@ -251,7 +263,7 @@
  },
  {
   "name": "observe/stall-queued/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the app's main thread has not started the read after 4.1 s (busy or blocked)\",\"next\":\"retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data\",\"ok\":false,\"read_state\":\"queued\",\"waited_ms\":4100}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"hint\":\"then try again; if reads keep timing out, relaunch restarts the app and keeps its data\",\"message\":\"the app's main thread has not started the read after 4.1 s (busy or blocked)\",\"next\":\"frostline wait --still --timeout 20\",\"ok\":false,\"or\":[\"frostline relaunch\"],\"read_state\":\"queued\",\"waited_ms\":4100}\n",
   "stderr": "",
   "wire_code": "deadline",
   "wire_message": "the app's main thread has not started the read after 4.1 s (busy or blocked)",
@@ -259,7 +271,11 @@
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "hint": "then try again; if reads keep timing out, relaunch restarts the app and keeps its data",
+   "next": "frostline wait --still --timeout 20",
+   "or": [
+    "frostline relaunch"
+   ],
    "read_state": "queued",
    "waited_ms": 4100
   },
@@ -269,14 +285,18 @@
  {
   "name": "observe/stall-queued/human",
   "stdout": "",
-  "stderr": "x the app's main thread has not started the read after 4.1 s (busy or blocked)\n  Next:  retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data\n",
+  "stderr": "x the app's main thread has not started the read after 4.1 s (busy or blocked)\n  Next:  frostline wait --still --timeout 20\n  Or:    frostline relaunch\n  Hint:  then try again; if reads keep timing out, relaunch restarts the app and keeps its data\n",
   "wire_code": "deadline",
   "wire_message": "the app's main thread has not started the read after 4.1 s (busy or blocked)",
   "wire_effect": "none",
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "hint": "then try again; if reads keep timing out, relaunch restarts the app and keeps its data",
+   "next": "frostline wait --still --timeout 20",
+   "or": [
+    "frostline relaunch"
+   ],
    "read_state": "queued",
    "waited_ms": 4100
   },
@@ -285,7 +305,7 @@
  },
  {
   "name": "observe/stall-walking/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)\",\"next\":\"retry in a moment, or frostline look to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data\",\"ok\":false,\"queued_ms\":1500,\"read_state\":\"walking\",\"waited_ms\":4100}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"hint\":\"then try again; if reads keep timing out, relaunch restarts the app and keeps its data\",\"message\":\"the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)\",\"next\":\"frostline wait --still --timeout 20\",\"ok\":false,\"or\":[\"frostline relaunch\"],\"queued_ms\":1500,\"read_state\":\"walking\",\"waited_ms\":4100}\n",
   "stderr": "",
   "wire_code": "deadline",
   "wire_message": "the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)",
@@ -293,7 +313,11 @@
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "retry in a moment, or frostline look to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "hint": "then try again; if reads keep timing out, relaunch restarts the app and keeps its data",
+   "next": "frostline wait --still --timeout 20",
+   "or": [
+    "frostline relaunch"
+   ],
    "queued_ms": 1500,
    "read_state": "walking",
    "waited_ms": 4100
@@ -304,14 +328,18 @@
  {
   "name": "observe/stall-walking/human",
   "stdout": "",
-  "stderr": "x the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)\n  Next:  retry in a moment, or frostline look to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data\n",
+  "stderr": "x the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)\n  Next:  frostline wait --still --timeout 20\n  Or:    frostline relaunch\n  Hint:  then try again; if reads keep timing out, relaunch restarts the app and keeps its data\n",
   "wire_code": "deadline",
   "wire_message": "the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)",
   "wire_effect": "none",
   "row": "",
   "wire_data": {
    "error": "timeout",
-   "next": "retry in a moment, or frostline look to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "hint": "then try again; if reads keep timing out, relaunch restarts the app and keeps its data",
+   "next": "frostline wait --still --timeout 20",
+   "or": [
+    "frostline relaunch"
+   ],
    "queued_ms": 1500,
    "read_state": "walking",
    "waited_ms": 4100

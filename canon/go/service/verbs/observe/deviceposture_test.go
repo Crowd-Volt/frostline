@@ -61,7 +61,7 @@ func TestPostureRefusesWhatTheLaunchedPanelCannotTake(t *testing.T) {
 	} {
 		rig, device := postureRig(c.device)
 		got := rig.serve(t, "device posture", `{"state":"`+c.state+`"}`)
-		if got.flag("ok") || got.str("error") != c.class || !strings.Contains(got.str("next"), c.next) || len(device.specs) != 0 {
+		if got.flag("ok") || got.str("error") != c.class || !strings.Contains(got.str("next")+got.str("hint"), c.next) || len(device.specs) != 0 {
 			t.Errorf("%s %s: %s, sent %q", c.device, c.state, got.stdout, device.specs)
 		}
 	}
@@ -94,12 +94,12 @@ func TestPostureSaysWhenTheHostDidNotTakeIt(t *testing.T) {
 	rig, device = postureRig("iphone-duo")
 	device.regionsErr = &ports.ReadError{Kind: ports.ReadFailed, Cause: errors.New("publish the scene regions: is a directory")}
 	if got := rig.serve(t, "device posture", `{"state":"half"}`); got.str("error") != "device-failed" ||
-		!strings.Contains(got.str("message"), "is a directory") || !strings.Contains(got.str("next"), "frostline status") {
+		!strings.Contains(got.str("message"), "is a directory") || !strings.Contains(got.str("next"), "frostline --device d1 status") {
 		t.Errorf("a folder in the way: %s", got.stdout)
 	}
 	rig, device = postureRig("iphone-duo")
 	device.regionsErr = &ports.ReadError{Kind: ports.ReadTimedOut}
-	if got := rig.serve(t, "device posture", `{"state":"open"}`); got.str("error") != "unsupported" || got.str("next") != oldKitNext {
+	if got := rig.serve(t, "device posture", `{"state":"open"}`); got.str("error") != "unsupported" || got.str("next") != "frostline version" {
 		t.Errorf("no answer: %s", got.stdout)
 	}
 }

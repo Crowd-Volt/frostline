@@ -96,6 +96,7 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 		return service.Reply{}, err
 	}
 	d, w, stuck := &v.d, &v.w, v.stuck
+	hideLoad(c, &d.Readout)
 	res["admit"], res["load"], res["predicted"] = d.Admit, d.Readout, w.Predicted
 	if !d.Admit {
 		res["reason"], res["why"] = d.Reason, d.Why
@@ -104,10 +105,15 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 		res["preempt"], res["why"] = d.Preempt, d.Why
 	}
 	if len(stuck) > 0 { // SEC-3049 E1: a launch that never got going holds nothing, and the wait says who it is
+		end := "frostline down " + stuck[0]
+		if !c.Reaches(stuck[0]) { // the up that waits reads this, and it is told no private device's name
+			end = "frostline device list --private"
+		}
+		hideNames(c, stuck)
 		res["stuck"] = stuck
 		if !d.Admit {
-			res["why"] = fmt.Sprintf("%s; starting for over %d min and not counted (if stuck: frostline down %s): %s", d.Why,
-				int(startingHold.Minutes()), stuck[0], strings.Join(stuck, ", "))
+			res["why"] = fmt.Sprintf("%s; starting for over %d min and not counted (if stuck: %s): %s", d.Why,
+				int(startingHold.Minutes()), end, strings.Join(stuck, ", "))
 		}
 	}
 	if w.Cap > 0 {

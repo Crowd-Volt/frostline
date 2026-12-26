@@ -73,9 +73,6 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 	if runjson.Truthy(zoom) && wantImage {
 		return nil, refuse("choose one of image and zoom")
 	}
-	if b.opts.CaptureImages && (wantImage || runjson.Truthy(zoom)) && !b.imageRoom() {
-		return b.reject(s.c, name, s.seq, s.t0, "execute may attach at most three images", "image-budget", nil, false, nil), nil
-	}
 	sidecar := rec != nil && runjson.Truthy(rec["name"]) && runjson.Truthy(rec["hash"])
 	writes := runjson.Truthy(route.Raw["writes"])
 	if !writes {
@@ -154,7 +151,7 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 		}
 	}
 	if screen {
-		if wantImage {
+		if wantImage && b.imageRoom() {
 			argv = append(argv, "--inline-png")
 		}
 		if b.opts.CaptureImages {
@@ -203,7 +200,7 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 		if message, isText := reply["message"].(string); isText {
 			reply["message"] = callerSpelling(message, b.area(root))
 		}
-		details := pick(reply, "image_reason", "image_attached", "image_error", "next")
+		details := pick(reply, append(wayKeys(), "image_reason", "image_attached", "image_error")...)
 		if kind == "expectation" {
 			for k, v := range runverbs.Project(pick(reply, "first_unmet", "screen")) {
 				details[k] = v
@@ -261,11 +258,7 @@ func (b *Broker) genericRun(ctx context.Context, s *step, p *genericPlan) (map[s
 		return nil, nil, b.reject(s.c, name, s.seq, s.t0, "verb reply exceeds its budget", "budget", nil, false, nil), nil
 	}
 	if p.screen && runjson.Truthy(reply["ok"]) {
-		if issue := b.lookReply(reply, map[string]any{"image": p.wantImage, "zoom": p.zoom}); issue != "" {
-			out := b.reject(s.c, name, s.seq, s.t0, issue, "image-budget", nil, false, nil)
-			out["image_reason"] = reply["image_reason"]
-			return nil, nil, out, nil
-		}
+		b.lookReply(reply, map[string]any{"image": p.wantImage, "zoom": p.zoom})
 	}
 	if checks, isList := reply["checks"].([]any); name == "doctor" && !runjson.Truthy(reply["ok"]) && isList && checks != nil && !has(reply, "capabilities") {
 		delete(reply, "error")

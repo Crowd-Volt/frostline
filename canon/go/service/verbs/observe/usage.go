@@ -3,6 +3,7 @@ package observeverbs
 import (
 	"strconv"
 
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -62,11 +63,11 @@ func shapeOf(a *schema.WaitArgs) (waitShape, *service.Failure) {
 		ms := msWords(a.Ms)
 		return 0, fail("usage", "wait --ms "+ms+" alone waits for nothing and returns at once: --ms is how long the screen must hold still. "+
 			"For a fixed pause, run `sleep` in your shell; to wait until the screen holds still, add --still").
-			With("next", encode("frostline wait --still --ms "+ms+"   (until the screen holds still for "+ms+" ms), or: sleep N   (a fixed pause)"))
+			WithStep(nextstep.Frostline("wait", "--still", "--ms", ms).Hint("until the screen holds still for " + ms + " ms; `sleep` in your shell is a fixed pause"))
 	case forms == 0:
-		return 0, fail("usage", "wait what? a LABEL, --still, or --for CONDITION").With("next", encode(`frostline wait "Done" --timeout 10   (or: wait --still, wait --for ready)`))
+		return 0, fail("usage", "wait what? a LABEL, --still, or --for CONDITION").WithStep(nextstep.Help("wait").Hint("for example a label with --timeout 10, or --still, or --for ready"))
 	case forms > 1:
-		return 0, fail("usage", "wait takes one of a LABEL, --still and --for CONDITION, not several").With("next", encode("frostline wait --help"))
+		return 0, fail("usage", "wait takes one of a LABEL, --still and --for CONDITION, not several").WithStep(nextstep.Help("wait"))
 	case label:
 		return waitLabel, nil
 	case still:
@@ -115,7 +116,7 @@ func stillOnly(a *schema.WaitArgs, form string) *service.Failure {
 	for flagName, given := range map[string]bool{"--ms": a.Ms != nil && !isDefault(a.Ms, 1000), "--whole": flag(a.Whole), "--or-after": a.OrAfter != nil,
 		"--region": len(a.Region) != 0, "--ignore": len(a.Ignore) != 0} {
 		if given {
-			return fail("usage", flagName+" belongs to wait --still, not "+form).With("next", encode("frostline wait --still "+flagName+" ..."))
+			return fail("usage", flagName+" belongs to wait --still, not "+form).WithStep(nextstep.Help("wait"))
 		}
 	}
 	return nil
@@ -139,7 +140,7 @@ func waitStillUsage(r *run, a *schema.WaitArgs) *service.Failure {
 	}
 	for flagName, given := range map[string]bool{"--gone": flag(a.Gone), "--contains": flag(a.Contains), "--new": flag(a.New)} {
 		if given {
-			return fail("usage", flagName+" belongs to wait LABEL, not wait --still").With("next", encode("frostline wait LABEL "+flagName))
+			return fail("usage", flagName+" belongs to wait LABEL, not wait --still").WithStep(nextstep.Help("wait"))
 		}
 	}
 	return nil
@@ -173,7 +174,7 @@ func expectUsage(_ *run, a *schema.ExpectArgs) *service.Failure {
 	want := &service.Conditions{Visible: a.Visible, Gone: a.Gone, Pixel: a.Pixel, Timeout: a.Timeout, Step: a.Step,
 		Contains: flag(a.Contains), Change: flag(a.Change), Navigated: flag(a.Navigated), AllowUnread: flag(a.AllowUnread)}
 	if !want.Asked() {
-		return fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").With("next", encode(`frostline expect --visible "Done" --timeout 20 --step save`))
+		return fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").WithStep(nextstep.Help("expect").Hint("for example --visible Done --timeout 20 --step save"))
 	}
 	return nil
 }

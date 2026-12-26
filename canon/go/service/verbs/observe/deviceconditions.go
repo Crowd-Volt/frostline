@@ -13,6 +13,7 @@ import (
 
 	"frostline/domain/conditions"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -22,7 +23,6 @@ import (
 // device, by a preset's name or by numbers (canon/docs/CONDITIONS.md). They are held by a process of their own and end with the device.
 
 const (
-	conditionsHelp = "frostline device conditions list   (every preset and its numbers)"
 	// outsideShown bounds the connections an answer names.
 	outsideShown = 20
 	defaultSeed  = 1
@@ -93,7 +93,7 @@ func (v *Verbs) conditions(ctx context.Context, c *service.Request) (service.Rep
 		return r.failed(conditionsFailure(ports.ErrNoConditions)), nil
 	}
 	usage := func(message string) (service.Reply, error) {
-		return r.failed(fail("usage", message).With("next", encode(conditionsHelp))), nil
+		return r.failed(fail("usage", message).WithStep(conditionsHelp)), nil
 	}
 	word := ""
 	if args.Preset != nil {
@@ -186,7 +186,7 @@ func (v *Verbs) removePreset(ctx context.Context, r *run, name string) (service.
 	case err != nil:
 		return r.failed(conditionsFailure(err)), nil //nolint:nilerr // the refusal is the answer
 	case !there:
-		return r.failed(fail("usage", strconv.Quote(name)+" is not a preset of yours").With("next", encode(conditionsHelp))), nil
+		return r.failed(fail("usage", strconv.Quote(name)+" is not a preset of yours").WithStep(conditionsHelp)), nil
 	}
 	return r.finish(newObject().set("ok", true).set("removed", name)), nil
 }
@@ -208,11 +208,11 @@ func (v *Verbs) setConditions(ctx context.Context, c *service.Request, r *run, p
 	if err != nil {
 		return r.failed(conditionsFailure(err)), nil //nolint:nilerr // the refusal is the answer
 	}
-	out := conditionsAnswer(&now)
+	out := r.conditionsAnswer(&now)
 	if save {
 		if err := v.Conditions.Save(ctx, preset); err != nil { // the device keeps the conditions: say so
 			why := strconv.Quote(preset.Name) + " is in force on the device, but it was not saved: " + err.Error()
-			return r.failed(fail("internal", why).With("next", encode(conditionsHelp))), nil //nolint:nilerr // the refusal is the answer
+			return r.failed(fail("internal", why).WithStep(conditionsHelp)), nil //nolint:nilerr // the refusal is the answer
 		}
 		out.set("saved", preset.Name)
 	}
@@ -233,11 +233,11 @@ func (v *Verbs) conditionsNow(ctx context.Context, c *service.Request, r *run, o
 	if err != nil {
 		return r.failed(conditionsFailure(err)), nil //nolint:nilerr // the refusal is the answer
 	}
-	return r.finish(conditionsAnswer(&now)), nil
+	return r.finish(r.conditionsAnswer(&now)), nil
 }
 
 // conditionsAnswer says what is in force and what is not under it.
-func conditionsAnswer(now *ports.ConditionsNow) *object {
+func (r *run) conditionsAnswer(now *ports.ConditionsNow) *object {
 	outside := now.Outside
 	if outside == nil {
 		outside = []string{}
@@ -260,13 +260,12 @@ func conditionsAnswer(now *ports.ConditionsNow) *object {
 		out.set("ports", now.Ports).set("carried", newObject().set("connections", n.Connections).set("open", n.Open).set("bytes_down", n.BytesDown).
 			set("bytes_up", n.BytesUp).set("packets", n.Packets).set("lost", n.Lost).set("refused", n.Refused).set("lookups", n.Lookups))
 	}
-	switch next := carryNext(now); {
-	case next != "":
-		out.set("next", next)
-	case slices.ContainsFunc(outside, away):
-		out.set("next", "frostline relaunch   (the connections in outside were opened before or go past the conditions, and run at full speed)")
+	step := carryNext(now)
+	if slices.ContainsFunc(outside, away) {
+		step = step.Or(nextstep.Frostline("relaunch")).Hint("the connections in outside were opened before or go past the conditions, and run " +
+			"at full speed: a relaunch ends the ones that were open before")
 	}
-	return out
+	return r.way(out, step)
 }
 
 // away says that a far end is another machine's: a relaunch opens its connection anew, by name, but localhost stays outside.
@@ -275,10 +274,10 @@ func away(far string) bool {
 	return err != nil || !at.Addr().IsLoopback()
 }
 
-// carryNext is the command that has the conditions in force carry the ports of the refused servers too ("": none is missing).
-func carryNext(now *ports.ConditionsNow) string {
+// carryNext has the conditions in force carry the ports of the refused servers too (none: none is missing).
+func carryNext(now *ports.ConditionsNow) nextstep.Step {
 	room := conditions.MaxPorts - len(now.Preset.Ports)
-	next, named := "frostline device conditions", now.Ports
+	words, named := []string{"device", "conditions"}, now.Ports
 	for _, r := range now.Refused {
 		if slices.Contains(named, r.Port) {
 			continue
@@ -286,12 +285,12 @@ func carryNext(now *ports.ConditionsNow) string {
 		if room == 0 {
 			break
 		}
-		room, named, next = room-1, append(slices.Clone(named), r.Port), next+" --port "+strconv.Itoa(r.Port)
+		room, named, words = room-1, append(slices.Clone(named), r.Port), append(words, "--port", strconv.Itoa(r.Port))
 	}
 	if len(named) == len(now.Ports) {
-		return ""
+		return nextstep.Step{}
 	}
-	return next + "   (then try the request again)"
+	return nextstep.Frostline(words...).Hint("then try the request again")
 }
 
 // refusedLine says what a refused connection was, so that a person does not look for the fault in their app or their server.
@@ -307,12 +306,12 @@ func conditionsFailure(err error) *service.Failure {
 	var unmet *ports.ErrConditionsNotMet
 	switch {
 	case errors.As(err, &unmet):
-		return fail("device-failed", "The device runs as normal: "+unmet.Why+".").With("next", encode("frostline net status"))
+		return fail("device-failed", "The device runs as normal: "+unmet.Why+".").WithStep(nextstep.Frostline("net", "status"))
 	case errors.Is(err, ports.ErrConditionsUnknown):
-		return fail("timeout", "What the device runs under is not known yet: "+err.Error()+".").With("next", encode("frostline device conditions"))
+		return fail("timeout", "What the device runs under is not known yet: "+err.Error()+".").WithStep(nextstep.Frostline("device", "conditions"))
 	case errors.Is(err, ports.ErrNoConditions):
 		return fail("unsupported", "This box cannot hold conditions: they need the account's systemd user manager ("+err.Error()+").").
-			With("next", encode("frostline doctor"))
+			WithStep(nextstep.Frostline("doctor"))
 	}
 	return readFailure(err)
 }
@@ -329,8 +328,8 @@ func conditionsHuman(reply *object) string {
 	var now *shown
 	var outside []string
 	var refused []conditions.Refused
-	var ended, saved, removed, next string
-	for key, into := range map[string]any{"presets": &presets, "conditions": &now, "outside": &outside, "refused": &refused, "next": &next, "ended": &ended, "saved": &saved, "removed": &removed} {
+	var ended, saved, removed string
+	for key, into := range map[string]any{"presets": &presets, "conditions": &now, "outside": &outside, "refused": &refused, "ended": &ended, "saved": &saved, "removed": &removed} {
 		_ = json.Unmarshal(reply.values[key], into)
 	}
 	switch {
@@ -363,14 +362,8 @@ func conditionsHuman(reply *object) string {
 	for i := range refused {
 		lines = append(lines, refusedLine(&refused[i]))
 	}
-	if len(refused) > 0 && next != "" {
-		lines = append(lines, "  Next: "+next)
-	}
 	if len(outside) > 0 {
 		lines = append(lines, "  At full speed all the same: "+strings.Join(outside, ", "))
-		if slices.ContainsFunc(outside, away) {
-			lines = append(lines, "  frostline relaunch ends the ones that were open before")
-		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(append(lines, ways(reply)...), "\n")
 }

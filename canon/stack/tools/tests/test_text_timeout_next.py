@@ -48,13 +48,13 @@ class TextTimeoutNext(unittest.TestCase):
         self.assertIn("main thread has not started the read", e.message)
         self.assertEqual(e.extra['read_state'], 'queued')
         self.assertTrue(e.extra['taken'])
-        self.assertIn('frostline relaunch', e.extra['next'])
+        self.assertIn('frostline relaunch', e.extra['or'])
 
     def test_not_taken_says_observer_and_relaunch(self):
         e = self.run_cmd(False)
         self.assertIn('not running', e.message)
         self.assertFalse(e.extra['taken'])
-        self.assertIn('frostline relaunch', e.extra['next'])
+        self.assertEqual(e.extra['next'], 'frostline relaunch')
 
 
     def test_an_app_that_dies_ends_the_wait(self) -> None:
@@ -116,7 +116,7 @@ class TextTimeoutNext(unittest.TestCase):
         with mock.patch.object(F, 'read_session_raw', return_value=s), mock.patch.object(FRU, 'dead_app_pid', return_value=4242), \
                 mock.patch.object(FRU, 'app_exit', side_effect=OverflowError('C int')), \
                 mock.patch.object(F, 'app_exit_scrubber', return_value=None):
-            self.assertEqual(F._record_dead_app(s, lambda **kw: updates.append(kw)), 4242)
+            self.assertEqual(F._record_dead_app(s, lambda expect=None, **kw: updates.append(kw)), 4242)
         self.assertEqual(updates, [{'app_exit': {'pid': 4242, 'read_error': 'OverflowError', 'verified': True}}])
 
     def test_a_clean_line_the_app_wrote_before_it_died_never_hides_the_real_end(self) -> None:
@@ -135,7 +135,7 @@ class TextTimeoutNext(unittest.TestCase):
                 sess.update(kw)
             with mock.patch.object(F, 'read_session_raw', side_effect=lambda: dict(sess)), \
                     mock.patch.object(FRU, 'dead_app_pid', return_value=4242), \
-                    mock.patch.object(FRU, 'pid_reaped', side_effect=lambda pid: reaped[0]), \
+                    mock.patch.object(FRU, 'pid_reaped', side_effect=lambda pid, s: reaped[0]), \
                     mock.patch.object(F, 'app_exit_scrubber', return_value=None), \
                     mock.patch.object(F.time, 'sleep', side_effect=lambda t: sleeps.append(t) or (on_sleep[0] and on_sleep[0]())):
                 F._record_dead_app(dict(sess), update)

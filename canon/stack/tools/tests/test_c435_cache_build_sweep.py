@@ -1,5 +1,6 @@
 """canon4.35: frostline_views.sweep_dead_cache_builds removes protected/dyld/<key>.staging-<pid> only when that pid is gone."""
 from _scratch import scratch_dir
+import fcntl
 import importlib.util
 import os
 import shutil
@@ -61,6 +62,22 @@ class Sweep(unittest.TestCase):
         report = V.sweep_dead_cache_builds(self.d)
         self.assertFalse(list(self.d.iterdir()))
         self.assertEqual(report['errors'], [])
+
+    def test_a_folder_with_two_numbers_is_told_by_its_lock(self) -> None:
+        """A walled device numbers its own processes: the first number says nothing outside it, alive or not"""
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        works = self.d / f'k1.staging-{gone.pid}-77'
+        works.mkdir()
+        fd = os.open(works, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        left = self.d / f'k2.staging-{os.getpid()}-78'
+        left.mkdir()
+        out = V.sweep_dead_cache_builds(self.d)
+        self.assertTrue(works.exists())
+        self.assertFalse(left.exists())
+        self.assertEqual((len(out['removed']), len(out['kept_live']), out['errors']), (1, 1, []))
 
     def test_dry_run_keeps(self):
         p = subprocess.Popen(['true']); p.wait()

@@ -48,7 +48,6 @@ func installedAppPath(path string) bool {
 	return len(parts) <= 2 && strings.HasSuffix(parts[len(parts)-1], ".app")
 }
 
-// relativeApp reports whether value is written as a path from here: no app's name begins this way.
 // bareName is a word with no folder and no extension: MyApp, not MyApp.app, ./MyApp or build/MyApp.
 func bareName(value string) bool {
 	return !strings.ContainsRune(value, filepath.Separator) && !relativeApp(value) && filepath.Ext(value) == ""
@@ -63,6 +62,7 @@ func isAppFolder(path string) bool {
 	return info.Mode().IsRegular()
 }
 
+// relativeApp reports whether value is written as a path from here: no app's name begins this way.
 func relativeApp(value string) bool {
 	return strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/")
 }
@@ -291,13 +291,14 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 		if statErr != nil {
 			return "", statErr
 		}
-		if info.IsDir() && bareName(value) && !isAppFolder(path) {
-			return value, nil // a folder here that holds no app, such as the app's own source: the word is the app's name
+		if bareName(value) && !isAppFolder(path) {
+			return value, nil // a folder here that holds no app, such as the app's own source, or a file, such as its program: the word is the app's name
 		}
-		kind = schema.InFile
-		if info.IsDir() {
-			kind = schema.InDir
+		if !info.IsDir() {
+			return "", &InputRefusal{Message: value + " is a file, not an app folder: pass the .app folder, the name of an added app (frostline app list), " +
+				"or add an archive first (frostline app add)"}
 		}
+		kind = schema.InDir
 	}
 	switch kind {
 	case schema.DeferredOutDir:

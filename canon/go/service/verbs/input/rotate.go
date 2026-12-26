@@ -8,6 +8,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -47,7 +48,7 @@ func (h *Gesture) rotate(ctx context.Context, request Request, args *schema.Gest
 		distance = *args.Distance
 	}
 	if degrees == 0 || math.Abs(degrees) > rotateMaxDegrees || !(distance > 0 && distance <= 1<<20) { //nolint:staticcheck // NaN is refused too
-		return Reply{}, refusal("frostline gesture --help", "%s (DEGREES not 0, at most %d; PT > 0)", rotateUsage, rotateMaxDegrees)
+		return Reply{}, refusal(nextstep.Help("gesture"), "%s (DEGREES not 0, at most %d; PT > 0)", rotateUsage, rotateMaxDegrees)
 	}
 	raw := text(args.Ms)
 	if raw == "" {
@@ -79,7 +80,7 @@ func (h *Gesture) rotate(ctx context.Context, request Request, args *schema.Gest
 	for _, path := range paths {
 		for _, s := range path {
 			if s.X < 0 || s.X >= float64(width) || s.Y < 0 || s.Y >= float64(height) {
-				return Reply{}, refusal("frostline look   (the frames of what is on screen, in points)",
+				return Reply{}, refusal(framesNext(),
 					"gesture rotate: a finger would leave the %dx%d screen at %.0f,%.0f; move the center or use a smaller --distance",
 					width, height, s.X, s.Y)
 			}

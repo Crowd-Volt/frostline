@@ -15,6 +15,7 @@ import (
 	"frostline/domain/gesture"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/request"
 	"frostline/domain/typing"
@@ -60,8 +61,6 @@ const (
 
 const (
 	noFocusMessage = "nothing was typed: no focused text input. Tap the field first"
-	nextLook       = "frostline look"
-	typeHelpNext   = "frostline help type"
 	heldType       = "type reads the focused field to check it, and a frame-step take holds the device clock (the app cannot answer " +
 		"until it steps on): use frostline key"
 )
@@ -92,7 +91,7 @@ func readSecret(stdin io.Reader) (string, error) {
 	}
 	line = strings.TrimSuffix(line, "\n")
 	if len(line) > maxSecret || !utf8.ValidString(line) {
-		return "", refusal(typeHelpNext, "--secret: the line on stdin is too long or not UTF-8 text")
+		return "", refusal(typeHelpNext(), "--secret: the line on stdin is too long or not UTF-8 text")
 	}
 	return strings.TrimRight(line, "\r\n"), nil
 }
@@ -124,7 +123,7 @@ func parseType(call *service.Request) (typeCall, error) {
 	switch {
 	case args.Text2 != nil: // `type f1 "text"`: a ref and then the text
 		if !locator.IsReference(first) || out.into != "" {
-			return out, refusal(typeHelpNext, "type takes TEXT, or REF TEXT (a ref from `look --only fields`), not two words")
+			return out, refusal(typeHelpNext(), "type takes TEXT, or REF TEXT (a ref from `look --only fields`), not two words")
 		}
 		out.into, first = first, *args.Text2
 	case out.secret && given && out.into == "" && locator.IsReference(first): // `type --secret f1 < pass.txt`
@@ -138,23 +137,23 @@ func parseType(call *service.Request) (typeCall, error) {
 		out.chord = chord
 	}
 	if out.wait < 0 || out.wait > 600 {
-		return out, refusal(typeHelpNext, "--into-wait is 0 to 600 seconds")
+		return out, refusal(typeHelpNext(), "--into-wait is 0 to 600 seconds")
 	}
 	if out.secret {
 		if given && first != "-" {
-			return out, refusal("", "--secret reads the text from stdin: frostline type --secret < FILE")
+			return out, refusal(nextstep.Step{}, "--secret reads the text from stdin: frostline type --secret < FILE")
 		}
 		secret, err := readSecret(call.Stdin)
 		if err != nil {
 			return out, err
 		}
 		if secret == "" {
-			return out, refusal("", "--secret: no text on stdin")
+			return out, refusal(nextstep.Step{}, "--secret: no text on stdin")
 		}
 		out.text = secret
 	} else {
 		if !given {
-			return out, refusal("", "frostline type TEXT (or --secret with the text on stdin)")
+			return out, refusal(nextstep.Step{}, "frostline type TEXT (or --secret with the text on stdin)")
 		}
 		out.text = first
 	}
@@ -165,7 +164,7 @@ func parseType(call *service.Request) (typeCall, error) {
 		}
 	}
 	if out.secret && out.via != "hid" {
-		return out, refusal("", "--secret types HID key events only: the observer text path logs the field contents to the app stderr")
+		return out, refusal(nextstep.Step{}, "--secret types HID key events only: the observer text path logs the field contents to the app stderr")
 	}
 	if out.via == "hid" {
 		if _, missing, ok := gesture.TextKeys(out.text); !ok {
@@ -173,7 +172,7 @@ func parseType(call *service.Request) (typeCall, error) {
 			if !out.secret {
 				what = gesture.Repr(missing)
 			}
-			return out, refusal("", "no US-keyboard key for %s; use --via text", what)
+			return out, refusal(nextstep.Step{}, "no US-keyboard key for %s; use --via text", what)
 		}
 	}
 	return out, nil
@@ -211,11 +210,14 @@ type typed struct { //nolint:govet // read order
 // typeFailure is a type call that failed: before any input, or with the field not holding the text. body is the whole reply
 // of the latter.
 type typeFailure struct { //nolint:govet // read order
-	body                *fields
-	kind, message, next string
-	extra               []member
-	class               service.Class
-	applied             bool
+	body          *fields
+	kind, message string
+	next          nextstep.Step
+	// said is the way on in place of next where it is written already: a search's own.
+	said    nextstep.Said
+	extra   []member
+	class   service.Class
+	applied bool
 }
 
 func (e *typeFailure) Error() string {
@@ -225,7 +227,9 @@ func (e *typeFailure) Error() string {
 	return "type failed: " + e.kind
 }
 
-func notTyped(kind string, class service.Class, next, format string, args ...any) *typeFailure {
+func typeHelpNext() nextstep.Step { return nextstep.Frostline("help", "type") }
+
+func notTyped(kind string, class service.Class, next nextstep.Step, format string, args ...any) *typeFailure {
 	return &typeFailure{kind: kind, class: class, next: next, message: fmt.Sprintf(format, args...)}
 }
 
@@ -233,7 +237,7 @@ func notTyped(kind string, class service.Class, next, format string, args ...any
 func (e *typeFailure) searched(cut *observe.TreeCut, label string) *typeFailure {
 	if cut != nil {
 		e.message += cut.But()
-		e.next = cut.SearchNext(quoted(label))
+		e.next = cut.SearchStep(label)
 		e.extra = append(e.extra, member{"truncated", true})
 	}
 	return e
@@ -268,7 +272,7 @@ func (h *Type) Handle(ctx context.Context, req Request) (Reply, error) {
 		return Reply{Early: early}, err
 	}
 	if o.device.Held != nil {
-		return Reply{}, refusal(`frostline frame resume`, "%s", heldType)
+		return Reply{}, refusal(nextstep.Frostline("frame", "resume"), "%s", heldType)
 	}
 	if h.verbs.typing.Open == nil || h.verbs.screens == nil {
 		return Reply{}, errors.New("this service cannot read the screen for type")

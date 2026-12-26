@@ -11,6 +11,7 @@ descriptions are cut to one short printable line each before they reach an agent
 """
 import os
 import re
+import shlex
 import stat
 from pathlib import Path, PurePosixPath
 
@@ -65,7 +66,7 @@ def unsafe_project_file(root, uid=None):
         if st.st_uid != uid:
             return '%s (%s) is not yours (owner uid %d): the commands in it would run as you on its owner\'s say-so' % (what, path, st.st_uid)
         if st.st_mode & 0o022:
-            return '%s (%s) can be changed by others (mode %o): chmod go-w %s' % (what, path, stat.S_IMODE(st.st_mode), path)
+            return '%s (%s) can be changed by others (mode %o): chmod go-w %s' % (what, path, stat.S_IMODE(st.st_mode), shlex.quote(str(path)))
     return ''
 
 
@@ -417,7 +418,6 @@ def parse_reload_text(text, root):
     `.frostline/project.yaml` blob and verifies the live file matches byte-for-byte. Relative scripts
     and repository dependencies invoked by that hook run from the caller-owned checkout tree.
     """
-    import shlex
     if not re.search(r'(?m)^reload\s*:', text):
         return None, []
     try:

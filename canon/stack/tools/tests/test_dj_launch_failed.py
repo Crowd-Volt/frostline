@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -48,6 +50,12 @@ class UpResult(unittest.TestCase):
         src = (HERE / 'frostline_commands/up_effects.py').read_text()
         at = src.index("state=host.ERR.launch_failed_state(s)")
         self.assertIn("the session is kept", src[at:at + 900])   # the failing branch sets it before it raises
+
+    def test_a_kept_session_is_named_with_the_line_that_ends_it_and_no_other(self) -> None:
+        from frostline_commands import up_effects
+        named, solo = cast(Any, SimpleNamespace(DEVICE='ada')), cast(Any, SimpleNamespace(DEVICE=None))
+        self.assertEqual((up_effects._on(named), up_effects._down_line(named)), (' on device ada', 'frostline --device ada down'))
+        self.assertEqual((up_effects._on(solo), up_effects._down_line(solo)), ('', 'frostline down'))
 
     def test_the_message_does_not_send_a_member_to_the_daemon_log_they_cannot_open(self):
         def stat_fn(p):

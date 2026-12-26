@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -35,6 +36,7 @@ func (v *Verbs) serveAutopsy(ctx context.Context, c *service.Request) (service.R
 	if human != nil {
 		r.lines = human
 	}
+	reply.before("verdict", "run") // a reader that cuts the answer has what killed the run
 	if deref(args.Run) == "" {
 		v.withThreads(ctx, c, l, reply) // a live device's autopsy carries what `snapshot` captured: its threads
 	}
@@ -72,7 +74,7 @@ func (v *Verbs) withThreads(ctx context.Context, c *service.Request, l *logsCall
 func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name string) (*object, []string, *service.Failure) {
 	run, saved, f := l.runArg(ctx, name)
 	if f != nil {
-		return nil, nil, f.With("next", encode("frostline run list"))
+		return nil, nil, f.WithStep(nextstep.Frostline("run", "list"))
 	}
 	req, f := l.autopsyRequest(ctx, run, saved, name == "")
 	if f != nil {
@@ -134,14 +136,14 @@ func closeAppLog(req *ports.AutopsyRequest) {
 func (l *logsCall) ask(ctx context.Context, engine ports.AutopsyEngine, req *ports.AutopsyRequest) (ports.AutopsyAnswer, *service.Failure) {
 	got, err := engine.Analyze(ctx, req)
 	if err != nil {
-		return ports.AutopsyAnswer{}, fail("device-failed", "the autopsy could not be read: "+firstLine(err.Error())).With("next", encode("frostline doctor"))
+		return ports.AutopsyAnswer{}, fail("device-failed", "the autopsy could not be read: "+firstLine(err.Error())).WithStep(nextstep.Frostline("doctor"))
 	}
 	switch got.Error {
 	case "":
 	case "permission", "not-found":
-		return ports.AutopsyAnswer{}, fail(got.Error, got.Message).With("next", encode("frostline run list"))
+		return ports.AutopsyAnswer{}, fail(got.Error, got.Message).WithStep(nextstep.Frostline("run", "list"))
 	default:
-		return ports.AutopsyAnswer{}, fail("device-failed", "the autopsy tool refused: "+got.Error).With("next", encode("frostline doctor"))
+		return ports.AutopsyAnswer{}, fail("device-failed", "the autopsy tool refused: "+got.Error).WithStep(nextstep.Frostline("doctor"))
 	}
 	return got, nil
 }
@@ -154,7 +156,7 @@ func (l *logsCall) analysis(ctx context.Context, engine ports.AutopsyEngine, req
 	}
 	reply, err := orderedObject(got.Result)
 	if err != nil {
-		return nil, nil, fail("device-failed", "the autopsy tool answered something unreadable").With("next", encode("frostline doctor"))
+		return nil, nil, fail("device-failed", "the autopsy tool answered something unreadable").WithStep(nextstep.Frostline("doctor"))
 	}
 	return reply, got.Human, nil
 }

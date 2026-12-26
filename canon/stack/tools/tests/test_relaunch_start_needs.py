@@ -4,6 +4,7 @@ with a plain build of the same app, may go back: the check reads the start (up_d
 build running now. Every build here has the session's bundle id (`relaunch --app` takes only builds of the session's own app)."""
 
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import frostline_errors as ERR
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent
@@ -21,7 +23,7 @@ BID = "b.app"  # every build below is a build of the session's one app
 class Fail(Exception):
     def __init__(self, code: str, message: str, **kw: object) -> None:
         super().__init__(message)
-        self.code = code
+        self.code, self.kw = code, kw
 
 
 class FakeLaunch:
@@ -58,6 +60,7 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         self.ns: dict[str, Any] = {
             "os": os,
             "json": json,
+            "ERR": ERR,
             "Path": Path,
             "Fail": Fail,
             "APPS": self.store,
@@ -78,6 +81,8 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             "write_session": self.write,
             "prune_staged": lambda *a, **k: [],
             "show_to_tree": lambda *a: None,
+            "_remove_replaced": lambda slot: None,
+            "_app_for_device": lambda *a, **k: None,
         }
         (self.d / "core.json").write_text("{}")
         exec(
@@ -106,6 +111,7 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             "bundle_id": BID,
             "executable": Path(app).stem,
             "embedded_js_bundle": None,
+            "entries": [],
         }
         return slot, "digest", rc, {}
 
@@ -113,10 +119,21 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         for f in fields:
             self.session[f] = cur.get(f)
 
+    def test_the_record_and_the_answer_name_the_new_build(self) -> None:
+        slot, *_ = self.stage(self.app("Plain"))
+        self.session = {
+            "variant": "device",
+            "app": {"dir": str(slot), "bundle_id": BID, "signature": "the old one"},
+        }
+        self.relaunch(self.app("Plain"))
+        empty = hashlib.sha256(b"").hexdigest()  # stage's receipt names no file
+        self.assertEqual(self.session["app"]["signature"], empty)
+        self.assertEqual(self.answer["app"]["signature"], empty)
+
     def relaunch(self, app: Path) -> None:
         a = type("A", (), {"app": str(app)})()
         staged = self.ns["_relaunch_stage_locked"](dict(self.session), a)
-        self.ns["_relaunch_after"](dict(self.session), staged)
+        self.answer = self.ns["_relaunch_after"](dict(self.session), staged)
 
     def test_a_webkit_build_may_give_way_to_a_plain_build_and_back(self) -> None:
         web, plain = self.app("WebHost"), self.app("Plain")
@@ -141,6 +158,9 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         with self.assertRaises(Fail) as refused:
             self.relaunch(web)
         self.assertIn("did not start with (webkit: WebKit)", str(refused.exception))
+        self.assertEqual(
+            ERR.settled(refused.exception.kw)["next"], "frostline status"
+        )  # nothing ends the device
         self.relaunch(
             self.app("Other")
         )  # the start is kept from the first switch, whichever app runs after it

@@ -17,21 +17,23 @@ import (
 
 	"frostline/cli/lookcall"
 	"frostline/cli/lookdiff"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
-const (
-	noScreen    = lookcall.NoScreen
-	saveNext    = "save the baseline with frostline look --out BASELINE.png (add --scale native for every pixel)"
-	compareNext = "frostline help look"
-)
+const noScreen = lookcall.NoScreen
+
+// aBaseline is the next step of a call whose baseline is none: no command, as saving one there could replace a file of the caller's.
+func aBaseline() nextstep.Step {
+	return nextstep.Help("look").Hint("a baseline is the PNG that a look with --out PATH saves; --scale native keeps every pixel")
+}
 
 // Front is what a compare needs from the command that runs it.
 type Front = lookcall.Front
 
 type failure = lookcall.Failure
 
-func usage(next, format string, a ...any) *failure {
+func usage(next nextstep.Step, format string, a ...any) *failure {
 	return lookcall.Usage(next, fmt.Sprintf(format, a...))
 }
 
@@ -110,15 +112,15 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 	screen, err := lookdiff.DecodePNG(data)
 	if err != nil {
 		return result, &failure{Kind: noScreen, Message: fmt.Sprintf("the screen's PNG cannot be compared (%d bytes): %v", len(data), err),
-			Next: "frostline look --out PATH", Code: 125}
+			Next: nextstep.Frostline("look"), Code: 125}
 	}
 	if screen.W != baseline.W || screen.H != baseline.H {
-		return result, usage("rotate the device back, or save a new baseline with frostline look --out",
+		return result, usage(nextstep.Words("turn the device back, or save a new baseline: a look with --out PATH"),
 			"baseline is %dx%d; the screen is %dx%d", baseline.W, baseline.H, screen.W, screen.H)
 	}
 	found := diffPixels(&baseline, screen, masks, scale, asked.tolerance)
 	if found.compared == 0 {
-		return result, usage(compareNext, "the masks cover the whole screen: nothing is left to compare")
+		return result, usage(nextstep.Help("look"), "the masks cover the whole screen: nothing is left to compare")
 	}
 	name := "points"
 	if scale > 1 {
@@ -130,7 +132,7 @@ func compare(ctx context.Context, args schema.RawArgs, front *Front) (result rep
 	if asked.diffOut != "" {
 		// #nosec G306 -- a picture the caller asked for, readable like one `look --out` writes
 		if err := os.WriteFile(asked.diffOut, found.picture(screen), 0o644); err != nil {
-			return result, &failure{Kind: noScreen, Message: "could not write the diff: " + err.Error(), Next: "check the --diff-out path", Code: 125}
+			return result, &failure{Kind: noScreen, Message: "could not write the diff: " + err.Error(), Next: nextstep.Words("check the --diff-out path"), Code: 125}
 		}
 		result.Diff = &asked.diffOut
 	}
@@ -145,15 +147,15 @@ func parse(args schema.RawArgs, home string) (asked request, _ *failure) {
 		err = json.Unmarshal(data, &typed)
 	}
 	if err != nil {
-		return asked, usage(compareNext, "invalid look arguments: %v", err)
+		return asked, usage(nextstep.Help("look"), "invalid look arguments: %v", err)
 	}
 	if typed.Compare == nil {
-		return asked, usage("frostline look --compare BASELINE.png",
+		return asked, usage(nextstep.Help("look").Hint("give --compare the PNG of the baseline"),
 			"--tolerance, --threshold, --mask, --mask-label and --diff-out are options of --compare")
 	}
 	if given := lookcall.OtherReads(&typed); given != "" {
 		given = strings.Replace(given, "--scale", "--scale (the baseline's size picks it)", 1)
-		return asked, usage(compareNext, "look --compare compares the pixels and reads nothing else: leave out %s", given)
+		return asked, usage(nextstep.Help("look"), "look --compare compares the pixels and reads nothing else: leave out %s", given)
 	}
 	for _, own := range options() {
 		if problem := own.read(&asked, &typed, home); problem != nil {
@@ -196,7 +198,7 @@ func readPath(asked *request, typed *schema.LookArgs, home string) *failure {
 		asked.baseline = expand(*typed.Compare, home)
 	}
 	if asked.baseline == "" || asked.baseline == "-" {
-		return usage(saveNext, "--compare needs the path of a baseline PNG")
+		return usage(aBaseline(), "--compare needs the path of a baseline PNG")
 	}
 	return nil
 }
@@ -206,7 +208,7 @@ func readDiffOut(asked *request, typed *schema.LookArgs, home string) *failure {
 		return nil
 	}
 	if asked.diffOut = expand(*typed.DiffOut, home); asked.diffOut == "" || asked.diffOut == "-" {
-		return usage(compareNext, "--diff-out needs a file path")
+		return usage(nextstep.Help("look"), "--diff-out needs a file path")
 	}
 	return nil
 }
@@ -216,7 +218,7 @@ func readTolerance(asked *request, typed *schema.LookArgs, _ string) *failure {
 		return nil
 	}
 	if *typed.Tolerance < 0 || *typed.Tolerance > 255 {
-		return usage(compareNext, "--tolerance is 0 to 255")
+		return usage(nextstep.Help("look"), "--tolerance is 0 to 255")
 	}
 	asked.tolerance = int(*typed.Tolerance)
 	return nil
@@ -227,7 +229,7 @@ func readThreshold(asked *request, typed *schema.LookArgs, _ string) *failure {
 		return nil
 	}
 	if !(*typed.Threshold >= 0 && *typed.Threshold <= 100) {
-		return usage(compareNext, "--threshold is a percentage, 0 to 100")
+		return usage(nextstep.Help("look"), "--threshold is a percentage, 0 to 100")
 	}
 	asked.threshold = *typed.Threshold
 	return nil
@@ -241,7 +243,7 @@ func readMasks(asked *request, typed *schema.LookArgs, _ string) *failure {
 func readMaskLabels(asked *request, typed *schema.LookArgs, _ string) *failure {
 	for _, label := range typed.MaskLabel {
 		if strings.TrimSpace(label) == "" {
-			return usage(compareNext, "--mask-label needs a label")
+			return usage(nextstep.Help("look"), "--mask-label needs a label")
 		}
 	}
 	asked.labels = typed.MaskLabel
@@ -259,24 +261,32 @@ func expand(path, home string) string {
 func readBaseline(path string) (none lookdiff.Image, _ int, _ *failure) {
 	data, err := readBounded(path)
 	if err != nil {
-		return none, 0, usage(saveNext, "cannot read the baseline: %v", err)
+		return none, 0, usage(noBaseline(path, err), "cannot read the baseline: %v", err)
 	}
 	if len(data) > lookdiff.MaxPNGBytes {
-		return none, 0, usage(saveNext, "the baseline cannot be read: it is above %d MiB", lookdiff.MaxPNGBytes>>20)
+		return none, 0, usage(aBaseline(), "the baseline cannot be read: it is above %d MiB", lookdiff.MaxPNGBytes>>20)
 	}
 	w, h, ok := lookdiff.PNGSize(data)
 	if !ok {
-		return none, 0, usage(saveNext, "the baseline cannot be read: %s is not a PNG", path)
+		return none, 0, usage(aBaseline(), "the baseline cannot be read: %s is not a PNG", path)
 	}
 	_, scale, ok := schema.ScreenOf(w, h)
 	if !ok {
-		return none, 0, usage(saveNext, "baseline is %dx%d: no device has a screen of that size, in points or native", w, h)
+		return none, 0, usage(aBaseline(), "baseline is %dx%d: no device has a screen of that size, in points or native", w, h)
 	}
 	image, err := lookdiff.DecodePNG(data)
 	if err != nil {
-		return none, 0, usage(saveNext, "the baseline cannot be read: it must be an 8-bit RGB or RGBA PNG that is not interlaced")
+		return none, 0, usage(aBaseline(), "the baseline cannot be read: it must be an 8-bit RGB or RGBA PNG that is not interlaced")
 	}
 	return *image, scale, nil
+}
+
+// noBaseline is the next step for a baseline that cannot be read: one that is not there is made by a look.
+func noBaseline(path string, err error) nextstep.Step {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nextstep.Frostline("look", "--out", path).Hint("it saves this screen as the baseline; --scale native keeps every pixel")
+	}
+	return aBaseline()
 }
 
 // readBounded reads at most one byte more than a picture may have. The path is the caller's own file on the caller's machine.
@@ -293,13 +303,13 @@ func readBounded(path string) (data []byte, err error) {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	return io.ReadAll(io.LimitReader(file, lookdiff.MaxPNGBytes+1))
+	return io.ReadAll(io.LimitReader(file, int64(lookdiff.MaxPNGBytes)+1))
 }
 
 // diffDestination refuses, before anything is captured, a --diff-out that cannot be written or would replace the baseline.
 func diffDestination(path, baseline string) *failure {
 	refuse := func(why string) *failure {
-		return usage("choose another --diff-out path", "--diff-out %s %s", path, why)
+		return usage(nextstep.Words("choose another --diff-out path"), "--diff-out %s %s", path, why)
 	}
 	info, err := os.Stat(path)
 	switch {
@@ -330,11 +340,11 @@ func percent(part, whole int) float64 { return float64(part*100) / float64(whole
 func write(front *Front, result *report) int {
 	passed := percent(result.Changed, result.Compared) <= result.Threshold
 	code := 0
-	message, next := "", ""
+	message, next := "", nextstep.Said{}
 	if !passed {
 		code = 1
 		message = fmt.Sprintf("%s%% of pixels differ (threshold %s%%)", shownPercent(result), number(result.Threshold))
-		next = failedNext(result)
+		next = failedNext(result).Said(front.Device)
 	}
 	if front.JSON {
 		return writeJSON(front, result, message, next, code)
@@ -347,20 +357,20 @@ func write(front *Front, result *report) int {
 	if result.Diff != nil {
 		message += "; diff: " + *result.Diff
 	}
-	_, _ = fmt.Fprintf(front.Stderr, "✗ %s\n  Next:  %s\n", message, next)
+	_, _ = fmt.Fprintf(front.Stderr, "✗ %s\n%s\n", message, strings.Join(next.Lines(), "\n"))
 	return code
 }
 
-func writeJSON(front *Front, result *report, message, next string, code int) int {
+func writeJSON(front *Front, result *report, message string, next nextstep.Said, code int) int {
 	reply := struct {
 		Compare *report `json:"compare"`
 		Command string  `json:"cmd"`
 		Error   string  `json:"error,omitempty"`
 		Message string  `json:"message,omitempty"`
-		Next    string  `json:"next,omitempty"`
-		Exit    int     `json:"exit,omitempty"`
-		OK      bool    `json:"ok"`
-	}{Compare: result, Command: "look", Message: message, Next: next, Exit: code, OK: code == 0}
+		nextstep.Said
+		Exit int  `json:"exit,omitempty"`
+		OK   bool `json:"ok"`
+	}{Compare: result, Command: "look", Message: message, Said: next, Exit: code, OK: code == 0}
 	if code != 0 {
 		reply.Error = "expectation" // the class of a failed `expect`
 	}
@@ -373,27 +383,17 @@ func writeJSON(front *Front, result *report, message, next string, code int) int
 	return code
 }
 
-func failedNext(result *report) string {
-	save := "frostline look --out " + quoted(result.Baseline)
+// failedNext shows what changed. Saving the new screen over the baseline is the other way on, never the first: the test would pass from then on.
+func failedNext(result *report) nextstep.Step {
+	save := []string{"look", "--out", result.Baseline}
 	if result.Scale == "native" {
-		save += " --scale native"
+		save = append(save, "--scale", "native")
 	}
-	see := "frostline look --compare " + quoted(result.Baseline) + " --diff-out diff.png shows what changed"
+	see, what := nextstep.Frostline("look", "--compare", result.Baseline, "--diff-out", "diff.png"), "it writes a picture of what changed"
 	if result.Diff != nil {
-		see = "open " + *result.Diff
+		see, what = nextstep.Frostline("look"), "see what changed in "+*result.Diff
 	}
-	return see + "; if the new screen is right, save it with " + save
-}
-
-// quoted is a path as a shell word, quoted only when it needs it.
-func quoted(path string) string {
-	plain := func(r rune) bool {
-		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-./+=,:@%", r)
-	}
-	if strings.IndexFunc(path, func(r rune) bool { return !plain(r) }) == -1 {
-		return path
-	}
-	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	return see.Or(nextstep.Frostline(save...)).Hint(what + "; if the new screen is right, the other command saves it as the baseline")
 }
 
 func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }

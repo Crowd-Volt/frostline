@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app fatal error: Fatal error: last words",
+   "summary": "app fatal error: \"Fatal error: last words\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -169,7 +169,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app fatal error: Fatal error: last words",
+  "Autopsy run-001 [abort / app]: app fatal error: \"Fatal error: last words\"",
   "  Anomalies 2 total (2 shown): enosys_syscall=2",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:40006, stderr.log:4, stderr.log:40005]",

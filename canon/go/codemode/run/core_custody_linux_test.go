@@ -16,7 +16,7 @@ import (
 func bkCustodyRefusal() runjson.Object {
 	return runjson.Object{"ok": false, "error": "permission", "refused_by": "custody",
 		"message": "device a-sessb belongs to agent session sessb and this run is agent session sessa's: a Code Mode run acts only on its own session's devices",
-		"next":    `use d for your own device, or d.on("NAME") with a device no other agent session owns`}
+		"hint":    `use d for your own device, or d.on("NAME") with a device no other agent session owns`}
 }
 
 // bkCustodyCall is d.on("a-sessb").PATH() from a run on a-sessa, every verb answered with reply.
@@ -42,7 +42,7 @@ func TestBkStatusAndDownShowTheCoresWords(t *testing.T) {
 		if got["ok"] != false || got["error"] != "permission" || got["refused_by"] != "custody" {
 			t.Fatalf("%s: %s", path, runjson.Encode(got))
 		}
-		if got["message"] != bkCustodyRefusal()["message"] || !strings.Contains(runjson.Text(got["next"]), "d.on") {
+		if got["message"] != bkCustodyRefusal()["message"] || !strings.Contains(runjson.Text(got["hint"]), "d.on") {
 			t.Fatalf("%s: %s", path, runjson.Encode(got))
 		}
 	}

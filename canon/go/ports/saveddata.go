@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"frostline/domain/appdata"
+	"frostline/domain/nextstep"
 )
 
 // StoreRef names one app's saved data: the data key of a device ("default", "@account", "@account@device") and the bundle id.
@@ -12,8 +13,9 @@ type StoreRef struct{ Key, Bundle string }
 // SavedError is a refusal of the saved data's own: Kind is the class of the CLI's error (usage, busy, not-found, full, internal),
 // Bytes and Limit say what a clone found when it was too big for its limit.
 type SavedError struct {
-	Kind, Message, Next string
-	Bytes, Limit        int64
+	Kind, Message string
+	Step          nextstep.Step
+	Bytes, Limit  int64
 }
 
 func (e *SavedError) Error() string { return e.Message }

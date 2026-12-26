@@ -100,7 +100,7 @@ func TestAutopsyAsksTheKitAboutTheRunTheCoreResolved(t *testing.T) {
 		t.Errorf("a named run asked for the forwards: %q", got.ForwardDir)
 	}
 	// the answer keeps the engine's key order
-	if _, text := serveAutopsy(t, openWorld(w), engine, `{"run":"r-live"}`, wire.OutputJSON); !strings.HasPrefix(text, `{"ok":true,"cmd":"autopsy","schema_version":1,"run":`) {
+	if _, text := serveAutopsy(t, openWorld(w), engine, `{"run":"r-live"}`, wire.OutputJSON); !strings.HasPrefix(text, `{"ok":true,"cmd":"autopsy","schema_version":1,"verdict":`) {
 		t.Errorf("answer %s", text)
 	}
 }

@@ -122,7 +122,7 @@ class UpRefusal(unittest.TestCase):
         for key, value in values.items():
             stack.enter_context(patch.object(F, key, value))
         stop_path = str(root / '.trace-1-bb.stop')
-        rc = dict(bundle_id='test.inert', executable='Inert', app_name='Inert.app', version=None, embedded_js_bundle=False)
+        rc = dict(bundle_id='test.inert', executable='Inert', app_name='Inert.app', version=None, embedded_js_bundle=False, entries=[])
         for name, result in (('_ls_prep_wait', None), ('readahead_start', stop_path), ('read_session', None), ('live_sessions', []),
                              ('preflight', 60), ('capacity_check', None), ('_launch_secrets', (None, None)),
                              ('stage_app', (root / 'staged', 'digest', rc)), ('metal_refused', None), ('prune_staged', []), ('_bg_processes', []),
@@ -161,6 +161,19 @@ class UpRefusal(unittest.TestCase):
             up_effects.execute(args, F.CommandHost(vars(F)))
             popen.assert_called()
             self.assertFalse(Path(stop_path + '.abort').exists())   # the core's stop (hostfacts traceAbort) owns it now
+
+    def test_only_a_phone_shares_the_machines_lock(self) -> None:
+        """a start without a device holds it alone until its down: the kit's own quiet starts neither wait for it nor hold it up"""
+        for device, shares in (('d1', 1), (F.BG_DEVICE, 0), (F.LS_DEVICE, 0)):
+            with self.subTest(device=device), tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+                args, _stop, popen, _write = self._spawn_harness(stack, Path(td), 'ok')
+                popen.return_value = types.SimpleNamespace(pid=4242, poll=lambda: None)
+                stack.enter_context(patch.object(F, 'DEVICE', device))
+                stack.enter_context(patch.object(F, 'HOST_LOCK', Path(td) / 'host.lock'))
+                asked = stack.enter_context(patch.object(up_effects, 'share_the_box', return_value=0.0))
+                up_effects.execute(args, F.CommandHost(vars(F)))
+                popen.assert_called()
+                self.assertEqual(asked.call_count, shares)
 
     def test_each_trace_has_its_own_stop_path(self):
         # review of #1180: the path used only the launch pid, so a later invocation in the same process (or after pid reuse)

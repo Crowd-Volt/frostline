@@ -128,8 +128,8 @@ func (j *Journal) line(tool any, monotonic float64, started time.Time, wallMS fl
 	entry.SetInt("result_bytes", int64(resultBytes))
 	entry.SetInt("images", int64(len(result.images)))
 	setErrorClass(entry, record)
-	next := record.Get("next").JSON(codemode.JSONStyle{})
-	entry.SetBool("next", record.Truthy("next") && (strings.HasPrefix(next, `"`) || strings.HasPrefix(next, "{")))
+	next := record.Get("next").JSON(codemode.JSONStyle{}) // whether the answer names a way on: a command, or words for a person
+	entry.SetBool("next", record.Truthy("next") && (strings.HasPrefix(next, `"`) || strings.HasPrefix(next, "{")) || record.Truthy("hint"))
 	entry.SetString("caller", "mcp")
 	var session *string
 	if record.Get("session").JSON(codemode.JSONStyle{}) != "null" && strings.HasPrefix(record.Get("session").JSON(codemode.JSONStyle{}), `"`) {

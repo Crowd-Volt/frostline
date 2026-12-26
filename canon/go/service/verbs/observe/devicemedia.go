@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -62,7 +63,7 @@ func mediaType(head []byte) string {
 // they are refused. Nothing is written before every file passes.
 func mediaFiles(c *service.Request, named int) ([]ports.MediaFile, *service.Failure) {
 	usage := func(message string) *service.Failure {
-		return fail("usage", message).With("next", encode("frostline help media"))
+		return fail("usage", message).WithStep(nextstep.Frostline("help", "media"))
 	}
 	opened := make([]*os.File, 0, 1+len(c.Inputs))
 	if c.InputFile != nil {
@@ -118,7 +119,7 @@ func (v *Verbs) media(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	if args.Change == nil || *args.Change != "add" {
 		return r.failed(fail("usage", "device media takes add and the files: device media add beach.jpg people.vcf").
-			With("next", encode("frostline help media"))), nil
+			WithStep(nextstep.Frostline("help", "media"))), nil
 	}
 	files, f := mediaFiles(c, len(args.Files))
 	if f != nil {
@@ -139,17 +140,17 @@ func (v *Verbs) media(ctx context.Context, c *service.Request) (service.Reply, e
 	case "done":
 	case "no-helper":
 		return r.failed(fail("unsupported", "This device's launch hosts no photo library or contacts to add to.").
-			With("next", encode(oldKitNext))), nil
+			WithStep(oldKitNext)), nil
 	case "no-privacy-service":
 		return r.failed(fail("unsupported", "This device's launch hosts no privacy service (tccd), so its photo library and contacts "+
 			"take no files; nothing was added.").
-			With("next", encode("frostline down, then frostline up APP --variant services   (hosts the device's services, tccd among them)"))), nil
+			WithStep(nextstep.StartAgain("with --variant services: it hosts the device's services, tccd among them"))), nil
 	case "partial":
 		return r.failed(fail("device-failed", "The device took only some of the files"+counts+".").
-			With("next", encode("frostline logs   (frostline-mediaimport lines say why)"))), nil
+			WithStep(nextstep.Frostline("logs", "--grep", "frostline-mediaimport").Hint("the lines say why"))), nil
 	default:
 		return r.failed(fail("device-failed", "The device did not take the files (outcome "+strconv.Quote(state.Outcome)+")"+counts+".").
-			With("next", encode("frostline logs   (frostline-mediaimport lines say why)"))), nil
+			WithStep(nextstep.Frostline("logs", "--grep", "frostline-mediaimport").Hint("the lines say why"))), nil
 	}
 	if err := device.Check(ctx); err != nil {
 		return r.failed(readFailure(err)), nil
@@ -164,24 +165,24 @@ func (v *Verbs) media(ctx context.Context, c *service.Request) (service.Reply, e
 func mediaFailure(ctx context.Context, err error) *service.Failure {
 	if ctx.Err() != nil {
 		return fail("timeout", "The call was cut off before the device answered; some files may already be in its library.").
-			With("next", encode("frostline look   (before adding them again)"))
+			WithStep(nextstep.Frostline("look").Hint("see what came before you add them again"))
 	}
 	switch {
 	case errors.Is(err, ports.ErrMediaBusy):
 		return fail("busy", "Other media adds of yours, or files an app in one of your devices still holds, take as many bytes as the core allows; nothing was written.").
-			With("next", encode("run it again when the other adds end; if it stays busy, take down the device whose app holds them"))
+			WithStep(nextstep.Words("run it again when the other adds end; if it stays busy, an app in one of your devices holds the files"))
 	case errors.Is(err, ports.ErrMediaNoRoom):
 		return fail("full", "The device has no room for the files and their import; nothing was written ("+innermost(err)+").").
-			With("next", encode("add fewer or smaller files, or take the device down and up"))
+			WithStep(nextstep.Words("add fewer or smaller files, or take the device down and up"))
 	case errors.Is(err, ports.ErrMediaInboxHeld):
 		return fail("device-failed", "An app in the device holds the media inbox, so nothing was written ("+innermost(err)+").").
-			With("next", encode("frostline relaunch   (or take the device down and up)"))
+			WithStep(nextstep.Frostline("relaunch").Hint("or take the device down and up"))
 	}
 	var read *ports.ReadError
 	if errors.As(err, &read) && read.Kind == ports.ReadTimedOut {
 		return fail("device-failed", "The device's import helper did not answer in "+strconv.Itoa(int(mediaWait/time.Second))+
 			" s; some files may already be in its library.").
-			With("next", encode("frostline logs   (frostline-mediaimport lines say whether the helper ran; "+oldKitNext+")"))
+			WithStep(nextstep.Frostline("logs", "--grep", "frostline-mediaimport").Hint("the lines say whether the helper ran").Or(oldKitNext))
 	}
 	if read != nil && read.Kind == ports.ReadFailed && read.Cause != nil {
 		return fail("device-failed", "The files could not be written in the device's frames folder: "+read.Cause.Error()+".")

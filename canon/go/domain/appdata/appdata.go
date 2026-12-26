@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"frostline/domain/nextstep"
 )
 
 // Store is one app's saved data on one data key, as its record says. Key is "default" or a device's name on a box with no
@@ -150,9 +152,9 @@ var DefaultQuota = Quota{Count: 16, MiB: 8192} //nolint:gochecknoglobals // a co
 
 // Listing is the answer to `snapshot list` and the one `snapshot rm` ends with (which adds what it removed).
 type Listing struct {
-	Action    string      `json:"action"`
-	Removed   string      `json:"removed,omitempty"`
-	Next      string      `json:"next"`
+	Action  string `json:"action"`
+	Removed string `json:"removed,omitempty"`
+	nextstep.Said
 	Snapshots []Snapshot  `json:"snapshots"`
 	Quota     ListedQuota `json:"quota"`
 	Bytes     int64       `json:"bytes"`
@@ -174,14 +176,14 @@ func List(rows []Snapshot, q Quota) Listing {
 	for i := range rows {
 		used += rows[i].Bytes
 	}
-	next := "frostline state save NAME --app APP   (after frostline down)"
+	next := nextstep.Help("state save").Hint("save keeps an app's data under a name, once its device is down")
 	if len(rows) > 0 {
-		next = "frostline state rm NAME   (frees one)"
+		next = nextstep.Words("`state rm` with a name removes that snapshot")
 	}
 	if rows == nil {
 		rows = []Snapshot{}
 	}
-	return Listing{OK: true, Action: "list", Snapshots: rows, Count: len(rows), Bytes: used, Next: next,
+	return Listing{OK: true, Action: "list", Snapshots: rows, Count: len(rows), Bytes: used, Said: next.Said(""),
 		Quota: ListedQuota{MaxCount: q.Count, MaxMiB: q.MiB, UsedCount: len(rows), UsedMiB: round1(float64(used) / (1 << 20))}}
 }
 
@@ -192,7 +194,13 @@ func round1(x float64) float64 {
 
 // Refusal is a refusal of a snapshot call: the class of the CLI's error, its words and the next step.
 type Refusal struct {
-	Class, Message, Next string
+	Class, Message string
+	Step           nextstep.Step
+}
+
+// Held is the way on for a member whose snapshots leave no room for another one.
+func Held() nextstep.Step {
+	return nextstep.Frostline("state", "list").Hint("the list is what you hold; `state rm` removes a snapshot you no longer need")
 }
 
 // Decision is what a save is allowed: whether it replaces a snapshot, and how many bytes of the quota are left for the clone.
@@ -204,7 +212,7 @@ type Decision struct {
 
 // Save is a snapshot save's decision under the quota: an existing name needs force, and the others may not already hold the
 // count or the bytes.
-func Save(rows []Snapshot, name, app string, force bool, q Quota) Decision {
+func Save(rows []Snapshot, name string, force bool, q Quota) Decision {
 	exists := false
 	var others []Snapshot
 	for i := range rows {
@@ -216,7 +224,7 @@ func Save(rows []Snapshot, name, app string, force bool, q Quota) Decision {
 	}
 	if exists && !force {
 		return Decision{Refusal: &Refusal{"usage", "snapshot " + name + " already exists",
-			fmt.Sprintf("frostline state save %s --app %s --replace   (replaces it), or frostline state rm %s", name, app, name)}}
+			nextstep.Frostline("state", "list").Hint("save under a name that is not in the list, or add --replace to put this data in place of the old")}}
 	}
 	var held int64
 	for i := range others {
@@ -225,7 +233,7 @@ func Save(rows []Snapshot, name, app string, force bool, q Quota) Decision {
 	left := int64(q.MiB)<<20 - held
 	if len(others) >= q.Count || left <= 0 {
 		return Decision{Refusal: &Refusal{"full", fmt.Sprintf("you hold %d snapshots (%.0f MiB): the quota is %d snapshots and %d MiB of saved data",
-			len(others), float64(held)/(1<<20), q.Count, q.MiB), "frostline state list   (what you hold), then frostline state rm NAME"}}
+			len(others), float64(held)/(1<<20), q.Count, q.MiB), Held()}}
 	}
 	return Decision{Left: left, Replace: exists}
 }

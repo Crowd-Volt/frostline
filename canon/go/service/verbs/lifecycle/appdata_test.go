@@ -237,7 +237,7 @@ func TestDoctorNamesTheLeftoverProcesses(t *testing.T) {
 	checks, _ := obj["checks"].([]any)
 	for _, check := range checks {
 		row, _ := check.(map[string]any)
-		found = found || row["name"] == "leftover processes" && row["status"] == "warn" && strings.Contains(fmt.Sprint(row["fix"]), "kill")
+		found = found || row["name"] == "leftover processes" && row["status"] == "warn" && strings.HasSuffix(fmt.Sprint(row["fix"]), "by its exact PID (3, 7, 8)")
 	}
 	if !found {
 		t.Fatalf("no leftover row in %v", obj["checks"])
@@ -370,6 +370,27 @@ func TestDoctorShowsThePoolAndTheReleaseTogether(t *testing.T) {
 				t.Fatalf("rows %v: %v", rows, obj)
 			}
 		})
+	}
+}
+
+// doctor says that the last install did not finish, and what finishes it; an install that came to its end adds no row.
+func TestDoctorSaysThatTheLastInstallDidNotFinish(t *testing.T) {
+	t.Parallel()
+	for _, said := range []string{"the last install of a kit did not finish", ""} {
+		reads := readsWith(&recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}})
+		reads.CutInstall = func() (string, string) { return said, "run it again" }
+		var out statusOut
+		if _, err := (&Doctor{Reads: reads}).Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+			t.Fatal(err)
+		}
+		obj := jsonOut(t, &out)
+		row := doctorRow(obj, "last install")
+		if said == "" && (row != nil || obj["status"] != "ok") {
+			t.Fatalf("an install that came to its end: %v %v", row, obj["status"])
+		}
+		if said != "" && (row == nil || row["status"] != "warn" || row["saw"] != said || row["fix"] != "run it again" || obj["status"] != "warn") {
+			t.Fatalf("one that was cut off: %v %v", row, obj["status"])
+		}
 	}
 }
 

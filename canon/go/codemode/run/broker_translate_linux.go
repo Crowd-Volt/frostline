@@ -4,6 +4,7 @@ package run
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
+	"frostline/domain/lifecycle"
 )
 
 // argKeys are the options each hand-translated op takes (frostline_run.ARG_KEYS): the guest is untrusted.
@@ -44,7 +46,6 @@ func boolKey(key string) bool {
 }
 
 var (
-	nameRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	keyNameRE = regexp.MustCompile(`^[A-Za-z0-9_+.-]{1,40}$`)
 	schemeRE  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 	refRE     = regexp.MustCompile(`^@?e([1-9][0-9]{0,3})(?:~[sg]([1-9][0-9]{0,15}))?$`)
@@ -698,18 +699,32 @@ func translateLook(args map[string]any) ([]string, string, string, error) {
 	return argv, target, "look", nil
 }
 
+// refuseAppPath answers an app that is no name. For a path it says the two steps that open it, ready to be used.
+func refuseAppPath(app string) error {
+	const starts = "up starts an added app by its name (d.app.list() has them)"
+	name := strings.TrimSuffix(path.Base(app), ".app")
+	if !strings.HasSuffix(app, ".app") || strings.HasPrefix(app, "-") || !printable(app) || lifecycle.AppNameError(name) != "" {
+		return refuse(starts)
+	}
+	return refuse("up takes the name of an added app, not a path. Add the build first, in a shell: frostline app add %s   then d.up({app: %q})", lifecycle.ShellQuote(app), name)
+}
+
+const maxAppName = 129
+
 func translateUp(args map[string]any) ([]string, string, string, error) {
-	app, err := text(args["app"], "app", 129, true)
+	if given, _ := args["app"].(string); len(given) > maxAppName && strings.Contains(given, "/") { // no command here: one that is cut is worse than none
+		return nil, "", "", refuse("up takes the name of an added app, not a path: add the build first (frostline app add, in a shell), then start it by its name")
+	}
+	app, err := text(args["app"], "app", maxAppName, true)
 	if err != nil {
 		return nil, "", "", err
 	}
-	names := strings.Split(app, "/")
-	bad := len(names) > 2
-	for _, name := range names {
-		bad = bad || !nameRE.MatchString(name)
+	if !strings.Contains(app, "/") { // Demo.app is Demo: with the ending the word would be the folder of that name here, which no script brings along
+		app = strings.TrimSuffix(app, ".app")
 	}
-	if bad {
-		return nil, "", "", refuse("up needs an added app alias or member/alias")
+	// the names that `app add` gives, "My App" too; build/Demo.app is a path, not a member's app
+	if lifecycle.AppNameError(app) != "" || !printable(app) || strings.HasSuffix(app, ".app") {
+		return nil, "", "", refuseAppPath(app)
 	}
 	argv := []string{"up"}
 	if has(args, "minutes") {

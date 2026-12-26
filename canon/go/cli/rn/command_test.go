@@ -25,7 +25,7 @@ func TestParseWordsTakesOptionsAnywhereAndBothForms(t *testing.T) {
 			t.Errorf("%v: %v", bad, err)
 		}
 	}
-	if _, _, err = (&verbFlags{values: map[string][]string{"--port": {"70000"}}}).number("--port", 1, 65535); !errors.Is(err, ErrUsage) {
+	if _, _, err = (&verbFlags{values: map[string][]string{"--port": {"70000"}}}).number("--port", 65535); !errors.Is(err, ErrUsage) {
 		t.Errorf("a port above 65535: %v", err)
 	}
 }

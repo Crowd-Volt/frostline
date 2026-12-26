@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "Dé mo crashed with sigsegv at symé (Ünï).",
+   "summary": "\"Dé\\u2028mo\" crashed with sigsegv at \"symé\" (\"Ünï\").",
    "signal": {
     "number": 11,
     "name": "sigsegv",
@@ -124,9 +124,9 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [crash / app]: Dé mo crashed with sigsegv at symé (Ünï).",
-  "  Death     signal=sigsegv exit_code=139 process=Dé mo",
-  "  #0        symé (ips)",
+  "Autopsy run-001 [crash / app]: \"Dé\\u2028mo\" crashed with sigsegv at \"symé\" (\"Ünï\").",
+  "  Death     signal=sigsegv exit_code=139 process=\"Dé\\u2028mo\"",
+  "  #0        \"symé\" (ips)",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [u.ips:1, u.ips:1]",

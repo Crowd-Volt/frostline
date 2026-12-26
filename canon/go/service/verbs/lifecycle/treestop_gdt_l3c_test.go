@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -73,11 +72,11 @@ func TestTheTreesTimeoutAnswerNamesTheLabCommandAndNotFrostlineDown(t *testing.T
 	h.exitGone = false
 	out := h.down().treeStop(t.Context(), gdtL3cCaller(), "/tree/stack/runs", "", 1)
 	next, _ := out["next"].(string)
-	if !strings.HasPrefix(next, "stack/tools/lab_down.sh --timeout 120 ") || strings.Contains(next, "frostline ") {
+	if next != "stack/tools/lab_down.sh --timeout 120" {
 		t.Fatalf("the lab route's timeout answer says %q", next)
 	}
 	long := h.down().treeStop(t.Context(), gdtL3cCaller(), "/tree/stack/runs", "", 100)
-	if next, _ := long["next"].(string); !strings.HasPrefix(next, "stack/tools/lab_down.sh --timeout 200 ") {
+	if next, _ := long["next"].(string); next != "stack/tools/lab_down.sh --timeout 200" {
 		t.Fatalf("twice a long call's time: %q", next)
 	}
 }
@@ -88,7 +87,7 @@ func TestTheTreesBusyAnswerNamesTheLabCommandAndNotFrostlineDown(t *testing.T) {
 	h.claimErr = ports.ErrClaimBusy
 	out := h.down().treeStop(t.Context(), gdtL3cCaller(), "/tree/stack/runs", "s1", 10)
 	next, _ := out["next"].(string)
-	if out["error"] != "busy" || !strings.HasPrefix(next, "stack/tools/lab_down.sh --timeout 120 ") {
+	if out["error"] != "busy" || next != "stack/tools/lab_down.sh --timeout 120" {
 		t.Fatalf("the lab route's busy answer: %v", out)
 	}
 }
@@ -100,7 +99,7 @@ func TestADevicesTimeoutAnswerStillNamesFrostlineCommands(t *testing.T) {
 	_, err := h.down().one(t.Context(), &service.Request{Caller: service.Caller{Principal: gdtL3cCaller()}}, "d1",
 		lifecycle.DownAsk{Session: "s1"}, downOpts{timeout: 1, wait: true}, time.Now())
 	var f *service.Failure
-	if !errors.As(err, &f) || !strings.Contains(f.Next, "frostline --device d1 wait --for device-gone") {
+	if !errors.As(err, &f) || f.For("d1").Next != "frostline --device d1 wait --for device-gone --timeout 120" {
 		t.Fatalf("next of %v", err)
 	}
 }

@@ -33,7 +33,9 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/domain/principal"
+	"frostline/internal/lastwords"
 	"frostline/internal/sampler"
+	"frostline/private"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
@@ -58,11 +60,11 @@ func main() {
 		os.Exit(2)
 	}
 	if err := workspace.ProtectProcess(); err != nil {
-		fmt.Fprintln(os.Stderr, "frostline-core:", err)
+		lastwords.Leave(os.Stderr, err)
 		os.Exit(1)
 	}
 	if err := serve(os.Args[2:]); err != nil {
-		fmt.Fprintln(os.Stderr, "frostline-core:", err)
+		lastwords.Leave(os.Stderr, err)
 		os.Exit(1)
 	}
 }
@@ -134,7 +136,7 @@ func serve(args []string) error {
 		return errors.New("serve: the kit and the state folder are named by --home and --state (or FROSTLINE_HOME and FROSTLINE_STATE)")
 	}
 	*state = filepath.Clean(*state) // a configured state folder may end in a slash (REVIEW-1605 N11)
-	// The installer holds the core for a kit switch with this root-owned lock (install.sh CORE_HOLD_SH), as do the units:
+	// The installer holds the core for a kit switch with this lock (install.sh CORE_HOLD_SH), as do the units:
 	// a start by any route ends here, before the socket or the kit is used.
 	if err := workspace.Switching(SwitchLock); err != nil {
 		return err
@@ -178,6 +180,8 @@ func serve(args []string) error {
 	bridge.blobs = blobs
 	cfg := service.Config{
 		Admission: local.NewAdmission(uid, account).WithHidden(facts.Facts), Verbs: verbs, Decoders: decoders, AgentSessions: session.AccountBook(),
+		ShellOf:  session.AccountBook().ShellOf,
+		Private:  private.Open(*state),
 		Sessions: &hostfacts.DeviceScope{Book: store}, Reads: newStatusDeps(*home, *state, store),
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: workspace.Notifier(os.Getenv("NOTIFY_SOCKET")),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
@@ -358,6 +362,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 	verbs := &observeverbs.Verbs{
 		Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
 		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid},
+		Refused: hostfacts.RefusedPorts(""),
 		Report:  &hostfacts.ReportFacts{Kit: home, State: state},
 		Autopsy: hostfacts.NewAutopsy(), Threads: pyruntime.Runtime{CLI: bridge.r},
 		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),

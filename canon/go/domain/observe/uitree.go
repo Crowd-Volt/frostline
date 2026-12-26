@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"unicode/utf8"
+
+	"frostline/domain/nextstep"
 )
 
 // What `ui-tree` prints besides the nodes themselves: the short rows (--compact), the readable rows (--text and a terminal),
@@ -110,7 +112,7 @@ func SortCompact(rows []CompactRow) {
 
 // Rows are the readable lines of a tree: the head, the cut words when the read was cut, then up to sixty rows of name, button
 // mark and tap centre, in reading order. A control and its label at one point appear once. Names are made safe for a terminal.
-func Rows(nodes []Node, cutNote, cutNext string) []string {
+func Rows(nodes []Node, cutNote string, cutNext nextstep.Said) []string {
 	sorted := slices.Clone(nodes)
 	sortReadingOrder(sorted, func(n *Node) []float64 { return n.Center })
 	type seen struct {
@@ -147,9 +149,7 @@ func Rows(nodes []Node, cutNote, cutNext string) []string {
 	lines := []string{fmt.Sprintf("%d labelled elements on screen  (tap one: frostline tap \"NAME\"; all: --json)", len(rows))}
 	if cutNote != "" {
 		lines = append(lines, "  "+cutNote)
-		if cutNext != "" {
-			lines = append(lines, "  next: "+cutNext)
-		}
+		lines = append(lines, cutNext.Lines()...)
 	}
 	lines = append(lines, rows[:min(len(rows), 60)]...)
 	if len(rows) > 60 {

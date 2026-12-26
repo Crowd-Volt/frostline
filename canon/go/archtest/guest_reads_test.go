@@ -149,6 +149,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/view/held_linux.go:socketsOf",                               // host: /proc/PID/fd links of the view unit's main process, to see that it holds the listener
 		"cli/agentdevice/run.go:privateDir",                              // host: lstat of the caller's own runtime or --config-out folder, owner and mode checked
 		"cli/agentdevice/run.go:writeConfig",                             // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
+		"cli/team/team.go:processesOf",                                   // host: the owners of the /proc folders, to say how many processes a removal ends
 		"cli/view/view.go:readPrivate",                                   // host: the account's own view token and ready file, O_NOFOLLOW, regular, its own, mode 600
 		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
@@ -167,26 +168,29 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/bundle.go:checkBundleLinks",                   // host: the staged app under the private staging folder
 		"adapters/appstore/bundle.go:readInfo",                           // host: the staged or registered app's Info.plist, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/appstore/target.go:readBuildVersion",                   // host: the staged app's executable, O_NOFOLLOW|O_NONBLOCK, regular, its load commands bounded
-		"adapters/appstore/target.go:runtimeVersion",                     // host: the state's machine.json, the runtime version it was derived for
+		"adapters/appstore/target.go:readMachine",                        // host: the state's machine.json, the runtime versions it was derived for
 		"adapters/appstore/device.go:deviceFiles",                        // host: walks the staged app under the private staging folder, no link followed
 		"adapters/appstore/devicemacho.go:openStaged",                    // host: a file of the staged app, O_NOFOLLOW|O_NONBLOCK, regular (callers bound the read)
 		"adapters/appstore/extract.go:writeEntry",                        // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
 		"adapters/appstore/extract.go:extractZipEntry",                   // host: creates a file of the private staging folder, O_NOFOLLOW
 		"adapters/appstore/extract.go:extractTarEntry",                   // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
 		"adapters/appstore/extract.go:copyEarlier",                       // host: copies a file this unpack wrote into another of the private staging folder, O_NOFOLLOW
+		"adapters/appstore/holdcopy.go:holdOnce",                         // host: a launch's copy of its app, which its device has read-only, O_NOFOLLOW
+		"adapters/appstore/holdcopy.go:holdsReceipt",                     // host: the same, its receipt, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/appstore/install.go:sweepStaging",                      // host: lists the state's own staging folders
 		"adapters/appstore/remove.go:sweepRemoved",                       // host: lists the registry's own folder for what a remove left
 		"adapters/appstore/extract.go:findApp",                           // host: the private staging folder
 		"adapters/appstore/extract.go:innerApp",                          // host: the private staging folder
 		"adapters/appstore/install.go:unpack",                            // host: the private staging folder's input copy, O_EXCL
 		"adapters/appstore/install.go:records",                           // host: the registry's records beside the installed app
-		"adapters/appstore/install.go:lock",                              // host: the registry's install lock, O_NOFOLLOW, owner and mode checked
+		"adapters/appstore/install.go:lockAs",                            // host: the registry's install lock, O_NOFOLLOW, owner and mode checked
 		"adapters/appstore/install.go:installed",                         // host: the registry's added-by record
 		"adapters/appstore/install.go:Kept",                              // host: the registry's source record and installed app
 		"adapters/appstore/install.go:MarkAdded",                         // host: the registry's source record
 		"adapters/appstore/install.go:AddedVia",                          // host: the registry's source record
 		"adapters/appstore/install.go:Sig",                               // host: the staged app's own files
 		"adapters/appstore/samebuild.go:sameTree",                        // host: the registered app and the staged one, compared entry by entry
+		"adapters/appstore/samebuild.go:Signature",                       // host: the registered app's own files
 		"adapters/appstore/samebuild.go:sameBytes",                       // host: one file of each, O_NOFOLLOW|O_NONBLOCK
 		"adapters/appstore/dedupe.go:stagedFiles",                        // host: the staged app's files under the private staging folder
 		"adapters/appstore/dedupe.go:shareSources",                       // host: lists the account's registry folder and pins each app folder, O_NOFOLLOW|O_DIRECTORY, openat2 beneath it
@@ -217,6 +221,8 @@ func hostReadHelper(file, function string) bool {
 		"internal/keyfile/keyfile.go:create",                             // host: a core key in the core's own control directory, O_EXCL|O_NOFOLLOW, 0600
 		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only
+		"internal/lastwords/lastwords.go:Keep",                           // host: the core's own control directory, a temp file (O_EXCL, 0600) put in place by a rename
+		"internal/lastwords/lastwords.go:read",                           // host: the same file, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store
 		"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage",     // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
@@ -262,6 +268,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/suite/run.go:readReport",                                    // host: the report.json a flow call of this suite wrote in the folder it named
 		"cli/callerio/flow_tree.go:copyFlowTree",                         // host: the caller's own flow folder, below an os.Root, no link followed
 		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
+		"cli/callerio/flow_tree.go:localFailurePicture",                  // host: the names of the failure pictures in the caller's own state folder
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
 		"cli/callerio/output_sync.go:syncOutput",                         // host: the folders above the caller's own output directory, to sync them
@@ -280,8 +287,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/legacy.go:readLegacyRecord",                   // host: one of them, opened without following a link, checked a plain file of this account
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
-		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
+		"adapters/hostfacts/run_records_linux.go:readAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readLaunchRecord
+		"adapters/hostfacts/device_numbers_linux.go:pidNames",            // host: /proc/PID/status of a process of the launch unit (its pid is from the unit's cgroup.procs)
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readCheck",                                     // host: the caller's own check file, inside its folders (codemode.Folders)
@@ -293,6 +301,8 @@ func hostReadHelper(file, function string) bool {
 		"session/keeper.go:dropEndedMarks",                               // host: lists the caller's own session store (names only)
 		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
 		"session/proc_linux.go:pidNamespace",                             // host: a numeric /proc path of the caller's own process
+		"session/proc_linux.go:statFields",                               // host: /proc/PID/stat, by number: who started a command, and when
+		"session/proc_linux.go:readProcess",                              // host: a process's /proc/PID/cmdline and fd/0, by number, only compared (is it a shell, does a terminal stand before it)
 		"session/store.go:open",                                          // host: opens a record of the account's own session store (readRecord)
 		"session/store.go:lockFile",                                      // host: a lock in the account's own session store
 		"session/store.go:list",                                          // host: lists the account's own session store and its scopes folder (names only; readIn opens each)
@@ -337,6 +347,9 @@ func hostReadHelper(file, function string) bool {
 		"codemode/run/admission_linux.go:readHolder",                     // host: a run's small holder record in the caller's run state folder
 		"codemode/run/admission_linux.go:writeRecord",                    // host: creates a holder record's temporary file in the run state folder, O_NOFOLLOW 0600, then renames it
 		"codemode/run/broker_generic_linux.go:writtenStamp",              // host: lstat and entry stats of a verb's output in the caller's own area (what the call wrote)
+		"codemode/run/broker_console_linux.go:readConsole",               // host: the log of the account's own bundler, named by its own session, O_NOFOLLOW|O_NONBLOCK, regular, at most 256 KiB of its end
+		"codemode/run/broker_picture_linux.go:writePicture",              // host: creates a picture's file in the session's own area, O_EXCL 0600
+		"codemode/run/broker_picture_linux.go:dropPictures",              // host: lists the session's own pictures folder (names only), to keep the newest
 		"codemode/run/broker_record_linux.go:ownerSpec",                  // host: /proc/self/stat of this process, for the recorder's --owner start time
 		"codemode/run/results_linux.go:AppendJournal",                    // host: the caller's own usage journal, O_APPEND|O_NOFOLLOW 0600
 		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store
@@ -434,7 +447,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stophost.go:refillRequests",                  // host: the names of the pool's refill requests in the core's own agent folder
 		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
 		"adapters/hostfacts/stophost.go:readJSON",                        // host: the background build's pause and build records in the agent folder
-		"adapters/hostfacts/stoptail_linux.go:learnedAll",                // host: the agent folder's services-learned.json (the launch reads it)
 		"adapters/hostfacts/stoptail_linux.go:traceAbort",                // host: a session's first-touch tracer stop file, lstat; its .abort made O_NOFOLLOW
 		"adapters/hostfacts/stoptail_linux.go:readPoolPolicy",            // host: /etc/frostline/pool/warm-pool (nsd binds the folder read-only), lstat-checked with its folder (root's or ours, not writable by others)
 		"adapters/hostfacts/stoptail_linux.go:readEpoch",                 // host: a device's pool-epoch counter in the core's own agent folder
@@ -465,8 +477,12 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/lifecycle_reads_linux.go:readRegistryPlist",  // host: a registry app Info.plist: no link, regular, at most 1 MiB, parsed by observe.ParseAppInfo (ruling 38 bounded parse)
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles
 		"internal/kithome/kithome.go:Dir",                                // host: the installer's recorded prefix, a fixed path
+		"internal/kithome/cutinstall.go:readMark",                        // host: the installer's mark beside the kit
 		"internal/teambox/teambox.go:Is",                                 // host: root's namespace record of this account, a fixed path
 		"adapters/hostfacts/settle_hold_linux.go:SettleHolder",           // host: the lock file a settle watch holds in its device's folder (the Python CLI waits on it)
+		"private/book.go:read",                                           // host: one word or mark in the account's own state folder, O_NOFOLLOW, bounded
+		"private/book.go:list",                                           // host: lists the account's own private folder (names only; read opens each)
+		"private/book.go:syncDir",                                        // host: the account's own private folder, synced only
 		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
 		"cli/rn/proxy_peer.go:CgroupPath",                                // host: the cgroup v2 tree's folder names and inodes, to find a loopback peer socket's cgroup

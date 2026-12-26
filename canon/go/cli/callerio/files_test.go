@@ -221,6 +221,43 @@ func TestPrepareLocalAppLaunchAndRegistryName(t *testing.T) {
 	}
 }
 
+// In an app's own build folder lies its program, which has the app's name: the word is still the app's name. Any other file is
+// refused here, in words that say what to pass.
+func TestAFileOfAnAppsNameIsNotTheApp(t *testing.T) {
+	here := t.TempDir()
+	t.Chdir(here)
+	for _, name := range []string{"Meadow", "Meadow.zip", "build/Meadow"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(here, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(here, name), []byte("program"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ verb, slot string }{{"up", "target"}, {"relaunch", "app"}, {"test flow", "app"}} {
+		args := schema.RawArgs{c.slot: json.RawMessage(`"Meadow"`)}
+		transfer, err := callerio.Prepare(t.Context(), catalog.Parser(c.verb), args, here, true)
+		if err != nil {
+			t.Fatalf("%s: %v", c.verb, err)
+		}
+		if len(transfer.Files) != 0 || string(args[c.slot]) != `"Meadow"` {
+			t.Errorf("%s took the file for the app: %s, %d files", c.verb, args[c.slot], len(transfer.Files))
+		}
+		transfer.Close()
+	}
+	for _, path := range []string{"Meadow.zip", "build/Meadow", "./Meadow"} {
+		raw, _ := json.Marshal(path)
+		_, err := callerio.Prepare(t.Context(), catalog.Parser("up"), schema.RawArgs{"target": raw}, here, true)
+		if err == nil || !strings.HasPrefix(err.Error(), path+" is a file, not an app folder: ") {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+}
+
 // A recording is written on the box and handed over when it ends: a folder the caller could not publish it into is refused
 // before the take starts, in words that say paths are on the machine that runs frostline (S1, eval run 1).
 func TestARecordingFolderThatCannotBeMadeIsRefusedBeforeTheTake(t *testing.T) {

@@ -30,11 +30,12 @@ class FlowLeavesItsDeviceUp(unittest.TestCase):
         src = (HERE / 'frostline_core.py').read_text()
         body = src[src.index('def flow_selection('):src.index('def _cmd_flow_loaded(')]
         self.assertEqual(body.count("raise Fail('unsupported', 'YAML cannot"), 2)
-        self.assertEqual(body.count("next='frostline down "), 2)   # not the kind's default (frostline update)
+        self.assertEqual(body.count('next=_FLOW_AFTER_DOWN'), 2)   # not the kind's default (frostline update)
         for variant, clock in (('screenscale.3', None), (None, '10:05')):
             with self.subTest(variant=variant, clock=clock), self.assertRaises(F.Fail) as exc:
                 F.flow_launch_options({'variant': 'sbtime.09.41'}, variant, clock)
-            self.assertIn('frostline down', exc.exception.extra['next'])
+            self.assertEqual(exc.exception.extra['next'], 'frostline status')   # whose device it is, is not known here: nothing ends it
+            self.assertIn('take it down if you started it', exc.exception.extra['hint'])
 
     def test_left_up(self):
         s = {'id': 'x', 'state': 'ready', 'bound_end': time.time() + 500, 'app': {'display': 'CounterGood'}}
@@ -42,7 +43,8 @@ class FlowLeavesItsDeviceUp(unittest.TestCase):
             o = F.flow_left_up()
         self.assertTrue(o['left_up'])
         self.assertEqual(o['app'], 'CounterGood')
-        self.assertIn('frostline down', o['note'])
+        self.assertIn('needs this device taken down first', o['note'])
+        self.assertNotIn('frostline down', o['note'])   # a command in words, which nobody puts the device in
         for gone in (None, {}, dict(s, state='ended')):
             with mock.patch.object(F, 'read_session', lambda g=gone: g), mock.patch.object(F, 'supervisor_alive', lambda s: True):
                 self.assertIsNone(F.flow_left_up())
@@ -71,10 +73,12 @@ class Deadline(unittest.TestCase):
     def test_a_short_deadline_beside_an_expectation_says_which_option_bounds_the_check(self):
         a = self.p.parse_args(['tap', 'Add one', '--wait', '5', '--expect-visible', 'Count: 1', '--deadline', '3'])
         e = G.Expired('tap', 3.0, True, G.waits_of(a))
-        self.assertIn('--expect-timeout', e.next())
-        self.assertIn('--wait 5', e.next())
-        self.assertIn('--deadline', e.next())
-        self.assertNotIn('--expect-timeout', G.Expired('status', 3.0, True, G.waits_of(self.p.parse_args(['status']))).next())
+        said = e.next().said()
+        self.assertNotIn('next', said)   # the longer time is the caller's to choose
+        self.assertIn('--expect-timeout', said['hint'])
+        self.assertIn('--wait 5', said['hint'])
+        self.assertIn('--deadline', said['hint'])
+        self.assertNotIn('--expect-timeout', G.Expired('status', 3.0, True, G.waits_of(self.p.parse_args(['status']))).next().said()['hint'])
 
     def test_every_public_verb_has_a_deadline(self):
         import frostline_cliux as CU

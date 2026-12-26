@@ -224,8 +224,8 @@ func TestASnapshotIsSavedListedRestoredAndRemoved(t *testing.T) {
 	// a second restore never overwrites saved data
 	_, err = r.data.Restore(t.Context(), &ports.SnapshotRestore{Member: "@bob", Name: "login", Device: "bob-2", Into: into,
 		InUse: func(context.Context) (bool, error) { return false, nil }})
-	if e := savedKind(t, err); e.Kind != "usage" || e.Message != "the target already has saved data" ||
-		!strings.HasPrefix(e.Next, "frostline state clear APP") {
+	if e := savedKind(t, err); e.Kind != "usage" || !strings.HasPrefix(e.Message, "the target already has saved data") ||
+		!strings.Contains(e.Step.Said("").Hint, "`state clear` erases it") || e.Step.Said("").Next != "" {
 		t.Errorf("%+v", e) // the refusal says how to make room, not only that there is none
 	}
 	// a folder the member cannot enter does not keep the name
@@ -260,7 +260,7 @@ func TestASaveNeedsForceToReplaceAndAFailedReplaceKeepsTheOld(t *testing.T) {
 	}
 	r.write(filepath.Join(r.store("@bob", bundle), "home", "Documents", "login.json"), `{"token": "second"}`)
 	_, err := r.save("login", false)
-	if e := savedKind(t, err); e.Kind != "usage" || !strings.Contains(e.Next, "--replace") {
+	if e := savedKind(t, err); e.Kind != "usage" || !strings.Contains(e.Message+e.Step.Said("").Hint, "--replace") || e.Step.Said("").Next != "frostline state list" {
 		t.Fatalf("%+v", e)
 	}
 	snap := filepath.Join(r.state, "appdata-snapshots", "@bob", "login", "home", "Documents", "login.json")
@@ -313,7 +313,7 @@ func TestTheQuotaIsTheMembersOwnAndCountsABytesAsSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := r.save("b", false)
-	if e := savedKind(t, err); e.Kind != "full" || !strings.Contains(e.Message, "quota") || e.Next == "" {
+	if e := savedKind(t, err); e.Kind != "full" || !strings.Contains(e.Message, "quota") || e.Step.IsZero() {
 		t.Fatalf("the bytes: %+v", e)
 	}
 	if got := r.names("@bob"); strings.Join(got, ",") != "a" {
@@ -349,7 +349,7 @@ func TestACloneOverItsLimitSaysHowMuchItNeeds(t *testing.T) {
 	}
 	_, err := r.data.Save(t.Context(), &ports.SnapshotSave{Member: "@bob", Name: "x", App: "Demo", LimitMiB: 1, From: ports.StoreRef{Key: "@bob", Bundle: bundle}})
 	e := savedKind(t, err)
-	if e.Kind != "usage" || e.Bytes < 3<<20 || e.Limit != 1<<20 || !strings.Contains(e.Next, "retry with --limit-mib N (the data is at least") {
+	if e.Kind != "usage" || e.Bytes < 3<<20 || e.Limit != 1<<20 || !strings.Contains(e.Step.Said("").Hint, "a larger --limit-mib: the data is at least") {
 		t.Fatalf("%+v", e)
 	}
 	if got := r.names("@bob"); len(got) != 0 {
@@ -367,7 +367,7 @@ func TestARestoreWaitsForNoLaunchAndNoRunningApp(t *testing.T) {
 	req := func(inUse bool) *ports.SnapshotRestore {
 		return &ports.SnapshotRestore{Member: "@bob", Name: "login", Device: "d2", Into: into, InUse: func(context.Context) (bool, error) { return inUse, nil }}
 	}
-	if _, err := r.data.Restore(t.Context(), req(true)); savedKind(t, err).Message != "the target app data is in use" {
+	if _, err := r.data.Restore(t.Context(), req(true)); !strings.HasPrefix(savedKind(t, err).Message, "the target app data is in use") {
 		t.Errorf("a running app: %v", err)
 	}
 	lock := filepath.Join(r.state, "frostline-agent", "devices", "d2", "LAUNCH.lock")
@@ -380,7 +380,7 @@ func TestARestoreWaitsForNoLaunchAndNoRunningApp(t *testing.T) {
 		t.Fatal(xerr)
 	}
 	_, err = r.data.Restore(t.Context(), req(false))
-	if e := savedKind(t, err); e.Kind != "busy" || e.Message != "the target device is in use" || e.Next != "frostline down" {
+	if e := savedKind(t, err); e.Kind != "busy" || !strings.HasPrefix(e.Message, "the target device is in use") || e.Step.Said("d2").Next != "frostline --device d2 status" {
 		t.Errorf("a launch holds the device: %+v", e)
 	}
 	if err := unix.Flock(fd, unix.LOCK_UN); err != nil {

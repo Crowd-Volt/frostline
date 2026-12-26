@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
@@ -25,7 +27,8 @@ func deref(s *string) string {
 
 func flag(b *bool) bool { return b != nil && *b }
 
-// quote is json.dumps of a string: ASCII only, as the Python CLI writes the labels in its sentences.
+// quote is json.dumps of a string: ASCII only, as the Python CLI writes the labels in its sentences. Never for a word of a command:
+// that is observe.ShellQuote.
 func quote(s string) string {
 	var out bytes.Buffer
 	observe.WritePyString(&out, s)
@@ -97,7 +100,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 		}
 		w.evidence = w.lastAction(ctx)
 		if w.evidence == nil || w.evidence.Before == nil {
-			return nil, fail("expectation", "no pre-action tree is available to check for a new label").With("next", encode("frostline look"))
+			return nil, fail("expectation", "no pre-action tree is available to check for a new label").WithStep(nextstep.Frostline("look"))
 		}
 		missing = "no new visible node labelled"
 	} else if !w.gone {
@@ -188,7 +191,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 			}
 		}
 		if failedOn || builtin != "" || len(hint) != 0 && !slices.Equal(hint, w.watch.CheckedAlert) {
-			alerts, appeared, line, next := w.alertExtra(ctx, nodes, deadline)
+			alerts, appeared, line, step := w.alertExtra(ctx, nodes, deadline)
 			w.watch.CheckedAlert = hint
 			if failedOn || builtin != "" || len(alerts) != 0 {
 				blocker := builtin
@@ -200,10 +203,10 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 					reason = line
 				}
 				out := fail("expectation", fmt.Sprintf("stopped waiting for %s after %.1f s: %s", want, waited, reason)).With("waited_s", encode(py(waited))).With("stopped_early", encode(true)).With("alerts", encode(orEmpty(alerts))).With("appeared", encode(appeared)).With("visible", encode(visible)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
-				if next == "" {
-					next = "frostline look"
+				if step.IsZero() {
+					step = nextstep.Frostline("look")
 				}
-				out.Set("next", encode(next))
+				out.Step = step
 				if blocker != "" {
 					out.Set("failed_on", encode(blocker))
 				}
@@ -265,7 +268,7 @@ func (w *waiter) lastAction(ctx context.Context) *observe.ActionEvidence {
 
 // alertExtra is the alerts on screen for a wait's answer (from one read of every view, else the labelled tree the wait holds), the
 // labels that came while it waited, and the sentence and next step they explain; those are empty when nothing explains the wait.
-func (w *waiter) alertExtra(ctx context.Context, nodes []observe.Node, deadline time.Time) (alerts []observe.Alert, appeared []observe.Appeared, line, next string) {
+func (w *waiter) alertExtra(ctx context.Context, nodes []observe.Node, deadline time.Time) (alerts []observe.Alert, appeared []observe.Appeared, line string, step nextstep.Step) {
 	readCtx, cancel := context.WithDeadline(ctx, deadline.Add(time.Second))
 	defer cancel()
 	if all, err := w.obs.Read(readCtx, true); err == nil {
@@ -282,17 +285,16 @@ func (w *waiter) alertExtra(ctx context.Context, nodes []observe.Node, deadline 
 	}
 	switch {
 	case len(alerts) != 0:
-		next = "frostline look   (read the alert)"
-		if buttons := alerts[len(alerts)-1].Buttons; len(buttons) != 0 {
-			next += ", then frostline tap " + quote(buttons[0]) + " to answer it"
+		step = nextstep.Frostline("look").Hint("read the alert, then answer it: a longer wait cannot help while it is up")
+		if buttons := alerts[len(alerts)-1].Buttons; len(buttons) != 0 && nextstep.IsName(buttons[0]) {
+			step = step.Or(nextstep.Frostline("tap", buttons[0]))
 		}
-		next += "; a longer wait cannot help while it is up"
-		return alerts, appeared, "an alert is on screen: " + observe.AlertLine(alerts), next
+		return alerts, appeared, "an alert is on screen: " + observe.AlertLine(alerts), step
 	case len(errorsOnScreen) != 0:
 		return alerts, appeared, "this came on screen while waiting: " + joinMax(errorsOnScreen, 3, " / "),
-			"frostline look   (read what the app says); a longer wait will not help if that is an error"
+			nextstep.Frostline("look").Hint("read what the app says: a longer wait will not help if that is an error")
 	}
-	return alerts, appeared, "", ""
+	return alerts, appeared, "", step
 }
 
 func joinMax(items []string, limit int, sep string) string {
@@ -367,12 +369,25 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 	return answer
 }
 
+// again is the same wait with other options.
+func (w *waiter) again(options ...string) nextstep.Step {
+	words := containsOption(w.contains)
+	if w.gone {
+		words = append([]string{"--gone"}, words...)
+	}
+	if w.evidence != nil {
+		words = append([]string{"--new"}, words...)
+	}
+	return observe.Asking("wait", w.label, append(words, options...)...)
+}
+
 // notNew is the failure of wait --new whose label is on the screen, when the screen before the last input was not read whole.
 func (w *waiter) notNew() *service.Failure {
-	label := quote(w.label) + containsFlag(w.contains)
+	contains := containsOption(w.contains)
 	return fail("expectation", fmt.Sprintf("cannot say that %s is new: of the screen before the last action, %s", observe.PyRepr(w.label), w.evidence.Unread)).
 		With("new_since", encode(w.evidence.Kind)).With("truncated", encode(true)).
-		With("next", encode(fmt.Sprintf("frostline wait %s   (it is on the screen now); frostline wait %s --new %s takes it for new", label, label, observe.AllowUnread)))
+		WithStep(observe.Asking("wait", w.label, contains...).Hint("it is on the screen now").Or(w.again(observe.AllowUnread)).
+			Hint(observe.AllowUnread + " takes it for new"))
 }
 
 // acceptedUnread is what an answer that a label is gone says when a part of the screen was not read and the caller accepted that.
@@ -383,7 +398,7 @@ func acceptedUnread(cut *observe.TreeCut) string {
 // timedOut is the failure of a wait whose time ran out.
 func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, cut *observe.TreeCut, stall *stalled, echoOnly bool, missing string,
 	visible []string, polls int, deadline time.Time) *service.Failure {
-	alerts, appeared, line, next := w.alertExtra(ctx, nodes, deadline)
+	alerts, appeared, line, step := w.alertExtra(ctx, nodes, deadline)
 	more := newObject()
 	if len(alerts) != 0 || len(appeared) != 0 {
 		more.set("alerts", orEmpty(alerts)).set("appeared", appeared)
@@ -395,7 +410,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 		more.set("truncated", true)
 	}
 	if stall != nil {
-		line, next = w.stallReply(stall, line, next)
+		line, step = w.stallReply(stall, line, step)
 		more.set("read_state", stall.read.State).set("queued_ms", queuedMS(stall.read)).set("waited_ms", int64(math.Round(stall.read.WaitedMS)))
 	}
 	if w.evidence != nil {
@@ -406,7 +421,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if line != "" {
 		suffix = "; " + line
 	}
-	longer := int(math.Max(2*timeout, 10))
+	longer := w.longer()
 	if w.gone {
 		what := observe.PyRepr(w.label) + " is still on screen"
 		if read && len(observe.MatchNodes(nodes, w.label, w.contains)) == 0 {
@@ -414,37 +429,37 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 			if cut != nil {
 				suffix = "; " + cut.Unread() + suffix
 			}
-			if cut != nil && next == "" {
-				next = cut.GoneNext("frostline wait " + quote(w.label) + " --gone" + containsFlag(w.contains))
+			if cut != nil && step.IsZero() {
+				step = cut.GoneStep(w.again)
 			}
 		}
-		if next == "" {
-			next = fmt.Sprintf("frostline wait %s --gone --timeout %d   (longer), or frostline look --out PATH to see why", quote(w.label), longer)
+		if step.IsZero() {
+			step = w.again("--timeout", longer).Or(observe.SeeScreen()).Hint("a longer wait, or a picture of the screen to see why")
 		}
 		out := fail("timeout", fmt.Sprintf("%s after %.1f s%s", what, timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		copyFields(out, more)
-		return out.With("next", encode(next))
+		return out.WithStep(step)
 	}
 	if echoOnly && line == "" {
-		line, next = typedFailure()
+		line, step = typedFailure()
 		more.set("typed_echo_only", true)
 		suffix = "; " + line
 	}
 	var near []string
-	var hintNext string
-	if w.evidence == nil && next == "" {
-		near, hintNext = observe.LabelHints(nodes, w.label, w.contains)
+	var spelled nextstep.Step
+	if w.evidence == nil && step.IsZero() {
+		near, spelled = observe.LabelHints(nodes, w.label, w.contains)
 	}
-	if next == "" && cut != nil {
-		next = cut.SearchNext(quote(w.label))
+	if step.IsZero() && cut != nil {
+		step = cut.SearchStep(w.label)
 	}
-	if next == "" {
-		next = hintNext
+	if step.IsZero() {
+		step = spelled
 	}
-	if next == "" {
-		next = "frostline look"
+	if step.IsZero() {
+		step = nextstep.Frostline("look")
 		if w.evidence == nil {
-			next = fmt.Sprintf("frostline wait %s --contains --timeout %d, or tap --text %s (OCR) if it is drawn but not in the tree", quote(w.label), longer, quote(w.label))
+			step = observe.Asking("wait", w.label, "--contains", "--timeout", longer).Or(tapDrawn(w.label))
 		}
 	}
 	didYouMean := ""
@@ -460,8 +475,11 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if len(near) != 0 {
 		out.Set("near_matches", encode(near))
 	}
-	return out.With("next", encode(next))
+	return out.WithStep(step)
 }
+
+// longer is a longer time for the same wait, in seconds.
+func (w *waiter) longer() string { return strconv.Itoa(int(math.Max(2*w.timeout, 10))) }
 
 func queuedMS(read *ports.ReadError) any {
 	if !read.HasQueued {
@@ -476,29 +494,26 @@ func copyFields(f *service.Failure, from *object) {
 	}
 }
 
-func typedFailure() (line, next string) {
+func typedFailure() (line string, step nextstep.Step) {
 	return "the only match is the text just typed into the input field, which a wait does not count",
-		"frostline look   (what the app shows in answer), then wait for one of those labels"
+		nextstep.Frostline("look").Hint("what the app shows in answer; then wait for one of those labels")
 }
 
 // stallReply is the sentence and next step of a wait that ended with its read still unanswered: the wait did not see the screen, so
 // "no visible node" alone would say the label is missing when the app never answered.
-func (w *waiter) stallReply(stall *stalled, line, next string) (string, string) {
+func (w *waiter) stallReply(stall *stalled, line string, step nextstep.Step) (string, nextstep.Step) {
 	why := stallFailure(stall.read).Message
 	if line != "" {
 		line += "; " + why
 	} else {
 		line = why
 	}
-	flags := ""
-	if w.gone {
-		flags = " --gone"
-	}
 	switch stall.read.State {
 	case "queued", "walking":
-		next = fmt.Sprintf("frostline wait %s%s --timeout %d   (longer: %s); %s", quote(w.label), flags, int(math.Max(2*w.timeout, 10)), why, relaunchAdvice)
+		step = w.again("--timeout", w.longer()).Or(nextstep.Frostline("relaunch")).
+			Hint("a longer wait; if reads keep timing out, relaunch restarts the app and keeps its data")
 	case "blocked":
-		next = "frostline relaunch (restarts the app, keeps its data); the app's main thread has not started two reads in a row"
+		step = observe.StallStep(stall.read.State)
 	}
-	return line, next
+	return line, step
 }

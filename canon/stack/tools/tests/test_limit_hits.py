@@ -118,13 +118,14 @@ class Record(unittest.TestCase):
         o = FRU.show(self.run, s, 'named', {}, 'installed', '/x/frostline')
         self.assertEqual(list(o)[:3], ['ok', 'limits_hit', 'limits_note'])
         self.assertIn('LIMIT HIT metal-drawable-pool', o['limits_note'])
-        self.assertTrue(o['next'].startswith('frostline logs --run agent-1 --native --grep frostline-limit-hit'))
+        self.assertEqual(o['next'].said()['next'], 'frostline logs --run agent-1 --native --grep frostline-limit-hit')
+        self.assertEqual(o['next'].said()['or'], ['frostline logs --run agent-1 --native --tail 40', 'frostline autopsy --run agent-1'])
         (self.app / 'stderr.log').write_text('quiet\n')
         (self.app / 'server.log').unlink()
         (self.run / 'frames-logs' / 'notifyd.stderr').unlink()
         o = FRU.show(self.run, s, 'named', {}, 'installed', '/x/frostline')
         self.assertNotIn('limits_hit', o)
-        self.assertTrue(o['next'].startswith('frostline logs --run agent-1 --native --tail 40'))
+        self.assertEqual(o['next'].said()['next'], 'frostline logs --run agent-1 --native --tail 40')
 
     def test_every_registry_row_renders(self):
         for name in FRU.LIMITS:

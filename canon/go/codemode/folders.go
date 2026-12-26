@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"frostline/domain/nextstep"
 )
 
 // An agent's tools read files of the machine it runs on in two places: execute({file}) reads a check file, and the app tool
@@ -26,10 +28,18 @@ const FolderFlag = "--folder"
 // on the files it sends, not only the session before it.
 const FoldersEnv = "FROSTLINE_AGENT_FOLDERS"
 
-const (
-	maxLinkHops = 40 // links one path may go through (Linux's own limit)
-	folderNext  = "frostline mcp install " + FolderFlag + " DIR   (in your terminal; then restart the agent)"
-)
+const maxLinkHops = 40 // links one path may go through (Linux's own limit)
+
+// personOpens is how another folder gets open. It is a person's step: no agent opens a folder to itself or restarts itself.
+const personOpens = "only a person opens another folder: frostline mcp install " + FolderFlag + " DIR in a terminal, then a restart of the agent"
+
+// next is the way on after a refused path: what the agent can do in the same session first, then what a person can.
+func (f *Folders) next() nextstep.Step {
+	if len(f.roots) == 0 {
+		return nextstep.Words(personOpens)
+	}
+	return nextstep.Words("put it under " + f.roots[0] + " and give that path; " + personOpens)
+}
 
 // DeniedName is a folder or file name no path an agent's tool reads goes through.
 type DeniedName struct{ Name, Kind string }
@@ -87,11 +97,13 @@ type Folders struct {
 	unused      []string // the --folder folders that are none now, each with why (a wiped DerivedData, say)
 }
 
-// FolderRefusal is a path refused: the rule, where the agent may read, and how the person opens another folder. It never
+// FolderRefusal is a path refused: the rule, where the agent may read, and the way on. It never
 // names the path, nor anything outside the folders.
 type FolderRefusal struct {
-	Message, Next string
-	Missing       bool // nothing is there, inside a folder: the one refusal that may say so
+	Message string
+	Step    nextstep.Step
+	Missing bool // nothing is there, inside a folder: the one refusal that may say so
+	Denied  bool // a name in the path is one that no agent reads through (DeniedIn)
 }
 
 func (r *FolderRefusal) Error() string { return r.Message }
@@ -204,8 +216,7 @@ func (f *Folders) rootOf(resolved string) (string, bool) {
 	return "", false
 }
 
-// where is the part of a refusal that says where the agent reads and how the person opens another folder. It names the
-// folders only, never the working folder when it is not one.
+// where is the part of a refusal that says where the agent reads. It names the folders only, never the working folder when it is not one.
 func (f *Folders) where() string {
 	text := "No folder of this machine is open to this agent."
 	if len(f.roots) > 0 {
@@ -217,12 +228,18 @@ func (f *Folders) where() string {
 	if f.workdirNote != "" {
 		text += " The agent's working folder is not one: " + f.workdirNote + "."
 	}
-	return text + " To open a folder to it, run `frostline mcp install " + FolderFlag + " DIR` in your terminal, then restart the agent."
+	return text
 }
 
 // Refuse is a refusal of rule, with where the agent may read.
 func (f *Folders) Refuse(rule string) *FolderRefusal {
-	return &FolderRefusal{Message: rule + ". " + f.where(), Next: folderNext}
+	return &FolderRefusal{Message: rule + ". " + f.where(), Step: f.next()}
+}
+
+// refuseName refuses a path for a name in it (DeniedIn). Such a file is not to be read from another place either, so no step moves it.
+func (f *Folders) refuseName(d DeniedName) *FolderRefusal {
+	return &FolderRefusal{Denied: true, Message: fmt.Sprintf("a path cannot go through a %s (%s)", d.Kind, d.Name) + ". " + f.where(),
+		Step: nextstep.Words("name a file that lies in no such folder and has no such name: these are never read for an agent")}
 }
 
 // Resolve (of nil too: no folder open) checks a path a tool was given (relative to the working folder, or absolute; "" never) and answers it resolved, with
@@ -240,7 +257,7 @@ func (f *Folders) Resolve(given string) (resolved, root string, refusal *FolderR
 	clean := f.Join(given)
 	for _, p := range []string{given, clean} {
 		if d, found := DeniedIn(p, false); found {
-			return "", "", f.Refuse(fmt.Sprintf("a path cannot go through a %s (%s)", d.Kind, d.Name))
+			return "", "", f.refuseName(d)
 		}
 	}
 	resolved, err := filepath.EvalSymlinks(clean)
@@ -258,7 +275,7 @@ func (f *Folders) Resolve(given string) (resolved, root string, refusal *FolderR
 	}
 	if rel, relErr := filepath.Rel(root, resolved); relErr == nil {
 		if d, found := DeniedIn(rel, false); found {
-			return "", "", f.Refuse(fmt.Sprintf("a path cannot go through a %s (%s)", d.Kind, d.Name))
+			return "", "", f.refuseName(d)
 		}
 	}
 	return resolved, root, nil

@@ -75,7 +75,9 @@ def tap_point(args: TapArgs, host: Host) -> Result:
         raise host.Fail(
             "usage",
             "a hold over 10 s is a long press, which the Go core sends: use the installed frostline command",
-            next="frostline tap X Y --hold-ms 20000",
+            next=host.ERR.Step(
+                "tap", x, y, "--hold-ms", hold, hint="through the installed command"
+            ),
         )
     number, reply = host.send_plan(session, host.plan_tap(dx, dy, hold))
     state = reply.get("status")

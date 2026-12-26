@@ -224,7 +224,7 @@ runs:
           const marker = `<!-- frostline-action:${process.env.FL_JOB} -->`;
           const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
           // the recorded flow's name is untrusted: shown as typed, the same rule as md.sh's md_text
-          const mdText = (t) => t.replace(/[\r\n\t]/g, ' ').replace(/[!-\/:-?[-`{-~]/g, '\\$&').replace(/@/g, '@&#8203;');
+          const mdText = (t) => t.replace(/[\r\n\t]/g, ' ').replace(/[!-\/:-?[-`{-~]/g, '\\$&').replace(/@|\\#|gh\\-(?=\d)/gi, '$&&#8203;').replace(/\\\$/g, '&#8203;$&&#8203;');
           const links = [];
           if (process.env.FL_REVIEW_URL) links.push(`[Review the states](${process.env.FL_REVIEW_URL.replace(/\/$/, '')}/gh/${context.runId}/${process.env.GITHUB_RUN_ATTEMPT})`);
           if (process.env.FL_RECORDING_URL) links.push(`[▶ Recording${process.env.FL_RECORDED ? ` of ${mdText(process.env.FL_RECORDED)}` : ''}](${process.env.FL_RECORDING_URL})`);

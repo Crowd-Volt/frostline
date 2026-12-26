@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -34,8 +35,6 @@ const (
 	// clipboardExpiry is how long after it is sent the observer still runs a clipboard command: a second inside toolWait, so a
 	// read or a set the caller has given up on is dropped, never applied or answered after the caller was told it failed.
 	clipboardExpiry = toolWait - time.Second
-
-	oldKitNext = "frostline version   (a kit older than this command: update it)"
 )
 
 // DeviceToolNatives are `device clipboard`, `device shake`, `device motion`, `device camera`, `device bluetooth`, `device push`, `device privacy`, `device media`, `device home`, `device foreground`,
@@ -96,7 +95,7 @@ func clipboardText(set string, stdin io.Reader) (string, *service.Failure) {
 	}
 	if len(text) > clipboardSetMax || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return "", fail("usage", "--set takes at most "+strconv.Itoa(clipboardSetMax)+" bytes of UTF-8 text").
-			With("next", encode("frostline help device clipboard"))
+			WithStep(nextstep.Help("device clipboard"))
 	}
 	return text, nil
 }
@@ -199,7 +198,7 @@ func (v *Verbs) askObserverBy(ctx context.Context, c *service.Request, r *run, n
 		Ran    bool   `json:"ran"`
 	}
 	if json.Unmarshal(reply, &status) != nil || json.Unmarshal(reply, into) != nil {
-		return r.failed(fail("unsupported", "The app's observer did not answer "+name+".").With("next", encode(oldKitNext))), true
+		return r.failed(fail("unsupported", "The app's observer did not answer "+name+".").WithStep(oldKitNext)), true
 	}
 	switch status.Status {
 	case "ok":
@@ -208,14 +207,14 @@ func (v *Verbs) askObserverBy(ctx context.Context, c *service.Request, r *run, n
 	case "expired": // the main thread was busy past the deadline; the answer carries no text
 		if status.Ran {
 			return r.failed(fail("timeout", "The app's main thread finished "+name+" after its deadline, so its answer was dropped; it may "+
-				"have taken effect.").With("next", encode("frostline wait --still   (then try again)"))), true
+				"have taken effect.").WithStep(tryStill)), true
 		}
 		return r.failed(fail("timeout", "The app's main thread took "+name+" after its deadline; nothing was done.").
-			With("next", encode("frostline wait --still   (then try again)"))), true
+			WithStep(tryStill)), true
 	case "length-mismatch":
 		return r.failed(fail("device-failed", "The app's observer received the text cut short; nothing was put on the clipboard.")), true
 	default:
-		return r.failed(fail("unsupported", "The app's observer did not run "+name+".").With("next", encode(oldKitNext))), true
+		return r.failed(fail("unsupported", "The app's observer did not run "+name+".").WithStep(oldKitNext)), true
 	}
 	if err := device.Check(ctx); err != nil {
 		return r.failed(readFailure(err)), true
@@ -236,7 +235,7 @@ func expiringFailure(err error, name string, expiring bool) *service.Failure {
 	} else {
 		f.Message = "The app's main thread started " + name + " but did not finish in time; it may have taken effect."
 	}
-	f.Set("next", encode("frostline wait --still   (then try again)"))
+	f.Step = tryStill
 	return f
 }
 

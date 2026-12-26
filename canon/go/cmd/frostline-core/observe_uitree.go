@@ -16,6 +16,7 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/service"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 // look --raw prints the whole screen's tree: the resident's nodes with the view services' above them (the same read look
@@ -64,27 +65,24 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 	started := time.Now()
 	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device), owners)
 	if sessionErr != nil {
-		return captureFailure(sessionErr)
+		return captureFailure(c.Device, sessionErr)
 	}
 	orientation, err := device.Orientation(ctx)
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(c.Device, err)
 	}
 	tree, err := device.FullTree(ctx, true, false)
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(c.Device, err)
 	}
 	if current, orientErr := device.Orientation(ctx); orientErr != nil || current != orientation {
-		return captureFailure(ctrl.ErrStale)
+		return captureFailure(c.Device, ctrl.ErrStale)
 	}
 	geometry := device.Geometry()
 	geometry.Orientation = orientation
 	report := device.Completed()
 	reply, nodes := uiTreeReply(&tree, geometry, &report, orientation)
-	if cut := tree.Cut(); cut != nil {
-		note, next := cut.Words()
-		reply["truncated_note"], reply["truncated_next"] = quoted(note), quoted(next)
-	}
+	observeverbs.SayUnread(reply, tree.Cut(), c.Device)
 	key := treeHistoryKey{uid: c.Principal.UID, session: device.LookHistoryKey()}
 	previous, hadPrevious := history.swap(key, nodes)
 	var listed []observe.Node
@@ -128,10 +126,7 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 
 // uiTreeText writes the readable rows (--text, or a terminal).
 func uiTreeText(c *service.Request, nodes []observe.Node, reply map[string]json.RawMessage) service.Reply {
-	var note, next string
-	_ = json.Unmarshal(reply["truncated_note"], &note)
-	_ = json.Unmarshal(reply["truncated_next"], &next)
-	if _, err := fmt.Fprintln(c.Stdout, strings.Join(observe.Rows(nodes, note, next), "\n")); err != nil {
+	if _, err := fmt.Fprintln(c.Stdout, strings.Join(observeverbs.RawRows(nodes, reply), "\n")); err != nil {
 		return observeError(wire.CodeDeviceFailure, "could not write look")
 	}
 	return service.Reply{Started: true}

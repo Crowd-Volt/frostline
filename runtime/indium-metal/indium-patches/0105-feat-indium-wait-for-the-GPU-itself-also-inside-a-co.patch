@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 11:00:00 +0000
+Subject: [PATCH] feat(indium): wait for the GPU itself, also inside a
+ completed handler
+
+waitUntilCompleted returns after the completed handlers, and those run on the thread in pollEvents(). A handler that waited for another
+command buffer therefore waited for its own thread, for ever.
+
+waitUntilExecuted waits on the semaphore that the GPU signals. It needs no other thread and no handler to return. The command buffer
+holds that semaphore, because the event loop lets go of it after its callback. A buffer that is not committed is refused.
+
+Test: test/wait-until-executed.
+---
+ include/indium/command-buffer.hpp             |   3 +
+ .../indium/command-buffer.private.hpp         |   4 +
+ src/indium/command-buffer.cpp                 |  23 ++++
+ test/wait-until-executed/CMakeLists.txt       |  15 +++
+ .../wait-until-executed.cpp                   | 125 ++++++++++++++++++
+ 5 files changed, 170 insertions(+)
+ create mode 100644 test/wait-until-executed/CMakeLists.txt
+ create mode 100644 test/wait-until-executed/wait-until-executed.cpp
+
+diff --git a/include/indium/command-buffer.hpp b/include/indium/command-buffer.hpp
+index 718e295..a750245 100644
+--- a/include/indium/command-buffer.hpp
++++ b/include/indium/command-buffer.hpp
+@@ -31,6 +31,9 @@ namespace Indium {
+ 		virtual void addScheduledHandler(Handler handler) = 0;
+ 		virtual void addCompletedHandler(Handler handler) = 0;
+ 		virtual void waitUntilCompleted() = 0;
++		// waits until the GPU has executed the committed buffer, on the GPU itself: it needs no thread in pollEvents() and no
++		// handler to return, so a completed handler may wait for another buffer with it. The completed handlers may still be to come
++		virtual void waitUntilExecuted() = 0;
+ 
+ 		virtual std::shared_ptr<CommandQueue> commandQueue() = 0;
+ 		virtual std::shared_ptr<Device> device() = 0;
+diff --git a/private-include/indium/command-buffer.private.hpp b/private-include/indium/command-buffer.private.hpp
+index 4043eb0..00b81d9 100644
+--- a/private-include/indium/command-buffer.private.hpp
++++ b/private-include/indium/command-buffer.private.hpp
+@@ -12,6 +12,7 @@
+ namespace Indium {
+ 	class PrivateCommandQueue;
+ 	class PrivateDevice;
++	struct TimelineSemaphore;
+ 
+ 	class PrivateCommandBuffer: public CommandBuffer, public std::enable_shared_from_this<PrivateCommandBuffer> {
+ 	private:
+@@ -25,6 +26,8 @@ namespace Indium {
+ 		bool _committed = false;
+ 		std::condition_variable _completedCondvar;
+ 		bool _completed = false;
++		// signalled by the GPU when it is done; kept here because the event loop lets go of it after its callback
++		std::shared_ptr<TimelineSemaphore> _executed;
+ 
+ 	public:
+ 		PrivateCommandBuffer(std::shared_ptr<PrivateCommandQueue> commandQueue);
+@@ -42,6 +45,7 @@ namespace Indium {
+ 		virtual void addScheduledHandler(std::function<void(std::shared_ptr<CommandBuffer>)> handler) override;
+ 		virtual void addCompletedHandler(std::function<void(std::shared_ptr<CommandBuffer>)> handler) override;
+ 		virtual void waitUntilCompleted() override;
++		virtual void waitUntilExecuted() override;
+ 
+ 		virtual std::shared_ptr<CommandQueue> commandQueue() override;
+ 		virtual std::shared_ptr<Device> device() override;
+diff --git a/src/indium/command-buffer.cpp b/src/indium/command-buffer.cpp
+index cb338dc..3d323ad 100644
+--- a/src/indium/command-buffer.cpp
++++ b/src/indium/command-buffer.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <algorithm>
+ #include <condition_variable>
++#include <stdexcept>
+ 
+ static void invokeHandlers(const std::vector<Indium::CommandBuffer::Handler>& handlers,
+                            const std::shared_ptr<Indium::CommandBuffer>& buffer) noexcept {
+@@ -324,6 +325,8 @@ void Indium::PrivateCommandBuffer::commit() {
+ 		abort();
+ 	}
+ 
++	_executed = timelineSemaphore;
++
+ 	queueLock.unlock();
+ 	lock.unlock();
+ 
+@@ -401,6 +404,26 @@ void Indium::PrivateCommandBuffer::waitUntilCompleted() {
+ 	}
+ };
+ 
++void Indium::PrivateCommandBuffer::waitUntilExecuted() {
++	VkSemaphoreWaitInfo info {};
++	std::shared_ptr<TimelineSemaphore> executed;
++	{
++		// commit() holds the lock until the queue has the work
++		std::unique_lock lock(_mutex);
++		executed = _executed;
++	}
++	if (!executed) {
++		throw std::logic_error("waitUntilExecuted: the command buffer is not committed");
++	}
++	info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
++	info.semaphoreCount = 1;
++	info.pSemaphores = &executed->semaphore;
++	info.pValues = &executed->count;
++	if (DynamicVK::vkWaitSemaphores(_privateDevice->device(), &info, UINT64_MAX) != VK_SUCCESS) {
++		throw std::runtime_error("waitUntilExecuted: the wait for the GPU failed");
++	}
++};
++
+ void Indium::PrivateCommandBuffer::waitUntilScheduled() {
+ 	std::unique_lock lock(_mutex);
+ 	while (!_scheduledHandlersFinished) {
+diff --git a/test/wait-until-executed/CMakeLists.txt b/test/wait-until-executed/CMakeLists.txt
+new file mode 100644
+index 0000000..c8fc0ae
+--- /dev/null
++++ b/test/wait-until-executed/CMakeLists.txt
+@@ -0,0 +1,15 @@
++project(indium-test-wait-until-executed)
++
++add_executable(indium-test-wait-until-executed wait-until-executed.cpp)
++
++target_link_libraries(indium-test-wait-until-executed PRIVATE
++	indium
++	indium_private
++)
++
++set_target_properties(indium-test-wait-until-executed
++	PROPERTIES
++		CXX_STANDARD 17
++		CXX_STANDARD_REQUIRED ON
++		CXX_EXTENSIONS OFF
++)
+diff --git a/test/wait-until-executed/wait-until-executed.cpp b/test/wait-until-executed/wait-until-executed.cpp
+new file mode 100644
+index 0000000..a90b0d0
+--- /dev/null
++++ b/test/wait-until-executed/wait-until-executed.cpp
+@@ -0,0 +1,125 @@
++// CommandBuffer::waitUntilExecuted waits on the GPU itself. A completed handler runs on the thread in pollEvents(), so a handler
++// that waits for another buffer with waitUntilCompleted waits for its own thread. With waitUntilExecuted it gets the result:
++//  - inside a completed handler, for a buffer committed there;
++//  - with no thread in pollEvents() at all;
++//  - while a completed handler of the same buffer has not returned;
++//  - a buffer that is not committed is an error, not a wait.
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <functional>
++#include <mutex>
++#include <stdexcept>
++#include <thread>
++
++namespace {
++
++unsigned failures = 0;
++
++void report(bool ok, const char* what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
++	std::fflush(stdout);
++	failures += !ok;
++}
++
++// a buffer of 1 MB filled by the GPU with VALUE: read too early it is still 0
++struct Fill {
++	std::shared_ptr<Indium::Buffer> memory;
++	std::shared_ptr<Indium::CommandBuffer> commands;
++	uint8_t value;
++
++	Fill(const std::shared_ptr<Indium::Device>& device, uint8_t value): value(value) {
++		constexpr size_t size = 1 << 20;
++		memory = device->newBuffer(size, Indium::ResourceOptions::StorageModeShared);
++		auto bytes = static_cast<uint8_t*>(memory->contents());
++		for (size_t i = 0; i < size; ++i) bytes[i] = 0;
++		commands = device->newCommandQueue()->commandBuffer();
++		auto blit = commands->blitCommandEncoder();
++		blit->fillBuffer(memory, { 0, size }, value);
++		blit->endEncoding();
++	}
++
++	bool done() const {
++		auto bytes = static_cast<const uint8_t*>(memory->contents());
++		for (size_t i = 0; i < memory->length(); ++i) if (bytes[i] != value) return false;
++		return true;
++	}
++};
++
++struct Flag {
++	std::mutex mutex;
++	std::condition_variable condition;
++	bool set = false;
++
++	void raise() { std::lock_guard<std::mutex> lock(mutex); set = true; condition.notify_all(); }
++	bool wait() { std::unique_lock<std::mutex> lock(mutex); return condition.wait_for(lock, std::chrono::seconds(20), [&] { return set; }); }
++};
++
++} // namespace
++
++int main() {
++	Indium::init();
++	auto device = Indium::createSystemDefaultDevice();
++	if (!device) {
++		std::printf("FAIL no Vulkan device\n");
++		return 1;
++	}
++
++	{
++		Fill fill(device, 0x21);
++		fill.commands->commit();
++		fill.commands->waitUntilExecuted();
++		report(fill.done(), "nobody polls: the buffer's work is there after the wait");
++	}
++	{
++		Fill fill(device, 0x22);
++		bool refused = false;
++		try { fill.commands->waitUntilExecuted(); } catch (const std::logic_error&) { refused = true; }
++		report(refused, "a buffer that is not committed is refused");
++	}
++
++	std::atomic<bool> stop { false };
++	std::thread poller([&] { while (!stop) device->pollEvents(1000000); });
++
++	{
++		Fill outer(device, 0x31), inner(device, 0x32);
++		Flag left;
++		std::atomic<bool> right { false };
++		outer.commands->addCompletedHandler([&](std::shared_ptr<Indium::CommandBuffer>) {
++			inner.commands->commit();
++			inner.commands->waitUntilExecuted();
++			right = inner.done();
++			left.raise();
++		});
++		outer.commands->commit();
++		if (!left.wait()) {
++			report(false, "inside a completed handler: the wait never ended");
++			std::_Exit(1);
++		}
++		report(right, "inside a completed handler: another buffer's work is there after the wait");
++	}
++	{
++		Fill fill(device, 0x41);
++		Flag entered, leave;
++		fill.commands->addCompletedHandler([&](std::shared_ptr<Indium::CommandBuffer>) { entered.raise(); leave.wait(); });
++		fill.commands->commit();
++		bool ran = entered.wait();
++		fill.commands->waitUntilExecuted();
++		report(ran && fill.done(), "while the buffer's own completed handler has not returned");
++		leave.raise();
++		fill.commands->waitUntilExecuted();
++		report(fill.done(), "a second wait returns at once");
++		fill.commands->waitUntilCompleted();
++	}
++
++	stop = true;
++	device->wakeupEventLoop();
++	poller.join();
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

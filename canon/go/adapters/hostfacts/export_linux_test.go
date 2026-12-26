@@ -19,5 +19,8 @@ func FreezeUnit(unit string, on bool) error { return freezeUnit(unit, on) }
 // ForkFreezeWait is the freeze bound this process runs with.
 func ForkFreezeWait() time.Duration { return forkFreezeWait }
 
+// AskApp is askApp, for the package's external tests.
+var AskApp = askApp //nolint:gochecknoglobals // a function under another name
+
 // TypistOf is the reader of `type` on one mailbox.
 func TypistOf(mailbox *ax.Mailbox) ports.Typist { return &typist{mailbox: mailbox} }

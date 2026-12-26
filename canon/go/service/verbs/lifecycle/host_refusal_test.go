@@ -52,8 +52,8 @@ func TestStagingAnswersTheBoxsOwnRefusalInItsWords(t *testing.T) {
 				_, err := call(t, s)
 				var f *service.Failure
 				if !errors.As(err, &f) || f.Code != wire.CodeDeviceFailure || !strings.HasPrefix(f.Message, tc.want) || strings.Contains(f.Message, "core-io") ||
-					(f.Next == hostNext) != (tc.want == hostWords) {
-					t.Fatalf("got %v (next %q), want a device failure saying %q", err, f.Next, tc.want)
+					(f.Said().Hint == hostHint) != (tc.want == hostWords) {
+					t.Fatalf("got %v (%+v), want a device failure saying %q", err, f.Said(), tc.want)
 				}
 			})
 		}
@@ -71,7 +71,7 @@ func TestRecordAnswersTheBoxsOwnRefusalInItsWords(t *testing.T) {
 	r := &recordCall{Record: &Record{Reads: Reads{Now: func() time.Time { return fixed }}}, c: c, args: &schema.RecordArgs{Out: &take},
 		started: fixed, echo: echoSet{}}
 	r.custodyFailure(&ports.HostRefusal{Message: hostWords})
-	if obj := answerOf(t, out); obj["error"] != "publication" || obj["message"] != hostWords || obj["next"] != hostNext {
+	if obj := answerOf(t, out); obj["error"] != "publication" || obj["message"] != hostWords || obj["next"] != nil || obj["hint"] != hostHint {
 		t.Fatalf("answer %v", obj)
 	}
 }
@@ -96,7 +96,7 @@ func TestStatePushAnswersTheBoxsOwnRefusalInItsWords(t *testing.T) {
 			}
 			_, err := h.handler(t).Handle(t.Context(), c)
 			var f *service.Failure
-			if !errors.As(err, &f) || f.Code != wire.CodeDeviceFailure || f.Message != tc.want || (f.Next == hostNext) != (tc.want == hostWords) {
+			if !errors.As(err, &f) || f.Code != wire.CodeDeviceFailure || f.Message != tc.want || (f.Said().Hint == hostHint) != (tc.want == hostWords) {
 				t.Fatalf("got %v, want a device failure saying %q", err, tc.want)
 			}
 		})

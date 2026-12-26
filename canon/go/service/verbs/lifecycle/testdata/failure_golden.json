@@ -96,7 +96,7 @@
  {
   "name": "launch/permission/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "denied",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -132,7 +132,7 @@
  {
   "name": "down/permission/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "denied",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -149,19 +149,23 @@
  },
  {
   "name": "launch/no-session/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"]}\n",
   "stderr": "",
   "wire_code": "no-session",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"]}",
   "wire_data": {
    "cmd": "up",
    "error": "no-session",
+   "hint": "the list has the names that up starts; status says what is running",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
-   "ok": false
+   "next": "frostline app list",
+   "ok": false,
+   "or": [
+    "frostline status"
+   ]
   },
   "exit": 3,
   "started": true
@@ -169,37 +173,45 @@
  {
   "name": "launch/no-session/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline up NAME   (frostline app list lists the names; frostline status says what is running)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline app list\n  Or:    frostline status\n  Hint:  the list has the names that up starts; status says what is running\n",
   "wire_code": "no-session",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"]}",
   "wire_data": {
    "cmd": "up",
    "error": "no-session",
+   "hint": "the list has the names that up starts; status says what is running",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
-   "ok": false
+   "next": "frostline app list",
+   "ok": false,
+   "or": [
+    "frostline status"
+   ]
   },
   "exit": 3,
   "started": true
  },
  {
   "name": "down/no-session/json",
-  "stdout": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"]}\n",
   "stderr": "",
   "wire_code": "no-session",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"]}",
   "wire_data": {
    "cmd": "down",
    "error": "no-session",
+   "hint": "the list has the names that up starts; status says what is running",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
-   "ok": false
+   "next": "frostline app list",
+   "ok": false,
+   "or": [
+    "frostline status"
+   ]
   },
   "exit": 3,
   "started": true
@@ -207,36 +219,41 @@
  {
   "name": "down/no-session/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline up NAME   (frostline app list lists the names; frostline status says what is running)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline app list\n  Or:    frostline status\n  Hint:  the list has the names that up starts; status says what is running\n",
   "wire_code": "no-session",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"]}",
   "wire_data": {
    "cmd": "down",
    "error": "no-session",
+   "hint": "the list has the names that up starts; status says what is running",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
-   "ok": false
+   "next": "frostline app list",
+   "ok": false,
+   "or": [
+    "frostline status"
+   ]
   },
   "exit": 3,
   "started": true
  },
  {
   "name": "launch/session/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status   (the session changed), then start the recording again\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"session\",\"hint\":\"the session changed: look at it, then repeat the call\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "no-session",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status   (the session changed), then start the recording again\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"session\",\"hint\":\"the session changed: look at it, then repeat the call\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "session",
+   "hint": "the session changed: look at it, then repeat the call",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline status   (the session changed), then start the recording again",
+   "next": "frostline status",
    "ok": false
   },
   "exit": 3,
@@ -245,17 +262,18 @@
  {
   "name": "launch/session/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline status   (the session changed), then start the recording again\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline status\n  Hint:  the session changed: look at it, then repeat the call\n",
   "wire_code": "no-session",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status   (the session changed), then start the recording again\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"session\",\"hint\":\"the session changed: look at it, then repeat the call\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "session",
+   "hint": "the session changed: look at it, then repeat the call",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline status   (the session changed), then start the recording again",
+   "next": "frostline status",
    "ok": false
   },
   "exit": 3,
@@ -282,7 +300,7 @@
  {
   "name": "down/session/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "no-session",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -299,18 +317,19 @@
  },
  {
   "name": "launch/busy/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down   (or use another device: --device d2)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"busy\",\"hint\":\"something else is at work there: wait until it ends, or give --device another name\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "busy",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down   (or use another device: --device d2)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"busy\",\"hint\":\"something else is at work there: wait until it ends, or give --device another name\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "busy",
+   "hint": "something else is at work there: wait until it ends, or give --device another name",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline down   (or use another device: --device d2)",
+   "next": "frostline device list",
    "ok": false
   },
   "exit": 4,
@@ -319,17 +338,18 @@
  {
   "name": "launch/busy/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Another launch is using this box or device.\n  Next:  frostline down   (or use another device: --device d2)\n",
+  "stderr": "✗ That did not work.\n  Another launch is using this box or device.\n  Next:  frostline device list\n  Hint:  something else is at work there: wait until it ends, or give --device another name\n",
   "wire_code": "busy",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down   (or use another device: --device d2)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"busy\",\"hint\":\"something else is at work there: wait until it ends, or give --device another name\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "busy",
+   "hint": "something else is at work there: wait until it ends, or give --device another name",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline down   (or use another device: --device d2)",
+   "next": "frostline device list",
    "ok": false
   },
   "exit": 4,
@@ -375,17 +395,18 @@
  },
  {
   "name": "launch/full/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "busy",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "full",
    "message": "That did not work.",
    "ms": 1.2,
+   "next": "frostline device list",
    "ok": false
   },
   "exit": 4,
@@ -394,16 +415,17 @@
  {
   "name": "launch/full/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n  Next:  frostline device list\n",
   "wire_code": "busy",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "full",
    "message": "That did not work.",
    "ms": 1.2,
+   "next": "frostline device list",
    "ok": false
   },
   "exit": 4,
@@ -430,7 +452,7 @@
  {
   "name": "down/full/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "busy",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -447,18 +469,19 @@
  },
  {
   "name": "launch/timeout/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"timeout\",\"hint\":\"see what is on the screen; when it is only late, give a longer --timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "deadline",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"timeout\",\"hint\":\"see what is on the screen; when it is only late, give a longer --timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "timeout",
+   "hint": "see what is on the screen; when it is only late, give a longer --timeout",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
+   "next": "frostline look",
    "ok": false
   },
   "exit": 5,
@@ -467,17 +490,18 @@
  {
   "name": "launch/timeout/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline look\n  Hint:  see what is on the screen; when it is only late, give a longer --timeout\n",
   "wire_code": "deadline",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"timeout\",\"hint\":\"see what is on the screen; when it is only late, give a longer --timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "timeout",
+   "hint": "see what is on the screen; when it is only late, give a longer --timeout",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
+   "next": "frostline look",
    "ok": false
   },
   "exit": 5,
@@ -485,18 +509,18 @@
  },
  {
   "name": "down/timeout/json",
-  "stdout": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "deadline",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "error": "timeout",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
+   "next": "frostline device list",
    "ok": false
   },
   "exit": 5,
@@ -505,17 +529,17 @@
  {
   "name": "down/timeout/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline device list\n",
   "wire_code": "deadline",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline device list\",\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "error": "timeout",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
+   "next": "frostline device list",
    "ok": false
   },
   "exit": 5,
@@ -523,17 +547,19 @@
  },
  {
   "name": "launch/gone/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"gone\",\"hint\":\"autopsy says why the app exited; then start it again\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline autopsy\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"gone\",\"hint\":\"autopsy says why the app exited; then start it again\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline autopsy\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "gone",
+   "hint": "autopsy says why the app exited; then start it again",
    "message": "That did not work.",
    "ms": 1.2,
+   "next": "frostline autopsy",
    "ok": false
   },
   "exit": 6,
@@ -542,16 +568,18 @@
  {
   "name": "launch/gone/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  The app process exited.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n  The app process exited.\n  Next:  frostline autopsy\n  Hint:  autopsy says why the app exited; then start it again\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"gone\",\"hint\":\"autopsy says why the app exited; then start it again\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline autopsy\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "gone",
+   "hint": "autopsy says why the app exited; then start it again",
    "message": "That did not work.",
    "ms": 1.2,
+   "next": "frostline autopsy",
    "ok": false
   },
   "exit": 6,
@@ -578,7 +606,7 @@
  {
   "name": "down/gone/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -595,18 +623,19 @@
  },
  {
   "name": "launch/not-found/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look   (the visible labels), or wait LABEL --timeout 10\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"not-found\",\"hint\":\"look shows the visible labels; for a label that comes late there is wait, with --timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look   (the visible labels), or wait LABEL --timeout 10\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"not-found\",\"hint\":\"look shows the visible labels; for a label that comes late there is wait, with --timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "not-found",
+   "hint": "look shows the visible labels; for a label that comes late there is wait, with --timeout",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline look   (the visible labels), or wait LABEL --timeout 10",
+   "next": "frostline look",
    "ok": false
   },
   "exit": 7,
@@ -615,17 +644,18 @@
  {
   "name": "launch/not-found/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Nothing on screen has that label.\n  Next:  frostline look   (the visible labels), or wait LABEL --timeout 10\n",
+  "stderr": "✗ That did not work.\n  Nothing on screen has that label.\n  Next:  frostline look\n  Hint:  look shows the visible labels; for a label that comes late there is wait, with --timeout\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look   (the visible labels), or wait LABEL --timeout 10\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"not-found\",\"hint\":\"look shows the visible labels; for a label that comes late there is wait, with --timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline look\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "not-found",
+   "hint": "look shows the visible labels; for a label that comes late there is wait, with --timeout",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline look   (the visible labels), or wait LABEL --timeout 10",
+   "next": "frostline look",
    "ok": false
   },
   "exit": 7,
@@ -652,7 +682,7 @@
  {
   "name": "down/not-found/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -726,7 +756,7 @@
  {
   "name": "down/launch-failed/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -743,18 +773,19 @@
  },
  {
   "name": "launch/disk/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"free disk space (frostline doctor lists what Frostline keeps), then retry\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"disk\",\"hint\":\"free disk space, then repeat the call: doctor lists what Frostline keeps\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"free disk space (frostline doctor lists what Frostline keeps), then retry\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"disk\",\"hint\":\"free disk space, then repeat the call: doctor lists what Frostline keeps\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "disk",
+   "hint": "free disk space, then repeat the call: doctor lists what Frostline keeps",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "free disk space (frostline doctor lists what Frostline keeps), then retry",
+   "next": "frostline doctor",
    "ok": false
   },
   "exit": 9,
@@ -763,17 +794,18 @@
  {
   "name": "launch/disk/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Launches need free space for their working copy.\n  Next:  free disk space (frostline doctor lists what Frostline keeps), then retry\n",
+  "stderr": "✗ That did not work.\n  Launches need free space for their working copy.\n  Next:  frostline doctor\n  Hint:  free disk space, then repeat the call: doctor lists what Frostline keeps\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"free disk space (frostline doctor lists what Frostline keeps), then retry\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"disk\",\"hint\":\"free disk space, then repeat the call: doctor lists what Frostline keeps\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "disk",
+   "hint": "free disk space, then repeat the call: doctor lists what Frostline keeps",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "free disk space (frostline doctor lists what Frostline keeps), then retry",
+   "next": "frostline doctor",
    "ok": false
   },
   "exit": 9,
@@ -800,7 +832,7 @@
  {
   "name": "down/disk/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -874,7 +906,7 @@
  {
   "name": "down/verify/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -891,18 +923,19 @@
  },
  {
   "name": "launch/unsupported/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"hint\":\"a newer kit may have it; a person decides this\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"hint\":\"a newer kit may have it; a person decides this\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "unsupported",
+   "hint": "a newer kit may have it; a person decides this",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline update   (a newer kit may have it)",
+   "next": "frostline update",
    "ok": false
   },
   "exit": 12,
@@ -911,17 +944,18 @@
  {
   "name": "launch/unsupported/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline update   (a newer kit may have it)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline update\n  Hint:  a newer kit may have it; a person decides this\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"hint\":\"a newer kit may have it; a person decides this\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "unsupported",
+   "hint": "a newer kit may have it; a person decides this",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline update   (a newer kit may have it)",
+   "next": "frostline update",
    "ok": false
   },
   "exit": 12,
@@ -948,7 +982,7 @@
  {
   "name": "down/unsupported/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -965,19 +999,23 @@
  },
  {
   "name": "launch/no-first-frame/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status, then frostline look --out PATH to check the device display\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"hint\":\"check that the device has a display\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline look\"]}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status, then frostline look --out PATH to check the device display\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"hint\":\"check that the device has a display\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline look\"]}",
   "wire_data": {
    "cmd": "up",
    "error": "no-first-frame",
+   "hint": "check that the device has a display",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline status, then frostline look --out PATH to check the device display",
-   "ok": false
+   "next": "frostline status",
+   "ok": false,
+   "or": [
+    "frostline look"
+   ]
   },
   "exit": 12,
   "started": true
@@ -985,18 +1023,22 @@
  {
   "name": "launch/no-first-frame/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline status, then frostline look --out PATH to check the device display\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline status\n  Or:    frostline look\n  Hint:  check that the device has a display\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status, then frostline look --out PATH to check the device display\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"hint\":\"check that the device has a display\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline look\"]}",
   "wire_data": {
    "cmd": "up",
    "error": "no-first-frame",
+   "hint": "check that the device has a display",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline status, then frostline look --out PATH to check the device display",
-   "ok": false
+   "next": "frostline status",
+   "ok": false,
+   "or": [
+    "frostline look"
+   ]
   },
   "exit": 12,
   "started": true
@@ -1022,7 +1064,7 @@
  {
   "name": "down/no-first-frame/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1039,18 +1081,18 @@
  },
  {
   "name": "launch/still/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"still\",\"hint\":\"start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"still\",\"hint\":\"start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "still",
+   "hint": "start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)",
    "ok": false
   },
   "exit": 17,
@@ -1059,17 +1101,17 @@
  {
   "name": "launch/still/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\n",
+  "stderr": "✗ That did not work.\n  Hint:  start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"still\",\"hint\":\"start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "still",
+   "hint": "start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)",
    "ok": false
   },
   "exit": 17,
@@ -1096,7 +1138,7 @@
  {
   "name": "down/still/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1132,7 +1174,7 @@
  {
   "name": "launch/stage/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "usage",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1168,7 +1210,7 @@
  {
   "name": "down/stage/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "usage",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1185,18 +1227,23 @@
  },
  {
   "name": "launch/device-failed/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"hint\":\"is the app still up? Then repeat the call; autopsy says more when it fails again\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline autopsy\"]}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"hint\":\"is the app still up? Then repeat the call; autopsy says more when it fails again\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline autopsy\"]}",
   "wire_data": {
    "cmd": "up",
    "error": "device-failed",
+   "hint": "is the app still up? Then repeat the call; autopsy says more when it fails again",
    "message": "That did not work.",
    "ms": 1.2,
-   "ok": false
+   "next": "frostline status",
+   "ok": false,
+   "or": [
+    "frostline autopsy"
+   ]
   },
   "exit": 20,
   "started": true
@@ -1204,17 +1251,22 @@
  {
   "name": "launch/device-failed/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n  Next:  frostline status\n  Or:    frostline autopsy\n  Hint:  is the app still up? Then repeat the call; autopsy says more when it fails again\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"hint\":\"is the app still up? Then repeat the call; autopsy says more when it fails again\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline autopsy\"]}",
   "wire_data": {
    "cmd": "up",
    "error": "device-failed",
+   "hint": "is the app still up? Then repeat the call; autopsy says more when it fails again",
    "message": "That did not work.",
    "ms": 1.2,
-   "ok": false
+   "next": "frostline status",
+   "ok": false,
+   "or": [
+    "frostline autopsy"
+   ]
   },
   "exit": 20,
   "started": true
@@ -1240,7 +1292,7 @@
  {
   "name": "down/device-failed/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1257,17 +1309,19 @@
  },
  {
   "name": "launch/tool-failed/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"hint\":\"a host tool failed or is missing\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"hint\":\"a host tool failed or is missing\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "tool-failed",
+   "hint": "a host tool failed or is missing",
    "message": "That did not work.",
    "ms": 1.2,
+   "next": "frostline doctor",
    "ok": false
   },
   "exit": 21,
@@ -1276,16 +1330,18 @@
  {
   "name": "launch/tool-failed/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n  Next:  frostline doctor\n  Hint:  a host tool failed or is missing\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"hint\":\"a host tool failed or is missing\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "tool-failed",
+   "hint": "a host tool failed or is missing",
    "message": "That did not work.",
    "ms": 1.2,
+   "next": "frostline doctor",
    "ok": false
   },
   "exit": 21,
@@ -1312,7 +1368,7 @@
  {
   "name": "down/tool-failed/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1329,18 +1385,19 @@
  },
  {
   "name": "launch/internal/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"internal\",\"hint\":\"it writes one file to attach to a bug report\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"internal\",\"hint\":\"it writes one file to attach to a bug report\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "internal",
+   "hint": "it writes one file to attach to a bug report",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "next": "frostline report --out /tmp",
    "ok": false
   },
   "exit": 22,
@@ -1349,17 +1406,18 @@
  {
   "name": "launch/internal/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline report --out /tmp   (a bundle to attach)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline report --out /tmp\n  Hint:  it writes one file to attach to a bug report\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"internal\",\"hint\":\"it writes one file to attach to a bug report\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "internal",
+   "hint": "it writes one file to attach to a bug report",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "next": "frostline report --out /tmp",
    "ok": false
   },
   "exit": 22,
@@ -1367,18 +1425,19 @@
  },
  {
   "name": "down/internal/json",
-  "stdout": "{\"cmd\":\"down\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"internal\",\"hint\":\"it writes one file to attach to a bug report\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"internal\",\"hint\":\"it writes one file to attach to a bug report\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp\",\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "error": "internal",
+   "hint": "it writes one file to attach to a bug report",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "next": "frostline report --out /tmp",
    "ok": false
   },
   "exit": 22,
@@ -1387,17 +1446,18 @@
  {
   "name": "down/internal/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline report --out /tmp   (a bundle to attach)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline report --out /tmp\n  Hint:  it writes one file to attach to a bug report\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"internal\",\"hint\":\"it writes one file to attach to a bug report\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp\",\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "error": "internal",
+   "hint": "it writes one file to attach to a bug report",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "next": "frostline report --out /tmp",
    "ok": false
   },
   "exit": 22,
@@ -1405,18 +1465,18 @@
  },
  {
   "name": "launch/cleanup-failed/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"hint\":\"ask the administrator to check the permissions of the cleanup helper, then run down again\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"hint\":\"ask the administrator to check the permissions of the cleanup helper, then run down again\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "cleanup-failed",
+   "hint": "ask the administrator to check the permissions of the cleanup helper, then run down again",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "ask the administrator to check cleanup helper permissions and retry down",
    "ok": false
   },
   "exit": 1,
@@ -1425,17 +1485,17 @@
  {
   "name": "launch/cleanup-failed/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  ask the administrator to check cleanup helper permissions and retry down\n",
+  "stderr": "✗ That did not work.\n  Hint:  ask the administrator to check the permissions of the cleanup helper, then run down again\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"hint\":\"ask the administrator to check the permissions of the cleanup helper, then run down again\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "cleanup-failed",
+   "hint": "ask the administrator to check the permissions of the cleanup helper, then run down again",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "ask the administrator to check cleanup helper permissions and retry down",
    "ok": false
   },
   "exit": 1,
@@ -1443,18 +1503,18 @@
  },
  {
   "name": "down/cleanup-failed/json",
-  "stdout": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"hint\":\"ask the administrator to check the permissions of the cleanup helper, then run down again\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"hint\":\"ask the administrator to check the permissions of the cleanup helper, then run down again\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "error": "cleanup-failed",
+   "hint": "ask the administrator to check the permissions of the cleanup helper, then run down again",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "ask the administrator to check cleanup helper permissions and retry down",
    "ok": false
   },
   "exit": 1,
@@ -1463,17 +1523,17 @@
  {
   "name": "down/cleanup-failed/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  ask the administrator to check cleanup helper permissions and retry down\n",
+  "stderr": "✗ That did not work.\n  Hint:  ask the administrator to check the permissions of the cleanup helper, then run down again\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"hint\":\"ask the administrator to check the permissions of the cleanup helper, then run down again\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "error": "cleanup-failed",
+   "hint": "ask the administrator to check the permissions of the cleanup helper, then run down again",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "ask the administrator to check cleanup helper permissions and retry down",
    "ok": false
   },
   "exit": 1,
@@ -1481,18 +1541,18 @@
  },
  {
   "name": "launch/ownership/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"record into a new output directory (the existing take is kept as it is)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"ownership\",\"hint\":\"record into a new output directory (the existing take is kept as it is)\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"record into a new output directory (the existing take is kept as it is)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"ownership\",\"hint\":\"record into a new output directory (the existing take is kept as it is)\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "ownership",
+   "hint": "record into a new output directory (the existing take is kept as it is)",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "record into a new output directory (the existing take is kept as it is)",
    "ok": false
   },
   "exit": 1,
@@ -1501,17 +1561,17 @@
  {
   "name": "launch/ownership/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  record into a new output directory (the existing take is kept as it is)\n",
+  "stderr": "✗ That did not work.\n  Hint:  record into a new output directory (the existing take is kept as it is)\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"record into a new output directory (the existing take is kept as it is)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"ownership\",\"hint\":\"record into a new output directory (the existing take is kept as it is)\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "ownership",
+   "hint": "record into a new output directory (the existing take is kept as it is)",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "record into a new output directory (the existing take is kept as it is)",
    "ok": false
   },
   "exit": 1,
@@ -1538,7 +1598,7 @@
  {
   "name": "down/ownership/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1574,7 +1634,7 @@
  {
   "name": "launch/weird/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1610,7 +1670,7 @@
  {
   "name": "down/weird/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  \n",
+  "stderr": "✗ That did not work.\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
@@ -1627,12 +1687,12 @@
  },
  {
   "name": "launch/fields/json",
-  "stdout": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline down\",\"next_options\":[\"frostline down\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}\n",
+  "stdout": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"next_options\":[\"frostline status\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}\n",
   "stderr": "",
   "wire_code": "busy",
   "wire_message": "Demo is already running on device a1.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline down\",\"next_options\":[\"frostline down\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
+  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"next_options\":[\"frostline status\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
   "wire_data": {
    "cmd": "relaunch",
    "device": "a1",
@@ -1640,9 +1700,9 @@
    "log": "/var/lib/frostline/runs/r1/launch.log",
    "message": "Demo is already running on device a1.",
    "ms": 1.2,
-   "next": "frostline down",
+   "next": "frostline status",
    "next_options": [
-    "frostline down",
+    "frostline status",
     "frostline --device d2 up Demo"
    ],
    "ok": false,
@@ -1654,11 +1714,11 @@
  {
   "name": "launch/fields/human",
   "stdout": "",
-  "stderr": "✗ Demo is already running on device a1.\n  One app runs per device at a time.\n  Next:  frostline down\n  Or:    frostline --device d2 up Demo\n  Log:   /var/lib/frostline/runs/r1/launch.log\n",
+  "stderr": "✗ Demo is already running on device a1.\n  One app runs per device at a time.\n  Next:  frostline status\n  Or:    frostline --device d2 up Demo\n  Log:   /var/lib/frostline/runs/r1/launch.log\n",
   "wire_code": "busy",
   "wire_message": "Demo is already running on device a1.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline down\",\"next_options\":[\"frostline down\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
+  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"next_options\":[\"frostline status\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
   "wire_data": {
    "cmd": "relaunch",
    "device": "a1",
@@ -1666,9 +1726,9 @@
    "log": "/var/lib/frostline/runs/r1/launch.log",
    "message": "Demo is already running on device a1.",
    "ms": 1.2,
-   "next": "frostline down",
+   "next": "frostline status",
    "next_options": [
-    "frostline down",
+    "frostline status",
     "frostline --device d2 up Demo"
    ],
    "ok": false,
@@ -1723,19 +1783,23 @@
  },
  {
   "name": "down/no-session/json",
-  "stdout": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false,\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}\n",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"],\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}\n",
   "stderr": "",
   "wire_code": "no-session",
   "wire_message": "no frostline session",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false,\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"],\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}",
   "wire_data": {
    "cmd": "down",
    "error": "no-session",
+   "hint": "the list has the names that up starts; status says what is running",
    "message": "no frostline session",
    "ms": 1.2,
-   "next": "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
+   "next": "frostline app list",
    "ok": false,
+   "or": [
+    "frostline status"
+   ],
    "shutdown_resources": {
     "cleanup_verified": false,
     "errors": [
@@ -1752,18 +1816,22 @@
  {
   "name": "down/no-session/human",
   "stdout": "",
-  "stderr": "✗ No frostline session.\n  Next:  frostline up NAME   (frostline app list lists the names; frostline status says what is running)\n",
+  "stderr": "✗ No frostline session.\n  Next:  frostline app list\n  Or:    frostline status\n  Hint:  the list has the names that up starts; status says what is running\n",
   "wire_code": "no-session",
   "wire_message": "no frostline session",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline app list lists the names; frostline status says what is running)\",\"ok\":false,\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"hint\":\"the list has the names that up starts; status says what is running\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline app list\",\"ok\":false,\"or\":[\"frostline status\"],\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}",
   "wire_data": {
    "cmd": "down",
    "error": "no-session",
+   "hint": "the list has the names that up starts; status says what is running",
    "message": "no frostline session",
    "ms": 1.2,
-   "next": "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
+   "next": "frostline app list",
    "ok": false,
+   "or": [
+    "frostline status"
+   ],
    "shutdown_resources": {
     "cleanup_verified": false,
     "errors": [
@@ -1779,21 +1847,22 @@
  },
  {
   "name": "down/all-failure/json",
-  "stdout": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"hint\":\"it names them; these processes belong to no live session and usually end within a minute of `down`: one that stays is for the administrator of the machine to end, by its exact PID (7)\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"hint\":\"it names them; these processes belong to no live session and usually end within a minute of `down`: one that stays is for the administrator of the machine to end, by its exact PID (7)\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "devices": [
     "a1"
    ],
    "error": "cleanup-failed",
+   "hint": "it names them; these processes belong to no live session and usually end within a minute of `down`: one that stays is for the administrator of the machine to end, by its exact PID (7)",
    "message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
    "ms": 1.2,
-   "next": "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7",
+   "next": "frostline doctor",
    "ok": false
   },
   "exit": 1,
@@ -1802,20 +1871,21 @@
  {
   "name": "down/all-failure/human",
   "stdout": "",
-  "stderr": "✗ Down --all stopped 1 device(s) but 1 process(es) are left after 3 s.\n  Next:  these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\n",
+  "stderr": "✗ Down --all stopped 1 device(s) but 1 process(es) are left after 3 s.\n  Next:  frostline doctor\n  Hint:  it names them; these processes belong to no live session and usually end within a minute of `down`: one that stays is for the administrator of the machine to end, by its exact PID (7)\n",
   "wire_code": "device_failure",
   "wire_message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\",\"ok\":false}",
+  "row": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"hint\":\"it names them; these processes belong to no live session and usually end within a minute of `down`: one that stays is for the administrator of the machine to end, by its exact PID (7)\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
   "wire_data": {
    "cmd": "down",
    "devices": [
     "a1"
    ],
    "error": "cleanup-failed",
+   "hint": "it names them; these processes belong to no live session and usually end within a minute of `down`: one that stays is for the administrator of the machine to end, by its exact PID (7)",
    "message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
    "ms": 1.2,
-   "next": "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7",
+   "next": "frostline doctor",
    "ok": false
   },
   "exit": 1,
@@ -1861,18 +1931,18 @@
  },
  {
   "name": "test/stage/json",
-  "stdout": "{\"cmd\":\"test\",\"error\":\"stage\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"next\":\"retry through the frostline command\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"test\",\"error\":\"stage\",\"hint\":\"give the call again through Frostline's own command: it sends the input as the service takes it\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"ok\":false}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "the bundle is not a test bundle",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"test\",\"error\":\"stage\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"next\":\"retry through the frostline command\",\"ok\":false}",
+  "row": "{\"cmd\":\"test\",\"error\":\"stage\",\"hint\":\"give the call again through Frostline's own command: it sends the input as the service takes it\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "test",
    "error": "stage",
+   "hint": "give the call again through Frostline's own command: it sends the input as the service takes it",
    "message": "the bundle is not a test bundle",
    "ms": 1.2,
-   "next": "retry through the frostline command",
    "ok": false
   },
   "exit": 125,
@@ -1881,17 +1951,17 @@
  {
   "name": "test/stage/human",
   "stdout": "",
-  "stderr": "✗ The bundle is not a test bundle.\n  Next:  retry through the frostline command\n",
+  "stderr": "✗ The bundle is not a test bundle.\n  Hint:  give the call again through Frostline's own command: it sends the input as the service takes it\n",
   "wire_code": "usage",
   "wire_message": "the bundle is not a test bundle",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"test\",\"error\":\"stage\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"next\":\"retry through the frostline command\",\"ok\":false}",
+  "row": "{\"cmd\":\"test\",\"error\":\"stage\",\"hint\":\"give the call again through Frostline's own command: it sends the input as the service takes it\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"ok\":false}",
   "wire_data": {
    "cmd": "test",
    "error": "stage",
+   "hint": "give the call again through Frostline's own command: it sends the input as the service takes it",
    "message": "the bundle is not a test bundle",
    "ms": 1.2,
-   "next": "retry through the frostline command",
    "ok": false
   },
   "exit": 125,
@@ -2199,18 +2269,19 @@
  },
  {
   "name": "record/no-take/json",
-  "stdout": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record DIR --background ..., then frostline record --stop DIR\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"hint\":\"a take starts with --background and a folder; the same folder with --stop ends it\",\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record --help\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "no recording at /tmp/take (no running take of yours, no finished one)",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record DIR --background ..., then frostline record --stop DIR\",\"ok\":false}",
+  "row": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"hint\":\"a take starts with --background and a folder; the same folder with --stop ends it\",\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record --help\",\"ok\":false}",
   "wire_data": {
    "cmd": "record",
    "error": "not-found",
    "exit": 2,
+   "hint": "a take starts with --background and a folder; the same folder with --stop ends it",
    "message": "no recording at /tmp/take (no running take of yours, no finished one)",
-   "next": "frostline record DIR --background ..., then frostline record --stop DIR",
+   "next": "frostline record --help",
    "ok": false
   },
   "exit": 2,
@@ -2219,17 +2290,18 @@
  {
   "name": "record/no-take/human",
   "stdout": "",
-  "stderr": "✗ No recording at /tmp/take (no running take of yours, no finished one)\n  Next:  frostline record DIR --background ..., then frostline record --stop DIR\n",
+  "stderr": "✗ No recording at /tmp/take (no running take of yours, no finished one)\n  Next:  frostline record --help\n  Hint:  a take starts with --background and a folder; the same folder with --stop ends it\n",
   "wire_code": "usage",
   "wire_message": "no recording at /tmp/take (no running take of yours, no finished one)",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record DIR --background ..., then frostline record --stop DIR\",\"ok\":false}",
+  "row": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"hint\":\"a take starts with --background and a folder; the same folder with --stop ends it\",\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record --help\",\"ok\":false}",
   "wire_data": {
    "cmd": "record",
    "error": "not-found",
    "exit": 2,
+   "hint": "a take starts with --background and a folder; the same folder with --stop ends it",
    "message": "no recording at /tmp/take (no running take of yours, no finished one)",
-   "next": "frostline record DIR --background ..., then frostline record --stop DIR",
+   "next": "frostline record --help",
    "ok": false
   },
   "exit": 2,
@@ -2237,18 +2309,19 @@
  },
  {
   "name": "record/custody/json",
-  "stdout": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\"}\n",
+  "stdout": "{\"cmd\":\"record\",\"error\":\"disk\",\"hint\":\"it lists what Frostline keeps on the disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\"}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "there is no room for another recording of yours",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\"}",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"hint\":\"it lists what Frostline keeps on the disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\"}",
   "wire_data": {
    "cmd": "record",
    "error": "disk",
+   "hint": "it lists what Frostline keeps on the disk",
    "message": "there is no room for another recording of yours",
    "ms": 1.2,
-   "next": "frostline gc --dry-run   (what old run records would free)",
+   "next": "frostline doctor",
    "ok": false,
    "why": "A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended."
   },
@@ -2258,17 +2331,18 @@
  {
   "name": "record/custody/human",
   "stdout": "",
-  "stderr": "✗ There is no room for another recording of yours.\n  A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\n  Next:  frostline gc --dry-run   (what old run records would free)\n",
+  "stderr": "✗ There is no room for another recording of yours.\n  A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\n  Next:  frostline doctor\n  Hint:  it lists what Frostline keeps on the disk\n",
   "wire_code": "device_failure",
   "wire_message": "there is no room for another recording of yours",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline gc --dry-run   (what old run records would free)\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\"}",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"hint\":\"it lists what Frostline keeps on the disk\",\"message\":\"there is no room for another recording of yours\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false,\"why\":\"A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended.\"}",
   "wire_data": {
    "cmd": "record",
    "error": "disk",
+   "hint": "it lists what Frostline keeps on the disk",
    "message": "there is no room for another recording of yours",
    "ms": 1.2,
-   "next": "frostline gc --dry-run   (what old run records would free)",
+   "next": "frostline doctor",
    "ok": false,
    "why": "A recording holds the room its folder may reach while it records, then what it wrote, in your share of the box with your apps and uploads. It is kept until its device starts again or the box restarts, and once its device has stopped, for a day after it ended."
   },
@@ -2304,7 +2378,7 @@
   "stdout": "",
   "stderr": "",
   "wire_code": "usage",
-  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]",
+  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON] | _session mine",
   "wire_effect": "none",
   "row": "",
   "wire_data": null,
@@ -2316,7 +2390,7 @@
   "stdout": "",
   "stderr": "",
   "wire_code": "usage",
-  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]",
+  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON] | _session mine",
   "wire_effect": "none",
   "row": "",
   "wire_data": null,
@@ -2328,7 +2402,7 @@
   "stdout": "",
   "stderr": "",
   "wire_code": "device_failure",
-  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]",
+  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON] | _session mine",
   "wire_effect": "none",
   "row": "",
   "wire_data": null,
@@ -2340,7 +2414,7 @@
   "stdout": "",
   "stderr": "",
   "wire_code": "device_failure",
-  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]",
+  "wire_message": "usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON] | _session mine",
   "wire_effect": "none",
   "row": "",
   "wire_data": null,

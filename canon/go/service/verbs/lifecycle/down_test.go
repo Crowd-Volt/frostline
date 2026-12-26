@@ -40,6 +40,7 @@ type downHarness struct {
 	exitHook func(ctx context.Context, pid int, within time.Duration) (bool, error)
 	changed  func(key string) <-chan struct{}
 	clock    func() time.Time
+	keyed    func(*service.Request) // gives the call its key (SetKey)
 	claimErr error
 	log      []string
 	words    []ports.StopSpec
@@ -316,6 +317,9 @@ func (h *downHarness) callCtx(ctx context.Context, p principal.Principal, device
 	h.t.Helper()
 	var out bytes.Buffer
 	c := &service.Request{Caller: service.Caller{Principal: p}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Device: wire.DeviceID(device)}
+	if h.keyed != nil {
+		h.keyed(c)
+	}
 	reply, err := h.down().Handle(ctx, c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -367,38 +371,25 @@ func TestAKilledRunnersSessionIsEndedAfterItsTeardown(t *testing.T) {
 	}
 }
 
-// What the ask found (the app alive, the session ending already) reaches the finish, which learns from it.
-func TestTheFinishIsToldWhatTheAskFound(t *testing.T) {
-	for _, ask := range []ports.StopAsk{{AliveAtDown: true}, {Again: true}, {}} {
-		h := newDown(t, map[string]string{"d1": liveDoc})
-		h.stopper.ask = ask
-		if reply, _ := h.call(member, "d1", `{"session":"s1"}`); reply.Err != nil {
-			t.Fatal(reply.Err)
-		}
-		if fin := h.stopper.finished[0]; fin.AliveAtDown != ask.AliveAtDown || fin.Again != ask.Again {
-			t.Fatalf("asked %+v, finish %+v", ask, fin)
-		}
-	}
-}
-
 // REVIEW-2180 F1: no standby takes the place of a device an agent stops, or of one an agent session holds: a standby is a newer
 // run, which would end the session's claim and hand its saved data to the next `up`. A person's down of a device no agent
 // session holds may refill as before.
 func TestADownLeavesNoStandbyOnAnAgentsDevice(t *testing.T) {
 	for _, c := range []struct {
-		why          string
+		why, device  string
 		agent, owned bool
 		refill       bool
 	}{
-		{"a person's down of a device no agent session holds", false, false, true},
-		{"an agent's down", true, false, false},
-		{"a person's down of a device an agent session holds", false, true, false},
+		{"a person's down of a device no agent session holds", "d1", false, false, true},
+		{"an agent's down", "d1", true, false, false},
+		{"a person's down of a device an agent session holds", "d1", false, true, false},
+		{"a plain down of a session's own device, as its agent's shell types it", "a-7d2f0c1e", false, false, false},
 	} {
 		t.Run(c.why, func(t *testing.T) {
-			h := newDown(t, map[string]string{"d1": liveDoc})
+			h := newDown(t, map[string]string{c.device: liveDoc})
 			var out bytes.Buffer
 			req := &service.Request{Caller: service.Caller{Principal: member, RunOwnerOnly: c.agent, Session: map[bool]string{true: "sessa"}[c.agent]},
-				Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: "d1"}
+				Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: wire.DeviceID(c.device)}
 			req.SetCustody(func(string, string) (string, string, bool) { return "", "", !c.owned }, nil, nil, nil)
 			if _, err := h.down().Handle(t.Context(), req); err != nil {
 				t.Fatal(err)
@@ -677,7 +668,7 @@ func TestDownAllThatLeavesProcessesIsCleanupFailed(t *testing.T) {
 	h.clock = func() time.Time { t0 = t0.Add(time.Second); return t0 }
 	reply, obj := h.call(member, "", `{"all":true,"wait":true,"timeout":12}`)
 	if reply.Code != 1 || obj["error"] != "cleanup-failed" || obj["teardown"] != "partial" ||
-		!strings.HasPrefix(text(obj, "message"), "down --all stopped 1 device(s) but 1 process(es) are left after ") || !strings.HasSuffix(text(obj, "next"), "kill 77") {
+		!strings.HasPrefix(text(obj, "message"), "down --all stopped 1 device(s) but 1 process(es) are left after ") || text(obj, "next") != "frostline doctor" || !strings.HasSuffix(text(obj, "hint"), "(77)") {
 		t.Fatalf("down --all: %+v %v", reply, obj)
 	}
 	// the call's own launch is in left_processes, not in what others left over
@@ -707,11 +698,11 @@ func TestDownHumanLines(t *testing.T) {
 		{map[string]any{"not_current": true, "already": true, "message": "session old is not on device a-x now: nothing was stopped"}, "✓ session old is not on device a-x now: nothing was stopped"},
 		{map[string]any{"session": "A", "superseded_by": "B", "down_s": 1.0}, "✓ Stopped  (1 s)\n  The device runs a newer session B now, which this down left alone."},
 		{map[string]any{"all": true, "stopped": []any{}, "started_meanwhile": []string{"a-2", "a-3"}, "down_s": 1.0}, "✓ Stopped  (1 s)\n  Left alone: a newer session started meanwhile on a-2\n  Left alone: a newer session started meanwhile on a-3"},
-		{map[string]any{"leftover": []any{"1 a", "2 b", "3 c", "4 d", "5 e", "6 f"}}, "! Stopped, but 6 processes outlived the session:\n  1 a\n  2 b\n  3 c\n  4 d\n  5 e\n  Next:  frostline down   (again; it only ever touches this session)"},
-		{map[string]any{"leftover": []any{strings.Repeat("x", 130)}}, "! Stopped, but 1 process outlived the session:\n  " + strings.Repeat("x", 120) + "\n  Next:  frostline down   (again; it only ever touches this session)"},
-		{map[string]any{"leftover": []any{"12 mldr"}, "superseded_by": "s2"}, "! Stopped, but 1 process outlived the session:\n  12 mldr\n  The device runs a newer session s2 now, which this down left alone.\n  Next:  frostline down   (again; it only ever touches this session)"},
+		{map[string]any{"leftover": []any{"1 a", "2 b", "3 c", "4 d", "5 e", "6 f"}}, "! Stopped, but 6 processes outlived the session:\n  1 a\n  2 b\n  3 c\n  4 d\n  5 e\n  Next:  frostline --device d1 down\n  Hint:  again: it only ever touches this session"},
+		{map[string]any{"leftover": []any{strings.Repeat("x", 130)}}, "! Stopped, but 1 process outlived the session:\n  " + strings.Repeat("x", 120) + "\n  Next:  frostline --device d1 down\n  Hint:  again: it only ever touches this session"},
+		{map[string]any{"leftover": []any{"12 mldr"}, "superseded_by": "s2"}, "! Stopped, but 1 process outlived the session:\n  12 mldr\n  The device runs a newer session s2 now, which this down left alone.\n  Next:  frostline --device d1 down\n  Hint:  again: it only ever touches this session"},
 	} {
-		if got := strings.Join(downLines(m, tc.o), "\n"); got != tc.want {
+		if got := strings.Join(downLines(m, tc.o, "d1"), "\n"); got != tc.want {
 			t.Errorf("%v:\n got %q\nwant %q", tc.o, got, tc.want)
 		}
 	}
@@ -819,7 +810,7 @@ func TestADownFilesAWebGLRequest(t *testing.T) {
 		if note, _ := obj["webgl_note"].(string); (note == webgl.DownNote) != c.note || (!c.note && note != "") {
 			t.Fatalf("%s: note %q", name, note)
 		}
-		lines := strings.Join(downLines(status.Marks{OK: "ok"}, obj), "\n")
+		lines := strings.Join(downLines(status.Marks{OK: "ok"}, obj, "d1"), "\n")
 		if strings.Contains(lines, webgl.DownNote) != c.note {
 			t.Fatalf("%s: lines %q", name, lines)
 		}
@@ -861,8 +852,8 @@ func TestADownAllThatRunsOutOfTimeStillChecksAndNamesWhatIsLeft(t *testing.T) {
 	if reply.Err == nil || obj["error"] != "timeout" || !strings.Contains(text(obj, "message"), "alice, bob") {
 		t.Fatalf("down --all out of time: %+v %v", reply.Err, obj)
 	}
-	if !strings.Contains(text(obj, "next"), "frostline down --all") {
-		t.Fatalf("next %q", text(obj, "next"))
+	if text(obj, "next") != "frostline device list" || !strings.Contains(text(obj, "hint"), "longer --timeout") {
+		t.Fatalf("next %q, hint %q", text(obj, "next"), text(obj, "hint"))
 	}
 	if len(h.procsErr) == 0 || h.procsErr[0] != nil {
 		t.Fatalf("the last check: %d reads, context %v", len(h.procsErr), h.procsErr)

@@ -64,7 +64,7 @@ as `not-found`, `expectation` or `scope`.
 
 - **Which device.** With `--device NAME` every call that names no device goes there, so you and the agent can look at the
   same screen. Without it, each connection gets its own device, which goes down 120 s after the agent disconnects.
-- **The skill.** `mcp install` gives it to Claude Code. For another agent: `frostline mcp skill --install --dir DIR`, or
+- **The skill.** `mcp install` gives it to Claude Code and Codex. For another agent: `frostline mcp skill --install --dir DIR`, or
   `frostline mcp skill --print`. The server also serves its own build's skill (resource `skill://frostline/SKILL.md`,
   prompt `frostline`) and names its version in its instructions. `frostline update` on a laptop, and each `frostline mcp`
   start, bring the copies in your agents' `skills/frostline` folders (Claude Code's, Codex's, `~/.claude-NAME`, `~/.agents`,
@@ -107,7 +107,7 @@ frostline look --raw                        # every label with its position
 frostline logs --native --tail 40        # the app's stderr
 frostline record /tmp/take --seconds 5 --video --min-frames 1     # frames, times and video.mp4 (also of a still screen)
 frostline device list                             # your devices
-frostline down --all --wait              # stop them all and check that nothing is left
+frostline down --wait                    # stop it and check that nothing is left
 ```
 
 A laptop's `frostline help` lists what runs there, and `frostline help VERB` shows its options. Commands such as
@@ -130,7 +130,7 @@ Three rules:
   On the box also `frostline wait --for ready|device-gone|cache-ready`.
 - **Check each step:** add `--expect-visible` (on `tap` also `--expect-gone` or `--expect-change`) to the action,
   or run `expect` after it.
-- **Read the reply:** `ok`, then `error`, `message` and `next` (the command to run next).
+- **Read the reply:** `ok`, then `error`, `message`, `next` (the command to run next), `or` (other commands) and `hint` (words).
 
 **The next call waits for the screen.** An action returns when it took effect; the next look or action waits for the
 screen to settle; `--settle` to wait inside the call (scripts: `settle: true`). The reply says `settled: false` and
@@ -213,7 +213,7 @@ ssh (`frostline connect`, a one-person box), a tailnet, or a VPN or private netw
 ### Updates
 
 On a laptop: [docs/laptop.md](../../docs/laptop.md#updating). On the box, run `frostline down --all` in each account,
-then the install line again; for a kit you choose and for rollback see `ALPHA-UPDATE.md`
+then `frostline update`; for a kit you choose and for rollback see `ALPHA-UPDATE.md`
 (`frostline update --from KIT.tar --sha256 HEX`, `frostline update --rollback`).
 
 ## Limits

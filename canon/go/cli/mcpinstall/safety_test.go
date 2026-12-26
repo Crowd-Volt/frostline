@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"frostline/cli/frontdocs"
+	"frostline/domain/nextstep"
 )
 
 // refused runs the command, wants it refused with these words, and returns the next step it names.
@@ -29,7 +30,7 @@ func (l *laptop) refused(t *testing.T, args []string, wants ...string) (next str
 			t.Errorf("the refusal lacks %q: %s", want, refusal.Message)
 		}
 	}
-	return refusal.Next
+	return refusal.Next.Said("").Next
 }
 
 // tree is every name under home with its mode, owner, group and bytes.
@@ -101,8 +102,9 @@ func TestUnderSudoWithTheUsersHomeNothingIsWritten(t *testing.T) {
 			l.put(t, ".cursor/mcp.json", "{}\n")
 			before := tree(t, l.home)
 			l.euid, l.rootsHome = func() int { return 0 }, rootsHome(l.home)
-			for _, args := range [][]string{{"--client", "claude", "--client", "cursor"}, {"--dry-run"}, {"--client", "codex"}} {
-				if next := l.refused(t, args, "run frostline mcp install as yourself, not with sudo", "Nothing was written"); next != "frostline mcp install" {
+			for want, args := range map[string][]string{"--client claude --client cursor --device sam": {"--client", "claude", "--client", "cursor"},
+				"--device sam --dry-run": {"--dry-run"}, "--client codex --device sam": {"--client", "codex"}} {
+				if next := l.refused(t, args, "run frostline mcp install as yourself, not with sudo", "Nothing was written"); next != "frostline --context box1 mcp install "+want {
 					t.Errorf("next: %q", next)
 				}
 			}
@@ -383,7 +385,7 @@ func TestAFileChangedWhileStagingStopsEveryRename(t *testing.T) {
 		writes = append(writes, write{to: to, old: old, data: []byte("new")})
 	}
 	l.put(t, "two", "another program's")
-	if err := apply(writes); err == nil || !strings.Contains(err.Error(), "changed while this command ran") || !strings.Contains(err.Error(), "Nothing was written") {
+	if err := apply(writes, nextstep.Step{}); err == nil || !strings.Contains(err.Error(), "changed while this command ran") || !strings.Contains(err.Error(), "Nothing was written") {
 		t.Fatalf("%v", err)
 	}
 	left, err := os.ReadDir(l.home)
@@ -399,7 +401,7 @@ func TestARenameThatFailsSaysWhichFilesWereWritten(t *testing.T) {
 	if err := os.Remove(filepath.Join(l.home, ready[1].temp)); err != nil {
 		t.Fatal(err)
 	}
-	err := commit(ready)
+	err := commit(ready, nextstep.Step{})
 	want := "Written: " + filepath.Join(l.home, "one") + ". Not written: " + filepath.Join(l.home, "two") + ", " + filepath.Join(l.home, "three")
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("%v", err)

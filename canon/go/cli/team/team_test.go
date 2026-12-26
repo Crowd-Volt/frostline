@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"frostline/cli/servebox"
+	"frostline/domain/nextstep"
 	"frostline/render"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -110,8 +113,8 @@ func newEnv(t *testing.T, euid int) (*Env, *fakeArbiter, *bytes.Buffer, *bytes.B
 	env := &Env{Out: &out, Err: &errs, Asker: fake, Euid: euid,
 		Interfaces: func() (map[string][]netip.Addr, error) { return map[string][]netip.Addr{}, nil },
 		Admin:      &servebox.Admin{ListenFile: filepath.Join(t.TempDir(), "absent")},
-		Fail: func(_ render.ClientErrorKind, message, next string, code int) int {
-			_, _ = fmt.Fprintf(&errs, "x %s\n  Next:  %s\n", strings.ToUpper(message[:1])+message[1:], next)
+		Fail: func(_ render.ClientErrorKind, message string, next nextstep.Step, code int) int {
+			_, _ = fmt.Fprintf(&errs, "x %s\n%s\n", strings.ToUpper(message[:1])+message[1:], strings.Join(next.Said("").Lines(), "\n"))
 			return code
 		}}
 	return env, fake, &out, &errs
@@ -119,6 +122,33 @@ func newEnv(t *testing.T, euid int) (*Env, *fakeArbiter, *bytes.Buffer, *bytes.B
 
 func runTeam(env *Env, jsonMode bool, argv ...string) int {
 	return Run(context.Background(), env, argv, jsonMode)
+}
+
+// A removal ends everything the account runs, not only its devices: it says so, with the number, before it asks for it.
+func TestTeamRemoveSaysWhatItEndsBeforeItDoes(t *testing.T) {
+	env, fake, out, errOut := newEnv(t, 0)
+	env.Processes = func(name string) int {
+		if len(fake.calls) != 0 || name != "alice" {
+			t.Errorf("counted for %s after %v", name, fake.calls)
+		}
+		return 14
+	}
+	if code := runTeam(env, true, "remove", "alice"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, out, errOut)
+	}
+	if said := errOut.String(); !strings.Contains(said, "ends everything that alice runs on this machine, not only devices: 14 processes now") {
+		t.Errorf("before: %q", said)
+	}
+	if !strings.Contains(out.String(), `"ended":{"devices":2,"processes":14}`) {
+		t.Errorf("answer %s", out)
+	}
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := processesOf(account.Username); runtime.GOOS == "linux" && n == 0 {
+		t.Error("this account runs a test, and no process was counted")
+	}
 }
 
 // REVIEW-2129 N1: what a removal could not end reaches the admin, and the command does not answer success.
@@ -283,8 +313,8 @@ func TestTeamTurnsAnArbiterRefusalIntoAnAnswer(t *testing.T) {
 	}{
 		{&arbiter.Refusal{Code: arbiter.CodeNoTeam, Message: "this is a personal box: `sudo frostline team box --slots N --admin NAME` makes it a team box"},
 			"this is a personal box", "team box --slots N --admin NAME", []string{"add", "alice", "--host", "h"}},
-		{&arbiter.Refusal{Code: arbiter.CodeMemberBusy, Message: "alice has 2 devices up"}, "alice has 2 devices up", "team remove alice --force", []string{"remove", "alice"}},
-		{&arbiter.Refusal{Code: arbiter.CodeNotMember, Message: "you are not on the team"}, "you are not on the team", "team add NAME", []string{"ls"}},
+		{&arbiter.Refusal{Code: arbiter.CodeMemberBusy, Message: "alice has 2 devices up"}, "alice has 2 devices up", "  Next:  frostline team ls --devices\n  Hint:  the member's devices are up: ask them to end those", []string{"remove", "alice"}},
+		{&arbiter.Refusal{Code: arbiter.CodeNotMember, Message: "you are not on the team"}, "you are not on the team", "ask an administrator of the box to add you to its team", []string{"ls"}},
 		{fmt.Errorf("wrapped: %w", arbiter.ErrUnreachable), "not reachable", "systemctl status frostline-nsd.socket", []string{"remove", "alice"}},
 	} {
 		env, fake, _, errs := newEnv(t, 0)

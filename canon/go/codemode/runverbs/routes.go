@@ -153,7 +153,7 @@ func AdminOnlyFlags() []string {
 }
 
 // SafeNext is a verb's `next` hint as a script may read it (frostline_run.safe_next), false for none: control, format (BiDi)
-// and line-separator characters removed, runs of space folded, the length capped; a hint naming a host path, or (for a member)
+// and line-separator characters removed, runs of space folded; a hint that is too long, names a host path, or (for a member)
 // an admin-only option or sudo, is dropped whole: half a command is worse than none.
 func SafeNext(value jsonValue, member bool) (string, bool) {
 	return safeNext(value, member, AdminOnlyFlags())

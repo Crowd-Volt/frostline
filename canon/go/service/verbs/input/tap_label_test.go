@@ -411,7 +411,7 @@ func TestTapLabelUnderTheStatusBarTapsBelowIt(t *testing.T) {
 	l2.bar = 54
 	got = b2.run("b", "tap", "Gone")
 	has(t, got, `"error":"occluded","message":"'Gone' lies under the status bar, where a tap goes to the system"`)
-	has(t, got, `"next":"frostline swipe X1 Y1 X2 Y2   (from below the status bar, drag the content down until it clears the bar), then repeat"`)
+	has(t, got, `"next":"frostline swipe 201 437 201 551","hint":"it drags the content down, clear of the status bar; then repeat the call"`)
 }
 
 func TestTapLabelWaitsForTheScreenToSettleAndTapsTheNodeWhereItWentToRest(t *testing.T) {
@@ -703,7 +703,8 @@ func TestTapLabelRefusesWhileAFrameStepTakeHoldsTheClock(t *testing.T) {
 	b, _ := labelBox(t, []observe.Node{pt(1, "General", "UILabel", 100, 200)})
 	b.held = &inputverbs.HeldClock{ID: "take-1", State: "paused", Step: json.RawMessage("3")}
 	got := b.run("a", "tap", "General")
-	has(t, got, `tap LABEL reads the screen, and a frame-step take holds the device clock: use tap X Y`)
+	has(t, got, `tap LABEL reads the screen, and a frame-step take holds the device clock`)
+	has(t, got, `"hint":"or tap X Y, which reads no screen"`)
 	if got.outcome.Code != 2 || len(b.sent) != 0 {
 		t.Fatalf("outcome %+v", got.outcome)
 	}
@@ -750,9 +751,20 @@ func TestTapLabelSaysThatAPartOfTheAppWasNotRead(t *testing.T) {
 	got := b.run("a", "tap", "Save")
 	has(t, got, `"error":"not-found","message":"no visible node labelled 'Save', but part of the app was not read: it answered too slowly"`)
 	has(t, got, `"truncated":true`)
-	has(t, got, `"next":"frostline wait \"Save\" --timeout 40 `)
+	has(t, got, `"next":"frostline wait Save --timeout 40"`)
 	if got.outcome.Code != 7 || len(b.sent) != 0 {
 		t.Fatalf("outcome %+v, plans %d", got.outcome, len(b.sent))
+	}
+}
+
+// MEASURED 12-23: a tap that found nothing printed its JSON object into a terminal, where every other command prints words.
+func TestATapThatFindsNothingSpeaksToAPersonAtATerminal(t *testing.T) {
+	b, _ := labelBox(t, []observe.Node{pt(1, "General", "UILabel", 100, 200)})
+	b.human = true
+	got := b.run("a", "tap", "Sign in now")
+	want := "✗ No visible node labelled 'Sign in now'.\n  Next:  frostline look\n"
+	if !strings.HasPrefix(got.raw+"\n", want) || strings.Contains(got.raw, "{") || got.outcome.Code != 7 {
+		t.Fatalf("exit %d:\n%s\nwant\n%s", got.outcome.Code, got.raw, want)
 	}
 }
 

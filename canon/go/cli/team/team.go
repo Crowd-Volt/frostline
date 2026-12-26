@@ -11,9 +11,13 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
+	"os/user"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"frostline/api/https"
 	"frostline/api/invitecode"
@@ -21,6 +25,7 @@ import (
 	"frostline/cli/arbiter"
 	"frostline/cli/remote"
 	"frostline/cli/servebox"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -80,10 +85,12 @@ type Env struct {
 	Out, Err io.Writer
 	Asker    Asker // nil asks the arbiter at its socket
 	// Fail writes a command error the way the front does and returns the exit code.
-	Fail func(kind render.ClientErrorKind, message, next string, code int) int
+	Fail func(kind render.ClientErrorKind, message string, next nextstep.Step, code int) int
 	// Interfaces lists the box's interface addresses (servebox.SystemInterfaces).
 	Interfaces func() (map[string][]netip.Addr, error)
 	Admin      *servebox.Admin
+	// Processes is how many processes an account runs here (nil counts them).
+	Processes func(name string) int
 	// Origin is where the call was made from: only a direct shell (wire.OriginCLI) mints an owner's invite, and a gated
 	// origin (an MCP or Code Mode child, a forced ssh command, serve) neither changes nor lists a team.
 	Origin wire.Origin
@@ -94,6 +101,7 @@ type Env struct {
 type run struct {
 	*Env
 	asker Asker
+	words []string // the call's own, after `team`
 	json  bool
 }
 
@@ -111,19 +119,19 @@ func Route(ctx context.Context, env *Env, tokens []string, jsonMode bool) int {
 // Run is `frostline team ...` for args (the words after `team`): root (and, for `ls`, an administrator member) from a direct shell
 // makes members and prints their invites. Its result is the exit code. A gated origin may neither change nor list a team.
 func Run(ctx context.Context, env *Env, args []string, jsonMode bool) int {
-	r := &run{Env: env, asker: env.Asker, json: jsonMode}
+	r := &run{Env: env, asker: env.Asker, words: args, json: jsonMode}
 	if r.asker == nil {
 		r.asker = &arbiter.Client{}
 	}
 	if r.Origin.Restricted() && r.Origin != wire.OriginExtension {
-		return r.Fail(render.ClientPermission, "team changes and invites require a direct shell as your Unix account", Usage, 2)
+		return r.Fail(render.ClientPermission, "team changes and invites require a direct shell as your Unix account", teamHelp(), 2)
 	}
 	call, problem := parseTeam(args)
 	if problem != "" {
-		return r.Fail(render.ClientUsage, problem, Usage, 2)
+		return r.Fail(render.ClientUsage, problem, teamHelp(), 2)
 	}
 	if call.mutates() && r.Euid != 0 {
-		return r.Fail(render.ClientPermission, "team changes need root: "+rootCommand(&call), "sudo "+rootCommand(&call), 2)
+		return r.Fail(render.ClientPermission, "team changes need root: "+rootCommand(&call), r.again(), 2)
 	}
 	switch call.verb {
 	case "ls":
@@ -250,33 +258,46 @@ func teamProblem(c *teamCall) string {
 	return ""
 }
 
-// teamNext is the command to try after the arbiter refused with code.
-func teamNext(code, verb, name string) string {
+func teamHelp() nextstep.Step { return nextstep.Frostline("team", "--help") }
+
+// again is the call as it was typed, as root where it changes the team.
+func (r *run) again() nextstep.Step {
+	words := append([]string{"team"}, r.words...)
+	if len(r.words) != 0 && r.words[0] == "ls" {
+		return nextstep.Frostline(words...)
+	}
+	return nextstep.Program("sudo", append([]string{"frostline"}, words...)...)
+}
+
+// next is what to do after the arbiter refused with code.
+func (r *run) next(code string) nextstep.Step {
 	switch code {
 	case arbiter.CodeNoTeam:
-		return "ssh YOU@BOX frostline connect YOU@BOX | sh   (your own laptop, on a one-person box), or: sudo frostline team box --slots N --admin NAME"
-	case arbiter.CodeMemberBusy:
-		return "sudo frostline team remove " + name + " --force"
+		return teamHelp().Hint("a one-person box has no team: your own laptop joins it with connect; team box makes it a team box")
+	case arbiter.CodeMemberBusy: // --force would end the member's devices under them
+		return nextstep.Frostline("team", "ls", "--devices").Hint("the member's devices are up: ask them to end those; --force removes the member and ends them")
 	case arbiter.CodeNotMember:
-		return "sudo frostline team add NAME"
+		return nextstep.Words("ask an administrator of the box to add you to its team")
 	}
-	if name != "" {
-		return "frostline team " + verb + " " + name
-	}
-	return "frostline team " + verb
+	return r.again()
 }
 
 // failed reports an arbiter error as a command error: the service's own line, and what to try.
-func (r *run) failed(err error, verb, name string) int {
+func (r *run) failed(err error) int {
 	var refusal *arbiter.Refusal
 	switch {
 	case errors.As(err, &refusal):
-		return r.Fail(render.ClientPermission, refusal.Message, teamNext(refusal.Code, verb, name), 1)
+		return r.Fail(render.ClientPermission, refusal.Message, r.next(refusal.Code), 1)
 	case errors.Is(err, arbiter.ErrUnreachable):
-		return r.Fail(render.ClientPermission, err.Error(), "systemctl status frostline-nsd.socket", 1)
+		return r.Fail(render.ClientPermission, err.Error(), nextstep.Program("systemctl", "status", "frostline-nsd.socket"), 1)
 	default:
-		return r.Fail(render.ClientPermission, err.Error(), "", 1)
+		return r.Fail(render.ClientPermission, err.Error(), nextstep.Step{}, 1)
 	}
+}
+
+// withHost is the next step of an invite that needs the address a laptop reaches the box at.
+func withHost() nextstep.Step {
+	return teamHelp().Hint("give the box's name or address, as a laptop reaches it, with --host")
 }
 
 // teamList prints one line for each member and, with --devices, the live devices of each.
@@ -284,12 +305,12 @@ func (r *run) list(ctx context.Context, call *teamCall) int {
 	asker := r.asker
 	listing, err := asker.TeamLs(ctx)
 	if err != nil {
-		return r.failed(err, "ls", "")
+		return r.failed(err)
 	}
 	var devices []arbiter.Device
 	if call.devices {
 		if devices, err = asker.Devices(ctx, true); err != nil {
-			return r.failed(err, "ls --devices", "")
+			return r.failed(err)
 		}
 	}
 	warning := r.serveWarning()
@@ -349,7 +370,34 @@ func sinceText(t arbiter.Instant) string {
 	return "since " + t.UTC().Format("2006-01-02 15:04 MST")
 }
 
+// processesOf is how many processes the account runs on this machine, 0 where nobody can say.
+func processesOf(name string) int {
+	account, err := user.Lookup(name)
+	if err != nil {
+		return 0
+	}
+	folders, _ := filepath.Glob("/proc/[0-9]*") //nolint:errcheck // a fixed pattern
+	n := 0
+	for _, folder := range folders {
+		if info, err := os.Stat(folder); err == nil {
+			if owner, ok := info.Sys().(*syscall.Stat_t); ok && strconv.FormatUint(uint64(owner.Uid), 10) == account.Uid {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func (r *run) remove(ctx context.Context, call *teamCall) int {
+	count := r.Processes
+	if count == nil {
+		count = processesOf
+	}
+	running := count(call.name)
+	if running > 0 { // said before it is done: the devices are the smaller part of what ends
+		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: this ends everything that %s runs on this machine, not only devices: %d processes now\n",
+			call.name, call.name, running)
+	}
 	removed, err := r.asker.TeamRemove(ctx, call.name, call.force, false)
 	var busy *arbiter.Refusal
 	if errors.As(err, &busy) && busy.Code == arbiter.CodeTeamBusy { // REV-SEC-2532 L3: say why it waits, then wait
@@ -357,17 +405,19 @@ func (r *run) remove(ctx context.Context, call *teamCall) int {
 		removed, err = r.asker.TeamRemove(ctx, call.name, call.force, true)
 	}
 	if err != nil {
-		return r.failed(err, "remove", call.name)
+		return r.failed(err)
 	}
 	code := 0
 	if len(removed.Problems) > 0 { // off the team, but something of the account's is left on the box: the admin must hear it
 		code = 1
 	}
+	removed.Ended.Processes = running
 	if r.json {
 		_ = json.NewEncoder(r.Out).Encode(removed)
 		return code
 	}
-	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended, off the team (its home and state stay; tokens stay unusable until it is added again)\n", call.name, removed.Ended.Devices)
+	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended and with them all that it ran (%d processes), off the team (its home and state stay; tokens stay unusable until it is added again)\n",
+		call.name, removed.Ended.Devices, running)
 	for _, problem := range removed.Problems {
 		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: left behind: %s\n", call.name, problem)
 	}
@@ -377,7 +427,7 @@ func (r *run) remove(ctx context.Context, call *teamCall) int {
 func (r *run) set(ctx context.Context, call *teamCall) int {
 	member, err := r.asker.TeamSetMember(ctx, call.name, call.slots, call.admin)
 	if err != nil {
-		return r.failed(err, "set", call.name)
+		return r.failed(err)
 	}
 	if r.json {
 		_ = json.NewEncoder(r.Out).Encode(member)
@@ -390,7 +440,7 @@ func (r *run) set(ctx context.Context, call *teamCall) int {
 func (r *run) box(ctx context.Context, call *teamCall) int {
 	box, err := r.asker.TeamSetBox(ctx, *call.boxSlots, call.first)
 	if err != nil {
-		return r.failed(err, "box", "")
+		return r.failed(err)
 	}
 	slots := box.Slots
 	if strings.HasPrefix(box.Processes, "failed") { // the team is made; its members can still see each other's processes
@@ -424,7 +474,7 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 	if host == "" { // before anything changes: a box that cannot name itself makes no member
 		var err error
 		if host, err = r.inviteHost(r.Interfaces); err != nil {
-			return r.Fail(render.ClientUsage, err.Error(), "frostline team "+call.verb+" "+name+" --host HOST", 2)
+			return r.Fail(render.ClientUsage, err.Error(), withHost(), 2)
 		}
 	}
 	if warning := r.serveWarning(); warning != "" { // the address the invite's laptop reaches is the one the admin chose
@@ -433,23 +483,23 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 	asker := r.asker
 	member, err := asker.TeamAdd(ctx, name)
 	if err != nil {
-		return r.failed(err, call.verb, name)
+		return r.failed(err)
 	}
 	if member.Port == 0 {
-		return r.Fail(render.ClientPermission, "the arbiter answered something unreadable", "", 1)
+		return r.Fail(render.ClientPermission, "the arbiter answered something unreadable", nextstep.Step{}, 1)
 	}
 	raw, err := hex.DecodeString(member.Pin)
 	if err != nil || len(raw) != len(https.Pin{}) {
-		return r.Fail(render.ClientPermission, "the arbiter reported a damaged pin", "", 1)
+		return r.Fail(render.ClientPermission, "the arbiter reported a damaged pin", nextstep.Step{}, 1)
 	}
 	minted, err := mintedInvite(ctx, asker, name)
 	if err != nil {
-		return r.Fail(render.ClientPermission, err.Error(), "frostline team "+call.verb+" "+name, 1)
+		return r.Fail(render.ClientPermission, err.Error(), r.again(), 1)
 	}
 	inv := remote.Invite{Host: host, Port: member.Port, Code: minted.Code, Core: minted.Core, PinSet: minted.PinSet, Seq: minted.Seq}
 	copy(inv.Pin[:], raw)
 	if _, err = remote.ParseInvite(inv.String()); err != nil {
-		return r.Fail(render.ClientUsage, fmt.Sprintf("--host %q cannot be used in an invite: a name or address only", host), "frostline team "+call.verb+" "+name+" --host HOST", 2)
+		return r.Fail(render.ClientUsage, fmt.Sprintf("--host %q cannot be used in an invite: a name or address only", host), withHost(), 2)
 	}
 	result := teamOutcome{Name: name, Port: member.Port, Serve: member.Serve, Invite: inv.String(), ID: minted.ID, Expires: minted.Expires, Install: inv.InstallLine(),
 		Code: invitecode.Display(inv.Code)}
@@ -504,7 +554,7 @@ func mintedInvite(ctx context.Context, asker enroller, name string) (minted, err
 func (r *run) revoke(ctx context.Context, call *teamCall) int {
 	raw, err := r.asker.TeamEnroll(ctx, call.name, arbiter.EnrollRevoke, call.id)
 	if err != nil {
-		return r.failed(err, "invite --revoke "+call.id, call.name)
+		return r.failed(err)
 	}
 	if r.json {
 		_, _ = r.Out.Write(raw)

@@ -47,7 +47,7 @@ func TestLookBrokerImageAndRememberedPixels(t *testing.T) {
 	yes := true
 	args := schema.LookArgs{BrokerFrame: &yes, InlinePng: &yes, RememberFrame: &yes}
 	var reply lookLabelReply
-	if err := addLookPixels(ctx, &fixture, &args, model.Portrait, &reply); err != nil {
+	if err := addLookPixels(ctx, &fixture, &args, model.Portrait, "", &reply); err != nil {
 		t.Fatal(err)
 	}
 	if reply.Width != 2 || reply.Height != 1 || reply.HistoryKey != "run:resident:2" ||
@@ -60,11 +60,11 @@ func TestLookBrokerImageAndRememberedPixels(t *testing.T) {
 	// a CLI look --inline-png (no broker): the picture once, as png_b64 (onboarding audit 12-16: also as image_b64)
 	cli := schema.LookArgs{InlinePng: &yes}
 	var plain lookLabelReply
-	if err := addLookPixels(ctx, &fixture, &cli, model.Portrait, &plain); err != nil || len(plain.InlinePNG) == 0 || len(plain.Image) != 0 {
+	if err := addLookPixels(ctx, &fixture, &cli, model.Portrait, "", &plain); err != nil || len(plain.InlinePNG) == 0 || len(plain.Image) != 0 {
 		t.Fatalf("a CLI inline look: %v png_b64 %d B, image_b64 %d B", err, len(plain.InlinePNG), len(plain.Image))
 	}
 	fixture.orientation = model.LandscapeLeft
-	if err := addLookPixels(ctx, &fixture, &args, model.Portrait, &reply); !errors.Is(err, ctrl.ErrStale) {
+	if err := addLookPixels(ctx, &fixture, &args, model.Portrait, "", &reply); !errors.Is(err, ctrl.ErrStale) {
 		t.Fatalf("expected orientation fence, got %v", err)
 	}
 }
@@ -160,7 +160,7 @@ func TestLookImageAttachmentFollowsThePythonRules(t *testing.T) {
 		"busy with --image": {args: schema.LookArgs{Image: &yes}, out: lookLabelReply{LabelSummary: &observe.LabelSummary{LabelCount: 5}}, wantImage: true},
 	} {
 		reply := tc.out
-		if err := addLookPixels(ctx, &fixture, &tc.args, model.Portrait, &reply); err != nil {
+		if err := addLookPixels(ctx, &fixture, &tc.args, model.Portrait, "", &reply); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if reply.SHA256 == "" || reply.ContentHash == "" || reply.Blank == nil {

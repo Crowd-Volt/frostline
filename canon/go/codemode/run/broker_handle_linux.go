@@ -59,6 +59,9 @@ func (e *typedArgsError) record() map[string]any {
 	return out
 }
 
+// maxReason is how many characters of a refusal's reason the script reads: the prelude shows no more, and a command in it stays whole.
+const maxReason = 400
+
 // valueError is Python's ValueError: a refused argument, its text shown to the script.
 type valueError struct{ message string }
 
@@ -423,8 +426,8 @@ func (b *Broker) refused(s *step, err error) map[string]any {
 			safe = refusal.Message
 		}
 		var extra map[string]any
-		if refusal.Next != "" && code == "scope" {
-			extra = map[string]any{"next": refusal.Next}
+		if !refusal.Step.IsZero() && code == "scope" {
+			extra = way(map[string]any{}, refusal.Step)
 		}
 		return b.reject(s.c, s.op, s.seq, s.t0, safe, code, boolp(false), false, extra)
 	case errors.As(err, &verbArgs):
@@ -450,7 +453,7 @@ func (b *Broker) refused(s *step, err error) map[string]any {
 		accepted, _ := runverbs.CallDeclaration(firstOf(s.typedPath, op))
 		why := "the arguments were refused"
 		if isValue && message != "" {
-			why = clipRunes(message, 200)
+			why = clipRunes(message, maxReason)
 		}
 		var extra map[string]any
 		if accepted != "" {
@@ -460,7 +463,7 @@ func (b *Broker) refused(s *step, err error) map[string]any {
 		return b.reject(s.c, s.op, s.seq, s.t0, why, "", boolp(false), false, extra)
 	}
 	accepted, _ := runverbs.CallDeclaration(s.op)
-	why := clipRunes(message, 200)
+	why := clipRunes(message, maxReason)
 	if why == "" {
 		why = "invalid request"
 	}

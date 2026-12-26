@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/principal"
 	"frostline/internal/events"
+	"frostline/ports"
 	"frostline/service"
 )
 
@@ -287,6 +288,31 @@ func TestSessionServesTheAppRegistrysRecords(t *testing.T) {
 	}
 	if out, _ := sessionCall(t, h, serviceUser, args(map[string]string{"action": "app-launch-put", "device": "../x", "doc": `{}`})); out.Code == 0 {
 		t.Fatal("an entry outside the registry was accepted")
+	}
+}
+
+// `gc` asks which of the launches' copies kept flow runs name, before it removes any: each once, none for a run that names no build. A
+// document that cannot be read is no "none".
+func TestSessionNamesTheCopiesOfKeptRuns(t *testing.T) {
+	store := testOwners(t)
+	h := sessionVerb(store, t.TempDir(), nil).Handle
+	ask := jsonArg(t, map[string]string{"action": "run-copies"})
+	if out, res := sessionCall(t, h, serviceUser, ask); out.Code != 0 || string(res["copies"]) != "[]" {
+		t.Fatalf("no runs: %+v %s", out, res["copies"])
+	}
+	for id, doc := range map[ports.FlowRunID]string{
+		"000000000001": `{"id":"000000000001","build":{"source":"/s/apps/Runner.app","dir":"/s/frostline-apps/a-1","receipt_sha256":"r1","bundle_id":"a"}}`,
+		"000000000002": `{"id":"000000000002","build":{"dir":"/s/frostline-apps/a-1","receipt_sha256":"r1"}}`,
+		"000000000003": `{"id":"000000000003"}`,
+	} {
+		must(t, store.PutFlowRun(t.Context(), id, []byte(doc), []byte("tar")))
+	}
+	if out, res := sessionCall(t, h, serviceUser, ask); out.Code != 0 || string(res["copies"]) != `[{"dir":"/s/frostline-apps/a-1","receipt_sha256":"r1"}]` {
+		t.Fatalf("%+v %s", out, res["copies"])
+	}
+	must(t, store.PutFlowRun(t.Context(), "000000000004", []byte(`{"build":7}`), []byte("tar")))
+	if out, res := sessionCall(t, h, serviceUser, ask); out.Code == 0 {
+		t.Fatalf("a run it cannot read: %+v %s", out, res["copies"])
 	}
 }
 

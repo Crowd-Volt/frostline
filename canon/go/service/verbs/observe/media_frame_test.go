@@ -38,8 +38,8 @@ func newFakeFrame() *fakeFrame {
 
 // opener is the clock of the fake folder: the real protocol (adapters/pyruntime) over an in-memory control folder.
 func (f *fakeFrame) opener() ports.ClockOpener {
-	return func(_ context.Context, _ model.DeviceID, w ports.Waiter) (ports.ClockControl, error) {
-		return pyruntime.NewClock(f, w), nil
+	return func(_ context.Context, device model.DeviceID, w ports.Waiter) (ports.ClockControl, error) {
+		return pyruntime.NewClock(f, w, string(device)), nil
 	}
 }
 
@@ -195,18 +195,18 @@ func TestFrameStatusSaysWhyItCannotStep(t *testing.T) {
 	f.displayStep = false
 	code, got, _ := f.serve(t, &mediaCase{}, `{"action":"status"}`)
 	if code != 0 || string(got["available"]) != "false" || string(got["frozen"]) != "false" || !strings.Contains(text(t, got["why"]), "started without frame stepping") ||
-		text(t, got["next"]) != "frostline down; frostline up APP" {
+		text(t, got["next"]) != "frostline status" || !strings.HasSuffix(text(t, got["hint"]), "start the app again") {
 		t.Errorf("no display.step: %v", got)
 	}
 	f.put("frostline-frame-step.off.json", `{"why":"the box setting is off","code":"box-off"}`)
 	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"status"}`)
 	if !strings.HasPrefix(text(t, got["why"]), "this device started without frame stepping: the box setting") ||
-		text(t, got["next"]) != "frostline down; frostline up APP --variant framestep" {
+		text(t, got["next"]) != "frostline status" || !strings.HasSuffix(text(t, got["hint"]), "with --variant framestep") {
 		t.Errorf("the runner's own reason: %v", got)
 	}
 	f.files["frostline-time-page.unsupported"] = []byte("x")
 	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"status"}`)
-	if text(t, got["code"]) != "core-lacks-d251" || text(t, got["next"]) != "frostline update" {
+	if text(t, got["code"]) != "core-lacks-d251" || text(t, got["next"]) != "frostline update" || text(t, got["hint"]) != "a person decides this" {
 		t.Errorf("a core without live time: %v", got)
 	}
 }
@@ -251,7 +251,7 @@ func TestFrameNeedsARunningDeviceAndALiveRunner(t *testing.T) {
 	f := newFakeFrame()
 	verbs := f.frameVerbs(w)
 	reply, got, _ := (&mediaCase{}).serve(t, verbs, "frame", `{"action":"freeze"}`)
-	if text(t, got["error"]) != "no-session" || reply.Code != 3 || text(t, got["message"]) != "frame needs a running device (launching)" || text(t, got["next"]) != "frostline up APP" {
+	if text(t, got["error"]) != "no-session" || reply.Code != 3 || text(t, got["message"]) != "frame needs a running device (launching)" || text(t, got["next"]) != "frostline app list" {
 		t.Errorf("a device that is not ready: %v (exit %d)", got, reply.Code)
 	}
 	g := newFakeFrame()
@@ -317,7 +317,8 @@ func TestFrameFreezeRefusals(t *testing.T) {
 			}
 		}
 	}
-	if code, got, _ := refused.serve(t, &mediaCase{}, `{"action":"freeze"}`); text(t, got["error"]) != "unsupported" || code != 12 || !strings.HasPrefix(text(t, got["next"]), "frostline update (a kit with the 4.38 core)") ||
+	if code, got, _ := refused.serve(t, &mediaCase{}, `{"action":"freeze"}`); text(t, got["error"]) != "unsupported" || code != 12 || text(t, got["next"]) != "frostline update" ||
+		!strings.HasPrefix(text(t, got["hint"]), "to a kit with the 4.38 core") || !strings.HasSuffix(text(t, got["hint"]), "a person decides this") ||
 		text(t, got["message"]) != "the freeze did not start: no live time page" {
 		t.Errorf("the runner refuses: %v", got)
 	}

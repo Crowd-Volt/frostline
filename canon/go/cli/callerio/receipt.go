@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
-	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 )
 
@@ -21,7 +21,11 @@ type Receipt struct {
 	// Transfer writes the recording: once the box named it, no sooner than its files are on the disk is it written.
 	Transfer *Transfer
 	instance string
+	back     nextstep.Step
 }
+
+// Back is the next step where Settle says that the box kept the recording: the call that returns it.
+func (r *Receipt) Back() nextstep.Step { return r.back }
 
 // Event reads the name out of a call's events.
 func (r *Receipt) Event(event wire.Event) error {
@@ -35,8 +39,8 @@ func (r *Receipt) Event(event wire.Event) error {
 }
 
 // Settle ends the call that recorded, within ctx. With the files written it tells the box so (send makes the call), again while the
-// box has the recording in use; kept is then "" and note, if any, says that the box still has its copy. Without them kept is the next step
-// that returns the recording. Both are "" when the box named none. contextName is the context the call went through, "" for the core on
+// box has the recording in use; kept is then "" and note, if any, says that the box still has its copy. Without them kept is the command
+// that returns the recording (Back is the step). Both are "" when the box named none. contextName is the context the call went through, "" for the core on
 // this machine.
 func (r *Receipt) Settle(ctx context.Context, call *wire.Call, written bool, contextName string,
 	send func(context.Context, *wire.Call) (wire.Exit, error)) (kept, note string) {
@@ -46,16 +50,18 @@ func (r *Receipt) Settle(ctx context.Context, call *wire.Call, written bool, con
 	if r.instance == "" || json.Unmarshal(call.Args, &args) != nil || args.Out == "" {
 		return "", ""
 	}
-	command := "frostline "
+	var words []string
 	if contextName != "" {
-		command += "--context " + lifecycle.ShellQuote(contextName) + " "
+		words = append(words, "--context", contextName)
 	}
-	command += "record --stop " + lifecycle.ShellQuote(args.Out)
 	if call.Device != "" {
-		command += " --device " + string(call.Device)
+		words = append(words, "--device", string(call.Device))
 	}
+	r.back = nextstep.Frostline(append(words, "record", "--stop", args.Out)...).
+		Hint("it returns what the box has of the recording, until the device starts again")
+	command := r.back.Said("").Next
 	if !written {
-		return command + "   (returns what the box has of the recording, until the device starts again)", ""
+		return command, ""
 	}
 	word, err := json.Marshal(map[string]string{"out": args.Out, "received": r.instance})
 	if err != nil {

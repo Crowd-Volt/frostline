@@ -130,7 +130,7 @@ func TestBareWaitMsSaysToSleepOrAddStill(t *testing.T) {
 	if m := got.str("message"); !strings.Contains(m, "wait --ms 15000 alone waits for nothing") || !strings.Contains(m, "sleep") {
 		t.Errorf("message: %s", m)
 	}
-	if next := got.str("next"); !strings.Contains(next, "frostline wait --still --ms 15000") || !strings.Contains(next, "sleep N") {
+	if next := got.str("next"); next != "frostline wait --still --ms 15000" || !strings.Contains(got.str("hint"), "`sleep`") {
 		t.Errorf("next: %s", next)
 	}
 	if got := serve(t, waiting(10, blank), "wait", `{}`); !strings.Contains(got.str("message"), "wait what?") {

@@ -10,7 +10,6 @@ import fcntl
 import hashlib
 import json
 import os
-import pwd
 import re
 import resource
 import select
@@ -216,8 +215,18 @@ def launch_stable_view_key(
 
 
 class ViewMounts:
-    def __init__(self, state: Path, prefix: Path, stable_key: str | None) -> None:
+    def __init__(
+        self,
+        state: Path,
+        prefix: Path,
+        stable_key: str | None,
+        store: str | None = None,
+    ) -> None:
+        """STORE: DEVICE/APP, the app's saved data this launch keeps its caches in (launch.py held_store), or None"""
         self.state = state
+        self.device = prefix.parent.name
+        self.store = store
+        self.held: set[str] = set()
         self.target = prefix / "runtime-resources"
         if stable_key is not None and not re.fullmatch(r"[0-9a-f]{64}", stable_key):
             raise ValueError("invalid stable view key")
@@ -233,6 +242,8 @@ class ViewMounts:
             isinstance(arg, str) and "\0" not in arg for arg in argv
         ):
             raise ValueError("invalid view mount request")
+        if argv[:1] == ["hold"]:
+            return self.hold(argv[1:])
         mount = len(argv) == 6 and argv[:4] == ["mount", "--bind", "-o", "ro"]
         if not mount and not (len(argv) == 2 and argv[0] == "umount"):
             raise ValueError("invalid view mount verb")
@@ -254,6 +265,21 @@ class ViewMounts:
         result = self.mount(argv)
         if mount and target == self.target and result.returncode == 0:
             self.source = source
+        return [result.returncode, result.stderr[-2000:].decode(errors="replace")]
+
+    def hold(self, words: list[str]) -> list[int | str]:
+        """The runner names a cache and nothing else: the folder on disk and the device are this launch's own, known here. Each cache
+        once, and before the runner starts a process of the device: it closes the channel first."""
+        import frostline_mount
+
+        if len(words) != 1 or words[0] not in frostline_mount.HELD_CACHES:
+            raise ValueError("invalid cache to hold")
+        if self.store is None or words[0] in self.held:
+            raise ValueError(
+                "this launch keeps no caches on disk, or holds this one already"
+            )
+        self.held.add(words[0])
+        result = self.mount(["hold", words[0], self.store, self.device])
         return [result.returncode, result.stderr[-2000:].decode(errors="replace")]
 
     def mount(self, argv: list[str]) -> subprocess.CompletedProcess[bytes]:
@@ -443,10 +469,41 @@ def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> i
                     forward_request(listener, tree)
 
 
+@contextlib.contextmanager
+def first_process() -> Generator[list[int], None, None]:
+    """What a tree does besides when it is the first process of its own numbers (a walled device's, frostline_nsd.fork_apart). The kernel hands it
+    every process that loses its parent, and drops a signal to it that it has no handler for. -> the descriptors that say a child has ended (then:
+    reap_strays), none in any other tree. A signal to end it ends its worker first, as the end of its worker does."""
+    if os.getpid() != 1:
+        yield []
+        return
+
+    def end(signum: int, _frame: FrameType | None) -> None:
+        raise SystemExit(128 + signum)
+
+    r, w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+    signal.signal(signal.SIGCHLD, lambda *_: None)  # with a handler it wakes the select
+    signal.set_wakeup_fd(w, warn_on_full_buffer=False)
+    for signum in SIGNALS:
+        signal.signal(signum, end)
+    yield [r]  # its end is the process's: nothing is put back
+
+
+def reap_strays(woken: int, mine: set[int]) -> None:
+    """Take in the children that have ended, but for MINE: whoever started those waits for them."""
+    with contextlib.suppress(BlockingIOError):
+        while os.read(woken, 4096):
+            pass
+    for pid in Path("/proc/self/task/1/children").read_text().split():
+        if int(pid) not in mine:
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(int(pid), os.WNOHANG)
+
+
 def tree(argv: list[str]) -> int:
     if os.environ.get("FROSTLINE_NSGUARD") != "1":
         raise ValueError("launch worker must run through nsguard")
-    with socket.socket(fileno=os.dup(0)) as channel:
+    with first_process() as children, socket.socket(fileno=os.dup(0)) as channel:
         with open(os.devnull, "rb") as null:
             os.dup2(null.fileno(), 0)
         with receive(channel, 1) as (operation, fds):
@@ -457,12 +514,16 @@ def tree(argv: list[str]) -> int:
         worker_fd = os.pidfd_open(worker.pid)
         try:
             while True:
-                ready, _, _ = select.select([channel, worker_fd, *requests], [], [])
+                watched = [channel, worker_fd, *requests, *children]
+                ready, _, _ = select.select(watched, [], [])
                 if worker_fd in ready:
                     return worker.wait()
                 for fd in requests.keys() & set(ready):
                     requests.pop(fd).wait()
                     os.close(fd)
+                for woken in set(children) & set(ready):
+                    waited = {worker.pid, *(r.pid for r in requests.values())}
+                    reap_strays(woken, waited)
                 if channel in ready:
                     with receive(channel, 1) as (operation, fds):
                         if operation != "test":
@@ -507,6 +568,9 @@ def test_request(doc: object) -> tuple[str, list[str], dict[str, str], str]:
         key: os.environ[key]
         for key in (
             "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",  # the account, from the service: nothing in a tree can be asked for it (frostline_nsd.tree_env)
             "LANG",
             "LC_ALL",
             "FROSTLINE_HOME",
@@ -516,8 +580,6 @@ def test_request(doc: object) -> tuple[str, list[str], dict[str, str], str]:
         )
         if key in os.environ
     }
-    user = pwd.getpwuid(os.getuid())
-    fixed.update(HOME=user.pw_dir, USER=user.pw_name)
     return session, argv, fixed | env, cwd
 
 
@@ -689,10 +751,13 @@ def main(args: list[str]) -> int:
     mode, *rest = args
     try:
         if mode == "host":
-            state_arg, prefix, stable_key, *command = rest
+            state_arg, prefix, stable_key, store, *command = rest
             state = Path(state_arg)
             views = ViewMounts(
-                state, Path(prefix), None if stable_key == "-" else stable_key
+                state,
+                Path(prefix),
+                None if stable_key == "-" else stable_key,
+                None if store == "-" else store,
             )
             return host(state, Path.cwd(), views, command)
         if mode == "view":
@@ -734,6 +799,8 @@ def main(args: list[str]) -> int:
 
 
 def exit_with_status(status: int) -> None:
+    if status < 0 and os.getpid() == 1:  # the kernel lets no signal end it from inside
+        sys.exit(128 - status)
     if status < 0:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         signum = -status

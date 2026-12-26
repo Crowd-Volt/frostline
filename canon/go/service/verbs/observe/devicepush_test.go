@@ -186,13 +186,13 @@ func TestPushSaysWhatTheHostDid(t *testing.T) {
 		"unsupported":      {error: "unsupported"},
 		"rejected":         {error: "device-failed"},
 		"malformed":        {error: "device-failed"},
-		"engine-busy":      {error: "device-failed", next: "before pushing again"},
+		"engine-busy":      {error: "device-failed", next: "before you push again"},
 		"not-running":      {error: "device-failed", next: "once the app is up"},
 		"something-unseen": {error: "device-failed"},
 	} {
 		got := newRig(pushDevice(outcome, true)).serve(t, "device push", args)
 		if got.flag("ok") != want.ok || got.flag("delivered") != want.delivered || got.str("error") != want.error ||
-			!strings.Contains(got.str("next"), want.next) {
+			!strings.Contains(got.str("next")+got.str("hint"), want.next) {
 			t.Errorf("%s: %s", outcome, got.stdout)
 		}
 	}
@@ -236,7 +236,7 @@ func TestPushSaysWhatCameOfTheBackgroundFetch(t *testing.T) {
 		device.push = c.state
 		got := newRig(device).serve(t, "device push", silent)
 		if got.flag("ok") != c.ok || got.flag("delivered") != c.delivered || got.str("error") != c.error || got.str("fetch") != c.fetch ||
-			got.flag("fetch_answered") != c.answered || !strings.Contains(got.str("why"), c.why) || !strings.Contains(got.str("next"), c.next) ||
+			got.flag("fetch_answered") != c.answered || !strings.Contains(got.str("why"), c.why) || !strings.Contains(got.str("next")+got.str("hint"), c.next) ||
 			string(got.body["fetch_ms"]) != c.ms || c.delivered && got.str("next") != "" || got.body["fetch_result"] != nil {
 			t.Errorf("%s: %s", name, got.stdout)
 		}

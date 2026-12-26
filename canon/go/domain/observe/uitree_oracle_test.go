@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
@@ -79,7 +80,7 @@ func TestUITreeFormsMatchPython(t *testing.T) {
 				}
 				t.Fatalf("%d compact rows, Python %d", len(got), len(screen.Compact))
 			}
-			if got := observe.Rows(nodes, "", ""); !slices.Equal(got, screen.Text) {
+			if got := observe.Rows(nodes, "", nextstep.Said{}); !slices.Equal(got, screen.Text) {
 				t.Fatalf("text rows\n got %q\nwant %q", got, screen.Text)
 			}
 			if screen.Prev == "" {

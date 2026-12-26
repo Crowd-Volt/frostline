@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -54,7 +55,7 @@ func (h Keyboard) Handle(ctx context.Context, c *service.Request) (service.Reply
 	}
 	change, id := deref(args.Change), deref(args.Id)
 	usage := func(message string) (service.Reply, error) {
-		return h.refusedKeyboard(c, started, cliFail("usage", message, map[string]any{"next": "frostline device keyboard list"})), nil
+		return h.refusedKeyboard(c, started, cliFail("usage", message, map[string]any{"next": nextstep.Frostline("device", "keyboard", "list")})), nil
 	}
 	switch {
 	case change != "add" && change != "remove" && change != "list":
@@ -148,7 +149,7 @@ func (h *Test) deviceTool(ctx context.Context, c *service.Request, tree model.Gu
 	}
 	code, ok := plain(res)["exit"].(float64)
 	if !ok {
-		return "", 0, cliFail("internal", "the device tool answered no exit status", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"})
+		return "", 0, cliFail("internal", "the device tool answered no exit status", map[string]any{"next": reportIt()})
 	}
 	return out.String(), int(code), nil
 }
@@ -164,9 +165,9 @@ func (h Keyboard) keyboardReply(c *service.Request, started time.Time, change, i
 	}
 	switch {
 	case change == "add":
-		res["next"] = "tap a text field: the keyboard's globe key (Next keyboard) switches to it, and its keys are in frostline look"
+		res["next"] = nextstep.Frostline("look").Hint("tap a text field first: the keyboard's globe key (Next keyboard) switches to it, and then look has its keys")
 	case change == "list" && len(available) == 0:
-		res["next"] = otherApp
+		res["next"] = nextstep.Words(otherApp)
 	}
 	return h.reply(c, "device keyboard", started, res, func(status.Marks) []string { return keyboardLines(change, id, enabled, available) })
 }

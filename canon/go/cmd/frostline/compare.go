@@ -14,6 +14,7 @@ import (
 	"frostline/cli/compare"
 	"frostline/cli/selfcall"
 	"frostline/cli/suite"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -33,10 +34,10 @@ func (app *frontend) routeCompare(ctx context.Context, tokens []string, jsonMode
 	}
 	fail := func(problem *compare.Error) (int, bool) {
 		next := problem.Next
-		if next == "" {
-			next = "frostline help compare"
+		if next.IsZero() {
+			next = nextstep.Help("compare")
 		}
-		return writeCommandError(app.stdout, app.stderr, "compare", jsonMode, render.ClientErrorKind(problem.Kind), problem.Message, next, problem.Code), true
+		return app.refuse("compare", jsonMode, render.ClientErrorKind(problem.Kind), problem.Message, next, problem.Code), true
 	}
 	if app.uid != nil && app.uid() == 0 {
 		return fail(&compare.Error{Kind: "usage", Message: "run this workflow as your own account without sudo", Code: 2})
@@ -56,8 +57,8 @@ func (app *frontend) routeCompare(ctx context.Context, tokens []string, jsonMode
 	if invoke == nil {
 		invoke = app.selfInvoker(contextName, device)
 	}
-	code, result, problem := compare.Run(ctx, options, compare.Env{
-		Invoke: invoke, Cwd: cwd, Home: home, TempDir: os.TempDir(),
+	code, result, problem := compare.Run(ctx, options, &compare.Env{
+		Invoke: invoke, Device: app.device, Cwd: cwd, Home: home, TempDir: os.TempDir(),
 		Say: func(line string) { _, _ = fmt.Fprintln(app.stderr, line) },
 	})
 	if problem != nil {
@@ -109,8 +110,8 @@ func (app *frontend) suiteFront(jsonMode bool, contextName string) suite.Front {
 		Call: func(ctx context.Context, device string, args []string, progress io.Writer) (int, []byte) {
 			return app.selfCall(ctx, contextName, device, args, progress)
 		},
-		Refuse: func(kind, message, next string, code int) int {
-			return writeCommandError(app.stdout, app.stderr, "test flow", jsonMode, render.ClientErrorKind(kind), message, next, code)
+		Refuse: func(kind, message string, next nextstep.Step, code int) int {
+			return app.refuse("test flow", jsonMode, render.ClientErrorKind(kind), message, next, code)
 		},
 		Failure: func(err error) int { return writeFailure(app.stderr, err) }}
 }

@@ -432,8 +432,8 @@ func TestDeviceBuildsThatCannotRunAreRefusedWithTheReason(t *testing.T) {
 				_, err = s.Install(st, &ports.AppPlan{})
 			}
 			e := refusal(t, err)
-			if e.What != c.what || !strings.Contains(e.Next+e.Why, c.next) {
-				t.Fatalf("got %q / %q / %q", e.What, e.Why, e.Next)
+			if e.What != c.what || !strings.Contains(e.Step.Said("").Hint+e.Why, c.next) {
+				t.Fatalf("got %q / %q / %+v", e.What, e.Why, e.Step.Said(""))
 			}
 			if _, ok := s.Existing("Demo"); ok {
 				t.Fatal("a refused build was filed")

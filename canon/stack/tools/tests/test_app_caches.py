@@ -81,6 +81,7 @@ GEO = {
     "_copy_fd",
     "_write_all",
     "_sig",
+    "_same_entry",
     "_cost",
     "_cache_use",
     "guest_dir",
@@ -151,7 +152,6 @@ class LaunchEnvironment(unittest.TestCase):
         )
         host.APP_DATA = self.d / "appdata"
         host.app_data_device.return_value = device
-        host._learned_all.return_value = {}
         host._webgl_saved.return_value = ""
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None

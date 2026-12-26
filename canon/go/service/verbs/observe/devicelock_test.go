@@ -23,7 +23,7 @@ func TestLockTellsTheAppThenHoldsItUntilUnlock(t *testing.T) {
 	device := lockDevice()
 	rig := newRig(device)
 	got := rig.serve(t, "device lock", `{}`)
-	if !got.flag("ok") || !got.flag("locked") || !got.flag("background") || got.str("next") != "frostline device unlock" || got.code != 0 {
+	if !got.flag("ok") || !got.flag("locked") || !got.flag("background") || got.str("next") != "frostline --device d1 device unlock" || got.code != 0 {
 		t.Fatalf("lock: %s", got.stdout)
 	}
 	if !slices.Equal(device.asked, []string{"lockstate 1"}) || !slices.Equal(device.scenes, []bool{false}) || device.hold != ports.SceneLocked ||
@@ -35,7 +35,7 @@ func TestLockTellsTheAppThenHoldsItUntilUnlock(t *testing.T) {
 	}
 	for _, verb := range []string{"device home", "device foreground"} {
 		refused := rig.serve(t, verb, `{}`)
-		if refused.flag("ok") || refused.str("why") != "locked" || refused.str("next") != "frostline device unlock" {
+		if refused.flag("ok") || refused.str("why") != "locked" || refused.str("next") != "frostline --device d1 device unlock" {
 			t.Fatalf("%s while locked: %s", verb, refused.stdout)
 		}
 	}
@@ -66,7 +66,7 @@ func TestALockFromHomeUnlocksToHome(t *testing.T) {
 		t.Fatalf("lock from home: %s (scenes %v)", got.stdout, device.scenes)
 	}
 	back := rig.serve(t, "device unlock", `{}`)
-	if !back.flag("ok") || !back.flag("background") || back.flag("foreground") || back.str("next") != "frostline device foreground" ||
+	if !back.flag("ok") || !back.flag("background") || back.flag("foreground") || back.str("next") != "frostline --device d1 device foreground" ||
 		len(device.scenes) != 0 || device.hold != ports.SceneHome {
 		t.Fatalf("unlock to home: %s (scenes %v, hold %v)", back.stdout, device.scenes, device.hold)
 	}
@@ -95,7 +95,7 @@ func TestALockThatCannotBeRecordedTellsTheAppItIsOver(t *testing.T) {
 	device := lockDevice()
 	device.lockErr = errors.New("publish the lock record: no space left on device")
 	got := newRig(device).serve(t, "device lock", `{}`)
-	if got.flag("ok") || got.str("error") != "device-failed" || got.str("next") != "frostline device foreground" {
+	if got.flag("ok") || got.str("error") != "device-failed" || got.str("next") != "frostline --device d1 device foreground" {
 		t.Fatalf("lock: %s", got.stdout)
 	}
 	if !slices.Equal(device.asked, []string{"lockstate 1", "lockstate 0"}) || device.hold == ports.SceneLocked {

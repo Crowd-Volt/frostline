@@ -385,6 +385,8 @@ runtime/indium-metal/msl/tests/array-dimensions.metal
 runtime/indium-metal/msl/tests/bitfield-values.cpp
 runtime/indium-metal/msl/tests/bitfields.metal
 runtime/indium-metal/msl/tests/buffer-members.metal
+runtime/indium-metal/msl/tests/constant-list.cpp
+runtime/indium-metal/msl/tests/constant-list.metal
 runtime/indium-metal/msl/tests/constant-record-copy.metal
 runtime/indium-metal/msl/tests/constexpr-values.metal
 runtime/indium-metal/msl/tests/cube-sample.metal
@@ -511,7 +513,10 @@ canon/docs/LAUNCHER.md
 canon/docs/agent/ADDING-A-VERB.md
 runtime/indium-metal/build.sh
 runtime/indium-metal/FLIndiumMetal.mm
+runtime/indium-metal/fl_constant_list.h
 runtime/indium-metal/fl_elfcalls.c
+runtime/indium-metal/fl_dag.h
+runtime/indium-metal/fl_metal_entry.h
 runtime/indium-metal/fl_qc_scope.h
 runtime/indium-metal/fl_render_pending.h
 runtime/indium-metal/fl_webgl.h

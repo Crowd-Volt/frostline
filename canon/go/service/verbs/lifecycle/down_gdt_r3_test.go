@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/ports"
 )
@@ -18,9 +19,9 @@ func TestTheTreesRetryTextNeverAsksForMoreThanADay(t *testing.T) {
 		timeout float64
 		want    int
 	}{{0, 120}, {10, 120}, {100, 200}, {50000, 86400}, {86400, 86400}, {1e18, 86400}, {math.NaN(), 120}, {math.Inf(1), 86400}} {
-		got := downOpts{tree: true, timeout: c.timeout}.next("normal")
-		if want := fmt.Sprintf("stack/tools/lab_down.sh --timeout %d ", c.want); !strings.HasPrefix(got, want) {
-			t.Errorf("timeout %v: %q, want prefix %q", c.timeout, got, want)
+		got := downOpts{tree: true, timeout: c.timeout}.next(nextstep.Frostline("down")).Said("d1").Next
+		if want := fmt.Sprintf("stack/tools/lab_down.sh --timeout %d", c.want); got != want {
+			t.Errorf("timeout %v: %q, want %q", c.timeout, got, want)
 		}
 	}
 }
@@ -80,8 +81,8 @@ func TestDownAllSaysAFailedStopAndAnUnwithdrawnRefillBoth(t *testing.T) {
 	if failed, _ := obj["failed_stops"].([]any); len(failed) != 1 || failed[0] != "alice" {
 		t.Fatalf("failed_stops %v", obj["failed_stops"])
 	}
-	if next := text(obj, "next"); !strings.Contains(next, "frostline down --all") {
-		t.Fatalf("next %q", next)
+	if next, hint := text(obj, "next"), text(obj, "hint"); next != "frostline device list" || !strings.Contains(hint, "pool lock of") {
+		t.Fatalf("next %q, hint %q", next, hint)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/service"
@@ -30,14 +31,14 @@ func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *
 		failed.Set("scroll", encode(report))
 	}
 	if screen.Cut != nil {
-		return failed.With("truncated", encode(true)).With("next", encode(screen.Cut.SearchNext(quote(label))))
+		return failed.With("truncated", encode(true)).WithStep(screen.Cut.SearchStep(label))
 	}
-	return failed.With("next", encode("frostline look   (the visible labels), or wait LABEL --timeout 10"))
+	return failed.WithStep(nextstep.Frostline("look").Hint("the visible labels").Or(observe.Asking("wait", label, "--timeout", "10")))
 }
 
 // ambiguous is the failure of --unique over more than one match.
 func ambiguous(screen *ports.Screen, hits []int) *service.Failure {
-	return fail("ambiguous", "expected one visible match").With("count", encode(len(hits))).With("candidates", encode(candidates(screen.Nodes, hits))).With("next", encode("add --index N or a longer label"))
+	return fail("ambiguous", "expected one visible match").With("count", encode(len(hits))).With("candidates", encode(candidates(screen.Nodes, hits))).WithStep(nextstep.OfKind("ambiguous", ""))
 }
 
 // seek looks for the label, waiting for it up to wait app seconds and scrolling to it when --scroll says so.
@@ -170,7 +171,7 @@ func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []in
 		frames = append(frames, pyList(nodes[index].Frame))
 	}
 	return fail("not-drawn", fmt.Sprintf("%s is in the ui-tree but not drawn: no ink in its frame%s and OCR does not show it",
-		observe.PyRepr(label), plural)).With("ink", encode(shares)).With("frames", encode(frames)).With("next", encode("frostline look --out PATH   (is it on screen?), or tap --text LABEL (OCR)"))
+		observe.PyRepr(label), plural)).With("ink", encode(shares)).With("frames", encode(frames)).WithStep(observe.SeeScreen().Hint("is it on the screen?"))
 }
 
 // candidates are the first eight matches, as a failed selection names them: no secure field's label.

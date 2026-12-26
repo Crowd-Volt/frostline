@@ -20,7 +20,7 @@ func TestHomeSendsTheAppToTheBackgroundAndNamesTheWayBack(t *testing.T) {
 	t.Parallel()
 	device := toolDevice(nil)
 	got := newRig(device).serve(t, "device home", `{}`)
-	if !got.flag("ok") || !got.flag("background") || got.str("next") != "frostline device foreground" || got.code != 0 {
+	if !got.flag("ok") || !got.flag("background") || got.str("next") != "frostline --device d1 device foreground" || got.code != 0 {
 		t.Fatalf("answer %s", got.stdout)
 	}
 	if !slices.Equal(device.scenes, []bool{false}) || len(device.asked) != 0 {
@@ -93,7 +93,7 @@ func TestForegroundSaysWhenInputCannotFollowTheApp(t *testing.T) {
 	for name, answer := range map[string]string{"no key window": `{"status":"none","context":0}`, "not json": `{`, "zero": `{"status":"ok","context":0}`} {
 		device := toolDevice(map[string]string{"window-context": answer})
 		got := newRig(device).serve(t, "device foreground", `{}`)
-		if got.flag("ok") || got.str("error") != "device-failed" || got.str("next") != "frostline device foreground" || len(device.retargeted) != 0 {
+		if got.flag("ok") || got.str("error") != "device-failed" || got.str("next") != "frostline --device d1 device foreground" || len(device.retargeted) != 0 {
 			t.Errorf("%s: %s (retargeted %v)", name, got.stdout, device.retargeted)
 		}
 		if asks := len(device.asked); name == "no key window" && asks != int(keyWindowWait/keyWindowPoll)+1 || name != "no key window" && asks != 1 {
@@ -103,7 +103,7 @@ func TestForegroundSaysWhenInputCannotFollowTheApp(t *testing.T) {
 	device := windowDevice()
 	device.retargetErr = errors.New("lock held")
 	if got := newRig(device).serve(t, "device foreground", `{}`); got.flag("ok") || !strings.Contains(got.str("message"), "lock held") ||
-		got.str("next") != "frostline device foreground" {
+		got.str("next") != "frostline --device d1 device foreground" {
 		t.Fatalf("a failed rewrite: %s", got.stdout)
 	}
 }
@@ -185,7 +185,7 @@ func TestCutOffHomeForBringsTheAppBackWithItsInput(t *testing.T) {
 	rig.ctx = ctx
 	time.AfterFunc(50*time.Millisecond, cancel)
 	got := rig.serve(t, "device home", `{"seconds": 60}`)
-	if got.flag("ok") || got.str("error") != "timeout" || got.str("next") != "frostline device foreground" ||
+	if got.flag("ok") || got.str("error") != "timeout" || got.str("next") != "frostline --device d1 device foreground" ||
 		!strings.Contains(got.str("message"), "brought back") {
 		t.Fatalf("answer %s", got.stdout)
 	}
@@ -199,7 +199,7 @@ func TestCutOffHomeForBringsTheAppBackWithItsInput(t *testing.T) {
 	ctx, cancel = context.WithCancel(t.Context())
 	rig.ctx = ctx
 	time.AfterFunc(50*time.Millisecond, cancel)
-	if got = rig.serve(t, "device home", `{"seconds": 60}`); got.flag("ok") || got.str("next") != "frostline device foreground" ||
+	if got = rig.serve(t, "device home", `{"seconds": 60}`); got.flag("ok") || got.str("next") != "frostline --device d1 device foreground" ||
 		!strings.Contains(got.str("message"), "bringing the app back failed") {
 		t.Fatalf("a failed return: %s", got.stdout)
 	}
@@ -227,7 +227,7 @@ func TestFailedFrameWaitRetargetsBeforeItAnswers(t *testing.T) {
 	device := windowDevice()
 	device.awaitErr = &ports.ReadError{Kind: ports.ReadTimedOut}
 	got := newRig(device).serve(t, "device foreground", `{}`)
-	if got.flag("ok") || got.str("next") != "frostline device foreground" {
+	if got.flag("ok") || got.str("next") != "frostline --device d1 device foreground" {
 		t.Fatalf("answer %s", got.stdout)
 	}
 	if !slices.Equal(device.retargeted, []uint32{3939755087}) {
@@ -245,7 +245,7 @@ func TestCancelDuringTheHomeRequestNamesTheWayBack(t *testing.T) {
 	rig.ctx = ctx
 	time.AfterFunc(50*time.Millisecond, cancel)
 	got := rig.serve(t, "device home", `{}`)
-	if got.flag("ok") || got.str("error") != "timeout" || got.str("next") != "frostline device foreground" ||
+	if got.flag("ok") || got.str("error") != "timeout" || got.str("next") != "frostline --device d1 device foreground" ||
 		!strings.Contains(got.str("message"), "may be in the background") {
 		t.Fatalf("answer %s", got.stdout)
 	}

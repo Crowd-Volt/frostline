@@ -93,7 +93,7 @@ func refusedAs(t *testing.T, folders *codemode.Folders, args map[string]any, rul
 		t.Fatalf("%v: %q, want it to name %q", args, refusal.Message, rule)
 	}
 	for _, leak := range leaks {
-		if leak != "" && (strings.Contains(refusal.Message, leak) || strings.Contains(refusal.Next, leak)) {
+		if leak != "" && (strings.Contains(refusal.Message, leak) || strings.Contains(strings.Join(refusal.Next.Said("").Lines(), " "), leak)) {
 			t.Fatalf("%v: the refusal %q echoes %q", args, refusal.Message, leak)
 		}
 	}
@@ -142,13 +142,14 @@ func TestAddTakesOnlyItsOwnArguments(t *testing.T) {
 	}
 }
 
-// The session words a path refusal itself (callerio.AgentBuild, the upload's own rule) with how the person opens a folder.
-func TestAPathRefusalSaysHowToOpenAFolder(t *testing.T) {
+// The session words a path refusal itself (callerio.AgentBuild, the upload's own rule): the agent's own way on first, then the person's.
+func TestAPathRefusalSaysTheWayOn(t *testing.T) {
 	p := newPlace(t)
 	folders := p.folders()
 	outside := makeApp(t, filepath.Join(p.outside, "Other.app"))
 	r := refusedAs(t, folders, addArgs(outside), "app add refused: the path is outside the folders open to this agent", outside, p.outside)
-	if !strings.Contains(r.Message, p.project) || !strings.Contains(r.Next, "frostline mcp install --folder DIR") {
+	if said := r.Next.Said(""); !strings.Contains(r.Message, p.project) || said.Next != "" || !strings.HasPrefix(said.Hint, "put it under "+p.project) ||
+		!strings.Contains(said.Hint, "mcp install --folder") {
 		t.Fatalf("%+v", r)
 	}
 	write(t, filepath.Join(p.project, "MyApp.ipa"), "x")
@@ -173,6 +174,18 @@ const addAnswer = `{"name":"MyApp","path":"/var/lib/frostline/apps/alice/MyApp.a
 	`"older_copies":{"bundle_id":"com.example.my","removed":["MyApp-old"],"kept":[],"running":[],"launched_recently":[],"not_removed":[]},` +
 	`"warm":{"ok":true,"seconds":3.1},"ok":true,"next":"frostline up MyApp"}`
 
+// An app that was added and does not start says that first, and is not offered to be started again.
+func TestAnAddedAppThatDoesNotStart(t *testing.T) {
+	p := newPlace(t)
+	makeApp(t, filepath.Join(p.project, "MyApp.app"))
+	front, _ := addFront(t, `{"ok":true,"starts":false,"why":"app exited before first UI: dyld: Library not loaded: K",`+
+		`"next":"frostline autopsy --run r-1","name":"MyApp","path":"/var/lib/frostline/apps/alice/MyApp.app","warm":{"ok":false}}`)
+	got := newSession(front, p.folders()).Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true})
+	if want := `{"ok":true,"starts":false,"why":"app exited before first UI: dyld: Library not loaded: K","name":"MyApp"}`; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
 func newSession(front string, folders *codemode.Folders) *Runner {
 	return New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return "/conf", nil }, "", folders)
 }
@@ -195,7 +208,7 @@ func TestASessionAddsAtMostFourBuildsWithNoDevice(t *testing.T) {
 	}
 	fifth := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app")))
 	if fifth.IsTrue("ok") || fifth.Text("error") != "usage" || !strings.Contains(fifth.Text("message"), "4 builds") ||
-		!strings.Contains(fifth.Text("next"), "terminal") {
+		fifth.Has("next") || !strings.Contains(fifth.Text("hint"), "terminal") {
 		t.Fatalf("fifth: %s", fifth.JSON(codemode.JSONStyle{Compact: true}))
 	}
 	if got := lines(t, log); len(got) != maxAdds {
@@ -250,7 +263,7 @@ func TestARunnerWithNoFoldersRefusesEveryAdd(t *testing.T) {
 	}
 }
 
-// The agent sees a small whitelist of the add's answer and the launch as next; a failure as the front answered it.
+// The agent sees a small whitelist of the add's answer and the launch in words; a failure as the front answered it.
 func TestTheAddAnswerKeepsOnlyTheApp(t *testing.T) {
 	p := newPlace(t)
 	makeApp(t, filepath.Join(p.project, "MyApp.app"))
@@ -259,18 +272,18 @@ func TestTheAddAnswerKeepsOnlyTheApp(t *testing.T) {
 	got := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app")))
 	want := `{"ok":true,"name":"MyApp","display":"My App","bundle_id":"com.example.my","version":"1.2",` +
 		`"older_copies":{"bundle_id":"com.example.my","removed":["MyApp-old"],"kept":[],"running":[],"launched_recently":[],"not_removed":[]},` +
-		`"next":"d.up(\"MyApp\")"}`
+		`"hint":"d.up(\"MyApp\") in a script starts it; a device that is up keeps the build it runs until d.down(); d.up(\"MyApp\")"}`
 	if text := got.JSON(codemode.JSONStyle{Compact: true}); text != want {
 		t.Fatalf("%s\nwant %s", text, want)
 	}
 	kept, _ := addFront(t, `{"name":"My \"App\"","path":"/state/x.app","ok":true,"unchanged":true}`)
 	session = newSession(kept, p.folders())
-	if text := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true}); text != `{"ok":true,"name":"My \"App\"","unchanged":true,"next":"d.up(\"My \\\"App\\\"\")"}` {
+	if text := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true}); text != `{"ok":true,"name":"My \"App\"","unchanged":true,"hint":"d.up(\"My \\\"App\\\"\") in a script starts it; a device that is up keeps the build it runs until d.down(); d.up(\"My \\\"App\\\"\")"}` {
 		t.Fatalf("%s", text)
 	}
-	failed, _ := addFront(t, `{"ok":false,"error":"permission","message":"this token has no install scope","next":"ask for a token with install","path":"/state/x"}`)
+	failed, _ := addFront(t, `{"ok":false,"error":"permission","message":"this token has no install scope","next":"frostline token list","hint":"ask for a token with install","or":["frostline status"],"path":"/state/x"}`)
 	session = newSession(failed, p.folders())
-	if text := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true}); text != `{"ok":false,"error":"permission","message":"this token has no install scope","next":"ask for a token with install"}` {
+	if text := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true}); text != `{"ok":false,"error":"permission","message":"this token has no install scope","next":"frostline token list","hint":"ask for a token with install","or":["frostline status"]}` {
 		t.Fatalf("%s", text)
 	}
 }

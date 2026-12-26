@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 )
 
@@ -133,7 +134,7 @@ func (d *Daemon) Run(ctx context.Context) int {
 	}
 	lock, err := AcquireLock(lockPath(path))
 	if err != nil {
-		d.writeErr("exists", fmt.Sprintf("port %d is already forwarded for this device from this machine", d.cfg.Spec.Port), fmt.Sprintf("frostline net forward %d --end", d.cfg.Spec.Port))
+		d.writeErr("exists", fmt.Sprintf("port %d is already forwarded for this device from this machine", d.cfg.Spec.Port), endForward(d.cfg.Context, d.cfg.Spec.Port))
 		return 1
 	}
 	defer func() { _ = lock.Close() }()
@@ -208,8 +209,16 @@ func (d *Daemon) finish() {
 	removeAll(d.statePath(), lockPath(d.statePath()))
 }
 
-func (d *Daemon) writeErr(kind, message, next string) {
-	data, _ := json.Marshal(map[string]any{"ok": false, "error": kind, "message": message, "next": next})
+// startError is why a forward did not start, from its own process to the call that started it.
+type startError struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+	nextstep.Said
+	OK bool `json:"ok"`
+}
+
+func (d *Daemon) writeErr(kind, message string, next nextstep.Step) {
+	data, _ := json.Marshal(&startError{Error: kind, Message: message, Said: next.Said(d.cfg.Device)})
 	_ = writePrivate(strings.TrimSuffix(d.statePath(), ".json")+".err", data)
 }
 
@@ -222,6 +231,8 @@ type hello struct {
 	Note            string `json:"note"`
 	Message         string `json:"message"`
 	Error           string `json:"error"`
+	Next            string `json:"next"`
+	Hint            string `json:"hint"`
 	Armed           bool   `json:"armed"`
 	LocalhostMapped bool   `json:"localhost_mapped"`
 	NameMapped      bool   `json:"name_mapped"`
@@ -241,7 +252,7 @@ const (
 func (d *Daemon) session(ctx context.Context, first bool) ending {
 	ch, err := d.cfg.Dial(ctx, d.cfg.Spec)
 	if err != nil {
-		return d.startFailed(first, "unreachable", err.Error(), "")
+		return d.startFailed(first, "unreachable", err.Error(), nextstep.Step{})
 	}
 	mux := NewMux(ch.Out, ch.In)
 	over := make(chan struct{})
@@ -290,11 +301,16 @@ func (d *Daemon) session(ctx context.Context, first bool) ending {
 	hi.LocalhostWhy, hi.NameWhy, hi.Note, hi.Message, hi.Error = Clean(hi.LocalhostWhy), Clean(hi.NameWhy), Clean(hi.Note), Clean(hi.Message), Clean(hi.Error)
 	if frame.Type == FrameHello {
 		if _, perr := netip.ParseAddr(hi.Address); perr != nil { // the box names the address the device reaches: it is an IP, or nothing we show
-			return d.startFailed(first, "no-forward", "the box sent an address that is not an IP address", "")
+			return d.startFailed(first, "no-forward", "the box sent an address that is not an IP address", nextstep.Step{})
 		}
 	}
 	if frame.Type == FrameBye {
-		return d.startFailed(first, "no-forward", firstNonEmpty(hi.Message, hi.Error, "the box ended the forward before it started"), "")
+		kind := "no-forward"
+		if hi.Error == "permission" { // a private device without its key, a device that is up for another member
+			kind = notAllowed
+		}
+		return d.startFailed(first, kind, firstNonEmpty(hi.Message, hi.Error, "the box ended the forward before it started"),
+			nextstep.Said{Next: Clean(hi.Next), Hint: Clean(hi.Hint)}.Step())
 	}
 	d.mu.Lock()
 	changed := d.st.Session != "" && hi.Session != d.st.Session
@@ -326,12 +342,13 @@ func (d *Daemon) noHello(first bool, text string, code int) ending {
 	switch {
 	case code == ExitTokenRefused || code == ExitOutsideScope:
 		if first {
-			return d.startFailed(true, "unauthorized", line, "ask the box's admin for a token with the forward permission")
+			return d.startFailed(true, "unauthorized", line, nextstep.Words("ask the box's admin for a token with the forward permission"))
 		}
 		return ending{kind: endFatal, detail: "the box no longer accepts this context's token: " + line}
 	case text == "":
 		if first {
-			return d.startFailed(true, "no-forward", "the box did not start a forward (no answer)", "the box needs a kit with `frostline net forward` (frostline update on the box)")
+			return d.startFailed(true, "no-forward", "the box did not start a forward (no answer)",
+				nextstep.Words("the box needs a kit that has net forward: update it there; a person decides this"))
 		}
 		return ending{kind: endLost, detail: "no answer from the box"}
 	case !first && takenText.MatchString(text): // the old box end has not let go of the port yet
@@ -339,10 +356,10 @@ func (d *Daemon) noHello(first bool, text string, code int) ending {
 	case !first:
 		return ending{kind: endBye, detail: line}
 	}
-	return d.startFailed(true, "no-forward", "the box did not start a forward ("+clip(line, 200)+")", "")
+	return d.startFailed(true, "no-forward", "the box did not start a forward ("+clip(line, 200)+")", nextstep.Step{})
 }
 
-func (d *Daemon) startFailed(first bool, kind, message, next string) ending {
+func (d *Daemon) startFailed(first bool, kind, message string, next nextstep.Step) ending {
 	message = Clean(message)
 	if !first {
 		return ending{kind: endLost, detail: clip(message, 160)}

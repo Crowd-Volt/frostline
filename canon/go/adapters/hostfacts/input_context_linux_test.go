@@ -2,11 +2,36 @@ package hostfacts
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"frostline/domain/model"
+	"frostline/ports"
 )
+
+// The session's record says which app is under test, and the observer's own Ask goes by it: with no such app running a shake is refused
+// at once, where the test's runner would have been asked (and waited for).
+func TestTheObserverAsksTheAppOfTheSessionsRecord(t *testing.T) {
+	t.Parallel()
+	f := newRefFixture(t, "agent-3-dv", "run")
+	for _, dir := range []string{filepath.Join(f.run, "frames"), filepath.Join(f.state, "frostline-agent", "devices", "dv")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.session.Frames, f.session.UnderTest = model.NewGuestPath(filepath.Join(f.run, "frames")), "Target.app/Target"
+	o := observer{session: &ObservationSession{session: f.session, device: "dv", state: f.state, uid: f.session.Endpoint.UID}}
+	for verb, want := range map[string]ports.ReadKind{"shake": ports.ReadNoTarget, "pasteboard-read": ports.ReadStalled} {
+		_, err := o.Ask(t.Context(), verb, "", 50*time.Millisecond, false)
+		var read *ports.ReadError
+		if !errors.As(err, &read) || read.Kind != want {
+			t.Errorf("%s: %v, want kind %v", verb, err, want)
+		}
+	}
+}
 
 func TestRetargetInputRewritesTheSessionsContextCounter(t *testing.T) {
 	t.Parallel()

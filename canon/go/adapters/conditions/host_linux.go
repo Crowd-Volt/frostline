@@ -176,7 +176,7 @@ func (h *Host) put(ctx context.Context, folder string, found *hostfacts.Conditio
 	var id [8]byte
 	_, _ = rand.Read(id[:])
 	want := Want{ID: hex.EncodeToString(id[:]), Device: string(device), Unit: found.Unit, Cgroup: found.Cgroup, Space: found.Space,
-		Names: found.Names, Seed: seed, Scale: found.Scale, Off: preset == nil}
+		Names: found.Names, Seed: seed, Scale: found.Scale, Off: preset == nil, OwnLocalhost: found.OwnLocalhost}
 	if preset != nil {
 		want.Preset = *preset
 	}

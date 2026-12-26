@@ -70,7 +70,7 @@ MEMBER = arbiter_says(held=6, box=6, slots=6, box_slots=24)
 SHARE = arbiter_says(held=3, box=3, slots=6, box_slots=24, fits=3)
 
 
-def answer(message: str, code: str | None = "slots") -> dict[str, str]:
+def answer(message: str, code: str | None = "slots") -> dict[str, Any]:
     return FLA.refusal_answer(message, code)
 
 
@@ -316,25 +316,33 @@ class Classes(unittest.TestCase):
             (f["failure_kind"], f["failure_class"], f["failure_reason"]),
             ("slots", "full", "slots"),
         )
-        self.assertIn("frostline team ls --devices", f["failure_next"])
-        self.assertIn("sudo frostline team box --slots N", f["failure_next"])
+        self.assertEqual(f["failure_next"], "frostline team ls --devices")
+        self.assertIn("team box --slots", f["failure_hint"])
 
     def test_the_accounts_cap_is_busy_and_names_how_to_raise_it(self) -> None:
         f = answer(MEMBER)
         self.assertEqual((f["failure_kind"], f["failure_class"]), ("slots", "busy"))
-        self.assertIn("sudo frostline team set NAME --slots N", f["failure_next"])
+        # which of the account's devices can go is not known here: none is named to be ended
+        self.assertEqual(f["failure_next"], "frostline device list")
+        self.assertIn("team set --slots", f["failure_hint"])
 
     def test_the_memory_share_is_full_with_its_own_reason(self) -> None:
         f = answer(SHARE)
         self.assertEqual(
             (f["failure_class"], f["failure_reason"]), ("full", "memory-share")
         )
-        self.assertIn("frostline limits", f["failure_next"])
+        self.assertEqual(f["failure_next"], "frostline limits")
 
     def test_any_other_refusal_fails_the_launch_with_autopsy_next(self) -> None:
         f = answer("the launch unit ended before its worker started", None)
         self.assertEqual(
             f, {"failure_kind": "launch-refused", "failure_next": "frostline autopsy"}
+        )
+
+    def test_the_next_step_names_the_launchs_own_device(self) -> None:
+        self.assertEqual(
+            FLA.refusal_answer("boom", None, "d1")["failure_next"],
+            "frostline --device d1 autopsy",
         )
 
 
@@ -462,7 +470,7 @@ class UpAnswer(unittest.TestCase):
     def finish(self, session: dict[str, Any]) -> core.Fail:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "s1"
         folder.mkdir()
-        host = mock.Mock()
+        host = mock.Mock(ERR=core.ERR)
         host.Fail = core.Fail
         host.read_session.return_value = session
         host.DEVICE = "d1"
@@ -490,14 +498,16 @@ class UpAnswer(unittest.TestCase):
     def test_a_box_cap_refusal_is_full_with_the_arbiters_words(self) -> None:
         f = self.finish({"id": "s1", "state": "failed", "reason": BOX, **answer(BOX)})
         self.assertEqual((f.kind, f.message, f.extra["reason"]), ("full", BOX, "slots"))
-        self.assertIn("sudo frostline team box --slots N", f.extra["next"])
+        self.assertEqual(f.extra["next"], "frostline team ls --devices")
+        self.assertIn("team box --slots", f.extra["hint"])
 
     def test_an_account_cap_refusal_is_busy(self) -> None:
         f = self.finish(
             {"id": "s1", "state": "failed", "reason": MEMBER, **answer(MEMBER)}
         )
         self.assertEqual((f.kind, f.extra["reason"]), ("busy", "slots"))
-        self.assertIn("sudo frostline team set NAME --slots N", f.extra["next"])
+        self.assertEqual(f.extra["next"], "frostline device list")
+        self.assertIn("team set --slots", f.extra["hint"])
 
     def test_another_failure_is_still_launch_failed(self) -> None:
         f = self.finish(
@@ -648,6 +658,27 @@ class Queued(Run):
         self.assertEqual(
             len(os.listdir("/proc/self/fd")), len(fds) - 1
         )  # its own socket closed, and no pipe left
+
+    def test_a_service_that_goes_without_an_answer_is_a_refusal_up_can_say(
+        self,
+    ) -> None:
+        import socket
+
+        for said in ([], [{"queued": {"position": 1}}]):
+            ours, theirs = socket.socketpair()
+            for frame in said:
+                FLA.proto.send_frame(theirs, frame)
+            theirs.shutdown(socket.SHUT_WR)
+            self.addCleanup(theirs.close)
+            with (
+                mock.patch.object(FLA.proto, "connect", lambda timeout, s=ours: s),
+                mock.patch.object(FLA.ctypes, "CDLL"),
+                mock.patch.object(FLA, "queued_writer", lambda _: None),
+                mock.patch.object(FLA, "record_refusal") as record,
+                self.assertRaisesRegex(FLA.ServiceRefused, "without an answer"),
+            ):
+                FLA.op_supervise(["--cwd", "/x", "--", "y"])
+            record.assert_called_once()
 
     def test_a_side_call_holds_a_stop_signal_for_this_process_not_the_side_tool(
         self,
@@ -805,12 +836,12 @@ class Queued(Run):
         self.assertNotIn("queue", s)
 
     def test_the_bound_counts_from_the_grant(self) -> None:
-        # the three places the supervisor sets bound_end add the record's waited_s (absent: nothing)
+        # the four places the supervisor sets bound_end add the record's waited_s (absent: nothing)
         src = (TOOLS / "frostline_core.py").read_text()
         self.assertEqual(
             src.count(
                 "+ s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)"
             ),
-            3,
+            4,
         )
         self.assertNotIn("+ s['app_seconds'])", src)

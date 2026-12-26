@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"frostline/cli/lookdiff"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
@@ -59,9 +60,9 @@ func parseMask(spec string, wide, high int) (Mask, *failure) {
 			return Mask{Name: named.Name, X: float64(named.X), Y: float64(named.Y), W: float64(named.W), H: float64(named.H)}, nil
 		}
 	}
-	const next = "--mask X,Y,W,H (points), status-bar or home-indicator"
+	next := nextstep.Words("--mask X,Y,W,H (points), status-bar or home-indicator")
 	if spec == lookdiff.StatusBar {
-		return Mask{}, usage("leave out --mask status-bar", "a phone on its side shows no status bar")
+		return Mask{}, usage(nextstep.Words("leave out --mask status-bar"), "a phone on its side shows no status bar")
 	}
 	box, ok := observe.ParseZoom(spec)
 	if !ok {
@@ -82,7 +83,7 @@ func labelMasks(reply []byte, labels []string, wide, high int) ([]Mask, *failure
 		Truncated json.RawMessage `json:"truncated"`
 	}
 	if err := json.Unmarshal(reply, &tree); err != nil {
-		return nil, &failure{Kind: noScreen, Message: "the accessibility tree cannot be read: " + err.Error(), Next: "frostline look --raw --json", Code: 125}
+		return nil, &failure{Kind: noScreen, Message: "the accessibility tree cannot be read: " + err.Error(), Next: nextstep.Frostline("look", "--raw", "--json"), Code: 125}
 	}
 	byID := make(map[observe.NodeID]*observe.Node, len(tree.Nodes))
 	for i := range tree.Nodes {
@@ -97,14 +98,14 @@ func labelMasks(reply []byte, labels []string, wide, high int) ([]Mask, *failure
 			if cut := string(tree.Truncated); cut != "" && cut != "null" && cut != "false" {
 				note = " (the tree read was cut short)"
 			}
-			return nil, usage("frostline look --json lists the labels; or give --mask X,Y,W,H",
+			return nil, usage(nextstep.Frostline("look", "--json").Hint("it lists the labels; a place without one is --mask X,Y,W,H"),
 				"--mask-label %q is not on the screen%s", label, note)
 		case len(elements) > 1:
 			where := make([]string, 0, len(elements))
 			for _, m := range elements {
 				where = append(where, fmt.Sprintf("%g,%g,%g,%g", m.X, m.Y, m.W, m.H))
 			}
-			return nil, usage("give the one you mean as --mask X,Y,W,H",
+			return nil, usage(nextstep.Words("give the one you mean as --mask X,Y,W,H"),
 				"--mask-label %q names %d elements, at %s", label, len(elements), strings.Join(where, " and "))
 		}
 		masks = append(masks, elements[0])

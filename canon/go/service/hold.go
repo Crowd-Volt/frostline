@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/session"
 )
 
@@ -364,7 +365,7 @@ func (s *Server) heldRefusal(verb *Verb, w *wire.Call) *Failure {
 	}
 	f := Fail(ClassBusy, "a person is driving "+named+" (they took its controls): "+verb.Name+" did not run; nothing was done")
 	f.Name = PersonDriving
-	f.Next = "d.device.ask(why, {wait: 120}) waits for them to give it back and answers with their note; d.look() still works"
+	f.Step = nextstep.Words("d.device.ask(why, {wait: 120}) waits for them to give it back and answers with their note; d.look() still works")
 	return f.WithText("reason", PersonDriving)
 }
 
@@ -395,7 +396,7 @@ func tookOver(out Reply) Reply { //nolint:gocritic // a reply is a value
 	}
 	f := Fail(ClassBusy, "a person took the device's controls while this input was being sent: it stopped, and part of it may have reached the app")
 	f.Name = PersonDriving
-	f.Next = "d.device.ask(why, {wait: 120}) waits for them to give it back; then d.look() before you send it again"
+	f.Step = nextstep.Words("d.device.ask(why, {wait: 120}) waits for them to give it back; then d.look() before you send it again")
 	f.Effect = wire.EffectUnknown
 	return f.WithText("reason", PersonDriving).Outcome()
 }

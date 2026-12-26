@@ -13,6 +13,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -45,7 +46,7 @@ func (v *Verbs) readGesture(ctx context.Context, call *service.Request, args *sc
 	switch {
 	case inline:
 		if len(*args.PlanJson) > gesture.MaxInline {
-			return nil, refusal("frostline help gesture", "gesture multitouch: %s", gesture.InlineTooLarge)
+			return nil, refusal(nextstep.Frostline("help", "gesture"), "gesture multitouch: %s", gesture.InlineTooLarge)
 		}
 		raw = []byte(*args.PlanJson)
 	case args.Values[0] == "-":
@@ -54,13 +55,13 @@ func (v *Verbs) readGesture(ctx context.Context, call *service.Request, args *sc
 		raw, err = v.readGestureFile(ctx, call)
 	}
 	if errors.Is(err, wire.ErrInputTooLarge) {
-		return nil, refusal("frostline help gesture", "gesture multitouch: input exceeds its size limit (%d MiB)", maxGestureBytes>>20)
+		return nil, refusal(nextstep.Frostline("help", "gesture"), "gesture multitouch: input exceeds its size limit (%d MiB)", maxGestureBytes>>20)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if err := validateGesture(raw); err != nil {
-		return nil, refusal("frostline help gesture", "gesture multitouch: %s. %s", strings.TrimPrefix(err.Error(), "invalid gesture: "), gesture.Shape)
+		return nil, refusal(nextstep.Frostline("help", "gesture"), "gesture multitouch: %s. %s", strings.TrimPrefix(err.Error(), "invalid gesture: "), gesture.Shape)
 	}
 	return raw, nil
 }
@@ -68,7 +69,7 @@ func (v *Verbs) readGesture(ctx context.Context, call *service.Request, args *sc
 // onePlan is that the call names exactly one place the plan comes from.
 func onePlan(args *schema.GestureArgs) error {
 	if (args.PlanJson != nil && len(args.Values) != 0) || (args.PlanJson == nil && len(args.Values) != 1) {
-		return refusal("frostline gesture --help", multitouchUsage)
+		return refusal(nextstep.Help("gesture"), multitouchUsage)
 	}
 	return nil
 }
@@ -76,7 +77,7 @@ func onePlan(args *schema.GestureArgs) error {
 // readStdinGesture is the caller's stdin, read only as far as one byte past the cap.
 func readStdinGesture(stdin io.Reader) ([]byte, error) {
 	if stdin == nil {
-		return nil, refusal("frostline gesture --help", multitouchUsage)
+		return nil, refusal(nextstep.Help("gesture"), multitouchUsage)
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxGestureBytes+1))
 	if err != nil {
@@ -91,7 +92,7 @@ func readStdinGesture(stdin io.Reader) ([]byte, error) {
 // readGestureFile is the bytes of the gesture file: a regular file copied out of the descriptor under the per-caller copy limit.
 func (v *Verbs) readGestureFile(ctx context.Context, call *service.Request) ([]byte, error) {
 	if call.InputFile == nil {
-		return nil, refusal("frostline gesture multitouch FILE", "gesture multitouch needs a gesture file")
+		return nil, refusal(nextstep.Help("gesture"), "gesture multitouch needs a gesture file")
 	}
 	var body bytes.Buffer
 	err := v.copies.run(ctx, call.Principal.UID, call.InputFile, func(ctx context.Context, input *os.File) error {
@@ -170,7 +171,7 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 		semantics = "frames"
 	}
 	if semantics != "frames" && semantics != "xctest" {
-		return Reply{}, refusal("", "multitouch: semantics is frames (default) or xctest")
+		return Reply{}, refusal(nextstep.Step{}, "multitouch: semantics is frames (default) or xctest")
 	}
 	display := o.device.Call.Geometry
 	paths := onDisplay(display, parsed.Paths)

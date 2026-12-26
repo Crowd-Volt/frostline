@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
@@ -48,10 +49,10 @@ func TestRowsReadInOrderOnceAndSayTheCut(t *testing.T) {
 	left := named(3, "Cancel", 20, 103)    // the same 8-point row, further left
 	long := named(4, strings.Repeat("x", 40), 10, 400)
 	hostile := named(5, "a\x1b[31mred", 10, 500)
-	got := observe.Rows([]observe.Node{hostile, long, button, twin, left}, "the read was cut", "take a screenshot")
+	got := observe.Rows([]observe.Node{hostile, long, button, twin, left}, "the read was cut", nextstep.Said{Next: "frostline look"})
 	want := []string{
 		`4 labelled elements on screen  (tap one: frostline tap "NAME"; all: --json)`,
-		"  the read was cut", "  next: take a screenshot",
+		"  the read was cut", "  Next:  frostline look",
 		"  Cancel                                    20,103",
 		"  Done                               button 300,101",
 		"  " + strings.Repeat("x", 34) + "        10,400",
@@ -69,7 +70,7 @@ func TestRowsStopAtSixty(t *testing.T) {
 	for i := range nodes {
 		nodes[i] = named(0, fmt.Sprintf("row %d", i), 10, float64(20*i))
 	}
-	got := observe.Rows(nodes, "", "")
+	got := observe.Rows(nodes, "", nextstep.Said{})
 	if len(got) != 62 || got[61] != "  ... 5 more (--json for all)" || !strings.HasPrefix(got[0], "65 labelled elements") {
 		t.Fatalf("%d lines, last %q", len(got), got[len(got)-1])
 	}

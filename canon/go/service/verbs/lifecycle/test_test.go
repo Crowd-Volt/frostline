@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"frostline/domain/nextstep"
 	"frostline/ports/fake"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -310,6 +312,53 @@ func TestAFailedRunNamesTheFirstFailureAndExitsOne(t *testing.T) {
 	}
 }
 
+// The runner's remark on the products (a line that the .xctestrun lacked) reaches the caller, whatever the run's end.
+func TestTheRunnersNoteIsInTheAnswer(t *testing.T) {
+	t.Parallel()
+	const note = "the .xctestrun does not load XCTest into the app of DemoTests"
+	for name, tc := range map[string]struct {
+		note    string
+		more    map[string]any
+		message string
+		code    int
+	}{
+		"passed":              {note: note},
+		"no test ran":         {note: note, more: map[string]any{"run": 0, "passed": 0, "stops": []string{"bound"}}, code: 1, message: "test runner: no tests ran (bound)"},
+		"passed, no note":     {},
+		"no test ran, silent": {more: map[string]any{"run": 0, "passed": 0, "stops": []string{"bound"}}, code: 1, message: "test runner: no tests ran (bound)"},
+	} {
+		s := newTestStage(t)
+		doc := passing()
+		doc["note"] = tc.note
+		maps.Copy(doc, tc.more)
+		s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+			summaryOf(t, in, doc)
+			return ports.StopAnswer{}, nil
+		}
+		c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun"}`, newArtifacts())
+		reply, err := s.handle.Handle(t.Context(), c)
+		if err != nil || reply.Code != tc.code {
+			t.Fatalf("%s: reply %+v, %v", name, reply, err)
+		}
+		obj := answerOf(t, out)
+		said, there := obj["note"]
+		if there != (tc.note != "") || there && said != tc.note {
+			t.Errorf("%s: note %v", name, said)
+		}
+		if tc.message != "" && obj["message"] != tc.message {
+			t.Errorf("%s: message %v", name, obj["message"])
+		}
+		c, out, errOut := s.request(t, `{"target":"/p/Demo.xctestrun"}`, newArtifacts())
+		c.Output = wire.OutputHuman
+		if _, err = s.handle.Handle(t.Context(), c); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if shown := out.String() + errOut.String(); strings.Contains(shown, "  Note: "+note+".\n") != (tc.note != "") {
+			t.Errorf("%s: a person reads %q", name, shown)
+		}
+	}
+}
+
 func TestFailureResultIsTheRunnersStageWhenNoCaseFailed(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -558,7 +607,7 @@ func TestALaunchThatFailedHandsOverWhatWasPublishedAndNamesTheCallersCopy(t *tes
 		t.Fatalf("reply %+v, %v", reply, err)
 	}
 	obj := answerOf(t, out)
-	if obj["error"] != "launch-failed" || obj["test_dir"] != "/home/a/ev" || obj["evidence"] != "/home/a/ev/test.log" || obj["next"] != "frostline logs --run x --launcher" {
+	if obj["error"] != "launch-failed" || obj["test_dir"] != "/home/a/ev" || obj["evidence"] != "/home/a/ev/test.log" || obj["next"] != "frostline --device u1002-d1 logs --run x --launcher" {
 		t.Fatalf("answer %v", obj)
 	}
 	if got.kinds["evidence_dir"] != wire.ArtifactDir {
@@ -747,7 +796,7 @@ func TestEverySamePathTreeIsHeldByItsOwnEntriesAndARefusalSaysHowToFreeRoom(t *t
 			}
 			asked = append(asked, entries)
 			if entries > 100_000 {
-				return &ports.RoomError{What: "your account would hold more than its files and folders", Next: "frostline remove NAME"}
+				return &ports.RoomError{What: "your account would hold more than its files and folders", Step: nextstep.Frostline("app", "list")}
 			}
 			return nil
 		},
@@ -774,7 +823,7 @@ func TestEverySamePathTreeIsHeldByItsOwnEntriesAndARefusalSaysHowToFreeRoom(t *t
 		t.Fatalf("asked %v, wrote %v", asked, wrote)
 	}
 	obj := answerOf(t, out)
-	if obj["next"] != "frostline remove NAME" || !strings.Contains(messageOf(t, out), "could not stage /b: no room: your account would hold more than its files and folders") {
+	if obj["next"] != "frostline app list" || !strings.Contains(messageOf(t, out), "could not stage /b: no room: your account would hold more than its files and folders") {
 		t.Fatalf("answer %v", obj)
 	}
 }

@@ -530,7 +530,7 @@ class TapTextReadyTest(unittest.TestCase):
             {"waited": True, "wait_s": 2.0, "quiet": False},
         )
         self.assertFalse(out["ready"]["quiet"])
-        self.assertIn("FROSTLINE_TAP_READY=0", out["next"])
+        self.assertIn("FROSTLINE_TAP_READY=0", out["next"].said()["hint"])
         self.assertTrue(out["ok"], "the tap still went")
 
     def test_no_wait_no_ready_key(self) -> None:

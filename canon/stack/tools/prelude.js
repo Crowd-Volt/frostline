@@ -109,10 +109,17 @@ function shaped(path, given) {
     if (path === "swipe" && given.length >= 4 && given.length <= 5) {
         return {x1: first, y1: second, x2: third, y2: fourth, ...(fifth === undefined ? {} : {ms: fifth})};
     }
+    if (path === "swipe" && given.length === 2 && plainObject(first) && plainObject(second)) {   // its options behind it, as of d.tap
+        for (const key of Object.keys(second)) if (Object.hasOwn(first, key)) throw usage(path, "received " + key + " twice");
+        return options(path, {...first, ...second});
+    }
     const leading = LEADING[path];
     const shortForm = leading && typeof first === "string";
-    if (given.length > (shortForm ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
-    const args = shortForm ? withLeading(path, leading, first, second) : options(path, first);
+    // options given in two objects are one: d.wait({label: "Spinner", gone: true}, {timeout: 15})
+    const halves = given.length === 2 && plainObject(first) && plainObject(second);
+    if (given.length > (shortForm || halves ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
+    if (halves) for (const key of Object.keys(second)) if (Object.hasOwn(first, key)) throw usage(path, "received " + key + " twice");
+    const args = shortForm ? withLeading(path, leading, first, second) : options(path, halves ? {...first, ...second} : first);
     if (path === "wait") {
         alias(path, args, "or_after", "orAfter");
         alias(path, args, "text", "label");
@@ -147,7 +154,7 @@ class FrostlineError extends Error {
         this.code = typeof reply.error === "string" ? reply.error : "device-error";
         this.call = path;
         this.reply = reply;
-        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes", "next"]) {
+        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes", "next", "hint", "or"]) {
             if (Object.hasOwn(reply, key)) this[key] = reply[key];
         }
     }
@@ -162,8 +169,10 @@ function failureText(reply) {
     if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text = then(text, "Unmet: " + reply.first_unmet);
     const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
     if (labels && labels.length && !text.includes("Screen shows: ")) text = then(text, "Screen shows: " + labels.slice(0, 8).map(String).join(" | "));
-    if (typeof reply.next === "string" && reply.next) text = then(text, "Next: " + reply.next);
-    return text.slice(0, 1500);
+    if (typeof reply.hint === "string" && reply.hint) text = then(text, "Hint: " + reply.hint);
+    if (typeof reply.next !== "string" || !reply.next) return text.slice(0, 1500);
+    const next = "Next: " + reply.next;   // last, and whole, whatever stands before it: half a command is worse than none
+    return then(text.slice(0, 1498 - next.length), next);
 }
 
 function usageFailure(path, reply) {
@@ -193,6 +202,20 @@ const failures = (() => {
     };
 })();
 const bridge = call;
+
+// What a script prints: an object, and a list that holds one, as JSON, as it is returned (the worker's own console says [object Object]);
+// what has words of its own, a string, an Error, a Date, a list of plain values ("1,2"), in these: a check may read them.
+const print = console.log.bind(console);
+function printed(value) {
+    if (value === null || typeof value !== "object") return String(value);
+    const members = value instanceof Map || value instanceof Set;
+    const words = Array.isArray(value) ? value.every(item => item === null || typeof item !== "object") : value.toString !== Object.prototype.toString;
+    if (words && !members) return String(value);
+    try { return JSON.stringify(members ? [...value] : value) ?? String(value); } catch (_) { return String(value); }   // a loop, a BigInt
+}
+for (const name of ["log", "info", "debug", "warn", "error"]) {
+    Object.defineProperty(console, name, {writable: true, configurable: true, value: (...values) => print(values.map(printed).join(" "))});
+}
 
 // The end of the script, reported to the broker over the bridge (the one structured channel: stdout is the script's own).
 // __flUncaught is the rejection handler guest_body chains on the script; __flValue prints a returned value.
@@ -700,8 +723,8 @@ const d = makeDevice(null);
 const search = (query = {}) => {
     const reply = rpc("search", typeof query === "string" ? {query} : query);
     if (!reply.ok) throw new TypeError(reply.message || "invalid search options");
-    const {items, remaining, next} = reply;
-    return {items, remaining, next};
+    const {items, remaining, next, note} = reply;
+    return {items, remaining, next, ...(note ? {note} : {})};
 };
 
 const artifactAccess = Object.freeze({

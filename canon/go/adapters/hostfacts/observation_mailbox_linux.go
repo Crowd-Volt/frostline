@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"frostline/adapters/ax"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/internal/lockwait"
 )
@@ -108,7 +109,15 @@ func (s *ObservationSession) openMailbox(ctx context.Context) (*ax.Mailbox, func
 		_ = dir.Close()
 		return nil, nil, err
 	}
-	return &ax.Mailbox{Dir: dir, Seq: sequence, Alive: processAlive}, func() { sequence.close(); _ = dir.Close() }, nil
+	return &ax.Mailbox{Dir: dir, Seq: sequence, Alive: s.hostedAlive}, func() { sequence.close(); _ = dir.Close() }, nil
+}
+
+// hostedAlive says whether the process that the device calls pid is running.
+func (s *ObservationSession) hostedAlive(pid int) bool {
+	if lifecycle.OwnLocalhost(s.session.Variant) {
+		return processOf(&s.session, int64(pid)) != 0
+	}
+	return processAlive(pid)
 }
 
 // processAlive says whether pid is running: signal 0 finds it, and a process of another account (EPERM) is running too.

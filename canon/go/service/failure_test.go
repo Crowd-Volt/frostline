@@ -78,10 +78,10 @@ func TestAFailureTheHandlerReturnsRoundTripsThroughItsTypedError(t *testing.T) {
 		t.Fatalf("a plain failure carries no data: %+v", plain.Err)
 	}
 	f := Fail(ClassTimeout, "late").WithText("read_state", "queued").WithInt("waited_ms", 4100)
-	f.Next = "retry"
+	f.Next = "frostline status"
 	out := f.Outcome()
 	back := FailureOf("look", out.Err)
-	if out.Code != 5 || back.Class != ClassTimeout || back.Next != "retry" || back.Text("read_state") != "queued" || back.Message != "late" {
+	if out.Code != 5 || back.Class != ClassTimeout || back.Next != "frostline status" || back.Text("read_state") != "queued" || back.Message != "late" {
 		t.Fatalf("%+v -> %+v", out.Err, back)
 	}
 	named := RefusedFailure().Outcome()

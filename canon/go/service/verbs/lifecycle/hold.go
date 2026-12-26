@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/schema"
 	"frostline/service"
@@ -48,7 +49,7 @@ func (h *Hold) personOnly(c *service.Request, cmd string, started time.Time) (se
 		return service.Reply{}, false
 	}
 	f := cliFail("permission", cmd+" is a person's: an agent's call cannot hold or give back a device",
-		map[string]any{"next": "d.device.ask(why, {wait: 120}) asks a person for the device"})
+		map[string]any{"next": nextstep.Words("d.device.ask(why, {wait: 120}) asks a person for the device")})
 	f.Cmd = cmd
 	f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
 	return f.Reply(c, h.marks(c)), true
@@ -65,7 +66,7 @@ func (h *Hold) unready(c *service.Request, cmd string, started time.Time) (servi
 }
 
 func (h *Hold) usage(c *service.Request, cmd string, started time.Time, message string) service.Reply {
-	f := cliFail("usage", message, map[string]any{"next": "frostline help " + cmd})
+	f := cliFail("usage", message, map[string]any{"next": nextstep.Help(cmd)})
 	f.Cmd = cmd
 	f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
 	return f.Reply(c, h.marks(c))
@@ -98,7 +99,7 @@ func (h *Hold) hold(ctx context.Context, c *service.Request) (service.Reply, err
 		var other bool
 		if until, other = c.People.HoldIfFree(device, owner, d); other { // another person drives: left alone, agents untouched
 			f := cliFail(string(service.ClassBusy), "another person holds this device: --if-free never takes it from them",
-				map[string]any{"held_by_other": true, "next": "try again once they give it back"})
+				map[string]any{"held_by_other": true, "next": nextstep.Words("try again once they give it back")})
 			f.Cmd = cmd
 			f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
 			return f.Reply(c, h.marks(c)), nil

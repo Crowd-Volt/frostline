@@ -39,7 +39,7 @@ class ALaunchThatEndedSaysWhy(unittest.TestCase):
         self.assertEqual(
             (extra["why"], extra["step"]), ("ended-early", "runtime-before")
         )
-        self.assertTrue(extra["next"].startswith("frostline doctor"), extra)
+        self.assertEqual(extra["next"].said()["next"], "frostline doctor")
         self.assertNotIn("within", msg)
 
     def test_another_step_a_session_reason_or_nothing(self) -> None:
@@ -62,7 +62,7 @@ class ALaunchThatEndedSaysWhy(unittest.TestCase):
                     msg,
                     "the launch ended before the home screen: no reason was recorded",
                 )
-                self.assertEqual(extra["next"], "frostline autopsy   (what went wrong)")
+                self.assertEqual(extra["next"].said()["next"], "frostline autopsy")
 
     def test_finish_launch_asks_whether_the_launch_ended_before_calling_it_a_timeout(
         self,
@@ -82,8 +82,8 @@ class RunShowPointsAtCommandsThatExist(unittest.TestCase):
     def test_no_removed_doctor_run_hint(self) -> None:
         src = inspect.getsource(FRU)
         self.assertNotIn("frostline doctor %s", src)
-        self.assertIn("frostline autopsy --run %s", src)
-        self.assertIn("--launcher   (the launch\\'s own lines)", src)
+        self.assertIn("ERR.Step('autopsy', '--run', run_dir.name", src)
+        self.assertIn("('--launcher',)", src)
 
 
 if __name__ == "__main__":
