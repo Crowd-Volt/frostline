@@ -591,7 +591,9 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # "Error requesting pizza ad Live Activity / Could not connect to daemon" became "Requested a pizza ad Live Activity
                       # <id>" with both hosted; 4.37.8 board steps S7-SwiftPizza 04/05). Demand jobs: started by the first lookup of
                       # their names. noliveact = off
-                      'com.apple.liveactivitiesd', 'com.apple.chronod', 'com.apple.medialibraryd')  # medialibraryd: About (ML3)
+                      'com.apple.liveactivitiesd', 'com.apple.chronod', 'com.apple.medialibraryd',  # medialibraryd: About (ML3)
+                      'com.apple.quicklook.ThumbnailsAgent',   # QLThumbnailGenerator: small pictures of files, else error 4099
+                      'com.apple.accessibility.axassetsd')   # the database of voices behind AVSpeechSynthesisVoice
 # iOS's own services behind the frameworks an ordinary app calls, each from the runtime's own launchd job. Without its service such a call
 # ends with "Domain is tearing down" (NSCocoaErrorDomain 4099) or an error of the framework that says nothing.
 APP_SERVICE_JOBS = ('com.apple.calaccessd', 'com.apple.remindd',   # EventKit
@@ -1267,8 +1269,10 @@ def main():
         assert '--runtime-base-layer' in flags, 'launchd jobs need the runtime base layer (an --app launch, or rtbase)'
     for j in jobs:
         flags += ['--launchd-job', j]   # lab 2 L2-LS-0001
-    metal_daemons, why = daemon_metal_jobs(jobs, recipe, tokens)
-    if any(j in METAL_DAEMONS for j in jobs):
+    snapshots = app_route and '--runtime-base-layer' in flags
+    drawing = jobs + (['com.apple.MapKit.SnapshotService'] if snapshots else [])
+    metal_daemons, why = daemon_metal_jobs(drawing, recipe, tokens)
+    if any(j in METAL_DAEMONS for j in drawing):
         flags += ['--daemon-indium-metal', ','.join(metal_daemons)] if metal_daemons else []
         if metal_daemons and device_data and 'noshadercache' not in tokens:   # SEC-3490 F1/F2: the daemons' own cache, device host only
             flags += ['--daemon-indium-cache', str(private_dir(device_data / '.frostline-indium-daemon', 'Indium daemon shader cache'))]
@@ -1327,6 +1331,13 @@ def main():
     # it up (MEASURED lab 2 t42: VLC, Panda Nap never do).
     if app_route and '--runtime-base-layer' in flags:
         flags += ['--framework-xpc-service', '/System/Library/PrivateFrameworks/UIKitCore.framework/XPCServices/SecureControlService.xpc']
+        # MKMapSnapshotter's own service: every picture of a map (a list of places, a run, a parcel) is drawn there. Without it the
+        # lookup answers 124 and the app gets MKErrorDomain 1. A demand job as the one above: an app without such pictures starts nothing.
+        flags += ['--framework-xpc-service', '/System/Library/Frameworks/MapKit.framework/XPCServices/com.apple.MapKit.SnapshotService.xpc']
+        # the system's location button draws its words there and tells locationd of a real touch
+        flags += ['--framework-xpc-service', '/System/Library/Frameworks/CoreLocationUI.framework/XPCServices/com.apple.corelocation.locationUI.xpc']
+        # the pages of a PDF, for QuickLook's small pictures (ThumbnailsAgent opens a document there, never in itself)
+        flags += ['--framework-xpc-service', '/System/Library/Frameworks/CoreGraphics.framework/XPCServices/CGPDFService.xpc']
     # lab 2 C16: launchd on-demand start for hosted jobs whose plist has neither RunAtLoad nor KeepAlive (demand)
     flags += ['--launchd-demand-start'] if jobs and 'demand' in tokens else []
     # lab 2 C44 (prewarm): hosted demand jobs started without waiting for their first lookup (launchd semantics
@@ -1921,7 +1932,9 @@ def metal_refusal(rule, who='this app'):
 # Runtime daemons that draw with Metal inside the runtime's own frameworks (no image of theirs imports it), by launchd job: the
 # launcher's daemon tag. MEASURED lab 13 .47: without a device iconservicesagent looked up com.apple.metal.simulator.iconservicesagent
 # (124), trapped in CoreUI and was relaunched as a crash, so every Settings row icon was a grey tile.
-METAL_DAEMONS = {'com.apple.iconservices.iconservicesagent': 'iconservicesagent'}
+# Pictures of maps (MKMapSnapshotter) are drawn in MapKit's service: without a device VectorKit gives up and the app gets MKErrorDomain 2.
+METAL_DAEMONS = {'com.apple.iconservices.iconservicesagent': 'iconservicesagent',
+                 'com.apple.MapKit.SnapshotService': 'com_apple_mapkit_snapshotservice'}
 
 
 def daemon_metal_jobs(jobs, recipe, tokens):

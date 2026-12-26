@@ -1900,6 +1900,8 @@ static void *registry_main(void *unused) {
   }
   struct bootstrap_lookup request;
   int decoded=!bootstrap_decode_request(raw.bytes+24,raw.h.msgh_size-24,(uint32_t)routine,&request);
+  { extern void linux_display_job_extension_name(long,char *,size_t) __attribute__((weak));   /* an extension with a process per host (launcher.c) */
+    if(decoded&&linux_display_job_extension_name)linux_display_job_extension_name((long)sender.val[5],request.name,sizeof(request.name)); }
   const char *name=decoded?request.name:"<unsupported-interface>";
   /* lab 2 C104: launch_activate_socket (see launchd_socket_fd) */
   if(decoded&&routine==805&&(request.flags&0x20)&&launchd_socket_declared(request.name)&&launchd_socket_sender_hosted((long)sender.val[5])) {

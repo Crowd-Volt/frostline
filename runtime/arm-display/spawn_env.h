@@ -116,6 +116,15 @@ static int denv_daemon_indium(struct denv *e, const char *tag, int ext) {
     return !ext && strncmp(tag, "vs_", 3) && denv_tag_listed(denv_get(e, "LINUX_DISPLAY_DAEMON_INDIUM_METAL"), tag);
 }
 
+/* The GPU family the layer claims in one daemon (FLIndiumMetal.mm supportsFamily; its own default claims Common1 and Apple2 alone).
+ * MapKit's snapshot service: VectorKit takes the largest picture it may draw from the family (Apple1: 8192 pixels a side, Apple3:
+ * 16384) and refuses every size with neither ("Image size or content scale too small to produce an image", MKErrorDomain 2).
+ * Apple1's own demand, reading the pixel under a fragment, the layer does. A caller's own value stays. 0, or -1 with no room. */
+static int denv_daemon_gpu_family(struct denv *e, const char *tag) {
+    if (strcmp(tag, "com_apple_mapkit_snapshotservice") || denv_get(e, "FROSTLINE_INDIUM_APPLE_FAMILY")) return 0;
+    return denv_set(e, "FROSTLINE_INDIUM_APPLE_FAMILY", "1");
+}
+
 /* The os_log mode of a hosted job (launcher.c daemon_spawn). Every job runs with OS_ACTIVITY_MODE=disable, as the app child
  * does (run.py): no diagnosticd runs under Frostline, and the simulator's libsystem_trace otherwise streams every message,
  * debug ones included, as a synchronous xpc_pipe_simpleroutine send per line to DisplayHost's diagnosticd stub, which drops

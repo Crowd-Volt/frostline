@@ -20,7 +20,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - supported: audio, background-transfers, bluetooth-le (`frostline device bluetooth set` gives apps virtual peripherals to scan, connect and read), calendar, camera (`frostline device camera set` shows apps a picture, a QR code or a test pattern), contacts, contacts-seeding, deep-links, files, files-recents, health, keyboard,
   keyboard-extensions, keychain, live-activities, local-notifications, location, maps,
   metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), motion (`frostline device motion set` moves the device), pasteboard, photo-library, photo-seeding,
-  privacy-prompts, safari-view, secure-enclave, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
+  privacy-prompts, safari-view, secure-enclave, share-sheet, spoken-text, thumbnails, webkit, xctest (needs your Xcode's XCTest files on the box)
 - partial: calls (incoming and outgoing ones; no call screen),
   game-center,
   metal, push (`frostline device push APP payload.json` delivers a simulated APNs payload, and content-available wakes the app; no notification service extension yet),

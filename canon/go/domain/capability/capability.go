@@ -122,11 +122,13 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Services: []string{"com.apple.usernotificationsd"}},
 	{Name: "location", Title: "Location (CoreLocation)", Status: Supported,
 		Detail: "a fresh device reports no location, as on a Mac; frostline device location set|route|clear changes it on a " +
-			"running device",
+			"running device. The system's location button is drawn and its action runs, but a tap gives the app no right to the " +
+			"location yet: frostline device privacy grant APP location does",
 		Step:     nextstep.Help("device location").Hint("`device location set` places a running device, and `up` takes --location for a new one"),
 		Services: []string{"com.apple.locationd", "com.apple.nanoregistryd", "com.apple.systemstatusd"}},
 	{Name: "maps", Title: "Maps (MapKit)", Status: Supported,
-		Detail:   "a region's first look shows the loading grid for a few seconds while its map data downloads",
+		Detail: "a region's first look shows the loading grid for a few seconds while its map data downloads; an app also gets " +
+			"pictures of maps (MKMapSnapshotter)",
 		Services: []string{"com.apple.geod"}},
 	{Name: "metal", Title: "Metal, SceneKit and SpriteKit drawing", Status: Partial,
 		Detail: "drawn on the CPU: heavy 3D scenes are slow, some shader features are missing (some Bevy scenes; " +
@@ -142,7 +144,8 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 	{Name: "pasteboard", Title: "Copy and paste", Status: Supported, Services: []string{"com.apple.pasteboard.pasted"},
 		Off: []string{"nopaste", "noservices"}},
 	{Name: "photo-library", Title: "Photo library (PhotoKit)", Status: Supported,
-		Detail:   "an app with photos access saves photos and videos to the library and reads them back; frostline device privacy grants the access",
+		Detail: "an app with photos access saves photos and videos to the library and reads them back; frostline device privacy grants " +
+			"the access. The system's photo picker needs none",
 		Services: []string{"com.apple.assetsd"}},
 	{Name: "photo-seeding", Title: "Photo library seeding", Status: Supported,
 		Detail:   "frostline device media add photo.jpg clip.mov adds photos and videos to the library, as simctl addmedia does",
@@ -167,10 +170,16 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Services: []string{
 			"com.apple.accountsd", "com.apple.akd", "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent",
 		}},
+	{Name: "spoken-text", Title: "Spoken text (AVSpeechSynthesizer)", Status: Supported,
+		Detail:   "the runtime's built-in voices turn an app's text into sound",
+		Services: []string{"com.apple.accessibility.axassetsd"}},
 	{Name: "storekit", Title: "In-app purchase (StoreKit)", Status: Partial, Off: []string{"noappsvc", "nosysd"},
 		Detail: "the App Store's sandbox answers product requests, so the device needs the internet; nobody is signed in, so nothing can be " +
 			"bought, and there is no StoreKit test configuration (.storekit file)",
 		Services: []string{"com.apple.storekitd", "com.apple.appstored"}},
+	{Name: "thumbnails", Title: "Thumbnails of files (QuickLookThumbnailing)", Status: Supported,
+		Detail:   "the runtime's own makers: pictures, PDF and text",
+		Services: []string{"com.apple.quicklook.ThumbnailsAgent"}},
 	{Name: "translation", Title: "Translation", Status: Partial, Off: []string{"noappsvc", "nosysd"},
 		Detail:   "an app learns which languages there are; none is on the device, so nothing is translated, as in Apple's simulator",
 		Services: []string{"com.apple.translationd"}},

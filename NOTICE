@@ -103,10 +103,17 @@ The Bluetooth LE radio apps see (runtime/linux-bluetooth/bluetooth_sim.m)
 is ported from x86sim's host/bluetoothsim/bluetoothsim.m at commit
 629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).
 
+The folders of the runtime that a phone also finds under its own
+/System/Library (MAC_SIDE_BUNDLES in runtime/app-runner/run.py: the symbol
+catalogs, the built-in voices) are from the list in x86sim's
+tools/launcher/core/src/boot/prep.rs (host_bundles) at commit
+02a0b917 (GPL-3.0-or-later, Copyright (C) 2025-2026 the x86Sim authors).
 How an app is given the location without its question (CVPrivacyLocation in
 runtime/arm-frontboard-provider/host_scene.m) follows locationAccess in
-x86sim's host/simbridge/settings.m at commit 02a0b917 (GPL-3.0-or-later,
-Copyright (C) 2025-2026 the x86Sim authors).
+x86sim's host/simbridge/settings.m at the same commit and licence.
+That the voice service must read its voices again at each start of a phone
+(forget_voice_load in runtime/app-runner/run.py) is known from their
+tools/launcher/core/src/boot/mod.rs at the same commit.
 
 The accessibility audit (canon/go/cli/lookaudit/contrast.go) has its
 contrast measure and its test for labels that are no words from x86sim's

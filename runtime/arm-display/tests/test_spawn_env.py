@@ -89,6 +89,16 @@ static void show(const char *name, const char *tag, int ext, char **base) {
     denv_release(&e);
 }
 
+static void family(const char *name, const char *tag, char **base) {
+    int n = 0; while (base[n]) n++;
+    struct denv e;
+    if (denv_init(&e, base, n, 1)) { printf("%s init-failed\n", name); return; }
+    int rc = denv_daemon_gpu_family(&e, tag);
+    const char *f = denv_get(&e, "FROSTLINE_INDIUM_APPLE_FAMILY");
+    printf("%s rc=%d family=%s\n", name, rc, f ? f : "-");
+    denv_release(&e);
+}
+
 int main(void) {
     char *listed[] = {"LINUX_DISPLAY_DAEMON_INDIUM_METAL=iconservicesagent,geod", NULL};
     char *none[] = {"PATH=/usr/bin", NULL};
@@ -101,6 +111,10 @@ int main(void) {
     show("prefix-is-not-a-match", "iconservicesagent", 0, prefix);
     show("extension-job", "iconservicesagent", 1, listed);
     show("view-service", "vs_safari", 0, vs);
+    char *asked[] = {"FROSTLINE_INDIUM_APPLE_FAMILY=0", NULL};
+    family("map-pictures", "com_apple_mapkit_snapshotservice", none);
+    family("map-pictures-asked", "com_apple_mapkit_snapshotservice", asked);
+    family("icons", "iconservicesagent", none);
     return 0;
 }
 '''
@@ -172,6 +186,7 @@ class SpawnEnvTest(unittest.TestCase):
         self.assertEqual(self.build_and_run(DAEMON_PROGRAM), {
             'listed': '1', 'listed-second': '1', 'not-listed': '0', 'no-list': '0', 'prefix-is-not-a-match': '0',
             'extension-job': '0', 'view-service': '0',
+            'map-pictures': 'rc=0 family=1', 'map-pictures-asked': 'rc=0 family=0', 'icons': 'rc=0 family=-',
         })
 
     @unittest.skipUnless(shutil.which('cc'), 'no host cc')

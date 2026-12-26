@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import select
 import shutil
 import signal
@@ -41,7 +42,7 @@ RUNNER = {'KEEP_GENERATIONS', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_
           'SET_ASIDE', 'empty_set_aside',
           'drop_biggest_held', '_load_tool', 'restore_saved', '_cache_folder', 'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_guest_cache_refused', '_stat_at',
           '_copy_fd', '_write_all', '_sig', '_same_entry', '_cost', '_cache_use', 'app_data_restore', 'ICON_GROUP', 'HomeFolders', 'home_rel', 'is_link_at',
-          'guest_readlink', 'guest_tree', 'fl_switch'} | GUEST_HELPERS
+          'guest_readlink', 'guest_tree', 'fl_switch', 'forget_voice_load', 'SEED_PLIST_MAX'} | GUEST_HELPERS
 
 
 def runner():
@@ -49,7 +50,7 @@ def runner():
     body = [n for n in ast.parse(RUN_PY.read_text()).body if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in RUNNER)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') in RUNNER or getattr(t, 'id', '').startswith('DEVICE_CACHE')
                                                   for t in n.targets))]
-    ns = {**guest_helper_ns(), 'json': json, 'time': time, 'threading': threading, 'select': select, 'signal': signal,
+    ns = {**guest_helper_ns(), 'json': json, 'plistlib': plistlib, 'time': time, 'threading': threading, 'select': select, 'signal': signal,
           'importlib': importlib, 'sys': sys, 'PROVIDER_ENTRYPOINT': RUN_PY}
     exec(compile(ast.Module(body=body, type_ignores=[]), 'run.py', 'exec'), ns)
     return SimpleNamespace(**ns, ns=ns)
