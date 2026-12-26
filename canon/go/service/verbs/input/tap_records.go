@@ -42,18 +42,6 @@ func tapAppExited(ctx context.Context, call *service.Request, start time.Time, d
 	return &out
 }
 
-// tapGoneNext is the way on for an exit nothing else explains (frostline_runs.app_gone).
-func tapGoneNext() nextstep.Step {
-	return nextstep.Frostline("autopsy").Hint("autopsy says why it exited, logs shows its last lines; then relaunch starts it again").
-		Or(nextstep.Frostline("logs", "--native", "--tail", "40"), nextstep.Frostline("relaunch"))
-}
-
-// tapWatchdogNext is the way on for an exit by the render watchdog (frostline_runs.WATCHDOG_NEXT).
-func tapWatchdogNext() nextstep.Step {
-	return nextstep.Frostline("device", "list").Hint("run fewer devices, takes or builds at once on this machine, then relaunch; autopsy shows the evidence").
-		Or(nextstep.Frostline("relaunch"), nextstep.Frostline("autopsy"))
-}
-
 // tapGoneReply is the reply Python's Fail('gone', ...) makes: the answer's own keys first, then ok, cmd, error, message, ms.
 //
 //nolint:govet // field order is part of the recorded CLI JSON stream.
@@ -70,65 +58,25 @@ type tapGoneReply struct {
 	Millis  float64 `json:"ms"`
 }
 
-// tapGoneExit is the part of the supervisor's account of an exit that the answer words.
-type tapGoneExit struct {
-	Status   *int64 `json:"exit_status"`
-	Watchdog *struct {
-		Budget *int64 `json:"budget_s"`
-		Stall  *int64 `json:"stall_pct"`
-	} `json:"watchdog"`
-	Signal   string `json:"exit_signal"`
-	KilledBy string `json:"killed_by"`
-}
-
 // tapGone is the `gone` answer: exit status 6, a stale-session error before anything was sent.
 func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) service.Reply {
-	var account tapGoneExit
 	record := exit.Record
-	if len(record) == 0 || json.Unmarshal(record, &account) != nil {
-		account = tapGoneExit{}
+	if !json.Valid(record) {
 		record, _ = json.Marshal(struct {
 			ObservedAt string `json:"observed_at"`
 			PID        int64  `json:"pid"`
 		}{time.Now().UTC().Format("2006-01-02T15:04:05Z"), exit.PID})
 	}
-	how := account.Signal
-	if account.Status != nil {
-		how = fmt.Sprintf("exit status %d", *account.Status)
-	}
-	detail := ""
-	if how != "" {
-		detail = " (" + how + ")"
-	}
-	reply := tapGoneReply{Why: "app-exited", PID: exit.PID, AppExit: record, Command: commandOf(call), Error: "gone",
-		Message: fmt.Sprintf("the app (pid %d) exited while the session stayed up%s", exit.PID, detail),
+	end := observe.ReadAppEnd(record)
+	reply := tapGoneReply{Why: "app-exited", KilledBy: end.KilledBy, PID: exit.PID, AppExit: record, Command: commandOf(call), Error: "gone",
+		Message: end.Text(fmt.Sprintf("the app (pid %d) exited while the session stayed up", exit.PID)),
 		Millis:  float64(time.Since(start)) / float64(time.Millisecond)}
-	next := tapGoneNext()
-	reason := observe.AbortReason(record) // density-5: the abort's reason the supervisor recorded, said as Python's app_gone says it
-	if account.KilledBy == "render-watchdog" && account.Watchdog != nil {
-		budget := int64(25) // the calm budget, when the log named none
-		if account.Watchdog.Budget != nil {
-			budget = *account.Watchdog.Budget
-		}
-		stall := ""
-		if account.Watchdog.Stall != nil {
-			stall = fmt.Sprintf(" (host stall %d%% when it was armed)", *account.Watchdog.Stall)
-		}
-		reply.KilledBy, next = "render-watchdog", tapWatchdogNext()
-		reply.Message += fmt.Sprintf(": Frostline's render watchdog killed the device's DisplayHost, not your app: no frame finished within its "+
-			"%d s budget%s. The host was too busy (or a render hung)", budget, stall)
-		if reason != "" {
-			reply.Message += "; " + observe.AbortedAlsoText(reason)
-		}
-	} else if reason != "" {
-		reply.Message += ": " + observe.AbortedText(reason)
-	}
 	id, _ := json.Marshal(struct {
 		ID model.RequestID `json:"id"`
 	}{call.RequestID})
 	f := service.FailCode(wire.CodeStaleSession, reply.Message)
-	f.Class, f.Phase, f.Data, f.Step = service.ClassGone, model.StagePlan.String(), id, next
-	reply.Said = next.Said(string(call.Device))
+	f.Class, f.Phase, f.Data, f.Step = service.ClassGone, model.StagePlan.String(), id, end.Next
+	reply.Said = end.Next.Said(string(call.Device))
 	f.Body, _ = json.Marshal(&reply) // the reply the Python tap prints; the call log keeps it
 	f.OnStdout = true
 	return f.Reply(call, status.UnicodeMarks)

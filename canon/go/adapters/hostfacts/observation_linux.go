@@ -55,6 +55,11 @@ func OpenObservation(ctx context.Context, state string, uid uint32, device model
 	return &ObservationSession{state: state, device: device, session: session, identity: identity, control: client, uid: uid, owners: owners}, nil
 }
 
+// life is the life of the app the session was opened on.
+func (s *ObservationSession) life(book LiveBook) *AppLife {
+	return &AppLife{Book: book, State: s.state, UID: s.uid, Device: s.device, Session: s.session}
+}
+
 // LookHistoryKey fences caller-side image history to the resident generation.
 func (s *ObservationSession) LookHistoryKey() string {
 	return fmt.Sprintf("%s:%s:%d", s.session.ID, s.identity.Epoch, s.identity.Generation)
@@ -98,9 +103,7 @@ func (s *ObservationSession) checkHost(ctx context.Context) error {
 	// place and said ready (MEASURED 2026-12-23: in the same second, and the tap that was reading the screen ended with
 	// "the device session changed"). Only the exit of the app on the screen changes what is read here; when nobody can say which app
 	// that is, the read does not go on either.
-	rest := current
-	rest.AppExit = s.session.AppExit
-	if rest != s.session {
+	if !sameLaunch(&current, &s.session) {
 		return ctrl.ErrStale
 	}
 	if _, app := readAppExit(ctx, &current); app != appRuns {

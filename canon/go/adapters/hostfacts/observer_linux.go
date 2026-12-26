@@ -27,17 +27,18 @@ import (
 // observer is ports.Observer on one device's pinned observation session.
 type observer struct {
 	session *ObservationSession
+	app     *AppLife
 }
 
 // OpenObserver returns the opener of the observation verbs that wait: the device's session read from the host's records, pinned, and
 // its resident identified, for one call.
-func OpenObserver(state string, uid uint32, owners StateBook) ports.ObserverOpener {
+func OpenObserver(state string, uid uint32, owners LiveBook) ports.ObserverOpener {
 	return func(ctx context.Context, device model.DeviceID) (ports.Observer, error) {
 		session, err := OpenObservation(ctx, state, uid, device, owners)
 		if err != nil {
 			return nil, ClassifyRead(err)
 		}
-		return observer{session: session}, nil
+		return observer{session: session, app: session.life(owners)}, nil
 	}
 }
 
@@ -299,6 +300,8 @@ func (o observer) LastAction(ctx context.Context) []byte {
 func (o observer) KeepEvidence(name string, body []byte) (string, error) {
 	return o.session.SaveEvidence(name, body)
 }
+
+func (o observer) App() ports.AppLife { return o.app }
 
 func (o observer) AppExited(ctx context.Context) (exited bool, abortReason string) {
 	exit, exited := ReadAppExit(ctx, &o.session.session)

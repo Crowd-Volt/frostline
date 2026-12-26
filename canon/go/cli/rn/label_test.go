@@ -317,6 +317,24 @@ func TestAnAppThatEndedEndsTheWait(t *testing.T) {
 	}
 }
 
+// The wait for a label ends with the app: its answer says why, and nobody asks a second time.
+func TestAWaitThatEndedWithTheAppIsBelieved(t *testing.T) {
+	quick(t)
+	endedEvery = time.Hour
+	for _, agent := range []bool{true, false} {
+		box := newFakeBox(t, false)
+		box.env.AgentShell = agent
+		box.put(t, "moving", "")
+		box.put(t, "wait-miss", `{"ok":false,"error":"timeout","why":"app-exited","message":"the app has ended (exit status 0); 'Sign in' cannot come any more","next":"frostline autopsy"}`)
+		seen := box.env.awaitLabel(t.Context(), &labelAsk{label: "Sign in", given: 5 * time.Second})
+		answer := box.env.labelTrouble(&Options{WaitFor: "Sign in", LabelWait: 5 * time.Second, Port: 8081}, seen)
+		if !seen.gone || seen.waited > 2*time.Second || text(answer, "error") != "gone" || text(answer, "next") != "frostline autopsy" ||
+			!strings.HasPrefix(text(answer, "message"), `The app ended while "Sign in" was waited for: the app has ended (exit status 0)`) {
+			t.Errorf("agent %v: %+v, %v", agent, seen, answer)
+		}
+	}
+}
+
 // A look that does not answer, or answers with another error, ends no wait: the app may be busy.
 func TestALookWithoutAnAnswerEndsNoWait(t *testing.T) {
 	quick(t)

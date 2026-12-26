@@ -200,11 +200,13 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 		return func() { burst.End(n.uid) }
 	}
 	return tap.Call{Hold: hold, Ready: watcher.ready, Device: backend, Recheck: recheck, Resolve: watcher.resolveTarget, BeforeInject: watcher.consumeReference,
-		Screen: watcher.readScreen, PixelsChanged: watcher.pixelsChanged, Run: filepath.Base(session.Run), Owner: backend.Owner, Snapshot: snapshot,
+		Screen: watcher.readScreen, PixelsChanged: watcher.pixelsChanged, Run: filepath.Base(session.Run), Name: string(call.Device),
+		Owner: backend.Owner, Snapshot: snapshot,
 		Receiver: receiver, Geometry: session.Geometry, Mode: model.ModeControl,
 		Render: ports.RenderOnDemand, Activity: hostfacts.ActivityReader(n.state, n.uid, &session),
 		Budget: model.Budget{Deadline: budget.Add(n.clock.Now(), model.HostDurationNS(limit))}, Records: &runRecords{session: session,
-			RunDocs: hostfacts.RunDocs{Book: n.store, Run: filepath.Base(session.Run)}}}, nil
+			RunDocs: hostfacts.RunDocs{Book: n.store, Run: filepath.Base(session.Run)}},
+		App: &hostfacts.AppLife{Book: n.store, State: n.state, UID: n.uid, Device: device, Session: session}}, nil
 }
 
 func epochOf(key ctrl.SessionKey, generation model.Generation) model.AppEpoch {

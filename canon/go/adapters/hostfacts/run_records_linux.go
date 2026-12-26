@@ -247,8 +247,8 @@ type AppExit struct {
 const maxClientPIDBytes = 32
 
 // ReadAppExit is Python's dead_app_pid for a session that is up: the app's process (frames/client-pid.txt, which the device
-// writes, so it only names a candidate) is gone and the supervisor verified its exit, or is a zombie or dead process the kernel
-// places inside this session's launch. It reads two small files and /proc, and never the accessibility tree. ok is false while the
+// writes, so it only names a candidate) is gone and the supervisor verified its exit, or is a process the kernel places inside this
+// session's launch and that runs no more (hasStopped). It reads two small files and /proc, and never the accessibility tree. ok is false while the
 // app runs and when the evidence is missing or unreadable: not proof that it is alive, but never a refusal.
 func ReadAppExit(ctx context.Context, session *ControlSession) (exit AppExit, ok bool) {
 	exit, state := readAppExit(ctx, session)
@@ -266,28 +266,11 @@ const (
 
 // readAppExit is ReadAppExit that also tells an app that runs from one nobody can name.
 func readAppExit(ctx context.Context, session *ControlSession) (AppExit, appState) {
-	dir, err := OpenFrames(ctx, session.Endpoint.Root, session.Endpoint.UID, session)
-	if err != nil {
-		return AppExit{}, appUnknown
-	}
-	defer func() { _ = dir.Close() }()
-	snapshot, err := dir.ReadFile(ctx, "client-pid.txt", maxClientPIDBytes)
-	if err != nil {
-		return AppExit{}, appUnknown
-	}
-	text, err := io.ReadAll(snapshot.Reader())
-	if err != nil {
-		return AppExit{}, appUnknown
-	}
-	pid, err := strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
-	if err != nil || pid <= 1 {
+	pid, here, ok := appProcessOf(ctx, session)
+	if !ok {
 		return AppExit{}, appUnknown
 	}
 	record := recordOf(session.AppExit, pid)
-	here := pid
-	if lifecycle.OwnLocalhost(session.Variant) {
-		here = processOf(session, pid) // 0, which no process has: it is gone
-	}
 	stat, err := os.ReadFile("/proc/" + strconv.FormatInt(here, 10) + "/stat")
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -298,14 +281,49 @@ func readAppExit(ctx context.Context, session *ControlSession) (AppExit, appStat
 	case err != nil:
 		return AppExit{}, appUnknown
 	}
-	state, _, found := statFields(stat)
-	switch {
-	case found && state != "Z" && state != "X":
+	status, _ := os.ReadFile("/proc/" + strconv.FormatInt(here, 10) + "/status") // unread is no sign of anything
+	switch _, _, found := statFields(stat); {
+	case found && !hasStopped(stat, status):
 		return AppExit{}, appRuns
 	case !found || !belowSession(session, here):
 		return AppExit{}, appUnknown
 	}
 	return AppExit{PID: pid, Record: record.raw}, appGone
+}
+
+// hasStopped says of a process, by its /proc stat and status, that it runs no more: a zombie, a dead one, or one whose core is being
+// written. A crash stops every thread first and the core comes after it: where a program collects cores that took 100 ms (MEASURED
+// 2026-12-25, a small app), and a tap that crashed the app was answered in that time as if all were well.
+func hasStopped(stat, status []byte) bool {
+	state, _, found := statFields(stat)
+	return found && (state == "Z" || state == "X" || bytes.Contains(status, []byte("\nCoreDumping:\t1\n")))
+}
+
+// appProcessOf is the app's process: pid as the device wrote it (frames/client-pid.txt), a candidate and no proof, which is also what the
+// records call it; and here, what this machine calls it, which /proc and a pidfd want. The two differ for a walled device, which numbers
+// its own processes; here is 0, which no process has, when such a device has none of that number.
+func appProcessOf(ctx context.Context, session *ControlSession) (pid, here int64, ok bool) {
+	dir, err := OpenFrames(ctx, session.Endpoint.Root, session.Endpoint.UID, session)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer func() { _ = dir.Close() }()
+	snapshot, err := dir.ReadFile(ctx, "client-pid.txt", maxClientPIDBytes)
+	if err != nil {
+		return 0, 0, false
+	}
+	text, err := io.ReadAll(snapshot.Reader())
+	if err != nil {
+		return 0, 0, false
+	}
+	pid, err = strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
+	if err != nil || pid <= 1 {
+		return 0, 0, false
+	}
+	if lifecycle.OwnLocalhost(session.Variant) {
+		return pid, processOf(session, pid), true
+	}
+	return pid, pid, true
 }
 
 // exitRecord is the supervisor's account of an exit, kept when it names the process in question.

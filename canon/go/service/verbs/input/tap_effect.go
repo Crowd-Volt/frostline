@@ -11,8 +11,10 @@ import (
 	"frostline/domain/budget"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/settle"
+	"frostline/ports"
 	"frostline/service"
 	tapservice "frostline/service/tap"
 )
@@ -51,6 +53,9 @@ type Watched struct { //nolint:govet // wire key order
 	// Animating is the looping region, x, y, width and height in display points.
 	Animating  []int64 `json:"animating,omitempty"`
 	SettleNote string  `json:"settle_note,omitempty"`
+	// AppExit is the supervisor's account of the app's exit, for an input after which the app ended, and Said the way on after that.
+	AppExit json.RawMessage `json:"app_exit,omitempty"`
+	nextstep.Said
 	// lateDraw is how long the settle watched a screen that had not drawn after its tree changed: part of settle_ms, and a stage
 	// of its own.
 	lateDraw time.Duration
@@ -73,7 +78,9 @@ func readScreen(ctx context.Context, device *tapservice.Call) *tapservice.Screen
 	if device.Screen == nil {
 		return nil
 	}
-	screen, err := device.Screen(ctx, device.Args.Point)
+	watched, stop := device.WhileAppRuns(ctx)
+	defer stop()
+	screen, err := device.Screen(watched, device.Args.Point)
 	if err != nil {
 		return nil
 	}
@@ -110,6 +117,11 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 	defer func() { out.activity = activitySamples(seen, runner.Now()) }()
 	effect := &tapEffect{ScreenChanged: screenChanged(device, result)}
 	out.Effect = effect
+	defer func() { // whatever was read of it: the app may have ended before that, or while it was read
+		if end := endOf(ctx, device, ports.EndAccountWait); end != nil {
+			out.appEnded(end, device.Name)
+		}
+	}()
 	after := readScreen(ctx, device)
 	motion := interfaceMotion(device.Geometry, before, result.Moving)
 	if before != nil && after != nil {

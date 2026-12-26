@@ -108,7 +108,7 @@ func (e *expectation) wanted() []string {
 		out = append(out, "pixel "+e.pixels[i].Text)
 	}
 	if e.change {
-		out = append(out, "the screen changes")
+		out = append(out, screenChanges)
 	}
 	if e.navigated {
 		out = append(out, navigatedWanted)
@@ -127,8 +127,16 @@ func (e *expectation) arm(ctx context.Context) *service.Failure {
 		e.busy = known && age < activityBusy
 	}
 	if e.navigated {
-		screen, err := e.obs.Read(ctx, false)
+		began := e.run.clock.Now()
+		watched, stop := e.obs.App().While(ctx)
+		defer stop()
+		screen, err := e.obs.Read(watched, false)
 		if err != nil {
+			if end := endedApp(ctx, &watched, e.obs); end != nil {
+				f := e.appEnded(end, began, nil, false)
+				f.Class = service.ClassTimeout // this read's own time, not the expectation's, is what ran out for an app that was gone
+				return f
+			}
 			return readFailure(err)
 		}
 		e.baseNodes, e.baseLocator, e.baseCut = screen.Nodes, screen.Locator, screen.Cut
@@ -275,17 +283,24 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	var screen ports.Screen
 	haveScreen := false
 	seen := newObject()
+	watched, stop := e.obs.App().While(ctx)
+	defer stop()
 	for {
+		if end := endedApp(ctx, &watched, e.obs); end != nil {
+			return nil, e.appEnded(end, t0, nodes, changed)
+		}
 		if !changed {
 			e.feed(ctx)
 			changed = e.watch.Changed()
 		}
 		unmet = unmet[:0]
 		if needTree {
-			read, err := tw.read(ctx, false, false)
+			read, err := tw.read(watched, false, false)
 			switch {
 			case err == nil:
 				screen, nodes, newest, haveScreen = tw.top, tw.top.Nodes, read.Nodes, true
+			case ports.AppIsGone(ctx, watched):
+				continue
 			case ctx.Err() != nil || clock.Now().Before(deadline) || !isTimeout(err):
 				return nil, readFailure(err)
 				// Else the expectation's own deadline cut this read off: the answer is what the last screen read showed.
@@ -294,13 +309,13 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 				baseline = nodes
 			}
 			if haveScreen {
-				unmet = append(unmet, e.unmet(ctx, &screen, newest, deadline)...)
+				unmet = append(unmet, e.unmet(watched, &screen, newest, deadline)...)
 			} else {
 				unmet = append(unmet, unreadScreen)
 			}
 		}
 		if len(e.pixels) != 0 {
-			frame, err := e.obs.Frame(ctx)
+			frame, err := e.obs.Frame(watched)
 			for i := range e.pixels {
 				holds, saw := false, "no frame"
 				if err == nil {
@@ -313,12 +328,15 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			}
 		}
 		if !changed {
-			unmet = append(unmet, "the screen changes")
+			unmet = append(unmet, screenChanges)
 		}
 		if e.navigated && haveScreen {
 			if why := e.notMoved(&screen); why != "" {
 				unmet = append(unmet, why)
 			}
+		}
+		if len(unmet) != 0 && ports.AppIsGone(ctx, watched) {
+			continue // what could not be read then is no answer about the screen
 		}
 		if len(unmet) == 0 {
 			waited := clock.Now().Sub(t0)
@@ -350,12 +368,12 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 		remaining := deadline.Sub(clock.Now())
 		switch {
 		case needTree:
-			tw.pause(ctx, remaining)
+			tw.pause(watched, remaining)
 		default:
 			if count, known := e.obs.Activity(ctx); known {
-				_ = e.obs.AwaitPresent(ctx, count, min(remaining, expectPixelPeriod))
+				_ = e.obs.AwaitPresent(watched, count, min(remaining, expectPixelPeriod))
 			} else {
-				_ = clock.Wait(ctx, min(remaining, expectPixelPeriod))
+				_ = clock.Wait(watched, min(remaining, expectPixelPeriod))
 			}
 		}
 	}
@@ -364,7 +382,33 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	return nil, f
 }
 
-const navigatedWanted = "another screen (navigated)"
+// appEnded is the failed expectation of an app that ended: nothing more can come true, there is no screen to show for it, and what was
+// wanted is not met, a label that was to go included (the whole app went). Its fields are the failed expectation's.
+func (e *expectation) appEnded(end *ports.AppEnd, t0 time.Time, nodes []observe.Node, changed bool) *service.Failure {
+	r := e.run
+	waited := r.clock.Now().Sub(t0)
+	appS := waited.Seconds() / float64(r.scale)
+	unmet := e.wanted()
+	if changed && e.change {
+		unmet = slices.DeleteFunc(unmet, func(w string) bool { return w == screenChanges })
+	}
+	unmet = append(unmet, observe.ReadAppEnd(end.Record).Text("the app ended"))
+	f := fail("expectation", fmt.Sprintf("step %s: expected %s; %s", observe.PyRepr(e.step), strings.Join(e.wanted(), " and "), endedText(end, appS))).
+		With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).
+		With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(newObject().set("labels", []string{}).set("diff", nil))).
+		With("waited_app_ms", encode(int64(math.RoundToEven(appS*1000)))).With("waited_wall_ms", encode(waited.Milliseconds())).
+		With("time_scale", encode(r.scale)).With("stopped_early", encode(true)).With("visible", encode([]string{})).
+		With("evidence_error", encode("evidence not saved: the app has ended"))
+	if last := observe.VisibleNames(nodes, 40); len(last) != 0 {
+		f.Set("last_visible", encode(last)) // the last screen that was read, while the app still ran
+	}
+	return withEnd(f, end)
+}
+
+const (
+	navigatedWanted = "another screen (navigated)"
+	screenChanges   = "the screen changes"
+)
 
 // notMoved is the unmet entry of --navigated when screen is not another one than the one armed on, or "". A part of either that
 // was not read makes the two differ on one and the same screen: then it says that nothing is proven.

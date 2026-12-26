@@ -122,12 +122,19 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 	seen, echoOnly := false, false
 	var look, screen ports.Screen // the last read, and the last one from the top (treeWait.top)
 	haveScreen := false
+	watched, stop := w.obs.App().While(ctx)
+	defer stop()
 	for {
+		if end := endedApp(ctx, &watched, w.obs); end != nil {
+			return nil, w.appEnded(end, tenths(clock.Now().Sub(t0).Seconds()/n), screen.Nodes)
+		}
 		if !haveScreen || clock.Now().Before(deadline) {
-			read, err := w.tw.read(ctx, false, false)
+			read, err := w.tw.read(watched, false, false)
 			switch {
 			case err == nil:
 				look, screen, haveScreen, stall = read, w.tw.top, true, nil
+			case ports.AppIsGone(ctx, watched):
+				continue
 			case !isTimeout(err):
 				return nil, readFailure(err)
 			default:
@@ -138,7 +145,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 				// A read the observer did not answer is "not seen yet", not the end of the wait: a cold launch of a large app keeps
 				// its main thread busy for 10 s and more, and the wait reads again until its own time is up (ci-proof-01 F3).
 				if clock.Now().Before(deadline) {
-					_ = clock.Wait(ctx, min(w.tw.period, deadline.Sub(clock.Now())))
+					_ = clock.Wait(watched, min(w.tw.period, deadline.Sub(clock.Now())))
 					if ctx.Err() != nil {
 						return nil, fail("timeout", "the wait was cancelled").With("polls", encode(w.tw.reads)).With("checks", encode(w.tw.checks))
 					}
@@ -228,7 +235,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 		if !clock.Now().Before(deadline) {
 			return nil, w.timedOut(ctx, nodes, haveScreen, treeCut(haveScreen, &screen), stall, echoOnly, missing, visible, polls, deadline)
 		}
-		w.tw.pause(ctx, deadline.Sub(clock.Now()))
+		w.tw.pause(watched, deadline.Sub(clock.Now()))
 		if ctx.Err() != nil {
 			return nil, fail("timeout", "the wait was cancelled").With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		}
@@ -393,6 +400,20 @@ func (w *waiter) notNew() *service.Failure {
 // acceptedUnread is what an answer that a label is gone says when a part of the screen was not read and the caller accepted that.
 func acceptedUnread(cut *observe.TreeCut) string {
 	return cut.Unread() + ", so the label may still be there (" + observe.AllowUnread + " accepts that)"
+}
+
+// appEnded is the failure of a wait whose app ended: with the class of one whose time ran out, since neither got what it waited for.
+func (w *waiter) appEnded(end *ports.AppEnd, waited float64, nodes []observe.Node) *service.Failure {
+	wanted := observe.PyRepr(w.label) + " cannot come any more"
+	if w.gone {
+		wanted = "nothing of it is on the screen any more, " + observe.PyRepr(w.label) + " neither"
+	}
+	f := fail("timeout", endedText(end, waited)+"; "+wanted).With("waited_s", encode(py(waited))).With("stopped_early", encode(true)).
+		With("polls", encode(w.tw.reads)).With("checks", encode(w.tw.checks)).With("visible", encode([]string{}))
+	if last := observe.VisibleNames(nodes, 40); len(last) != 0 {
+		f.Set("last_visible", encode(last)) // the last screen that was read, while the app still ran
+	}
+	return withEnd(f, end)
 }
 
 // timedOut is the failure of a wait whose time ran out.

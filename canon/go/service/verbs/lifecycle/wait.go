@@ -173,7 +173,9 @@ func (s *seenRow) brief() string {
 type waitStop struct {
 	extra   map[string]any
 	message string
-	step    nextstep.Step
+	// class is the class of the answer; "" for the one that goes with extra's why.
+	class string
+	step  nextstep.Step
 }
 
 // cacheStop is a stop whose way on the runtime's record of the shared cache names (sc); other when it names none.
@@ -299,9 +301,13 @@ type waitRun struct {
 	device  string
 	// readFail is when the device runtime's reads began to fail in a row; nil while the last one answered.
 	readFail *time.Time
+	// endSeen is when this wait first saw that the device's app has ended (appGone); nil while it runs.
+	endSeen *time.Time
 	// pids are the processes whose exit may change what the next look finds: the supervisor and, for device-gone, the app.
 	pids  []int
 	scale int
+	// restartS is how long this wait gives an app that has ended to be started again.
+	restartS float64
 }
 
 // waitReport is what one poll saw.
@@ -350,7 +356,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 	if holdArg != nil && (cond != "quiet" || math.IsNaN(*holdArg) || math.IsInf(*holdArg, 0) || *holdArg < 0) {
 		return h.waitUsage(c, started, "--hold S (seconds, 0 or more) goes with --for quiet", nextstep.Frostline("wait", "--for", "quiet", "--hold", "180")), nil
 	}
-	run := &waitRun{h: h, c: c, cond: cond, arg: arg, started: started, scale: 1}
+	run := &waitRun{h: h, c: c, cond: cond, arg: arg, started: started, scale: 1, restartS: min(waitGraceS, timeout)}
 	if holdArg != nil {
 		run.quiet.holdS = *holdArg
 	}
@@ -397,7 +403,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 		if changed != nil && !sampled {
 			// first-ui, ready and device-gone are what the session record and the supervisor say: the next look is when the
 			// record changes or a process exits; waitSafety is the net under a missed wake, not a cadence.
-			if !run.awaitEvents(ctx, min(waitSafety, left), changed) {
+			if !run.awaitEvents(ctx, min(waitSafety, left, run.untilRestart()), changed) {
 				return service.Reply{}, failure(wire.CodeDeadline, "the wait was cut short by its call's deadline")
 			}
 			continue
@@ -553,6 +559,10 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 		rep.done = gone && pid == nil
 		return rep
 	}
+	stands := s != nil && s.alive && (s.state == "ready" || s.soon) // soon: the app is there, and what answers look and tap is on its way
+	if !stands {
+		r.endSeen = nil // somebody starts it again or it is down: the next look is the record's to ask for, not the restart's time
+	}
 	if s == nil || terminal(s.state) || !s.alive { // first-ui / ready on a device with nothing starting
 		last := "none"
 		if s != nil && s.state != "" {
@@ -593,14 +603,20 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	rep.seen.set("state", s.state)
 	rep.seen.set("first_ui", firstUI)
 	rep.seen.set("up_for_s", upFor)
-	if r.cond == "first-ui" {
-		rep.done = firstUI || s.state == "ready"
-	} else if !s.soon {
-		rep.done = s.state == "ready"
-		if rep.done && s.silent != "" {
-			rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy}, step: unansweredNext(r.device)}
-		}
+	if r.cond == "first-ui" && firstUI {
+		rep.done = true
+		return rep
 	}
+	if !stands || r.appGone(ctx, rep) { // an app that has ended answers nothing: that is said, not that its answer is missing
+		return rep
+	}
+	if s.state != "ready" || r.cond == "ready" && s.soon {
+		return rep
+	}
+	if r.cond == "ready" && s.silent != "" {
+		rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy}, step: unansweredNext(r.device)}
+	}
+	rep.done = true
 	return rep
 }
 
@@ -646,6 +662,43 @@ func howEnded(exit map[string]any) string {
 		return fmt.Sprintf(" (exit status %d)", int(status))
 	}
 	return ""
+}
+
+// appGone says that a ready session's app has ended: a session stays up after its app, and its record goes on saying ready. When nobody
+// has started the app again within restartS, the report stops the wait: `frostline relaunch &` and then the wait is one step in a
+// script, as `up &` is, and has as long for it.
+func (r *waitRun) appGone(ctx context.Context, rep *waitReport) bool {
+	if r.h.AppEnded == nil {
+		return false
+	}
+	record, ended := r.h.AppEnded(ctx, r.device)
+	if !ended {
+		r.endSeen = nil
+		return false
+	}
+	now := r.h.clock()
+	if r.endSeen == nil {
+		r.endSeen = &now
+	}
+	rep.seen.set("app_alive", false)
+	if now.Sub(*r.endSeen).Seconds() >= r.restartS {
+		end := observe.ReadAppEnd(record)
+		extra := map[string]any{"why": "app-exited"}
+		if len(record) != 0 {
+			extra["app_exit"] = record
+		}
+		rep.stop = &waitStop{message: end.Text("the app ended") + ": its session is up, and there is no app in it to be ready", extra: extra,
+			step: end.Next, class: "gone"} // its start was right (startFailed): it is no failed launch
+	}
+	return true
+}
+
+// untilRestart is what is left of the time an ended app has to be started again; a long time when the app runs.
+func (r *waitRun) untilRestart() time.Duration {
+	if r.endSeen == nil {
+		return waitSafety
+	}
+	return max(time.Millisecond, time.Duration(r.restartS*float64(time.Second))-r.h.clock().Sub(*r.endSeen))
 }
 
 func stepRefusal(err error) *service.Failure {
@@ -974,6 +1027,9 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 		class = "stalled"
 	case unansweredWhy:
 		class = "launch-failed"
+	}
+	if stop.class != "" {
+		class = stop.class
 	}
 	fields := map[string]json.RawMessage{}
 	put := func(k string, v any) {

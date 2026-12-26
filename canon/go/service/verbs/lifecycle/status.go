@@ -74,6 +74,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if err != nil {
 		return statusFailure(wire.CodeDeviceFailure, "could not encode status"), nil //nolint:nilerr // the failure is the reply
 	}
+	body = h.withCapture(ctx, c, body) // asks the app, which can end meanwhile: the records that say so are read after it
 	body = h.withHostRecords(ctx, c, body)
 	body = h.withTrustedRoots(body, device)
 	if read.Found {
@@ -83,7 +84,6 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if read.Found {
 		body, webgl = h.withWebGL(body, sess.Raw)
 	}
-	body = h.withCapture(ctx, c, body)
 	var raw []byte
 	if read.Found {
 		raw = sess.Raw

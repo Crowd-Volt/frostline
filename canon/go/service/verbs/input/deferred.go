@@ -17,6 +17,7 @@ import (
 
 	"frostline/domain/model"
 	"frostline/domain/settle"
+	"frostline/ports"
 	"frostline/service"
 	tapservice "frostline/service/tap"
 )
@@ -48,7 +49,10 @@ func (v *Verbs) handOver(ctx context.Context, call *service.Request, device *tap
 	if err != nil {
 		return nil, false, err
 	}
-	if first.Settlement != settle.Sampling { // no effect in the window: the settle ended in the call
+	if first.Settlement == settle.Sampling && endOf(ctx, device, ports.EndAccountWait) != nil {
+		first.Settlement = settle.EvidenceUnavailable // the first effect was the app's end: nothing is left to watch
+	}
+	if first.Settlement != settle.Sampling { // no effect in the window, or no app any more: the settle ended in the call
 		return watchedEffect(ctx, v.runner, device, input, &first, before, explain), false, nil
 	}
 	watching := *device // its recheck asks the call's Commit: the server settles that for a tail (the sender is gone by then)
@@ -102,6 +106,9 @@ func previousLine(verb string, watched *Watched) string {
 		return ""
 	}
 	var said []string
+	if len(watched.AppExit) != 0 {
+		return strings.Join(append([]string{"  ↳ previous " + verb + ": " + watched.SettleNote}, watched.Lines()...), "\n")
+	}
 	if effect := watched.Effect; effect != nil {
 		switch {
 		case is(effect.Navigated):

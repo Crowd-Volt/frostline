@@ -64,6 +64,9 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// Paused says whether `device pause` stopped the device's processes, for its `status` and `device list` mark; nil: no
 	// pauser, so nothing is marked. An unreadable unit is not paused.
 	Paused func(ctx context.Context, device string) bool
+	// AppEnded says that a device's app ended while its session stayed up, with the supervisor's account of it, for `wait --for ready`
+	// (the observe family's); nil: nobody can tell.
+	AppEnded func(ctx context.Context, device string) (record json.RawMessage, ended bool)
 	// Locked says `device lock` holds the device's app out of sight, for its `device list` mark; nil: nothing is marked.
 	Locked func(ctx context.Context, device string) bool
 	// Pool is the warm pool's decision for a caller's environment (hostfacts Stopper.PoolDecision, what that caller's next down

@@ -149,11 +149,13 @@ func (e *Env) paced() *Env {
 	return &paced
 }
 
-// hasEnded says whether the box's answer to a look for a label is that the app has ended.
-func hasEnded(seen map[string]any) bool { return text(seen, "error") == "gone" }
+// hasEnded says whether the box's answer is that the app has ended. A wait for a label keeps the class of one whose time ran out, and says why.
+func hasEnded(seen map[string]any) bool {
+	return text(seen, "error") == "gone" || text(seen, "why") == "app-exited"
+}
 
 // appEnds asks the phone every endedEvery whether its app has ended, until ctx ends: the box's words for it, nil when it has not. The wait
-// for a label says nothing of it: it goes on to its end for an app that no longer answers (MEASURED 2026-12-25: 64 s for one that ended after 5).
+// for a label of a box up to 0.3.0 says nothing of it: it goes on to its end (MEASURED 2026-12-25: 64 s for an app that ended after 5).
 func (e *Env) appEnds(ctx context.Context) (said map[string]any) {
 	if sampler.Pause(ctx, endedEvery) != nil {
 		return nil

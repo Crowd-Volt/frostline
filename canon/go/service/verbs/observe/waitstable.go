@@ -77,8 +77,13 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	}
 	w := &stillWait{run: r, obs: obs, quiet: ms / 1000, limit: limit, whole: whole && watch == nil, watch: watch, share: share,
 		loops: !whole, early: !whole, regions: regions}
-	result, err := w.sample(ctx)
+	watched, stop := obs.App().While(ctx)
+	defer stop()
+	result, err := w.sample(watched)
 	if err != nil {
+		if end := endedApp(ctx, &watched, obs); end != nil {
+			return r.failed(appGone("the app exited while waiting for the screen to settle", observe.AbortReason(end.Record))), nil
+		}
 		return r.failed(sampleFailure(err)), nil
 	}
 	if exited, reason := obs.AppExited(ctx); exited {

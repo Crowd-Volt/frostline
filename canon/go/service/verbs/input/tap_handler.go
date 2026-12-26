@@ -374,7 +374,9 @@ func writeTapReply(call *service.Request, input *model.TapArgs, orientation mode
 		reply.Injector = "queued"
 	}
 	if watched != nil {
-		reply.Watched = *watched
+		if reply.Watched = *watched; len(watched.AppExit) != 0 {
+			reply.Said = watched.Said // the app ended: what the wait before the tap had to say is past
+		}
 	}
 	raw, err := json.Marshal(&reply)
 	if err != nil {
@@ -388,6 +390,7 @@ func writeTapReply(call *service.Request, input *model.TapArgs, orientation mode
 			if effect := reply.Effect; effect != nil && effect.ScreenMayBeStale {
 				_, _ = fmt.Fprintf(call.Stdout, "  %s\n  Check  %s\n", effect.Note, effect.Check)
 			}
+			_, _ = fmt.Fprint(call.Stdout, watched.endLines())
 		}
 	}
 	return service.Reply{Result: raw, DeviceNS: int64(result.DeviceNS), Started: true}

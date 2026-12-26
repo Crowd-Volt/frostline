@@ -31,9 +31,25 @@ type settleScript struct {
 	*fake.Device
 	clock *fake.Clock
 	show  func(sample int) model.Evidence
+	shown func(sample int)
 	log   *[]string
 	mu    *sync.Mutex
+	life  *fake.AppLife
 	count int
+}
+
+// gone is what a question to an app that has ended costs: all of its time, unless whoever asks has stopped waiting.
+func (d *settleScript) gone(ctx context.Context, wait model.MonotonicNS) error {
+	if d.life == nil {
+		return nil
+	}
+	if _, ended := d.life.End(ctx, 0); !ended {
+		return nil
+	}
+	if err := d.clock.WaitUntil(ctx, d.clock.Now()+wait); err != nil {
+		return err
+	}
+	return errors.New("nobody answered")
 }
 
 // note adds an entry to a fake's call log, under mu when the log is shared: a settle's arm reads the tree and the display
@@ -53,7 +69,14 @@ func (d *settleScript) Observe(ctx context.Context, scope ports.EvidenceRequest,
 	at := d.clock.Now()
 	d.count++
 	note(d.mu, d.log, "observe")
-	return model.Presented{Evidence: []model.Evidence{d.show(d.count)}, PresentedAt: at,
+	shown := d.show(d.count)
+	if err := d.gone(ctx, 550e6); err != nil {
+		return nil, err
+	}
+	if d.shown != nil {
+		defer d.shown(d.count)
+	}
+	return model.Presented{Evidence: []model.Evidence{shown}, PresentedAt: at,
 		Sample: model.SampleIdentity{Session: scope.Session, AppEpoch: scope.AppEpoch, At: at, Sequence: model.Sequence(at)}}, nil
 }
 
@@ -127,6 +150,7 @@ func button(screen *tap.Screen, name string, covered bool) *tap.Screen {
 
 type settleRun struct { //nolint:govet // read order
 	reply  service.Reply
+	clock  *fake.Clock
 	stdout string
 	mu     sync.Mutex // the log's: the arm reads the tree and the baseline at once
 	log    []string
@@ -146,6 +170,17 @@ type waitingRun struct { //nolint:govet // the order of a case
 	text          bool
 	// track makes the call one the server follows up (service.Request.Track), as every device call is.
 	track bool
+	// life is the app's (nil: the call does not know it). An observation of an app that is gone waits out its time and answers nothing.
+	life *fake.AppLife
+	// onRead, when set, runs as the screen's read number n begins (1: the one before the tap), shown when sample n has been taken.
+	onRead, shown func(n int)
+}
+
+func (w *waitingRun) app() ports.AppLife {
+	if w.life == nil {
+		return nil
+	}
+	return w.life
 }
 
 func (w *waitingRun) run(t *testing.T) *settleRun {
@@ -185,11 +220,18 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	receipt.At = 1_500_000 // after the baseline read (the clock's first millisecond), before the first settle sample
 	run := &settleRun{}
 	device := &settleScript{Device: fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}}), clock: clock,
-		show: w.show, log: &run.log, mu: &run.mu}
+		show: w.show, shown: w.shown, log: &run.log, mu: &run.mu, life: w.life}
+	run.clock = clock
 	reads := 0
-	screen := func(context.Context, model.Point) (tap.Screen, error) {
+	screen := func(ctx context.Context, _ model.Point) (tap.Screen, error) {
 		note(&run.mu, &run.log, "tree")
 		reads++
+		if w.onRead != nil {
+			w.onRead(reads)
+		}
+		if err := device.gone(ctx, 5e9); err != nil {
+			return tap.Screen{}, err
+		}
 		read := w.after
 		if reads == 1 {
 			read = w.before
@@ -202,12 +244,12 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *service.Request) (tap.Call, error) {
 		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12},
 			Mode: model.ModeControl, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait},
-			Recheck: func(context.Context) error { return nil }, Screen: screen, PixelsChanged: w.pixels, Run: "run 1",
+			Recheck: func(context.Context) error { return nil }, Screen: screen, PixelsChanged: w.pixels, Run: "run 1", Name: "d1",
 			Render: ports.NoRender,
 			Hold: func() func() {
 				note(&run.mu, &run.log, "hold")
 				return func() { note(&run.mu, &run.log, "release") }
-			}}, nil
+			}, App: w.app()}, nil
 	})
 	var stdout, stderr bytes.Buffer
 	output := wire.OutputJSON

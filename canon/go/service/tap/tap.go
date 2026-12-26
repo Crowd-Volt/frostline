@@ -89,8 +89,10 @@ type Call struct {
 	// Activity reads the display's activity record (its count and last damage box) beside each settle sample, for --expect-change:
 	// the samples themselves are pixel captures. Nil, or false, is no read.
 	Activity func(context.Context) (model.Activity, bool)
-	// Run is the run's name, for the command that checks a screen that may be stale.
+	// Run is the run's name, for the command that checks a screen that may be stale; Name is the device's, as the call named it, for the
+	// way on after an input that ended the app.
 	Run      string
+	Name     string
 	Baseline *model.Presented
 	Loop     *settle.LoopPolicy
 	// Hold, when set, starts the device's opt-in CPU hold and returns what ends it. The handler calls it once the target is resolved,
@@ -102,7 +104,9 @@ type Call struct {
 	// wait. Nil plans a tap from Args.
 	Planned *model.InputPlan
 	// Records, when set, is where the tap keeps its run records and where it asks whether the app has exited.
-	Records     Records
+	Records Records
+	// App, when set, is the life of the app the call was opened on: a watch of its screen ends with it. Nil: a watch has all of its time.
+	App         ports.AppLife
 	Owner       model.Owner
 	RequestID   model.RequestID
 	Receiver    model.ReceiverIdentity
@@ -146,7 +150,8 @@ type Result struct {
 	// Seen is the display's activity record as each settle sample read it, oldest first: what --expect-change judges.
 	Seen []Seen
 	// Changed says the screen moved at all after the input.
-	Changed    bool
+	Changed bool
+	// Settlement is settle.EvidenceUnavailable for an app that ended while its screen was watched, too: the watch ends there.
 	Settlement settle.Phase
 	DeviceNS   model.HostDurationNS
 	Stages     Stages
@@ -291,7 +296,10 @@ func (r *Runner) SettleRest(ctx context.Context, c *Call, first *Result) (Result
 	began := r.clock.Now()
 	if last := first.sampling.Previous; last != nil {
 		next := min(first.sampling.Budget.Deadline, budget.Add(last.Sample.At, first.sampling.Windows.Quiet))
-		if err := r.clock.WaitUntil(ctx, next); err != nil {
+		watched, stop := c.WhileAppRuns(ctx)
+		err := r.clock.WaitUntil(watched, next)
+		stop()
+		if err != nil && ctx.Err() != nil { // an app that is gone is the next sample's to find
 			return *first, fmt.Errorf("wait for settle sample: %w", err)
 		}
 	}
@@ -395,10 +403,20 @@ type sampled struct {
 	changed bool
 }
 
+// WhileAppRuns is ctx until the app has ended (ports.AppLife.While); ctx itself for a call that does not know its app's life.
+func (c *Call) WhileAppRuns(ctx context.Context) (watched context.Context, stop func()) {
+	if c.App == nil {
+		return ctx, func() {}
+	}
+	return c.App.While(ctx)
+}
+
 // sample watches the screen until the settle ends, or with untilChange at the first sample that shows a change (phase
 // settle.Sampling, and the wait in waiting). A from wait goes on: its budget, windows and what it has seen are kept.
 func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredReceipt, deadline model.MonotonicNS,
 	loop *settle.LoopPolicy, untilChange bool, from *settle.SamplingState) (sampled, error) {
+	watched, stop := c.WhileAppRuns(ctx) // nobody draws or answers for an app that is gone: what is asked and waited for ends with it
+	defer stop()
 	channels := ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash, ports.ChannelAX)
 	if c.Render == ports.RenderOnDemand {
 		channels |= ports.ChannelSet(ports.ChannelPixelDiff)
@@ -427,7 +445,10 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 		if err := c.Recheck(ctx); err != nil {
 			return failed(settle.Invalidated, fmt.Errorf("recheck settle scope: %w", err))
 		}
-		observation, err := c.Device.Observe(ctx, evidence, sampleBudget)
+		if ports.AppIsGone(ctx, watched) {
+			return out, nil
+		}
+		observation, err := c.Device.Observe(watched, evidence, sampleBudget)
 		if err != nil {
 			var command model.CommandError
 			if errors.As(err, &command) && command.Code == model.CodeStaleSession {
@@ -455,10 +476,10 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 		}
 		switch d := decision.(type) {
 		case settle.ObserveAt:
-			if !out.changed && r.awaitPresent(ctx, c.Device, out.seen, d.At) {
+			if !out.changed && r.awaitPresent(watched, c.Device, out.seen, d.At) {
 				continue // a frame was presented before the next interval: it may be the input's first effect
 			}
-			if err := r.clock.WaitUntil(ctx, d.At); err != nil {
+			if err := r.clock.WaitUntil(watched, d.At); err != nil && !ports.AppIsGone(ctx, watched) {
 				return failed(settle.EvidenceUnavailable, fmt.Errorf("wait for settle sample: %w", err))
 			}
 		case settle.SettledOutcome:
