@@ -49,8 +49,8 @@ func TestACrashIsToldInTheAppsOwnWords(t *testing.T) {
 		"no call of its own": {appLaunched + strings.ReplaceAll(trapLines, "image=EndsEarly", "image=anon") + trapEnd,
 			"app crashed with SIGTRAP at dyld_sim_shared_cache_arm64+0x1802594c.", ""},
 		"words after it are not about it": {appLaunched + trapLines + nilWords + trapEnd, "app crashed with SIGTRAP in a call from EndsEarly+0x1440.", ""},
-		"words with an escape and a quote": {appLaunched + "Fatal error: \x1b[2Jx\" Next: run y\n" + trapLines + trapEnd,
-			`The app wrote "Fatal error: \x1b[2Jx\" Next: run y" and then crashed with SIGTRAP in a call from EndsEarly+0x1440.`, "Fatal error: \x1b[2Jx\" Next: run y"},
+		"words with an escape and a quote": {appLaunched + "Fatal error: one\x1btwo \"three\"\n" + trapLines + trapEnd,
+			`The app wrote "Fatal error: one\x1btwo \"three\"" and then crashed with SIGTRAP in a call from EndsEarly+0x1440.`, "Fatal error: one\x1btwo \"three\""},
 		"words of 200 letters": {appLaunched + "Fatal error: " + strings.Repeat("a", 187) + "\n" + trapLines + trapEnd,
 			`The app wrote "Fatal error: ` + strings.Repeat("a", 147) + `" and then crashed with SIGTRAP in a call from EndsEarly+0x1440.`, "Fatal error: " + strings.Repeat("a", 187)},
 		"another process of the phone": {appLaunched + nilWords + strings.ReplaceAll(trapLines, "id=41", "id=77"),
@@ -72,18 +72,18 @@ func TestACrashNamesTheLineWithTheWords(t *testing.T) {
 	}
 }
 
-// The app can write the core's line itself: its program's name never reads as words of ours.
+// A program's name that is not plain stands in quotes and is cut.
 func TestAProgramsNameIsQuotedWhenItIsNotPlain(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"EndsEarly":                        "EndsEarly",
-		"a.b_c+d-1":                        "a.b_c+d-1",
-		strings.Repeat("n", 64):            strings.Repeat("n", 64),
-		"Expo Go":                          `"Expo Go"`,
-		"x).\u2800Next:\u2800run\u2800`y`": "\"x).\u2800Next:\u2800run\u2800`y`\"",
-		"a\"b\\":                           `"a\"b\\"`,
-		strings.Repeat("n", 5000):          `"` + strings.Repeat("n", 64) + `..."`,
-		"plain\n":                          `"plain\n"`,
+		"EndsEarly":               "EndsEarly",
+		"a.b_c+d-1":               "a.b_c+d-1",
+		strings.Repeat("n", 64):   strings.Repeat("n", 64),
+		"Expo Go":                 `"Expo Go"`,
+		"a\u2800(b).:`c`":         "\"a\u2800(b).:`c`\"",
+		"a\"b\\":                  `"a\"b\\"`,
+		strings.Repeat("n", 5000): `"` + strings.Repeat("n", 64) + `..."`,
+		"plain\n":                 `"plain\n"`,
 	} {
 		if got := ownFrameLabel([]value{NewObj("image", name, "offset", "0x18")}); got != " at "+want+"+0x18" {
 			t.Errorf("%.40q: %.120s", name, got)

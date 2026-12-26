@@ -29,11 +29,10 @@ class GuardLimitTests(unittest.TestCase):
 
 
 class AfterDownTests(unittest.TestCase):
-    """go-port-lifecycle round 8 and L5: what follows a clean stop's answer runs in the detached job, never on the stop's path: the
-    order kick, then the retention pass the session's end used to run before its supervisor exited (which `down` waits for),
-    whatever the order kick did, once"""
+    """go-port-lifecycle round 8 and L5: what follows a clean stop's answer runs in the detached job, never on the stop's path. It reads next to
+    nothing, because the next phone often starts at that moment: the pass over the records is the core's to start later (tidyUp)"""
 
-    def _run(self, kick: object) -> tuple[dict, mock.Mock, mock.Mock]:
+    def _run(self, kick: object) -> dict:
         import frostline_core as core
 
         order = (
@@ -41,12 +40,13 @@ class AfterDownTests(unittest.TestCase):
             if isinstance(kick, BaseException)
             else mock.Mock(return_value=kick)
         )
-        retention = mock.Mock(return_value={"ran": False, "skipped": "ran 12 s ago"})
         with (
             mock.patch.object(core, "_cache_reorder_kick", order),
-            mock.patch.object(core, "auto_gc", retention),
+            mock.patch.object(
+                core, "auto_gc", side_effect=AssertionError("beside a start")
+            ),
         ):
-            out = core.cmd_cache_kick(
+            return core.cmd_cache_kick(
                 argparse.Namespace(
                     app=None,
                     after_down=True,
@@ -55,60 +55,20 @@ class AfterDownTests(unittest.TestCase):
                     order_due=False,
                 )
             )
-        return out, order, retention
 
-    def test_the_job_runs_the_retention_pass_after_the_order_kick(self) -> None:
-        import frostline_core as core
-
-        calls: list[str] = []
-        with (
-            mock.patch.object(
-                core,
-                "_cache_reorder_kick",
-                side_effect=lambda: calls.append("order") or {"state": "building"},
-            ),
-            mock.patch.object(
-                core,
-                "auto_gc",
-                side_effect=lambda: calls.append("retention") or {"ran": True},
-            ),
-        ):
-            out = core.cmd_cache_kick(
-                argparse.Namespace(
-                    app=None,
-                    after_down=True,
-                    retention=False,
-                    build=False,
-                    order_due=False,
-                )
-            )
-        self.assertEqual(calls, ["order", "retention"])
+    def test_the_job_kicks_the_order_records_and_leaves_the_pass_to_the_core(
+        self,
+    ) -> None:
         self.assertEqual(
-            out,
-            {
-                "ok": True,
-                "after_down": True,
-                "order_records": {"state": "building"},
-                "retention": {"ran": True},
-            },
+            self._run({"state": "building"}),
+            {"ok": True, "after_down": True, "order_records": {"state": "building"}},
         )
+        self.assertEqual(self._run(None), {"ok": True, "after_down": True})
 
-    def test_nothing_to_kick_still_runs_the_pass(self) -> None:
-        out, _, retention = self._run(None)
-        self.assertEqual(
-            out,
-            {
-                "ok": True,
-                "after_down": True,
-                "retention": {"ran": False, "skipped": "ran 12 s ago"},
-            },
-        )
-        retention.assert_called_once_with()
-
-    def test_a_failed_order_kick_still_runs_the_pass(self) -> None:
-        out, _, retention = self._run(OSError("bgcache.json unreadable"))
+    def test_a_failed_order_kick_is_told_and_fails_nothing(self) -> None:
+        out = self._run(OSError("bgcache.json unreadable"))
+        self.assertTrue(out["ok"])
         self.assertIn("bgcache.json unreadable", json.dumps(out))
-        retention.assert_called_once_with()
 
     def test_it_takes_one_of_app_or_after_down(self) -> None:
         import frostline_core as core
@@ -170,6 +130,9 @@ class AfterDownTests(unittest.TestCase):
         with (
             mock.patch.object(core, "_cache_reorder_kick", kick),
             mock.patch.object(core, "auto_gc", retention),
+            # no phone is up; never the sessions of the machine the test runs on
+            mock.patch.object(core, "stored_sessions", dict),
+            mock.patch.object(core, "_admitted_shared_cache", lambda: None),
         ):
             out = core.cmd_cache_kick(
                 argparse.Namespace(
