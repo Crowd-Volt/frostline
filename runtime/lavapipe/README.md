@@ -22,6 +22,7 @@ Debian 13 all ship `libllvm19`.
 |---|---|
 | 0001 | Keeps the surface extensions Indium presents through in a build with no window platform |
 | 0002 | No load through an address that nobody has. Without it a shared null pointer behind a test, a walk to the end of a list, or a pointer that a loop steps can end the process that draws |
+| 0003 | Shaders store into RGBA and BGRA images with the sRGB curve. Without it a Metal kernel that writes 0.5 into such a texture leaves nothing there |
 
 `tests/loop-pointer-helper` draws the smallest shaders that show 0002, and three that a wider patch would end. `build_ours.py`
 compiles it and runs it on every driver it builds; a driver that dies in it or draws it wrong is refused. No pull request's
@@ -34,10 +35,14 @@ It prints the four pixels, a covered one and its helper's in each row. The cases
 `DRIVER_CASES` in `build_ours.py`: steps, far, before, low, discarded, endless, alone, gone, again, list, optional, vertex, slot,
 edge, shared. The program's head says what each is.
 
+`tests/srgb-storage` holds 0003 the same way: a kernel and a draw write every value of a colour into both formats, into the image
+itself and through an sRGB view of a plain one, and each byte is compared with the curve. `WORK/lavapipe/test-srgb/srgb_storage_test
+PATH/libvulkan_lvp.so` prints a line for each of the 8 cases.
+
 ## The build is reproducible
 
-`build_ours.py lavapipe` built the pinned bytes (9105aeb7) from two work folders on a lab, in about a minute (MEASURED
-2026-12-23, mesa 25.2.8). Before patch 0002 the bytes were 8117ff53: the same recipe built those from two work folders and on
+`build_ours.py lavapipe` built the pinned bytes (7f1213a5) from two work folders on a lab, in about a minute (MEASURED
+2026-12-23, mesa 25.2.8). Before patch 0003 the bytes were 9105aeb7, before 0002 8117ff53: the same recipe built those from two work folders and on
 a fresh Ubuntu 24.04 VM (MEASURED 2026-12-18, kit 4.38.47). On that kit a
 Metal app maps only `libLLVM.so.19.1` on Ubuntu 24.04 and 26.04, and Indium's capability receipt is Ubuntu's lavapipe's but
 for the LLVM version in the device name.

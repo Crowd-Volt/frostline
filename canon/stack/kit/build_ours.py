@@ -954,8 +954,8 @@ def lavapipe_host() -> dict[str, str]:
     return out
 
 
-# What every built driver has to draw before it is taken: a pull request's check builds no driver, so this is the only place
-# that holds runtime/lavapipe/patches/0002.
+# What every built driver has to draw before it is taken: a pull request's check builds no driver, so this and SRGB_TEST are the only
+# places that hold runtime/lavapipe/patches/0002 and 0003.
 DRIVER_TEST = "runtime/lavapipe/tests/loop-pointer-helper"
 # The covered pixel of each case. ANY: a derivative that is not promised. That is the one of what a loop gives, wrong for a pixel
 # whose helper the loop left behind, and in `low`, whose helper reads nothing, also the one of the load beside the loop. In every
@@ -1015,24 +1015,52 @@ def run_driver_cases(program: Path, driver: Path, env: dict[str, str]) -> list[s
 
 
 def prove_driver(work: Path, w: Path, tc_bin: Path, driver: Path, env: dict[str, str]) -> list[str]:
-    """DRIVER_TEST compiled with the driver build's own tools (its glslang, compiler and sysroot, Mesa's Vulkan headers) in
-    W/test and run on DRIVER."""
-    here, out = REPO / DRIVER_TEST, fresh(w / "test")
+    """DRIVER_TEST compiled in W/test and run on DRIVER."""
+    shaders = [(shader + ("." + macro if macro else ""), shader, ["-D" + macro] if macro else []) for shader, macro in DRIVER_SHADERS]
+    return run_driver_cases(driver_program(work, w, tc_bin, env, DRIVER_TEST, "test", shaders, "loop_pointer_helper_test", []), driver, env)
+
+
+def driver_program(work: Path, w: Path, tc_bin: Path, env: dict[str, str], test: str, folder: str,
+                   shaders: list[tuple[str, str, list[str]]], name: str, libraries: list[str]) -> Path:
+    """The program of TEST, compiled with the driver build's own tools (its glslang, compiler and sysroot, Mesa's Vulkan headers) in
+    W/FOLDER. SHADERS: for each NAME.h that it includes, the source and what glslang gets beside it."""
+    here, out = REPO / test, fresh(w / folder)
     glslang = [str(w / "tools/usr/bin/glslangValidator"), "--quiet", "--target-env", "vulkan1.3", "-x"]
     for tool in (Path(glslang[0]), tc_bin / "clang"):
         if not os.access(tool, os.X_OK):
-            raise Refused(f"the built driver cannot be checked: {DRIVER_TEST} is compiled with {tool}, which is not there")
-    for shader, macro in DRIVER_SHADERS:
-        name = shader + ("." + macro if macro else "")
-        words = out / (name + ".words")
-        argv = [*glslang, *(["-D" + macro] if macro else []), "-o", str(words), str(here / shader)]
-        run_build(work, "lavapipe-test-" + name, argv, out, env)
-        (out / (name + ".h")).write_text("{\n" + words.read_text() + "}\n")
-    program = out / "loop_pointer_helper_test"
+            raise Refused(f"the built driver cannot be checked: {test} is compiled with {tool}, which is not there")
+    for made, source, words_for_it in shaders:
+        words = out / (made + ".words")
+        argv = [*glslang, *words_for_it, "-o", str(words), str(here / source)]
+        run_build(work, f"lavapipe-{folder}-{made}", argv, out, env)
+        (out / (made + ".h")).write_text("{\n" + words.read_text() + "}\n")
+    program = out / name
     cc = [str(tc_bin / "clang"), f"--sysroot={w / 'sysroot'}", "-fuse-ld=lld", "-std=c11", "-Wall", "-Werror", "-O1"]
-    inputs = ["-I", str(out), "-I", str(w / "src/include"), str(here / (program.name + ".c")), "-ldl"]
-    run_build(work, "lavapipe-test", [*cc, *inputs, "-o", str(program)], out, env)
-    return run_driver_cases(program, driver, env)
+    inputs = ["-I", str(out), "-I", str(w / "src/include"), str(here / (name + ".c")), "-ldl", *libraries]
+    run_build(work, "lavapipe-" + folder, [*cc, *inputs, "-o", str(program)], out, env)
+    return program
+
+
+# The second program holds runtime/lavapipe/patches/0003: shaders write every value of a colour into sRGB images. It compares the bytes
+# with the curve itself and prints one line for each case.
+SRGB_TEST = "runtime/lavapipe/tests/srgb-storage"
+SRGB_SHADERS = [("full.vert", "full.vert", []), ("store.frag", "store.glsl", ["-S", "frag", "-DFRAGMENT"]),
+                ("store.comp", "store.glsl", ["-S", "comp"]), ("store.back", "store.glsl", ["-S", "comp", "-DBACK"])]
+SRGB_CASES = [f"{order} {how} by a {what}" for order in ("RGBA", "BGRA") for how in ("itself", "through a view") for what in ("kernel", "draw")]
+
+
+def prove_srgb(work: Path, w: Path, tc_bin: Path, driver: Path, env: dict[str, str]) -> list[str]:
+    """SRGB_TEST compiled in W/test-srgb and run on DRIVER: refused unless every case is right."""
+    program = driver_program(work, w, tc_bin, env, SRGB_TEST, "test-srgb", SRGB_SHADERS, "srgb_storage_test", ["-lm"])
+    try:
+        r = subprocess.run([str(program), str(driver)], env=dict(env, MESA_SHADER_CACHE_DISABLE="true"), capture_output=True, text=True,
+                           timeout=DRIVER_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"the built driver hangs in {SRGB_TEST}") from None
+    lines = r.stdout.splitlines()
+    if r.returncode != 0 or lines != [f"{case}: right" for case in SRGB_CASES]:
+        raise Refused(f"the built driver does not store sRGB images ({SRGB_TEST}, exit {r.returncode}): {(r.stdout + r.stderr).strip()[-900:]}")
+    return lines
 
 
 # DT_RPATH and DT_RUNPATH: a search path the loader tries before the host's own. The kit's lavapipe takes libLLVM.so.19.1 and
@@ -1224,6 +1252,7 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
             "own search path only"
         )
     drawn = prove_driver(work, w, tc_bin, out, env)
+    stored = prove_srgb(work, w, tc_bin, out, env)
     rec = {
         "lock_sha256": sha_bytes(read_regular(LAVAPIPE_LOCK)),
         "mesa": {k: lv["mesa"][k]["sha256"] for k in ("orig", "debian")},
@@ -1235,6 +1264,7 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
         "meson_options": lv["meson_options"],
         "host": host,
         "drawn": drawn,
+        "stored": stored,
     }
     say(stage="built", file=lv["output"], sha256=sha_bytes(read_regular(out)))
     return out, rec
