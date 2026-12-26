@@ -2883,15 +2883,16 @@ _ORIENTATIONS = {'UIInterfaceOrientationPortrait': 1, 'UIInterfaceOrientationPor
 _LAUNCH_PREFERENCE = (1, 3, 4, 2)  # C98: Portrait, LandscapeRight (3), LandscapeLeft (4)
 
 
-def launch_orientation(app, override=''):
-    """The interface orientation the scene is granted at launch, from the app's Info.plist (iPhone key first)."""
+def launch_orientation(app, override='', idiom='phone'):
+    """The interface orientation the scene is granted at launch, from the app's Info.plist (the device's own key first)."""
     if override == 'portrait':
         return {'orientation': 1, 'source': 'FROSTLINE_LAUNCH_ORIENTATION=portrait'}
     try:
         info = plistlib.loads((Path(app) / 'Info.plist').read_bytes())
     except Exception:
         return {'orientation': 1, 'source': 'no readable Info.plist'}
-    key = next((k for k in ('UISupportedInterfaceOrientations~iphone', 'UISupportedInterfaceOrientations') if isinstance(info.get(k), list)), None)
+    own = 'UISupportedInterfaceOrientations~' + {'pad': 'ipad'}.get(idiom, 'iphone')
+    key = next((k for k in (own, 'UISupportedInterfaceOrientations') if isinstance(info.get(k), list)), None)
     listed = [_ORIENTATIONS[o] for o in (info.get(key) or []) if o in _ORIENTATIONS]
     if not listed:
         return {'orientation': 1, 'source': (key or 'UISupportedInterfaceOrientations') + ' empty or absent'}
@@ -7584,7 +7585,8 @@ def _generations(S):
             standby_seed = None
             # LaunchServices registers from generation 1. A standby's demand-start lsd may already own the system store.
             orient = launch_orientation(Path(dev_app), os.environ.get('FROSTLINE_LAUNCH_ORIENTATION',
-                                        _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')))
+                                        _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')),
+                                        env.get('FROSTLINE_SCREEN_IDIOM', 'phone'))
             if orient['orientation'] != record['launch_orientation']['orientation']:
                 standby_lines.append('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=%d' % orient['orientation']
                                      if orient['orientation'] != 1 else 'unset\tFROSTLINE_SCENE_INTERFACE_ORIENTATION')
@@ -10439,7 +10441,8 @@ def main(config=DEFAULT_CONFIG):
         # lab 2 C98: also as FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION (frostline up passes only child env through).
         _cenv = dict(kv.split('=', 1) for kv in (args.child_env or []) if '=' in kv)
         record['launch_orientation'] = launch_orientation(app, os.environ.get('FROSTLINE_LAUNCH_ORIENTATION',
-                                                          _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')))
+                                                          _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')),
+                                                          env.get('FROSTLINE_SCREEN_IDIOM', 'phone'))
         if record['launch_orientation']['orientation'] != 1:
             env['FROSTLINE_SCENE_INTERFACE_ORIENTATION'] = str(record['launch_orientation']['orientation'])
         # lab 2 C98: runtime rotation (host_scene.m answers the app's client-settings orientation request with a scene
