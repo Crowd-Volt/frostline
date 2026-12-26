@@ -248,10 +248,13 @@ def flow_plan(text: str) -> list[dict] | None:
 
 
 def checkpoint_id(name: str, n, taken: list[str]) -> str:
-    """the id of the state a takeScreenshot step names: its file name as a slug, with the step number when the flow named it twice"""
-    cid = slug(Path(name).name)
-    if cid in taken:
-        cid = '%s-%s' % (cid[:40], n)
+    """the id of the state a takeScreenshot step names: its file name as a slug, with the step number when the flow named it twice (and a
+    number more when that is another state's name): an id has one state, or a page shows one of them and not the other"""
+    first = cid = slug(Path(name).name)
+    more = 1
+    while cid in taken:
+        cid = '%s-%s' % (first[:40], n) + ('-%d' % more if more > 1 else '')
+        more += 1
     return cid
 
 
@@ -353,6 +356,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
     (work / 'cp').mkdir(parents=True)
     run: dict = {'format': BS.FORMAT, 'created': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     checkpoints, actions, transitions, missing = [], [], [], []
+    given: list[str] = []       # every state's id, also of one that lost its picture: the flow's declared ids count it too
     pending: list[int] = []
     proven: list[str] = []      # labels the flow's own assertVisible steps found since the previous state
     prev_labels: set = set()
@@ -374,7 +378,8 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         name = shot_name(row.get('arg'))
         if not name:
             continue
-        cid = checkpoint_id(name, n, [c['id'] for c in checkpoints])
+        cid = checkpoint_id(name, n, given)
+        given.append(cid)
         png = flow_out / (Path(name).name if name.endswith('.png') else Path(name).name + '.png')
         if not png.is_file():
             missing.append({'what': 'image', 'checkpoint': cid, 'why': 'no %s in the flow output' % png.name})

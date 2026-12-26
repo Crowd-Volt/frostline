@@ -52,7 +52,7 @@ func TestALinkTheAppDoesNotClaimGoesToSafariAndSaysWhy(t *testing.T) {
 			t.Parallel()
 			toy := universalDevice(t)
 			toy.answers["applinks"] = c.applinks
-			safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}},
+			safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, WebPages: true, Schemes: []string{}},
 				answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
 			rig := newRig(toy)
 			rig.second, rig.browser.next = safari, "s2"
@@ -77,7 +77,7 @@ func TestOnlyAnHTTPSLinkOutsideSafariIsMatchedAgainstTheApp(t *testing.T) {
 		t.Fatalf("a custom scheme: %s (asked %v)", got.stdout, toy.asked)
 	}
 	safari := universalDevice(t)
-	safari.session = ports.URLSession{ID: "s1", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}}
+	safari.session = ports.URLSession{ID: "s1", BundleID: safariBundle, WebPages: true, Schemes: []string{}}
 	if got := newRig(safari).serve(t, "device open-url", `{"url":"https://example.test/x"}`); !got.flag("ok") || got.body["universal_link"] != nil ||
 		slices.Contains(safari.asked, "applinks ") || len(safari.activities) != 0 {
 		t.Fatalf("Safari: %s (asked %v)", got.stdout, safari.asked)
@@ -178,7 +178,7 @@ func TestAnOversizedApplinksAnswerIsNoReport(t *testing.T) {
 	t.Parallel()
 	toy := universalDevice(t)
 	toy.answers["applinks"] = `{"status":"ok","applinks":["applinks:example.test"` + strings.Repeat(`,""`, applinksAnswerMax/3) + `]}`
-	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}},
+	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, WebPages: true, Schemes: []string{}},
 		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
 	rig := newRig(toy)
 	rig.second, rig.browser.next = safari, "s2"

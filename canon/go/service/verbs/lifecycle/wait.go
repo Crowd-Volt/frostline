@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
+	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/domain/waitcond"
 	"frostline/internal/events"
@@ -257,9 +258,12 @@ type waitRun struct {
 	h *Wait
 	c *service.Request
 	// build is the shared-cache build this wait started (startBuild), closed once its job has ended; nil while it started none.
-	build   <-chan struct{}
+	build <-chan struct{}
+	// serving is closed once the server that answers look and tap serves, when that is what the wait waits for.
+	serving <-chan struct{}
 	progr   progress
 	started time.Time
+	began   time.Time // the first look, on the wait's own clock
 	quiet   quietHold
 	arg     string
 	cond    string
@@ -323,6 +327,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 	}
 	run.device = h.deviceOf(c)
 	loopStart := h.clock()
+	run.began = loopStart
 	polls := 0
 	var seen seenRow
 	for {
@@ -331,7 +336,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 		if h.Changed != nil && h.Sleep == nil {
 			changed = h.Changed(storeKey(run.device))
 		}
-		run.pids = run.pids[:0]
+		run.pids, run.serving = run.pids[:0], nil
 		rep := run.probe(ctx, loopStart)
 		if rep.refusal != nil {
 			return h.refuseLaunch(c, "wait", started, rep.refusal), nil //nolint:nilerr // the refusal is the answer
@@ -389,6 +394,9 @@ const waitSafety = 2 * time.Second
 // awaitEvents waits for the session record to change, one of the watched processes to exit, or d. It reports false when ctx ended.
 func (r *waitRun) awaitEvents(ctx context.Context, d time.Duration, changed <-chan struct{}) bool {
 	wakes := []<-chan struct{}{changed}
+	if r.serving != nil {
+		wakes = append(wakes, r.serving)
+	}
 	var stops []func()
 	defer func() {
 		for _, stop := range stops {
@@ -417,8 +425,11 @@ func (h *Wait) deviceOf(c *service.Request) string {
 type waitSession struct {
 	doc   map[string]any
 	state string
-	raw   []byte
-	alive bool
+	// silent is the reason that what answers look and tap did not come; soon: it is still on its way.
+	silent string
+	raw    []byte
+	alive  bool
+	soon   bool
 }
 
 // errNoRecord is a device with no session record: the wait goes on without one.
@@ -453,10 +464,18 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, error) {
 		r.pids = append(r.pids, parsed.PID)
 	}
 	recorded := status.EffectiveState(parsed, l, alive, now).Recorded
+	soon, silent := alive && parsed.State == "ready" && parsed.AnswersSoon(l, now), ""
+	if alive && recorded == "ready" && parsed.Unanswered(l) {
+		silent = unanswered(parsed)
+		soon = *parsed.ControlDue && h.clock().Sub(r.began).Seconds() < status.ControlGraceS // a relaunch may be starting it again
+	}
 	var doc map[string]any
 	_ = json.Unmarshal(sess.Raw, &doc)
 	r.scale = status.TimeScaleN(parsed, recorded)
-	return &waitSession{doc: doc, raw: sess.Raw, state: recorded, alive: alive}, nil
+	if soon {
+		r.serving = l.Serving
+	}
+	return &waitSession{doc: doc, raw: sess.Raw, state: recorded, alive: alive, soon: soon, silent: silent}, nil
 }
 
 // probe is one look at the condition (conditions.wait's probe).
@@ -539,8 +558,11 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	rep.seen.set("up_for_s", upFor)
 	if r.cond == "first-ui" {
 		rep.done = firstUI || s.state == "ready"
-	} else {
+	} else if !s.soon {
 		rep.done = s.state == "ready"
+		if rep.done && s.silent != "" {
+			rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy, "next": unansweredNext(r.device)}}
+		}
 	}
 	return rep
 }
@@ -871,6 +893,8 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 		class = "no-session"
 	case "stalled":
 		class = "stalled"
+	case unansweredWhy:
+		class = "launch-failed"
 	}
 	fields := map[string]json.RawMessage{}
 	put := func(k string, v any) {
@@ -907,7 +931,7 @@ func (h *Wait) timedOut(c *service.Request, started time.Time, cond, arg string,
 	put("timeout_s", timeout)
 	put("seen", seen.object())
 	next := waitNext[cond]
-	next = strings.Replace(next, "%s", arg, 1)
+	next = strings.Replace(next, "%s", observe.ShellQuote(arg), 1)
 	put("next", next)
 	if hasArg {
 		put("arg", arg)

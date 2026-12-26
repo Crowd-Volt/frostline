@@ -93,10 +93,14 @@ func classifyTapError(err error) error {
 	var remote *RemoteError
 	if errors.As(err, &remote) {
 		var data struct {
-			Sent bool `json:"sent"`
+			Sent     bool `json:"sent"`
+			NotTaken bool `json:"not_taken"`
 		}
 		if json.Unmarshal(remote.Data, &data) != nil || data.Sent {
 			return fmt.Errorf("the control call may have sent input: %w", err)
+		}
+		if remote.Code == "outcome-unknown" && data.NotTaken { // why nothing took it, by the device's word alone: still no proof
+			return model.Fail(model.CodeOutcomeUnknown, model.StageInject, model.EffectUnknown, remote.Message)
 		}
 		switch remote.Code {
 		case "stale-epoch", "stale-session", "unavailable", "no-session":

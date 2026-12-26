@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"frostline/cli/lookdiff"
 )
 
 func TestSimpleYAMLApprovals(t *testing.T) {
@@ -266,11 +268,11 @@ func TestAPictureOverTheCapIsNotReadWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = os.WriteFile(filepath.Join(obs, "001.png"), make([]byte, 9<<20), 0o644) // #nosec G306 -- staged/fixture files are readable by design
+	err = os.WriteFile(filepath.Join(obs, "001.png"), make([]byte, lookdiff.MaxPNGBytes+(1<<20)), 0o644) // #nosec G306 -- staged/fixture files are readable by design
 	if err != nil {
 		t.Fatal(err)
 	}
-	if step := ReadPass(dir)[1]; step == nil || len(step.PNG) > 8<<20+1 {
+	if step := ReadPass(dir)[1]; step == nil || len(step.PNG) > lookdiff.MaxPNGBytes+1 {
 		t.Errorf("the picture was read in full: %v", step)
 	}
 }

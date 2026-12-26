@@ -223,6 +223,8 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	shown := state
 	if !s.alive && !terminal(state) {
 		shown = "orphaned"
+	} else if h.answersSoon(s) {
+		shown = lifecycle.StateFirstUI // as status and wait say it
 	}
 	dname := s.device()
 	var device any
@@ -260,6 +262,10 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	// that leaves standbys out of its count of devices up (an idle wait) must know it before its state reads standby
 	if unclaimedStandby(s.doc, s.alive) { // status marks the same session by the same rule (reads.go)
 		row["standby"] = true
+	}
+	// the phone of a test: a page that shows phones leaves it alone (review/live/live.py)
+	if str(s.doc, "xct") != "" && s.alive && !terminal(state) {
+		row["test"] = true
 	}
 	if h.Usage != nil {
 		up, _ := s.doc["t_up"].(float64)
