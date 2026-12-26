@@ -334,7 +334,7 @@
   "Autopsy run-001 [crash / runtime]: app crashed with signal at dyld_sim+0xde58.",
   "  #0        dyld_sim+0xde58 (native-fault-symbol)",
   "  Anomalies 4 total (4 shown): enosys_syscall=4",
-  "  UI        nodes=4 alerts=2 focused=<redacted> frames=3",
+  "  UI        nodes=4 alerts=2 focused=\"<redacted>\" frames=3",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library dyld_sim (unsymbolized).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:3, stderr.log:3, stderr.log:2, c.crash:1, c.crash:3, c.crash:4]",
   "  Command   frostline autopsy --json"

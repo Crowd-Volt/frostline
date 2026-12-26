@@ -72,9 +72,9 @@ func topFrameLabel(frames []value) string {
 	fr := asObj(frames[0])
 	if truthy(fr.Get("symbol")) {
 		if truthy(fr.Get("image")) {
-			return fmt.Sprintf("%s (%s)", pyStr(fr.Get("symbol")), pyStr(fr.Get("image")))
+			return fmt.Sprintf("%s (%s)", placeName(pyStr(fr.Get("symbol"))), placeName(pyStr(fr.Get("image"))))
 		}
-		return pyStr(fr.Get("symbol"))
+		return placeName(pyStr(fr.Get("symbol")))
 	}
 	if truthy(fr.Get("image")) && truthy(fr.Get("offset")) {
 		return programName(pyStr(fr.Get("image"))) + "+" + pyStr(fr.Get("offset"))
@@ -83,6 +83,27 @@ func topFrameLabel(frames []value) string {
 		return pyStr(fr.Get("address"))
 	}
 	return ""
+}
+
+var rxPlainPlace = regexp.MustCompile(`^([A-Za-z0-9_$.:~<>,*&()+-]{1,120}|[+-]\[[A-Za-z0-9_$.()]{1,80} [A-Za-z0-9_$:]{1,80}\])(\+0x[0-9a-f]{1,16}| \+ [0-9]{1,9})?$`)
+
+// placeName is the name of a function or of its file as a line of the log gives it: one plain word stays, and so does a method of
+// Objective-C, with an offset or without. Everything else is quoted and cut, like a program's name.
+func placeName(symbol string) string {
+	if rxPlainPlace.MatchString(symbol) {
+		return symbol
+	}
+	return strconv.Quote(head(symbol, 160))
+}
+
+var rxPlainCite = regexp.MustCompile(`^[A-Za-z0-9._/+@-]{1,200}:[0-9]{1,18}$`)
+
+// citedLine is FILE:LINE of a log in a line for a person, quoted like a program's name when the file's name is not plain.
+func citedLine(ref string) string {
+	if rxPlainCite.MatchString(ref) {
+		return ref
+	}
+	return strconv.Quote(head(ref, 200))
 }
 
 var rxPlainName = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
@@ -358,7 +379,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		default:
 			procName = "app"
 		}
-		who, reasonText := procName, abortReasonText
+		who, reasonText := programName(procName), abortReasonText
 		if p := ev.procByPID[nf.pid]; nf.hasPID && p != nil && p.wordsBefore(nf) {
 			// in quotes, with control characters written out: these are the app's words
 			who = "The app wrote " + strconv.Quote(head(p.words, 160)) + " and then"
@@ -416,7 +437,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if top != "" {
 			where = " in " + top
 		}
-		v.update("kind", "abort", "severity", "fatal", "summary", fmt.Sprintf("%s aborted (SIGABRT)%s.", procName, where),
+		v.update("kind", "abort", "severity", "fatal", "summary", fmt.Sprintf("%s aborted (SIGABRT)%s.", programName(procName), where),
 			"signal", NewObj("number", int64(6), "name", "SIGABRT", "code", nil), "exit_code", int64(134), "abort_reason", reasonText,
 			"faulting_process", processObj(procName, ab.pid, roleOf(procName)), "signature", sigID, "stack_frames", frames)
 
@@ -453,7 +474,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		}
 		stack := make([]value, min(len(frames), stackCap))
 		copy(stack, frames)
-		v.update("kind", tc.kind, "severity", "fatal", "summary", fmt.Sprintf("%s %s%s%s.", pyStr(firstTruthy(proc.Get("name"), "app")), verb, with, at),
+		v.update("kind", tc.kind, "severity", "fatal", "summary", fmt.Sprintf("%s %s%s%s.", programName(pyStr(firstTruthy(proc.Get("name"), "app"))), verb, with, at),
 			"signal", signal, "exit_code", exitCode, "fault_address", tc.faultAddress, "abort_reason", firstTruthy(tc.abortReason, abortReasonText),
 			"faulting_process", proc, "faulting_thread", tc.thread, "signature", sigID, "stack_frames", stack)
 
@@ -493,12 +514,12 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if l.status.exitCode != nil {
 			exitCode = *l.status.exitCode
 		}
-		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("Daemon %s entered a crash-loop (%d exits).", l.name, l.count),
+		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("Daemon %s entered a crash-loop (%d exits).", programName(l.name), l.count),
 			"signal", signal, "exit_code", exitCode, "faulting_process", processObj(l.name, nil, "daemon"))
 
 	case watchdog != nil:
 		v.cite(watchdog.file, watchdog.line, watchdog.excerpt)
-		v.update("kind", "hang", "severity", "fatal", "summary", fmt.Sprintf("Render watchdog SIGKILL (SI_TIMER) terminated %s.", watchdog.target),
+		v.update("kind", "hang", "severity", "fatal", "summary", fmt.Sprintf("Render watchdog SIGKILL (SI_TIMER) terminated %s.", programName(watchdog.target)),
 			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", int64(-2)), "exit_code", int64(137),
 			"faulting_process", processObj(watchdog.target, watchdog.targetPID, roleOf(watchdog.target)), "signature", "render-watchdog")
 
@@ -538,7 +559,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 				role = "daemon"
 			}
 			v.update("kind", "resource-limit", "severity", "error",
-				"summary", fmt.Sprintf("Run hit Frostline limit %s (%s/%s, action=%s) in %s.", h.row.Name, pyInt(h.row.Value), pyInt(h.row.Limit), h.row.Action, proc),
+				"summary", fmt.Sprintf("Run hit Frostline limit %s (%s/%s, action=%s) in %s.", h.row.Name, pyInt(h.row.Value), pyInt(h.row.Limit), h.row.Action, programName(proc)),
 				"faulting_process", processObj(proc, pid, role))
 		}
 
@@ -576,7 +597,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if bad.hasPID {
 			pid = bad.pid
 		}
-		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s exited with %s.", bad.who, sigText), "signal", signal,
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s exited with %s.", programName(bad.who), sigText), "signal", signal,
 			"exit_code", exitCode, "abort_reason", abortReasonText, "faulting_process", processObj(bad.who, pid, roleOf(bad.who)), "stack_frames", frames)
 
 	case appExitFailed(in.sess):
@@ -614,7 +635,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if strings.Contains(low, "abort") || strings.Contains(low, "exception") || strings.Contains(low, "fatal error") {
 			kind = "abort"
 		}
-		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s fatal error: %s", fl.who, head(fl.reason, 140)), "abort_reason", fl.reason,
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s fatal error: %s", programName(fl.who), strconv.Quote(head(fl.reason, 140))), "abort_reason", fl.reason,
 			"faulting_process", processObj(fl.who, nil, roleOf(fl.who)), "signature", sigID)
 
 	case leftByItself(in.sess):
@@ -701,7 +722,7 @@ func appExitFailed(sess *Obj) bool {
 // leftByItself says the app of a start that failed had ended with exit status 0, by the supervisor's record.
 func leftByItself(sess *Obj) bool {
 	ae, ok := sess.Get("app_exit").(*Obj)
-	return ok && sess.Get("ui") == false && ae.Has("exit_status") && ae.Get("exit_status") != nil && isNoneOrZero(ae.Get("exit_status")) && !truthy(ae.Get("exit_signal"))
+	return ok && sess.Get("ui") == false && ae.Has("exit_status") && ae.Get("exit_status") != nil && isNoneOrZero(ae.Get("exit_status"))
 }
 
 // isNoneOrZero is `v in (None, 0)`.
@@ -808,7 +829,7 @@ func (in *verdictInput) timeoutVerdict(v *verdictState) {
 	case len(in.ev.planTimeouts) > 0:
 		p := in.ev.planTimeouts[0]
 		v.cite(p.file, p.line, p.text)
-		v.update("kind", "hang", "severity", "error", "summary", fmt.Sprintf("Input/UI hang: injected input plan timed out (%s:%d).", p.file, p.line),
+		v.update("kind", "hang", "severity", "error", "summary", fmt.Sprintf("Input/UI hang: injected input plan timed out (%s).", citedLine(fmt.Sprintf("%s:%d", p.file, p.line))),
 			"faulting_process", app(), "signature", "input-stall")
 	case in.lastCall != nil:
 		c := in.lastCall
@@ -860,6 +881,6 @@ func unrecordedText(se *exitEvent, reaps []StageReap) string {
 	if len(reaps) > 0 {
 		why = "the host record does not say DisplayHost was killed"
 	}
-	return fmt.Sprintf("A bootstrap-stage line (%s:%d) says DisplayHost ended with %s; the app can write such a line and %s, so it is not the verdict.",
-		se.file, se.line, how, why)
+	return fmt.Sprintf("A bootstrap-stage line (%s) says DisplayHost ended with %s; the app can write such a line and %s, so it is not the verdict.",
+		citedLine(fmt.Sprintf("%s:%d", se.file, se.line)), how, why)
 }
