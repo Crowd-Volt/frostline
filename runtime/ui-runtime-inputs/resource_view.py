@@ -210,23 +210,33 @@ def _within(path, root):
     return path == root or path.startswith(root + '/' if root != '/' else '/')
 
 
+def _font_pins(record):
+    """(pins row, sha256, size) of the font for the record's own runtime build. A runtime that brings every file itself has its font in
+    its descriptor (pins.font); its row says null for a receipt that no Mac captured, and the record must say the same."""
+    row = _PINS.ADDITIONS.get(record.get('runtime_build')) or {}
+    if row.get('font') and row['runtime_version'] == record.get('runtime_version'):
+        return row, row['font']['sha256'], row['font']['size']
+    return _pinned_runtime(record), FONT_SHA, FONT_SIZE
+
+
 def verify(directory, digest):
     directory = Path(directory).resolve(strict=True)
     receipt = directory / 'receipt.json'
     assert sha(receipt) == digest, 'font receipt differs from launch pin'
     r = json.loads(receipt.read_text())
     assert r['kind'] == 'pinned-runtime-additive-file-input'
-    assert (pins := _pinned_runtime(r)), 'runtime is not a pinned build'
+    pins, font_sha, font_size = _font_pins(r)
+    assert pins, 'runtime is not a pinned build'
     assert r['source_full_manifest_sha256'] == pins['source_full_manifest_sha256']
     assert r['source_full_receipt_sha256'] == pins['source_full_receipt_sha256']
     e = r['entry']
     assert e['path'] == 'Contents/Resources/RuntimeRoot/' + RELATIVE
     assert e['type'] == 'file' and e['mode'] == 0o100644
-    assert e['sha256'] == FONT_SHA and e['size'] == FONT_SIZE
+    assert e['sha256'] == font_sha and e['size'] == font_size
     assert {p.name for p in directory.iterdir()} == {'receipt.json', 'SFUI.ttf'}
     f = directory / 'SFUI.ttf'
     assert not f.is_symlink() and f.is_file()
-    assert f.stat().st_size == FONT_SIZE and sha(f) == FONT_SHA
+    assert f.stat().st_size == font_size and sha(f) == font_sha
     return {'directory': str(directory), 'receipt_sha256': digest,
             'source': str(f), 'entry': e}
 
@@ -659,6 +669,11 @@ def _process_executable(path):
     return head[:4] == b'\xcf\xfa\xed\xfe' and head[12:] == b'\x02\x00\x00\x00'
 
 
+# Programs that Frostline starts itself, by their path in the view. Behind a link out of the view such a process has no main bundle, and
+# trustd ends at the first question: no certificate is judged. The default runtime's added files bring both, one with its own files neither.
+DAEMON_PROGRAMS = ('usr/libexec/trustd', 'usr/libexec/securityd')
+
+
 VIEW_COPY_MAX = 1 << 16   # canon4.26 P193
 VIEW_COPY_ALWAYS = ('.plist', '.strings', '.stringsdict', '.loctable', '.json', '.car')
 
@@ -802,6 +817,9 @@ def _layer_plan(base, layer, branches=(), ls_bundles=False):
         # 0120777", MEASURED lab 2 lsa2: 0 apps scanned), so a bundle's own regular files are hard links, as P83b's
         # framework resource bundles: layer-only bundles from the layer, composed bundles from the composed runtime (P116 record).
         hardlink_dirs |= {d for d in ls_dirs if (d.endswith(LS_HARDLINK_SUFFIXES) or d in LS_DEFINITION_DIRS) and d not in base_modes}
+    for rel in DAEMON_PROGRAMS:
+        if entries.get(rel, ('',))[0] == 'f' and rel in base_modes:
+            merge.update(str(up) for up in PurePosixPath(rel).parents if str(up) != '.')
     ls_composed = {d for d in ls_dirs if d.endswith(LS_HARDLINK_SUFFIXES) and d in base_modes and stat.S_ISDIR(base_modes[d])}
     if ls_bundles:
         # the scanner also opens every other framework the view materialises (a merge directory) and lstat()s its Info.plist
@@ -1224,6 +1242,18 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             nofollow_copies.append({'relative': str(q)[root_cut:], 'source': str(p), 'size': m.st_size, 'copied': True, 'sha256': _file_sha(q)})
         return True
 
+    def daemon_program(destination, p):
+        rel = str(destination / p.name)[root_cut:]
+        if rel not in DAEMON_PROGRAMS or plan is None or plan['entries'].get(rel, ('',))[0] != 'f' or p.is_symlink() or not _process_executable(p):
+            return False
+        q, source = destination / p.name, plan['root'] / rel
+        shutil.copyfile(p, q)
+        os.chmod(q, 0o555)
+        size, uuid = _macho_identity(q)
+        bundle_links.append({'relative': rel, 'source': str(source), 'layer': True, 'copied': True, 'sha256': _file_sha(q),
+                             'source_inode': source.lstat().st_ino, 'uuid': uuid, 'size': size})
+        return True
+
     resource_sibling_dirs = set()   # canon4.13 P192: view directories whose layer-only entries are host escapes
 
     def layer_sibling_candidate(destination, p):
@@ -1322,7 +1352,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 _symlink(q, target)
                 dangling_links.append({'relative': str(q)[root_cut:], 'target': target, 'source': str(p), 'link': os.readlink(p)})
                 continue
-            if framework_executable(destination, p):   # canon4.11 P116
+            if daemon_program(destination, p) or framework_executable(destination, p):   # canon4.11 P116
                 continue
             if plan is not None and plan.get('ls_bundles') and ls_bundle_file(destination, p):   # lab 2 L2-LS-0019
                 continue
@@ -1382,7 +1412,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 q.chmod(0o444)
                 image.update(destination=str(q), mode=0o100444)
             else:
-                assert not os.path.lexists(original), kind + ' already exists in base runtime'
+                assert not os.path.lexists(original) or (   # a runtime that brings its font itself: the very same bytes, or refused
+                    kind == 'font' and original.is_file() and sha(original) == r['entry']['sha256']
+                ), kind + ' already exists in base runtime'
                 if kind == 'extra_font':
                     font = extra_sources[str(q.relative_to(root))]
                     with os.fdopen(os.open(font['source'], os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f, q.open('xb') as out:
@@ -1412,7 +1444,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     with open(r['source'], 'rb') as f, q.open('xb') as out:
                         shutil.copyfileobj(f, out)
                     q.chmod(0o444)
-                    assert sha(q) == FONT_SHA
+                    assert sha(q) == r['entry']['sha256']
                 else:
                     # A relative escape above the process vchroot is clamped
                     # when NSBundle reopens the bare /runtime-resources path.
@@ -1469,7 +1501,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
 
 def after(r):
     _CANONICAL_DIRS.clear()
-    verify(r['directory'], r['receipt_sha256'])
+    assert verify(r['directory'], r['receipt_sha256'])['entry'] == r['entry'], 'font input entry changed'
     root = Path(r['view_root'])
     assert root.lstat().st_mode == 0o40700, 'resource view root type or mode changed'
     assert str(root.resolve(strict=True)) == r['view_root_resolved'], 'resource view root moved'
@@ -1629,7 +1661,7 @@ def after(r):
     for directory in directories:
         assert actual[directory] == 0o40700, 'resource view branch type or mode changed'
     assert actual[RELATIVE] == 0o100444, 'installed font type or mode changed'
-    assert sha(root / RELATIVE) == FONT_SHA
+    assert sha(root / RELATIVE) == r['entry']['sha256']
     if extra_fonts:
         copies = {font['relative']: font for font in r['extra_font_copies']}
         for font in extra_fonts['fonts']:

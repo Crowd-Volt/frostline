@@ -875,6 +875,18 @@ class ResourceViewTests(unittest.TestCase):
             self.install(extra=True)
         self.assertEqual(snapshot(self.base), before)
 
+    def test_a_runtime_that_has_the_font_itself_must_have_the_very_same(self):
+        """A runtime that brings every file itself has SFUI.ttf at its place; a composed one has not."""
+        own = self.base / resource_view.RELATIVE
+        write(own, self.font_bytes)
+        r = resource_view.install(self.font, self.font_digest, self.prefix(), self.base)
+        file = Path(r['view_root']) / resource_view.RELATIVE
+        self.assertEqual((file.read_bytes(), file.is_symlink()), (self.font_bytes, False))
+        resource_view.after(r)
+        own.write_bytes(self.font_bytes + b'.')
+        with self.assertRaisesRegex(AssertionError, 'font already exists in base runtime'):
+            resource_view.install(self.font, self.font_digest, self.prefix(), self.base)
+
     def test_extra_font_copy_checks_the_open_descriptor_identity(self):
         source = self.extra_fonts / 'Helvetica.ttc'
         outside = self.work / 'same-bytes-different-font-inode'
@@ -1085,6 +1097,36 @@ class ResourceViewTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(program.stat().st_mode), 0o555)
         self.assertTrue((view / app / 'Plugin.dylib').is_symlink())
         resource_view.after(record)
+
+    def test_the_programs_we_start_are_files_of_the_view_where_the_runtime_brings_them(self):
+        """A runtime with its own files has no added file under usr/libexec, so the whole folder was a link out of the view, and a process
+        started there has no main bundle (MEASURED: trustd ended at its first question, and no certificate was judged)."""
+        layer, _, _ = self.split_mount_store()
+        uuid = (0x1b).to_bytes(4, 'little') + (24).to_bytes(4, 'little') + bytes(range(16))
+        program = (b'\xcf\xfa\xed\xfe' + bytes(8) + (2).to_bytes(4, 'little') + (1).to_bytes(4, 'little') + (24).to_bytes(4, 'little')
+                   + bytes(8) + uuid + bytes(resource_view.VIEW_COPY_MAX))
+        started, other = ('usr/libexec/trustd', 'usr/libexec/securityd'), 'usr/libexec/another'
+        for rel in (*started, other):
+            for root in (layer, self.base):
+                write(root / rel, program + rel.encode(), 0o555)
+        for of_the_layer in (started, ()):   # and a runtime whose layer has none of them: the folder stays the link it was
+            if not of_the_layer:
+                shutil.rmtree(layer / 'usr')
+            entries = {}
+            for parent, dirs, files in os.walk(layer):
+                for name in dirs + files:
+                    relative = os.path.relpath(os.path.join(parent, name), layer)
+                    entries[relative] = ('d' if name in dirs else 'f', None)
+            record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+            view = Path(record['view_root'])
+            real = [rel for rel in started if (view / rel).resolve(strict=True) == view / rel]
+            self.assertEqual(real, list(of_the_layer))
+            for rel in real:
+                self.assertEqual((view / rel).read_bytes(), program + rel.encode())
+                self.assertEqual(stat.S_IMODE((view / rel).stat().st_mode), 0o555)
+                self.assertIn(rel, {x['relative'] for x in record['bundle_executable_links'] if x['copied']})
+            self.assertNotEqual((view / other).resolve(strict=True), view / other)
+            resource_view.after(record)
 
     def preference_bundles_layer(self):
         """A layer with Settings pane bundles: directly in PreferenceBundles, in one of its grouping folders (Privacy), with a
