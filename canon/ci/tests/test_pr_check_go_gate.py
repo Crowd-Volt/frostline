@@ -621,7 +621,7 @@ class Gate(unittest.TestCase):
                 self.assertIn(f'/cache/nilaway -include-pkgs={path} -include-errors-in-files=/ ./... @{folder}', lines[1])
             goru = [r for r in ran if '/goru-worker' in r and ('golangci-lint' in r or 'nilaway' in r)]
             self.assertIn('--modules-download-mode=mod', goru[0])
-            self.assertTrue(all('-modfile=' in r for r in goru), goru)   # nilaway resolves goru as the lint does
+            self.assertTrue(all('-modfile=' in r and '-trimpath' in r for r in goru), goru)   # nilaway resolves goru as the lint does
             self.assertTrue(any(r.startswith('go mod edit -replace=github.com/caffeineduck/goru=/cache/goru-source-x ') for r in ran))
             self.assertEqual(any(r.endswith('golangci-lint run ./...') for r in ran), canon_go, mode)   # canon/go itself
             self.assertEqual(any(r.endswith(f'-include-pkgs=frostline -include-errors-in-files=/ ./... @{self.G.ROOT}') for r in ran),
@@ -739,6 +739,7 @@ class Gate(unittest.TestCase):
         self.assertEqual((worker, pin), (b'worker', [hashlib.sha256(b'worker').hexdigest()]))
         self.assertEqual(build['FROSTLINE_GORU_TEST_BINARY'], env['FROSTLINE_TEST_GORU_PROBE'])
         self.assertIn('-race', args)
+        self.assertIn('-count=1', env['GOFLAGS'].split())
         self.assertEqual({a for a in args if a.startswith('./')}, {'./' + p.removeprefix('frostline/') for p in tests})
         self.assertEqual(set(args[args.index('-run') + 1][2:-2].split('|')), {name for names in tests.values() for name in names})
         self.assertIn('skips: 0 of ', self.said)
@@ -1215,6 +1216,41 @@ class RaceSelection(unittest.TestCase):
     def test_no_selection_or_a_folder_that_is_no_package_means_all(self):
         self.assertIsNone(self.chosen(''))
         self.assertIsNone(self.chosen('a gone'))
+
+
+class OneBuildForAllCheckouts(unittest.TestCase):
+    """The same commit in two folders is compiled once. Without -trimpath Go puts the folder into the key of every package (MEASURED 2026-12-23: the
+    second folder cost 123 CPU s and 492 MB, with it 1 s and 1 MB), and a machine with 80 worktrees kept 5 GB more an hour."""
+
+    def test_the_gates_environment_gives_two_folders_one_build(self):
+        gate = load('frostline_go_check_one_build', GATE)
+        kept = []
+        with tempfile.TemporaryDirectory(prefix='one-build-') as scratch:
+            env = dict(gate.go_env(gate.toolchain(gate.cache_dir(os.environ))), GOCACHE=f'{scratch}/cache')
+            for name in ('one', 'two'):
+                folder = Path(scratch, name)
+                (folder / 'low').mkdir(parents=True)
+                (folder / 'go.mod').write_text('module frostline\n\ngo 1.25\n')
+                (folder / 'low/low.go').write_text('package low\n\nfunc Low() int { return 1 }\n')
+                (folder / 'top.go').write_text('package top\n\nimport "frostline/low"\n\nfunc Top() int { return low.Low() }\n')
+                done = subprocess.run(['go', 'list', '-export', '-f', '{{.Export}}', './...'], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=300)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                kept.append(done.stdout.split())
+                for file in kept[-1]:
+                    self.assertNotIn(str(folder).encode(), Path(file).read_bytes())
+        self.assertEqual((len(kept[0]), kept[0]), (2, kept[1]))
+
+    def test_no_test_is_answered_from_gos_cache(self):
+        """with one build for all folders the test program is the same in each, so Go would say `ok (cached)` for a tree or a jail nobody tried"""
+        gate = load('frostline_go_check_no_cached_answer', GATE)
+        self.assertLess({'-trimpath', '-count=1'}, set(gate.go_env(Path('/go/bin'))['GOFLAGS'].split()))
+        script = (CI.parent / 'stack/tools/goru-worker/build.sh').read_text()
+        runs = [line.split() for line in script.splitlines() if re.search(r'\bgo test\b', line) and not line.lstrip().startswith('#')]
+        self.assertEqual(len(runs), 2)
+        for line in runs:
+            self.assertIn('-trimpath', line)
+            self.assertTrue('-count=1' in line or '-c' in line, line)
 
 
 class Planted(unittest.TestCase):

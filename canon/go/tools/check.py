@@ -167,9 +167,12 @@ def toolchain(cache):
 
 def go_env(go):
     """The environment every go command of the gate runs in: the pinned toolchain at bin folder `go`, this module's vendor folder, and
-    none of the caller's own Go settings."""
+    none of the caller's own Go settings. -trimpath keeps the checkout's folder out of what is compiled and out of the key Go keeps it under:
+    without it each worktree of a machine compiled and kept every package, the vendored ones too, for itself. -count=1 belongs to it: Go keeps
+    the answer of a passed test too, and now under one key for all folders. MEASURED 2026-12-23: a test that reads `../data.txt` through
+    another program was red in the second folder, and `go test` said `ok (cached)` there."""
     env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
-               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor', CGO_ENABLED='1')
+               GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor -trimpath -count=1', CGO_ENABLED='1')
     for key in ('GOROOT', 'GOOS', 'GOARCH'):
         env.pop(key, None)
     return env
@@ -599,7 +602,7 @@ def lint_modules(lint, cache, host, env):
             shutil.copy(folder / 'go.mod', modfile)
             shutil.copy(folder / 'go.sum', Path(tmp) / 'go.sum')
             run('go', 'mod', 'edit', f'-replace=github.com/caffeineduck/goru={source}', modfile, env=env)
-            goru_env = dict(env, GOFLAGS=f'-mod=mod -modfile={modfile}')
+            goru_env = dict(env, GOFLAGS=f'-mod=mod -modfile={modfile} -trimpath')
             run(lint, 'run', '-c', config, '--modules-download-mode=mod', './...', cwd=folder, env=goru_env)
             nilaway_step(install_nilaway(cache, host, env), folder, goru_env)
 
