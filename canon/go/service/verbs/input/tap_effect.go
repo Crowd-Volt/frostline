@@ -4,11 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"math"
-	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"frostline/domain/budget"
@@ -138,7 +135,7 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 	if !effect.ScreenChanged && before != nil && settled && is(effect.TreeChanged) {
 		effect.ScreenMayBeStale = true
 		effect.Note = "Screen may be stale. The tree changed while the screen showed no change."
-		effect.Check = "frostline logs --run " + shellWord(device.Run) + " --native --grep 'frostline-host-request throttled'"
+		effect.Check = "frostline logs --run " + observe.ShellQuote(device.Run) + " --native --grep 'frostline-host-request throttled'"
 	}
 	unchanged := !effect.ScreenChanged && !is(effect.TreeChanged)
 	if unchanged && effect.TargetAnimating {
@@ -315,14 +312,4 @@ func activitySamples(seen []tapservice.Seen, now model.MonotonicNS) []service.Ac
 		out = append(out, service.ActivitySample{Ago: time.Duration(max(now-s.At, 0)), Read: observe.ActivityOf(s.Activity)})
 	}
 	return out
-}
-
-var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
-
-// shellWord quotes a word for a shell as Python's shlex.quote does.
-func shellWord(word string) string {
-	if word != "" && plainShellWord.MatchString(word) {
-		return word
-	}
-	return fmt.Sprintf("'%s'", strings.ReplaceAll(word, "'", `'"'"'`))
 }

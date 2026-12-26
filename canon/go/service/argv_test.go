@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -217,6 +218,65 @@ func TestOptionShapedMultiValuesAreRefused(t *testing.T) {
 		if _, err := CanonicalArgv(cat, c.verb, args); err != nil {
 			t.Errorf("%s %s: %v", c.verb, c.args, err)
 		}
+	}
+}
+
+// A label that starts with "-" is refused where it stands alone, and the refusal names a call that finds it: one that the encoder takes.
+func TestARefusedLabelNamesTheCallThatFindsIt(t *testing.T) {
+	cat := catalog(t)
+	for _, c := range []struct{ verb, args, says, instead, argv string }{
+		{"tap", `{"x":"-Loading"}`, `; give it as text: --text=-Loading`, `{"text":"-Loading"}`, "--text=-Loading"},
+		{"wait", `{"label":"-- Loading","gone":true}`, `; leave the dash out and let it be part of a longer label: Loading --contains`,
+			`{"label":"Loading","gone":true,"contains":true}`, "--gone --contains Loading"},
+		{"wait", `{"label":"--","gone":true}`, `could be read as an option`, "", ""},
+		{"gesture", `{"kind":"drag","values":["-a","1"]}`, `could be read as an option`, "", ""},
+	} {
+		var args, instead schema.RawArgs
+		if err := json.Unmarshal([]byte(c.args), &args); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := CanonicalArgv(cat, c.verb, args); !errors.Is(err, ErrUnencodable) || !strings.HasSuffix(err.Error(), c.says) {
+			t.Errorf("%s %s: %v", c.verb, c.args, err)
+		}
+		if c.instead == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(c.instead), &instead); err != nil {
+			t.Fatal(err)
+		}
+		if argv, err := CanonicalArgv(cat, c.verb, instead); err != nil || strings.Join(argv, " ") != c.argv {
+			t.Errorf("%s %s: %q %v", c.verb, c.instead, argv, err)
+		}
+	}
+}
+
+// The named call is meant to be pasted: a shell hands on exactly the label that was refused.
+func TestTheCallThatARefusalNamesIsOneWordInAShell(t *testing.T) {
+	cat := catalog(t)
+	ran := filepath.Join(t.TempDir(), "ran")
+	for _, label := range []string{"-Loading", "-5 °C", "- 5", "-$5 off", "-$HOME", "-`touch " + ran + "`", "-$(touch " + ran + ")", `-a\b`, `-say "hi"`, "-it's", "-50% !",
+		"-日本", "-\u00a0x", "-👍🏽 ok", "- - a", "-@e2", "-x; touch " + ran, "-line\nbreak", "-\x1b[2Jx"} {
+		for verb, key := range map[string]string{"tap": "x", "wait": "label"} {
+			_, err := CanonicalArgv(cat, verb, schema.RawArgs{key: mustQuote(label)})
+			if !errors.Is(err, ErrUnencodable) {
+				t.Fatalf("%s %q: %v", verb, label, err)
+			}
+			_, says, named := strings.Cut(err.Error(), map[string]string{"tap": "; give it as text: ", "wait": "part of a longer label: "}[verb])
+			if control := strings.ContainsAny(label, "\n\x1b"); control == named {
+				t.Errorf("%s %q: %v", verb, label, err)
+				continue
+			} else if control {
+				continue
+			}
+			want := map[string]string{"tap": "--text=" + label, "wait": strings.TrimLeft(label, "- ") + "\x00--contains"}[verb] + "\x00"
+			got, err := exec.CommandContext(t.Context(), "bash", "-c", `printf '%s\0' `+says).Output() //nolint:gosec // the sentence under test
+			if err != nil || string(got) != want {
+				t.Errorf("%s %q: %s gives the shell %q (%v)", verb, label, says, got, err)
+			}
+		}
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("a label was run as a command")
 	}
 }
 

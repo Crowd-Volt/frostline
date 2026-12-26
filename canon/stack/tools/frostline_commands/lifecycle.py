@@ -287,6 +287,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         text=True,
         env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
     )
+    waited = round(host.time.time() - t, 1)
     try:
         r: dict = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -294,6 +295,8 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     w: dict = {
         "ok": bool(r.get("ok")),
         "message": r.get("message"),
+        # until the launch had answered; first_frame_s begins later, with the launch step's own program
+        "waited_s": waited,
         "first_frame_s": (r.get("boot") or {}).get("first_frame"),
         "run": r.get("run"),
     }
@@ -1208,6 +1211,7 @@ def _cmd_test(
             return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name))
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
+    host.variant_refused(a.variant)  # before the products are copied
     try:
         recipe = json.loads((host.CANON / "core.json").read_text())
         pick = (recipe.get("additions_xct") or {}).get("path")

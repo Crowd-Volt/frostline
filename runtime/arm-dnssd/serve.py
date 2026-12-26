@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Root-run finite nonroot POSIX daemon; a listening socket grants no DNS/URLSession credit."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -97,9 +98,11 @@ def check_preallocated_out(path, expected, *, empty=True, finished=False):
             assert s.st_mode == 0o100600 and s.st_uid == os.getuid() and s.st_nlink == 1, 'daemon output file type, ownership, mode or alias changed'
 
 
-def dns_input():
-    path = Path('/etc/resolv.conf')
-    data = path.read_bytes()
+def dns_input(path=Path('/etc/resolv.conf')):
+    try:
+        data = path.read_bytes()
+    except OSError as error:   # a machine without one: the daemon runs without DNS servers, and the device has no internet names
+        return {'path': str(path), 'missing': errno.errorcode.get(error.errno, 'unread'), 'edited': False}
     assert len(data) <= 65536
     return {'path': str(path), 'resolved_path': str(path.resolve()), 'sha256': hashlib.sha256(data).hexdigest(),
             'bytes': len(data), 'edited': False}

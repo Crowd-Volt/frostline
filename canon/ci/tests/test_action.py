@@ -789,7 +789,7 @@ new AsyncFunction('require', 'context', 'github', fs.readFileSync(process.argv[2
                 self.assertTrue(links.startswith('[▶ Recording of x'), links)
                 self.assertIn('](https://example.test/v) · [Run](https://github.example/o/r/actions/runs/7)', links)
                 label = links[len('[▶ Recording of '):links.index('](https://example.test/v)')]
-                bare = re.sub(r'\\[!-/:-?\[-`{-~]', '', label.replace('@&#8203;', ''))   # every mark escaped, every @ broken
+                bare = re.sub(r'\\[!-/:-?\[-`{-~]', '', re.sub('@?&#8203;', '', label))   # every mark escaped, every @ broken
                 self.assertIsNone(re.search(r'[!-/:-@\[-`{-~]', bare), label)
                 self.assertNotIn('@octocat', links)
         self.assertTrue(self.comment(FL_RECORDING_URL='https://example.test/v').rstrip().splitlines()[-1].startswith('[▶ Recording](https://example.test/v)'))
@@ -821,14 +821,22 @@ new AsyncFunction('require', 'context', 'github', fs.readFileSync(process.argv[2
         self.assertIn('### ❌ iOS tests failed\n\n_Summary truncated', crossing)
 
     def test_the_comment_escapes_as_the_summary_does(self):
-        for value in self.FILE_NAMES + (self.HOSTILE, 'a\nb\rc\td', '<b>&amp;</b> *x* _y_ ~z~ #1 | ! " $ % \' + , - . / : ; = ? \\ ^ { }', 'plain name'):
+        for value in self.FILE_NAMES + (self.HOSTILE, 'a\nb\rc\td', '<b>&amp;</b> *x* _y_ ~z~ #1 | ! " $ % \' + , - . / : ; = ? \\ ^ { }', 'plain name', 'gh-1 GH-2 GH-x #3 \\#4 $5 $$x$$ \\$6 a@b#7'):
             with self.subTest(value=value):
                 self.assertEqual(self.md_text_js(value), self.md_text_sh(value))
 
     # a line break or tab in a name folds to a space
     def test_md_text_folds_line_breaks_and_tabs(self):
         self.assertEqual(self.md_text_sh('a\nb\r\nc\td'), 'a b  c d')
-        self.assertEqual(self.md_text_sh('# x\n| y'), '\\# x \\| y')
+        self.assertEqual(self.md_text_sh('# x\n| y'), '\\#&#8203; x \\| y')
+
+    # MEASURED 2026-12-23 with GitHub's own renderer: a backslash or an entity stops none of these, a zero-width space all
+    def test_words_that_github_reads_through_a_backslash_are_broken(self):
+        for typed, shown in (('iPhone 17 #2', 'iPhone 17 \\#&#8203;2'), ('o/r#1', 'o\\/r\\#&#8203;1'), ('GH-1, gh-22', 'GH\\-&#8203;1\\, gh\\-&#8203;22'),
+                             ('from $5 to $6', 'from &#8203;\\$&#8203;5 to &#8203;\\$&#8203;6'), ('\\$x$', '\\\\&#8203;\\$&#8203;x&#8203;\\$&#8203;'),
+                             ('GH-x', 'GH\\-x')):
+            with self.subTest(typed):
+                self.assertEqual(self.md_text_sh(typed), shown)
 
     # a second use of the action in one job never shows the first one's summary or refusal
     def test_preflight_clears_the_last_summary_and_refusal(self):

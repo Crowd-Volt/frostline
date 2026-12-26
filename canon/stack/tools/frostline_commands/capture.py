@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,29 @@ def _complete_failed_take(
     summary = {"frames": 0, "kept": 0, "failure": failure, **details}
     (out / "summary.json").write_text(json.dumps(redact(summary), indent=1))
     REC.complete_identity(out)
+
+
+def _ended_at_start(said: str, code: int) -> tuple[str, str, dict[str, str]]:
+    """Why a detached recorder ended at its start: class, words and next step, from what it printed (SAID, the take's recorder.json)
+    and its exit CODE. Its own answer is a JSON line; its start check and the interpreter print a plain one."""
+    from frostline_errors import ERROR_CLASSES
+
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    for line in reversed(lines):
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(answer, dict) and answer.get("message"):
+            kind, following = answer.get("error"), answer.get("next")
+            return (
+                kind if kind in ERROR_CLASSES else "capture-start",
+                str(answer["message"]),
+                {"next": following} if isinstance(following, str) else {},
+            )
+    how = f"signal {-code}" if code < 0 else f"exit {code}"
+    words = lines[-1][-300:] if lines else "it printed nothing"
+    return "capture-start", f"the recorder ended at its start ({how}): {words}", {}
 
 
 def record(
@@ -281,6 +305,13 @@ def _record(
         argv = [*cli, *entry, "_record-capture", "run", "--argv", json.dumps(words)]
         import frostline_guard as G
 
+        if lost := G.lost_groups():  # the recorder would refuse itself (worker_problem)
+            raise host.Fail(
+                "permission",
+                "the recorder cannot start: your account was taken out of a group while Frostline's service ran, and the service "
+                f"still holds it (group {', '.join(map(str, lost))})",
+                next="systemctl --user restart frostline-core   (your devices stay up), then record again",
+            )
         worker_env = G.worker_env(  # a worker of its own: dumpable, holding only its take (frostline_guard)
             "record",
             dict(
@@ -323,20 +354,23 @@ def _record(
             ):
                 break
             time.sleep(0.05)
+        # it ended already: a short take is whole (exit 0), else the reason is in what it printed and nowhere else
+        if code := p.poll():
+            said = (out / "recorder.json").read_text(errors="replace")
+            kind, message, extra = _ended_at_start(said, code)
+            raise host.Fail(kind, message, **extra)
         if crop and not (out / "capture-ready").exists():
             raise host.Fail(
                 "capture-start",
                 "region recorder did not become ready; stop this take to collect any evidence",
             )
         return {
-            "ok": p.poll() is None,
+            "ok": True,
             "pid": p.pid,
             "out": str(out),
-            "stop": f"frostline record --stop {out}",
-            "status": f"frostline record --status {out}   (frames written, last present age; also {out}/live.json)",
-            "error": None
-            if p.poll() is None
-            else (out / "recorder.json").read_text()[-300:],
+            "stop": f"frostline record --stop {shlex.quote(str(out))}",
+            "status": f"frostline record --status {shlex.quote(str(out))}   (frames written, last present age; also {out}/live.json)",
+            "error": None,
         }
     try:
         with (out / "recorder.pid").open("x") as pid_file:
