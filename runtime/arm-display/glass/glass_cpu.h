@@ -57,6 +57,9 @@ typedef struct {
     /* lab 2 t128: the group's own shadow inputs (glassBackground inputSDRShadowOpacity, inputShadowRadius; glass_hint.m "P"). 0 = not
      * known: fg_tuning shadow_opacity and a 24 pt radius (the values every UIKit and SwiftUI glass reported on 26.5, MEASURED t128). */
     float pm_shadow, pm_shadow_r;
+    /* the blur's own ramp (glassBackground inputBlurOpacity0/1 at inputBlurDistance0/1, points, negative inside) and the px per point of the
+     * backdrop Core Animation captures for this glass on the real screen (the layer's scale x 3); 0 = not known: fg_render's own values */
+    float pm_bo0, pm_bo1, pm_bd0, pm_bd1, pm_cell;
     /* glass-3: the inner lens, glassBackground inputInnerRefractionAmount and inputInnerRefractionHeight (points, glass_hint.m "P").
      * 0 = not known: -0.8 h over 0.25 h (the values UIKit glass reports: Backyard Birds' tab bar, h 62, -49.6 over 15.5). */
     float pm_in_amt, pm_in_h;
@@ -69,7 +72,7 @@ typedef struct {
 } fg_shape;
 
 typedef struct {
-    float blur_sigma_pt;   /* effective backdrop blur sigma, points */
+    float blur_k;          /* the blur's radius for a BlurRadius of 1 (glass_cpu.c fg_blur_level) */
     float inner_scale;     /* multiplies the inner lens displacement (the material's InnerRefractionAmount; 1 = as the app gives it) */
     float outer_scale;     /* multiplies the outer lens displacement 0.2h*0.3 */
     float rim_intensity;   /* specular lobe peak (additive, SDR) */
@@ -87,7 +90,6 @@ typedef struct {
      * (SDR 0.08) A 0.067 and the medium-detent sheet (SDR 0.24, ParityProbe sheets-01-open: 4.4 % at 1.3 pt, 2.9 % at 8 pt beside it,
      * 5.9 % below) A 0.094, both sigma 16 pt, 8 pt down: gain 0.146, pow 0.308 (INFERRED in between and beyond) */
     float shadow_pow;
-    float sharp_band_pt;   /* blur-opacity ramp: last N pt inside the edge use 50/50 sharp/blur */
     float bgra;       /* >= 0.5: the destination is BGRA (DisplayHost's SW surfaces, MEASURED phase L); applied by glass_ca.c */
     /* phase L cost: panels (short side > h) shade their interior from a face grid (half resolution) beyond half_band_pt inside the
      * edge; the rim band stays at full resolution */
@@ -98,7 +100,6 @@ typedef struct {
     float morph_match, devout_on, smooth_lattice;   /* glass_ca.c: morph/moving-panel hint matches, device-space draw of unlifted outputs */
     /* lab 2 glass phase N: ONE material model for every glass (glass_cpu.c fg_material). Global model parameters, fit jointly to the
      * iOS 26.5 sim parity probe ground truth (v1 + v2, light + dark); nothing here is per app, per class or per capture.
-     *  pm_sig0 + pm_sigk x BlurRadius: the backdrop blur sigma, points.
      *  ad_*: the luma adaptation UIKit/SwiftUI apply to the face inputs from the backdrop layer's currentLuma (spec 3.3; on Linux that
      *  feedback does not reach the app, so the app reports its unadapted inputs and the adaptation is applied here from the measured
      *  backdrop luma La = min(L, ad_lmax), ad_lmax_l for the light-range face) as an envelope: the app's own value stands unless the adapted level is beyond it.
@@ -107,7 +108,7 @@ typedef struct {
      *  fill alpha = max(fill alpha, ad_lf0 + ad_fl La). A fill-less face (alpha 0: .clear, the bar material) keeps no fill.
      *  ad_rel / ad_rel_l (0..1) move each base level (ad_w0, ad_f0 / ad_lb0, ad_lf0) toward the app's own input value (1 = relative).
      *  pm_mk: mix of the group's SDF-layer matrix M over the face (0 = the face alone). */
-    float pm_sig0, pm_sigk, ad_lmax, ad_w, ad_span, ad_f, ad_bl, ad_fl, pm_mk, ad_w0, ad_f0, ad_lb0, ad_lf0, ad_lmax_l, ad_rel, ad_rel_l;
+    float ad_lmax, ad_w, ad_span, ad_f, ad_bl, ad_fl, pm_mk, ad_w0, ad_f0, ad_lb0, ad_lf0, ad_lmax_l, ad_rel, ad_rel_l;
     /* lab 2 t125: the light-range adaptation applies to materials whose white is at least ad_lwmin (the regular light glass it was fit
      * on: white 0.97-1.03). The keyboard's material (black 0.45, white 0.9, fill 0.91,0.93,0.98 at 0.3) is outside that range: adapted,
      * its fill alpha went 0.3 -> 0.73 and the keyboard drew (233,237,245) where Apple's is (226,228,232) (MEASURED Ice Cubes, t123/t125);
@@ -122,10 +123,10 @@ typedef struct {
      * "adlbmin". */
     float tone_mode, ad_lbmin;
     float pm_chan;   /* levels: 0 = on the luma with the chroma following (spec 3.3), 1 = per channel; blended */
-    /* the light-range face's own chan / mk / blur scale (the dark-range face uses pm_chan / pm_mk / pm_sigk) */
-    float pm_chan_l, pm_mk_l, pm_sigk_l;
-    /* the neutral-range face (neither: black <= 0.4 and white >= 0.75, e.g. SwiftUI .clear) has its own chan / blur scale */
-    float pm_chan_n, pm_sigk_n;
+    /* the light-range face's own chan / mk (the dark-range face uses pm_chan / pm_mk) */
+    float pm_chan_l, pm_mk_l;
+    /* the neutral-range face (neither: black <= 0.4 and white >= 0.75, e.g. SwiftUI .clear) has its own chan */
+    float pm_chan_n;
     /* lab 2 t138: QuartzCore's gaussianBlur filter (a CABackdropLayer's blur, e.g. the selected tab pill: gaussianBlur 2 + its colour
      * matrix) is drawn here (fg_gauss_rect) instead of by CA's software blur, whose output spreads colour ~20 pt past an edge as a flat
      * cast (MEASURED, an RN app home pill over a purple poster: right half R-G 6, Apple 1). gauss_self < 0.5 hands it back to CA;

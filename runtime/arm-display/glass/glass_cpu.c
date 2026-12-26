@@ -2,7 +2,8 @@
  *
  * Per shape group, per frame:
  *  1 capture   region = union bbox grown by m = 0.2h, clipped; sharp copy + 2x2 box downsample (0.5 px/pt)
- *  2 blur      3-pass running-sum box blur on the downsample (float32x4 per pixel; NEON on arm64)
+ *  2 blur      Core Animation's own: the downsample halved level by level, each pixel read between two levels, wider in the middle of the
+ *              shape than at its edge (fg_blur_levels); float32x4 per pixel, NEON on arm64
  *  3 lens      SDF (capsule union) + outward normal tables cached per geometry; inner refraction (a circular bezel over the
  *              material's InnerRefractionHeight, inward by its InnerRefractionAmount), outer refraction over 0.125h; bilinear
  *              sampling of blurred / sharp backdrop
@@ -33,7 +34,7 @@ static double fg_ms(void) {
 void fg_default_tuning(fg_tuning *t) {
     /* Geometry (lens, rim, shadow): calibrated in phase B (lab 2, 2026-11-04) against the iOS 26.5 references; generic per shape.
      * Shadow stays at the MEASURED inputSDRShadowOpacity (0.08). */
-    t->blur_sigma_pt = 0.f;    /* unused since phase N (the blur comes from the material's BlurRadius, pm_sig0/pm_sigk) */
+    t->blur_k = 1.6f;          /* READ in QuartzCore 23F77, see fg_blur_level */
     t->inner_scale = 1.f;      /* glass-3: the material's own InnerRefractionAmount (see fg_geometry) */
     t->outer_scale = 0.5f;     /* x (0.2h * 0.3) */
     t->rim_intensity = 0.20f;
@@ -41,7 +42,6 @@ void fg_default_tuning(fg_tuning *t) {
     t->rim_color_mix = 0.60f;
     t->shadow_opacity = 0.08f;
     t->shadow_model = 1.f; t->shadow_gain = 0.146f; t->shadow_pow = 0.308f; t->shadow_sigk = 0.667f; t->shadow_off_pt = 8.f;   /* lab 2 t128 (glass_cpu.h) */
-    t->sharp_band_pt = 2.0f;   /* blur-opacity ramp: last 2 pt inside the edge mix 50/50 sharp/blurred */
     t->bgra = 1.f; t->half_res = 1.f; t->half_band_pt = 6.f;
     t->tint_on = 1.f; t->smooth_on = 1.f; t->smooth_scale = 1.f;
     t->morph_match = 1.f; t->devout_on = 1.f; t->smooth_lattice = 1.f;
@@ -51,7 +51,6 @@ void fg_default_tuning(fg_tuning *t) {
     /* Fit (Nelder-Mead, offline on 55 DisplayHost backdrop dumps vs the sim, median |diff| inside the glass; light 27 elements 14.0 -> 8.7,
      * dark 28 elements 14.1 -> 10.1 against the phase M renderer on the same dumps). Dark-range face: relative adaptation (0.87 of the
      * way to the app's own level), the light-range face: a cap on black and a floor on the fill alpha. */
-    t->pm_sig0 = 0.f; t->pm_sigk = 2.754f; t->pm_sigk_l = 4.124f; t->pm_sigk_n = 3.f;
     t->gauss_self = 1.f; t->gauss_k = 1.f;
     t->pm_chan = 0.016f; t->pm_chan_l = 0.725f; t->pm_chan_n = 1.f; t->pm_mk = 0.f; t->pm_mk_l = 0.f;
     t->ad_lmax = 0.411f; t->ad_rel = 0.8665f; t->ad_w0 = 0.517f; t->ad_w = 1.212f; t->ad_span = 0.591f; t->ad_f0 = 0.272f; t->ad_f = 0.771f;
@@ -301,7 +300,7 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
     int ioff = (int)lrintf(off);
     if (s->smooth > 0.5f && s->n > 1 && t->smooth_lattice >= 0.5f) {
         /* lab 2 glass phase M (morph cost): a smooth union is smooth, so it is evaluated exactly on the even lattice and wherever
-         * |S| < 3 px (the AA edge, rim and sharp band), and interpolated (S and the normal, bilinear) elsewhere */
+         * |S| < 3 px (the AA edge and the rim), and interpolated (S and the normal, bilinear) elsewhere */
         for (int y = 0; y < rh; y += 2)
             for (int x = 0; x < rw; x += 2) {
                 size_t i = (size_t)y * rw + x;
@@ -397,9 +396,9 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
             }
             g->d[i] = d; g->a[i] = al; g->rim[i] = rim; g->ring[i] = ring; g->shadow[i] = shadow;
             /* phase L pixel class (the fast panel path): 0 untouched (outside, no refraction or shadow), 1 interior (face grid
-             * at the pixel), 2 lens band (face grid at the refracted position), 3 rim / sharp band / AA edge and 4 outside with
+             * at the pixel), 2 lens band (face grid at the refracted position), 3 rim / AA edge and 4 outside with
              * refraction (full path), 5 outside with the shadow only */
-            if (S < 0.5f) g->cls[i] = (S <= -t->sharp_band_pt && rim == 0.f && ring == 0.f && al >= 1.f) ? (d != 0.f ? 2 : 1) : 3;
+            if (S < 0.5f) g->cls[i] = (rim == 0.f && ring == 0.f && al >= 1.f) ? (d != 0.f ? 2 : 1) : 3;
             else g->cls[i] = d > 0.f ? 4 : (shadow != 1.f ? 5 : 0);   /* 5: outside, the shadow only */
         }
     return g;
@@ -468,6 +467,91 @@ static inline void fg_bilinear(const float *img, int w, int h, float u, float v,
         out[k] = t * (1 - fy) + bt * fy;
     }
 #endif
+}
+
+/* ---- the blur under a glass ----
+ * READ in QuartzCore 23F77 (GlassBackgroundFilter::render +0xccc24, compute_variable_blur_parameters +0x5de6c, and the glass_background and
+ * variable_blur_downsample functions of its Metal library). It is not one Gaussian: the captured backdrop is halved again and again, every
+ * level by the same 13 taps, and a pixel reads between two levels:
+ *     radius = 1.6 x BlurRadius x (px per point of the capture) x opacity,   level = log2(radius < 2 ? 1 + radius / 2 : radius)
+ * The opacity goes in a straight line from BlurOpacity0 at BlurDistance0 (half the shape's height inside, 1) to BlurOpacity1 at BlurDistance1
+ * (1 pt inside the edge, 0.5), so a panel is about twice as soft in its middle as along its edge.
+ * MEASURED on the Mac's pictures of a permission alert and of a menu in two apps, 3x, over the same page without the panel, with a
+ * free colour matrix: this rule leaves 1.0 and 0.26 of 255, the best single Gaussian 1.16 and 0.28, the 4.124 x BlurRadius used here until
+ * now 3.9 and 0.63. */
+#define FG_LEVELS 7
+#define FG_TAP_0 0.10546875f          /* the texel itself; 1 and 2 texels along an axis; 1 along both (the library's half floats) */
+#define FG_TAP_1 0.0902099609375f
+#define FG_TAP_2 0.05633544921875f
+#define FG_TAP_11 0.0770874023437500f
+#define FG_TAPS_VAR (8.f * FG_TAP_2 + 4.f * FG_TAP_11 + 2.f * FG_TAP_1)
+static float *fg_mip[FG_LEVELS]; static int fg_mip_w[FG_LEVELS], fg_mip_h[FG_LEVELS];
+static float *fg_mip_mem, *fg_wide; static size_t fg_mip_cap, fg_wide_cap;
+
+/* the variance along an axis of what a read of level i holds, in texels of level 0: that one's own average, the halvings and the bilinear read */
+static float fg_level_var(int i) {
+    float q = (float)(1 << (2 * i));
+    return 1.f / 12.f + (q - 1.f) / 3.f * (0.25f + 4.f * FG_TAPS_VAR) + q / 6.f;
+}
+/* the level a pixel reads. radius: BlurRadius x opacity x blur_k, in pixels; cell: texels a pixel of Core Animation's capture; own: of ours.
+ * Where the two differ (its capture is a quarter or half of 3 px a point, ours half of the picture that is drawn) the level of the same
+ * width is taken, so a glass is as soft in a 1x frame as in a 3x picture. */
+static float fg_blur_level(float radius, float cell, float own) {
+    float r = radius * cell, l = log2f(r < 2.f ? 1.f + r * 0.5f : r);
+    if (!(l > 0.f)) l = 0.f;
+    if (l > FG_LEVELS - 1) l = FG_LEVELS - 1;
+    if (fabsf(cell - own) < 1e-3f * own) return l;
+    int i = l < FG_LEVELS - 2 ? (int)l : FG_LEVELS - 2;
+    float v0 = fg_level_var(i), v = (v0 + (fg_level_var(i + 1) - v0) * (l - i)) * (own * own) / (cell * cell);
+    for (i = 0; i < FG_LEVELS - 2 && v > fg_level_var(i + 1);) i++;
+    v0 = fg_level_var(i); l = (v - v0) / (fg_level_var(i + 1) - v0);
+    return i + (l < 0.f ? 0.f : l > 1.f ? 1.f : l);
+}
+/* one level from the one before: 2x2 average into tmp, then the 13 taps (texels of the new level; the edge repeats) */
+static void fg_halve(const float *src, int w, int h, float *dst, float *tmp, int dw, int dh) {
+    for (int y = 0; y < dh; y++) {
+        const float *a = src + (size_t)(2 * y) * w * 4, *b = 2 * y + 1 < h ? a + (size_t)w * 4 : a; float *o = tmp + (size_t)y * dw * 4;
+        for (int x = 0; x < dw; x++) {
+            int p = 8 * x, q = 2 * x + 1 < w ? p + 4 : p;
+            for (int c = 0; c < 4; c++) o[4 * x + c] = 0.25f * (a[p + c] + a[q + c] + b[p + c] + b[q + c]);
+        }
+    }
+    for (int y = 0; y < dh; y++) {
+        const float *r[5]; float *o = dst + (size_t)y * dw * 4;
+        for (int k = -2; k <= 2; k++) { int yy = y + k < 0 ? 0 : y + k > dh - 1 ? dh - 1 : y + k; r[k + 2] = tmp + (size_t)yy * dw * 4; }
+        for (int x = 0; x < dw; x++) {
+            int m2 = 4 * (x > 1 ? x - 2 : 0), m1 = 4 * (x > 0 ? x - 1 : 0), p1 = 4 * (x + 1 < dw ? x + 1 : dw - 1), p2 = 4 * (x + 2 < dw ? x + 2 : dw - 1), i = 4 * x;
+            for (int c = 0; c < 4; c++)
+                o[i + c] = FG_TAP_0 * r[2][i + c] + FG_TAP_1 * (r[2][m1 + c] + r[2][p1 + c] + r[1][i + c] + r[3][i + c]) +
+                           FG_TAP_2 * (r[2][m2 + c] + r[2][p2 + c] + r[0][i + c] + r[4][i + c]) +
+                           FG_TAP_11 * (r[1][m1 + c] + r[1][p1 + c] + r[3][m1 + c] + r[3][p1 + c]);
+        }
+    }
+}
+/* levels 0 .. n of the downsample; the memory is kept */
+static int fg_blur_levels(float *small, int w, int h, int n) {
+    size_t need = 0; int lw = w, lh = h;
+    for (int i = 1; i <= n; i++) { lw = (lw + 1) / 2; lh = (lh + 1) / 2; need += (size_t)lw * lh * 4; }
+    size_t first = (size_t)((w + 1) / 2) * ((h + 1) / 2) * 4;   /* the averages, before the taps */
+    if (need + first > fg_mip_cap) { free(fg_mip_mem); fg_mip_mem = malloc((need + first) * sizeof(float)); fg_mip_cap = fg_mip_mem ? need + first : 0; }
+    if (need && !fg_mip_cap) return 0;
+    fg_mip[0] = small; fg_mip_w[0] = w; fg_mip_h[0] = h;
+    float *at = fg_mip_mem ? fg_mip_mem + first : NULL;
+    for (int i = 1; i <= n; i++) {
+        fg_mip_w[i] = (fg_mip_w[i - 1] + 1) / 2; fg_mip_h[i] = (fg_mip_h[i - 1] + 1) / 2; fg_mip[i] = at;
+        fg_halve(fg_mip[i - 1], fg_mip_w[i - 1], fg_mip_h[i - 1], at, fg_mip_mem, fg_mip_w[i], fg_mip_h[i]);
+        at += (size_t)fg_mip_w[i] * fg_mip_h[i] * 4;
+    }
+    return 1;
+}
+/* what level l holds at (u, v), a place on grid `from` (0 the downsample, 1 half of it) in texels, their centres at .5 */
+static inline void fg_level_read(float l, int from, float u, float v, float out[4]) {
+    int i = (int)l; float f = l - i, k = 1.f / (float)(1 << (i - from));
+    fg_bilinear(fg_mip[i], fg_mip_w[i], fg_mip_h[i], u * k - 0.5f, v * k - 0.5f, out);
+    if (f <= 0.f) return;
+    float b[4]; k *= 0.5f;
+    fg_bilinear(fg_mip[i + 1], fg_mip_w[i + 1], fg_mip_h[i + 1], u * k - 0.5f, v * k - 0.5f, b);
+    for (int c = 0; c < 4; c++) out[c] += (b[c] - out[c]) * f;
 }
 
 /* phase L: bilinear tap of an 8-bit region (ri/bi channel order) as floats in RGB order, 0..1 */
@@ -562,7 +646,7 @@ static inline void fg_put(uint8_t *p, const float *o, int ri, int bi) {
 
 /* scratch buffers (single render thread) */
 static uint8_t *fg_snap; static size_t fg_snap_cap;
-static float *fg_quart, *fg_face_g, *fg_vrow, *fg_hfx; static int *fg_hx0; static size_t fg_quart_cap, fg_face_cap, fg_vrow_cap, fg_hx_cap;
+static float *fg_face_g, *fg_vrow, *fg_hfx; static int *fg_hx0; static size_t fg_face_cap, fg_vrow_cap, fg_hx_cap;
 static float *fg_sharp, *fg_small, *fg_tmp;
 static size_t fg_sharp_cap, fg_small_cap;
 fg_xray *fg_xray_req;   /* SHOWCASE-1 x-ray, see glass_cpu.h; NULL in ordinary frames */
@@ -646,9 +730,10 @@ static void fg_scale_inputs(const fg_shape *s, const fg_tuning *t, float k, fg_s
     so->capx *= k; so->capy *= k; so->capw *= k; so->caph *= k;
     so->hh *= k; so->smooth *= k; so->pm_in_amt *= k; so->pm_in_h *= k;
     if (so->pm_blur > 0) so->pm_blur *= k;
+    so->pm_bd0 *= k; so->pm_bd1 *= k;
     so->pm_shadow_r = (s->pm_shadow_r > 0 ? s->pm_shadow_r : 24.f) * k;
     for (int j = 0; j < 2; j++) { so->lights[j].height *= k; so->lights[j].height_offset *= k; }
-    to->rim_band_pt *= k; to->sharp_band_pt *= k; to->half_band_pt *= k; to->shadow_off_pt *= k; to->pm_sig0 *= k;
+    to->rim_band_pt *= k; to->half_band_pt *= k; to->shadow_off_pt *= k;
 }
 /* parityfix-B r15 (see fg_shape.cap): the region-local pixel range of the group's backdrop rect, the shapes' union included. Backdrop
  * taps and the blur's source read inside it; the pixels the glass leaves to the backdrop (the lens's outer ring, the shadow) are
@@ -818,41 +903,12 @@ luma_done:;
         if (!have_small) fg_down_u8(fg_snap, (ptrdiff_t)rw * 4, rw, rh, ri, bi, fg_small, sw, sh);
         t1 = fg_ms();
     }
-    /* 2 blur on the 0.5 px/pt image. lab 2 glass phase N: sigma from the material's own BlurRadius (one global scale). glass-3: the
-     * inner lens is the material's full amount at any RefractionOpacity above 0 (MEASURED Birds, 0.3: blending the lens in at 0.3 / 0.6 /
-     * 0.8 / 1 mismatches 10.1 / 8.0 / 3.8 / 3.4 % of the band); 0 (.clear, INFERRED as in phase N) has none */
     float br = s->pm ? s->pm_blur : 0.027f * s->hh, refr = s->pm ? s->pm_refr : 0.3f;
     float b_in = s->pm ? s->pm_black : s->style == 1 ? 0.85f : 0.10f, w_in = s->pm ? s->pm_white : s->style == 1 ? 1.03f : 0.45f;
     int range = w_in < 0.75f ? 0 : b_in > 0.4f ? 1 : 2;   /* the face's range (see fg_material): 0 dark, 1 light, 2 neutral */
-    float sigma = t->pm_sig0 + (range == 1 ? t->pm_sigk_l : range == 2 ? t->pm_sigk_n : t->pm_sigk) * br; if (sigma < 0.5f) sigma = 0.5f;
+    /* glass-3: the inner lens is the material's full amount at any RefractionOpacity above 0 (MEASURED Birds, 0.3: blending the lens in at
+     * 0.3 / 0.6 / 0.8 / 1 mismatches 10.1 / 8.0 / 3.8 / 3.4 % of the band); 0 (.clear, INFERRED as in phase N) has none */
     fg_tuning trf = *t; if (!(refr > 0.f)) trf.inner_scale = 0.f; t = &trf;
-    /* phase L cost: large panels shade from a face grid (fast path); a wide blur (>= 10 px on the 0.5 grid) runs on the
-     * 0.25 px/pt grid */
-    const float *G = fg_small; int gw = sw, gh = sh; float gs = 0.5f;
-    if (fast && sigma * 0.5f >= 5.f) {   /* lab 2 glass phase N: >= 10 pt (was 12; the BlurRadius blur of a 4-radius sheet is 11 pt: 1.6 -> 2.3 ms) */
-        int qw = (sw + 1) / 2, qh = (sh + 1) / 2; size_t nq = (size_t)qw * qh * 4;
-        if (nq > fg_quart_cap) { free(fg_quart); fg_quart = malloc(nq * sizeof(float)); fg_quart_cap = fg_quart ? nq : 0; }
-        if (fg_quart_cap) {
-            for (int y = 0; y < qh; y++) for (int x = 0; x < qw; x++) {
-                float acc[4] = {0, 0, 0, 0}; int k = 0;
-                for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-                    int xx = 2 * x + i, yy = 2 * y + j; if (xx >= sw || yy >= sh) continue;
-                    const float *p = fg_small + ((size_t)yy * sw + xx) * 4; for (int q = 0; q < 4; q++) acc[q] += p[q]; k++;
-                }
-                float *o = fg_quart + ((size_t)y * qw + x) * 4; for (int q = 0; q < 4; q++) o[q] = acc[q] / k;
-            }
-            fg_blur(fg_quart, fg_tmp, qw, qh, sigma * 0.25f);
-            G = fg_quart; gw = qw; gh = qh; gs = 0.25f;
-        } else fg_blur(fg_small, fg_tmp, sw, sh, sigma * 0.5f);
-    } else fg_blur(fg_small, fg_tmp, sw, sh, sigma * 0.5f);
-    double t2 = fg_ms();
-    if (xr) {
-        xr->gw = gw; xr->gh = gh; xr->gs = gs; xr->sigma = sigma; xr->L = st->L_cur; xr->black = black; xr->white = white;
-        memcpy(xr->fill, fillc, sizeof(xr->fill)); xr->sat = s->pm ? s->pm_sat : s->saturation; xr->refr_op = refr;
-        if (xr->blur && (size_t)gw * gh <= (size_t)((xr->rw + 1) / 2) * ((xr->rh + 1) / 2)) memcpy(xr->blur, G, (size_t)gw * gh * 4 * sizeof(float));
-    }
-
-    /* 3-7 shade */
     /* phase I: the geometry tables cover the shape's whole (unclipped) region in coordinates relative to it, quantized to
      * 1/4 px, so a panel that moves (a sheet sliding in, clipped by the screen edge) reuses its tables instead of
      * rebuilding them every frame (MEASURED offline, 386x350 sheet at h 80: 8.9-11.2 ms with a rebuild, 2.9-3.2 ms with
@@ -870,13 +926,49 @@ luma_done:;
     fg_geo *g = fg_geometry(&rel, t, 0, 0, fw, fh);
     if (!g) return;
     const int gox = rx - fx0, goy = ry - fy0;
+    double tg = fg_ms();
+    /* 2 blur (fg_blur_level). The width follows the depth of the place that is read, so it is worked into one picture here, on the 0.5 grid or,
+     * for a large panel that is nowhere sharper than the next level, on that one's (phase L cost), and the lens reads that picture. */
+    const float cell = (s->pm && s->pm_cell > 0 ? s->pm_cell : 0.75f) / kpt;   /* 0.75: a quarter of 3 px a point, what UIKit gives most glass */
+    const int said = s->pm && s->pm_bd1 > s->pm_bd0;
+    const float d0 = said ? s->pm_bd0 : -0.5f * s->hh, d1 = said ? s->pm_bd1 : -kpt, o0 = said ? s->pm_bo0 : 1.f, o1 = said ? s->pm_bo1 : 0.5f;
+    enum { FG_RAMP = 32 }; float ramp[FG_RAMP + 1], lmin = FG_LEVELS, lmax = 0;
+    for (int i = 0; i <= FG_RAMP; i++) {
+        ramp[i] = fg_blur_level(t->blur_k * br * (o0 + (o1 - o0) * i / FG_RAMP), cell, 0.5f);
+        lmin = fminf(lmin, ramp[i]); lmax = fmaxf(lmax, ramp[i]);
+    }
+    const int from = fast && lmin >= 0.75f;
+    if (from) { lmax = fmaxf(lmax, 1.f); for (int i = 0; i <= FG_RAMP; i++) ramp[i] = fmaxf(ramp[i], 1.f); }
+    if (!fg_blur_levels(fg_small, sw, sh, (int)ceilf(lmax))) return;
+    const int gw = fg_mip_w[from], gh = fg_mip_h[from]; const float gs = from ? 0.25f : 0.5f;
+    if ((size_t)gw * gh * 4 > fg_wide_cap) { free(fg_wide); fg_wide = malloc((size_t)gw * gh * 4 * sizeof(float)); fg_wide_cap = fg_wide ? (size_t)gw * gh * 4 : 0; }
+    if (!fg_wide_cap) return;
+    for (int y = 0; y < gh; y++) {
+        int py = (int)((y + 0.5f) / gs); if (py > rh - 1) py = rh - 1;
+        const float *S = g->S + (size_t)(py + goy) * fw + gox;
+        for (int x = 0; x < gw; x++) {
+            int px = (int)((x + 0.5f) / gs); if (px > rw - 1) px = rw - 1;
+            float q = (S[px] - d0) / (d1 - d0) * FG_RAMP; q = q > 0.f ? q < FG_RAMP ? q : FG_RAMP : 0.f;
+            int i = q < FG_RAMP ? (int)q : FG_RAMP - 1;
+            fg_level_read(ramp[i] + (ramp[i + 1] - ramp[i]) * (q - i), from, x + 0.5f, y + 0.5f, fg_wide + ((size_t)y * gw + x) * 4);
+        }
+    }
+    const float *G = fg_wide;
+    double t2 = fg_ms();
+    if (xr) {
+        xr->gw = gw; xr->gh = gh; xr->gs = gs; xr->sigma = sqrtf(fg_level_var((int)lmax)) / 0.5f; xr->L = st->L_cur; xr->black = black; xr->white = white;
+        memcpy(xr->fill, fillc, sizeof(xr->fill)); xr->sat = s->pm ? s->pm_sat : s->saturation; xr->refr_op = refr;
+        if (xr->blur && (size_t)gw * gh <= (size_t)((xr->rw + 1) / 2) * ((xr->rh + 1) / 2)) memcpy(xr->blur, G, (size_t)gw * gh * 4 * sizeof(float));
+    }
+
+    /* 3-7 shade */
     fg_facep fp; memset(&fp, 0, sizeof(fp));
     fp.sat = s->pm ? s->pm_sat : s->saturation; fp.black = black; fp.ws = white - black; memcpy(fp.fill, fillc, sizeof(fp.fill));
     fp.mk = s->sdfm && range != 2 ? (range == 1 ? t->pm_mk_l : t->pm_mk) : 0.f; fp.chan = range == 1 ? t->pm_chan_l : range == 2 ? t->pm_chan_n : t->pm_chan; fp.ch_cap = t->ch_cap; fp.native_face = t->native_face;
     /* lab 2 t137: the holding tone of materials the light-range fit does not cover (that fit, to the sim's output, already holds it) */
     if (s->pm && !(range == 1 && b_in > t->ad_lbmin && w_in >= t->ad_lwmin)) { fp.tone = s->pm_tone; fp.clampv = s->pm_clamp; fp.tmode = t->tone_mode; }
     for (int k = 0; k < 3; k++) for (int j = 0; j < 4; j++) fp.A[k][j] = j < 3 ? s->M[k * 5 + j] : s->M[k * 5 + 3] + s->M[k * 5 + 4];
-    float outer = s->flat ? 0.f : t->outer_scale * 0.2f * s->hh * 0.30f, sharp = -t->sharp_band_pt;
+    float outer = s->flat ? 0.f : t->outer_scale * 0.2f * s->hh * 0.30f;
     if (xr) xr->outer_px = outer;
     if (st->cache_cap < n * 4) { free(st->cache); st->cache = malloc(n * 4); st->cache_cap = st->cache ? n * 4 : 0; }
     if (fast) {   /* the face grid F = face(G), and the interior's horizontal taps */
@@ -958,12 +1050,8 @@ luma_done:;
             const int incap = x >= fg_cap_lx && x < fg_cap_hx && y >= fg_cap_ly && y < fg_cap_hy;   /* r15: only pixels of the backdrop rect read mirrored taps; the margin outside keeps the capture */
             if (S < 0.5f) {
                 float qx = lx + nx * d, qy = ly + ny * d;
-                float c[4], sp[4];
+                float c[4];
                 fg_bilinear(G, gw, gh, qx * gs - 0.5f, qy * gs - 0.5f, c);
-                if (S > sharp) {
-                    FG_SHARP_TAP(qx - 0.5f, qy - 0.5f, sp);
-                    for (int k = 0; k < 3; k++) c[k] = 0.5f * (c[k] + sp[k]);
-                }
                 if (xr) { float *q = xr->refr + i * 4; q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = 1.f; }
                 fg_face(&fp, c, g->round[gi] > 0);
                 if (xr) { float *q = xr->face + i * 4; q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = 1.f; }
@@ -1012,7 +1100,7 @@ luma_done:;
     st->last_hash = full; st->cache_w = rw; st->cache_h = rh; st->cache_x = rx; st->cache_y = ry;
     fg_shadow_ring(dst, stride, dx0, dy0, dw, dh, s, t, st, rx, ry, rw, rh);   /* lab 2 t128: after the region, which it never touches */
     double t3 = fg_ms();
-    if (stats) { stats->capture_ms = t1 - t0; stats->blur_ms = t2 - t1; stats->shade_ms = t3 - t2; }
+    if (stats) { stats->capture_ms = t1 - t0; stats->blur_ms = t2 - tg; stats->shade_ms = t3 - t2 + (tg - t1); }
 }
 
 /* ---- progressive header blur (variableBlur) ---- */

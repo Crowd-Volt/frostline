@@ -10,11 +10,28 @@ export const GLASS_MAX_SHAPES = 8;   // FG_MAX_SHAPES
 // fg_default_tuning: the model's global parameters (fit by the glass lanes against the iOS 26.5 simulator; none per app)
 export const TUNE = Object.freeze({
   outerScale: 0.5, rimIntensity: 0.20, rimBandPt: 1.5, rimColorMix: 0.60, shadowOpacity: 0.08, shadowGain: 0.146,
-  shadowPow: 0.308, shadowSigk: 0.667, shadowOffPt: 8, sharpBandPt: 2.0, pmSig0: 0, pmSigk: 2.754, pmSigkL: 4.124,
-  pmSigkN: 3, pmChan: 0.016, pmChanL: 0.725, pmChanN: 1, adLmax: 0.411, adRel: 0.8665, adW0: 0.517, adW: 1.212,
+  shadowPow: 0.308, shadowSigk: 0.667, shadowOffPt: 8, blurK: 1.6,
+  pmChan: 0.016, pmChanL: 0.725, pmChanN: 1, adLmax: 0.411, adRel: 0.8665, adW0: 0.517, adW: 1.212,
   adSpan: 0.591, adF0: 0.272, adF: 0.771, chCap: 2, adLmaxL: 1, adRelL: 0, adLb0: 0.485, adBl: 0.106, adLf0: -0.052,
   adFl: 0.780, adLwmin: 0.95, toneMode: 1, adLbmin: 0.6,
 });
+
+// The blur under a glass (fg_blur_level): Core Animation halves the backdrop it captured again and again, and a pixel reads between two levels, by its depth
+// in the shape. The variance along an axis of what a read of level i holds is LEVEL_A + LEVEL_B 4^i texels of the first one's grid; CELL is what the capture has per
+// point (a quarter of 3 px, what UIKit gives most glass: the feed does not say it).
+const LEVELS = 7, CELL = 0.75;   // WIDE_SKSL names its seven pictures one by one
+const TAP0 = 0.10546875, TAP1 = 0.0902099609375, TAP2 = 0.05633544921875, TAP11 = 0.07708740234375;
+const LEVEL_W = 0.25 + 4 * (8 * TAP2 + 4 * TAP11 + 2 * TAP1), LEVEL_B = LEVEL_W / 3 + 1 / 6, LEVEL_A = 1 / 12 - LEVEL_W / 3;
+const levelVar = i => LEVEL_A + LEVEL_B * 4 ** i;
+// radius: blurK x BlurRadius x opacity in texels of the capture; ratio: (our 0.5 grid's texels a point / the capture's) squared
+export function blurLevel(radius, ratio) {
+  const l = Math.min(LEVELS - 1, Math.max(0, Math.log2(radius < 2 ? 1 + radius / 2 : radius)));
+  if (Math.abs(ratio - 1) < 2e-3) return l;
+  let i = Math.min(LEVELS - 2, Math.floor(l));
+  const v = (levelVar(i) + (levelVar(i + 1) - levelVar(i)) * (l - i)) * ratio;
+  i = Math.min(LEVELS - 2, Math.floor(0.5 * Math.log2(Math.max((v - LEVEL_A) / LEVEL_B, 1))));
+  return i + Math.min(1, Math.max(0, (v - levelVar(i)) / (levelVar(i + 1) - levelVar(i))));
+}
 
 // fg_material: the face levels and fill of a material at backdrop luma L. m: {black, white, fill: [r, g, b, a]} the app's
 // own inputs (glassBackground inputFaceColorMatrixBlack / White / FillColor)
@@ -45,7 +62,7 @@ export const lumaLevel = Y => Math.floor(31 * Y) / 31;
 // key/fill: {color, height, angle, spread, amount, heightScale, heightOffset, spreadScale, spreadOffset}}, M: null | the
 // SDF layer's 20-number matrix, cap: null | [x, y, w, h] the backdrop layer's rect (device pixels), clip: null | [x0, y0, x1, y1]
 // the surface's own bounds, tint: null | {M: the backdrop-aware vibrant matrix (20 numbers), op: its opacity}}, k pixels per point,
-// L the luma level. Returns the shader's uniforms, the blur sigma (device pixels) and the region (fg_render's rx..rx1, and
+// L the luma level. Returns the shader's uniforms, the blur's lowest and highest level and the region (fg_render's rx..rx1, and
 // the shadow's box beyond it), or null when the group draws nothing (fg_render's early returns).
 export function glassPlan(g, k, L, t = TUNE) {
   const n = Math.min(g.shapes.length, GLASS_MAX_SHAPES);
@@ -53,10 +70,11 @@ export function glassPlan(g, k, L, t = TUNE) {
   if (n <= 0 || !(hhPt * k > 1)) return null;
   const H = hhPt * k;
   const mat = g.mat;
-  // the face's range (fg_material): 0 dark, 1 light, 2 neutral; its blur scale and luma-chroma mix
+  // the face's range (fg_material): 0 dark, 1 light, 2 neutral; its luma-chroma mix
   const range = mat.white < 0.75 ? 0 : mat.black > 0.4 ? 1 : 2;
-  let sigmaPt = t.pmSig0 + (range === 1 ? t.pmSigkL : range === 2 ? t.pmSigkN : t.pmSigk) * mat.blur;
-  if (sigmaPt * k < 0.5) sigmaPt = 0.5 / k;
+  // the blur's radius in texels of the capture, whole in the middle of the shape and half from 1 pt inside its edge
+  const radius = t.blurK * Math.max(0, mat.blur) * CELL, ratio = (0.5 * k / CELL) ** 2;
+  const lmin = blurLevel(0.5 * radius, ratio), lmax = blurLevel(radius, ratio);
   // L: the luma level, or null for the shader to take it from the region's mean (the `meanc` child) and adapt there
   const lev = L === null ? { black: mat.black, white: mat.white, fill: mat.fill.slice(0, 4) } : material(mat, L, t);
   const adapt = L !== null ? 0 : mat.white < 0.75 ? 1 : mat.black > t.adLbmin && mat.white >= t.adLwmin ? 2 : 0;
@@ -92,12 +110,12 @@ export function glassPlan(g, k, L, t = TUNE) {
     cap = [Math.max(region[0], Math.floor(cx0 + 0.5)), Math.max(region[1], Math.floor(cy0 + 0.5)),
       Math.min(region[2], Math.floor(cx1 + 0.5)), Math.min(region[3], Math.floor(cy1 + 0.5))];
   }
-  // the blurred grid's scale (fg_render phase L): a large panel (one rounded rect whose short side is above h + 4 pt, region
-  // at least 20000 px) with a blur of 10 px or more on the 0.5 grid blurs on the 0.25 grid; everything else on the 0.5 grid
+  // the blurred grid's scale (fg_render): a large panel (one rounded rect whose short side is above h + 4 pt, region at least 20000 px) that is nowhere
+  // sharper than the next level takes that one's grid, 0.25; everything else the 0.5 grid
   const s0 = g.shapes[0], rad0 = s0.radii;
   const panel = n === 1 && !!rad0 && rad0.some(x => x > 0) && Math.min(s0.w, s0.h) > H + 4;   // the scaled inputs: H + 4 px
   const area = (region[2] - region[0]) * (region[3] - region[1]);
-  const grid = panel && area >= 20000 && sigmaPt * k * 0.5 >= 5 ? 0.25 : 0.5;
+  const grid = panel && area >= 20000 && lmin >= 0.75 ? 0.25 : 0.5, from = grid === 0.25 ? 1 : 0;
   const u = new Float32Array(UNIFORMS);
   for (let i = 0; i < n; i++) {
     const s = g.shapes[i];
@@ -107,7 +125,7 @@ export function glassPlan(g, k, L, t = TUNE) {
   }
   u[U.N] = n; u[U.SMOOTH] = (g.smooth || 0) * k;
   u.set([band, inner, oband, outer], U.LENS);
-  u.set([t.sharpBandPt * k, t.rimBandPt * k, t.rimIntensity, t.rimColorMix], U.BANDS);
+  u.set([from, t.rimBandPt * k, t.rimIntensity, t.rimColorMix], U.BANDS);
   u.set([mat.sat, lev.black, lev.white - lev.black, chan], U.FACE0);
   u.set([t.chCap, toned ? mat.tone || 0 : 0, toned ? mat.clamp || 0 : 0, toned ? t.toneMode : 0], U.FACE1);
   u.set(lev.fill, U.FILL);
@@ -125,6 +143,7 @@ export function glassPlan(g, k, L, t = TUNE) {
   }
   if (g.M) for (let r2 = 0; r2 < 3; r2++) u.set([g.M[r2 * 5], g.M[r2 * 5 + 1], g.M[r2 * 5 + 2], g.M[r2 * 5 + 4]], U.MAT + 4 * r2);
   u[U.GRID] = grid;
+  u.set([radius, ratio, -0.5 * H, -k], U.BLUR);
   u[U.ADAPT] = adapt;
   // the backdrop-aware tint (fg_tint_over): rows r, g, b of its colour matrix, their alpha column, and its opacity
   if (g.tint) {
@@ -134,21 +153,17 @@ export function glassPlan(g, k, L, t = TUNE) {
   }
   // the one shape is a picture of distances (compose shapeFar): where it lies, and what its values are in device pixels; its size is the painter's to say
   if (g.far) { const s = g.shapes[0], f = g.far, px = 0.5 * (s.w / f.w + s.h / f.h); u.set([s.x, s.y, s.w, s.h], U.FAR); u.set([f.zero * px, (f.one - f.zero) * px, 0, 0], U.FARQ); }
-  return { uniforms: u, sigma: sigmaPt * k, grid, region, shadowBox, L, far: g.far ? g.far.image.hash : null };
+  return { uniforms: u, levels: [from, Math.max(from, Math.ceil(lmax))], grid, region, shadowBox, L, far: g.far ? g.far.image.hash : null };
 }
 
 // uniform offsets, in floats, in the shader's declaration order
 const U = { SH: 0, CR: 32, CONT: 64, N: 72, SMOOTH: 73, LENS: 76, BANDS: 80, FACE0: 84, FACE1: 88, FILL: 92, SHAD: 96, CAP: 100,
-  ORIGIN: 74, REGION: 104, HL: 108, LC: 112, LP: 120, MAT: 128, GRID: 140, ADAPT: 141, TM: 142, TMA: 154, FAR: 158, FARQ: 162 };
-const UNIFORMS = 166;
+  ORIGIN: 74, REGION: 104, HL: 108, LC: 112, LP: 120, MAT: 128, GRID: 140, ADAPT: 141, TM: 142, TMA: 154, FAR: 158, FARQ: 162, BLUR: 166 };
+const UNIFORMS = 170;
 
-// the shader: `sharp` is the capture of the draw box (its top-left at `origin`, device pixels) and `blurred` the region's
-// blur at gscale (0.5: texel j covers region pixels 2j and 2j + 1; 0.25: 4j to 4j + 3), both image shaders in their own pixel coordinates,
-// bilinear and clamped at their edges; it writes the box's final pixels
-export const GLASS_SKSL = `
-uniform shader sharp;
-uniform shader blurred;
-uniform shader meanc;
+// what the two programs that know the shapes share: the uniforms and the distance to the shapes. bands: the blur's lowest level, then the rim's width,
+// intensity and colour mix
+const SHAPES_SKSL = `
 uniform shader dist;
 uniform float4 sh[8];
 uniform float4 cr[8];
@@ -174,6 +189,7 @@ uniform float4 tm[3];
 uniform float4 tma;
 uniform float4 fr;
 uniform float4 fq;
+uniform float4 blurp;
 
 const float CONT_K = 1.52866483;
 const float CONT_P = 3.276;
@@ -246,7 +262,70 @@ float sdf(float2 p, out float2 nrm) {
   nrm = bn;
   return best;
 }
+`;
 
+// one level of the blur from the one before (fg_halve): 13 taps, each the 2x2 average the bilinear read between four texels is; `size` the new level's
+export const LEVEL_SKSL = `
+uniform shader src;
+uniform float2 size;
+half4 tap(float2 p) { return src.eval(2 * clamp(p, float2(0.5), size - 0.5)); }
+half4 main(float2 p) {
+  return ${TAP0} * tap(p) + ${TAP1} * (tap(p + float2(1, 0)) + tap(p - float2(1, 0)) + tap(p + float2(0, 1)) + tap(p - float2(0, 1)))
+    + ${TAP2} * (tap(p + float2(2, 0)) + tap(p - float2(2, 0)) + tap(p + float2(0, 2)) + tap(p - float2(0, 2)))
+    + ${TAP11} * (tap(p + float2(1, 1)) + tap(p + float2(1, -1)) + tap(p + float2(-1, 1)) + tap(p - float2(1, 1)));
+}
+`;
+
+// the blurred picture the lens reads (fg_wide), on the grid of its lowest level: every texel read between the two levels its depth in the shape asks for.
+// blurp: the radius in the capture's texels, the ratio (blurLevel), and the depths where the opacity is 1 and 0.5
+export const WIDE_SKSL = `
+uniform shader l0;
+uniform shader l1;
+uniform shader l2;
+uniform shader l3;
+uniform shader l4;
+uniform shader l5;
+uniform shader l6;
+${SHAPES_SKSL}
+const float LA = ${LEVEL_A}, LB = ${LEVEL_B};
+float levelVar(float i) { return LA + LB * exp2(2 * i); }
+float levelAt(float S) {
+  float r = blurp.x * (1 - 0.5 * clamp((S - blurp.z) / (blurp.w - blurp.z), 0, 1));
+  float l = clamp(log2(r < 2 ? 1 + r * 0.5 : r), 0, ${LEVELS - 1}.0);
+  if (abs(blurp.y - 1) >= 2e-3) {
+    float i = min(floor(l), ${LEVELS - 2}.0), v = mix(levelVar(i), levelVar(i + 1), l - i) * blurp.y;
+    i = min(floor(0.5 * log2(max((v - LA) / LB, 1))), ${LEVELS - 2}.0);
+    l = i + clamp((v - levelVar(i)) / (levelVar(i + 1) - levelVar(i)), 0, 1);
+  }
+  return max(l, bands.x);
+}
+half4 readLevel(float i, float2 p) {   // p in texels of level 0
+  p *= exp2(-i);
+  if (i < 0.5) return l0.eval(p);
+  if (i < 1.5) return l1.eval(p);
+  if (i < 2.5) return l2.eval(p);
+  if (i < 3.5) return l3.eval(p);
+  if (i < 4.5) return l4.eval(p);
+  if (i < 5.5) return l5.eval(p);
+  return l6.eval(p);
+}
+half4 main(float2 xy) {
+  float2 nrm; float S = sdf(floor(xy / gscale) + 0.5 + region.xy, nrm);
+  float l = levelAt(S), i = floor(l), f = l - i; float2 p = xy * exp2(bands.x);
+  half4 c = readLevel(i, p);
+  if (f > 0) c = mix(c, readLevel(i + 1, p), half(f));
+  return c;
+}
+`;
+
+// the glass: `sharp` is the capture of the draw box (its top-left at `origin`, device pixels) and `blurred` the region's
+// blur at gscale (0.5: texel j covers region pixels 2j and 2j + 1; 0.25: 4j to 4j + 3), both image shaders in their own pixel coordinates,
+// bilinear and clamped at their edges; it writes the box's final pixels
+export const GLASS_SKSL = `
+uniform shader sharp;
+uniform shader blurred;
+uniform shader meanc;
+${SHAPES_SKSL}
 // a tap of the capture: pixel-index coordinates u (pixel centres at whole numbers, as fg_bilinear), mirrored at the capture
 // rect's edge when the pixel itself lies inside it (fg_cap_mirror), clamped at the region's edge by the image's tile mode
 float mirror(float u, float lo, float hi) {
@@ -332,7 +411,6 @@ half4 main(float2 xy) {
       float2 q = pc + nrm * d;          // region-local in the device; absolute here
       // the blurred grid (gscale of the region's resolution: 0.5 or 0.25), texel j covering region pixels j / gscale on
       half4 c = blurred.eval((q - region.xy) * gscale);
-      if (S > -bands.x) { half4 sp = tapSharp(q - 0.5, incap); c.rgb = 0.5 * (c.rgb + sp.rgb); }
       half3 f = face(c.rgb, levels());
       float rim = 0, ring = 0;
       if (hl.x > 0.5) {
@@ -411,24 +489,28 @@ half4 main(float2 xy) {
 
 // Draws one glass group on a CanvasKit canvas: what the canvas holds in `box` (device pixels, whole) becomes the glass over
 // it. snap(box) returns the surface's pixels there as an image the caller then owns (Drawer.draw's snap); snap.offscreen(w, h)
-// a GPU surface of that size for the grid. Steps: the box and the region as images; the region 2x2-averaged (twice on the
-// 0.25 grid) and blurred at sigma x grid; the unblurred grid halved down to 1 x 1, the mean the shader adapts the face to;
+// a GPU surface of that size for the grid. Steps: the box and the region as images; the region 2x2-averaged, and from that
+// the blur's levels and the picture read between them; the average halved down to 1 x 1, the mean the shader adapts the face to;
 // the shader over the box. Returns false, drawing nothing, when it cannot (no snap, no offscreen, a shader CanvasKit
 // refuses): the caller cuts the group then.
 export class GlassPainter {
-  constructor(CK) { this.CK = CK; this.effect = undefined; }
+  constructor(CK) { this.CK = CK; this.effects = undefined; }
 
+  // the three programs, or null when CanvasKit refuses one
   fx() {
-    if (this.effect === undefined) {
-      try { this.effect = this.CK.RuntimeEffect.Make(GLASS_SKSL) || null; } catch { this.effect = null; }
+    if (this.effects === undefined) {
+      const made = [];
+      try { for (const s of [GLASS_SKSL, WIDE_SKSL, LEVEL_SKSL]) { const e = this.CK.RuntimeEffect.Make(s); if (!e) break; made.push(e); } } catch { /* refused */ }
+      this.effects = made.length === 3 ? made : null;
+      if (!this.effects) for (const e of made) e.delete();
     }
-    return this.effect;
+    return this.effects;
   }
 
   // far: the picture of distances, when the plan's shape is one
   draw(canvas, plan, box, snap, far = null) {
-    const CK = this.CK, eff = this.fx();
-    if (!eff || !snap || !snap.offscreen || plan.far && !far) return false;
+    const CK = this.CK, fx = this.fx();
+    if (!fx || !snap || !snap.offscreen || plan.far && !far) return false;
     const made = [];
     const keep = o => { if (o) made.push(o); return o; };
     try {
@@ -436,32 +518,37 @@ export class GlassPainter {
       const img = keep(snap(box)), reg = keep(snap([rx0, ry0, rx1, ry1]));
       if (!img || !reg) return false;
       const sampled = (im, m) => keep(im.makeShaderOptions(CK.TileMode.Clamp, CK.TileMode.Clamp, CK.FilterMode.Linear, CK.MipmapMode.None, m));
-      // 2x2 average (fg_down: an odd last row or column averages what it has, the clamped taps here)
-      const half = (src, w, h) => {
-        const ow = Math.ceil(w / 2), oh = Math.ceil(h / 2), s = keep(snap.offscreen(ow, oh));
+      // a shader over a whole new picture of that size
+      const onto = (sh, w, h) => {
+        const s = keep(snap.offscreen(w, h));
         if (!s) return null;
         const p = keep(new CK.Paint());
-        p.setShader(sampled(src, [0.5, 0, 0, 0, 0.5, 0, 0, 0, 1]));
-        s.getCanvas().drawRect(CK.XYWHRect(0, 0, ow, oh), p);
-        return [keep(s.makeImageSnapshot()), ow, oh];
+        p.setShader(sh);
+        s.getCanvas().drawRect(CK.XYWHRect(0, 0, w, h), p);
+        return [keep(s.makeImageSnapshot()), w, h];
       };
-      let g = half(reg, rx1 - rx0, ry1 - ry0);
-      if (g && plan.grid === 0.25) g = half(g[0], g[1], g[2]);
+      // 2x2 average (fg_down: an odd last row or column averages what it has, the clamped taps here)
+      const half = (src, w, h) => onto(sampled(src, [0.5, 0, 0, 0, 0.5, 0, 0, 0, 1]), Math.ceil(w / 2), Math.ceil(h / 2));
+      const g = half(reg, rx1 - rx0, ry1 - ry0);
       if (!g) return false;
       // the mean (only when the shader adapts: the plan's L was null)
       let mean = g;
       if (plan.uniforms[U.ADAPT] > 0) while (mean && (mean[1] > 1 || mean[2] > 1)) mean = half(mean[0], mean[1], mean[2]);
       if (!mean) return false;
-      const bs = keep(snap.offscreen(g[1], g[2]));
-      if (!bs) return false;
-      const bp = keep(new CK.Paint()), sg = plan.sigma * plan.grid;
-      bp.setImageFilter(keep(CK.ImageFilter.MakeBlur(sg, sg, CK.TileMode.Clamp, null)));
-      bs.getCanvas().drawImage(g[0], 0, 0, bp);
-      const blurred = keep(bs.makeImageSnapshot());
+      const levels = [g], [from, to] = plan.levels;
+      for (let i = 1; i <= to; i++) {
+        const [im, w, h] = levels[i - 1], ow = Math.ceil(w / 2), oh = Math.ceil(h / 2), l = onto(keep(fx[2].makeShaderWithChildren([ow, oh], [sampled(im)])), ow, oh);
+        if (!l) return false;
+        levels.push(l);
+      }
       const u = plan.uniforms.slice();
       u[U.ORIGIN] = box[0]; u[U.ORIGIN + 1] = box[1];
       if (plan.far) { u[U.FARQ + 2] = far.width(); u[U.FARQ + 3] = far.height(); }
-      const shader = keep(eff.makeShaderWithChildren(Array.from(u), [sampled(img), sampled(blurred), sampled(mean[0]), sampled(plan.far ? far : mean[0])]));
+      const dist = sampled(plan.far ? far : mean[0]);
+      const wide = onto(keep(fx[1].makeShaderWithChildren(Array.from(u), [...Array.from({ length: LEVELS }, (_, i) => sampled(levels[Math.min(i, to)][0])), dist])),
+        levels[from][1], levels[from][2]);
+      if (!wide) return false;
+      const shader = keep(fx[0].makeShaderWithChildren(Array.from(u), [sampled(img), sampled(wide[0]), sampled(mean[0]), dist]));
       const p = keep(new CK.Paint());
       p.setShader(shader); p.setBlendMode(CK.BlendMode.Src);
       canvas.drawRect(CK.LTRBRect(box[0], box[1], box[2], box[3]), p);

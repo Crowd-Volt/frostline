@@ -626,6 +626,12 @@ static NSString *gh_material(CALayer *b) {
  * upscaled (MEASURED: glass 0.25, tab bar 0.5); the glass is only sharp at scale 1, so lift glass backdrops to 1
  * (the one layer property this observer writes; file /Users/runner/tmp/frostline-glass-keep-scale opts out). */
 static unsigned gh_lifted;
+/* the scale the app gave the layer, once ours stands in its place: the blur's width hangs on it (glass_cpu.c fg_blur_level) */
+static char gh_scale_key;
+static double gh_own_scale(CALayer *b, double scale) {
+    NSNumber *own = scale > 0.999 ? objc_getAssociatedObject(b, &gh_scale_key) : nil;
+    return own ? own.doubleValue : scale;
+}
 static void gh_lift_scale(CALayer *b, double scale) {
     if (!(scale > 0 && scale < 0.999)) return;
     static int keep = -1;
@@ -636,6 +642,7 @@ static void gh_lift_scale(CALayer *b, double scale) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         [b setValue:@(1.0) forKey:@"scale"];
         [CATransaction commit];
+        objc_setAssociatedObject(b, &gh_scale_key, @(scale), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (gh_lifted++ < 8) fprintf(stderr, "frostline-glass-hint scale %.3f -> 1 on %p\n", scale, (__bridge void *)b);
     } @catch (NSException *x) { (void)x; }
 }
@@ -1260,7 +1267,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
             @try { scale = [[b valueForKey:@"scale"] doubleValue]; } @catch (NSException *x) { (void)x; }
             gh_lift_scale(b, scale);
             CGRect q = gh_panel(r);
-            [out appendFormat:@"G %.2f %.2f %.2f %.2f %.3f %d %@\n%@%@", q.origin.x, q.origin.y, q.size.width, q.size.height, scale, n, gh_tint(b), shapes,
+            [out appendFormat:@"G %.2f %.2f %.2f %.2f %.3f %d %@\n%@%@", q.origin.x, q.origin.y, q.size.width, q.size.height, gh_own_scale(b, scale), n, gh_tint(b), shapes,
                 [[[gh_material(b) stringByAppendingString:gh_swiftui_tint(b)] stringByAppendingString:gh_smoothness(src)] stringByAppendingString:gh_highlight(b)]];
             if (++groups >= 24) break;
         }

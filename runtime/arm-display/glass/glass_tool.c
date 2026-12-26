@@ -22,9 +22,16 @@ static void opts(int argc, char **argv, int i, fg_shape *s, fg_tuning *t, float 
 #define F(name, dst) if (!strcmp(a, name) && i + 1 < argc) { dst = (float)atof(argv[++i]); continue; }
         F("--hh", s->hh) F("--sat", s->saturation) F("--L", *Lfix) F("--inner", t->inner_scale)
         F("--outer", t->outer_scale) F("--rim", t->rim_intensity) F("--rimband", t->rim_band_pt)
-        F("--rimcolor", t->rim_color_mix) F("--shadow", t->shadow_opacity) F("--sharp", t->sharp_band_pt)
+        F("--rimcolor", t->rim_color_mix) F("--shadow", t->shadow_opacity)
         F("--px", fg_pxpt)   /* lab 2 t129: N px per point (shapes stay in points) */
-        F("--sigk", t->pm_sigk) F("--sigkl", t->pm_sigk_l)   /* lab 2 glass phase N: the material model (glass_cpu.h) */
+        F("--blurk", t->blur_k) F("--cell", s->pm_cell)
+        if (!strcmp(a, "--pm") && i + 1 < argc) {   /* black, white, saturation, fill r g b a, BlurRadius, RefractionOpacity, inner amount, inner height, tone, clamp */
+            s->pm = 1;
+            sscanf(argv[++i], "%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &s->pm_black, &s->pm_white, &s->pm_sat, &s->pm_fill[0], &s->pm_fill[1], &s->pm_fill[2], &s->pm_fill[3],
+                   &s->pm_blur, &s->pm_refr, &s->pm_in_amt, &s->pm_in_h, &s->pm_tone, &s->pm_clamp);
+            continue;
+        }
+        if (!strcmp(a, "--ramp") && i + 1 < argc) { sscanf(argv[++i], "%f,%f,%f,%f", &s->pm_bo0, &s->pm_bo1, &s->pm_bd0, &s->pm_bd1); continue; }
         if (!strcmp(a, "--nofill")) { s->fill_alpha = 0; continue; }
         if (!strcmp(a, "--tint")) { s->tinted = 1; continue; }
         if (!strcmp(a, "--corner") && i + 1 < argc && s->n > 0) {   /* phase I: tl,tr,bl,br,cont for the last --shape */
