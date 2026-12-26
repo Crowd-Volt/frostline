@@ -81,6 +81,15 @@ while time.monotonic()<end:
         import struct
         from types import SimpleNamespace
 
+        update = R.Live.update
+
+        def stop_at_a_picture(
+            live: R.Live, state: str, frames: int, *a: object, **k: object
+        ) -> None:
+            update(live, state, frames, *a, **k)
+            if frames:
+                (live.path.parent / "stop").touch()
+
         for failure in ("identity", "encode", "complete", None):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
@@ -109,7 +118,7 @@ while time.monotonic()<end:
                 args = SimpleNamespace(
                     stop=False,
                     region=None,
-                    seconds=0.02,
+                    seconds=10,  # stopped at its first picture
                     scale="native",
                     out=str(out),
                     max_mb=1,
@@ -129,6 +138,9 @@ while time.monotonic()<end:
                 from contextlib import ExitStack
 
                 with ExitStack() as stack:
+                    stack.enter_context(
+                        patch.object(R.Live, "update", stop_at_a_picture)
+                    )
                     stack.enter_context(
                         patch.object(R, "ffmpeg", return_value="synthetic")
                     )

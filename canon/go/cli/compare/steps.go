@@ -119,7 +119,7 @@ func ReadPass(dir string) Pass {
 		if err != nil {
 			continue
 		}
-		png, err := io.ReadAll(io.LimitReader(file, lookdiff.MaxPNGBytes+1)) // a picture over the cap is refused by the decoder, never read whole
+		png, err := io.ReadAll(io.LimitReader(file, int64(lookdiff.MaxPNGBytes)+1)) // a picture over the cap is refused by the decoder, never read whole
 		_ = file.Close()
 		if err != nil {
 			continue

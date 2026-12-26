@@ -1967,7 +1967,7 @@ OWN_PART = {'msl': 'runtime/indium-metal/msl'}
 SUITE_PARTS = ('python', *OWN_PART)   # the kinds of part that run suites
 PARTS = {   # name -> (kind, this part's number, how many share the kind's work)
     'lint': ('lint', 1, 1),             # --lint, then the fast pre-check that --tests starts with (gofmt, and Ruff outside the lint roots)
-    'go-rest': ('go-rest', 1, 1),       # vet, the tests run without the race detector, every fuzz target
+    'go-rest': ('go-rest', 1, 1),       # vet, nilaway, the tests run without the race detector, every fuzz target
     'go-jail': ('go-jail', 1, 1),       # the jail's own suite, when one of its inputs changed (goru_input): with go-rest it took 270 s
     'go-pins': ('go-pins', 1, 1),       # canon/stack/kit/go-pins.sh
     **{f'go-race-{k}': ('go-race', k, RACE_PARTS) for k in range(1, RACE_PARTS + 1)},     # go test -race, dealt by package
@@ -1992,22 +1992,37 @@ def part_suites(kind, suites):
     return [s for s in suites if (s == OWN_PART[kind] if kind in OWN_PART else s not in OWN_PART.values())]
 
 
+# CPU seconds a file costs its part beside its tests' own, which are all that test_durations.json has. MEASURED 2026-12-23, eight parts on GitHub:
+# starting each file, and the tool that is built for one of them alone (test_tools.py `asked`: nilaway)
+FILE_CPU_S = 0.1
+TOOL_CPU_S = {('canon/ci', 'test_pr_check_go_gate'): 60.0}
+
+
+def file_work(suite, path, seconds, cpu):
+    """-> (its tests' seconds over the EXTRA_FACTOR tests that share a CPU while they wait, the CPU seconds) of a test file, by the records
+    SECONDS and CPU of its suite. A file without a record counts by its size; one that is too short to have its CPU recorded, by its seconds."""
+    script = 'script ' + path.name
+    took = seconds.get(path.stem, seconds.get(script, path.stat().st_size / BYTES_PER_SECOND))
+    return took / EXTRA_FACTOR, cpu.get(path.stem, cpu.get(script, min(took, 1.0))) + FILE_CPU_S + TOOL_CPU_S.get((suite, path.stem), 0.0)
+
+
 def deal_files(suites, scoped, k, n):
     """-> ({suite: stems} of part K of N, every `suite/file` that all N parts have between them). SCOPED: what check_scope chose, or None for
-    all. The longest file first, each to the part with the least so far, by test_durations.json alone (never by this box's cache of its
-    last runs: every part must deal the same hands) and by its size where that has no record, so a new file always runs."""
-    recorded = _read_durations(DURATIONS_FILE)
+    all. The largest file first, each to the part that has the least to do with it, by test_durations.json alone (never by this box's cache of
+    its last runs: every part must deal the same hands). What a part has to do is its CPU seconds, or its tests' seconds where they are what it
+    waits for (file_work). MEASURED 2026-12-23: a part took 51 s and a fifth of all its CPU seconds, within 6 s in eight of eight; dealt by
+    the tests' seconds alone, one had 553 CPU seconds and another 329."""
+    recorded, cpu = _read_durations(DURATIONS_FILE), _read_durations(DURATIONS_FILE, 'cpu')
     cost = {}
     for suite in suites:
         chosen = None if scoped is None else scoped.get(suite, [])   # (a suite the scope names with None runs whole)
         for f in sorted(suite_tests_dir(suite).glob('test_*.py')):
             if chosen is None or f.stem in chosen:
-                known = recorded.get(suite, {})
-                cost[suite, f.stem] = known.get(f.stem, known.get('script ' + f.name, f.stat().st_size / BYTES_PER_SECOND))
-    load, mine = [0.0] * n, {}
-    for (suite, stem), seconds in sorted(cost.items(), key=lambda x: (-x[1], x[0])):
-        hand = load.index(min(load))
-        load[hand] += seconds
+                cost[suite, f.stem] = file_work(suite, f, recorded.get(suite, {}), cpu.get(suite, {}))
+    load, mine = [(0.0, 0.0)] * n, {}
+    for (suite, stem), (places, cpus) in sorted(cost.items(), key=lambda x: (-max(x[1]), x[0])):
+        hand = min(range(n), key=lambda i: max(load[i][0] + places, load[i][1] + cpus))
+        load[hand] = (load[hand][0] + places, load[hand][1] + cpus)
         if hand == k - 1:
             mine.setdefault(suite, []).append(stem)
     return {suite: sorted(mine[suite]) for suite in suites if suite in mine}, sorted('/'.join(key) for key in cost)
@@ -2369,7 +2384,9 @@ def go_plan(env, *, do_lint, do_tests, part=None):
     share = {}
     if part:
         kind, k, n = PARTS[part]
-        mode, share = kind.removeprefix('go-'), {'FROSTLINE_GO_RACE_SHARD': f'{k}/{n}'} if kind == 'go-race' else {}
+        # (the lint part leaves nilaway over canon/go to go-rest: check.py `golangci`)
+        mode = kind.removeprefix('go-') if kind != 'lint' else mode if mode == 'modules' else 'golangci'
+        share = {'FROSTLINE_GO_RACE_SHARD': f'{k}/{n}'} if kind == 'go-race' else {}
     pins = paths is None or any(path.startswith(GO_PIN_INPUTS) or path == GO_PIN_SCRIPT for path in paths)
     goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
     return [sys.executable, str(root / 'tools/check.py'), mode], dict(
@@ -2481,7 +2498,7 @@ def go_check(env, *, do_lint, do_tests, part=None, ran=None):
     """The Go gate, or PART's share of it; RAN: the file its race run writes what it ran to (check.py RACE_RAN)."""
     plan = go_plan(env, do_lint=do_lint, do_tests=do_tests, part=part)
     if plan is None:
-        if part:
+        if part and not do_lint:   # (the lint part has more to do than Go)
             say(f'PR-CHECK part {part}: nothing to do: no input of the Go gate changed')
         return 0
     started = time.monotonic()
@@ -2500,6 +2517,9 @@ GATE_MEM_MAX = '5500M'
 # A part that runs suites (PARTS) has a machine of its own, GitHub's with 16 GB. MEASURED 2026-12-23: under MEM_MAX, which five checks
 # share a box by, memory held python-1's jobs back for 130, 184 and 189 s in three runs while CPUs were free.
 PART_MEM_MAX = '6G'
+# go-rest has such a machine too, and runs nilaway. MEASURED 2026-12-23: nilaway takes 5.3 GB (2.0 when GOMEMLIMIT was set for it in check.py),
+# and go-rest held 5.0 GB that the kernel cannot reclaim under GATE_MEM_MAX.
+REST_MEM_MAX = '8G'
 OVERLAP_MEM_MAX = '7G'
 OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
 OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
@@ -2516,7 +2536,7 @@ def go_tools():
 
 def budget_default(argv, env):
     """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: PART_MEM_MAX for a part that runs suites; else
-    MEM_MAX without the Go gate; OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full
+    MEM_MAX without the Go gate; REST_MEM_MAX for go-rest; OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full
     check with it."""
     if PARTS.get(asked_part(argv), ('',))[0] in SUITE_PARTS:
         return PART_MEM_MAX
@@ -2525,6 +2545,8 @@ def budget_default(argv, env):
     plan = go_plan(env, do_lint=True, do_tests=True) if full and (REPO / 'canon/go/tools/check.py').is_file() else None
     if plan is None or plan[0][-1] == 'modules':   # the side modules' lint peaks near 0.4 GiB, nilaway at 0.85 GiB (labctl, 12-08)
         return MEM_MAX
+    if asked_part(argv) == 'go-rest':
+        return REST_MEM_MAX
     if not env.get('FROSTLINE_PR_CHECK_ON_RUNNER'):
         return GATE_MEM_MAX
     try:
@@ -2537,7 +2559,7 @@ def budget_default(argv, env):
 def scratch_default(mem_default):
     """The scratch cap that goes with budget_default's answer: a check with the Go gate gets the larger one, in turn with the
     suites too (go-pins alone passed 1 GB, 2026-12-03)."""
-    return OVERLAP_SCRATCH_MAX if mem_default in (OVERLAP_MEM_MAX, GATE_MEM_MAX) else SCRATCH_MAX
+    return OVERLAP_SCRATCH_MAX if mem_default in (OVERLAP_MEM_MAX, GATE_MEM_MAX, REST_MEM_MAX) else SCRATCH_MAX
 
 
 def overlap_room(headroom):
@@ -4819,7 +4841,7 @@ def main(argv=None):
         tools = test_tools() if do_tests and kind in ('', *SUITE_PARTS) else None   # (the Go gate brings its own)
         if tools:
             try:
-                test_env = tools.provide(env, suites)   # before the Go gate: a check that cannot run says so at once
+                test_env = tools.provide(env, suites, scoped or only or None)   # before the Go gate: a check that cannot run says so at once
             except tools.Missing as e:
                 say(f'PR-CHECK CANNOT RUN: {e}. Nothing was tested.')
                 return 2
@@ -4842,7 +4864,7 @@ def main(argv=None):
                 say('PR-CHECK Go gate runs beside the suites')
                 beside = go = GoBeside(*plan)
             else:
-                rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests))
+                rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests, part=kind and a.part))
         if do_lint:
             rc = max(rc, lint(env))
         if kind == 'lint':

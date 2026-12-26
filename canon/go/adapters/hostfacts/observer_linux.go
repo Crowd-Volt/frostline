@@ -113,10 +113,11 @@ func decodeHits(reply []byte) (map[observe.NodeID]ports.Hit, error) {
 			Rest  *bool  `json:"rest"`
 			ByCls string `json:"hit_by_cls"`
 			Held  int64  `json:"held_ms"`
+			Off   bool   `json:"off"`
 		}
 		if convErr == nil && json.Unmarshal(raw, &hit) == nil {
 			out[observe.NodeID(id)] = //nolint:gosec // a node index of one tree
-				ports.Hit{Hit: hit.Hit, By: hit.By, ByCls: hit.ByCls, Rest: hit.Rest, Held: time.Duration(max(hit.Held, 0)) * time.Millisecond}
+				ports.Hit{Hit: hit.Hit, By: hit.By, ByCls: hit.ByCls, Rest: hit.Rest, Held: time.Duration(max(hit.Held, 0)) * time.Millisecond, Off: hit.Off}
 		}
 	}
 	return out, nil

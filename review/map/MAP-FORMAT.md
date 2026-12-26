@@ -25,7 +25,8 @@ and `review/preview/diff.py` compares one with the other.
 
 ## The key
 
-A node's `key` is `review/preview/states.py`'s `tree_hash(norm_rows(rows))` of its tree at rest: the status bar left out,
+A node's `key` is `review/preview/states.py`'s `tree_hash(norm_rows(rows))` of its tree at rest: the status bar left out
+(as high as a screen of the tree's `w` and `h` has it: 59 points on an upright phone, 29 on an iPad, none on a phone's side),
 clock times, dates and relative times replaced by tokens, the system keyboard reduced to one row, centres and sizes rounded
 to a 4 pt grid. The rows come from `frostline look --only all --all-labels --json` with their `ref` dropped. These are the
 rows a flow's `--observe` step writes (`canon/stack/tools/frostline_core.py` `observe`), so a bundle's checkpoint and a
@@ -53,6 +54,8 @@ node and an offset in `range`. It scrolls the drawn layer itself (`review/live/s
 has `"scroll": OFFSET`. Replaying it drags until the control shows, then taps it where it is.
 
 ## `map.json`
+
+`key.status_bar_pt` is a list when the app turned the screen on the way, such as `[0, 59]`.
 
 ```json
 {
