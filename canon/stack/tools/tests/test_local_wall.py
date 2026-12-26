@@ -721,25 +721,35 @@ class Service(unittest.TestCase):
         self.prove = mock.Mock()
 
     def wall(
-        self, starting: str | None = None, own: bool = False, nft: bool = True
+        self,
+        starting: str | None = None,
+        own: bool = False,
+        nft: bool = True,
+        has: bool = True,
     ) -> str:
-        """what frostline_nsd.wall_localhost says on stderr"""
+        """what frostline_nsd.wall_localhost says on stderr; what it answers is in self.walled. HAS: the device has its wall already"""
         said = io.StringIO()
+        self.walled = ""
         with (
             tempfile.TemporaryDirectory() as d,
             mock.patch.object(N, "LOCAL_WHY", d + "/why"),
             mock.patch.object(N, "forwards_guarded", return_value=nft),
             mock.patch.object(FL.LocalWall, "hold", self.hold),
             mock.patch.object(FL.LocalWall, "prove", self.prove),
+            mock.patch.object(
+                FL.LocalWall, "walled", lambda _, unit: has and f"has {unit}" or ""
+            ),
             contextlib.redirect_stderr(said),
         ):
-            N.wall_localhost(starting, own=own)
+            self.walled = N.wall_localhost(starting, own=own)
         return said.getvalue()
 
     def test_a_start_says_whether_it_asks_and_a_tick_holds_every_one(self) -> None:
         self.hold = mock.Mock(return_value=True)
         for starting, own in ((UNIT, False), (UNIT, True), (None, False)):
             self.assertEqual(self.wall(starting, own=own), "")
+            # the wall that the device has says it, not this request: a second tree of a walled device asks for nothing
+            self.assertEqual(self.walled, f"has {UNIT}" if starting else "")
         self.assertEqual(
             [c.args for c in self.hold.call_args_list],
             [(UNIT, False), (UNIT, True), ()],
@@ -761,7 +771,8 @@ class Service(unittest.TestCase):
             self.wall(UNIT, own=True)
         with self.assertRaisesRegex(N.Refused, "nft is missing .sudo apt install"):
             self.wall(UNIT, own=True, nft=False)
-        self.assertIn("not noted whose localhost", self.wall(UNIT))
+        self.assertIn("not noted whose localhost", self.wall(UNIT, has=False))
+        self.assertEqual(self.walled, "")
         self.assertIn(
             "a device that asked for a localhost of its own can reach this machine's local services: Refused: nft: no",
             self.wall(),
@@ -772,10 +783,50 @@ class Service(unittest.TestCase):
         with self.assertRaisesRegex(N.Refused, "the app was not started.*: it is open"):
             self.wall(UNIT, own=True)
 
+    def test_a_second_tree_of_a_walled_device_never_starts_without_its_walls(
+        self,
+    ) -> None:
+        """it says nothing of the wall; when the look at the table fails, the state says whose tree it is, and without a state the table"""
+        walled, other = (UNIT[1:], 7), (UNIT[1:] + "x", 8)
+        for state, table, starts in (
+            ({"7": [*walled, False]}, None, False),
+            ({"7": [*walled, True]}, None, True),
+            ({"8": [*other, False]}, None, True),
+            (None, ("word", dict([walled])), False),
+            (None, ("word", dict([other])), True),
+            (None, None, True),
+        ):
+            with (
+                self.subTest(state=state, table=table),
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.object(N, "forwards_guarded", return_value=True),
+                mock.patch.object(FL.LocalWall, "hold", side_effect=OSError("full")),
+                mock.patch.object(FL.LocalWall, "there", return_value=table),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                if state is not None:
+                    Path(d, "state").write_text(json.dumps(state))
+                real = FL.LocalWall(state=d + "/state")
+                with mock.patch.object(FL, "LocalWall", return_value=real):
+                    if starts:
+                        self.assertEqual(N.wall_localhost(UNIT), "")
+                    else:
+                        with self.assertRaisesRegex(N.Refused, "was not started.*full"):
+                            N.wall_localhost(UNIT)
+
+    def test_a_walled_device_is_known_by_its_own_unit(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            wall = FL.LocalWall(state=d + "/state")
+            state = {"7": [UNIT[1:], 7, False], "8": [UNIT[1:] + "x", 8, True]}
+            Path(d, "state").write_text(json.dumps(state))
+            self.assertEqual(wall.walled(UNIT + "/below"), UNIT[1:])
+            self.assertEqual(wall.walled(UNIT + "x"), "", "it asked for none")
+            self.assertEqual(wall.walled("/user.slice/somebody.scope"), "")
+
     def test_a_tree_has_its_wall_before_any_of_its_code_runs(self) -> None:
         source = Path(N.__file__).read_text()
         spawn = source[source.index("def op_spawn(") :]
-        call = '        wall_localhost(peer.cgroup, own=localhost == "own")\n'
+        call = ' = wall_localhost(peer.cgroup, own=localhost == "own")\n'
         self.assertLess(spawn.index(call), spawn.index("pid = os.fork()"))
 
     def test_only_a_device_of_the_askers_own_is_told_of(self) -> None:

@@ -223,8 +223,9 @@ Flags
   --own-localhost               give the app a localhost of its own, for an app you do not trust:
                                 it reaches no server of this machine (databases, dev servers,
                                 debug ports), only what frostline net forward PORT --localhost
-                                opens to it (this launch only; for every launch of your account,
-                                and the only way for frostline test: touch
+                                opens to it; it sees only the few folders of this machine that it
+                                needs, and another machine name (this launch only; for every
+                                launch of your account, and the only way for frostline test: touch
                                 ~/.config/frostline/own-localhost; default: localhost is this
                                 machine, as in Apple's simulator)
   --machine-localhost           the app's localhost is this machine for this launch, where your

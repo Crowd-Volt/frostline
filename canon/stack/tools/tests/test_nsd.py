@@ -5,12 +5,15 @@ Run: python3 -m unittest canon/stack/tools/tests/test_nsd.py"""
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import io
 import json
 import os
+import pwd
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -2490,6 +2493,7 @@ class TreePlaces(unittest.TestCase):
             service,
         )
         self.assertEqual(service.count(" *show_tree_places(uid)"), 1)
+        self.assertEqual(service.count(" *show_tree_places(uid, walled=True)"), 1)
         # who asks for a tree: the launcher's `tree` verb, and one caller of it
         asks, calls = [], []
         for folder in (TOOLS, TOOLS.parent / "runner"):
@@ -2500,6 +2504,513 @@ class TreePlaces(unittest.TestCase):
                 )
                 calls += [f.name] * len(re.findall(r"LAUNCHER, 'tree'", text))
         self.assertEqual((asks, calls), (["frostline_launch.py"], ["launch.py"]))
+
+
+class WalledRoot(unittest.TestCase):
+    """The root folder of a walled device (`up --own-localhost`): a short list of the machine's places and nothing else. The mounts are real."""
+
+    # the account's own home folder: the check gives each test a $HOME in /tmp (asked for here, for in a test's namespace the account is root)
+    HOME = pwd.getpwuid(os.getuid()).pw_dir
+    # The whole list, written out, as TreePlaces has its own: whoever changes it says in the table why a device needs the entry
+    PLACES: ClassVar[list[str]] = [
+        "/bin",
+        "/etc/alternatives",
+        "/etc/ld.so.cache",
+        "/etc/localtime",
+        "/etc/ssl/openssl.cnf",
+        "/lib",
+        "/lib64",
+        "/sbin",
+        "/sys/devices/system/cpu",
+        "/sys/kernel/mm/transparent_hugepage",
+        "/usr",
+    ]
+
+    def test_the_list_is_this_one_and_each_entry_has_its_reason(self) -> None:
+        self.assertEqual(sorted(N.WALLED_PLACES), self.PLACES)
+        self.assertEqual(sorted(N.WALLED_FILES), ["/etc/hosts", "/etc/nsswitch.conf"])
+        for place, reason in N.WALLED_PLACES.items():
+            self.assertGreater(len(reason.split()), 3, place)
+        for text in N.WALLED_FILES.values():  # nothing of this machine
+            self.assertNotIn(socket.gethostname(), text)
+
+    @contextlib.contextmanager
+    def places(self) -> Generator[tuple[str, dict[str, str]]]:
+        """stand-ins for the kit, the state folder, the home folder and the machine's settings"""
+        # not in /tmp, which is a place of its own
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(self.HOME)) as d:
+            at = {n: f"{d}/{n}" for n in ("fl-kits", "etc", "state", "home", "roots")}
+            for path in at.values():
+                os.makedirs(path)
+            os.makedirs(at["fl-kits"] + "/one")
+            os.symlink(at["fl-kits"] + "/one", d + "/fl")
+            with (
+                mock.patch.object(N, "KIT", at["fl-kits"] + "/one"),
+                mock.patch.object(N, "ETC", at["etc"]),
+                mock.patch.object(N, "STATE_TARGET", at["state"]),
+                mock.patch.object(N, "check_root_path", lambda path, owners: path),
+            ):
+                yield d, at
+
+    def test_a_place_is_a_link_a_folder_or_a_file_and_comes_once(self) -> None:
+        with self.places() as (d, at):
+            lane = d + "/lane"
+            os.mkdir(lane)
+            Path(at["etc"], "native-build").write_text(lane + "\n")
+            real_state = at["home"] + "/.local/state/frostline"
+            os.makedirs(real_state)
+            got = {
+                p: (kind, t) for kind, p, t in N.root_entries(at["home"], real_state)
+            }
+        self.assertEqual(got[d + "/fl"], ("link", at["fl-kits"] + "/one"))
+        for folder in (at["fl-kits"] + "/one", at["state"], lane, "/usr"):
+            self.assertEqual(got[folder], ("folder", ""), folder)
+        self.assertEqual(got[at["home"]], ("theirs", ""))
+        self.assertNotIn(real_state, got)  # it comes with the home folder's cover
+        self.assertNotIn(at["fl-kits"], got)  # other kits are not shown
+        # its resolver file is the copy that the service keeps new, whatever this machine's is
+        self.assertEqual(
+            got["/etc/resolv.conf"], ("link", "/run/frostline-resolver/resolv.conf")
+        )
+        self.assertEqual(got["/etc/hosts"], ("made", N.WALLED_FILES["/etc/hosts"]))
+        for never in (
+            "/",
+            "/etc",
+            "/home",
+            "/var",
+            "/var/log",
+            "/srv",
+            "/sys",
+            "/root",
+        ):
+            self.assertNotIn(never, got)
+        self.assertNotIn("/etc/passwd", got)
+
+    def test_a_state_folder_outside_the_home_folder_is_shown_too(self) -> None:
+        """the core looks for its mask at both paths of the state, in the mounts of each process of a device"""
+        with self.places() as (d, at):
+            os.mkdir(d + "/elsewhere")
+            got = N.root_entries(at["home"], d + "/elsewhere")
+        self.assertIn(("theirs", d + "/elsewhere", ""), got)
+
+    def test_root_does_not_look_at_the_accounts_own_folders(self) -> None:
+        """it may not be let in (a FUSE mount, a network folder), and what lies there is the account's to change"""
+        real = os.lstat
+        with self.places() as (_, at):
+            real_state = at["home"] + "-elsewhere"
+
+            def lstat(path: str, **more: int) -> os.stat_result:
+                if str(path).startswith(at["home"]):
+                    raise PermissionError(errno.EACCES, "no", path)
+                return real(path, **more)
+
+            with mock.patch.object(N.os, "lstat", lstat):
+                got = N.root_entries(at["home"], real_state)
+        self.assertEqual(
+            [p for kind, p, _ in got if kind == "theirs"], [at["home"], real_state]
+        )
+
+    def test_an_account_may_have_no_home_folder(self) -> None:
+        with self.places() as (d, at):
+            os.mkdir(d + "/state-of-it")
+            got = N.root_entries(d + "/nonexistent", d + "/state-of-it")
+        self.assertEqual(
+            [p for kind, p, _ in got if kind == "theirs"], [d + "/state-of-it"]
+        )
+
+    def test_a_place_that_is_neither_file_nor_folder_is_refused(self) -> None:
+        with self.places() as (d, at):
+            os.mkfifo(d + "/pipe")
+            Path(at["etc"], "native-build").write_text(d + "/pipe\n")
+            with self.assertRaisesRegex(N.Refused, "is no file and no folder"):
+                N.root_entries(at["home"], at["home"])
+
+    def test_the_machines_whole_root_folder_is_never_a_place(self) -> None:
+        with self.places() as (_, at):
+            Path(at["etc"], "native-build").write_text("/\n")
+            got = N.root_entries("/", "/")
+        self.assertNotIn("/", [path for _, path, _ in got])
+        self.assertIn(("folder", "/usr", ""), got)
+
+    def test_root_makes_them_only_where_nobody_else_writes(self) -> None:
+        check = N.check_root_path
+        with self.places() as (_, at):
+            os.chmod(at["roots"], 0o777)
+            real = lambda path, owners: check(path, owners)  # noqa: E731
+            with mock.patch.object(N, "check_root_path", real):
+                with self.assertRaisesRegex(N.Refused, "writable by others"):
+                    N.root_folder([("folder", "/usr", "")], at["roots"])
+            self.assertEqual(os.listdir(at["roots"]), [])
+
+    def test_one_that_is_being_made_is_held(self) -> None:
+        """so the next start leaves it alone, however long this one takes"""
+        rename, held = os.rename, []
+
+        def look(new: str, place: str) -> None:
+            fd = os.open(new, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+            os.close(fd)
+            rename(new, place)
+
+        with self.places() as (_, at), mock.patch.object(N.os, "rename", look):
+            N.root_folder([("folder", "/usr", "")], at["roots"])
+        self.assertEqual(held, [True])
+
+    def test_a_root_folder_that_cannot_take_its_name_is_no_root_folder(self) -> None:
+        with self.places() as (_, at):
+            full = OSError(errno.ENOSPC, "no room")
+            with mock.patch.object(N.os, "rename", side_effect=full):
+                with self.assertRaises(OSError) as e:
+                    N.root_folder([("folder", "/usr", "")], at["roots"])
+            self.assertEqual(e.exception.errno, errno.ENOSPC)
+            self.assertEqual(os.listdir(at["roots"]), [])
+
+    def entered(
+        self, calls: list[int], top: list[str]
+    ) -> tuple[list[tuple[Any, ...]], str]:
+        """enter_root's mounts and what it says when pivot_root and umount2 answer CALLS and / holds TOP afterwards"""
+        libc = mock.Mock()
+        libc.syscall.return_value, libc.umount2.return_value = calls
+        with (
+            mock.patch.object(N, "_libc", libc),
+            mock.patch.object(N, "mount") as mount,
+            mock.patch.object(N, "set_ro_recursive"),
+            mock.patch.object(N.os, "chdir"),
+            mock.patch.object(N.os, "listdir", return_value=top),
+        ):
+            try:
+                N.enter_root("/roots/one", [("folder", "/usr", "")])
+                said = ""
+            except (N.Refused, OSError) as e:
+                said = str(e) or repr(e)
+        return [c.args for c in mount.call_args_list], said
+
+    def test_a_step_into_the_root_folder_that_fails_starts_nothing(self) -> None:
+        mounts, said = self.entered([0, 0], ["usr"])
+        self.assertEqual(said, "")
+        locked = N.MS_REMOUNT | N.MS_BIND | N.MS_RDONLY | N.MS_NOSUID | N.MS_NODEV
+        self.assertEqual(mounts[-1], (None, "/", None, locked))
+        self.assertIn("pivot_root", self.entered([-1, 0], ["usr"])[1])
+        self.assertIn("detach the machine's root", self.entered([0, -1], ["usr"])[1])
+        # the last look: what is at / is what was asked for
+        self.assertIn("holds", self.entered([0, 0], ["home", "usr"])[1])
+        self.assertIn("holds", self.entered([0, 0], [])[1])
+
+    def test_nothing_is_made_below_a_link(self) -> None:
+        with self.places() as (d, at):
+            os.mkdir(d + "/elsewhere")
+            entries: list[N.Shown] = [
+                ("link", d + "/a", d + "/elsewhere"),
+                ("folder", d + "/a/b", ""),
+            ]
+            with self.assertRaisesRegex(N.Refused, "lies below a link"):
+                N.root_folder(entries, at["roots"])
+            self.assertEqual(os.listdir(d + "/elsewhere"), [])
+            self.assertEqual(os.listdir(at["roots"]), [])
+
+    def test_a_folder_that_became_a_link_is_not_entered(self) -> None:
+        def body() -> str:
+            with self.places() as (d, at):
+                os.mkdir(d + "/elsewhere")
+                entries: list[N.Shown] = [("theirs", at["home"], "")]
+                folder = N.root_folder(entries, at["roots"])
+                os.rmdir(at["home"])
+                os.symlink(d + "/elsewhere", at["home"])
+                try:
+                    N.enter_root(folder, entries)
+                except N.Refused as e:
+                    return str(e)
+                finally:
+                    N._libc.umount2(folder.encode(), N.MNT_DETACH)
+                return "entered"
+
+        self.assertRegex(str(_in_own_namespace(body)), "a link, or not what")
+
+    def test_what_an_ended_start_left_goes_with_the_next_one(self) -> None:
+        """the start works in the account's cgroup, and the account ends it when it likes"""
+        entries: list[N.Shown] = [("made", "/etc/hosts", "x"), ("folder", "/usr", "")]
+        with self.places() as (_, at):
+            roots = at["roots"]
+
+            def half_made() -> list[str]:
+                return sorted(n for n in os.listdir(roots) if n.startswith(".new-"))
+
+            for _ in range(2):
+                if (pid := os.fork()) == 0:
+                    kill = lambda *_: os.kill(os.getpid(), signal.SIGKILL)  # noqa: E731
+                    with mock.patch.object(N.os, "rename", kill):
+                        N.root_folder(entries, roots)
+                os.waitpid(pid, 0)
+            old, new = half_made()
+            os.utime(f"{roots}/{old}", (1, 1))
+            os.mkdir(roots + "/.new-held")
+            os.utime(roots + "/.new-held", (1, 1))
+            held = os.open(roots + "/.new-held", os.O_RDONLY)
+            fcntl.flock(held, fcntl.LOCK_EX)  # somebody works on it, however slowly
+            N.root_folder(entries, roots)
+            os.close(held)
+            self.assertEqual(half_made(), sorted([new, ".new-held"]))
+            self.assertEqual(os.stat(roots).st_mode & 0o777, 0o711)
+
+    def test_an_empty_root_folder_is_made_once_and_never_changed(self) -> None:
+        with self.places() as (_, at):
+            entries: list[N.Shown] = [
+                ("made", "/etc/hosts", "text"),
+                ("link", "/bin", "usr/bin"),
+                ("file", "/etc/ld.so.cache", ""),
+                ("folder", "/usr", ""),
+            ]
+            umask = os.umask(0o077)
+            try:
+                place = N.root_folder(entries, at["roots"])
+                self.assertEqual(os.umask(0o077), 0o077)
+            finally:
+                os.umask(umask)
+            names = ["bin -> usr/bin", "etc/", "etc/hosts", "etc/ld.so.cache", "usr/"]
+            self.assertEqual(_names(place), names)
+            self.assertEqual(Path(place, "etc/hosts").read_text(), "text")
+            self.assertEqual(Path(place, "etc/ld.so.cache").read_text(), "")
+            for path in (place, place + "/usr", place + "/etc"):
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o755)
+            ino = os.stat(place + "/usr").st_ino
+            self.assertEqual(N.root_folder(entries, at["roots"]), place)
+            self.assertEqual(os.stat(place + "/usr").st_ino, ino)
+            self.assertNotEqual(N.root_folder(entries[1:], at["roots"]), place)
+            # two starts at once: the second finds the folder of the first in its way
+            real, unseen = os.path.isdir, [place]
+
+            def isdir(path: str) -> bool:
+                return False if path in unseen and unseen.pop() else real(path)
+
+            with mock.patch.object(N.os.path, "isdir", isdir):
+                self.assertEqual(N.root_folder(entries, at["roots"]), place)
+            self.assertEqual(unseen, [])
+            left = [n for n in os.listdir(at["roots"]) if n.startswith(".new-")]
+            self.assertEqual(left, [])
+
+    def test_a_walled_device_sees_its_places_and_nothing_else(self) -> None:
+        """and what the launch mounts in its state folder later arrives there, as before"""
+
+        def body() -> dict[str, object]:
+            with self.places() as (d, at):
+                N.mount("scratch", at["state"], "tmpfs", 0)
+                N.mount("none", at["state"], None, N.MS_SHARED)
+                os.mkdir(at["state"] + "/view")
+                ready, made, (r, w) = os.pipe(), os.pipe(), os.pipe()
+                if (pid := os.fork()) == 0:
+                    try:
+                        os.unshare(os.CLONE_NEWNS)
+                        N.mount("none", "/", None, N.MS_REC | N.MS_SLAVE)
+                        entries = N.root_entries(at["home"], at["state"])
+                        N.enter_root(N.root_folder(entries, at["roots"]), entries)
+                        os.write(ready[1], b"x")
+                        os.read(made[0], 1)
+                        errors = []
+                        for path in ("/made", "/usr/made", "/etc/made"):
+                            try:
+                                Path(path).touch()
+                            except OSError as e:
+                                errors.append(e.errno)
+                        with open("/proc/self/mountinfo") as f:
+                            points = [row.split()[4] for row in f]
+                        says = {
+                            "top": sorted(os.listdir("/")),
+                            "etc": sorted(os.listdir("/etc")),
+                            "sys": sorted(os.listdir("/sys")),
+                            "later": os.listdir(at["state"] + "/view"),
+                            "errors": errors,
+                            "roots": points.count("/"),
+                            "python": subprocess.run(
+                                [sys.executable, "-I", "-c", "import json, hashlib"]
+                            ).returncode,
+                        }
+                        os.write(w, json.dumps(says).encode())
+                    except BaseException as e:  # noqa: BLE001
+                        os.write(w, json.dumps({"error": repr(e)}).encode())
+                    finally:
+                        os._exit(0)
+                os.close(w)
+                os.close(ready[1])
+                os.read(ready[0], 1)
+                N.mount("launch", at["state"] + "/view", "tmpfs", 0)
+                Path(at["state"], "view", "arrives").touch()
+                os.write(made[1], b"x")
+                with os.fdopen(r) as f:
+                    got = dict(json.loads(f.read()))
+                os.waitpid(pid, 0)
+                N._libc.umount2((at["state"] + "/view").encode(), N.MNT_DETACH)
+                N._libc.umount2(at["state"].encode(), N.MNT_DETACH)
+                return got
+
+        got = _in_own_namespace(body)
+        assert isinstance(got, dict)
+        self.assertNotIn("error", got)
+        self.assertLessEqual(
+            set(got["top"]),
+            set("bin dev etc lib lib64 proc run sbin sys tmp usr var".split())
+            | {os.path.realpath(self.HOME).split("/")[1]},
+        )
+        self.assertLessEqual(
+            set(got["etc"]),
+            set(
+                "alternatives hosts ld.so.cache localtime nsswitch.conf resolv.conf ssl".split()
+            ),
+        )
+        self.assertLessEqual(set(got["sys"]), {"devices", "fs", "kernel"})
+        self.assertEqual(got["later"], ["arrives"])
+        self.assertEqual(got["errors"], [errno.EROFS] * 3)
+        self.assertEqual(got["roots"], 1, "the machine's root folder is still there")
+        self.assertEqual(got["python"], 0)
+
+    def test_it_sees_its_own_unit_among_the_cgroups(self) -> None:
+        with open("/proc/self/cgroup") as f:
+            mine = f.read().strip().rpartition("::")[2]
+        if mine == "/":
+            self.skipTest("this test runs in the first cgroup")
+
+        def body() -> dict[str, object]:
+            entry = ("folder", mine.strip("/"), N.cgroup_dir(mine))
+            N.show_only("/sys/fs/cgroup", [entry])
+            at, beside = "/sys/fs/cgroup", []
+            for part in mine.strip("/").split("/"):
+                beside.append(os.listdir(at) == [part])
+                at += "/" + part
+            return {
+                "beside": beside,
+                "stat": "usage_usec" in Path(at, "cpu.stat").read_text(),
+                "me": str(os.getpid()) in Path(at, "cgroup.procs").read_text().split(),
+            }
+
+        got = _in_own_namespace(body)
+        self.assertEqual(
+            got,
+            {"beside": [True] * mine.strip("/").count("/") + [True], "stat": True}
+            | {"me": True},
+        )
+
+    def test_only_a_walled_device_gets_them(self) -> None:
+        """the namespaces and the root folder of a tree, with the walls and without; no other kind of process has walls"""
+        for kind, unit, want in (
+            ("tree", "", [os.CLONE_NEWNS]),
+            (
+                "tree",
+                "a.slice/ios-linux-app-x.service",
+                [os.CLONE_NEWNS, os.CLONE_NEWUTS],
+            ),
+            ("supervise", "", [os.CLONE_NEWNS]),
+        ):
+            spawn = object.__new__(N.Spawn)
+            spawn.kind, spawn.peer, spawn.fds = kind, mock.Mock(), [0, 1, 2]
+            spawn.limits, spawn.oom, spawn.umask, spawn.origin = {}, None, 0o022, ""
+            spawn.env, spawn.tree_env, spawn.grouplist = {}, {}, []
+            spawn.cwd = spawn.stdout = spawn.stderr = spawn.cwd_hint = None
+            spawn.argv = ["/usr/bin/python3"]
+            if unit:
+                spawn.walled_unit = unit
+            none = {k: 0 for k in ("CapInh", "CapPrm", "CapEff", "CapAmb", "CapBnd")}
+            with contextlib.ExitStack() as stack:
+                for name in (
+                    "join_ns",
+                    "mount",
+                    "become",
+                    "hide_state_and_home",
+                    "drop_all_caps",
+                    "place_fds",
+                    "apply_redirects",
+                    "_libc",
+                ):
+                    stack.enter_context(mock.patch.object(N, name))
+                for name, answer in (
+                    ("cgroup_procs_of", os.devnull),
+                    ("read_record", {"real_state": "/home/someone/state"}),
+                    ("cap_sets", none),
+                    ("prepare_tree", []),
+                ):
+                    stack.enter_context(
+                        mock.patch.object(N, name, mock.Mock(return_value=answer))
+                    )
+                walls = stack.enter_context(mock.patch.object(N, "Walls"))
+                stack.enter_context(mock.patch.object(N.frostline_seccomp, "install"))
+                unshare = stack.enter_context(mock.patch.object(N.os, "unshare"))
+                for name in ("umask", "chdir", "execve"):
+                    stack.enter_context(mock.patch.object(N.os, name))
+                spawn.run(1000, 1000, "someone", "/home/someone", 2)
+                asked = [c.args[0] for c in unshare.call_args_list]
+                given = N.prepare_tree.call_args
+            self.assertEqual(asked, want, (kind, unit))
+            if unit:
+                walls.assert_called_once_with(
+                    unit, "/home/someone", "/home/someone/state"
+                )
+                self.assertIs(given.args[3], walls.return_value)
+            else:
+                walls.assert_not_called()
+                self.assertTrue(given is None or given.args[3] is None)
+
+    def test_a_walled_tree_has_its_cgroup_and_its_root_folder(self) -> None:
+        """the last mounts before the kernel's rules for it; an ordinary tree has neither"""
+        unit, entries = "a.slice/ios-linux-app-x.service", [("folder", "/usr", "")]
+        cgroups = ("/sys/fs/cgroup", [("folder", unit, "/sys/fs/cgroup/" + unit)])
+        for walls, want in (
+            (
+                mock.Mock(unit=unit, root="/roots/one", entries=entries),
+                [("places", True), ("only", *cgroups), ("root", "/roots/one", entries)],
+            ),
+            (None, [("places", False), ("read-only", "/sys/fs/cgroup")]),
+        ):
+            order: list[object] = []
+            ng = mock.Mock(MANDATORY_STATE_HIDES=())
+            ng.landlock_abi.return_value = N.LANDLOCK_SCOPES_ABI
+            ng.isolate.side_effect = lambda *a, o=order, **k: o.append("rules")
+
+            def places(_: int, walled: bool = False, o: list = order) -> list[str]:
+                o.append(("places", walled))
+                return []
+
+            def noted(what: str, o: list = order) -> Callable[..., None]:
+                return lambda *a: o.append((what, *a))
+
+            with (
+                mock.patch.object(N, "ng", ng),
+                mock.patch.object(N, "mount"),
+                mock.patch.object(N, "mount_tree_proc"),
+                mock.patch.object(N, "mount_private_ptys"),
+                mock.patch.object(N, "hide_dirs", return_value=["/var/lib/incus"]),
+                mock.patch.object(
+                    N, "mountinfo_rows", return_value=[("/h", "", "", "")]
+                ),
+                mock.patch.object(N, "show_tree_places", places),
+                mock.patch.object(N, "show_only", noted("only")),
+                mock.patch.object(N, "set_ro_recursive", noted("read-only")),
+                mock.patch.object(N, "enter_root", noted("root")),
+                mock.patch.object(N.os, "unshare"),
+                mock.patch.object(N.os, "makedirs"),
+            ):
+                N.prepare_tree(1000, "/h", [], walls)
+            self.assertEqual(order, [*want, "rules"])
+
+    def test_the_machine_keeps_its_name(self) -> None:
+        """The device's name is set where the name is its own, and its root folder is made while the service is root still"""
+        source = Path(N.__file__).read_text()
+        run = source[source.index("    def run(self, uid: int") :]
+        own, walls = "os.unshare(os.CLONE_NEWUTS)", "walls = Walls("
+        self.assertLess(run.index(own), run.index(walls))
+        self.assertLess(run.index(walls), run.index("become(uid, gid"))
+        self.assertEqual(source.count(own), 1)
+        self.assertEqual(source.count("sethostname("), 1)
+        with (
+            mock.patch.object(N, "root_entries", return_value=[]) as entries,
+            mock.patch.object(N, "root_folder", return_value="/roots/one"),
+            mock.patch.object(N.socket, "sethostname") as named,
+        ):
+            got = N.Walls("/a.slice/b.service", "/h", "/s")
+        named.assert_called_once_with("iphone")
+        entries.assert_called_once_with("/h", "/s")
+        self.assertEqual((got.unit, got.root), ("a.slice/b.service", "/roots/one"))
 
 
 class TreeState(unittest.TestCase):
