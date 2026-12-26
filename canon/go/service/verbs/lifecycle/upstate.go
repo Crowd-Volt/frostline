@@ -688,6 +688,9 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	}
 	sub := *args
 	sub.State, sub.Paused, sub.Target, sub.App = nil, nil, &run.App, nil
+	if f := h.runtimeChoice(&sub); f != nil {
+		return nil, false, f
+	}
 	raw, err := json.Marshal(&sub)
 	var decoded service.Args
 	if err == nil {
@@ -696,7 +699,7 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	if err != nil {
 		return nil, false, failureOf(err)
 	}
-	start, release, f := h.runsApp(ctx, run, took)
+	start, release, f := h.runsApp(ctx, device, deref(sub.Runtime), run, took)
 	if f != nil {
 		return nil, false, f
 	}

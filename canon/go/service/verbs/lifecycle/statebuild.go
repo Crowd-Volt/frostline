@@ -18,9 +18,12 @@ import (
 // and another app may have its name (every Flutter app is a Runner.app).
 
 // runsApp is the context the run's app is started with: what is filed now under the name, when that is still the same app; the
-// run's very build, when another app has the name or none and a copy of it is left; else a refusal. release lets go of the build
-// once the launch has it; took says when that is not what lies under the name. A run that names no build (an older core's) goes by the name.
-func (h *Up) runsApp(ctx context.Context, run *flowRun, took *reached) (start context.Context, release func(), f *service.Failure) {
+// run's very build, when another app has the name or none and a copy of it is left; else a refusal. The copy is measured here against
+// the runtime of this launch (a setup key, "" the default one), as the launch itself measures what has the name. release lets go of the
+// build once the launch has it; took says when that is not what lies under the name. A run that names no build (an older core's) goes by
+// the name.
+func (h *Up) runsApp(ctx context.Context, device, runtime string, run *flowRun, took *reached) (start context.Context, release func(),
+	f *service.Failure) {
 	own := run.Build
 	if !own.filedIn(h.AppsDir) || own.Bundle == "" || h.Add == nil || h.Add.Store == nil {
 		return ctx, func() {}, nil
@@ -34,6 +37,11 @@ func (h *Up) runsApp(ctx context.Context, run *flowRun, took *reached) (start co
 		letGo(now)
 	}
 	if letCopy, left := h.Add.Store.HoldCopy(ctx, own.Copy, own.Receipt); left {
+		again := "frostline --device " + device + " up --state " + string(took.Run) + ":" + took.State
+		if refusal := h.Add.Store.CopyRuns(own.Copy, own.Path, runtime, again); refusal != nil { // the run was on a later iOS
+			letCopy()
+			return nil, nil, cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+		}
 		took.OwnCopy = ownCopySaid(&own, there)
 		return startingOwn(ctx, &own), letCopy, nil
 	}

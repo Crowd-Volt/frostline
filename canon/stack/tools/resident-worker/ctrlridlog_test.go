@@ -328,6 +328,24 @@ func TestAVersion2TapIsPublishedOnceEvenOnAnAbort(t *testing.T) {
 	}
 }
 
+// An app that ended or replaced its window leaves its old number behind: "done" for such a tap was a tap nobody felt.
+func TestATapNoWindowTookSaysSoAndIsPublishedOnce(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"plan": 1, "status": "no-window", "errno": 6})
+	tap := callV2(t, f, 2, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0, "rid": "gone", "epoch": r["epoch"], "generation": r["generation"]})
+	e, ok := tap["error"].(map[string]any)
+	if !ok || e["code"] != "outcome-unknown" || !strings.HasPrefix(e["message"].(string), "nothing took the input: the window it was for is not on the screen") ||
+		e["data"].(map[string]any)["guest_status"] != "no-window" || e["data"].(map[string]any)["not_taken"] != true {
+		t.Fatal(tap)
+	}
+	time.Sleep(300 * time.Millisecond) // a retry would have published plan 2 by now
+	if _, err := os.Stat(filepath.Join(f.frames, "frostline-input-plan-2.bin")); err == nil {
+		t.Fatal("a second plan was published for one request ID")
+	}
+}
+
 // Recovery settlement (VERIFY-1422): no answer the device can give settles Delivered, whatever guest_receipt says.
 func TestNoDeviceAnswerSettlesDelivered(t *testing.T) {
 	const epoch = "0123456789abcdef0123456789abcdef"

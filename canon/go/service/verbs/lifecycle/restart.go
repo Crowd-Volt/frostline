@@ -293,7 +293,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	if h.Down == nil || h.Up == nil || h.Stop == nil || h.DecodeUp == nil || h.DecodeDown == nil {
 		return h.refuseLaunch(c, "relaunch", started, cliFail("internal", "relaunch cannot start the device here", nil)), nil
 	}
-	again := "frostline " + deviceWords(device) + "up " + cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME")
+	again := "frostline " + deviceWords(device) + "up " + lifecycle.ShellQuote(cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME"))
 	refuse := func(f *service.Failure, next string) service.Reply {
 		f.Set("next", mustRaw(next))
 		f.Next = next

@@ -54,7 +54,11 @@ type AppPlan struct {
 	// Sig is the identity of the source build (the client's), "" when it could not be told.
 	Sig string
 	// Via marks how the app arrived: "upload" for the folder a launch installed. A later `add` of the same bytes drops the mark.
-	Via           string
+	Via string
+	// Runtime is the setup key of the iOS runtime the launch asked for (up --runtime), "" for the default one: the app must run there.
+	Runtime string
+	// Source is the path a launch was given, for the command a refusal advises; "" where the caller's path is not known.
+	Source        string
 	Shared        bool
 	ResourcesOnly bool
 }
@@ -129,6 +133,8 @@ type AppInstaller interface {
 	Kept(rel, sig string) *lifecycle.AppInfo
 	// SameBuild is the app filed as rel when its files are the staged ones (times aside), else nil.
 	SameBuild(rel string, st StagedApp) *AppAdded
+	// CheckRuns is why the app filed as rel cannot run on the runtime with that setup key ("" the default one), else nil.
+	CheckRuns(rel, runtime string) *AppError
 	// MarkAdded drops the upload mark of the app filed as rel.
 	MarkAdded(rel string)
 	// Stage copies the caller's input once into a private folder, unpacks it and finds the app.
@@ -151,6 +157,9 @@ type AppCopies interface {
 	// HoldCopy keeps a copy (its folder, and its receipt's sha256) until release, for one more launch of that very build when its
 	// device is down. ok is false when it is not there any more.
 	HoldCopy(ctx context.Context, dir, receipt string) (release func(), ok bool)
+	// CopyRuns is why the copy in dir of the app that was filed at a path cannot run on the runtime with that setup key ("" the default
+	// one), else nil. start is the command that starts it, to which the refusal adds the runtime it needs.
+	CopyRuns(dir, filed, runtime, start string) *AppError
 	// HoldFiled is the app filed at a path of the registry now, kept until its Release; nil when there is none.
 	HoldFiled(path string) *AppAdded
 	// Signature is what a build that HoldFiled answered is by its files alone, as `app.signature` of a launch names its own; "" when it

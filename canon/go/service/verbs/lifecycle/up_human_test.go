@@ -11,20 +11,20 @@ import (
 	"frostline/service"
 )
 
-// The first thing a person reads: what is on screen and what to type next. The launch's timings and its cache are for
+// The first thing a person reads: what is on screen, after how long, and what to type next. The launch's timings and its cache are for
 // --json, and the line for agents is one that works where the person is: through a context (the serve origin) `mcp install`,
 // on the box the command that prints it.
 func TestUpTellsAPersonWhatToTypeWhereTheyAre(t *testing.T) {
 	t.Parallel()
 	done := ports.Report{
 		"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`), "app": json.RawMessage(`{"display":"Probe"}`),
-		"up_s":   json.RawMessage(`12.3`),
+		"up_s":   json.RawMessage(`9.5`), // the launch alone
 		"phases": json.RawMessage(`{"prepare_s":0.42,"device_boot_s":3.1,"cache_admitted":true}`),
 		"mcp":    json.RawMessage(`"claude mcp add frostline -- ssh you@box frostline mcp"`),
 	}
 	run := func(origin wire.Origin, output wire.OutputMode) string {
 		var out strings.Builder
-		h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: done}}}
+		h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: done}}, Reads: waiting()}
 		c := &service.Request{Caller: service.Caller{Origin: origin}, Output: output, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t)}
 		if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 0 {
 			t.Fatalf("%+v %v %q", r, err, out.String())
@@ -43,7 +43,7 @@ func TestUpTellsAPersonWhatToTypeWhereTheyAre(t *testing.T) {
 		},
 	} {
 		origin, agents := tc.origin, tc.agents
-		want := "✓ Probe is on screen  (12 s)\n" +
+		want := "✓ Probe is on screen  (50 s)\n" +
 			"  See it      " + tc.see + "\n" +
 			"  Drive it    frostline look · frostline tap \"A LABEL\" · frostline tap 200 400\n" +
 			"  Agents      " + agents + "\n" +
