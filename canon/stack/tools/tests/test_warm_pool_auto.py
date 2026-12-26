@@ -1,8 +1,7 @@
 """lab 3 v197: the warm pool manager. A plain `up` on a named device claims that device's
 standby when its settings match and falls back to a plain launch (discarding the standby) when they do not; every `up` option is
 classified; a `down` asks for a refill that runs only while the request stands, the device is free, the pool has room and the
-host has memory; a standby never crosses members; capacity evicts standbys before refusing; a launch that never ran its app
-trains no learned-services row (v196 finding)."""
+host has memory; a standby never crosses members; capacity evicts standbys before refusing."""
 
 from __future__ import annotations
 

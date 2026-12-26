@@ -1722,6 +1722,22 @@ class Wiring(unittest.TestCase):
         self.assertEqual((args[0], args[1]), (F.R, F.RUNS))
         self.assertEqual(kw["budget_s"], 5.0)
 
+    def test_what_an_older_version_learned_of_the_services_goes(self) -> None:
+        agent = Path(scratch_dir(self.addCleanup))
+        (agent / "services-learned.json").mkdir()  # one that cannot go
+        (agent / "services-learned-2.json").write_text('{"com.demo": {"state": "on"}}')
+        (agent / "bgcache.due").write_text("{}")
+        with (
+            mock.patch.object(F, "AGENT_ROOT", agent),
+            mock.patch.object(F, "stored_sessions", return_value={}),
+            mock.patch.object(GC, "auto", return_value={"ran": True}),
+        ):
+            self.assertEqual(F.auto_gc(), {"ran": True})
+        self.assertEqual(
+            sorted(p.name for p in agent.iterdir()),
+            ["bgcache.due", "services-learned.json"],
+        )
+
     def test_live_sessions_are_passed_as_live_and_every_session_as_protected(
         self,
     ) -> None:

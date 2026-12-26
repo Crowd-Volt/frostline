@@ -161,10 +161,7 @@ def _standby_profile_decisions(fl: ModuleType, app: dict[str, Any]) -> Record | 
 
 
 def _standby_refusal(
-    fl: ModuleType,
-    prof: dict[str, Any],
-    want: dict[str, Any],
-    learned: dict[str, Any] | None,
+    fl: ModuleType, prof: dict[str, Any], want: dict[str, Any]
 ) -> str | None:
     """why a standby with decisions PROF cannot run an app with WANT, or None. A need the standby has and the app does not is fine
     (relaunch --app's rule); a need it lacks, another screen scale or an unknown Metal answer is not."""
@@ -182,10 +179,6 @@ def _standby_refusal(
     if want.get("scale") != prof.get("scale"):
         return "the app draws at scale {} and this standby runs scale {}".format(
             want.get("scale"), prof.get("scale")
-        )
-    if learned and learned.get("state") in ("pending", "on"):
-        return "this app has learned services ({}); start it with a normal up".format(
-            learned.get("state")
         )
     return None
 
@@ -546,8 +539,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 json.loads((fl.CANON / "core.json").read_text()),
             )
         stage("app_decisions")
-        getattr(a, "clear_state", False) and fl._learned_forget(rc["bundle_id"])
-        why = fl._standby_refusal(prof, want, fl._learned_all().get(rc["bundle_id"]))
+        why = fl._standby_refusal(prof, want)
         if not why and fl._webgl_saved(rc["bundle_id"]) in ("learned", "set"):
             why = "this app starts with WebGL, which a standby has off; use a normal up"
         stage("compatibility")

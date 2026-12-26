@@ -213,7 +213,7 @@ func TestACallerWhoWantsNoRetentionPassTakesBackNobodyElses(t *testing.T) {
 func TestAStopAsksForTheRetentionPass(t *testing.T) {
 	for _, ok := range []bool{true, false} {
 		b := newTidyBox(t)
-		b.s.tail(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{NoRefill: true}, map[string]any{}, tailIn{OK: ok, Again: true}, map[string]any{})
+		b.s.tail(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{NoRefill: true}, map[string]any{}, tailIn{OK: ok}, map[string]any{})
 		if asked := !b.s.tidy.first.IsZero(); asked != ok {
 			t.Fatalf("a stop that ended clean=%v asked for the pass: %v", ok, asked)
 		}

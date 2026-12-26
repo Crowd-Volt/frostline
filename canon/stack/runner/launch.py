@@ -485,8 +485,8 @@ def prepare_run(state):
 # or in TEST_ROUTE_EXCEPTIONS.
 # the system demand jobs ('sysd') follow lab 3's rule instead (UI tests with an app under test, `ui_sysd`; test_uitest_system_jobs)
 TEST_ROUTE_PARITY_GATES = ('viewsvc', 'location', 'securecontrol')
-# Gates that stay route-specific on purpose, each marked `# route-exception: NAME` on its line: the opt-in services and their per-app
-# learning (services_auto, services), the share group and Indium/WebKit/dyld-tools rules that already name hosted tests, app group
+# Gates that stay route-specific on purpose, each marked `# route-exception: NAME` on its line: the opt-in services and the need read
+# from the bundle (services_auto, services), the share group and Indium/WebKit/dyld-tools rules that already name hosted tests, app group
 # containers (H12's own test rule), app data (a test run is ephemeral), the car additions (XCTest has its own), xct_label and the
 # learned WebGL variant (a UI test refuses it).
 TEST_ROUTE_EXCEPTIONS = ('services_auto', 'services', 'sharegroup', 'indiummetal', 'dyld_tools', 'appgroup', 'webkit', 'app_data',
@@ -788,9 +788,6 @@ def main():
     if (not args.xct and args.app_directory and base_layer_default and not SERVICES_DEFAULT   # route-exception: services_auto
             and not {'services', 'noservices', 'noautoservices'} & tokens):
         services_auto = app_services_need(args.app_directory)
-        # canon4.19: or learned for this app by frostline (an app that died without the services gets them once; kept if it then lives)
-        if not services_auto and os.environ.get('FROSTLINE_SERVICES_LEARNED'):
-            services_auto = 'learned: %s' % os.environ['FROSTLINE_SERVICES_LEARNED'][:160]
     # lab 3 v58 (L3-0323): an app-hosted test run may ask for the services with the token (they stay off by default there)
     xct = json.loads(Path(args.xct).read_text()) if args.xct else None
     xct_mode = xct.get('mode') if xct is not None else None
@@ -805,7 +802,7 @@ def main():
                        ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens or services_auto))
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
-    print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)   # read by frostline (learned rule)
+    print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)
     tcc_prompts = None if services_on else app_tcc_prompt_need(args.app_directory, tokens, base_layer_default, xct)
     if tcc_prompts:
         tokens.add('tccdjob')

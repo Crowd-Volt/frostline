@@ -50,28 +50,23 @@ type Unwithdrawn struct {
 }
 
 // StopAsk is the stop asked of one session. Changed is set when the device's record is no longer the session asked (Current
-// is the one it holds now); By is the stop record the session keeps as `stop_by`. Again is set when the session was
-// ending already (an earlier stop): AliveAtDown then says nothing about the app.
+// is the one it holds now); By is the stop record the session keeps as `stop_by`.
 type StopAsk struct {
 	Current      string
 	By           json.RawMessage
 	ExecsStopped json.RawMessage
 	Audio        json.RawMessage
 	Changed      bool
-	AliveAtDown  bool
-	Again        bool
 }
 
 // StopFinish is what the host needs to finish a stop once the supervisor is gone. It carries no session record and no
 // scope: the step reads the record from the store by the session's id, and takes who may be stopped from the caller it runs as.
 type StopFinish struct {
-	PoolEpoch   *int
-	Execs       json.RawMessage
-	Audio       json.RawMessage
-	Started     float64
-	Deadline    float64
-	AliveAtDown bool
-	Again       bool // the StopAsk's
+	PoolEpoch *int
+	Execs     json.RawMessage
+	Audio     json.RawMessage
+	Started   float64
+	Deadline  float64
 }
 
 // StopAnswer is a step's answer as the JSON object it printed (the steps that are not yet runtime phases answer with it).

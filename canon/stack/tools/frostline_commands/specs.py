@@ -2123,7 +2123,7 @@ class UpArgs:
         False,
         "--clear-state",
         action="store_true",
-        help="erase this app's saved data on this device first (a fresh install; it also forgets the services frostline learned for the app); by default an app finds the data it saved in its last session, as on the simulator",
+        help="erase this app's saved data on this device first (a fresh install); by default an app finds the data it saved in its last session, as on the simulator",
     )
     exec_host: bool = flag(
         False,

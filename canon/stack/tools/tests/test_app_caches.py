@@ -151,7 +151,6 @@ class LaunchEnvironment(unittest.TestCase):
         )
         host.APP_DATA = self.d / "appdata"
         host.app_data_device.return_value = device
-        host._learned_all.return_value = {}
         host._webgl_saved.return_value = ""
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None

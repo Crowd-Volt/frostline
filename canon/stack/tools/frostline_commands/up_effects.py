@@ -965,22 +965,16 @@ def stage_launch(
             "clear_state": True,
             "why": "this launch keeps no app data (ephemeral)",
         }
-    # canon4.27 r1: --clear-state is a fresh device for this app, so it also forgets what frostline learned about the app's services
-    # (canon4.19 goal 4). MEASURED main lab: one TapLedger exit at c425r4b-sb10 (not a services fault) left it learned "on" for every
-    # later scoreboard; with the services its HID keys dropped under load (the kbd job: "Keyboard queue task timeout") and its Photos
-    # authorization (genuine tccd) let PhotoLibraryServices abort the app (nil CoreData model): core failed first try in 9 of 9 runs.
+    # --clear-state is a fresh device for this app, so it also forgets the WebGL it taught (DESIGN-webgl-06)
     if (
         getattr(a, "clear_state", False)
         and s.get("app")
         and not getattr(a, "xct", None)
         and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
         and os.environ.get("FROSTLINE_LEARNED_CLEAR", "1") != "0"
+        and host._webgl_forget_learned(s["app"].get("bundle_id") or "")
     ):
-        gone = host._learned_forget(s["app"].get("bundle_id") or "")
-        if gone:
-            s["services_learned_cleared"] = gone.get("state")
-        if host._webgl_forget_learned(s["app"].get("bundle_id") or ""):
-            s["webgl_learned_cleared"] = True  # the WebGL it taught (DESIGN-webgl-06)
+        s["webgl_learned_cleared"] = True
     want = cpu_want(a, host)
     slots = getattr(a, "slots", None) or int(
         os.environ.get("FROSTLINE_DEVICE_SLOTS", "0") or 0
@@ -1076,7 +1070,6 @@ def start_supervisor(
     bg_stopped = reservation.bg_stopped
     log = open(run / "supervisor.log", "ab")
     env = dict(os.environ, FROSTLINE_LOCK_FD=str(lock_fd), OS_ACTIVITY_MODE="disable")
-    env.pop("FROSTLINE_SERVICES_LEARNED", None)
     env.pop("FROSTLINE_WEBGL_SAVED", None)
     env.pop("FROSTLINE_APP_DATA_STORE", None)
     env.pop("FROSTLINE_LAUNCH_SECRETS", None)
@@ -1097,21 +1090,6 @@ def start_supervisor(
             env["FROSTLINE_GEO_CACHE_DIR"] = str(appdata.geo_cache(store))
     if store:  # canon4.25 goal 1: run.sh saves to it, launch.py hands it to the runner
         env["FROSTLINE_APP_DATA_STORE"] = store
-    lr = (
-        host._learned_all().get((s.get("app") or {}).get("bundle_id") or "")
-        if host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
-        else None
-    )
-    if lr and lr.get("state") in (
-        "pending",
-        "on",
-    ):  # canon4.19 goal 4: launch.py turns the services on (unless a token decides)
-        env["FROSTLINE_SERVICES_LEARNED"] = "{} ({})".format(
-            lr["state"],
-            lr.get("why") or "",
-        )
-        s["services_learned"] = lr["state"]
-        host.write_session(s, fields=("services_learned",))
     said = {"webgl", "nowebgl"} & set((getattr(a, "variant", None) or "").split("+"))
     if (  # webgl lane: the app's saved setting applies unless the caller's own variant names one (the core saves that)
         (not said or "variant" in intent.replayed)
