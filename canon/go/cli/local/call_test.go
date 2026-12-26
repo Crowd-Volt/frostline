@@ -84,6 +84,85 @@ func TestCallStreamsAndPassesDescriptors(t *testing.T) {
 	}
 }
 
+// A front newer than its core (an update that could not restart it yet, or a front built from a clone): the core's words alone name an
+// argument that nobody typed.
+func TestAnotherVersionSaysTheWayOn(t *testing.T) {
+	t.Parallel()
+	for message, other := range map[string]bool{
+		`invalid arguments: unknown up argument "app_logs"`:          true,
+		`invalid arguments: unknown test flow argument "keep_going"`: true,
+		`invalid arguments: unknown command "app claims"`:            true,
+		"unknown command conditions":                                 true,
+		`device name "a b" is not valid`:                             false,
+		`script.ts:3: Error: unknown colour argument "blue"`:         false,
+	} {
+		socket := filepath.Join(t.TempDir(), "core.sock")
+		listener, err := listenTestSocket(t.Context(), socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- refuseCall(listener, wire.CodeUsage, message) }()
+		var stderr bytes.Buffer
+		call := &wire.Call{V: wire.Version, ID: "test", Verb: "up", Cwd: "/", Args: json.RawMessage("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman}
+		reply, err := (local.Client{Socket: socket}).Call(t.Context(), call, nil, local.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil)
+		if serverErr := <-done; serverErr != nil || err != nil || reply.Code != 2 {
+			t.Fatalf("%+v %v %v", reply, err, serverErr)
+		}
+		_ = listener.Close()
+		said := stderr.String()
+		if !strings.HasPrefix(said, "frostline: "+message+"\n") || strings.Contains(said, "is of another version than this `frostline`") != other ||
+			strings.Contains(said, "\n  Next:  /usr/local/bin/frostline ") != other {
+			t.Errorf("%s\n%s", message, said)
+		}
+	}
+}
+
+// The same words under another code are not the core's refusal of a call: a script of the person's own may end with them.
+func TestAnotherVersionOnlyForUsage(t *testing.T) {
+	t.Parallel()
+	socket := filepath.Join(t.TempDir(), "core.sock")
+	listener, err := listenTestSocket(t.Context(), socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	const message = `invalid arguments: unknown up argument "app_logs"`
+	done := make(chan error, 1)
+	go func() { done <- refuseCall(listener, wire.CodeDeviceFailure, message) }()
+	var stderr bytes.Buffer
+	call := &wire.Call{V: wire.Version, ID: "test", Verb: "up", Cwd: "/", Args: json.RawMessage("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman}
+	if _, err = (local.Client{Socket: socket}).Call(t.Context(), call, nil, local.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if serverErr := <-done; serverErr != nil || stderr.String() != "frostline: "+message+"\n" {
+		t.Errorf("%v %q", serverErr, stderr.String())
+	}
+}
+
+func refuseCall(listener net.Listener, code wire.Code, message string) error {
+	socket, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	unix, ok := socket.(*net.UnixConn)
+	if !ok {
+		return errors.New("expected Unix connection")
+	}
+	conn, err := wire.NewServerConn(unix, time.Now().Add(5*time.Second))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, _, err = conn.Recv(); err != nil {
+		return err
+	}
+	if sendErr := conn.Send(wire.Err{B64: []byte("frostline: " + message + "\n")}); sendErr != nil {
+		return sendErr
+	}
+	return conn.Send(wire.Exit{Code: 2, Error: &wire.Error{Code: code, Message: message}})
+}
+
 func exchange(listener net.Listener, file *os.File) error {
 	socket, err := listener.Accept()
 	if err != nil {

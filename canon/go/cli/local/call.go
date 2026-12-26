@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/waitcond"
+	"frostline/internal/kithome"
 	"frostline/internal/sampler"
 )
 
@@ -76,6 +78,9 @@ const (
 	switchLook  = 500 * time.Millisecond
 	switchStale = 2 * time.Minute // a lock this old belongs to an install that did not finish
 )
+
+// installedFront is the command as install.sh puts it in (WRAP).
+const installedFront = "/usr/local/bin/frostline"
 
 // ErrSwitching is a call that no core could answer because another kit is going in.
 var ErrSwitching = errors.New("another kit is going in")
@@ -423,7 +428,7 @@ func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts Ar
 			}
 			err = deliverArtifact(ctx, artifacts, value, files[0])
 		case wire.Exit:
-			return value, nil
+			return value, sayOtherVersion(streams.Stderr, value.Error)
 		case wire.Call, wire.Stdin, wire.StdinEOF, wire.Cancel, wire.Chunk:
 			err = fmt.Errorf("%w: unexpected local frame %s", wire.ErrProtocol, frame.Type())
 		}
@@ -431,6 +436,32 @@ func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts Ar
 			return wire.Exit{}, err
 		}
 	}
+}
+
+// anotherVersion is how a core refuses a command or an argument that it does not know (service.schemaPath, schema.DecodeArgs, serveCall).
+// This front checked the call against its own grammar before it sent it, so a core that refuses one by name is of another version.
+var anotherVersion = regexp.MustCompile(`^(invalid arguments: unknown ([a-z][a-z -]* argument|command) "|unknown command [a-z])`)
+
+// sayOtherVersion adds what that refusal means and the way on: the core's own words name an argument that the person never typed.
+func sayOtherVersion(stderr io.Writer, refused *wire.Error) error {
+	if refused == nil || refused.Code != wire.CodeUsage || stderr == nil || !anotherVersion.MatchString(refused.Message) {
+		return nil
+	}
+	self, _ := os.Executable()
+	return writeBytes(stderr, []byte("  The Frostline service that runs for you is of another version than this `frostline`, so nothing ran.\n"+
+		wayToOneVersion(self, kithome.Dir("", kithome.File))))
+}
+
+// wayToOneVersion is what a person does about it. A front of the installed kit meets the core of the kit before when an update could not
+// restart it yet: frostline_arbiter.py (_sync_member) decides when it does, so no time is named here. After an update whose self-test
+// failed the installer leaves the others' cores where they are, and nothing that this account may read says so. Any other front (one built
+// from a clone, one left behind) is not the one that fits the core, and no update need fit it either: the installed one does.
+func wayToOneVersion(self, prefix string) string {
+	if kit, err := filepath.EvalSymlinks(prefix); err == nil && strings.HasPrefix(self, kit+"/") {
+		return "  After an update it moves to the new version by itself, as soon as your phones are down.\n" +
+			"  Next:  " + kithome.RestartCore + "   (if you cannot wait; not after an update that failed)\n"
+	}
+	return "  Next:  " + installedFront + "   (the installed one; this one comes from elsewhere)\n"
 }
 
 func writeBytes(out io.Writer, data []byte) error {
