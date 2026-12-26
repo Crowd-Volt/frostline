@@ -219,17 +219,20 @@ func (s *Surface) ranked(terms []string, namespace string) []Entry {
 	return result
 }
 
-// helperSearchEntries lists the members of fl (fl.each, fl.snapshot, ...) as search shows them: each one's declaration and
-// its documentation comment from the reducers' declaration of fl, and the catalog's keywords for it.
+// helperSearchEntries lists the members of fl and review (fl.each, review.flow, ...) as search shows them: each one's declaration
+// and its documentation comment from the reducers' declaration, and the catalog's keywords for it.
 func (s *Surface) helperSearchEntries() []machineEntry {
 	keywords := s.catalog.get("helper_keywords")
 	var entries []machineEntry
-	doc, inside := "", false
+	doc, owner, inside := "", "", false
 	for _, line := range s.contract.strings("reducers") {
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case line == helpersOpen:
-			inside = true
+		case line == helpersOpen, line == reviewOpen:
+			owner, inside = "fl.", true
+			if line == reviewOpen {
+				owner = "review."
+			}
 		case !inside:
 		case strings.HasPrefix(line, "}"):
 			inside = false
@@ -238,7 +241,7 @@ func (s *Surface) helperSearchEntries() []machineEntry {
 		default:
 			if match := helperMember.FindStringSubmatch(line); match != nil {
 				entries = append(entries, machineEntry{Entry{
-					Path: "fl." + match[1], Description: doc, Signature: "fl." + strings.TrimSuffix(trimmed, ";"),
+					Path: owner + match[1], Description: doc, Signature: owner + strings.TrimSuffix(trimmed, ";"),
 				}, keywords.text(match[1])})
 			}
 			doc = ""

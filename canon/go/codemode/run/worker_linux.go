@@ -61,7 +61,7 @@ const (
 )
 
 // GuestOps are the operations the worker forwards to the broker (frostline_run.py GUEST_OPS).
-var GuestOps = []string{"device", "group", "record", "tree", "rows", "artifacts", "search", "uncaught", "clock", "each"} //nolint:gochecknoglobals // a constant list
+var GuestOps = []string{"device", "group", "record", "tree", "rows", "artifacts", "search", "uncaught", "clock", "each", "review"} //nolint:gochecknoglobals // a constant list
 
 // goruEnv is the worker's whole environment (env -i).
 var goruEnv = []string{"GOMAXPROCS=2", "GOMEMLIMIT=384MiB", "GODEBUG=containermaxprocs=0,updatemaxprocs=0"} //nolint:gochecknoglobals // a constant list

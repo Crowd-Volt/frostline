@@ -198,7 +198,7 @@ func deviceVariables(found []token) map[string]bool {
 // handleSteps are the links of a chain that lead from one handle to another: another device, a group, a group's member.
 var handleSteps = []string{"on()", "all()", "members[]"}
 
-// ownCall says whether chain calls d (or a device or group handle), fl or search.
+// ownCall says whether chain calls d (or a device or group handle), fl, review or search.
 func ownCall(chain []string, devices map[string]bool, surface *Surface) bool {
 	if len(chain) == 0 {
 		return false
@@ -207,6 +207,8 @@ func ownCall(chain []string, devices map[string]bool, surface *Surface) bool {
 	switch {
 	case root == "search":
 		return len(rest) == 0
+	case root == "review":
+		return len(rest) > 0 && slices.Contains([]string{"compare", "flow"}, strings.TrimSuffix(rest[0], "()"))
 	case root == "fl":
 		return len(rest) > 0 && slices.Contains(surface.Helpers, strings.TrimSuffix(rest[0], "()"))
 	case !devices[strings.TrimSuffix(root, "()")]:

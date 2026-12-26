@@ -16,7 +16,8 @@ import (
 const (
 	deviceNameType = "DeviceName"          // session.d.ts declares it for each run
 	helpersOpen    = "declare const fl: {" // the reducers' declaration of fl
-	helpersType    = "FrostlineHelpers"    // so a wrong fl member is named as one
+	reviewOpen     = "declare const review: {"
+	helpersType    = "FrostlineHelpers" // so a wrong fl member is named as one
 )
 
 // checkGlobals are what a script can name besides d, fl and search: the worker's console and print, and the two timers it
