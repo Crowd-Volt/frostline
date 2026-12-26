@@ -891,18 +891,18 @@
  },
  {
   "name": "launch/unsupported/json",
-  "stdout": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it; a person decides this)\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it; a person decides this)\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "unsupported",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline update   (a newer kit may have it)",
+   "next": "frostline update   (a newer kit may have it; a person decides this)",
    "ok": false
   },
   "exit": 12,
@@ -911,17 +911,17 @@
  {
   "name": "launch/unsupported/human",
   "stdout": "",
-  "stderr": "✗ That did not work.\n  Next:  frostline update   (a newer kit may have it)\n",
+  "stderr": "✗ That did not work.\n  Next:  frostline update   (a newer kit may have it; a person decides this)\n",
   "wire_code": "device_failure",
   "wire_message": "That did not work.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}",
+  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it; a person decides this)\",\"ok\":false}",
   "wire_data": {
    "cmd": "up",
    "error": "unsupported",
    "message": "That did not work.",
    "ms": 1.2,
-   "next": "frostline update   (a newer kit may have it)",
+   "next": "frostline update   (a newer kit may have it; a person decides this)",
    "ok": false
   },
   "exit": 12,
