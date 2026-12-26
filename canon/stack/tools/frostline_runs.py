@@ -610,11 +610,42 @@ def launch_unit(s):
     return s.get('unit')
 
 
+def walled(s: dict) -> bool:
+    """whether session S's device is walled (up --own-localhost): it numbers its own processes, so a number that it writes down, and one that this
+    record keeps of its app, is no process's out here (process_of). The variant says it whoever asked for it (up_effects.localhost_word)."""
+    return 'ownlocalhost' in (s.get('variant') or '').split('+')
+
+
+def process_of(s: dict, number: int, ended: bool = False) -> int | None:
+    """This machine's number of the process that the device of session S calls NUMBER, None when its launch has none. Whoever opens /proc, a pidfd or
+    sends a signal asks here first; the log, the record and `status` keep the device's own number. ENDED: also one that has ended and that its
+    parent has not taken in yet."""
+    if not walled(s):
+        return number if below_session(s, number) else None
+    unit = launch_unit(s) if s.get('run') else None
+    if not unit:
+        return None
+    import frostline_unit as FUN
+    me = os.getuid()
+    app = Path(CGROUP_FS, f'user.slice/user-{me}.slice/user@{me}.service/app.slice')
+    places = [app / 'app-frostline.slice' / (unit + '.service'), app / (unit + '.service')]   # launch.py DEVICE_SLICE, then where an older kit had it
+    return FUN.named(next((p for p in places if p.is_dir()), None), number, ended)
+
+
+def numbered_here(s: dict, number: int) -> int:
+    """NUMBER, which session S's device wrote down, as this machine calls that process: the same for an ordinary device, whoever has it; for a
+    walled one process_of, or 0, which no process has"""
+    return (process_of(s, number) or 0) if walled(s) else number
+
+
 def below_session(s, pid):
     """lab 3 v163: whether the kernel places PID inside this session's launch. frames/client-pid.txt is device-written, so the
     metrics read for "the app" must not be another process's. An installed kit's launch runs in its own systemd unit: PID's
     cgroup must be that unit's (the device cannot move a process into it; its writes are confined). Otherwise PID must be below
-    the session's runner (s['runsh_pid'], a process the CLI started). Without a unit or runner PID, membership is unknown."""
+    the session's runner (s['runsh_pid'], a process the CLI started). Without a unit or runner PID, membership is unknown.
+    A walled device's PID is its own number (process_of)."""
+    if walled(s):
+        return process_of(s, pid) is not None
     unit = launch_unit(s) if s.get('run') else None
     if unit:
         try:
@@ -647,18 +678,21 @@ def dead_app_pid(s):
         return None
     if pid <= 1:
         return None
+    here = process_of(s, pid, ended=True) or 0 if walled(s) else pid   # 0: no process has it
     try:
-        state = Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[-1].split()[:1]
+        state = Path('/proc/%d/stat' % here).read_text().rsplit(')', 1)[-1].split()[:1]
     except FileNotFoundError:
         exit_ = s.get('app_exit') or {}
         return pid if exit_.get('pid') == pid and exit_.get('verified') is True else None
     except OSError:
         return None
-    return pid if state in (['Z'], ['X']) and below_session(s, pid) else None
+    return pid if state in (['Z'], ['X']) and (walled(s) or below_session(s, pid)) else None
 
 
-def pid_reaped(pid: int) -> bool:
-    """whether PID is gone from the kernel: reaped by its parent (a zombie still has /proc/PID)"""
+def pid_reaped(pid: int, s: dict | None = None) -> bool:
+    """whether PID, as session S's device calls it, is gone from the kernel: reaped by its parent (a zombie still has /proc/PID)"""
+    if s and walled(s):
+        return process_of(s, pid, ended=True) is None
     return not os.path.exists('/proc/%d' % pid)
 
 

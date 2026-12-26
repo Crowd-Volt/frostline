@@ -2419,7 +2419,7 @@ class TreePlaces(unittest.TestCase):
         spawn = source[source.index("def op_spawn(") :]
         self.assertLess(
             spawn.index("            follow_resolver(starting=True)"),
-            spawn.index("pid = os.fork()"),
+            spawn.index("pid = fork_apart() if "),
         )
         with (
             mock.patch.object(N, "guard_forwards"),

@@ -287,6 +287,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
 		"adapters/hostfacts/run_records_linux.go:readAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readLaunchRecord
+		"adapters/hostfacts/device_numbers_linux.go:pidNames",            // host: /proc/PID/status of a process of the launch unit (its pid is from the unit's cgroup.procs)
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readCheck",                                     // host: the caller's own check file, inside its folders (codemode.Folders)

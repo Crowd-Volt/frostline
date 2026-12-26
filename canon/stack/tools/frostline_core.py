@@ -591,9 +591,17 @@ def app_pid(s):
     try:
         import frostline_runs as FRU
         pid = int(FRU.read_guest_file(Path(s['frames']) / 'client-pid.txt', 64))   # no symlink/FIFO: device-written receipt
-        return pid if os.path.exists('/proc/%d' % pid) and FRU.below_session(s, pid) else None   # lab 3 v163: a device-written receipt
+        there = FRU.walled(s) or os.path.exists('/proc/%d' % pid)
+        return pid if there and FRU.below_session(s, pid) else None   # lab 3 v163: a device-written receipt
     except (OSError, ValueError, KeyError):
         return None
+
+
+def app_process(s: dict) -> int | None:
+    """the app's process as this machine numbers it (frostline_runs.process_of), or None. app_pid is what its device calls it"""
+    import frostline_runs as FRU
+    pid = app_pid(s)
+    return FRU.process_of(s, pid) if pid and FRU.walled(s) else pid   # app_pid has asked whether it is this launch's
 
 
 def app_exit_scrubber(s):
@@ -1974,6 +1982,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
     clock = time.monotonic if deadline is not None else time.time
     waited_from = clock()
     wait_until = waited_from + timeout
+    import frostline_runs as FRU
     alive = [app_pid(s) if pinned_frames is None else None, waited_from + 0.5]   # density-5: a dead app answers nothing
     if deadline is not None:
         wait_until = min(wait_until, deadline)
@@ -1983,7 +1992,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
         except (OSError, ValueError):
             time.sleep(min(0.005, max(0, wait_until - clock())))
             if alive[0] and clock() >= alive[1]:   # checked twice a second: the wait ends once its process is gone
-                if not os.path.exists('/proc/%d' % alive[0]):   # read again first: a result written as it exited still counts
+                if FRU.pid_reaped(alive[0], s):   # read again first: a result written as it exited still counts
                     alive[0], wait_until = None, min(wait_until, clock() + 0.05)
                     continue
                 alive[1] = clock() + 0.5
@@ -5484,7 +5493,7 @@ def _how_app_ended(s: dict, pid: int, app_run: object) -> dict:
     """how app process PID, which is gone, ended, by its log: the record's app_exit"""
     import frostline_runs as FRU
     try:
-        exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid))
+        exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid, s))
     except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
         exit_ = {'pid': pid, 'read_error': type(e).__name__}
     return dict(exit_, verified=True)
@@ -5997,10 +6006,11 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         except (OSError, ValueError):
             _close_app_pfd()
             return
-        if pid <= 1 or not FRU.below_session(s, pid):
+        here = FRU.process_of(s, pid) if pid > 1 else None   # pid is what the device calls it, and stays that in the record
+        if here is None:
             _close_app_pfd()
             return
-        ticks = _start_ticks(pid)
+        ticks = _start_ticks(here)
         if ticks is None:
             _close_app_pfd()
             return
@@ -6009,10 +6019,10 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
             return
         _close_app_pfd()
         try:
-            fd = os.pidfd_open(pid)
+            fd = os.pidfd_open(here)
         except OSError:
             return
-        if _start_ticks(pid) != ticks or not FRU.below_session(s, pid):
+        if _start_ticks(here) != ticks or FRU.process_of(s, pid) != here:
             os.close(fd)
             return
         app_pfd.update(pid=pid, fd=fd, ticks=ticks, sig=sig)
@@ -6144,7 +6154,7 @@ def _record_dead_app(s, update, known_pid=None):
     if any(r.get('from_pid') == pid for r in relaunches) and relaunches[-1].get('pid') != pid:
         return pid   # `relaunch` ended this app, and has said ready for the next one since this step began
     scrub = app_exit_scrubber(current)
-    reaped = FRU.pid_reaped(pid)   # looked at before the read
+    reaped = FRU.pid_reaped(pid, current)   # looked at before the read
     try:
         got = FRU.app_exit(current, pid, scrub)
         if reaped and not got.get('settled') and ('exit_status' in got or 'exit_signal' in got):
@@ -6287,7 +6297,7 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
         app = {'fd': app_pfd['fd'], 'pid': app_pfd['pid'], 'ticks': app_pfd['ticks'], 'sig': list(app_pfd['sig'])}
     rec = {'sid': s['id'], 'app': app, 'timeline_offset': tl_offset, 'stop_file': str(stop_file), 'state_dir': str(stop_file.parent), 'session_key': SS.key(DEVICE), 'session': s,
            'receipt': str(Path(s['frames']) / 'client-pid.txt') if s.get('frames') else '',
-           'app_unit': FRU.launch_unit(s) if s.get('run') else None, 'unit_record': FRU.unit_record(s),   # fixed at park: a session has one unit (relaunch stays in it)
+           'app_unit': FRU.launch_unit(s) if s.get('run') else None, 'own_numbers': FRU.walled(s), 'unit_record': FRU.unit_record(s),   # fixed at park: a session has one unit (relaunch stays in it)
            'app_stderr': str(Path(s['app_run']) / 'stderr.log') if s.get('app_run') else '',
            'repair_real': os.path.join(prefix, 'var', 'run', REAL) if prefix else '',
            'timeline': str(Path(run) / 'run' / 'timeline.jsonl'), 'device': bool(DEVICE), 'runsh_pid': proc.pid,
@@ -8789,7 +8799,7 @@ FLOW_RETRY_STARVED_S = 3.0
 def _app_cpu_wait(s: dict) -> tuple[float, int] | None:
     """(monotonic s, µs some task of the app's cgroup waited for a CPU: its cpu.pressure total); None when it cannot be read"""
     try:
-        cg = Path(f'/proc/{app_pid(s)}/cgroup').read_text().split('::', 1)[1].strip()
+        cg = Path(f'/proc/{app_process(s)}/cgroup').read_text().split('::', 1)[1].strip()
         return time.monotonic(), int((Path('/sys/fs/cgroup' + cg) / 'cpu.pressure').read_text().split('total=', 1)[1].split()[0])
     except (OSError, ValueError, IndexError, TypeError):
         return None
@@ -8853,7 +8863,7 @@ class _AckPorts:
 
     def starved(self) -> bool | None:
         """has the app's main thread waited for a CPU ACK_STARVED_WAIT_SHARE of the time since the last call (None: unknown)"""
-        pid = app_pid(self.s)
+        pid = app_process(self.s)
         got = _main_thread_wait(pid) if pid else None
         if got is None:
             return None

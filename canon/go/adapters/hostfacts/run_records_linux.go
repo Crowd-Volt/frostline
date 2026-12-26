@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/internal/strictjson"
 )
@@ -283,7 +284,11 @@ func readAppExit(ctx context.Context, session *ControlSession) (AppExit, appStat
 		return AppExit{}, appUnknown
 	}
 	record := recordOf(session.AppExit, pid)
-	stat, err := os.ReadFile("/proc/" + strconv.FormatInt(pid, 10) + "/stat")
+	here := pid
+	if lifecycle.OwnLocalhost(session.Variant) {
+		here = processOf(session, pid) // 0, which no process has: it is gone
+	}
+	stat, err := os.ReadFile("/proc/" + strconv.FormatInt(here, 10) + "/stat")
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if record.verified {
@@ -297,7 +302,7 @@ func readAppExit(ctx context.Context, session *ControlSession) (AppExit, appStat
 	switch {
 	case found && state != "Z" && state != "X":
 		return AppExit{}, appRuns
-	case !found || !belowSession(session, pid):
+	case !found || !belowSession(session, here):
 		return AppExit{}, appUnknown
 	}
 	return AppExit{PID: pid, Record: record.raw}, appGone

@@ -2096,7 +2096,7 @@ class UpArgs:
         "--own-localhost",
         group="localhost",
         action="store_true",
-        help="give the app a localhost of its own, for an app you do not trust: it reaches no server of this machine (databases, dev servers, debug ports), only what frostline net forward PORT --localhost opens to it; it sees only the few folders of this machine that it needs, and another machine name (this launch only; for every launch of your account, and the only way for frostline test: touch ~/.config/frostline/own-localhost; default: localhost is this machine, as in Apple's simulator)",
+        help="give the app a localhost of its own, for an app you do not trust: it reaches no server of this machine (databases, dev servers, debug ports), only what frostline net forward PORT --localhost opens to it; it sees only the few folders of this machine that it needs, another machine name, and none of this machine's processes (this launch only; for every launch of your account, and the only way for frostline test: touch ~/.config/frostline/own-localhost; default: localhost is this machine, as in Apple's simulator)",
     )
     machine_localhost: bool = flag(
         False,

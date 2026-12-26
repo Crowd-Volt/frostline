@@ -73,6 +73,11 @@ def extras(host: Host) -> Result:
     if s.get("frames"):
         pid = host.app_pid(s)
         out["app_pid"] = pid
+        import frostline_runs as FRU
+
+        # app_pid is what the device and its logs call it, and another program's number on this machine
+        if FRU.walled(s):
+            out["app_pid_on_this_machine"] = host.app_process(s)
         out["app_alive"] = bool(pid)
         from frostline_record import dev_clock_ns, frame_budget
 

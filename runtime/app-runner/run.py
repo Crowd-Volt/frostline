@@ -1097,6 +1097,8 @@ def relaunch_survivors(pids, alive):
 def relaunch_unit_members(procs):
     procs.seek(0)
     members = {int(pid) for pid in procs.read().split()}
+    if os.getpid() in members and os.environ.get('FROSTLINE_NSGUARD') == '1':
+        members.discard(0)   # a walled device numbers its own processes, and the kernel lists the unit's others (its supervisor's) as 0
     if os.getpid() not in members or any(pid <= 0 for pid in members):
         raise ValueError('the process list does not identify this launch unit')
     return members

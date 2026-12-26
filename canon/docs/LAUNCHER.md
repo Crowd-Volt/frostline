@@ -215,8 +215,8 @@ reach. One more entry needs its reason in the table there and a line in `tests/t
 ### A walled device (`up --own-localhost`)
 
 A launch that asks for a localhost of its own does so because nobody here trusts its app. Its device gets more than the rules in
-`frostline_forward_lease.LocalWall`: the service hands its tree a root folder, a machine name and a cgroup folder of its own
-(`frostline_nsd.py` `Walls`). Any other device starts as it always did. The first word about a launch unit stands for its life, so a second tree
+`frostline_forward_lease.LocalWall`: the service hands its tree a root folder, a machine name, a cgroup folder and process numbers of its own
+(`frostline_nsd.py` `Walls`, `fork_apart`). Any other device starts as it always did. The first word about a launch unit stands for its life, so a second tree
 of a walled device is walled too (`LocalWall.walled`), and a wall that cannot be made is a device that does not start.
 
 | It sees | What that is |
@@ -240,6 +240,20 @@ makes one (`sweep_half_made`).
 
 **Before you go back to an older kit:** one that does not know the word refuses `up --own-localhost`, but it does not read the account's file
 `own-localhost` either, so there each device starts as an ordinary one and nothing says so. Stop using the file before you go back.
+
+**Its process numbers are its own.** The tree is process 1 and counts from there (`frostline_nsd.fork_apart`, a PID namespace), so no process of the
+machine and of no other device has a number inside. The launch's supervisor stays outside it. What that means for the code around it:
+
+- A number that the device writes down (`frames/client-pid.txt`, `frostline-hosted-N.ready`, `runner.pid`, the exit receipts) is **its own**. The
+  session record, the log and `status` keep that number: a restarted app has another one, as on any device, but it is no process's out here.
+  `status` has the machine's beside it, `app_pid_on_this_machine`, for whoever looks with `ps`, `top` or a debugger out here.
+- **Whoever opens `/proc`, takes a pidfd or sends a signal asks first which process is meant**: `frostline_runs.process_of(session, number)`,
+  `processOf` in `hostfacts` (Go) and in the parked supervisor (its record says `own_numbers`). They look for the process of the launch unit whose
+  last number in the kernel's `NSpid` line is that one. A new reader of a device's number does the same, or it reads another program's process.
+- The tree has the duties of a first process (`frostline_tree.first_process`): it takes in every process that loses its parent, and a signal
+  to end it ends its worker first. The kernel drops a signal to it that it does not handle. When it ends, all of the device's processes end.
+- Inside, `cgroup.procs` of the unit lists the supervisor's processes as `0`; `run.py` `relaunch_unit_members` leaves them out.
+- A device that was up over an update and was walled by a kit from before this one keeps the machine's numbers; `process_of` finds those too.
 
 What it still shares with the account:
 

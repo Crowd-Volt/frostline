@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 PREFIX = "ios-linux-app-h85-I-"
@@ -112,6 +113,43 @@ def pids(group: Path | None) -> list[int]:
     return sorted(out)
 
 
+def numbers(pid: int) -> list[int]:
+    """What process PID is called, by this machine first: a walled device (frostline_nsd.fork_apart) numbers its own processes, so one of
+    its has two names, and the last is what the device calls it."""
+    try:
+        with open(f"/proc/{pid}/status", "rb") as f:
+            # bytes, and lines end at a line feed only: the first line is a name that the process chose, any bytes, a carriage return too
+            line = next((row for row in f if row.startswith(b"NSpid:")), b"")
+        return [int(n) for n in line.split()[1:]]
+    except (OSError, ValueError):
+        return []
+
+
+def _children(pid: int) -> list[int]:
+    """The processes that PID started and has not taken in yet: one that has ended is on no cgroup's list."""
+    out: list[int] = []
+    for listed in Path(f"/proc/{pid}/task").glob("*/children"):
+        with suppress(OSError):
+            out += [int(n) for n in listed.read_text().split()]
+    return out
+
+
+def named(group: Path | None, number: int, ended: bool = False) -> int | None:
+    """This machine's number of the process in the launch unit GROUP that its device calls NUMBER, or None. ENDED: also of one that has
+    ended and that its parent has not taken in yet."""
+    found = pids(group)
+    if ended:
+        found += [child for pid in found for child in _children(pid)]
+    same = None
+    for pid in found:
+        names = numbers(pid)
+        if names and names[-1] == number:
+            if len(names) > 1:
+                return pid
+            same = pid  # a process of the launch outside the device, or of a device that numbers none
+    return same
+
+
 def _argv(pid: int) -> list[str]:
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -173,9 +211,15 @@ def end_runner(unit: str, control: str, why: str) -> bool:
     """root 12-13: SIGTERM the runner in CONTROL/runner.pid (pinned by pidfd) only while it is in the unit's cgroup, CONTROL/ending
     saying WHY; it writes CONTROL/ended. Advisory: the wait ends at that or after 3 s (expired) / 1 s; the kill follows as before."""
     try:
-        fd = os.pidfd_open(pid := int(Path(control, "runner.pid").read_text()[:16]))
+        # the runner writes its own number: in a walled device that is another process's here, or nobody's
+        group, number = cgroup(unit), int(Path(control, "runner.pid").read_text()[:16])
+        pid = named(group, number)
+        if pid is None:
+            return False
+        fd = os.pidfd_open(pid)
         try:
-            if pid not in pids(cgroup(unit)):
+            # the pidfd is of whoever had the number by then
+            if named(group, number) != pid:
                 return False
             Path(control, "ending").write_text(why)
             signal.pidfd_send_signal(fd, signal.SIGTERM)

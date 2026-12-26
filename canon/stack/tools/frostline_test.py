@@ -1053,10 +1053,13 @@ def cases_done(txt: str, wanted: set[tuple[str, str]] | None) -> bool:
     return wanted <= done
 
 
-def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_failed=None, expect: list[str] | None = None):
+def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_failed=None, expect: list[str] | None = None,
+          session: dict | None = None):
     """Watch until the suite ends or its launch, process, or deadline stops it. expect: the explicit selection (Class/method)
     when there is one; once every one of those has its result and CASES_DONE_GRACE_S has passed with no other test line, the
-    suite is over even when XCTest never printed its closing line."""
+    suite is over even when XCTest never printed its closing line. session: the device's record, which says whose numbers its log has."""
+    import frostline_runs as FRU
+    here = lambda number: FRU.numbered_here(session, number) if session else number   # noqa: E731
     app_run = Path(app_run); last, last_t, launched = None, time.time(), None
     child, child_start, gone = None, None, None
     wanted, done_at = _selected_cases(expect), None
@@ -1092,13 +1095,13 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
         kids = CHILD.findall(txt)
         if kids and int(kids[-1]) != child:
             child, gone = int(kids[-1]), None
-            child_start = _proc_start(child)
+            child_start = _proc_start(here(child))
             # lab 3 v58 (L3-0320): a test process already gone when first seen (it died within the first poll: a class
             # setUp abort 1 s after launch) was never watched, so the iteration waited for the session bound (MEASURED: 570 s)
             if child_start is None:
                 gone = time.time()
         if child is not None and (child_start is not None or gone is not None):
-            if child_start is None or _proc_start(child) != child_start:
+            if child_start is None or _proc_start(here(child)) != child_start:
                 gone = gone or time.time()
                 if time.time() - gone >= 3:
                     if log: log('test process %d exited before its suite ended' % child)
