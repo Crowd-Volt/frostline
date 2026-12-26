@@ -17,12 +17,12 @@ import (
 	"frostline/domain/observe"
 )
 
-// The order in which a run's answer is read: one line that says how it went, whether that is well, which call failed and where its
-// picture lies, what to do next; then what the script printed and the screen. What only a program asks for comes last, and a field that
+// The order in which a run's answer is read: one line that says how it went, the app's own JavaScript error when it had one, whether that is
+// well, which call failed and where its picture lies, what to do next; then what the script printed and the screen. What only a program asks for comes last, and a field that
 // stands in neither list between the two, by letter.
 var (
-	answerFirst = []string{"message", "ok", "error", "failed_call", "line", "image_paths", "image_attached", "image_reason", "image_error", //nolint:gochecknoglobals // a constant list
-		"hint", "next", "or", "accepted", "did_you_mean", "argument", "stdout", "first_unmet", "screen", "rows"}
+	answerFirst = []string{"message", "js_error", "ok", "error", "failed_call", "line", "image_paths", "image_attached", "image_reason", "image_error", //nolint:gochecknoglobals // a constant list
+		"hint", "next", "or", "accepted", "did_you_mean", "argument", "unsure_js_error", "stdout", "first_unmet", "screen", "rows"}
 	answerLast = []string{"calls", "trace", "trace_omitted", "image_reasons", "wall_ms", "typecheck", "typecheck_reason", "run_id", "cmd", "kind", "source", "truncated"} //nolint:gochecknoglobals // a constant list
 	callFirst  = []string{"step", "line", "verb", "target", "ok", "ms"}                                                                                                   //nolint:gochecknoglobals // a constant list
 )
@@ -33,6 +33,10 @@ func EncodeAnswer(out runjson.Object) []byte {
 		switch rows, isList := value.([]any); {
 		case key == "failed_call":
 			return encodeCall(value)
+		case key == "js_error" || key == "unsure_js_error":
+			if said, isObject := value.(map[string]any); isObject {
+				return inOrder(said, jsErrorFirst, nil, func(_ string, value any) []byte { return runjson.Encode(value) })
+			}
 		case key == "trace" && isList:
 			calls := make([][]byte, len(rows))
 			for i := range rows {
@@ -237,7 +241,21 @@ func screenWay(result, first map[string]any) {
 	}
 	usual, hint := nextstep.OfKind(kind, "").Said(device), runjson.Text(result["hint"])
 	screen, seen := result["screen"].(map[string]any)
-	if next != usual.Next || hint != usual.Hint && hint != "the visible labels" || !seen || has(screen, "labels_total") {
+	if !seen {
+		return
+	}
+	theirs := next != usual.Next || hint != usual.Hint && hint != "the visible labels" // the verb's own way
+	closest, _ := first["closest"].([]any)
+	// The error says more than a look, also when the screen has more labels than are here; and more than any way of a verb that met its page.
+	if has(result, "js_error") && (!theirs && len(closest) == 0 || errorPageOpen(first)) {
+		delete(result, "next")
+		delete(result, "or")
+		said, _ := result["js_error"].(map[string]any)
+		call, _ := result["failed_call"].(map[string]any)
+		result["hint"] = errorHint(said, call)
+		return
+	}
+	if theirs || has(screen, "labels_total") {
 		return
 	}
 	delete(result, "next")
@@ -246,7 +264,6 @@ func screenWay(result, first map[string]any) {
 		result["hint"] = "the screen is in this answer; a label that comes late needs a d.wait(LABEL) before the call"
 		return
 	}
-	closest, _ := first["closest"].([]any)
 	still, told := runjson.Number(first["still_app_ms"]) // a phone whose clock runs at another rate does not tell it
 	switch {
 	case len(closest) != 0:
@@ -258,6 +275,20 @@ func screenWay(result, first map[string]any) {
 	default:
 		result["hint"] = "the screen was still changing, if only its clock: an app that is still at work needs a longer timeout"
 	}
+}
+
+// errorHint is what to do about the app's JavaScript error. Some have no place that anybody knows: of a package alone, or of a React Native
+// whose debugger tells no second caller. Then the words are what to look for, and what the step called is where.
+func errorHint(said, call map[string]any) string {
+	const cause = "the app had a JavaScript error (js_error), most often the cause: "
+	if has(said, "at") {
+		return cause + "mend it at its place, then run this again"
+	}
+	where := ""
+	if target := runjson.Text(call["target"]); call["verb"] == "tap" && target != "" {
+		where = ", first in what " + observe.PyRepr(target) + " calls"
+	}
+	return cause + "neither its packager nor the phone names a file for it, so look for its words in the project" + where + ", then run this again"
 }
 
 // restMS is how long nothing on the screen must have moved to say that it stands still.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -28,13 +29,16 @@ type metroSeat struct {
 }
 
 type metroMark struct {
-	Project string `json:"project"`
-	Group   int    `json:"group"`
+	Project string   `json:"project"`
+	Phones  []string `json:"phones,omitempty"` // every phone that showed the project from this Metro, also one that has ended: its rows are in the log
+	Group   int      `json:"group"`
 }
 
 const (
 	doorWait  = metroStartWait + 15*time.Second // another `rn up` on this port may be starting its Metro
 	leaveWait = 5 * time.Second
+	// phonesKept is how many phones a mark names: a short file, and more than two say no more.
+	phonesKept = 20
 )
 
 var errSeatBusy = errors.New("rn: somebody else is busy with this port's Metro")
@@ -105,14 +109,21 @@ func (m *metroSeat) setMark(mark metroMark) error {
 	return writePrivateText(filepath.Join(m.dir, "mark.json"), string(data))
 }
 
-// share makes this session one of the Metro's users. leave ends that, and ends the Metro when it was the last one.
-func (m *metroSeat) share(ctx context.Context) (leave func(), err error) {
+// share makes the session of a phone one of the Metro's users. leave ends that, and ends the Metro when it was the last one.
+func (m *metroSeat) share(ctx context.Context, phone string) (leave func(), err error) {
 	if m.use, err = m.open("use"); err != nil {
 		return nil, err
 	}
 	if !tryLock(m.use, syscall.LOCK_SH) {
 		_ = m.use.Close()
 		return nil, errSeatBusy
+	}
+	if mark := m.mark(); !slices.Contains(mark.Phones, phone) && len(mark.Phones) < phonesKept {
+		mark.Phones = append(mark.Phones, phone)
+		if err = m.setMark(mark); err != nil {
+			_ = m.use.Close()
+			return nil, err
+		}
 	}
 	return func() {
 		_ = m.use.Close()

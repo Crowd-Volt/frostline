@@ -172,7 +172,7 @@ func (s *session) projectMetro(ctx context.Context, o *Options) (stop func(), er
 	if seat.alive() {
 		if answers && sameFolder(root, o.Project) {
 			s.metroLog = seat.log()
-			return seat.share(ctx)
+			return seat.share(ctx, s.env.Device)
 		}
 		if unused { // another project's, or one that no longer answers: no session is left that needs it
 			seat.end(ctx)
@@ -303,7 +303,7 @@ func (s *session) startMetro(ctx context.Context, o *Options, seat *metroSeat) (
 		}
 	})
 	if err == nil {
-		return seat.share(ctx)
+		return seat.share(ctx, s.env.Device)
 	}
 	seat.end(ctx)
 	if other != "" {

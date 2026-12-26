@@ -23,6 +23,7 @@ import (
 
 	"frostline/domain/nextstep"
 	"frostline/internal/lockwait"
+	"frostline/internal/metrolog"
 	"frostline/internal/sampler"
 )
 
@@ -265,6 +266,12 @@ func (e *Env) humanSummary(result map[string]any) {
 	if log := text(result, "metro_log"); log != "" {
 		lines = append(lines, "Edit a file and save it: the phone shows it. Metro's output: "+log)
 	}
+	if broken, _ := result["js_error"].(*metrolog.Error); broken != nil {
+		lines = append(lines, strings.TrimSpace("The app has a JavaScript error: "+broken.Message+" "+broken.At))
+	}
+	if other, _ := result["unsure_js_error"].(*metrolog.Unsure); other != nil {
+		lines = append(lines, "Metro's log has a JavaScript error: "+other.Message+" ("+other.Why+")")
+	}
 	if warning := text(result, "warning"); warning != "" {
 		lines = append(lines, "Warning: "+warning)
 	}
@@ -461,6 +468,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	}
 	pruneRuns(dir, run)
 	inner := answer
+	var s *session
 	answer = func(result map[string]any, ready bool) { // every launch leaves its answer beside its logs
 		result["run"] = run
 		opt := "--dev-client"
@@ -472,6 +480,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 			warn(result, "this Metro was started with CI set: it does not watch your files, so a saved edit does not show. Stop it and start it with: "+
 				metroLine(opt, o.Port))
 		}
+		e.sayError(ctx, result, s.source())
 		e.settle(result, o)
 		writeResult(run, result)
 		inner(result, ready)
@@ -480,7 +489,8 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 		UpstreamHost: o.Host, UpstreamPort: o.Port, PublicHost: "127.0.0.1",
 		LogPath: filepath.Join(run, "front.log"), EventsPath: filepath.Join(run, "events.jsonl"), PrewarmPath: filepath.Join(run, "prewarm.json"),
 	})
-	s := &session{env: e, front: front, dir: dir, run: run, answer: answer, opts: o}
+	s = &session{env: e, front: front, dir: dir, run: run, answer: answer, opts: o}
+	front.metroEnd = s.metroEnd
 	lock, err := s.lockSession(ctx)
 	if err != nil {
 		return s.fail(err)
@@ -852,6 +862,8 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 		return s.placeReply(ctx, frames)
 	}
 	switch line {
+	case "errors":
+		return s.errorsReply(ctx)
 	case "status":
 		out := s.front.Status()
 		s.mu.Lock()
@@ -862,8 +874,8 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 				out["project"] = s.opts.Project
 			}
 		}
-		if s.metroLog != "" {
-			out["metro_log"] = s.metroLog
+		if from := s.source(); from.Path != "" {
+			out["metro_log"], out["metro_phones"], out["metro_loaded"] = from.Path, from.Phones, from.Loaded
 		}
 		rows := make([]any, len(s.forward))
 		for i, f := range s.forward {

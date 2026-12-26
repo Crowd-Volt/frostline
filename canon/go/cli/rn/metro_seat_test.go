@@ -396,6 +396,9 @@ func TestRunningMetroStartsNoProgramOfTheProject(t *testing.T) {
 	free := freePort(t) // after the server has its own
 	x.port = portOf(t, own.Listener.Addr())
 	refused("no Expo Go")
+	if result, _ := x.up(t, RunningMetroFlag); !strings.HasPrefix(text(result, "message"), "ExpoGo-58 is not an added app here, and this tool starts none") {
+		t.Errorf("what is not ready: %v", result)
+	}
 	writeFile(t, filepath.Join(x.dir, "apps.json"), `{"name":"ExpoGo-58"}`)
 	if result, code := x.up(t, RunningMetroFlag); code != 0 {
 		t.Errorf("both are there: %v (%d)", result, code)

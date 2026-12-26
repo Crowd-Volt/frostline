@@ -514,6 +514,7 @@ func (e *Env) adopt(ctx context.Context, o *Options, dir string, live map[string
 		}
 	}
 	maps.Copy(result, trouble)
+	e.sayError(ctx, result, sourceOf(live))
 	e.settle(result, o)
 	return result
 }

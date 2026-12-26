@@ -30,6 +30,7 @@ import (
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/typecheck"
 	"frostline/domain/nextstep"
+	"frostline/internal/metrolog"
 	"frostline/session"
 )
 
@@ -38,7 +39,9 @@ import (
 type Runner struct {
 	Front   run.Front
 	Devices func(ctx context.Context, exec *run.Exec) int
-	Console func(ctx context.Context, device string) string // run.Env.Console
+	Console func(ctx context.Context, device string) metrolog.Source    // run.Env.Console
+	Printed func(ctx context.Context, device string) []metrolog.Own     // run.Env.Printed
+	Places  func(ctx context.Context, device string, log []byte) []byte // run.Env.Places
 	// Projects opens the project of d.up({project}); nil: a run here opens none.
 	Projects *Projects
 	pool     *run.Pool
@@ -318,7 +321,7 @@ func (r *Runner) Run(ctx context.Context, c *Call) (code int) {
 		sessionID = id
 	}
 	env := &run.Env{Exec: exec, State: state, Kit: r.Kit, Front: r.Self, Session: sessionID, Policy: run.PolicyFile, Checked: r.checked,
-		Journal: true, DevicesUp: func() int { return r.Devices(ctx, exec) }, Take: r.take, RunSession: runSession, Console: r.Console}
+		Journal: true, DevicesUp: func() int { return r.Devices(ctx, exec) }, Take: r.take, RunSession: runSession, Console: r.Console, Printed: r.Printed, Places: r.Places}
 	if r.Projects != nil && token == nil {
 		env.Project = func(ctx context.Context, device, folder string, words []string) runjson.Object {
 			return r.Projects.open(ctx, r.Self, device, folder, words)

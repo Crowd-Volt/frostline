@@ -8,12 +8,15 @@ import (
 	"strings"
 
 	"frostline/domain/nextstep"
+	"frostline/internal/metrolog"
 )
 
 // Runner is `frostline run` where no run can start: Code Mode runs on the Frostline machine.
 type Runner struct {
-	Console  func(ctx context.Context, device string) string // no run asks it
-	Projects *Projects                                       // nor this
+	Console  func(ctx context.Context, device string) metrolog.Source    // no run asks it
+	Printed  func(ctx context.Context, device string) []metrolog.Own     // nor this
+	Places   func(ctx context.Context, device string, log []byte) []byte // nor this
+	Projects *Projects                                                   // nor this
 }
 
 // NewRunner is a runner that refuses every run here.

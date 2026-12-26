@@ -105,7 +105,7 @@ func (app *frontend) inner(ctx context.Context, argv, environ []string, stdin []
 // codeRun is `frostline run` (cli/coderun).
 func (app *frontend) codeRun(ctx context.Context, kit string, words []string, device wire.DeviceID, jsonMode bool) int {
 	runner := coderun.NewRunner(kit, app.self(), app.inner, app.shell.Environ(os.Environ()), app.euid(), false)
-	runner.Console = rn.Consoles(app.rnHome)
+	runner.Console, runner.Printed, runner.Places = rn.AppLog(app.rnHome)
 	runner.Projects = app.projects(coderun.Projects{Environ: app.shell.Environ(os.Environ()), Own: true})
 	return runner.Shell(ctx, &coderun.Call{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr, Words: words, JSON: jsonMode}, string(device))
 }
@@ -165,7 +165,7 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	own = slices.DeleteFunc(own, func(entry string) bool { return strings.HasPrefix(entry, session.PipeAuditEnv+"=") })
 	env := replaceEnv(own, "FROSTLINE_MCP_CHILD", "1")
 	runner := coderun.NewRunner(kit, app.self(), app.inner, env, app.euid(), true)
-	runner.Console = rn.Consoles(app.rnHome)
+	runner.Console, runner.Printed, runner.Places = rn.AppLog(app.rnHome)
 	folders := options.Open(app.getenv)
 	runner.Projects = app.projects(coderun.Projects{Environ: own, Folders: folders})
 	defer runner.Warm(ctx)() // warm until it returns

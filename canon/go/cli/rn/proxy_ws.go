@@ -219,6 +219,7 @@ func (f *Front) wsRelay(ctx context.Context, conn net.Conn, head, rest, first []
 		_ = up.Close()
 		return false
 	}
+	f.noteDebugger(string(requestPath(first, "")))
 	isMessage := bytes.HasPrefix(requestPath(first, ""), []byte("/message"))
 	f.logMu.Lock()
 	f.stats["ws_relayed"]++

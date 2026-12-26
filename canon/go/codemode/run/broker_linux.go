@@ -19,6 +19,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
+	"frostline/internal/metrolog"
 	"frostline/internal/sampler"
 )
 
@@ -85,8 +86,12 @@ type BrokerOptions struct {
 	Session    string // the agent session the run acts for
 	Front      string // the kit's front, for _each
 	Kit        string // the kit folder, for search()
-	// Console is the file with what a device's app prints with console.log (rn.Env.ConsoleLog), "" for none; nil: not asked.
-	Console func(ctx context.Context, device string) string
+	// Console is the file with what a device's app prints with console.log (rn.Env.Console), without a path for none; nil: not asked.
+	Console func(ctx context.Context, device string) metrolog.Source
+	// Printed is what a device's app itself says that it printed of errors (rn.Env.OwnErrors); nil: not asked.
+	Printed func(ctx context.Context, device string) []metrolog.Own
+	// Places puts the project's own files and lines into the errors of a device's script log (rn.Env.NameLines); nil: nobody knows them.
+	Places  func(ctx context.Context, device string, log []byte) []byte
 	Project ProjectCall // opens the project of d.up({project}); nil: this run opens none
 	// Environ is the run's environment, which `_each` starts with (its session and markers), never this process's.
 	Environ       []string
@@ -119,6 +124,9 @@ type Broker struct {
 	uncaught     runjson.Object
 	logCursors   map[string]string
 	consoleAt    map[string]int64 // how far the console of each device was read (withConsole)
+	marked       map[string]bool
+	marks        map[string]*metrolog.Mark // where a packager's log ended before the script's first step on a phone that it serves (markConsole)
+	anew         map[string]bool           // the phones on which the script itself opened a project (opened)
 	lastPresent  *pictures.Presented
 	activeTake   *take
 	each         *eachRun
@@ -172,7 +180,7 @@ func NewBroker(opts *BrokerOptions) (*Broker, error) {
 	now := time.Now()
 	return &Broker{opts: *opts, started: now, stamped: now, timeScale: 1,
 		memberStops: map[string]map[string]any{}, memberLocks: map[string]*Locks{}, memberCalls: map[string]int{},
-		failures: map[int]map[string]any{}, logCursors: map[string]string{}, consoleAt: map[string]int64{},
+		failures: map[int]map[string]any{}, logCursors: map[string]string{}, consoleAt: map[string]int64{}, marked: map[string]bool{}, marks: map[string]*metrolog.Mark{}, anew: map[string]bool{},
 		scoped: opts.Token != nil && !runpolicy.IsAdmin(opts.Token)}, nil
 }
 
@@ -346,6 +354,7 @@ func (b *Broker) HandleValue(ctx context.Context, req jsonValue) runjson.Object 
 	b.mu.Unlock()
 	c := &call{}
 	req, refused := b.bound(req, c)
+	b.markConsole(ctx, b.deviceOf(c))
 	req = logCursor(req, c)
 	var reply map[string]any
 	if refused != nil {
@@ -513,6 +522,9 @@ func (b *Broker) stopped() map[string]any {
 // record keeps a failure: it ends the run (first_failure), stops a group member alone, or waits to be caught.
 func (b *Broker) record(c *call, seq int, failure map[string]any, terminal bool) {
 	failure["id"] = seq
+	if c != nil && c.device != "" { // for the run's own answer: which phone's screen and which app's error belong to it
+		failure["on"] = c.device
+	}
 	b.cleanNext(failure)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -619,7 +631,7 @@ func (b *Broker) AdoptUncaught(ctx context.Context) bool {
 	b.firstFailure = failure
 	b.mu.Unlock()
 	c, _ := failure["call"].(map[string]any)
-	b.diagnose(ctx, nil, pyStr(c["verb"]), map[string]any{})
+	b.diagnose(ctx, &call{device: runjson.Text(failure["on"])}, pyStr(c["verb"]), map[string]any{})
 	return true
 }
 

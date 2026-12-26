@@ -48,6 +48,7 @@ func (b *Broker) openProject(s *step, args map[string]any) map[string]any {
 		}
 		answer := b.opts.Project(ctx, b.deviceOf(s.c), folder, words)
 		if b.opts.Deadline.IsZero() || ctx.Err() == nil {
+			b.opened(b.deviceOf(s.c), answer)
 			return projectReply(answer)
 		}
 		return map[string]any{"ok": false, "cmd": "rn", "error": "timeout", "message": "the project was not open at the end of the run's " + timeoutAdviceS(b.opts.Timeout)}
@@ -55,9 +56,10 @@ func (b *Broker) openProject(s *step, args map[string]any) map[string]any {
 	return nil
 }
 
-// projectReply is what a script reads of `rn up`: the phone, the app's state and the Metro behind it, or why there is none.
+// projectReply is what a script reads of `rn up`: the phone, the app's state and the Metro behind it, or why there is none; and the
+// JavaScript error of an app that died of one at its start, for that is "ready" all the same.
 func projectReply(answer runjson.Object) map[string]any {
 	out := map[string]any{"ok": runjson.Truthy(answer["ok"]), "cmd": "rn"}
-	copyKeys(out, answer, append(wayKeys(), "error", "message", "device", "already", "session", "state", "warning", "metro_url", "metro_log")...)
+	copyKeys(out, answer, append(wayKeys(), "error", "message", "device", "already", "session", "state", "warning", "js_error", "unsure_js_error", "metro_url", "metro_log")...)
 	return out
 }
