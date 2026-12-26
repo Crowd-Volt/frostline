@@ -94,6 +94,14 @@ func TestWaitForReadyAnswersWhatItSaw(t *testing.T) {
 	}
 }
 
+func TestWaitForAFileNamesItAsOneWord(t *testing.T) {
+	t.Parallel()
+	r := newWaitRig(t, nil, os.ErrNotExist, nil)
+	if o, obj, text := r.run(t, `{"cond":["file","/a folder/x"],"timeout":1}`); o.Code != 5 || obj["next"] != "ls -la '/a folder/x'   (who writes it?)" {
+		t.Fatalf("%+v %q", o, text)
+	}
+}
+
 func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) {
 	t.Parallel()
 	r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "launching", "supervisor_pid": 7,
@@ -323,6 +331,36 @@ func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
 	if o.Code != 1 || obj["why"] != "no-build" || obj["message"] != "no shared-cache build is running or queued" || obj["next"] != cacheRetry { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
+	}
+}
+
+// MEASURED 12-23: a cache was published that no launch could take, and the wait answered ready. It starts the build the launches
+// asked for, once, and when that changes nothing it says why instead of "no build".
+func TestWaitForCacheReadyDoesNotTakeARefusedCacheForOne(t *testing.T) {
+	t.Parallel()
+	steps := map[string]map[string]json.RawMessage{"background": {
+		"background": json.RawMessage(`{"job":null,"running":false,"queued":false}`),
+		"shared_cache": json.RawMessage(`{"background":"done","admitted_key":"k1","refused":{"device":"one","reason":"left the view"},` +
+			`"note":"the last launch could not take it: left the view","next":"frostline wait --for cache-ready"}`),
+		"ready": json.RawMessage(`false`), "devices_up": json.RawMessage(`1`)}}
+	jobs := &buildJobs{exited: ended()}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	r.h.Jobs = jobs
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "the last launch could not take it: left the view" ||
+		obj["next"] != cacheReport || len(jobs.jobs) != 1 {
+		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
+	}
+	// two builds helped no launch: no third one, and the runtime's own next
+	setBackground(steps, "shared_cache", json.RawMessage(`{"background":"done","admitted_key":"k1","refused":{"device":"one","given_up":true},`+
+		`"note":"two builds did not help","next":"put both on one file system"}`))
+	jobs = &buildJobs{exited: ended()}
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	r.h.Jobs = jobs
+	o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "two builds did not help" ||
+		obj["next"] != "put both on one file system" || len(jobs.jobs) != 0 {
+		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
 	}
 }
 

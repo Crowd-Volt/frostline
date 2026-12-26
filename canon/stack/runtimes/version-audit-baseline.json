@@ -45,6 +45,12 @@
     "digest": "836250af3e5ecaea68354e74601e52d58f36e50ee0a1f01eeabc5c56bfbdd448"
    }
   },
+  "canon/stack/kit/xct-fixtures/build.py": {
+   "version": {
+    "count": 1,
+    "digest": "ee192cf1a436ea9835880a72bcd0ccc68ecfbcb5be5cc4c172eb4d57854df292"
+   }
+  },
   "canon/stack/runner/launch.py": {
    "offset": {
     "count": 2,
@@ -387,8 +393,8 @@
     "digest": "24811e52d1feaa8d887ce1d7f390aeb633c57f416d9400f1cd306082a4d1e64f"
    },
    "version": {
-    "count": 3,
-    "digest": "eb2460e8d27af0d091462453d40cc1cdefea1628ad56333d618ff9502947e8f1"
+    "count": 4,
+    "digest": "82f6bf65355f2dbd3d5c18aace22f1bc6606303d9f0bbfb5db62bb1ae931c73b"
    }
   },
   "runtime/arm-display/glass/glass_cpu.c": {
@@ -541,6 +547,12 @@
     "digest": "f7671a15ae583b126e1bbeece7cfc8f1d1b8341bacc524665278afd6513561d2"
    }
   },
+  "runtime/arm-genuine-ca/cached_images.h": {
+   "offset": {
+    "count": 103,
+    "digest": "e40f1fddf6c9e5237debcb39df7e8cc0a6300d229b471fe452cc2bdb2540dc51"
+   }
+  },
   "runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": {
    "offset": {
     "count": 9,
@@ -561,6 +573,16 @@
    "offset": {
     "count": 4,
     "digest": "02a95fa6e64532c52dedcab15c331453eca08a1ef3bc37285c623dff15a31ea8"
+   }
+  },
+  "runtime/arm-genuine-ca/display_scale.h": {
+   "offset": {
+    "count": 1,
+    "digest": "e74a3d1085a2796f5a1b1d122a9d8f95d2d128b96c5e122b059134380c7ec6ed"
+   },
+   "version": {
+    "count": 2,
+    "digest": "06adb0cfa519fec29f5e459254f7ffec5886ca278e75c015b82837c83eeb02ec"
    }
   },
   "runtime/arm-genuine-ca/first_hosted_frame_fixture.m": {
@@ -645,6 +667,16 @@
     "digest": "c357bc956b39a7ba715ee01fad681714c947a628012b824ad77da23c2565630d"
    }
   },
+  "runtime/arm-genuine-ca/sw_cut_shadow.h": {
+   "offset": {
+    "count": 1,
+    "digest": "df69c2674cb5805278c3f0b697a4bd963695b0c086662ff4471a4e4b07e8e4d3"
+   },
+   "version": {
+    "count": 1,
+    "digest": "cb4839b47fc2686cb2fd784be2fa7108dbeb40e2df6b4fad9ef371df78d2c70e"
+   }
+  },
   "runtime/arm-genuine-ca/sw_fill18.h": {
    "offset": {
     "count": 2,
@@ -681,8 +713,18 @@
     "digest": "922e0c0f4a8ae748a0011febd87e869e0bd3f4e4404efe6fa5fee068367685c1"
    },
    "version": {
+    "count": 2,
+    "digest": "c6c5a77de505a793e3aa6216085e73479e9979ea9b57ca07f9a3771c3927c075"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_opacity_pair.h": {
+   "offset": {
+    "count": 10,
+    "digest": "e2325c1121273ce8056ba42373aa1460089355cd6ffa5bba8c22182b343c9955"
+   },
+   "version": {
     "count": 1,
-    "digest": "1d1adfcad80f64dc529b108f2a87bf05f9f1010181850ba6b2560477298b5dca"
+    "digest": "0a476f5c5e36eb3370c7af2791fd03c3018aa474a4ccba52a905e2fb925e077b"
    }
   },
   "runtime/arm-genuine-ca/sw_raster_pool.h": {
@@ -727,8 +769,8 @@
   },
   "runtime/arm-genuine-ca/sw_vibrant.h": {
    "offset": {
-    "count": 27,
-    "digest": "d59c98967c7018df157e694e91bfaa01884c55a10883e9fe7bba4b88763b20d9"
+    "count": 31,
+    "digest": "c0f5a8c571d15c0d3dd730893a71022fd15f6abb97fd2bb9b20b83e3d4644b1f"
    },
    "version": {
     "count": 1,
@@ -1287,8 +1329,8 @@
   },
   "runtime/linux-ui-observer/entry_patch.h": {
    "offset": {
-    "count": 1,
-    "digest": "acb53cd340f3a36e2f056ee17be562045ae17444ccef6e5eb70dda95e5baab09"
+    "count": 2,
+    "digest": "45944040157a8f53918c5be1f0fdf2f1d4e9ce5f89a62859966ff43010ccf3dc"
    }
   },
   "runtime/linux-ui-observer/extension_registry.m": {
@@ -1345,12 +1387,6 @@
    "version": {
     "count": 2,
     "digest": "05d36af983870a9ee59e55cc2a2131d0184de88e4c17f1ce43fcb531b6681e12"
-   }
-  },
-  "runtime/linux-ui-observer/log_objects.m": {
-   "offset": {
-    "count": 1,
-    "digest": "dd8de6feecf9a4bfb072a3fc87a4d446a06ec7a16a2f504febfaf96f78dafd35"
    }
   },
   "runtime/linux-ui-observer/passthrough_gate.m": {
@@ -1531,6 +1567,12 @@
    "offset": {
     "count": 25,
     "digest": "c956b0b5f354e9cbcc1d1d8f46c6ec21374a37136a57cb161244799a7506aad6"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_own_cache.py": {
+   "offset": {
+    "count": 1,
+    "digest": "8042e0dd7b3b2a6649b8a140197a0217bd73be847e2cb10d4566aa48455c54c4"
    }
   },
   "runtime/ui-runtime-inputs/test_resource_view.py": {

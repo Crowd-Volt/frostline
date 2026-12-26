@@ -1186,6 +1186,75 @@
    "source": "arm-genuine-ca/sw_vibrant.h"
   },
   {
+   "id": "sw-cut-shadow.inverted-case",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x10725c",
+   "bytes": "a89301d1080150b848520034e80317aaa90302d1290150f8ea031aaaabc301d1",
+   "words": [
+    "d10193a8",
+    "b8500108",
+    "34005248",
+    "aa1703e8",
+    "d10203a9",
+    "f8500129",
+    "aa1a03ea",
+    "d101c3ab"
+   ],
+   "source": "arm-genuine-ca/sw_cut_shadow.h"
+  },
+  {
+   "id": "sw-opacity-pair.draw",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0xd209c",
+   "bytes": "e103803db36a0494680a40f9a90a805209410039680a40f9e003c03d0004044e",
+   "words": [
+    "3d8003e1",
+    "94046ab3",
+    "f9400a68",
+    "52800aa9",
+    "39004109",
+    "f9400a68",
+    "3dc003e0",
+    "4e040400"
+   ],
+   "source": "arm-genuine-ca/sw_opacity_pair.h"
+  },
+  {
+   "id": "sw-opacity-pair.quads",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0xd20bc",
+   "bytes": "0081813ce00313aae10314aa001da84e426b0494",
+   "words": [
+    "3c818100",
+    "aa1303e0",
+    "aa1403e1",
+    "4ea81d00",
+    "94046b42"
+   ],
+   "source": "arm-genuine-ca/sw_opacity_pair.h"
+  },
+  {
+   "id": "sw-opacity-pair.quads-with-colour",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x1ecc30",
+   "bytes": "ff0303d1e923066dfa6707a9f85f08a9f65709a9f44f0aa9fd7b0ba9fdc30291",
+   "words": [
+    "d10303ff",
+    "6d0623e9",
+    "a90767fa",
+    "a9085ff8",
+    "a90957f6",
+    "a90a4ff4",
+    "a90b7bfd",
+    "9102c3fd"
+   ],
+   "source": "arm-genuine-ca/sw_opacity_pair.h"
+  },
+  {
    "id": "own-surface.create-call",
    "kind": "text",
    "image": "IOSurface",
@@ -1310,7 +1379,7 @@
     32,
     48,
     16,
-    88,
+    112,
     16
    ],
    "hosts": [

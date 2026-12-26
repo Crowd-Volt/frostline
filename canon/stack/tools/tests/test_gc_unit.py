@@ -125,6 +125,18 @@ class CleanupUnit(unittest.TestCase):
         self.assertEqual([str(p) for p in kept if not p.exists()], [])
         self.assertFalse(gone.exists())
 
+    def test_a_list_of_pins_that_cannot_be_read_keeps_every_record_and_fails_the_unit(
+        self,
+    ) -> None:
+        old, other = self.item("runs/old", 30), self.item("dn-old", 3)
+        (self.state / "gc-pins.json").write_text('["old"')
+        done = self.run_unit()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"{self.state}/gc-pins.json names the runs to keep", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual((old.exists(), other.exists()), (True, False))
+        self.assertEqual(self.front_calls(), ["_session-expire records-left=1"])
+
     def test_sessions_nobody_watches_end_after_the_records_and_cannot_fail_the_unit(
         self,
     ) -> None:

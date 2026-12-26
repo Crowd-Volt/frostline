@@ -998,6 +998,19 @@ def attach_clone(src: str, tfd: int, beneath: bool = False) -> None:
         os.close(tree)
 
 
+def own_folders(state: str, rel: str) -> None:
+    """STATE/REL and each folder on the way, made 0700 where missing. (os.makedirs gives its mode to the last one only: protected/views
+    became 0755, which the launcher refuses, so no device of the account started.)"""
+    at = state
+    for part in rel.split("/"):
+        at = os.path.join(at, part)
+        try:
+            os.mkdir(at, 0o700)
+        except FileExistsError:
+            if not os.path.isdir(at):
+                raise
+
+
 def prepare_as_account(
     uid: int, gid: int, name: str, state_arg: str, parts: list[tuple[str, str]]
 ) -> str:
@@ -1030,7 +1043,7 @@ def prepare_as_account(
                         raise Refused(f"{dst} is in the way of the store file")
                     open(dst, "a").close()
                 else:
-                    os.makedirs(dst, mode=0o700, exist_ok=True)
+                    own_folders(state, rel)
             os.write(w, b"R" + state.encode())
             status = 0
         except BaseException as e:  # noqa: BLE001
@@ -3576,6 +3589,8 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
     """One connection, in its own worker process. ROOT_SOCKET: it came in on the root socket (0600): root's operations are asked here
     and nowhere else, and nothing but root may use it."""
     fds: list[int] = []
+    peer: Peer | None = None
+    asked = "a request"
     try:
         try:
             peer = peer_of(conn)
@@ -3594,6 +3609,7 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
             op = OPS.get(str(req.get("op")))
             if op is None:
                 raise Refused(f"unknown operation {req.get('op')!r}", "protocol")
+            asked = str(req["op"])
             if root_socket and peer.uid != 0:
                 raise Refused("the root socket is for root", "permission")
             if req["op"] in ARB.ROOT_OPS and not root_socket:
@@ -3631,15 +3647,20 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
                         {"ok": False, "err": str(e), "code": e.code}
                         | ({"kind": e.kind} if hasattr(e, "kind") else {}),
                     )
-        except (EOFError, proto.ProtocolError, OSError, BrokenPipeError):
-            pass
+        except (EOFError, proto.ProtocolError, TimeoutError):
+            pass  # the connection: it ended, or nothing came over it
         except Exception as e:  # noqa: BLE001  (a bug in a worker never reaches the service or another caller)
+            if isinstance(e, OSError) and peer and ARB.gone(peer, conn, 0):
+                return  # the caller left meanwhile, and what the operation read of it with it
+            # any other system error is the operation's own (a missing file, no room): taken for a lost connection, it ended a start
+            # without a word to the caller or here. What failed, and on which path, is said here alone: the path may be another member's
             print(
-                f"frostline-nsd: worker error: {type(e).__name__}: {e}",
+                f"frostline-nsd: worker error in {asked}: {type(e).__name__}: {e}",
                 file=sys.stderr,
                 flush=True,
             )
             try:
+                conn.settimeout(QUEUE_SEND_S)
                 proto.send_frame(
                     conn,
                     {

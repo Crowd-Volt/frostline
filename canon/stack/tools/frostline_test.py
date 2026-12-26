@@ -13,7 +13,7 @@ xct_agg.py). The launch itself is an ordinary frostline session: launch.py --xct
                                  started with no result line = crashed)
   junit(summary)              -> JUnit XML text
 """
-import errno, hashlib, json, os, plistlib, re, shutil, stat, subprocess, time
+import errno, hashlib, json, mmap, os, plistlib, re, shutil, stat, subprocess, time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -34,9 +34,14 @@ APPS_ROOT = FC.resolve(export=False).apps   # an import exports nothing: the CLI
 STACK = Path(__file__).resolve().parent.parent
 HELPER_JSON = STACK / 'xct' / 'helper.json'
 DROP_ENV = {'OS_ACTIVITY_DT_MODE'}   # os_log to stderr; canon runs OS_ACTIVITY_MODE=disable
+XCTEST_LOADER = 'libXCTestBundleInject.dylib'   # Apple's: loads XCTest and the test bundle into the app that hosts them
+# what an app that does the loader's work itself has to name somewhere: XCTest or its libraries, its entry points, a test bundle
+OWN_XCTEST = (b'XCTest.framework', b'libXCTest', b'XCTestSuite', b'XCTestDriver', b'.xctest')
 DARWIN = '/Volumes/SystemRoot'       # host path as the Darwin side sees it (lab 3: dyld_sim and the skip file)
 SUITE_DONE = re.compile(r"^Test Suite '(All tests|Selected tests)' (passed|failed) at", re.M)
 CASE = re.compile(r"Test Case '-\[(\S+) (\S+)\]' (started|passed|failed|skipped)(?: \((\d+(?:\.\d+)?) seconds\))?")
+SUITE_BEGUN = re.compile(r"^Test Suite '(?:All tests|Selected tests)' started at", re.M)
+WORSE = ('passed', 'skipped', 'failed')   # of two results of one test in one start the later in this row counts
 FAILURE = re.compile(r"^(\S+:\d+): error: -\[(\S+) (\S+)\] : (.*)$", re.M)
 # Match top-level XCTest activities. Nested diagnostics are indented further after the timestamp.
 XCT_EVENT = re.compile('|'.join((CASE.pattern, FAILURE.pattern, r'^ +t = +[0-9.]+s (\S.*)$')), re.M)
@@ -698,6 +703,53 @@ def _hosted(t):
                 or (t.get('IsUITestBundle') and t.get('TestHostPath')))
 
 
+def _starts_its_own_tests(app: Path) -> bool:
+    """an app that loads XCTest by itself names it, or a test bundle, in one of its own binaries. Its test bundles and Apple's
+    own test libraries, which Xcode may copy beside them, do not count."""
+    import frostline_exec as FX
+    apples = {x + '.framework' for x in FX.TEST_FRAMEWORKS}
+    for p in sorted(app.rglob('*')):
+        parts = p.relative_to(app).parts
+        if any(x.endswith('.xctest') or x.startswith('libXCTest') or x in apples for x in parts):
+            continue
+        if p.is_symlink() or not p.is_file() or p.stat().st_size < 4:
+            continue
+        with open(p, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe') and any(data.find(x) >= 0 for x in OWN_XCTEST):
+                return True
+    return False
+
+
+def _load_xctest(t: Mapping[str, Any], env: dict[str, str], app: Path) -> dict[str, str]:
+    """a test inside its app needs an entry that loads XCTest there: without it the app starts and no test ever does. A file without
+    the entry gets it here, unless the file or the app may load XCTest in another way: that run stays as it is. Returns the words for
+    test_note: under 'note' when the entry was added, under 'lacks' when it was not. The runner of a UI test loads XCTest by itself,
+    also when a file written by hand does not call the bundle a UI test."""
+    if not t.get('IsAppHostedTestBundle') or t.get('IsUITestBundle') or t.get('IsXCTRunnerHostedTestBundle'):
+        return {}
+    if t.get('UITargetAppPath') or str(t.get('TestHostPath') or '').endswith('-Runner.app'):
+        return {}
+    inserted = [x for x in env.get('DYLD_INSERT_LIBRARIES', '').split(':') if x]
+    if any(x.rsplit('/', 1)[-1] == XCTEST_LOADER for x in inserted):
+        return {}
+    said = (f"the .xctestrun does not load XCTest into the app of {t['BlueprintName']}. Under TestingEnvironmentVariables it lacks "
+            f"DYLD_INSERT_LIBRARIES = __PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib/{XCTEST_LOADER}, which "
+            "`xcodebuild build-for-testing` writes")
+    if inserted or _starts_its_own_tests(app):
+        return {'lacks': said}
+    env['DYLD_INSERT_LIBRARIES'] = '@SIMROOT@/Developer/usr/lib/' + XCTEST_LOADER
+    return {'note': said + '. This run added it'}
+
+
+def test_note(cfg: Mapping[str, Any], run: int, twice: bool = False) -> str:
+    """what the summary says of the products: an entry that prepare added, or, when no test ran, the one that is missing. twice: one
+    start of the app ran the tests twice, which an entry of ours does when the app starts them too."""
+    said = cfg.get('note') or ('' if run else cfg.get('lacks') or '')
+    if twice and cfg.get('note'):
+        said += '. The tests ran twice in one start: the app may start them by itself too'
+    return said
+
+
 def targets(xctestrun):
     path = Path(xctestrun).absolute()
     p = _product_plist(path.parent, path)
@@ -816,6 +868,7 @@ def prepare(xctestrun, target=None, platform=None):
     if ins:
         env['DYLD_INSERT_LIBRARIES'] = ins
     env = {k: plat(v) for k, v in env.items()}
+    remark = _load_xctest(t, env, d / 'expanded' / app_name)
     if assembled:
         for key, suffix in [('DYLD_FRAMEWORK_PATH', 'Developer/Library/Frameworks'),
                             ('DYLD_LIBRARY_PATH', 'Developer/usr/lib')]:
@@ -839,6 +892,7 @@ def prepare(xctestrun, target=None, platform=None):
         cfg = {'mode': 'logic', 'arguments': list(t.get('CommandLineArguments', [])) + ['@APP@/' + bundle_leaf], 'env': env, 'child_env': {}}
     cfg.update(blueprint=name, module=t.get('ProductModuleName'), skip_identifiers=t.get('SkipTestIdentifiers') or [],
                only_identifiers=t.get('OnlyTestIdentifiers') or [], app_receipt_sha256=sha(d / 'receipt.json'), input=str(d))
+    cfg.update(remark)
     return d, cfg
 
 
@@ -1017,13 +1071,17 @@ def xctest_failures(txt):
 def aggregate(iterations):
     """iterations: [{'name', 'app_run', 'stop'}...] in order -> summary (lab 3 xct_agg semantics)."""
     seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0, 'expected_failure': 0}
-    failures, steps, st_runs, nf, st_incomplete_its = {}, {}, [], 0, []
+    failures, steps, st_runs, nf, st_incomplete_its, twice = {}, {}, [], 0, [], False
     for it in iterations:
         txt = logs(it['app_run']) if it.get('app_run') else ''
-        done, secs = {}, {}
+        done, secs, still = {}, {}, None
         for c, m, r, s in CASE.findall(txt):
-            if r != 'started':
+            still = (c, m) if r == 'started' else None
+            if r != 'started' and WORSE.index(r) >= WORSE.index(done.get((c, m), WORSE[0])):   # a test may run more than once in one start
                 done[(c, m)] = r; secs[(c, m)] = float(s) if s else None
+        if still in done and it.get('stop') != 'suite':   # it passed once and the app ended in it the next time
+            done[still], secs[still] = 'crashed', None
+        twice = twice or len(SUITE_BEGUN.findall(txt)) > 1 or len(ST_START.findall(txt)) > 1
         for case, message, step in xctest_failures(txt):
             failures.setdefault(case, []).append(message)
             steps.setdefault(case, step)
@@ -1079,7 +1137,8 @@ def aggregate(iterations):
             'stops': [it.get('stop') for it in iterations], 'swift_testing_runs': st_runs, 'native_fault_lines': nf,
             # lab 3 v46: iterations whose Swift Testing run never printed its "Test run with N tests" line; the Swift tests
             # that did not start there are not counted anywhere (run is a lower bound)
-            'swift_testing_incomplete': st_incomplete_its}
+            'swift_testing_incomplete': st_incomplete_its,
+            'started_twice': twice}   # one start of the app ran the tests twice
 
 
 def test_session_after(

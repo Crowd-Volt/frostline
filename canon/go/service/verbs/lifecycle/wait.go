@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
+	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/domain/waitcond"
 	"frostline/internal/events"
@@ -49,6 +50,8 @@ const (
 	// RESUME_WAIT_S (frostline_sessions), the same bound for the same store.
 	readGraceS = 120.0
 	cacheRetry = "frostline setup   (retry the shared cache build), then frostline wait --for cache-ready"
+	// cacheReport is the last word on a cache that was built and that no launch takes: another build is no advice (frostline_core CACHE_REPORT).
+	cacheReport = "frostline report --out /tmp   (a bundle to send us: this should not happen)"
 )
 
 var waitNext = map[string]string{ //nolint:gochecknoglobals // a constant table
@@ -692,15 +695,23 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			if _, view := sc["uncached_views"]; view && !failed { // xct-dyld-cache: a launch view no build makes was refused its cache
 				why = "view-uncached"
 			} else if !failed {
-				if r.startBuild(ctx, rep) {
+				refused, isRefused := sc["refused"].(map[string]any)
+				if givenUp, _ := refused["given_up"].(bool); !givenUp && r.startBuild(ctx, rep) {
 					return rep
 				}
-				message, why = "no shared-cache build is running or queued", "no-build"
+				if isRefused { // built and published, and no launch takes it: the note says why
+					why = "cache-refused"
+				} else {
+					message, why = "no shared-cache build is running or queued", "no-build"
+				}
 			}
 			if message == "" {
 				message = "shared-cache build failed"
 			}
 			next, _ := sc["next"].(string)
+			if why == "cache-refused" && strings.HasPrefix(next, "frostline wait ") { // it leads back here, and this wait's own build did not help
+				next = cacheReport
+			}
 			if next == "" {
 				next = cacheRetry
 			}
@@ -897,7 +908,7 @@ func (h *Wait) timedOut(c *service.Request, started time.Time, cond, arg string,
 	put("timeout_s", timeout)
 	put("seen", seen.object())
 	next := waitNext[cond]
-	next = strings.Replace(next, "%s", arg, 1)
+	next = strings.Replace(next, "%s", observe.ShellQuote(arg), 1)
 	put("next", next)
 	if hasArg {
 		put("arg", arg)

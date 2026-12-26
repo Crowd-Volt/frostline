@@ -117,7 +117,8 @@ def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
 
 
 # The runtime protocol (ports.Runtime, adapters/pyruntime): `frostline _runtime up|relaunch` answers one request on stdin,
-# {"v": 1, "method": "boot.launch", "spec": {...}}: a launch's `words` (its `up`), `app_path`, `secrets`. A stop starts no runtime
+# {"v": 1, "method": "boot.launch", "spec": {...}}: a launch's `words` (its `up`), `app_path` and which build was filed there for it
+# (`app_build`), `secrets`. A stop starts no runtime
 # step: the core does it, and starts `frostline _cache-kick --after-down` after a clean one's answer (ports.RuntimeJobs).
 PROTOCOL = 1
 _UP_STEP = ("_runtime", "up")
@@ -177,14 +178,17 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     secrets: Any = spec.get("secrets") or {}
     path, launch = spec.get("app_path"), spec.get("launch")
     read_only: Any = spec.get("recipe_read_only", False)
+    build: Any = spec.get("app_build") or ""
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
         path or "",
+        build,
     ]
     if (
         not all(isinstance(v, str) for v in texts)
-        or set(spec) - {"words", "app_path", "secrets", "launch", "recipe_read_only"}
+        or set(spec)
+        - {"words", "app_path", "app_build", "secrets", "launch", "recipe_read_only"}
         or not (
             launch is None
             or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
@@ -198,6 +202,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
     if read_only:
         host.H.RECIPE_READ_ONLY = True
+    host.H.FILED_BUILD = build if path else ""
     if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
         words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
     ns = argparse.Namespace(
@@ -282,6 +287,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         text=True,
         env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
     )
+    waited = round(host.time.time() - t, 1)
     try:
         r: dict = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -289,6 +295,8 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     w: dict = {
         "ok": bool(r.get("ok")),
         "message": r.get("message"),
+        # until the launch had answered; first_frame_s begins later, with the launch step's own program
+        "waited_s": waited,
         "first_frame_s": (r.get("boot") or {}).get("first_frame"),
         "run": r.get("run"),
     }
@@ -967,6 +975,7 @@ def _relaunch(
         "t0": t0,
         "relaunch_s": round(home - t0, 2),
         "phases": phase,
+        "from_pid": old,  # _record_dead_app: how this one ended is no news
         "pid": new,
         "clear_state": out["clear_state"],
         "replaced": out["replaced"],
@@ -1202,6 +1211,7 @@ def _cmd_test(
             return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name))
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
+    host.variant_refused(a.variant)  # before the products are copied
     try:
         recipe = json.loads((host.CANON / "core.json").read_text())
         pick = (recipe.get("additions_xct") or {}).get("path")
@@ -1593,6 +1603,7 @@ def _cmd_test(
         if plan
         else (iterations[-1]["stop"] == "suite" if iterations else False),
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
+        note=ft.test_note(cfg, summary["run"], summary["started_twice"]),
     )
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))

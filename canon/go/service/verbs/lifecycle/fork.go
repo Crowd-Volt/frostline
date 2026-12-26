@@ -54,6 +54,8 @@ type Fork struct {
 	Owners func(ctx context.Context) SessionOwners
 	// OpenURL opens a deep link on a device; nil refuses --url.
 	OpenURL func(ctx context.Context, c *service.Request, device, url string) error
+	// FirstUp is closed when this core's first up has answered: what can wait for that waits (nil: it never does).
+	FirstUp <-chan struct{}
 	// Sleep waits (a test's returns at once).
 	Sleep func(ctx context.Context, d time.Duration) error
 	names namedLocks // one fork at a time to a target name, from its name check to its launch (REVIEW-2028b G3)
@@ -593,9 +595,9 @@ const forkRunMinutes = 11
 
 // AtStart is what a core that starts does, before it serves, for forks a core that ended may have left: it thaws a parent frozen
 // by a hold that core did not end and removes half-made fork copies (so no new hold can race either), then, in the background,
-// downs each agent session's run fork whose run has ended (or watches the run that still runs). Only the run a fork's launch
-// made is ever downed: a later device under the name, a person's, is not (REVIEW-2028b G2). A run fork of no session's, or one
-// whose launch never settled, ends by its up's --minutes.
+// looks for copies nothing wrote down some minutes after the first device is up, and downs each agent session's run fork whose run has ended (or
+// watches the run that still runs). Only the run a fork's launch made is ever downed: a later device under the name, a person's, is
+// not (REVIEW-2028b G2). A run fork of no session's, or one whose launch never settled, ends by its up's --minutes.
 func (h *Fork) AtStart(ctx context.Context) {
 	if n, err := h.Source.Recover(ctx); n > 0 || err != nil {
 		slog.Warn("fork: thawed devices a hold of an earlier core left frozen", "thawed", n, "err", err)
@@ -603,10 +605,31 @@ func (h *Fork) AtStart(ctx context.Context) {
 	if n, err := h.Saved.DropStages(ctx); n > 0 || err != nil {
 		slog.Warn("fork: removed half-made copies", "removed", n, "err", err)
 	}
+	go h.dropLost(ctx)
 	if h.Owners == nil {
 		return
 	}
 	go h.sweepRuns(ctx)
+}
+
+// lookAfter is how long the look for copies nothing wrote down waits after the first up has answered: an `up --no-wait` answers
+// before its app has started, and a second up often follows the first.
+const lookAfter = 5 * time.Minute
+
+// dropLost removes the half-made copies nothing wrote down, lookAfter the first up: nobody waits for it, and it reads every
+// device's folder.
+func (h *Fork) dropLost(ctx context.Context) {
+	select {
+	case <-h.FirstUp:
+	case <-ctx.Done():
+		return
+	}
+	if h.Sleep(ctx, lookAfter) != nil { // the core ends
+		return
+	}
+	if n, err := h.Saved.DropLostStages(ctx); n > 0 || (err != nil && ctx.Err() == nil) {
+		slog.Warn("fork: removed half-made copies nothing wrote down", "removed", n, "err", err)
+	}
 }
 
 // sweepRuns downs each session's run fork whose run has ended, or watches the run, from the claims that still hold.

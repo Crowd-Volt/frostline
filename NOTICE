@@ -27,7 +27,7 @@ versions and copyright lines are in THIRD-PARTY-NOTICES.
                             (XNU and other Apple open source under APSL-2.0;
                             libkqueue under an ISC-style licence)
   Indium (with Iridium)     0BSD
-  x86sim (Darling fixes)    GPL-3.0-or-later; libkqueue fixes ISC
+  x86sim (Darling fixes)    GPL-3.0; libkqueue fixes ISC
   mDNSResponder (mdnsd)     Apache-2.0
   Mesa (lavapipe)           MIT
   Khronos Vulkan loader     Apache-2.0
@@ -56,6 +56,23 @@ Ported from x86sim, by file and commit:
   - tests/arm64/intrstack.c: x86sim/x86sim 1a1bcddb, as
     canon/darling/tests/intrstack.c
 Partly ported from x86sim, the rest written for this tree:
+  - connections that do not hold a program up, series D389: the emulation's
+    helper/network/sostate.[ch], helper/network/sockutil.[ch] and
+    include/common/sigsafe_lock.h are from x86sim/darling-xnu e9880da3
+    (files of the same names; sostate.[ch] changed), as are the three
+    functions added to for-libkqueue.[ch]. libkqueue src/linux/sock.c is from
+    x86sim/darling-libkqueue 3727dd14 (src/linux/socket.c, changed), as are
+    the socket filter's constants in src/common/private.h and two functions of
+    src/linux/read.c (darling_tcp_state_settled, darling_eof_error).
+    GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors: x86sim's own NOTICE
+    counts libkqueue to its Darling, and these are its files, not libkqueue's.
+    Each file says so at its top or beside the piece, and keeps x86Sim's own
+    line about where it had it from
+  - a fork child without its parent's kqueues, series D390: the order of
+    kqueue_atfork() in libkqueue's src/common/kqueue.c (new locks, then the
+    kqueues forgotten and not freed, before the child closes anything) is that
+    of kqueue_atfork_child_reset() in x86sim/darling-libkqueue 3727dd14.
+    GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors
   - libkqueue close() and EV_VANISHED registrations, series D372: the
     src/common/kevent.c lines that mark a registration added with EV_VANISHED
     (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue

@@ -481,6 +481,27 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
                     state, state, pin, "base", "additions", "rules"
                 )
 
+    def test_a_runtime_not_composed_is_named_by_its_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+
+            def key(receipt: dict[str, object]) -> str:
+                raw = json.dumps(receipt).encode()
+                (state / "receipt.json").write_bytes(raw)
+                pin = hashlib.sha256(raw).hexdigest()
+                return tree.launch_stable_view_key(
+                    state, state, pin, "base", "additions", "rules"
+                )
+
+            self.assertEqual(
+                key({"inventory_sha256": "a" * 64}), key({"manifest_sha256": "a" * 64})
+            )
+            self.assertNotEqual(
+                key({"inventory_sha256": "a" * 64}), key({"inventory_sha256": "b" * 64})
+            )
+            with self.assertRaisesRegex(ValueError, "invalid manifest hash"):
+                key({"complete": True})
+
     def test_host_mount_authority_comes_from_start_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)

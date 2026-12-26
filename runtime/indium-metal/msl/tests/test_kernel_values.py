@@ -24,6 +24,10 @@ def unpack(form, data):
     return [tuple(row) for row in struct.iter_unpack('<' + form, data)]
 
 
+class Refused(Exception):
+    """the translator left the kernel out and said so"""
+
+
 class KernelValues(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -33,13 +37,15 @@ class KernelValues(unittest.TestCase):
         library, _, _ = FLMSLC.compile_msl((HERE / 'kernel-values.metal').read_text(), keep=str(cls.dir / 'compile'))
         (cls.dir / 'values.metallib').write_bytes(library)
 
-    def run_kernel(self, name, threads, group, *buffers, local=0):
+    def run_kernel(self, name, threads, group, *buffers, local=0, library='values'):
         """the BUFFERS as kernel NAME left them"""
         paths = [self.dir / f'{name}-{i}' for i in range(len(buffers))]
         for path, data in zip(paths, buffers, strict=True):
             path.write_bytes(data)
-        done = subprocess.run([os.environ['FL_METAL_RUNKERNEL'], str(self.dir / 'values.metallib'), name, str(threads), str(group), str(local),
+        done = subprocess.run([os.environ['FL_METAL_RUNKERNEL'], str(self.dir / f'{library}.metallib'), name, str(threads), str(group), str(local),
                                *map(str, paths)], capture_output=True, text=True, timeout=60)
+        if done.returncode == 1 and f'leaving out {name}:' in done.stderr:
+            raise Refused(done.stderr[-2000:])
         self.assertEqual((done.returncode, done.stdout.strip().splitlines()[-1:]), (0, ['ran']), done.stderr[-2000:])
         return [path.read_bytes() for path in paths]
 
@@ -76,6 +82,61 @@ class KernelValues(unittest.TestCase):
         self.assertEqual(set(want), {-1, *range(10)})   # every length there is, and the way out
         _, out = self.run_kernel('branches', len(values), 1, pack('i', [(v,) for v in values]), bytes(4 * len(values)))
         self.assertEqual([x for x, in unpack('i', out)], want)
+
+    def test_a_comparison_picks_the_element_of_a_vector(self):
+        rows = [(1.0, 2.0, 0.0), (3.0, 4.0, 1.0), (5.0, 6.0, 0.5), (7.0, 8.0, 0.75)]
+        _, out = self.run_kernel('index_by_a_comparison', len(rows), 1, pack('3f4x', rows), bytes(16 * len(rows)))
+        self.assertEqual(unpack('3f4x', out), [(b, a, 9.0) if z > 0.5 else (a, 9.0, b) for a, b, z in rows])
+
+    # seven stops, and 80 threads that each look for their own number
+    STOPS = (0, 8, 16, 32, 48, 64, 65)
+
+    def search(self, name, library='values'):
+        items = pack('4ffi8x', [(k + 1, 10 * k, 0, 1, at, k + 1 if at != self.STOPS[-1] else -1) for k, at in enumerate(self.STOPS)])
+        *_, out = self.run_kernel(name, 80, 8, items, pack('i', [(len(self.STOPS),)]), bytes(16 * 80), library=library)
+        return unpack('4f', out)
+
+    def found(self, third=lambda i: 0):
+        return [(self.STOPS.index(i) + 1, 10 * self.STOPS.index(i), 0, 1) if i in self.STOPS else (-1, i, third(i), 1) for i in range(80)]
+
+    def test_a_search_that_leaves_its_loop_early_finds_every_element(self):
+        for name in ('search_keeps_an_index', 'search_returns_from_the_loop', 'search_in_a_search'):
+            with self.subTest(name):
+                self.assertEqual(self.search(name), self.found())
+        self.assertEqual(self.search('search_has_two_more_ways_out'), self.found(third=lambda i: sum(at < i for at in self.STOPS)))
+
+    def test_a_loop_that_a_case_enters_in_the_middle(self):
+        def value(entry, s):
+            if entry == 3:
+                return s
+            turn = 0
+            while True:
+                if entry == 0:
+                    s = s * 5 & 0xffffffff
+                if entry <= 1:
+                    s = s + 3 & 0xffffffff
+                    if s & 64:
+                        return s
+                s = s + turn & 0xffffffff
+                turn += 1
+                if turn >= 6:
+                    return s
+                s, entry = s ^ 9, 0
+        entries = [(7 * i + i // 5) & 0xff for i in range(80)]
+        self.assertEqual({x & 3 for x in entries}, {0, 1, 2, 3})
+        _, out = self.run_kernel('case_in_a_loop', len(entries), 8, pack('I', [(x,) for x in entries]), bytes(4 * len(entries)))
+        self.assertEqual([x for x, in unpack('I', out)], [value(x & 3, i) for i, x in enumerate(entries)])
+
+    def test_a_search_with_a_pointer_is_refused_or_right(self):
+        library, _, _ = FLMSLC.compile_msl((HERE / 'kernel-refusals.metal').read_text(), keep=str(self.dir / 'compile-refusals'))
+        (self.dir / 'refusals.metallib').write_bytes(library)
+        for name in ('search_keeps_a_pointer', 'search_keeps_the_value', 'search_steps_a_pointer', 'search_follows_a_list'):
+            with self.subTest(name):
+                try:
+                    values = self.search(name, library='refusals')
+                except Refused:
+                    continue
+                self.assertEqual(values, self.found())
 
     def test_a_matrix_is_stored_by_columns(self):
         columns, v, s = ((1, 2, 3), (4, 5, 6), (7, 8, 10)), (2, -1, 0.5), 4

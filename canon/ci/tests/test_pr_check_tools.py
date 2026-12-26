@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 CI = Path(__file__).resolve().parents[1]
+REPO = CI.parents[1]
 
 
 def load(name):
@@ -30,7 +32,7 @@ def alive(pid):
     try:
         with open(f'/proc/{pid}/stat') as f:
             return f.read().rsplit(')', 1)[1].split()[0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):   # reaped before the open, or between the open and the read (ESRCH)
         return False
 
 
@@ -67,6 +69,22 @@ class Skips(unittest.TestCase):
         self.assertIn('t.A.test_new', out)
         self.assertIn(f'more than the {allowed} the list allows', out)
 
+    def test_a_machine_that_blocks_namespaces_is_told_the_setting_and_nothing_is_changed(self):
+        skipped = {('s', 't.A.test_a'): "no user namespace here: [Errno 13] Permission denied: '/proc/self/setgroups'",
+                   ('s', 't.A.test_b'): 'unprivileged mount namespaces are unavailable', ('s', 't.A.test_c'): 'no Go toolchain'}
+        with mock.patch.object(PC, 'namespaces_blocked', return_value=True), mock.patch.object(PC.subprocess, 'run') as run:
+            rc, out = self.report(skipped, False)
+            self.assertEqual(self.report(skipped, True)[0], 1)   # in a part of the check the setting is off: such a skip is a failure
+        self.assertEqual(rc, 0)
+        self.assertIn('PR-CHECK 2 of them need a user namespace', out)
+        self.assertIn('sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0', out)
+        self.assertIn('lowers a protection of this machine until its next restart', out)
+        run.assert_not_called()
+        with mock.patch.object(PC, 'namespaces_blocked', return_value=False):
+            self.assertNotIn('sysctl', self.report(skipped, False)[1])
+        with mock.patch.object(PC, 'namespaces_blocked', return_value=True):
+            self.assertNotIn('sysctl', self.report({('s', 't.A.test_c'): 'no Go toolchain'}, False)[1])
+
     def test_every_listed_reason_says_why(self):
         rows = json.loads(PC.EXPECTED_SKIPS.read_text())['skips']
         self.assertTrue(rows)
@@ -101,7 +119,7 @@ class Tools(unittest.TestCase):
         with mock.patch.object(TOOLS, 'go_gate', side_effect=AssertionError('fetched again')):
             self.assertIs(TOOLS.provide(env), env)
 
-    def provided(self, suites):
+    def provided(self, suites, files=None):
         class Gate:
             def cache_dir(self, env):
                 return Path('/cache')
@@ -118,14 +136,25 @@ class Tools(unittest.TestCase):
         built = []
         with mock.patch.object(TOOLS, 'go_gate', return_value=Gate()), \
                 mock.patch.object(TOOLS, 'node_bin', return_value=Path('/node/bin')), \
-                mock.patch.object(TOOLS, 'worker', return_value=Path('/goru')), \
                 mock.patch.object(TOOLS.shutil, 'which', return_value='/usr/bin/bwrap'), \
                 mock.patch.object(TOOLS.platform, 'system', return_value='Linux'), \
                 mock.patch.object(TOOLS, 'msl', side_effect=lambda cache, env: built.append(cache) or Path('/msl')), \
                 mock.patch.object(TOOLS, 'indium_source', side_effect=lambda cache, env: built.append(('indium', cache)) or cache / 'indium.git'), \
                 mock.patch.object(TOOLS, 'chrome_shell', side_effect=lambda cache, host: built.append(('chrome', cache, host)) or cache / 'chrome'), \
                 mock.patch.object(TOOLS, 'canvaskit', side_effect=lambda cache, env: built.append(('canvaskit', cache)) or cache / 'ck'):
-            return TOOLS.provide({'PATH': '/bin'}, suites), built
+            return TOOLS.provide({'PATH': '/bin'}, suites, files), built
+
+    def test_every_tool_is_one_that_a_test_of_the_suites_reads(self):
+        """until 2026-12-23 every Python part built the Code Mode worker, 23 s, and only Go tests ask for it"""
+        env, _built = self.provided(PC.SUITES)
+        given = {name for name in env if name.startswith('FROSTLINE_')} - {TOOLS.PROVIDED}
+        self.assertIn('FROSTLINE_TEST_NILAWAY', given)
+        for suite in PC.SUITES:
+            for path in PC.suite_tests_dir(suite).glob('*.py'):
+                if path != Path(__file__).resolve():
+                    text = path.read_text(errors='replace')
+                    given = {name for name in given if name not in text}
+        self.assertEqual(given, set(), 'built in every Python part, and read by no test there')
 
     def test_the_msl_tools_come_with_a_run_of_the_msl_suite_only(self):
         env, built = self.provided([TOOLS.CI_SUITE])
@@ -144,6 +173,19 @@ class Tools(unittest.TestCase):
         env, built = self.provided([TOOLS.MSL_SUITE, TOOLS.CI_SUITE])
         self.assertEqual(env['FROSTLINE_TEST_NILAWAY'], '/cache/nilaway-x/nilaway')
         self.assertIn(('nilaway', Path('/cache'), 'linux-arm64', '/go/bin'), built)   # the gate's cache, its Go first on PATH
+
+    def test_only_the_python_part_whose_test_asks_for_nilaway_builds_it(self):
+        having = []
+        for k in range(1, PC.PYTHON_PARTS + 1):
+            files, _all = PC.deal_files(PC.part_suites('python', PC.SUITES), None, k, PC.PYTHON_PARTS)
+            env, _built = self.provided(list(files), files)
+            self.assertEqual('FROSTLINE_TEST_NILAWAY' in env, 'test_pr_check_go_gate' in files.get(TOOLS.CI_SUITE, []), k)
+            having += [k] if 'FROSTLINE_TEST_NILAWAY' in env else []
+        self.assertEqual(len(having), 1)
+        for files, has in ((None, True), (['test_pr_check_go_gate'], True), ({TOOLS.CI_SUITE: None}, True), (['test_licence'], False),
+                           (['test_pr_check_tools'], False)):   # (this file names it, and asks for none)
+            env, _built = self.provided([TOOLS.CI_SUITE], files)
+            self.assertEqual('FROSTLINE_TEST_NILAWAY' in env, has, files)
 
     def test_upstream_indium_comes_with_a_run_of_the_stack_tools_suite_only(self):
         """canon/stack/kit/ours_sources.py's check (in canon/stack/tools) applies the Indium patch series to it"""
@@ -176,11 +218,73 @@ class Tools(unittest.TestCase):
         done = subprocess.CompletedProcess(['ldd'], 0, out, '')
         with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
             with self.assertRaisesRegex(TOOLS.Missing, r'libXrandr\.so\.2, libgbm\.so\.1, libodd\.so\.9 \(get them: '
-                                                       r'sudo apt-get install -y libgbm1 libxrandr2\)'):
+                                                       r'sudo apt-get install -y --no-install-recommends libgbm1 libxrandr2\)'):
                 TOOLS.chrome_libs(Path('/x/chrome-headless-shell'))
         done = subprocess.CompletedProcess(['ldd'], 0, '\tlibnss3.so => /lib/libnss3.so (0x1)\n', '')
         with mock.patch.object(TOOLS.subprocess, 'run', return_value=done):
             self.assertEqual(TOOLS.chrome_libs(Path('/x/c')), Path('/x/c'))
+
+    def bare(self, suites, *, libraries=frozenset(), have=(), **which):
+        """what a machine lacks that has only the commands HAVE and the shared libraries LIBRARIES"""
+        with mock.patch.object(TOOLS.shutil, 'which', side_effect=lambda t, **_: f'/usr/bin/{t}' if t in have else None), \
+                mock.patch.object(TOOLS.platform, 'system', return_value='Linux'), \
+                mock.patch.object(TOOLS, 'LAVAPIPE', Path('/nonexistent/lvp_icd.json')), \
+                mock.patch.object(TOOLS, 'system_libraries', return_value=libraries), \
+                mock.patch.object(PC, 'test_tools', return_value=TOOLS), \
+                mock.patch.object(PC.importlib.util, 'find_spec', return_value=None), \
+                mock.patch.dict(os.environ, {TOOLS.PROVIDED: ''}):
+            return PC.box_lacks(suites, **which)
+
+    def test_everything_missing_is_named_in_one_line_with_one_command(self):
+        """a clean Ubuntu (2026-12-23) was refused for uv, then bubblewrap, then two libraries of Chrome, then two more without a package"""
+        said = self.bare(PC.SUITES, lint=True, go=True)
+        self.assertNotIn('\n', said)
+        command = re.search(r'sudo apt-get install -y --no-install-recommends ([^)]*)\)', said)[1].split()
+        self.assertIn('adds Vulkan drivers to this machine', said)
+        self.assertEqual(command, sorted({'zstd', 'python3-pil', 'python3-numpy', 'bubblewrap', 'build-essential',
+                                          *TOOLS.CHROME_PACKAGES.values(), *TOOLS.MSL_PACKAGES.split()}))
+        for name in ('cc', 'zstd', 'python module numpy', 'bwrap', 'libatk-1.0.so.0', f'clang++-{TOOLS.LLVM}', 'lvp_icd.json', 'uv (get it: '):
+            self.assertIn(name, said)
+
+    def test_a_run_asks_only_for_what_it_uses(self):
+        self.assertEqual(self.bare((), lint=False, go=True, have=('cc',)), '')
+        self.assertEqual(self.bare((), lint=True, go=False, have=('uv', 'uvx')), '')
+        said = self.bare(['canon/stack/runner'], lint=False, go=False, have=('zstd',))
+        self.assertIn('bubblewrap python3-numpy python3-pil)', said)
+        self.assertNotIn('lib', said)
+        self.assertNotIn('uv', said)
+        some = self.bare([TOOLS.REVIEW_SUITE], lint=False, go=False, have=('zstd', 'bwrap'), libraries=set(TOOLS.CHROME_PACKAGES) - {'libgbm.so.1'})
+        self.assertIn('libgbm.so.1 (get them: sudo apt-get install -y --no-install-recommends libgbm1 python3-numpy', some)
+        self.assertNotIn('Vulkan', some)
+        self.assertNotIn('libnss3', some)
+        self.assertNotIn('libnss3', self.bare([TOOLS.REVIEW_SUITE], lint=False, go=False, libraries=None))   # no list to ask: Chrome is asked later
+
+    def test_the_loaders_list_is_read(self):
+        listed = ('2 libs found in cache `/etc/ld.so.cache\'\n\tlibnss3.so (libc6,AArch64) => /lib/aarch64-linux-gnu/libnss3.so\n'
+                  '\tlibgbm.so.1 (libc6,AArch64) => /lib/aarch64-linux-gnu/libgbm.so.1\n')
+        with mock.patch.object(TOOLS.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, listed, '')):
+            self.assertEqual(TOOLS.system_libraries(), {'libnss3.so', 'libgbm.so.1'})
+        with mock.patch.object(TOOLS.subprocess, 'run', side_effect=FileNotFoundError('ldconfig')):
+            self.assertIsNone(TOOLS.system_libraries())
+
+    def test_a_whole_check_says_what_is_missing_before_it_tries_anything(self):
+        with mock.patch.object(PC, 'box_lacks', return_value='bwrap (get them: ...)') as asked, mock.patch.object(PC, 'fast_check') as fast, \
+                mock.patch.object(PC, 'changed_paths', return_value=['canon/stack/tools/frostline_look.py']), \
+                mock.patch.object(PC, 'merge_warnings', return_value=[]), mock.patch.object(PC, 'new_core_warnings', return_value=[]), \
+                mock.patch.object(PC, 'build_route_refusal', return_value=None), mock.patch.object(PC, 'say') as say, \
+                mock.patch.dict(os.environ):
+            for name in [n for n in os.environ if n.startswith('FROSTLINE_PR_CHECK_')]:
+                del os.environ[name]
+            self.assertEqual(PC.main(['--local']), 2)
+        fast.assert_not_called()
+        asked.assert_called_once_with(PC.SUITES, lint=True, go=True)
+        self.assertEqual(say.call_args.args[0], 'PR-CHECK CANNOT RUN: this machine lacks bwrap (get them: ...). Nothing was tested.')
+
+    def test_the_workflow_installs_every_package_these_tables_name(self):
+        """GitHub's list of packages is a second copy, written by hand: a name added here must be there too"""
+        named = set(re.findall(r'[\w.+-]+', (REPO / '.github/workflows/pr-check.yml').read_text()))
+        self.assertEqual({*TOOLS.CHROME_PACKAGES.values(), *TOOLS.MSL_PACKAGES.split(), *PC.HOST_TOOLS.values(), *PC.HOST_MODULES.values(),
+                          'bubblewrap'} - named, set())
 
     def test_every_suite_given_a_tool_of_its_own_is_in_the_check(self):
         # pr_check runs these whole when test_tools.py changes (check_scope)
@@ -325,11 +429,14 @@ class Tools(unittest.TestCase):
             pid = Path(d) / 'sleeper'
             cache, scratch, builder = self.fake_canvaskit(d, f'p = subprocess.Popen(["sleep", "300"])\nopen({str(pid)!r}, "w").write(str(p.pid))\np.wait()')
             kit = TOOLS.fetch_canvaskit()
-            with mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), \
-                    mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), mock.patch.object(TOOLS, 'CANVASKIT_BUILD_SECONDS', 1), \
-                    mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', 'file:///no-release'):
-                with self.assertRaisesRegex(TOOLS.Missing, 'deadline'):
-                    TOOLS.canvaskit(cache, dict(os.environ))
+            for seconds in (1, 4, 16, 64):   # until the build got as far as its sleeper: a busy machine takes its time to start it
+                with mock.patch.object(TOOLS, 'fetch_canvaskit', return_value=kit), mock.patch.object(TOOLS, 'FETCH_CANVASKIT', builder), \
+                        mock.patch.object(TOOLS, 'BUILD_SCRATCH', scratch), mock.patch.object(TOOLS, 'CANVASKIT_BUILD_SECONDS', seconds), \
+                        mock.patch.object(TOOLS, 'CANVASKIT_RELEASE', 'file:///no-release'):
+                    with self.assertRaisesRegex(TOOLS.Missing, 'deadline'):
+                        TOOLS.canvaskit(cache, dict(os.environ))
+                if pid.exists() and pid.read_text():
+                    break
             sleeper = int(pid.read_text())
             end = time.monotonic() + 10
             while alive(sleeper) and time.monotonic() < end:
@@ -440,7 +547,7 @@ class Tools(unittest.TestCase):
 
     def test_a_box_without_llvm_19_cannot_run_the_msl_suite_and_is_told_what_to_install(self):
         with tempfile.TemporaryDirectory() as cache, mock.patch.object(TOOLS.shutil, 'which', return_value=None), \
-                self.assertRaisesRegex(TOOLS.Missing, r'clang\+\+-19.*spirv-val.*apt-get install -y clang-19 llvm-19-dev'):
+                self.assertRaisesRegex(TOOLS.Missing, r'clang\+\+-19.*spirv-val.*apt-get install -y --no-install-recommends clang-19 llvm-19-dev'):
             TOOLS.msl(Path(cache), {})
 
     def test_the_msl_suite_is_in_the_check(self):

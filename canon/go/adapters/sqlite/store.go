@@ -54,6 +54,10 @@ type Options struct {
 	CheckpointCommits  int
 	CheckpointEvery    time.Duration
 	CheckpointWALBytes int64
+	// ReadThrough is how long Open may first read the file from front to back (readThrough), 0 not at all. It is time of its own: a
+	// reading that needs more of it is given up, and the open goes on. Only for the one open of a process: a second one beside it
+	// would drop the first one's locks.
+	ReadThrough time.Duration
 }
 
 // Store implements ports.StateStore.
@@ -65,6 +69,9 @@ type Store struct {
 	load    *sql.Stmt
 	chain   func() []migration       // the schema this database is migrated to: the core's, or a member's token database's
 	changed map[string]chan struct{} // by session key: closed and replaced when that record changes (SessionsChanged)
+	// changedAt is each session record's last change as changes counts them, from when this process opened the store
+	// (SessionsChangedSince).
+	changedAt map[string]uint64
 	// enrollKeyPath is EnrollKeyFile beside the database ("" for a token database: no invites); enrollKey is its key once read.
 	enrollKeyPath string
 	enrollKey     []byte
@@ -72,12 +79,18 @@ type Store struct {
 	appended      atomic.Int64
 	changeMu      sync.Mutex
 	enrollMu      sync.Mutex
+	changes       uint64
 }
 
 const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, time_scale FROM sessions WHERE device = ?`
 
 // Open opens or creates the database at path and migrates it.
 func Open(ctx context.Context, path string, opts Options) (*Store, error) {
+	if opts.ReadThrough > 0 {
+		reading, end := context.WithTimeout(ctx, opts.ReadThrough)
+		readThrough(reading, path)
+		end()
+	}
 	s, err := openDB(ctx, path, &opts, migrations, writerPragmas(opts.CheckpointWALBytes))
 	if err != nil {
 		return nil, err
@@ -431,7 +444,7 @@ func readOperation(ctx context.Context, q querier, key ports.OperationKey) (requ
 	}
 	if phase == evictedPhase {
 		if payload != "" {
-			return nil, false, corrupt("tombstone with a payload")
+			return nil, false, &ports.DamagedRecord{Key: key, Err: corrupt("tombstone with a payload")}
 		}
 		return nil, false, ports.ErrReceiptEvicted
 	}
@@ -480,11 +493,7 @@ func (s *Store) CompareAndSwapOperation(ctx context.Context, expected, replaceme
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO operations (device, generation, owner, request_id, phase, payload,
-			gesture, touched) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(touched), 0) + 1 FROM operations))
-			ON CONFLICT (device, generation, owner, request_id)
-			DO UPDATE SET phase = excluded.phase, payload = excluded.payload, gesture = excluded.gesture,
-			touched = excluded.touched`,
+		if _, err := tx.ExecContext(ctx, writeOperation,
 			string(key.Session.DeviceID), int64(key.Session.Generation), string(key.Owner), string(key.RequestID),
 			replacement.Phase().String(), payload, op.Plan.Gesture); err != nil {
 			return fmt.Errorf("sqlite: write operation: %w", err)
@@ -511,8 +520,17 @@ func (s *Store) CompareAndSwapOperation(ctx context.Context, expected, replaceme
 	return swapped, nil
 }
 
+// writeOperation gives the record the highest touched of its own generation. Only makeRoom reads that number, to order one
+// generation's records, so no write looks at the records of other devices and earlier launches, which are kept.
+const writeOperation = `INSERT INTO operations (device, generation, owner, request_id, phase, payload, gesture, touched)
+	VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+		(SELECT COALESCE(MAX(touched), 0) + 1 FROM operations WHERE device = ?1 AND generation = ?2))
+	ON CONFLICT (device, generation, owner, request_id)
+	DO UPDATE SET phase = excluded.phase, payload = excluded.payload, gesture = excluded.gesture, touched = excluded.touched`
+
 // makeRoom keeps a generation within Capacity live records by turning its least recently written settled record into
-// a tombstone. With nothing settled, or with MaxTombstones tombstones already, it returns ErrJournalFull.
+// a tombstone, which keeps the request id and nothing else, so what the record says is not read. With nothing settled, or
+// with MaxTombstones tombstones already, it returns ErrJournalFull.
 func (s *Store) makeRoom(ctx context.Context, tx *sql.Tx, session model.SessionKey) error {
 	var live, tombs int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE phase <> ?), COUNT(*) FILTER (WHERE phase = ?)
@@ -526,21 +544,17 @@ func (s *Store) makeRoom(ctx context.Context, tx *sql.Tx, session model.SessionK
 	if tombs >= s.opts.MaxTombstones {
 		return ports.ErrJournalFull
 	}
-	var key ports.OperationKey
-	var phase, payload, gesture string
-	err := tx.QueryRowContext(ctx, `SELECT owner, request_id, phase, payload, gesture FROM operations
+	var key ports.OperationKey // the owner and the request of the one that goes
+	var phase string
+	err := tx.QueryRowContext(ctx, `SELECT owner, request_id, phase FROM operations
 		WHERE device = ? AND generation = ? AND phase IN (?, ?, ?) ORDER BY touched LIMIT 1`,
 		string(session.DeviceID), int64(session.Generation), request.Delivered.String(), request.Rejected.String(),
-		request.OutcomeUnknown.String()).Scan(&key.Owner, &key.RequestID, &phase, &payload, &gesture)
+		request.OutcomeUnknown.String()).Scan(&key.Owner, &key.RequestID, &phase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ports.ErrJournalFull
 	}
 	if err != nil {
 		return fmt.Errorf("sqlite: pick eviction: %w", err)
-	}
-	key.Session = session
-	if _, err := decodeOperation(key, phase, payload, gesture); err != nil {
-		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE operations SET phase = ?, payload = '' WHERE device = ? AND generation = ?
 		AND owner = ? AND request_id = ?`, evictedPhase, string(session.DeviceID), int64(session.Generation),
@@ -554,10 +568,8 @@ func (s *Store) makeRoom(ctx context.Context, tx *sql.Tx, session model.SessionK
 // PendingOperations implements ports.OperationStore.
 func (s *Store) PendingOperations(ctx context.Context) ([]request.State, error) {
 	var pending []request.State
-	err := s.eachOperation(ctx, s.db, "", func(_ ports.OperationKey, state request.State) error {
-		if state != nil && state.Phase().Pending() {
-			pending = append(pending, state)
-		}
+	err := eachOperation(ctx, s.db, pendingOperations, nil, func(_ ports.OperationKey, state request.State) error {
+		pending = append(pending, state)
 		return nil
 	})
 	if err != nil {
@@ -570,12 +582,22 @@ type rowsQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// eachOperation decodes every operation row (of one device when device is not empty) and calls fn with its key and
-// state; a tombstone has a nil state. A row that does not decode stops the scan with ErrCorruptRecord.
-func (s *Store) eachOperation(ctx context.Context, q rowsQuerier, device model.DeviceID,
+const (
+	selectOperations = `SELECT device, generation, owner, request_id, phase, payload, gesture FROM operations WHERE `
+	inOrder          = ` ORDER BY device, generation, owner, request_id`
+	// pendingPhases are the words of the index operations_pending: SQLite takes a partial index only for a condition that names
+	// the same phases.
+	pendingPhases = `phase IN ('intent_recorded', 'injected')`
+	// pendingOperations selects what a restart has to settle. It reads none of the settled records, which are kept.
+	pendingOperations = selectOperations + pendingPhases + inOrder
+	deviceOperations  = selectOperations + `device = ?` + inOrder
+)
+
+// eachOperation decodes every operation row that query (pendingOperations, deviceOperations) selects and calls fn with its key
+// and state; a tombstone has a nil state. A row that does not decode stops the scan with a ports.DamagedRecord.
+func eachOperation(ctx context.Context, q rowsQuerier, query string, args []any,
 	fn func(ports.OperationKey, request.State) error) (err error) {
-	rows, err := q.QueryContext(ctx, `SELECT device, generation, owner, request_id, phase, payload, gesture FROM operations
-		WHERE ? = '' OR device = ? ORDER BY device, generation, owner, request_id`, string(device), string(device))
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("sqlite: list operations: %w", err)
 	}
@@ -600,7 +622,7 @@ func (s *Store) eachOperation(ctx context.Context, q rowsQuerier, device model.D
 		var state request.State
 		if r.phase == evictedPhase {
 			if r.payload != "" {
-				return corrupt("tombstone with a payload")
+				return &ports.DamagedRecord{Key: r.key, Err: corrupt("tombstone with a payload")}
 			}
 		} else if state, err = decodeOperation(r.key, r.phase, r.payload, r.gesture); err != nil {
 			return err
@@ -622,7 +644,7 @@ func (s *Store) PruneOperations(ctx context.Context, device model.DeviceID) (int
 			return err
 		}
 		var doomed []ports.OperationKey
-		err = s.eachOperation(ctx, tx, device, func(key ports.OperationKey, state request.State) error {
+		err = eachOperation(ctx, tx, deviceOperations, []any{string(device)}, func(key ports.OperationKey, state request.State) error {
 			if key.Session.Generation >= live.Session.Generation {
 				return nil
 			}
@@ -650,8 +672,9 @@ func (s *Store) PruneOperations(ctx context.Context, device model.DeviceID) (int
 	return pruned, nil
 }
 
-// verify decodes every stored session and operation. Open runs it before the store admits a call: corruption is
-// fatal, never skipped.
+// verify decodes every stored session and every operation that is still pending: what the core acts on when it starts. Open runs
+// it before the store admits a call, and there corruption is fatal, never skipped. A settled operation is decoded when it is
+// asked for: one that is damaged costs its own receipt, not every device's core.
 func (s *Store) verify(ctx context.Context) (err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT device FROM sessions ORDER BY device`)
 	if err != nil {
@@ -673,7 +696,7 @@ func (s *Store) verify(ctx context.Context) (err error) {
 			return corrupt("session %s: %v", device, err)
 		}
 	}
-	return s.eachOperation(ctx, s.db, "", func(ports.OperationKey, request.State) error { return nil })
+	return eachOperation(ctx, s.db, pendingOperations, nil, func(ports.OperationKey, request.State) error { return nil })
 }
 
 // Transition is one row of the append-only transition log.
@@ -828,7 +851,16 @@ func corrupt(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrCorruptRecord}, args...)...)
 }
 
-func decodeOperation(key ports.OperationKey, phaseName, raw, gesture string) (request.State, error) {
+// decodeOperation is the state a row holds. A row that holds none is a ports.DamagedRecord, which names it.
+func decodeOperation(key ports.OperationKey, phase, raw, gesture string) (request.State, error) {
+	state, err := decodeState(key, phase, raw, gesture)
+	if err != nil {
+		return nil, &ports.DamagedRecord{Key: key, Err: err}
+	}
+	return state, nil
+}
+
+func decodeState(key ports.OperationKey, phaseName, raw, gesture string) (request.State, error) {
 	phase, ok := request.ParsePhase(phaseName)
 	if !ok {
 		return nil, corrupt("phase %q", phaseName)

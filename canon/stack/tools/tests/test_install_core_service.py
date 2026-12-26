@@ -15,9 +15,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_runs  # noqa: E402
 
 KIT = Path(__file__).resolve().parents[2] / "kit"
 GO = Path(__file__).resolve().parents[3] / "go"
@@ -159,6 +163,13 @@ class TheStateStoreIsOneWay(unittest.TestCase):
         self.assertLess(refuse, pos('doit "Reconcile the background shared-cache job"'))
         self.assertLess(refuse, stop)
         self.assertLess(stop, held)
+        # each `down` of the standbys' end makes the core start the job again, so the job is ended after them, with nothing between
+        # it and the hold (12-23: the update was refused on the job it had ended 2 s earlier)
+        self.assertLess(
+            pos('doit "End the free warm-pool standbys" stop_free_standbys'),
+            pos('doit "Reconcile the background shared-cache job"'),
+        )
+        self.assertEqual(INSTALL[stop:held].count("doit "), 1)
         for later in (
             'doit "Stop runtime page prefetch"',
             'doit "Stop the running Frostline (once: unversioned kit)"',
@@ -257,7 +268,19 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
         )
         self.assertEqual(calls, [])
 
-    def units(self, arbiter: bool) -> tuple[list[str], list[str]]:
+    # what systemd does with a unit that used up its starts: every start is refused until its count is cleared, and there is
+    # nothing to clear on a unit that never ran
+    MANAGER = (
+        'user_ctl() { echo "user $*" >> "$log"; case "$*" in\n'
+        '  "reset-failed "*) [ -e "$limit" ] || return 1\n'
+        '    case "$* " in *" frostline-core.service "*) rm -- "$limit" ;; esac ;;\n'
+        '  "start "*|"restart "*) case "$* " in *" frostline-core.service "*) [ ! -e "$limit" ] ;; esac ;;\n'
+        "esac; }\n"
+    )
+
+    def units(
+        self, arbiter: bool, limit_hit: bool = False
+    ) -> tuple[list[str], list[str]]:
         """run install_user_units over a scratch kit -> (the user units written, the manager calls)"""
         body = INSTALL[pos("install_user_units() {") :]
         body = body[: body.index("\n}\n") + 3]
@@ -282,12 +305,14 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             )
             script = (
                 "install() { :; }\ncore_unit_left() { :; }\n"
-                'user_ctl() { echo "user $*" >> "$log"; }\n'
+                + self.MANAGER
                 + body
-                + "log=$1 PREFIX=$2 STATE=$3 USERNS_OK=1; install_user_units\n"
+                + "log=$1 PREFIX=$2 STATE=$3 limit=$3/limit USERNS_OK=1; install_user_units\n"
             )
             log = root / "log"
             log.write_text("")
+            if limit_hit:
+                (root / "limit").write_text("")
             done = subprocess.run(
                 [
                     *BASH,
@@ -334,6 +359,18 @@ class SteppingDownAcrossTheArbiter(unittest.TestCase):
             calls,
         )
 
+    def test_a_core_refused_until_its_start_limit_is_started_again(self) -> None:
+        # 12-23, a second account's first install: `gc` and `device list` woke its core before its view of the store was made,
+        # five starts were refused, and the start at the end was refused for that count
+        _, calls = self.units(arbiter=True, limit_hit=True)
+        self.assertLess(
+            calls.index(
+                "user reset-failed frostline-core.service frostline-core.socket"
+            ),
+            calls.index("user start frostline-core.socket frostline-gc.timer"),
+        )
+        self.units(arbiter=True)  # nothing to clear: the step goes on
+
     def test_they_are_ended_before_the_active_kits_setup_runs(self) -> None:
         self.assertLess(
             pos('doit "Units the active kit does not ship"'),
@@ -349,7 +386,7 @@ class CoreService(unittest.TestCase):
         # /etc/frostline (root's: the lock and the admin's switches) exists before the lock is made
         self.assertLess(
             hold.index("install -d -o root -g root -m 0755 /etc/frostline"),
-            hold.index(f"install -o root -g root -m 0644 /dev/null {LOCK}"),
+            hold.index(f'install -o "$1" -g root -m 0644 /dev/null {LOCK}'),
         )
         # the lock first, then stopped, socket included, whether it was running or not (no is-active condition)
         stop = shell_function("hold_core")
@@ -484,6 +521,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         team: dict[str, list[dict[str, object]] | str] | None = None,
         units_up: bool = False,
         registry: str | None = None,
+        alone: dict[str, list[dict[str, object]] | str] | None = None,
         setup_stuck: bool = False,
         record: str = "",
     ) -> tuple[int, list[str], str]:
@@ -491,7 +529,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
         empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr). TEAM: the
         team registry's other members, each one's `device list` answering its rows (then nothing); their calls are logged
-        "MEMBER: argv". REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
+        "MEMBER: argv". ALONE: the same for accounts with their own Frostline on a machine without a team.
+        REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
         has no account on the box. RECORD: the first setups an earlier guard ended (FIRST_SETUP_STOPPED); whether a record is
         left after the call is in self.record_left. The kit's own directory is "KIT" in the calls."""
 
@@ -525,14 +564,17 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             registry_file = Path(d, "team.json")
             if team is not None:
                 registry_file.write_text(json.dumps({"members": ["me", *team]}))
-                for member, member_rows in team.items():
-                    Path(d, member).mkdir()
-                    Path(d, member, "list0").write_text(
-                        member_rows
-                        if isinstance(member_rows, str)
-                        else json.dumps({"devices": member_rows})
-                    )
-                    Path(d, member, "list1").write_text("")
+            Path(d, "others").write_text(
+                "".join(f"{n}\t2000\t{d}/home-{n}/s\n" for n in alone or ())
+            )
+            for member, member_rows in {**(team or {}), **(alone or {})}.items():
+                Path(d, member).mkdir()
+                Path(d, member, "list0").write_text(
+                    member_rows
+                    if isinstance(member_rows, str)
+                    else json.dumps({"devices": member_rows})
+                )
+                Path(d, member, "list1").write_text("")
             if registry is not None:
                 registry_file.write_text(registry)
             if docs is not None:
@@ -570,7 +612,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
                 'doit() { shift; "$@" || exit 1; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
-                "STANDBY_SETTLE_S=0\n"
+                "STANDBY_SETTLE_S=0 STORE_VIEWS=/views\n"
+                'others_here() { cat "$DIR/others"; }\n'
                 + shell_function("guard_accounts")
                 + shell_function("device_rows")
                 + shell_function("first_setup_stopped")
@@ -856,13 +899,14 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self,
     ) -> None:
         """SEC-3084 F7: setup's order recordings (prewarm-order-*, -again too) launch with no device, as its prewarm does, and
-        are ended the same way; the cache build and launch-services prep (bgcache-*, lsprep-*) on the internal devices are never
-        counted. One list (KIT_JOBS) names them for every snippet that tells the kit's launches from a caller's."""
+        are ended the same way; the cache build, launch-services prep and first-keyboard profile (bgcache-*, lsprep-*, kbd-*) on
+        the internal devices are never counted. One list (KIT_JOBS) names them for every snippet that tells the kit's launches from a caller's."""
         names = [
             "prewarm-order-cde0fb0d-1797278938",
             "prewarm-order-again-cde0fb0d-1797278938",
             "bgcache-20261214T200427",
             "lsprep-20261214T200427",
+            "kbd-20261223T040041",
         ]
         rows: list[dict[str, object]] = [
             {"device": None, "state": "ready", "session": n} for n in names
@@ -885,9 +929,28 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 for n in names
             ],
         )
-        literal = r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}"
+        literal = r"(?:bgcache|lsprep|kbd)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}"
         self.assertEqual(INSTALL.count(literal), 1)
         self.assertEqual(INSTALL.count('os.environ.get("KIT_JOBS") or r"(?!)"'), 3)
+
+    def test_the_list_has_every_name_the_kit_gives_a_launch_of_its_own(self) -> None:
+        """12-23: the first-keyboard profile (kbd-*) was on no list, so an update that met it was refused as if a person's phone was
+        up. The names are read where the kit makes them; `frostline run list` leaves the same ones out."""
+        core = (KIT.parent / "tools/frostline_core.py").read_text()
+        kinds = set(re.findall(r"^ +o?name = '([a-z]+(?:-order)?)[-%]", core, re.M))
+        self.assertEqual(
+            kinds, {"bgcache", "kbd", "lsprep", "prewarm", "prewarm-order"}
+        )
+        start = pos("KIT_JOBS='") + len("KIT_JOBS='")
+        jobs = INSTALL[start : INSTALL.index("'\n", start)]
+        tails = {
+            "prewarm": "-20261214T180906-0a1b2c",
+            "prewarm-order": "-cde0fb0d-1797278938",
+        }
+        for kind in kinds:
+            name = kind + tails.get(kind, "-20261223T040041")
+            self.assertRegex(name, rf"\A(?:{jobs})\Z")
+            self.assertTrue(frostline_runs.is_internal(name), name)
 
     def test_a_name_off_the_list_or_no_list_at_all_is_the_accounts(self) -> None:
         """a session that only starts like a kit launch is the account's; and a classifier given no list (KIT_JOBS unset) calls
@@ -1059,12 +1122,19 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             )
             done = subprocess.run(
                 [*BASH, "-uo", "pipefail", "-c", script],
-                env={**CLEAN_ENV, "PREFIX": d, "FIRST_SETUP_STOPPED": str(record_file)},
+                env={
+                    **CLEAN_ENV,
+                    "PREFIX": d,
+                    "WORK": d,
+                    "FIRST_SETUP_STOPPED": str(record_file),
+                },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
+            silent = Path(d, "silent")
+            self.silent = silent.read_text() if silent.exists() else None
             left = record_file.read_text() if record_file.exists() else None
             return done.returncode, left, done.stdout
 
@@ -1091,6 +1161,13 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             json.dumps({"restarted": [], "deferred": ["m2"], "skipped": ["m1"]})
         )
         self.assertEqual((rc, left), (0, "m1 2000\n"))
+
+    def test_the_members_whose_systemd_did_not_answer_are_named(self) -> None:
+        answer = {"restarted": ["m1"], "deferred": [], "skipped": []}
+        for silent, named in ((["m2", "m3"], "m2, m3"), ([], ""), (None, "")):
+            more = {} if silent is None else {"silent": silent}  # none: an older kit's
+            self.assertEqual(self.sync(json.dumps(answer | more))[0], 0)
+            self.assertEqual(self.silent, named)
 
     def test_a_sync_answer_that_cannot_be_read_keeps_the_whole_record(self) -> None:
         for answer in (
@@ -1206,12 +1283,28 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(calls[-1], "HOLD")
 
+    def test_without_a_team_the_other_accounts_devices_refuse_it_too(self) -> None:
+        """12-23, release 0.2.0: a second account's install did not see the first one's phone, and took its store file away under it"""
+        up: list[dict[str, object]] = [
+            {"device": "d1", "session": "s1", "standby": False}
+        ]
+        rc, calls, err = self.stop([], alone={"ana": up})
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "1 device is up (device/session ana:d1/s1): as ana run frostline down --all, then this installer again",
+            err,
+        )
+        self.assertFalse([c for c in calls if "HOLD" in c or " down " in c], calls)
+        rc, calls, _ = self.stop([], alone={"ana": []})
+        self.assertEqual(rc, 0)
+        self.assertTrue([c for c in calls if c.startswith("ana: ")], calls)
+
     def test_an_unreadable_registry_refuses(self) -> None:
         for text in ("{", json.dumps({"members": ["me", "m 2;x"]})):
             rc, calls, err = self.stop([], registry=text)
             self.assertEqual(rc, 1, text)
             self.assertNotIn("HOLD", calls)
-            self.assertIn("the members' devices could not be counted", err)
+            self.assertIn("their devices could not be counted", err)
 
     def test_the_devices_check_runs_before_anything_is_changed(self) -> None:
         """`frostline update` runs the active kit's installer with --devices-check (as root) before it hands off: that mode is
@@ -1292,7 +1385,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             "systemctl --user clean --what=fdstore frostline-core.service && systemctl --user start frostline-core.socket",
             err,
         )
-        self.assertIn("then run this installer again (it resumes)", err)
+        self.assertIn("then run the same install command again (it resumes)", err)
         self.assertNotRegex(
             INSTALL, r"user_ctl[^\n]*clean --what=fdstore"
         )  # the account's call, never the installer's
@@ -1319,9 +1412,23 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             units,
         )
         self.assertIn(
-            "user_ctl restart frostline-core.service || { core_unit_left failed; return 1; }",
+            "user_ctl start frostline-core.service || { core_unit_left failed; return 1; }",
             units,
         )
+
+    def test_the_new_core_is_started_and_never_restarted(self) -> None:
+        """a call that waited for the switch may already be in it: a restart cut that call"""
+        units = shell_function("install_user_units")
+        self.assertNotIn("user_ctl restart frostline-core", units)
+        for before in (
+            "user_ctl daemon-reload",
+            "core_unit_left || {",
+            f"rm -f {LOCK}\n",
+        ):
+            self.assertLess(
+                units.index(before),
+                units.index("user_ctl start frostline-core.service"),
+            )
 
 
 class CoreJobsLeftAtTheHold(unittest.TestCase):
@@ -1382,7 +1489,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "ACCOUNT_UID": str(os.getuid() if uid is None else uid),
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
-                    "CORE_HOLD_SH": f"touch {lock}",
+                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $1"',
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
                 },
                 stdin=subprocess.DEVNULL,
@@ -1405,6 +1512,21 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(job.wait(timeout=10), -15)  # SIGTERM, by its pidfd
         self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
         self.assertNotIn("start frostline-core.socket", ctl)
+        # the front asks the lock whose core is stopped (canon/go/cli/local Client.held)
+        self.assertIn(f"the lock is of {os.getuid()}\n", out)
+
+    def test_the_cores_detached_cache_job_left_in_its_unit_is_ended(self) -> None:
+        """12-23: `_cache-build` waits up to 30 minutes for a quiet machine to record what is left; nothing of a switch waits for it"""
+        job = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/frostline.py",
+            "_cache-build",
+            "--reorder-only",
+        )
+        rc, _, out, held = self.hold(job)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+        self.assertEqual(job.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
 
     def test_the_old_kits_page_prefetch_left_in_its_unit_is_ended(self) -> None:
         """lab 8 12-14: a warm start's `readahead.py replay-order` outlived the prefetch stop and refused the restart"""
@@ -1421,18 +1543,185 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(replay.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {replay.pid}", out)
 
+    def test_the_same_kit_again_ends_a_cache_build_that_runs_in_the_cores_unit(
+        self,
+    ) -> None:
+        """12-23: an install was cut off, the first `up` asked for the shared cache, and the same install command again ended with rc 1:
+        the build's phone was left in the core's unit. A build outside of it goes on (setup started it)"""
+        tool = "/opt/frostline-kits/k/stack/tools/frostline.py"
+        build = self.spawn(tool, "_cache-build", "--app", "x")
+        phone = self.spawn(tool, "_supervise", "bgcache-20261223T142416")
+        keyboard = self.spawn(tool, "_supervise", "kbd-20261223T142416")
+        other = self.spawn(tool, "_supervise", "agent-20261223T142416-1-mine")
+        kick = self.spawn(tool, "_cache-kick", "--retention")
+        with tempfile.TemporaryDirectory() as d:
+            unit = Path(d, "core")
+            unit.mkdir()
+            script = (
+                'user_ctl() { echo "$UNIT"; }\n'
+                + (
+                    shell_function("core_unit_pids") + shell_function("build_in_core")
+                ).replace("/sys/fs/cgroup", d)
+                + "build_in_core\n"
+            )
+            for procs, there, found in (
+                ([kick, build], "/core", True),
+                ([phone], "/core", True),
+                ([keyboard], "/core", True),
+                ([kick, other], "/core", False),
+                ([], "/core", False),
+                ([build], "", False),  # no core here: a first install
+            ):
+                pids = "".join(f"{p.pid}\n" for p in procs)
+                (unit / "cgroup.procs").write_text(pids)
+                Path(d, "cgroup.procs").write_text(pids)
+                done = subprocess.run(
+                    [*BASH, "-uo", "pipefail", "-c", script],
+                    env={"PATH": os.environ["PATH"], "UNIT": there},
+                    timeout=20,
+                )
+                self.assertEqual(done.returncode == 0, found, (pids, there))
+        start = pos('if [ "$UPGRADE" = 1 ] || build_in_core; then')
+        self.assertLess(pos('doit "End the free warm-pool standbys"'), start)
+        self.assertLess(start, pos('doit "Reconcile the background shared-cache job"'))
+
+    def test_the_recorder_of_a_refused_start_left_in_its_unit_is_ended(self) -> None:
+        """12-23: a start that iOS never came up for leaves `readahead.py trace` for 240 s, and people update just then"""
+        trace = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py",
+            "trace",
+            "/var/lib/frostline/protected/readahead/o1.order.marshal",
+            "/var/lib/frostline/protected/readahead/.trace-1-ab.stop",
+        )
+        rc, _, out, held = self.hold(trace)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(held)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+
+    def recorder(
+        self, d: str, up: int, seconds: int = 120, before: list[str] | None = None
+    ) -> subprocess.Popen[bytes]:
+        """a page recorder that UP started, as frostline_core.readahead_start makes it; it ends by itself after SECONDS"""
+        p = subprocess.Popen(
+            [
+                *(before or []),
+                *(sys.executable, "-c", f"import time; time.sleep({seconds})"),
+                "/opt/frostline-kits/k/stack/tools/readahead.py",
+                *(
+                    "trace",
+                    f"{d}/o1.order.marshal",
+                    f"{d}/.trace-1-ab.stop",
+                    f"{d}/v1.marshal",
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            env={**CLEAN_ENV, "FROSTLINE_READAHEAD_TRACE_PID": str(up)},
+        )
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
+        threading.Thread(target=p.wait, daemon=True).start()
+        return p
+
+    def ended_up(self) -> int:
+        """the number of an `up` that has ended"""
+        up = subprocess.Popen(["true"], stdin=subprocess.DEVNULL)
+        up.wait()
+        return up.pid
+
+    def test_the_recorder_of_a_phone_that_is_gone_is_ended_at_once(self) -> None:
+        """12-23: an update stopped the core 8 s into somebody's `up`; its recorder held the switch for CORE_SETTLE_S, and the
+        same `up` typed again was refused for half a minute"""
+        with tempfile.TemporaryDirectory() as d:
+            trace = self.recorder(d, self.ended_up())
+            began = time.monotonic()
+            rc, _, out, held = self.hold(trace, settle=20)
+            took = time.monotonic() - began
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+        self.assertLess(took, 10)
+
+    def test_the_recorder_of_a_phone_that_runs_is_waited_for(self) -> None:
+        """the `up` still runs, a supervisor started after the recorder, or the first screen was there (STOP): it ends by itself"""
+        for phone in ("up", "supervisor", "first screen"):
+            with self.subTest(phone), tempfile.TemporaryDirectory() as d:
+                up = self.spawn("up").pid if phone == "up" else self.ended_up()
+                trace = self.recorder(d, up, seconds=3)
+                if phone == "supervisor":
+                    self.spawn("/k/stack/tools/frostline.py", "_supervise", "s-1")
+                if phone == "first screen":
+                    Path(d, ".trace-1-ab.stop").touch()
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0)  # not signalled
+                self.assertNotIn("ended the core job", out)
+
+    def test_the_stop_file_is_looked_for_where_the_recorder_sees_it(self) -> None:
+        """an installed kit mounts the account's state folder in the account's namespace only: from the installer's side the
+        recorder's folder is empty (the reader of #338 found it)"""
+        apart = ["unshare", "-Urm", "sh", "-c"]
+        if subprocess.run([*apart, "true"], capture_output=True).returncode:
+            self.skipTest("no user namespace here")
+        for first_screen in (True, False):
+            with (
+                self.subTest(first_screen=first_screen),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                real, seen = Path(d, "real"), Path(d, "seen")
+                real.mkdir()
+                seen.mkdir()
+                if first_screen:
+                    (real / ".trace-1-ab.stop").touch()
+                trace = self.recorder(
+                    str(seen),
+                    self.ended_up(),
+                    seconds=4,
+                    before=[
+                        *(*apart, 'mount --bind "$0" "$1"; shift; exec "$@"'),
+                        *(str(real), str(seen)),
+                    ],
+                )
+                line = Path(f"/proc/{trace.pid}/cmdline")
+                while not line.read_bytes().startswith(sys.executable.encode()):
+                    time.sleep(0.02)  # until it is the recorder
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0 if first_screen else -15)
+
+    def test_a_recorder_whose_folder_cannot_be_seen_is_waited_for(self) -> None:
+        trace = self.recorder("/no/such/folder", self.ended_up(), seconds=3)
+        rc, _, out, held = self.hold(trace, settle=20)
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), 0)
+
+    def test_nothing_else_is_ended_before_the_wait_is_over(self) -> None:
+        """beside a gone phone's recorder: a cache job, and a recorder that does not say which `up` made it"""
+        code, k = "import time; time.sleep(4)", "/k/stack/tools"
+        kick = [sys.executable, "-c", code, f"{k}/frostline.py", "_cache-kick"]
+        old = [sys.executable, "-c", code, f"{k}/readahead.py", "trace", "/r", "/s"]
+        with tempfile.TemporaryDirectory() as d:
+            others = [subprocess.Popen(c, env=CLEAN_ENV) for c in (kick, old)]
+            for p in others:
+                threading.Thread(target=p.wait, daemon=True).start()
+            gone = self.recorder(d, self.ended_up())
+            rc, _, out, _ = self.hold(gone, *others, settle=20)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p.wait(timeout=10) for p in others], [0, 0])
+        self.assertEqual(out.count("ended the core job"), 1, out)
+        self.assertEqual(gone.wait(timeout=10), -15)
+
     def test_another_readahead_command_or_another_program_is_never_signalled(
         self,
     ) -> None:
-        trace = self.spawn(
-            "/opt/frostline-kits/k/stack/tools/readahead.py", "trace", "x"
+        summary = self.spawn(
+            "/opt/frostline-kits/k/stack/tools/readahead.py", "summary", "x"
         )
         other = self.spawn(
             "/opt/frostline-kits/k/stack/tools/other.py", "replay-order", "x"
         )
-        rc, _, out, _ = self.hold(trace, other)
+        rc, _, out, _ = self.hold(summary, other)
         self.assertEqual(rc, 1)
-        self.assertIsNone(trace.poll())
+        self.assertIsNone(summary.poll())
         self.assertIsNone(other.poll())
         self.assertNotIn("ended the core job", out)
 
@@ -1511,6 +1800,15 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         )
         self.assertIsNone(other.poll())
 
+    def test_the_way_on_is_the_command_the_person_typed(self) -> None:
+        """who came by `curl ... | bash` has no installer they know of, and get.sh takes its copy away: no path of it is printed"""
+        lines = [x for x in INSTALL.splitlines() if "resumes)" in x]
+        self.assertGreater(len(lines), 5)
+        for line in lines:
+            self.assertRegex(
+                line, r"[Rr]un the same install command again \(it resumes\)"
+            )
+
     def test_a_kept_lock_names_rerunning_the_installer_not_starting_the_socket(
         self,
     ) -> None:
@@ -1524,7 +1822,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual((rc, held), (1, True))
         self.assertIn("end it by the pid above (kill PID), then", out)
         self.assertIn(
-            "run this installer again: the core's switch lock stays until an install finishes, and no start of"
+            "run the same install command again: the core's switch lock stays until an install finishes, and no start of"
             " frostline-core.socket or .service runs while it is there",
             out,
         )
@@ -1647,6 +1945,39 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
             want = publish_rc if rc is None else rc
             self.assertEqual(done.returncode, want, done.stderr)
             return calls.read_text().splitlines()
+
+    def last_words(self, upgrade: int, by_folder: int) -> str:
+        """what the installer says of the kit it leaves: `frostline update --rollback` gives it the previous kit as a folder"""
+        start = pos("newver=$(python3 -I -c ")
+        end = INSTALL.index("; fi\n", start) + len("; fi\n")
+        script = (
+            f"UPGRADE={upgrade} KIT_DIR={by_folder} curver=9.9.9 PREFIX=$1 G= B= D= N= OKM=+\n"
+            + INSTALL[start:end]
+        )
+        with tempfile.TemporaryDirectory() as kit:
+            Path(kit, "stack").mkdir()
+            Path(kit, "stack/KIT-FILES.json").write_text('{"release": "9.9.8"}')
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script, "-", kit],
+                env=CLEAN_ENV,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        return done.stdout
+
+    def test_a_rollback_is_not_called_an_upgrade(self) -> None:
+        self.assertEqual(
+            self.last_words(1, 1),
+            "+ Went back to 9.9.8  (from 9.9.9; your apps and their data are kept)\n",
+        )
+        self.assertEqual(
+            self.last_words(1, 0),
+            "+ Upgraded from 9.9.9 to 9.9.8  (your apps and their data are kept)\n",
+        )
+        self.assertEqual(self.last_words(0, 0), "")
 
     def test_publish_ends_the_installs_own_users_first_and_runs_once(self) -> None:
         self.assertEqual(
@@ -2287,6 +2618,44 @@ class TheRunnerFolderMovesOnce(unittest.TestCase):
             (st / "launch" / "r").mkdir(parents=True)
             self.assertEqual(self.run_move(st).returncode, 0)
             self.assertTrue((st / "launch" / "r").is_dir())
+
+    def test_an_account_that_never_had_frostline_has_nothing_to_move(self) -> None:
+        # 12-23: a second account's first install was refused with "is not a folder of this account"
+        with tempfile.TemporaryDirectory() as d:
+            for st in (Path(d) / "frostline", Path(d) / ".local/state/frostline"):
+                for mode in ("check", "move"):
+                    with self.subTest(st=st, mode=mode):
+                        out = self.run_move(st, mode)
+                        self.assertEqual((out.returncode, out.stderr), (0, ""))
+                        self.assertEqual(os.listdir(d), [], "nothing is made")
+
+    def test_a_state_that_is_there_and_not_the_accounts_folder_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / "file").write_text("x")
+            (top / "gone").symlink_to("nowhere")
+            (top / "real").mkdir()
+            (top / "link").symlink_to("real")
+            (top / "shut" / "frostline").mkdir(parents=True)
+            (top / "shut").chmod(0)
+            states = [
+                top / "file",
+                top / "file" / "frostline",
+                top / "gone",
+                top / "gone" / "frostline",
+                top / "link",
+            ]
+            if os.getuid() != 0:  # root may look anywhere, and owns /etc
+                states += [top / "shut" / "frostline", Path("/etc")]
+            try:
+                for st in states:
+                    for mode in ("check", "move"):
+                        with self.subTest(st=st, mode=mode):
+                            out = self.run_move(st, mode)
+                            self.assertEqual(out.returncode, 1)
+                            self.assertIn("nothing was moved", out.stderr)
+            finally:
+                (top / "shut").chmod(0o700)
 
     def test_a_link_to_anything_but_the_old_folder_is_refused_and_nothing_moves(
         self,

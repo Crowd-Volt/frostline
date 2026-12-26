@@ -11,7 +11,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import IO
+from types import SimpleNamespace
+from typing import IO, cast
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -26,7 +27,7 @@ import frostline_core as F  # noqa: E402
 import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
-from frostline_commands.up_effects import share_the_box  # noqa: E402
+from frostline_commands.up_effects import OWN_FIRST_START_S, share_the_box  # noqa: E402
 
 
 def clock(t: float, now: float) -> str:
@@ -111,12 +112,17 @@ class SoloRefusedWhileOthersRun(_Box):
         try:
             # A just-started process can show an empty /proc/PID/environ for a moment (seen on GitHub's runner, kernel 7.0:
             # 0 bytes on the first read, the full environment 0.2 s later). A real stray mldr has been running for a while.
+            named = b'__mldr_vchroot=' + s['prefix'].encode()
+
+            def environ() -> list[bytes]:
+                return Path('/proc/%d/environ' % p.pid).read_bytes().split(b'\0')
             t_end = time.time() + 5
-            while time.time() < t_end and not Path('/proc/%d/environ' % p.pid).read_bytes():
+            while time.time() < t_end and named not in environ():
                 time.sleep(0.05)
             f = self.refusal(F.busy_another_launch, 'mldr', str(p.pid))
+            now = environ()   # red once in 400 runs of the check (12-23), never in 4900 repeats: this says what was there
             self.assertIn('A launch that did not shut down cleanly is still running (device d3 S-d3, its mldr process is pid %d)'
-                          % p.pid, f.message)
+                          % p.pid, f.message, f'{len(now)} names in its environ, the prefix among them: {named in now}')
             self.assertIn('run `frostline --device d3 down`', f.message)
             self.assertEqual(f.extra['next'], 'frostline --device d3 down')
         finally:
@@ -275,6 +281,56 @@ class ADeviceBesideASoloSession(_Box):
         f = self.refusal(share_the_box, Host(vars(F)), self.fd)
         self.assertEqual(self.calls, [0, 30])
         self.assertIn('A solo launch is starting or stopping', f.message)
+
+    def test_the_kits_own_first_start_is_waited_for_and_said(self) -> None:
+        """12-23: a person's `up` 6 s into an update's first start read "A solo session of Settings ... run `frostline down`": the
+        advice ended the update's own first start"""
+        self.session(id='prewarm-20261223T040041-0a1b2c')
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+        real = F._launch_lock
+
+        def ends(fd: int, mode: int, timeout: float = 30) -> None:
+            if timeout:
+                fcntl.flock(self.held, fcntl.LOCK_UN)
+            real(fd, mode, timeout)
+
+        with mock.patch.object(F, '_launch_lock', ends), mock.patch('sys.stderr', io.StringIO()) as said:
+            waited = share_the_box(Host(vars(F)), self.fd)
+        self.assertEqual(self.calls, [0, OWN_FIRST_START_S])
+        self.assertGreater(waited, 0)
+        self.assertIn('Frostline is updating', said.getvalue())
+        self.assertIn('goes on by itself', said.getvalue())
+
+    def test_every_second_waited_is_answered(self) -> None:
+        """the first start outlasts its wait and ends a moment later: the seconds of both waits, not 0"""
+        clock, asked = [1000.0], []
+
+        def lock(_fd: int, _mode: int, timeout: float = 30) -> None:
+            asked.append(timeout)
+            clock[0] += 5 if len(asked) == 3 else timeout
+            if len(asked) < 3:
+                raise BlockingIOError
+
+        host = SimpleNamespace(_launch_lock=lock, own_first_start=lambda: {'id': 'prewarm-20261223T040041-0a1b2c'}, live_sessions=list)
+        with mock.patch('time.monotonic', lambda: clock[0]), mock.patch('sys.stderr', io.StringIO()):
+            self.assertEqual(share_the_box(cast(Host, host), 0), OWN_FIRST_START_S + 5)
+        self.assertEqual(asked, [0, OWN_FIRST_START_S, 30])
+
+    def test_a_first_start_that_does_not_end_is_named_and_never_ended_by_a_person(self) -> None:
+        for name in ('prewarm-20261223T040041-0a1b2c', 'prewarm-order-cde0fb0d-1797278938', 'prewarm-order-again-cde0fb0d-1797278938'):
+            self.session(id=name)
+            fcntl.flock(self.held, fcntl.LOCK_EX)
+            with mock.patch('sys.stderr', io.StringIO()):
+                f = self.refusal(share_the_box, Host(vars(F)), self.fd)
+            self.assertIn('Frostline is updating', f.message)
+            self.assertNotIn('down', f.message + str(f.extra))
+
+    def test_a_persons_session_that_only_starts_like_it_is_refused_at_once(self) -> None:
+        self.session(id='prewarm-mine')
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+        f = self.refusal(share_the_box, Host(vars(F)), self.fd)
+        self.assertEqual(self.calls, [0])
+        self.assertIn('run `frostline down`', f.message)
 
     def test_a_box_devices_share_is_shared_at_the_first_try(self):
         self.session('d1')

@@ -3,6 +3,8 @@ write root); a request the device writes into its run folder is never taken. Eac
 (prepare_run) makes the run folder and the control folder on the host before the device's tree starts, and the runner
 (run_folders_check) only checks them. Both modules are loaded without launch infrastructure."""
 
+import collections
+import contextlib
 import importlib.util
 import json
 import os
@@ -10,6 +12,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
 spec = importlib.util.spec_from_file_location('provider_runner', ROOT / 'runtime/app-runner/run.py')
@@ -122,6 +125,51 @@ class ControlDir(unittest.TestCase):
         self.assertFalse(gone.exists())
         self.assertTrue(keep.exists())
         self.assertTrue((self.r / 'control' / live).is_dir())   # its run folder is there
+
+    def questions(self, state):
+        """what one prepare_run asks the file system, by call"""
+        asked = collections.Counter()
+        patches = []
+        for name in ('stat', 'lstat', 'open', 'listdir', 'scandir', 'access', 'readlink'):
+            def counted(*args, _name=name, _real=getattr(os, name), **kw):
+                asked[_name] += 1
+                return _real(*args, **kw)
+            patches.append(mock.patch.object(os, name, counted))
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            launch.prepare_run(state)
+        return asked
+
+    def test_a_start_asks_no_more_when_a_thousand_ended_runs_are_kept(self):
+        few, many = self.r / 'few', self.r / 'many'
+        for state in (few, many):
+            state.mkdir(mode=0o700)
+            launch.prepare_run(state)   # the shared folders are there in both
+        for n in range(1000):
+            old = '20261119T%06dZ-%04x' % (n, n)
+            (many / 'launch/r' / old).mkdir(mode=0o700)
+            (many / 'control' / old).mkdir(mode=0o700)
+        asked = self.questions(few)
+        self.assertGreater(asked['listdir'], 0)
+        self.assertEqual(self.questions(many), asked)
+        self.assertEqual(len(os.listdir(many / 'control')), 1002)   # and every kept run still has its control folder
+
+    def test_a_run_made_beside_this_one_keeps_its_control_folder(self):
+        launch.prepare_run(self.r)
+        real, beside = os.listdir, []
+
+        def listdir(path='.'):
+            names = real(path)
+            if not beside and Path(str(path)) in (self.r / 'control', self.r / 'launch/r'):   # between the two readings
+                beside.append('20261119T000000Z-0001')
+                (self.r / 'launch/r' / beside[0]).mkdir(mode=0o700)
+                (self.r / 'control' / beside[0]).mkdir(mode=0o700)
+            return names
+        with mock.patch.object(os, 'listdir', listdir):
+            launch.prepare_run(self.r)
+        self.assertEqual(len(beside), 1)
+        self.assertTrue((self.r / 'control' / beside[0]).is_dir())
 
     def test_the_runner_never_lists_or_makes_shared_folders(self):
         src = (ROOT / 'runtime/app-runner/run.py').read_text()

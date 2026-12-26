@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+import frostline_errors as ERR
 import frostline_guard as GUARD
 import frostline_labels as LBL
 import frostline_runs as FRU
@@ -33,23 +35,39 @@ def _warming(session: dict[str, Any]) -> bool:
     return str(session.get("id")).startswith(ADD_WARM_UP)
 
 
-def share_the_box(host: Host, fd: int) -> None:
+OWN_FIRST_START_S = 300  # MEASURED 12-23: 60 to 90 s, order recording included; 179 s before it when the kit brings a new view of iOS
+
+
+def share_the_box(host: Host, fd: int) -> float:
     """a device's shared hold of the host LAUNCH.lock. A live solo session holds it exclusive until its down, so no wait ends
     it: the refusal comes at once (dogfood 12-14: a device `up` beside a solo session said nothing for 30 s, then busy). A solo
     launch that is starting or stopping, or a finishing background build, gets the bounded wait (L4-0160). L4-0247: the
-    refusal names the solo session and what ends it."""
+    refusal names the solo session and what ends it. The kit's own first start, during an install or an update, ends by itself:
+    it is waited for, and said. Answers the seconds waited."""
     try:
         host._launch_lock(fd, fcntl.LOCK_SH, timeout=0)
-        return
+        return 0.0
     except OSError:
         pass
+    started = time.monotonic()
+    if host.own_first_start():
+        print(
+            "frostline up: Frostline is updating: its own first start of the new kit is running, usually a minute; this one "
+            "goes on by itself after it",
+            file=sys.stderr,
+            flush=True,
+        )
+        with contextlib.suppress(OSError):
+            host._launch_lock(fd, fcntl.LOCK_SH, timeout=OWN_FIRST_START_S)
+            return time.monotonic() - started
     if not any(host._session_device(p) is None for p, _ in host.live_sessions()):
         try:
             host._launch_lock(fd, fcntl.LOCK_SH)
-            return
+            return time.monotonic() - started
         except OSError:
             pass
     host.busy_solo_holds_box()
+    return time.monotonic() - started
 
 
 def execute(a: argparse.Namespace, host: Host) -> Result:
@@ -366,6 +384,8 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
             given, replayed = host.H.up_recipe(
                 a, host.H.launch_settings(hit, host.CFG).get("recipe")
             )
+    if not getattr(a, "standby", False):  # a spare phone's words are our own
+        host.variant_refused(a.variant, a.target if replayed.get("variant") else None)
     plan.apply_defaults(a)  # after the recipe: caller > recipe > default
     readiness = plan.readiness(a.timeout, getattr(a, "ui_timeout", None))
     budget = readiness.seconds
@@ -394,7 +414,7 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
                 cannot[0],
                 why="session-limit",
                 minutes_max=host.CU.session_limit(host.CANON)["max"],
-                next=f"frostline up {target} --minutes {cannot[1]:d}",
+                next=f"frostline up {ERR.shell_word(target)} --minutes {cannot[1]:d}",
             )
     if not getattr(a, "standby", False) and host.DEVICE not in (
         host.BG_DEVICE,
@@ -596,12 +616,14 @@ def reserve_launch(
     if host._DEV_ARG != "auto":  # under the lock; auto cleaned its slot as it took it
         host.clear_dead_session(host.read_session())
     waited = time.monotonic()
-    host.admit_wait(  # lab 4 L4-0245 / DESIGN-density-6-admission: wait in line (checked again under CPUS.lock below)
-        None,
-        getattr(a, "queue", None),
-        evict=not getattr(a, "standby", False),
-        uncached=bool(getattr(a, "runtime", None)),  # no shared cache
-    )
+    # a refill waited in line before it took the device's locks
+    if not getattr(a, "_admitted", False):
+        host.admit_wait(  # lab 4 L4-0245 / DESIGN-density-6-admission: wait in line (checked again under CPUS.lock below)
+            None,
+            getattr(a, "queue", None),
+            evict=not getattr(a, "standby", False),
+            uncached=bool(getattr(a, "runtime", None)),  # no shared cache
+        )
     waited = time.monotonic() - waited
     up_deadline += waited  # the wait in line is not the launch's own time (the call's deadline has room for it)
     free_gb = host.preflight()
@@ -610,7 +632,8 @@ def reserve_launch(
     ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them
         host_fd = os.open(host.HOST_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
         a._locks.append(host_fd)
-        share_the_box(host, host_fd)
+        held = share_the_box(host, host_fd)
+        waited, up_deadline = waited + held, up_deadline + held
     # Prune only stale, unused namespaces and keep every live session's namespace.
     keep = sorted(
         {
@@ -838,7 +861,10 @@ def stage_launch(
         else:
             d, digest, rc = host.stage_app(a.app)
         s["app"] = {
-            "display": (host.H.app_info(a.app) or {}).get("display"),
+            # of the copy: another build may be filed at a.app by now
+            "display": (
+                host.H.app_info(Path(d) / "expanded" / rc["app_name"]) or {}
+            ).get("display"),
             "source": str(Path(a.app).resolve()),
             "dir": str(d),
             "receipt_sha256": digest,
@@ -1178,12 +1204,22 @@ def start_supervisor(
     if host_fd is not None:
         os.close(host_fd)  # L4-0097: and its shared hold on the solo LAUNCH.lock
     a._locks.clear()
-    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_pid"] = proc.pid
     s["supervisor_ino"] = SS.pidfs_inode(
         proc.pid
     )  # an unreaped child keeps its pid: no other task can hold it yet
-    GUARD.return_channel(channel, proc.pid, s["supervisor_ino"])
+    try:
+        GUARD.return_channel(channel, proc.pid, s["supervisor_ino"])
+    except OSError:
+        # The core this step runs for has stopped (a warm pool's refill outlives it): no record names this supervisor and no core
+        # reaches it, yet it would hold LAUNCH.lock, and the device's next up would be refused as busy or wait on its phone.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(
+                proc.pid, signal.SIGKILL
+            )  # its own session (above); unreaped, so the id is still its own
+        proc.wait()
+        raise
+    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_t"] = time.time()
     host.write_session(
         s,
@@ -1355,11 +1391,7 @@ def finish_launch(
         if s.get(
             "loader_next"
         ):  # tooling r8: the loader said why; say what to do about it
-            out.update(
-                why="loader",
-                loader=s.get("loader_line"),
-                next=s["loader_next"] + "; then frostline down",
-            )
+            out.update(host.ERR.loader_says(s))
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
         # its state (session_state) because the kept session still answers logs, screenshot and doctor.
         out.update(

@@ -1417,6 +1417,14 @@
    "sha256": "c81f2ca3bd349caca9396c2122f92bc23ad281cb04a77ecb22122cf49d38442a"
   },
   {
+   "path": "canon/darling/series/0367-D387-no-mach-message-call-is-refused-for-its-options.patch",
+   "sha256": "4bf8e8efe425086ce551456fad8899a370b3fe41a4cee469047d802dd11047ef"
+  },
+  {
+   "path": "canon/darling/series/0369-D389-a-non-blocking-connect-answers-at-once-and-its-event-comes.patch",
+   "sha256": "59a621d8fa88fb19e03a82d459fdbce22b048354ef5dc868fffc6134f2d34879"
+  },
+  {
    "path": "canon/darling/superseded.json",
    "sha256": "613068de7cb30a3ed7548e3e97c25a4f939c0983a017ccdbbbaad31e47390c2a"
   },
@@ -1426,7 +1434,7 @@
   },
   {
    "path": "canon/stack/core.json",
-   "sha256": "5f837f74a393c3623c7e59df2aaf8fd8bb5107e50851386412a10fbd67df03a9"
+   "sha256": "a21728a2746c3f44bec86b90e8ec9053de582d08b3b9b35bd41f768eec7ef0bc"
   },
   {
    "path": "runtime/arm-bootstrap/inputs.lock.json",
@@ -1441,6 +1449,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "4a68d167865934717657b30d9c58d1bee39b41b9",
- "release": "4.38.48"
+ "private_commit": "c04af5de7951a79954a38f7567c18906d261f14b",
+ "release": "4.38.49"
 }

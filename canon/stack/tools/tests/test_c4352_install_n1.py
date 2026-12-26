@@ -362,6 +362,9 @@ class StopBackgroundJob(unittest.TestCase):
               mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=sleep),
               mock.patch.object(F, '_cache_tools_problem', return_value=None),
               mock.patch.object(F, '_cache_disabled', return_value=False),
+              # not this machine's room: it asks systemd, and while Python waits for that answer it calls the `sleep` above, so the old
+              # worker was gone before the first look (45 of 80 runs where Frostline is installed, 12-23)
+              mock.patch.object(F, '_cache_impossible', return_value=None),
               mock.patch.object(F, '_cache_kick_app', side_effect=kick),
               mock.patch.object(F, '_admitted_shared_cache', side_effect=lambda: 'candidate' if attempts and not attempts[-1] else None)):
             result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=12))

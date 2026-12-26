@@ -75,6 +75,7 @@ static void *dh_island(const void *base, uintptr_t lo, uintptr_t hi, uintptr_t a
     island_calls++; island_len = len; memcpy(island_mem, code, len); return island_mem;
 }
 #include "sw_minify.h"
+#include "sw_cut_shadow.h"
 #include "sw_vibrant.h"
 
 static uint32_t num(const char *s) { return (uint32_t)strtoul(s, 0, 0); }
@@ -144,10 +145,10 @@ static int install(const char *mode) {
     memcpy(image + 40, fl_anchor_cvvb_branch[0].uuid, 16);
     put(image, &fl_anchor_cvmin_cases[0]);
     put(image, &fl_anchor_cvvb_unit1[0]); put(image, &fl_anchor_cvvb_buffer[0]); put(image, &fl_anchor_cvvb_load[0]);
-    put(image, &fl_anchor_cvvb_branch[0]); put(image, &fl_anchor_cvvb_case[0]);
+    put(image, &fl_anchor_cvvb_branch[0]); put(image, &fl_anchor_cvvb_case[0]); put(image, &fl_anchor_cvcs_case[0]);
     uint16_t *t = (uint16_t *)(image + 0x2c1226);
     memcpy(t, real_cases, sizeof real_cases);
-    if (!strcmp(mode, "downsampled")) { t[27] = t[28] = 0; }   /* cvmin_cases_install ran first */
+    if (!strcmp(mode, "downsampled")) { t[26] = t[27] = t[28] = t[43] = 0; }   /* cvmin_cases_install ran first */
     if (!strcmp(mode, "word")) image[fl_anchor_cvvb_case[0].offset + 9] ^= 1;
     if (!strcmp(mode, "branch")) image[fl_anchor_cvvb_branch[0].offset + 16] ^= 1;
     if (!strcmp(mode, "uuid")) image[40] ^= 1;
@@ -157,7 +158,7 @@ static int install(const char *mode) {
     int rc = cvvb_install(image);
     long want = ((long)((uintptr_t)island_mem - (uintptr_t)br)) >> 2;
     int branched = *br == (0x14000000u | ((uint32_t)want & 0x03ffffffu)), untouched = *br == br_was;
-    uintptr_t fn, fnp; memcpy(&fn, island_mem + 72, 8); memcpy(&fnp, island_mem + 80, 8);
+    uintptr_t fn, fnp; memcpy(&fn, island_mem + 88, 8); memcpy(&fnp, island_mem + 96, 8);
     printf("%d %d %zu %d %d %lx %d %d\n", rc, island_calls, island_len, branched, untouched,
            (unsigned long)(cvvb_tail ? cvvb_tail - (uintptr_t)image : 0), !memcmp(was, t, sizeof was),
            island_calls ? fn == (uintptr_t)&cvvb_case && fnp == (uintptr_t)&cvvb_plain_case : -1);
@@ -263,15 +264,16 @@ class SwVibrantTest(unittest.TestCase):
     def test_install_branches_br_x11_to_the_island(self):
         for mode in ('match', 'downsampled'):
             rc, calls, length, branched, untouched, tail, same, fn = self.install(mode)
-            self.assertEqual((rc, calls, length, branched, untouched, same, fn), (0, 1, 88, 1, 0, 1, 1), mode)
+            self.assertEqual((rc, calls, length, branched, untouched, same, fn), (0, 1, 112, 1, 0, 1, 1), mode)
             self.assertEqual(tail, 0x1066cc + 4 * 0x1e, 'the no-draw case is the tail')
 
     def test_island_words(self):
         text = HEADER.read_text()
         words = [int(w, 16) for w in __import__('re').findall(r'0x([0-9a-f]{8})u,\s+/\*', text)]
-        self.assertEqual(words[:18], [0xd10123b0, 0xf8500210, 0x39404211, 0x7100ce3f, 0x540000a0, 0x7100d23f, 0x54000041,
-                                      0xb400009b, 0xd61f0160, 0x58000130, 0x14000002, 0x58000130, 0xaa1d03e0, 0xaa1703e1,
-                                      0xaa1a03e2, 0xd63f0200, 0xd61f0000, 0xd503201f])
+        self.assertEqual(words[:22], [0xd10123b0, 0xf8500210, 0x39404211, 0x7100ce3f, 0x540000e0, 0x71003a3f, 0x54000120,
+                                      0x7100d23f, 0x54000041, 0xb400009b, 0xd61f0160, 0x58000170, 0x14000004, 0x58000170,
+                                      0x14000002, 0x58000170, 0xaa1d03e0, 0xaa1703e1, 0xaa1a03e2, 0xd63f0200, 0xd61f0000,
+                                      0xd503201f])
         # the slots the island and the case read are the ones the anchors pin
         for name, word in (('cvvb_load', 0xd10123a8), ('cvvb_buffer', 0xd10223a9), ('cvvb_unit1', 0xd101d3a8),
                            ('cvvb_case', 0x910282a4), ('cvvb_case', 0xd101c3a8), ('cvvb_case', 0xd10163a8)):

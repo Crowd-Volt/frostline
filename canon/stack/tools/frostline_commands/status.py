@@ -114,16 +114,15 @@ def extras(host: Host) -> Result:
             k: rb.get(k)
             for k in ("runtime_build", "receipt_sha256", "complete", "entries")
         }
-        out["runtime_base_in_use"] = bool(rb) and "nortbase" not in (
-            s.get("variant") or ""
-        ).split("+")
+        out["runtime_base_in_use"] = bool(rb)
     except (OSError, ValueError):
         pass
     if s.get("app"):
         out.update(host.url_routes(s))
     out["dev"] = host._device_host(s) if s.get("prefix") else None
     try:
-        shared_cache = host._shared_cache_state(s)  # canon4.24
+        # an ended session is not the last launch: without a device this is the kit's own first start, from before its cache was built
+        shared_cache = host._shared_cache_state(s if alive else None)
         out["shared_cache"] = shared_cache
         out["background"] = (
             host._background_state()

@@ -110,20 +110,28 @@
       "reason": "Upstream's walk over getifaddrs() repeats the same entry for ever when that interface went away before its index was read (a container's veth that ended): the daemon uses half a CPU and never answers a client again. Step to the next entry."
     },
     {
-      "file": "patches/0005-set-the-DNS-servers-the-file-names.patch",
-      "sha256": "e2bc168364e39b9f435523e96c8ad9c296a77310ecd8d0ade8b0c040cb4ab4cb",
+      "file": "patches/0005-choose-the-random-port-in-network-order.patch",
+      "sha256": "920cb5221bee0ab6f467078ad74a8bad47c510f3ca7b81a9ffd529b59bc865c4",
       "source": "mDNSPosix/mDNSPosix.c",
       "before_sha256": "0f22a643c81812e74cc8a882373f7edf9af0444e0de5664a15af1936c5604b85",
-      "after_sha256": "6f2f8e70020d29df05037b7ba92c28251fe63c8215cb2906d0d904dab13c7f39",
+      "after_sha256": "bc19f2812b7247aeae45982daa39fca2a6de719e884c2190f426f3309eaf1512",
+      "reason": "Upstream writes the random port 0xC000 to 0xFFFF of a question into the socket address without htons(). On a little-endian machine 256 of the 16384 ports then lie below 1024, bind() refuses them, and that question is sent a second later or, when it happens twice, too late for the app. Write it in network order."
+    },
+    {
+      "file": "patches/0006-set-the-DNS-servers-the-file-names.patch",
+      "sha256": "e2bc168364e39b9f435523e96c8ad9c296a77310ecd8d0ade8b0c040cb4ab4cb",
+      "source": "mDNSPosix/mDNSPosix.c",
+      "before_sha256": "bc19f2812b7247aeae45982daa39fca2a6de719e884c2190f426f3309eaf1512",
+      "after_sha256": "9720a8cea7947951b6a2de7b2e1f30f97facab38a9ab9295ce9b0e3bf0eb9956",
       "reason": "Upstream's POSIX platform layer answers a request to set the DNS servers without setting any, so uDNS_SetupDNSConfig, which takes servers away and drops their answers, has nothing to work with. Read them from the resolver file there, as the Darwin layer reads them from the system configuration."
     },
     {
-      "file": "patches/0006-replace-the-DNS-servers-on-SIGHUP.patch",
+      "file": "patches/0007-replace-the-DNS-servers-on-SIGHUP.patch",
       "sha256": "b8204e8ea0d6f906da3d248a13c367fce78085dcdd3ccdc71c93bb776a9d7f8e",
       "source": "mDNSPosix/PosixDaemon.c",
       "before_sha256": "8faf4364b65b8a85fb122c44946f4054d3c4ea72e930a1aedd42f4a8df2ab306",
       "after_sha256": "21e3cb51b8872993879ceb21d97814a5f2bb7675658c0960ed7761f0b4a2635b",
-      "reason": "Upstream's SIGHUP only adds the servers of the resolver file behind the ones it has: the daemon goes on asking the old one first, and a name that only the new one knows is not found. uDNS_SetupDNSConfig replaces them (it asks mDNSPlatformSetDNSConfig, patch 0005)."
+      "reason": "Upstream's SIGHUP only adds the servers of the resolver file behind the ones it has: the daemon goes on asking the old one first, and a name that only the new one knows is not found. uDNS_SetupDNSConfig replaces them (it asks mDNSPlatformSetDNSConfig, patch 0006)."
     }
   ]
 }

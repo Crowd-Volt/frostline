@@ -61,7 +61,8 @@ class MetalStep(unittest.TestCase):
                 f"set -u\nPHASE={phase}; LOG={log}; G=; N=; D=; R=; Y=; OKM=ok; WORK={work}; PKG_PID=; PKG_MARK={d}/mark\n"
                 'exec {LOGFD}>>"$LOG"\nlog() { printf "%s\\n" "$*" >> "$LOG"; }\nwarn() { echo "WARN $1: $2"; }\n'
                 'would() { echo "WOULD $1: $2"; }\ntick_start() { :; }\ntick_stop() { :; }\n'
-                f"{block().replace('/etc/frostline/store', store)}\n{run}\n"
+                # the installer's fallback too: a machine with Frostline has a store there, and the steps then start beside the setup
+                f"{block().replace('/etc/frostline/store', store).replace('/var/lib/frostline-store', f'{d}/no-store')}\n{run}\n"
             )
             r = subprocess.run(
                 ["bash", "-c", script],
@@ -171,7 +172,9 @@ class MetalStep(unittest.TestCase):
             rt.mkdir(parents=True)
             Path(store, "where").write_text(store + "\n")
             published = rt / "ios-26.5-23F77-arm64.setup.json"
-            run = f"pkg_steps_beside\nsleep 2\n[ -e {store}/apt-ran ] && echo EARLY\n: > {published}\npkg_steps_join\n"
+            # setup goes on until the steps have started: one that ends in the same moment has them in the foreground, as the next test
+            started = 'until [ -e "$WORK/pkgsteps.ran" ]; do sleep 0.05; done'
+            run = f"pkg_steps_beside\nsleep 2\n[ -e {store}/apt-ran ] && echo EARLY\n: > {published}\n{started}\npkg_steps_join\n"
             out, calls, _ = self.run_steps(
                 run=run, store=f"{store}/where", apt_mark=f"{store}/apt-ran"
             )

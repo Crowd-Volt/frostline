@@ -27,12 +27,13 @@ frostline down --all --wait
 ## What is in the archive, and what is not
 
 Nothing in the archive comes from Apple. ParityLab's iOS frameworks (UIKit, SwiftUI, WebKit and the rest) are the
-ones in the iOS runtime your box downloaded from Apple during setup. Before a release ships the archive, a release gate
-reads it against that runtime's pinned manifest. The gate fails when:
+ones in the iOS runtime your box downloaded from Apple during setup.
 
-- any file is byte for byte a file of the runtime,
-- the app links a library that neither the archive nor the runtime has,
-- a library in the archive gives itself a system library's name.
+- The app's four files are pinned by sha256 in the repository (`canon/ci/examples/sample-app.sha256`), and a release with any
+  other bytes is refused. None is a file of Apple's. (`PkgInfo` is the eight letters `APPL????` that every app carries.)
+- The three other files are the ones of the commit the release was built from, byte for byte.
+
+How the app was built, and how to build it again: [Cutting a release, "The sample app"](../../RELEASE.md#the-sample-app).
 
 ParityLab's XCUITest bundle is not in the archive. Like any XCUITest bundle, it needs XCTest's files from a Mac's Xcode,
 and the runtime does not have them. To run it, build ParityLab and its tests on a Mac and use

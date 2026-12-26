@@ -9,8 +9,13 @@ and everything it starts (the runner, darlingserver, mldr, the app, mdnsd, the r
   DENIED   EPERM whatever a census sees: mounts, namespaces (unshare, setns, clone with a CLONE_NEW* flag), BPF, perf events,
            keyrings, ptrace and the pidfd/handle calls that act like it, module and kexec loading, io_uring, userfaultfd, the kernel
            log, the clock and host name, swap, accounting and quotas.
+  itself   prlimit64, sched_setaffinity, sched_setscheduler, setpriority and ioprio_set take the caller itself only (process number 0),
+           else EPERM: a device's process sets limits and priorities for itself. A thread that is named by its number is refused too,
+           its own among them: a filter cannot tell whose it is. In the kit one caller does that, the thread of the Metal driver
+           (Mesa) that writes its shader cache and lowers its own priority: it goes on at the ordinary one.
   socket   unix, inet, inet6 and netlink only; another family, and inet as SOCK_PACKET (the kernel makes that an AF_PACKET
-           socket), answers EAFNOSUPPORT. The protocol is not checked: inet and netlink may still load a protocol's module.
+           socket), answers EAFNOSUPPORT. Netlink takes the routing protocol only (0: the network interfaces); another one answers
+           EPROTONOSUPPORT. inet's protocol is not checked: it may still load a protocol's module.
   socketpair  unix only; another family answers EAFNOSUPPORT. The kernel resolves the family (loading its module) and runs its
            create path before it refuses a pair, so an unchecked socketpair would reach every family socket refuses.
   clone    allowed without a namespace flag; clone3 answers ENOSYS (its flags are in memory a filter cannot read), so the C library
@@ -35,7 +40,7 @@ NR_SECCOMP = 277
 RET_KILL_PROCESS, RET_ERRNO, RET_ALLOW = 0x80000000, 0x00050000, 0x7FFF0000
 EPERM, ENOSYS = 1, 38
 # struct seccomp_data: int nr; __u32 arch; __u64 instruction_pointer; __u64 args[6] (little endian: the low word first)
-OFF_NR, OFF_ARCH, OFF_ARG0_LO, OFF_ARG1_LO = 0, 4, 16, 24
+OFF_NR, OFF_ARCH, OFF_ARG0_LO, OFF_ARG1_LO, OFF_ARG2_LO = 0, 4, 16, 24, 32
 LD_W_ABS, JEQ_K, JGE_K, JSET_K, JA, RET_K, ALU_AND_K = (
     0x20,
     0x15,
@@ -57,21 +62,29 @@ CLONE_NEW_ANY = (
     | 0x40000000
 )
 
-ALLOW, PERM, NOSYS, CLONE, SOCKET, SOCKETPAIR = (
+ALLOW, PERM, NOSYS, CLONE, SOCKET, SOCKETPAIR, ITSELF, PRIORITY, IOPRIO = (
     "allow",
     "eperm",
     "enosys",
     "clone",
     "socket",
     "socketpair",
+    "itself",
+    "priority",
+    "ioprio",
 )
+# calls that change the process a number names: argument 0 is the number (ITSELF), or a kind with the number behind it in argument 1
+# (PRIORITY, IOPRIO: the kinds "a process" and "a process group"; "all of a user" is refused whatever follows). 0 is the caller, or its group
+ITSELF_CALLS = ("prlimit64", "sched_setaffinity", "sched_setscheduler")
+KINDS = {PRIORITY: (0, 1), IOPRIO: (1, 2)}
 # socket(2) families a device uses: AF_UNIX, AF_INET, AF_INET6, AF_NETLINK; any other answers EAFNOSUPPORT (less kernel to reach:
 # AF_ALG, AF_VSOCK, AF_PACKET, AF_TIPC, ...), so a caller falls back as on a kernel without that family
 SOCKET_FAMILIES = (1, 2, 10, 16)
 AF_INET, SOCK_PACKET, SOCK_TYPE_MASK = 2, 10, 0xF
+AF_NETLINK, NETLINK_ROUTE = 16, 0
 # socketpair(2): only AF_UNIX makes a pair (every other family the device uses answers EOPNOTSUPP after its create path ran)
 SOCKETPAIR_FAMILIES = (1,)
-EAFNOSUPPORT = 97
+EAFNOSUPPORT, EPROTONOSUPPORT = 97, 93
 
 # the aarch64 (asm-generic) numbers of every call this policy names
 NR = {
@@ -375,17 +388,17 @@ ALLOWED = frozenset(
     flock fremovexattr fsetxattr fstat fstatfs fsync ftruncate futex futex_requeue futex_wait futex_waitv futex_wake getcpu getcwd
     getdents64 getegid geteuid getgid getgroups getitimer getpeername getpgid getpid getppid getpriority getrandom getresgid
     getresuid getrlimit getrusage getsid getsockname getsockopt gettid gettimeofday getuid getxattr inotify_add_watch
-    inotify_init1 inotify_rm_watch ioctl ioprio_get ioprio_set kill landlock_add_rule landlock_create_ruleset
+    inotify_init1 inotify_rm_watch ioctl ioprio_get kill landlock_add_rule landlock_create_ruleset
     landlock_restrict_self lgetxattr linkat listen listxattr llistxattr lremovexattr lseek lsetxattr madvise membarrier
     memfd_create mincore mkdirat mknodat mlock mlock2 mlockall mmap mprotect mq_getsetattr mq_notify mq_open mq_timedreceive
     mq_timedsend mq_unlink mremap msgctl msgget msgrcv msgsnd msync munlock munlockall munmap nanosleep newfstatat openat openat2
-    personality pidfd_open pidfd_send_signal pipe2 ppoll prctl pread64 preadv preadv2 prlimit64 process_vm_readv process_vm_writev
+    personality pidfd_open pidfd_send_signal pipe2 ppoll prctl pread64 preadv preadv2 process_vm_readv process_vm_writev
     pselect6 pwrite64 pwritev pwritev2 read readahead readlinkat readv recvfrom recvmmsg recvmsg removexattr renameat renameat2
     restart_syscall rseq rt_sigaction rt_sigpending rt_sigprocmask rt_sigqueueinfo rt_sigreturn rt_sigsuspend rt_sigtimedwait
     rt_tgsigqueueinfo sched_get_priority_max sched_get_priority_min sched_getaffinity sched_getattr sched_getparam
-    sched_getscheduler sched_rr_get_interval sched_setaffinity sched_setscheduler sched_yield seccomp semctl semget semop
+    sched_getscheduler sched_rr_get_interval sched_yield seccomp semctl semget semop
     semtimedop sendfile sendmmsg sendmsg sendto set_robust_list set_tid_address setfsgid setfsuid setgid setgroups setitimer
-    setpgid setpriority setregid setresgid setresuid setreuid setrlimit setsid setsockopt setuid setxattr shmat shmctl shmdt
+    setpgid setregid setresgid setresuid setreuid setrlimit setsid setsockopt setuid setxattr shmat shmctl shmdt
     shmget shutdown sigaltstack signalfd4 splice statfs statx symlinkat sync sync_file_range syncfs sysinfo tee tgkill
     timer_create timer_delete timer_getoverrun timer_gettime timer_settime timerfd_create timerfd_gettime timerfd_settime times
     tkill truncate umask uname unlinkat utimensat wait4 waitid write writev
@@ -410,6 +423,9 @@ def actions() -> dict[int, str]:
     out[NR["clone"]] = CLONE
     out[NR["socket"]] = SOCKET
     out[NR["socketpair"]] = SOCKETPAIR
+    out.update({NR[n]: ITSELF for n in ITSELF_CALLS})
+    out[NR["setpriority"]] = PRIORITY
+    out[NR["ioprio_set"]] = IOPRIO
     return out
 
 
@@ -433,6 +449,24 @@ def _ret(action: str) -> list[bytes]:
             _ins(RET_K, 0, 0, RET_ERRNO | EPERM),
             _ins(RET_K, 0, 0, RET_ALLOW),
         ]
+    if action == ITSELF:
+        return [
+            _ins(LD_W_ABS, 0, 0, OFF_ARG0_LO),
+            _ins(JEQ_K, 1, 0, 0),
+            _ins(RET_K, 0, 0, RET_ERRNO | EPERM),
+            _ins(RET_K, 0, 0, RET_ALLOW),
+        ]
+    if action in KINDS:
+        process, group = KINDS[action]
+        return [
+            _ins(LD_W_ABS, 0, 0, OFF_ARG0_LO),
+            _ins(JEQ_K, 1, 0, process),
+            _ins(JEQ_K, 0, 2, group),
+            _ins(LD_W_ABS, 0, 0, OFF_ARG1_LO),
+            _ins(JEQ_K, 1, 0, 0),
+            _ins(RET_K, 0, 0, RET_ERRNO | EPERM),
+            _ins(RET_K, 0, 0, RET_ALLOW),
+        ]
     if action == SOCKETPAIR:  # the family is the low word of argument 0
         fams = [_ins(LD_W_ABS, 0, 0, OFF_ARG0_LO)]
         for i, fam in enumerate(
@@ -445,11 +479,13 @@ def _ret(action: str) -> list[bytes]:
         ]
     if action == SOCKET:
         # inet first: the kernel turns socket(AF_INET, SOCK_PACKET) into AF_PACKET before it creates it, so inet's type (the low
-        # four bits of argument 1, under SOCK_NONBLOCK and SOCK_CLOEXEC) is checked in its own block after the two returns
-        others = [f for f in SOCKET_FAMILIES if f != AF_INET]
+        # four bits of argument 1, under SOCK_NONBLOCK and SOCK_CLOEXEC) is checked in its own block after the two returns, and
+        # netlink's protocol (argument 2) in the block after that
+        others = [f for f in SOCKET_FAMILIES if f not in (AF_INET, AF_NETLINK)]
         out = [
             _ins(LD_W_ABS, 0, 0, OFF_ARG0_LO),
-            _ins(JEQ_K, len(others) + 2, 0, AF_INET),
+            _ins(JEQ_K, len(others) + 3, 0, AF_INET),
+            _ins(JEQ_K, len(others) + 7, 0, AF_NETLINK),
         ]
         for i, fam in enumerate(others):  # equal: jump to the allow after the refusal
             out.append(_ins(JEQ_K, len(others) - i, 0, fam))
@@ -461,6 +497,10 @@ def _ret(action: str) -> list[bytes]:
             _ins(JEQ_K, 1, 0, SOCK_PACKET),
             _ins(RET_K, 0, 0, RET_ALLOW),
             _ins(RET_K, 0, 0, RET_ERRNO | EAFNOSUPPORT),
+            _ins(LD_W_ABS, 0, 0, OFF_ARG2_LO),
+            _ins(JEQ_K, 1, 0, NETLINK_ROUTE),
+            _ins(RET_K, 0, 0, RET_ERRNO | EPROTONOSUPPORT),
+            _ins(RET_K, 0, 0, RET_ALLOW),
         ]
     raise ValueError(action)
 

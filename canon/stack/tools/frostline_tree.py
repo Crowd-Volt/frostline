@@ -195,7 +195,9 @@ def launch_stable_view_key(
     raw = (runtime_dir / "receipt.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != runtime_receipt:
         raise ValueError("runtime composition receipt differs from its pin")
-    manifest = json.loads(raw)["manifest_sha256"]
+    receipt = json.loads(raw)
+    # a runtime that brings its own cache is not composed: its tree is the sealed layer, which its inventory names
+    manifest = receipt.get("manifest_sha256", receipt.get("inventory_sha256"))
     if not isinstance(manifest, str) or not re.fullmatch(r"[0-9a-f]{64}", manifest):
         raise ValueError("runtime composition receipt has an invalid manifest hash")
 

@@ -30,6 +30,7 @@ sys.path.insert(0, str(TOOLS))
 import frostline_arbiter as ARB  # noqa: E402
 import frostline_nsd as N  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
+from _own_namespace import enter_own_namespace  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -1360,6 +1361,7 @@ class Server(unittest.TestCase):
         a, b = socket.socketpair()
         t = threading.Thread(target=N.handle, args=(b, root_socket), daemon=True)
         t.start()
+        a.settimeout(10)  # a service that says nothing is a failure, not a wait
         proto.send_frame(a, req)
         reply, _ = proto.recv_frame(a)
         t.join(5)
@@ -1387,6 +1389,60 @@ class Server(unittest.TestCase):
         os.close(r)
         os.close(w)
         self.assertFalse(reply["ok"])
+
+    def failing(
+        self, error: Exception, before: Callable[[], object] = str
+    ) -> contextlib.AbstractContextManager[object]:
+        """hello fails with ERROR, once BEFORE has run"""
+
+        def handler(*_: object) -> NoReturn:
+            before()
+            raise error
+
+        hello = types.SimpleNamespace(handler=handler, who=lambda _: True, fds=False)
+        return mock.patch.dict(N.OPS, {"hello": hello})
+
+    def test_a_system_error_of_the_operation_is_said_to_the_caller_and_the_journal(
+        self,
+    ) -> None:
+        for error in (
+            FileNotFoundError(errno.ENOENT, "gone", "/run/slot.new"),
+            BlockingIOError(errno.EAGAIN, "no process"),
+            BrokenPipeError(errno.EPIPE, "a pipe of its own"),
+            KeyError(),
+        ):
+            with (
+                self.failing(error),
+                contextlib.redirect_stderr(io.StringIO()) as journal,
+            ):
+                reply = self.talk({"v": 1, "op": "hello"})
+            self.assertEqual(
+                reply,
+                {
+                    "ok": False,
+                    "code": "internal",
+                    "err": "internal error (journalctl -u frostline-nsd)",
+                },
+            )  # and no path: it may be another member's
+            self.assertIn(
+                f"worker error in hello: {type(error).__name__}: {error}",
+                journal.getvalue(),
+            )
+
+    def test_a_connection_that_ended_is_no_error_of_the_service(self) -> None:
+        for error in (
+            BrokenPipeError(errno.EPIPE, "closed"),
+            FileNotFoundError(errno.ENOENT, "gone", "/proc/1/ns/mnt"),
+        ):
+            a, b = socket.socketpair()
+            self.addCleanup(b.close)
+            proto.send_frame(a, {"v": 1, "op": "hello"})
+            with (
+                self.failing(error, a.close),
+                contextlib.redirect_stderr(io.StringIO()) as journal,
+            ):
+                N.handle(b)
+            self.assertEqual(journal.getvalue(), "", error)
 
     @unittest.skipIf(os.getuid() == 0, "the caller here must not be root")
     def test_root_operations_are_refused_on_the_shared_socket_and_to_non_root(
@@ -2943,15 +2999,8 @@ def _in_own_namespace(body: Callable[[], object]) -> object:
     if pid == 0:
         os.close(r)
         out: object
-        try:
-            uid, gid = os.getuid(), os.getgid()
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-            Path("/proc/self/setgroups").write_text("deny")
-            Path("/proc/self/uid_map").write_text(f"0 {uid} 1")
-            Path("/proc/self/gid_map").write_text(f"0 {gid} 1")
-            N.mount("none", "/", None, N.MS_REC | N.MS_PRIVATE)
-        except OSError as e:
-            out = {"skip": str(e)}
+        if no := enter_own_namespace():
+            out = {"skip": no}
         else:
             try:
                 out = {"ok": body()}
@@ -2964,7 +3013,7 @@ def _in_own_namespace(body: Callable[[], object]) -> object:
         got = json.loads(f.read() or '{"error": "no answer"}')
     os.waitpid(pid, 0)
     if "skip" in got:
-        raise unittest.SkipTest(f"no user namespace here: {got['skip']}")
+        raise unittest.SkipTest(got["skip"])
     if "error" in got:
         raise AssertionError(got["error"])
     return got["ok"]

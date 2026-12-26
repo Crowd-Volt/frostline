@@ -17,6 +17,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import frostline_errors as ERR
+
 Record = dict[str, Any]
 
 
@@ -196,7 +198,7 @@ def _standby_lock(fl: ModuleType, dv: str, target: str | Path) -> int:
         raise fl.Fail(
             "no-session",
             f"this device has no standby (no device state at {fl.STATE})",
-            next=f"frostline {dv}up --standby   (or a normal: frostline {dv}up {target})",
+            next=f"frostline {dv}up --standby   (or a normal: frostline {dv}up {ERR.shell_word(target)})",
         ) from None
 
 
@@ -455,7 +457,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "the standby on this device is being stopped (a down asked for it first): it cannot be claimed",
                 state="stopping",
                 next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, getattr(a, "target", None) or app
+                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
                 ),
             )
         expect = getattr(a, "_pool_expect", None)
@@ -484,7 +486,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "this device has no free standby (state {})".format(s.get("state")),
                 state=s.get("state"),
                 next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, getattr(a, "target", None) or app
+                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
                 ),
             )
         run = Path(s["run"])
@@ -496,7 +498,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "this device's standby launch has ended",
                 state=s.get("state"),
                 next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, getattr(a, "target", None) or app
+                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
                 ),
             )
         launch_t = fl.phases(run / "run").get("launch-start") or s["t_up"]
@@ -557,9 +559,9 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 app_needs=want,
                 next="frostline {}up {}   (a normal launch), or a standby with this app's decisions: frostline {}up --standby {}".format(
                     dv,
-                    getattr(a, "target", None) or app,
+                    ERR.shell_word(getattr(a, "target", None) or app),
                     dv,
-                    getattr(a, "target", None) or app,
+                    ERR.shell_word(getattr(a, "target", None) or app),
                 ),
             )
         store, app_data = None, None
@@ -763,7 +765,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             "cli_s": cli,
             "milestones_s": ms,
         },
-        "boot": dict(cb, t0="frostline up (the claim)", milestones=ms),
+        "boot": dict(
+            cb,
+            t0="the claim's own start, after the command and the service's part",
+            milestones=ms,
+        ),
         "phases": None,  # a claim has no prepare, device boot, install or launch phase of its own (specs: unknown phases are null)
         "app": s.get("app"),
         "ready_by": s.get("ready_by"),
@@ -782,6 +788,16 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             "stop_by"
         ):  # REVIEW-1286 F9: a claim ended by a stop says who asked for it
             out["stopped_by"] = fl.stop_by_brief(s["stop_by"])
+        elif (s.get("state") in ("failed", "ended") or not fl.supervisor_alive(s)) and (
+            _ctl / "frostline-claim.req"
+        ).exists():
+            # the request still lies there: the standby ended by itself before it took the app, so nothing of the app ran and
+            # nothing of its data was touched. _pool_up starts it plain
+            raise fl.Fail(
+                "no-session",
+                f"the standby ended before it took this app: {str(why)[-300:]}",
+                state=s.get("state"),
+            )
         extra = {
             k: v for k, v in out.items() if k not in ("kind", "ok")
         }  # lab 3 v194: fl.Fail's own first argument is `kind`
@@ -1100,7 +1116,13 @@ def _pool_discard(
         return round(
             time.time() - t, 2
         )  # a claim took it first (or it ended): not the pool's to wait for
-    deadline = time.time() + timeout
+    return fl._pool_wait_gone(s, timeout)
+
+
+def _pool_wait_gone(fl: ModuleType, s: dict[str, Any], timeout: float = 30.0) -> float:
+    """wait until the standby S, which is ending, has left the device; returns the seconds it took"""
+    t = time.time()
+    deadline = t + timeout
     while time.time() < deadline and fl.supervisor_alive(s):
         time.sleep(0.1)
     cur = fl.read_session() or s
@@ -1220,7 +1242,8 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
             ):  # after publication: the claim's own failure
                 error.extra["warm"] = dict(warm, path="warm", why=None)
                 raise
-            why = f"{error.kind}: {error}"  # refused before publication (expired, incompatible app, too late)
+            # refused before publication (expired, incompatible app, too late), or the standby ended with the claim still untaken
+            why = f"{error.kind}: {error}"
         else:
             warm.update(path="warm", claim_s=round(time.time() - t0, 2))
             out["warm"] = warm
@@ -1236,6 +1259,11 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
         warm["discard_s"] = fl._pool_discard(
             cur, why
         )  # stops it if still free; waits for it to end either way
+    elif cur.get("id") == s.get("id") and (
+        cur.get("state") in ("ended", "failed") or not fl.supervisor_alive(cur)
+    ):
+        # it ended by itself, claimed or not. One that lives on is another up's by now and is left alone
+        warm["discard_s"] = fl._pool_wait_gone(cur)
     return None
 
 
@@ -1358,10 +1386,43 @@ def _proc_start_wall(fl: ModuleType, pid: str | int = "self") -> float | None:
         return None
 
 
+def _pool_line_why(fl: ModuleType, waited: float) -> str | None:
+    """one ask for a place in the box's line (kept until the standby's session is written): why a standby waits, None: it starts.
+    As an up, it waits for the box's CPU pressure alone at most PRESSURE_WAIT_S. While somebody holds the device (an up that took
+    it as `--device auto`, or the ended session in its last moment, which is waited out) it asks for no place."""
+    held_fd = fl._pool_lock(fl.LAUNCH_LOCK, 1.0 if waited < 1 else 0)
+    if held_fd is None:
+        return "another launch holds the device"
+    os.close(held_fd)
+    budget = fl.capacity_check(evict=False, hold=True, line=True) or {}
+    held = budget.get("admit")
+    if not held or (held["reason"] == "pressure" and waited >= fl.PRESSURE_WAIT_S):
+        return None
+    return str(held["why"])
+
+
 def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
     """internal `_pool-refill TOKEN` (the core's own step after a down asked for it): boot this device's standby if the
-    request still stands and the host has room. One decision under the host pool lock, so two refills never both take the last
-    slot. The CLI sends what it prints to the device's pool-refill.log (the core keeps no output of it)."""
+    request still stands and the host has room. The CLI sends what it prints to the device's pool-refill.log (the core keeps no
+    output of it).
+
+    A standby stands in the box's line with no lock held: between two asks the device is free, so a person's up or down on it goes
+    first and withdraws the request, which ends the refill at its next ask. It held the device's locks for the whole wait before: the
+    up after a down was refused as busy after 60 s (12-23: 11 of 961 starts of a day were refused as busy, one of them followed to
+    this). The request's age ends the wait (POOL_REQUEST_TTL_S)."""
+    t0, held = time.monotonic(), None
+    while True:
+        out = fl._pool_refill_once(a, time.monotonic() - t0)
+        if not isinstance(out, str):
+            return dict(out, waited_for=held) if held else out
+        held = out
+        time.sleep(fl.ADMIT_ASK_S)
+
+
+def _pool_refill_once(
+    fl: ModuleType, a: argparse.Namespace, waited: float
+) -> Record | str:
+    """one decision under the host pool lock, so two refills never both take the last slot; why, when the standby waits in line"""
     t0 = time.time()
     host_fd = fl._pool_lock(fl.AGENT_ROOT / "devices" / "pool.lock", POOL_LOCK_WAIT_S)
     if host_fd is None:
@@ -1372,17 +1433,26 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
     try:
         dev_fd = fl._pool_lock(fl.STATE / "pool.lock", 0)
         if dev_fd is None:
-            return {
-                "ok": True,
-                "refilled": False,
-                "why": "an up or down holds this device",
-            }
+            why = "an up or down holds this device"
+            if 0 < waited <= POOL_REQUEST_TTL_S:
+                # in line it asks again: an up or a down of this device has withdrawn the request by then, and one that only
+                # looked (a down that names another session) has not
+                return why
+            return {"ok": True, "refilled": False, "why": why}
         try:
             why, req = fl._pool_refill_decision(a.token)
             if why:
                 if req is not None and req.get("token") == a.token:
                     fl._pool_cancel_request()  # a skip withdraws its own request: none outlives its refill (pool.py)
                 return {"ok": True, "refilled": False, "why": why, "device": fl.DEVICE}
+            try:
+                in_line = fl._pool_line_why(waited)
+            except BaseException:
+                # no room at all: the refill ends here, and so does its request
+                fl._pool_cancel_request()
+                raise
+            if in_line:
+                return str(in_line)
             cfg = req["pool"]
             ns = fl.parser().parse_args(
                 [
@@ -1400,11 +1470,13 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
             ns._member_app_snapshot = str(
                 Path(req["app"]).resolve()
             )  # lab 3 v198 (P2-7): the session's staged copy, checked above
+            ns._admitted = True  # its place in line is kept: it asks no more under the device's locks
             ns._pool = {
                 "token": req["token"],
                 "refilled_at": time.time(),
                 "after_session": req.get("after_session"),
                 # lab 3 v198: where a refill's time goes before the up begins (the runner stamps the rest: launch.standby.boot)
+                "in_line_s": round(waited, 2),
                 "boot": {
                     "requested": req.get("t"),
                     "refill_exec": fl._proc_start_wall(),
@@ -1489,7 +1561,7 @@ def _pool_refill_decision(
         return why, req
     if req.get("kit") != fl._warm_kit_id():
         return "the kit changed since the down", req
-    return None, req
+    return fl._pool_store_why(s), req
 
 
 def _pool_reclaim_path(fl: ModuleType) -> Path:
