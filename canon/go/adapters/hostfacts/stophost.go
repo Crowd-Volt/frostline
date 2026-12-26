@@ -76,6 +76,8 @@ type Stopper struct {
 	random io.Reader
 	// PoolPolicy is the box's pool policy (WarmPoolFile when empty).
 	PoolPolicy string
+	// tidy is the records' retention pass somebody's launch or stop asked for (askTidy, tidyUp).
+	tidy tidyAsk
 	// LockWait is the pool lock's wait (PoolLockWait when zero).
 	// JobHold is how long a running job holds the next one back (0: jobHoldMax): a job that hangs must not skip every later one.
 	JobHold  time.Duration
@@ -115,6 +117,8 @@ type StopRecords interface {
 	ForegroundLive(ctx context.Context) (bool, error)
 	// DeviceUp is ForegroundLive without the warm pool's standbys nobody took.
 	DeviceUp(ctx context.Context) (bool, error)
+	// Starting is whether a foreground device is between its start and its first picture.
+	Starting(ctx context.Context) (bool, error)
 }
 
 func (s *Stopper) now() time.Time {

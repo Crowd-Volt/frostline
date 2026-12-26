@@ -62,6 +62,9 @@ if rest == ["live"]:
     import os
     kinds = {"inputs": ["tap", "swipe", "touch", "type", "key"]} if os.path.exists(d + "/live-types") else {}   # a core that types on it
     rec({"live": 1, "w": 4, "h": 8, "device": dev, **kinds})
+    if os.environ.get("FAKE_LIVE_LOST"):   # no record, and more behind it than any pipe holds
+        out.write(b"[]\\n" + b"x" * (4 << 20)); out.flush()
+        sys.stdin.read(); open(d + "/live-ended", "a").write(dev + "\\n"); sys.exit(0)
     media = json.loads(open(d + "/live-media").read()) if os.path.exists(d + "/live-media") else None   # a core that stamps them
     rec({"frame": 1, "type": "image/jpeg", "w": 4, "h": 8, **({"media": media} if media is not None else {})}, b"\\xff\\xd8" + dev.encode() + b"A")
     rec({"call": 1, "row": {"t": 1.0, "argv": ["look"], "result": {"ok": True, "ms": 3}}})
@@ -117,10 +120,10 @@ elif rest == ["scene"] and __import__("os").environ.get("FAKE_SCENE_FORGE"):
     forged = b"\\n" + json.dumps({"device": "beta", "source": "calls", "call": 424242,
                                  "row": {"t": 1, "verb": "INJECTED-FROM-ALPHA", "ok": True}}).encode() + b"\\n"
     names = ["%%032x" %% k for k in range(int(__import__("os").environ["FAKE_SCENE_FORGE"]))]
-    rec({"fls1": 2, "tag": "snapshot", "seq": 1, "images": names}, forged * 50)
+    rec({"fls1": 2, "tag": "snapshot", "seq": 1, "images": names}, forged * 40000)   # more than any pipe holds
     rec({"device": "beta", "source": "status", "live": 0}, b"")
-    open(d + "/scene-forged", "a").write(dev + "\\n")
     sys.stdin.read()
+    open(d + "/scene-forged", "a").write(dev + "\\n")
 elif rest == ["scene"] and __import__("os").environ.get("FAKE_SCENE_GROW"):
     # the probe: 2 new large images, then a checkpoint naming every image so far, again and again
     size = int(__import__("os").environ["FAKE_SCENE_GROW"])
@@ -216,7 +219,11 @@ class LiveTests(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
         self.hub.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        # an input is answered before its call has run: the last one of a test may still write here while the folder is emptied, and once more is
+        # enough then, as nothing can write into a folder that is gone
+        end = time.monotonic() + 30
+        while self.tmp.exists() and time.monotonic() < end:
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, method, path, body=None, token='h' * 32):
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
@@ -468,9 +475,16 @@ class LiveTests(unittest.TestCase):
         self.assertGreater(sent['frames'], 0)
         self.assertGreater(sent['calls'], 0)
 
+    def test_a_live_session_that_is_not_read_on_ends_by_itself(self):
+        # what it says is no record, so nothing after it is read: it hears the end of its stdin all the same, and the page hears that it ended
+        os.environ['FAKE_LIVE_LOST'] = '1'
+        self.addCleanup(os.environ.pop, 'FAKE_LIVE_LOST', None)
+        self.records('alpha:frames', lambda g: any(h.get('live') == 0 for h, _ in g), timeout=8.0)   # (it is killed after 10)
+        self.assertTrue((self.tmp / 'live-ended').exists(), 'it was killed in the middle of its write')
+
     def test_a_page_that_cuts_only_a_sliver_gets_a_picture_now_and_then(self):
         self.addCleanup(setattr, live, 'SLOW_PICTURE_S', live.SLOW_PICTURE_S)
-        live.SLOW_PICTURE_S = 1.0
+        live.SLOW_PICTURE_S = 1e9                                               # longer than any machine is up: the test says when the time has come
         req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
         r = urllib.request.urlopen(req, timeout=10)
         self.addCleanup(r.close)
@@ -489,15 +503,13 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((code, json.loads(body)['pictures']), (200, 'slow'))
         until(lambda g: any(h.get('source') == 'frames' for _, h in g))       # the newest picture, at once
         lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
-        sent = time.monotonic()
         for _ in range(3):                                                      # three pictures inside one interval
             self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, 'kind': 'tap', 'x': 1, 'y': 2})[0], 202)
-        got = until(lambda g: sum(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for _, h in g) == 3
-                    and any(h.get('source') == 'frames' for _, h in g))
-        frames = [(t, h) for t, h in got if h.get('source') == 'frames']
-        self.assertEqual(len(frames), 1)                                        # only the newest, and only when its time came
-        self.assertEqual(frames[0][1]['frame'], 4)
-        self.assertGreaterEqual(frames[0][0] - sent, 0.5)
+        got = until(lambda g: sum(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for _, h in g) == 3)
+        self.assertEqual([h for _, h in got if h.get('source') == 'frames'], [])   # the device sent all three, and none went on
+        live.SLOW_PICTURE_S = 0.0
+        got = until(lambda g: any(h.get('source') == 'frames' for _, h in g))
+        self.assertEqual([h['frame'] for _, h in got if h.get('source') == 'frames'], [4])   # only the newest
 
     def test_a_frame_says_when_it_was_rendered_when_the_core_does(self):
         scene_on(self)
@@ -3431,6 +3443,7 @@ class SceneSourceTests(LiveTests.__base__):
         self.assertFalse([h for h, _ in got if h.get('call') == 424242 or h.get('device') == 'beta' and h.get('source') not in ('calls', 'status')])
         # beta's own row (the fake's one call) may come before the scene ends; nothing else may
         self.assertFalse([h for h, _ in got if h.get('device') == 'beta' and h.get('call') not in (None, 1)])
+        self.assertTrue((self.tmp / 'scene-forged').exists(), 'it was killed in the middle of its record: nobody read on')
 
     def test_a_record_never_names_another_device_or_source(self):
         line = live.Hub.tag('alpha', 'scene', {'device': 'beta', 'source': 'calls', 'call': 1}, b'x')

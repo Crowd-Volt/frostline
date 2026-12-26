@@ -220,6 +220,7 @@ func fieldName(node *observe.Node) string {
 	return cmp.Or(node.Label, node.Identifier, typing.PlaceholderOf(node), node.Class)
 }
 
+// quoted is a label in a sentence, never in a command: that is observe.ShellQuote.
 func quoted(label string) string { return "'" + label + "'" }
 
 // focusedIsTarget reports whether the text of the focused field proves it is the target: the target holds it, and no other

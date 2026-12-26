@@ -49,6 +49,7 @@ import plistlib
 import posixpath
 import pwd
 import resource
+import shlex
 import shutil
 import stat
 import struct
@@ -325,7 +326,7 @@ def installer_command() -> str | None:
     home = os.environ.get('FROSTLINE_HOME')
     if not home or os.geteuid() == 0 or str(state_dir()) != STATE_TARGET:
         return None
-    return f'sudo bash {home}/install/install.sh --yes'
+    return shlex.join(['sudo', 'bash', f'{home}/install/install.sh', '--yes'])
 
 
 IMPORT_ONLY = ('this kit takes the iOS runtime only from your own copy: frostline setup --import-from PATH '
@@ -1007,7 +1008,7 @@ def cache_safe(cache: Path) -> None:
     why = why or others_can_write(str(cache), uid)
     if why:
         raise SetupError(f'setup does not trust the cache {cache}: {why}. Another account could have changed what is in it, so it '
-                         f'cannot be repaired in place: remove it (rm -rf {cache}) and run setup again, or pass --cache-dir with '
+                         f'cannot be repaired in place: remove it (rm -rf {shlex.quote(str(cache))}) and run setup again, or pass --cache-dir with '
                          'a new folder that only you can write')
 
 
@@ -1866,6 +1867,7 @@ def prewarm(a, ui, layer):
                 ui.say(f'  {slow}. Starting it once more')
         out['up'] = {'ok': bool(first.get('ok') or first.get('proved_by')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
         out['first_frame_s'] = first.get('first_frame_s')
+        out['waited_s'] = first.get('waited_s')
         out['custody'] = first.get('custody')
         out['view'] = first.get('view')
         out['screenshot'] = first.get('screenshot')
@@ -1873,7 +1875,7 @@ def prewarm(a, ui, layer):
         out['shared_cache'] = r.get('shared_cache')
         if first.get('ok') or first.get('proved_by'):
             if first.get('ok'):
-                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['first_frame_s'] or out['seconds']), ', on the second try' if slow else ''))
+                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['waited_s'] or out['seconds']), ', on the second try' if slow else ''))
             else:
                 stg.ok(f"your own phone ({first['proved_by']}) started first, and it shows its first screen")
             if (out.get('shared_cache') or {}).get('state') == 'building':
@@ -2201,7 +2203,7 @@ def run_import(a, ui):
         layer_root_private(rt)
         if layer_dir(cache, key).exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the file: frostline setup --import %s --force'
-                             % (row['version'], src))
+                             % (row['version'], shlex.quote(str(src))))
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         timings = {}
@@ -2443,7 +2445,7 @@ def run_import_image(a, ui):
         layer_root_private(rt)
         if final.exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the image: frostline setup --import-image %s --force'
-                             % (row['version'], src))
+                             % (row['version'], shlex.quote(str(src))))
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         timings = {}

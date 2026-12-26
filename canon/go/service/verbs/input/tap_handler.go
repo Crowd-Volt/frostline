@@ -278,7 +278,7 @@ func configureSettle(device *tapservice.Call) error {
 	if err != nil {
 		return fmt.Errorf("tap settle loop: %w", err)
 	}
-	device.Loop = &settle.LoopPolicy{MaxShare: loopShare, Hold: hold}
+	device.Loop = &settle.LoopPolicy{MaxShare: loopShare, Hold: hold, FromMovement: true}
 	return nil
 }
 
@@ -291,10 +291,12 @@ const (
 )
 
 // The loop rule of the Python tap (LOOP_SHARE and LOOP_HOLD_S): movement that stays within this share of the content tiles
-// for this long, while the rest is still, is a spinner, a caret or a looping banner, and does not hold the wait.
+// for this long, while the rest is still, is a spinner, a caret or a looping banner, and does not hold the wait. The time is longer
+// than the system's own controls move once: the glass of a tab bar, a switch or a segmented control moves for up to 1.5 s, and taken
+// for a loop it would be left out of what the tap changed.
 const (
 	loopShare                       = 0.12
-	loopHold  model.AppMilliseconds = 1000
+	loopHold  model.AppMilliseconds = 2000
 )
 
 // coordinateReply keeps the legacy reply's key order (ok, x, y, plan, injector, ..., cmd, ms), so it is not reordered for alignment.

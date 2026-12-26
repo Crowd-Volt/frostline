@@ -341,6 +341,19 @@ def read_record(out) -> tuple[dict, bytes] | None:
     return (rec, body) if len(body) == n else None
 
 
+def pour_away(p: subprocess.Popen):
+    """what session p still writes, once its reader has stopped, goes nowhere. Without a reader its write would wait on a full pipe: it would
+    never see the end of its stdin, and nobody would hear that it ended until it was killed 10 s later (Device._end)"""
+    def read():
+        try:
+            while p.stdout.read1(1 << 16):
+                pass
+        except (OSError, ValueError):
+            pass
+    if p.poll() is None:
+        threading.Thread(target=read, daemon=True).start()
+
+
 # the most a render time may be: seconds of CLOCK_MONOTONIC, below a century of uptime. The same bound stands in the
 # resident worker and the core (renderMediaMost) and the page (MEDIA_MOST); canon/ci/tests/test_render_media_bound.py pins
 # all four to one number.
@@ -530,6 +543,7 @@ class SceneSource(Source):
                 if too_large and p.poll() is None:
                     p.kill()                      # it is mid-write, never reading its stdin: this server's own child, by its handle
                     p.wait(timeout=10)
+                pour_away(p)
                 self.dev._end(p)
                 why = (p.stderr.read() or b'').decode(errors='replace').strip()[-300:] if p.stderr else ''
                 with hub.cond:
@@ -732,6 +746,7 @@ class Device:
             try:
                 self._read(p)
             finally:
+                pour_away(p)
                 self._end(p)
                 why = ((p.stderr.read() or b'').decode(errors='replace').strip()[-300:] if p.stderr else '') or self.last_words
                 if why not in ('', 'stdin ended'):     # this server did not end it
@@ -1117,7 +1132,7 @@ class Stream:
         was_off = name in self.paused
         self.paused.discard(name)
         if slow:
-            self.slow.setdefault(name, 0.0)
+            self.slow.setdefault(name, float('-inf'))   # none has gone yet (0.0 is a time: the clock starts with the machine)
         elif self.slow.pop(name, None) is None and not was_off:
             return
         dev = self.hub.devices.get(name)

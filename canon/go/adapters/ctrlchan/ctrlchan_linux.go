@@ -311,8 +311,8 @@ func sdNotify(addr, state string, fd int) error {
 	return nil
 }
 
-// ReadReturns reads every channel a step has sent so far on the core's end of its return socket (it never waits) and binds
-// each. A message that is not one JSON-free "pid ino" record with exactly one channel is dropped.
+// ReadReturns reads every channel a step sent on the core's end of its return socket (non-blocking: the step has
+// exited) and binds each. A message that is not one JSON-free "pid ino" record with exactly one channel is dropped.
 func (r *Registry) ReadReturns(coreEnd int) (bound int) {
 	buf := make([]byte, 256)
 	oob := make([]byte, syscall.CmsgSpace(4*4))
