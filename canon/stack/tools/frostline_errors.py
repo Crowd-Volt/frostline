@@ -277,6 +277,21 @@ PREP_STEP_WORDS = {'runtime-before': ('the installed iOS runtime does not match 
                                       'starts', 'frostline doctor   (its "runtime tree" row says how to put it right)')}
 
 
+def variant_unknown(unknown: list[str], known: Iterable[str], saved_for: str | None = None) -> tuple[str, dict]:
+    """--variant words that no launcher of this kit takes: which, a near one, all there are, and the way on"""
+    import difflib
+    words = sorted(known)
+    near = [n[0] for w in unknown if (n := difflib.get_close_matches(w, words, 1, 0.7))]
+    msg = f"this kit has no --variant word {', '.join(repr(w[:60]) for w in unknown[:5])}"
+    msg += f" (did you mean {', '.join(near)}?)" if near else ''
+    nxt = 'the same command with --variant WORD+WORD   (or without --variant)'
+    if saved_for:
+        msg += '; it comes from the settings saved for this app at an earlier start'
+        nxt = f'frostline up {shlex.quote(saved_for)} --no-recipe   (a --variant of your own replaces the saved one)'
+    return msg, {'why': f"The words: {', '.join(words)}. Some options write words of their own form: --language, --scale and others.",
+                 'unknown': unknown, 'words': words, 'next': nxt}
+
+
 def launch_ended_early(result: object, reason: str | None = None) -> tuple[str, dict]:
     """an ended launch's cause from its native run's result.json (read through the guest door) or the session's REASON"""
     try:

@@ -10588,6 +10588,20 @@ def metal_refused(app_dir, variant, target, app=None):
             raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], next=r['next'], instead='frostline up %s %s' % (ERR.shell_word(target), r['or']))
 
 
+def variant_refused(variant: str | None, saved_for: str | None = None) -> None:
+    """refuse, before anything starts, a --variant word that the launcher would only fail on seconds into the start. SAVED_FOR: the app
+    whose saved recipe brought the words. The launcher's own check (check_variant) decides; nothing is listed twice."""
+    if not variant:
+        return
+    try:
+        rules = _launch_module()
+    except OSError:
+        return   # no launcher to ask: the start itself says so
+    if dropped := rules.check_variant(variant)['dropped']:
+        msg, extra = ERR.variant_unknown(dropped, rules.ACCEPTED_TOKENS | rules.SERVICE_TOKENS, saved_for)
+        raise Fail('usage', msg, **extra)
+
+
 def _new_app_metal_on(L, app, recipe):
     """The Metal auto rule's decision for a fresh .app path, in the same staged layout launch.py asks for (a probe
     expanded/<app>.app). Reuses launch.py's flutter_metal_auto (canon4.33 L4-0184; never copies the rule). None on error."""

@@ -1208,6 +1208,7 @@ def _cmd_test(
             return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name))
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
+    host.variant_refused(a.variant)  # before the products are copied
     try:
         recipe = json.loads((host.CANON / "core.json").read_text())
         pick = (recipe.get("additions_xct") or {}).get("path")
