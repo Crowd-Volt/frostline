@@ -510,6 +510,7 @@ class LocalWall(Firewall):
         # time (SO_REUSEADDR) and sends to the same server does empty it, and some of the device's datagrams pass then.
         goes_on = ('meta l4proto { icmp, ipv6-icmp } accept', 'ct state != new tcp flags & (fin | syn | rst | ack) != syn accept')
         answer = 'meta l4proto != tcp ct direction reply'
+        names = 'ct direction original ct original proto-dst 53'   # a DNS server's: it goes on, so it is not remembered as refused
         out = [f'add map {t} phones {{ type cgroupsv2 : mark; }}',
                f'add set {t} own {{ type cgroupsv2 . mark; }}',
                f'add set {t} walled {{ type cgroupsv2; }}',
@@ -547,7 +548,7 @@ class LocalWall(Firewall):
         out += [f'add rule {t} judge meta l4proto {{ tcp, udp }} socket transparent {{ 0, 1 }} jump remember',
                 f'add rule {t} judge jump refuse',
                 f'add rule {t} refuse meta l4proto {{ icmp, ipv6-icmp }} accept',
-                f'add rule {t} refuse ct direction original ct original proto-dst 53 accept',
+                f'add rule {t} refuse {names} accept',
                 f'add rule {t} refuse meta l4proto tcp reject with tcp reset',
                 f'add rule {t} refuse reject with icmpx port-unreachable',
                 *(f'add rule {t} out {rule}' for rule in (*goes_on, answer + ' accept')),
@@ -555,7 +556,8 @@ class LocalWall(Firewall):
                 f'add rule {t} out {number} fib daddr type unicast jump remember',
                 f'add rule {t} out {number} fib daddr type unicast jump refuse',
                 f'add rule {t} out fib daddr type local jump give',
-                f'add rule {t} remember socket mark {PROVE_MARK} return']
+                f'add rule {t} remember socket mark {PROVE_MARK} return',
+                f'add rule {t} remember {names} return']
         for at, how in (('ip daddr 127.0.0.0/8', 'localhost'), ('ip6 daddr ::1', 'localhost'), ('ip daddr != 127.0.0.0/8', 'address'), ('ip6 daddr != ::1', 'address')):
             out.append(f'add rule {t} remember ct original {at} update @asked_{how} {{ ct mark . meta l4proto . ct original proto-dst }}')
         word = 'local:' + hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]
