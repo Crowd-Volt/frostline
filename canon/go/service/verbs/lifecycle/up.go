@@ -375,8 +375,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	gave := ownInto(ctx, &spec) // the bundle id of the app this up was given, "" for a name
 	var filed *ports.AppAdded   // the build the caller's folder was filed as
 	uploaded := ""
+	start := "frostline " + deviceWords(tgt.Device) + "up " // this up again, on its own device: for the iOS that the app needs
 	if c.InputFile != nil {
-		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
+		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target), start)
 		if failed != nil {
 			return refuse(failed), nil
 		}
@@ -385,7 +386,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		defer letGo(filed)
 	}
 	if spec.AppCopy == "" { // the build a device ran starts from its copy, whatever has its name now
-		if f := h.Add.runsThere(deref(args.Target), deref(spec.Runtime), "frostline up "); f != nil {
+		if f := h.Add.runsThere(deref(args.Target), deref(spec.Runtime), start); f != nil {
 			return refuse(f), nil
 		}
 	}
@@ -803,9 +804,10 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	if own, ok := ctx.Value(ownBuildKey{}).(ownBuild); ok { // an `up --state`: the build that is filed now
 		spec.AppPath, spec.AppBuild = own.Path, own.Filed
 	}
-	if c.InputFile == nil { // a folder is measured as it is filed
-		on := deviceWords(tgt.Device)
-		if f := h.Add.runsThere(deref(args.App), deref(h.runningOn(ctx, tgt.Device)), "frostline "+on+"down, then frostline "+on+"up "); f != nil {
+	on := "frostline " + deviceWords(tgt.Device)
+	start := on + "down, then " + on + "up " // the device has to start again on the iOS that the app needs
+	if c.InputFile == nil {                  // a folder is measured as it is filed
+		if f := h.Add.runsThere(deref(args.App), deref(h.runningOn(ctx, tgt.Device)), start); f != nil {
 			return h.refuseUnstarted(c, "relaunch", started, f), nil // before the app that runs is touched
 		}
 	}
@@ -818,7 +820,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	cleared := "" // the old records that went to make room for the folder
 	if c.InputFile != nil {
 		upload := ports.BootSpec{App: args.App, Runtime: h.runningOn(ctx, tgt.Device)}
-		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
+		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "", start)
 		if failed != nil {
 			return h.refuseLaunch(c, "relaunch", started, failed), nil
 		}
@@ -887,9 +889,10 @@ var errUploadName = errors.New("the directory source must be an absolute .app pa
 // upload of the same name, never an app someone added. The device check goes first (the step's own, as the caller), then the
 // folder is staged, checked and filed, and the LaunchServices prep of the app is queued. It answers the filed build,
 // which the launch is given beside the path: another may be filed under the same name (every Flutter app is a Runner.app) before
-// the launch has copied this one.
+// the launch has copied this one. start is the command that starts the app on the device of the call, without the app: a refusal
+// for a later iOS advises it.
 func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.RunAs, runtime ports.Booter, spec *ports.BootSpec,
-	app, named string) (filed *ports.AppAdded, failed *service.Failure) {
+	app, named, start string) (filed *ports.AppAdded, failed *service.Failure) {
 	if err := runtime.Admit(ctx, tgt, spec); err != nil {
 		return nil, failureOf(err)
 	}
@@ -937,13 +940,13 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		}
 	}()
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
-		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime), ""); refusal != nil { // for a later iOS than this launch's
+		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime), start+lifecycle.ShellQuote(rel)); refusal != nil { // for a later iOS than this launch's
 			letGo(same)
 			return nil, uploadFailure(refusal)
 		}
 		return same, nil
 	}
-	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime), Source: selected})
+	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime), Source: selected, Start: start})
 	if errors.Is(err, ports.ErrAddedApp) {
 		return nil, cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
 			map[string]any{"next": "frostline app add " + lifecycle.ShellQuote(selected) + "   (replace it with this build), then the same up again; or rename the .app bundle"})

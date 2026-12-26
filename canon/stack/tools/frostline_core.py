@@ -3462,10 +3462,17 @@ def _next_down(h):
     return _down_cmd(h)
 
 
+TYPED_UP: list[str] = []   # what was typed after `frostline`, for an up that the core handed over (lifecycle._launch_args): argv says `_runtime up` there
+
+
 def _same_up_on_device(words=None, device: str | None = 'auto'):
-    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core)"""
+    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core).
+    Without WORDS it is what was typed; in words alone where the app was given arguments: one may be a password, which no answer repeats"""
     import shlex
-    return 'frostline ' + (f'--device {device} ' if device else '') + ' '.join(shlex.quote(x) for x in (sys.argv[1:] if words is None else ['up', *words]))
+    typed = (TYPED_UP or sys.argv[1:]) if words is None else ['up', *words]
+    if words is None and any(x.split('=', 1)[0] == '--app-arg' for x in (typed[:typed.index('--')] if '--' in typed else typed)):
+        return 'type the same line again' + (f' with --device {device}' if device else '')
+    return 'frostline ' + (f'--device {device} ' if device else '') + ' '.join(shlex.quote(x) for x in typed)
 
 
 def _proc_launch(pid):

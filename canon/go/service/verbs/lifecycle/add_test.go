@@ -501,7 +501,7 @@ func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
 		t.Fatalf("add: code %d, %v", reply.Code, o)
 	}
 	c, _ = folderCall(t, 4<<20)
-	filed, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
+	filed, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
 	if filed != nil || failed == nil || failed.Message != said || failed.Next != next {
 		t.Fatalf("up: %+v, %+v", filed, failed)
 	}
@@ -556,7 +556,7 @@ func TestAFullDiskIsToldWithWhatCanGo(t *testing.T) {
 			t.Errorf("%s: from another machine: asked %d, %v %s", name, asked, err, out)
 		}
 		c, _ = folderCall(t, 1<<20)
-		_, failed := handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
+		_, failed := handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
 		if failed == nil || failed.Text("why") != tc.why || failed.Next != tc.next || asked != tc.asked {
 			t.Errorf("%s: up: asked %d, %+v", name, asked, failed)
 		}
@@ -600,7 +600,7 @@ func TestAnAppGetsTheRoomOfOldRecords(t *testing.T) {
 		}
 		asked = 0
 		c, _ = folderCall(t, 1<<20)
-		filed, failed := h.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
+		filed, failed := h.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
 		if failed != nil || filed.Cleared != went || asked != 1 || len(held) != 0 {
 			t.Errorf("up (%v): %+v, %+v, asked %d, still held %v", first, filed, failed, asked, held)
 		}
@@ -652,7 +652,7 @@ func TestTheWordForAnAppsOwnLocalhostGoesWithIt(t *testing.T) {
 			spec.OwnLocalhost = &yes
 		}
 		c, _ := folderCall(t, 1)
-		if _, failed := add.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &spec, "/x/Probe.app", ""); failed != nil {
+		if _, failed := add.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &spec, "/x/Probe.app", "", ""); failed != nil {
 			t.Fatal(failed)
 		}
 		if len(warmed) != 3 || warmed[0].OwnLocalhost != own || warmed[1].OwnLocalhost != own || warmed[2].OwnLocalhost != own {

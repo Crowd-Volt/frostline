@@ -3,6 +3,7 @@
 package appstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -252,9 +253,11 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	if err != nil {
 		return nil, err
 	}
-	start := "frostline up PATH"
+	start := cmp.Or(p.Start, "frostline up ")
 	if p.Source != "" {
-		start = "frostline up " + lifecycle.ShellQuote(p.Source)
+		start += lifecycle.ShellQuote(p.Source)
+	} else {
+		start += "PATH"
 	}
 	if targetErr := s.checkTarget(st.app, info, p.Runtime, start); targetErr != nil {
 		return nil, targetErr
