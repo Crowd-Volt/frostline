@@ -16,8 +16,6 @@ type URLSession struct {
 	// Name is the app's name for a sentence ("the app" when the record has none), Run its run's record.
 	Name, Run string
 	BundleID  string
-	// Variant is the launch's variant, "+"-joined ("webkit" for Safari's own web view).
-	Variant string
 	// DeviceType is the id of the device profile the launch runs, from the host's session record (the variant's devicetype.<id>,
 	// else its device_type): never the run's result.json or frames, which the device can rewrite.
 	DeviceType string
@@ -25,6 +23,8 @@ type URLSession struct {
 	Schemes []string
 	// Lineage are the ids of the launches this one took the place of (a relaunch's restart, an earlier switch to Safari).
 	Lineage []string
+	// WebPages says that the launch has what WebKit needs to load a page: without it Safari opens and every page stays blank.
+	WebPages bool
 }
 
 // Presented is the display's last presentation: how many frames it has presented and when.

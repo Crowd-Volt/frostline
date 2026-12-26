@@ -19,7 +19,7 @@ Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
 ## Expo Go: no build
 
-Newer than release 0.2.0. It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
+New in release 0.3.0. It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
 
 ```sh
 npx create-expo-app@latest my-app && cd my-app     # no project yet: this makes one in the folder you are in

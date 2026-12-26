@@ -824,7 +824,6 @@
     "tests/test_l4t90_flow_pixel_deps.py": "78ef2607b366697d5c3224c86ef8eac7887a05887f715b499b20e6173bb910c9",
     "tests/test_l4t91_xct_runner_hosted.py": "f27ae23c690543ed538748fbd73acdf8ab36193c6e1286d1da5cf5c0804cdcb3",
     "tests/test_launch_failed_why.py": "aa0b37df01335971f167dd36497d27c366c361dca7d0b618c044d422b31ebfe3",
-    "tests/test_learned_clear.py": "7d11499b52b032bc3c4ab9c2532a315fc86db3a78ef7d777e0fca9884927a0c0",
     "tests/test_limit_hits.py": "0aec3de672d57329a816e988fda735372ccc7bdd36d8a729e75e5dc89485348a",
     "tests/test_look.py": "fc989c1ba2d3885ad817e8e58b1b5732071716b361a2fbfedb437ec7418b07dc",
     "tests/test_motion.py": "28295a6f46ef9cf91021692603b02f1c6a6da118cca479a33db46172ca059427",

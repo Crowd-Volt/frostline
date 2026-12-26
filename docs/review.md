@@ -57,8 +57,8 @@ page of the states that were added, removed or changed.
 
 ## Preview: opening a bundle in the page
 
-`frostline view` shows every device of your account in a browser, to watch and take over ([view.md](view.md)). It is newer
-than release 0.2.0 and is not in it. Opening a bundle in that page, flipping between its states and pressing **Take over from here** to
+`frostline view` shows every device of your account in a browser, to watch and take over ([view.md](view.md)). It is new
+in release 0.3.0. Opening a bundle in that page, flipping between its states and pressing **Take over from here** to
 get a live device at that exact state is not in a release yet.
 
 ![Review states, then take over a state on a live device](assets/review-takeover.gif)

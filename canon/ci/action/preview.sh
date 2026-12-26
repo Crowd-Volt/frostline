@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The preview action's run half (preview/action.yml): the app at the base commit, then at the pull request's head, each on a
 # device with its flow captured as a review bundle (review/capture.py and pack.py), then review/preview/diff.py over the two
-# bundles. Writes FL_OUT/page (index.html, assets/, diff.json, summary.md), FL_OUT/bundles/{base,head}, FL_OUT/timings.json,
+# bundles. Writes FL_OUT/page (index.html, assets/, diff.json, summary.md), FL_OUT/bundles/{base,head} (with FL_DEVICE_TYPES
+# {base,head}-TYPE for each), FL_OUT/timings.json,
 # and the step outputs verdict, page, bundles and sentence. Exits 0 when the diff was written, whatever it found: the
 # action's last step fails the job on a broken head flow, after the page is uploaded.
 #
@@ -14,6 +15,8 @@
 # default smoke flow: launch the app, let it settle, one state named launch.
 # FL_FORWARD names ports of servers on this runner that the app reaches while the device is up (forward.py); FL_BEFORE_FLOW is
 # a command run before each run of a flow, to put the app's backend back to one known state.
+# FL_DEVICE_TYPES names the devices (iphone-17, ipad-a16): each side's app runs its flow on each of them, one after the other, and the
+# page shows them beside each other. Default: one device, the kit's own default type.
 set -uo pipefail
 . "${BASH_SOURCE[0]%/*}/md.sh"
 HERE=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
@@ -49,6 +52,15 @@ read -r -a forward <<< "$(tr ',\n' '  ' <<< "${FL_FORWARD:-}")"
 for f in "${forward[@]}"; do
   [[ $f =~ ^[1-9][0-9]{0,4}$ ]] && (( f <= 65535 )) || fail "forward takes port numbers, like 3000 or 3000,4000: not $(md_text "$f")"
 done
+types=() slugs=()
+type_slug() { tr -cs 'a-z0-9\n' '-' <<< "${1,,}" | sed 's/^-*//; s/-*$//'; }
+while IFS= read -r one; do
+  one=$(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' <<< "$one")
+  [[ -n $one ]] || continue
+  [[ $one =~ ^[A-Za-z0-9][A-Za-z0-9\ ._\(\)-]{0,60}$ ]] || fail "device-types takes device types, like iphone-17 or iphone-17, ipad-a16: not $(md_text "$one")"
+  for seen in "${types[@]}"; do [[ $(type_slug "$seen") != "$(type_slug "$one")" ]] || fail "device-types names $one twice."; done
+  types+=("$one") slugs+=("$(type_slug "$one")")
+done <<< "$(tr ',' '\n' <<< "${FL_DEVICE_TYPES:-}")"
 mkdir -p "$FL_OUT" "$work"
 rm -rf -- "$FL_OUT/page" "$FL_OUT/bundles"
 mkdir -p "$FL_OUT/bundles"
@@ -72,6 +84,13 @@ bundle_id() {
   python3 -I -c 'import plistlib, sys
 with open(sys.argv[1] + "/Info.plist", "rb") as f:
     print(plistlib.load(f)["CFBundleIdentifier"])' "$1"
+}
+# the app's name as the home screen shows it, for the page's title; nothing when it has none
+app_title() {
+  python3 -I -c 'import plistlib, sys
+with open(sys.argv[1] + "/Info.plist", "rb") as f:
+    p = plistlib.load(f)
+print(" ".join(str(p.get("CFBundleDisplayName") or p.get("CFBundleName") or "").split())[:80])' "$1" 2> /dev/null || true
 }
 smoke_flow() {   # APP DEST
   local id
@@ -118,14 +137,17 @@ forward_down() {
 trap forward_down EXIT
 
 rn_shell=${FL_RN_SHELL:-}
+title=
 notes=()
+bundles=()
 broken() { python3 -I -c 'import json, sys; sys.exit(0 if (json.load(open(sys.argv[1]))).get("flow", {}).get("result") == "broken" else 1)' "$1/bundle.json"; }
 broke_line() {
   python3 -I -c 'import json, sys
 b = json.load(open(sys.argv[1])).get("flow", {}).get("broke_at") or {}
 print(("step %s %s: %s" % (b.get("step", "?"), b.get("cmd") or "", b.get("error") or ""))[:200])' "$1/bundle.json"
 }
-device=pv-$(printf '%s' "${RUNNER_NAME:-runner}-${GITHUB_JOB:-job}" | sha1sum | cut -c1-10)
+first_device=pv-$(printf '%s' "${RUNNER_NAME:-runner}-${GITHUB_JOB:-job}" | sha1sum | cut -c1-10)
+device=$first_device
 # The first launch on a new runner starts iOS without the shared cache: slower, and with several times the memory. When that first
 # launch is a large app, its flow runs out of time, and a 16 GiB runner then refuses the app's next launch, since the app is now
 # known to need that much (MEASURED 2026-12-22, a 34 MB JavaScript app: "takes about 11.9 GiB", refused in 3 of 4 jobs). So iOS's
@@ -155,8 +177,17 @@ warmed() {
     echo "::warning::the shared cache was not ready in 900 s; the launches below are slower without it"
   took[cache_wait]=$(since "$t")
 }
-side() {   # base|head: make the app, capture its flow, pack the bundle; prints nothing, sets bundle_<side>
-  local s=$1 app project flow rev t answer bid
+on_device() {   # INDEX of types: its own device and up's words for it, `on` for a sentence and `k`, which names its files and times
+  up_type=() on='' k=$s device=$first_device
+  (( ${#types[@]} )) || return 0
+  up_type=(--device-type "${types[$1]}")
+  (( $1 == 0 )) || device=$first_device-$1
+  (( ${#types[@]} > 1 )) || return 0
+  on=" on ${types[$1]}"
+  k=$s-$(type_slug "${types[$1]}")
+}
+side() {   # base|head: make the app, then capture its flow on each device and pack the bundles; prints nothing, adds to bundles_<side>
+  local s=$1 app project flow rev t answer
   t=$(now)
   if [[ $mode == rn ]]; then
     project=$([[ $s == base ]] && echo "$FL_BASE_PROJECT" || echo "$FL_HEAD_PROJECT")
@@ -175,6 +206,7 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
   fi
   app=${app%/}
   [[ -d $app && $app == *.app ]] || fail "The $s app must be a simulator .app folder: $app"
+  title=$(app_title "$app")   # the head's comes last
   frostline app add "$app" --name "preview-$s" --no-warm > "$work/add-$s.json" || fail "frostline app add refused the $s app ($app)."
   flow=$([[ $s == base ]] && echo "${FL_BASE_FLOW:-}" || echo "${FL_HEAD_FLOW:-}")
   if [[ -z $flow ]]; then
@@ -186,52 +218,76 @@ side() {   # base|head: make the app, capture its flow, pack the bundle; prints 
   # out during it (MEASURED 12-21: the base's first flow took 110 s and its 60 s wait for the first screen broke). The page
   # says when a side needed its second run.
   warmed
-  local try t2 rc refused
+  local i on k up_type
+  for (( i = 0; i < (${#types[@]} ? ${#types[@]} : 1); i++ )); do
+    on_device "$i"
+    run_flow
+  done
+  took[$s]=$(since "$t")
+}
+run_flow() {   # one side on one device: side()'s words, and on_device()'s
+  local try t2 rc refused bid
   for try in 1 2; do
     if [[ -n ${FL_BEFORE_FLOW:-} ]]; then
       t2=$(now)
-      FL_SIDE=$s bash -eo pipefail -c "$FL_BEFORE_FLOW" || fail "before-flow failed before the $s flow (its output is above)."
-      took[before_$s]=$(since "$t2")
+      FL_SIDE=$s FL_DEVICE_TYPE=${up_type[1]:-} bash -eo pipefail -c "$FL_BEFORE_FLOW" || fail "before-flow failed before the $s flow$on (its output is above)."
+      took[before_$k]=$(since "$t2")
     fi
     t2=$(now)
-    if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" > "$work/up-$s.json"; then
-      refused=$(grep -o '"message":"[^"]*"' "$work/up-$s.json" | head -1 | cut -d'"' -f4)
-      (( try == 2 )) || fail "frostline up for the $s app failed: $refused"
+    # one clock on every picture (9:41, full bars): a time that differs between before and after is no change of the app
+    if ! FROSTLINE_DEVICE=$device frostline up "preview-$s" --status-bar-941 "${up_type[@]}" > "$work/up-$k.json"; then
+      refused=$(grep -o '"message":"[^"]*"' "$work/up-$k.json" | head -1 | cut -d'"' -f4)
+      (( try == 2 )) || fail "frostline up for the $s app$on failed: $refused"
       # the first run's bundle is still there: its page shows the step that broke
-      notes+=(--note "The $s app did not start a second time ($refused): what follows is its first run.")
-      echo "::warning::the $s app did not start a second time: $refused"
+      notes+=(--note "The $s app did not start a second time$on ($refused): what follows is its first run.")
+      echo "::warning::the $s app did not start a second time$on: $refused"
       try=1
       break
     fi
-    took[up_$s]=$(since "$t2")
+    took[up_$k]=$(since "$t2")
     forward_up
     t2=$(now)
-    rm -rf -- "$work/capture-$s"
+    rm -rf -- "$work/capture-$k"
     # no clips: the page shows states, and a take costs memory on a small runner
-    FROSTLINE_DEVICE=$device python3 -I "$ROOT/review/capture.py" "$flow" --out "$work/capture-$s" --no-record
+    FROSTLINE_DEVICE=$device python3 -I "$ROOT/review/capture.py" "$flow" --out "$work/capture-$k" --no-record
     rc=$?
-    took[flow_$s]=$(since "$t2")
-    bid=$(python3 -I "$ROOT/review/pack.py" "$work/capture-$s" --into "$work/store" --app-name "preview-$s" \
+    took[flow_$k]=$(since "$t2")
+    bid=$(python3 -I "$ROOT/review/pack.py" "$work/capture-$k" --into "$work/store" --app-name "preview-$s" \
         --revision "${rev:-unknown}" --repo "${GITHUB_REPOSITORY:-}" --label "$s" --host "github-${RUNNER_ARCH:-}" --app "$app") ||
-      fail "review/pack.py could not make the $s bundle (its error is above; the flow needs a takeScreenshot step)."
+      fail "review/pack.py could not make the $s bundle$on (its error is above; the flow needs a takeScreenshot step)."
     if [[ -n $forward_pid ]] && ! kill -0 "$forward_pid" 2> /dev/null; then
-      notes+=(--note "The app lost this runner's servers during the $s flow: $(tail -1 "$work/forward.log" | cut -c1-200).")
-      echo "::warning::the app lost this runner's servers during the $s flow: $(tail -1 "$work/forward.log" | cut -c1-200)"
+      notes+=(--note "The app lost this runner's servers during the $s flow$on: $(tail -1 "$work/forward.log" | cut -c1-200).")
+      echo "::warning::the app lost this runner's servers during the $s flow$on: $(tail -1 "$work/forward.log" | cut -c1-200)"
     fi
     forward_down
     FROSTLINE_DEVICE=$device frostline down --wait > /dev/null || true
     broken "$work/store/$bid" || break
     if (( try == 1 )); then
-      notes+=(--note "The $s flow broke on its first run ($(broke_line "$work/store/$bid")) and was run once more.")
-      echo "::warning::the $s flow broke on its first run ($(broke_line "$work/store/$bid" | tr '\r\n' '  ')); running it once more"
+      notes+=(--note "The $s flow broke on its first run$on ($(broke_line "$work/store/$bid")) and was run once more.")
+      echo "::warning::the $s flow broke on its first run$on ($(broke_line "$work/store/$bid" | tr '\r\n' '  ')); running it once more"
     fi
   done
-  cp -a -- "$work/store/$bid" "$FL_OUT/bundles/$s"
-  printf -v "bundle_$s" '%s' "$FL_OUT/bundles/$s"
-  printf -v "rc_$s" '%s' "$rc"
-  took[tries_$s]=$try
-  took[$s]=$(since "$t")
+  cp -a -- "$work/store/$bid" "$FL_OUT/bundles/$k"
+  bundles+=("--$s" "$FL_OUT/bundles/$k")   # diff.py pairs the first --base with the first --head
+  took[tries_$k]=$try
 }
+
+# a device this kit does not have is said now, not after the app was made and iOS started; a kit whose list cannot be read says it at `up`
+if (( ${#types[@]} )); then
+  unknown=$(frostline device types --json 2> /dev/null | python3 -I -c 'import json, re, sys
+key = lambda t: re.sub("[^a-z0-9]+", "", str(t).lower())
+try:
+    rows = json.loads(sys.stdin.read())["types"]
+    known = {key(n) for r in rows for n in (r["id"], r["name"], *(r.get("covers") or []))}
+    ids = [r["id"] for r in rows if not r.get("requires_runtime")]
+except (ValueError, KeyError, TypeError):
+    sys.exit()
+for t in sys.argv[1:]:
+    if key(t) not in known:
+        print("this kit has no device %s. It has: %s" % (t, ", ".join(ids)))
+        break' "${types[@]}")
+  [[ -z $unknown ]] || fail "device-types: $unknown"
+fi
 
 warm
 side base
@@ -240,26 +296,30 @@ side head
 t=$(now)
 ignore=()
 while IFS= read -r re; do [[ -z $re ]] || ignore+=(--ignore "$re"); done <<< "${FL_IGNORE:-}"
-answer=$(python3 -I "$ROOT/review/preview/diff.py" --base "$bundle_base" --head "$bundle_head" --out "$FL_OUT/page" \
-  "${ignore[@]}" "${notes[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}") || fail "review/preview/diff.py could not compare the two bundles."
+answer=$(python3 -I "$ROOT/review/preview/diff.py" "${bundles[@]}" --out "$FL_OUT/page" \
+  "${ignore[@]}" "${notes[@]}" --pr-url "${FL_PR_URL:-}" --run-url "${FL_RUN_URL:-}" --repo-url "${FL_REPO_URL:-}" "--title=$title") || fail "review/preview/diff.py could not compare the two bundles."
 took[diff]=$(since "$t")
 read_answer() { python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read())[sys.argv[1]])' "$1" <<< "$answer"; }
 
 {
   printf '{"install_s": %s, "preview_s": %s' "$install_s" "$(since "$started")"
-  for k in "${!took[@]}"; do printf ', "%s_s": %s' "$k" "${took[$k]}"; done
+  for name in "${!took[@]}"; do printf ', "%s_s": %s' "$name" "${took[$name]}"; done
   printf '}\n'
 } > "$FL_OUT/timings.json"
 python3 -I -c 'import json, sys
 t = json.load(open(sys.argv[1]))
+on = sys.argv[2:]   # with several devices, each one its own rows
+each = lambda side, what: [("%s: %s, %s" % (side.capitalize(), what, d), "%s_%s-%s_s" % (what, side, d)) for d in on]
 rows = [("Install", "install_s"), ("First launch on the runner", "warm_s"), ("Waiting for the shared cache", "cache_wait_s"), ("Base: rn push", "rn_push_base_s"), ("Base: up", "up_base_s"), ("Base: flow", "flow_base_s"),
+        *[r for pair in zip(each("base", "up"), each("base", "flow")) for r in pair],
         ("Base, all", "base_s"), ("Head: rn push", "rn_push_head_s"), ("Head: up", "up_head_s"), ("Head: flow", "flow_head_s"),
+        *[r for pair in zip(each("head", "up"), each("head", "flow")) for r in pair],
         ("Head, all", "head_s"), ("Diff", "diff_s")]
 print("\n<details><summary>Timings</summary>\n\n| Phase | Seconds |\n| --- | --- |")
 for name, k in rows:
     if t.get(k) is not None:
         print("| %s | %s |" % (name, t[k]))
-print("\n</details>")' "$FL_OUT/timings.json" >> "$FL_OUT/page/summary.md"
+print("\n</details>")' "$FL_OUT/timings.json" "${slugs[@]}" >> "$FL_OUT/page/summary.md"
 cat "$FL_OUT/timings.json"
 
 out verdict "$(read_answer verdict)"

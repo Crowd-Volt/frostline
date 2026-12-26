@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -15,11 +16,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+import frostline_errors as ERR
 import frostline_guard as GUARD
 import frostline_labels as LBL
 import frostline_runs as FRU
 import frostline_sessions as SS
 import frostline_stats as ST
+from frostline_appstage import content_signature, launch_tree
 
 from . import up_plan as plan
 from .host import Host
@@ -223,7 +226,11 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     running = host._holder(host.DEVICE, session)["app"]
     target = a.target
     path = host._resolve_caller_app(a, target) if target else None
-    requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
+    requested = (
+        (host.H.app_info(launch_tree(path) or path) or {}).get("bundle_id")
+        if path
+        else None
+    )
     if requested:
         same_app = requested == app.get("bundle_id")
     else:
@@ -377,11 +384,13 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
         )
     ):
         hit = host._resolve_caller_app(a, a.target)
-        if hit and host.H.recipe_allowed(host.CFG, hit):
+        if hit and host.H.recipe_allowed(host.CFG, hit) and _names_the_app(hit, host):
             recipe_app = hit
             given, replayed = host.H.up_recipe(
                 a, host.H.launch_settings(hit, host.CFG).get("recipe")
             )
+    if not getattr(a, "standby", False):  # a spare phone's words are our own
+        host.variant_refused(a.variant, a.target if replayed.get("variant") else None)
     plan.apply_defaults(a)  # after the recipe: caller > recipe > default
     readiness = plan.readiness(a.timeout, getattr(a, "ui_timeout", None))
     budget = readiness.seconds
@@ -410,7 +419,7 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
                 cannot[0],
                 why="session-limit",
                 minutes_max=host.CU.session_limit(host.CANON)["max"],
-                next=f"frostline up {target} --minutes {cannot[1]:d}",
+                next=f"frostline up {ERR.shell_word(target)} --minutes {cannot[1]:d}",
             )
     if not getattr(a, "standby", False) and host.DEVICE not in (
         host.BG_DEVICE,
@@ -546,7 +555,8 @@ def reserve_launch(
         nxt = host._next_down(h)
         if not host.DEVICE:
             nxt = host.busy_next()
-        app = host.H.app_info(a.app) if getattr(a, "app", None) else None
+        filed = _filed(a)
+        app = host.H.app_info(filed) if filed else None
         up_now = (s.get("app") or {}).get("bundle_id")
         if _wants_log_lines(a, s) and app and app["bundle_id"] == up_now:
             where = f" on device {host.DEVICE}" if host.DEVICE else ""
@@ -710,6 +720,55 @@ def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> 
     return ts_n
 
 
+def _filed(a: argparse.Namespace) -> Path | None:
+    """the folder of the launch's app, for what is read of it before the copy (None: it names none, or its build is gone)"""
+    app = getattr(a, "app", None)
+    return launch_tree(app) if app else None
+
+
+def _names_the_app(path: str, host: Host) -> bool:
+    """whether the app filed at PATH is still the one that this launch starts by its copy: options saved for another are not its own"""
+    if not host.H.OWN_COPY:
+        return True
+    own = launch_tree(path)
+    ids = [(host.H.app_info(p) or {}).get("bundle_id") for p in (path, own) if p]
+    return len(ids) == 2 and ids[0] == ids[1]
+
+
+def _refuse_no_app(a: argparse.Namespace, host: Host) -> None:
+    """refuse a launch whose app is not there; one whose build is gone (None) is refused by its copy, which names what is"""
+    filed = _filed(a)
+    if filed is None or filed.is_dir():
+        return
+    why = host.unreadable_why(a.app)  # lab 3 v50: a permission problem is not "no app"
+    if why:
+        raise host.Fail("usage", why)
+    raise host.Fail(
+        "usage",
+        f"no app at {a.app}",
+        next="frostline app list   (or: frostline app add PATH.app)",
+    )
+
+
+def app_record(
+    host: Host, filed: str, d: Path, digest: str, rc: dict[str, Any]
+) -> dict[str, Any]:
+    """What a session's record says of the app filed at FILED, from the launch's copy of it: another build may lie there by now"""
+    shown = host.H.app_info(Path(d) / "expanded" / rc["app_name"]) or {}
+    return {
+        "display": shown.get("display"),
+        "source": str(Path(filed).resolve()),
+        "dir": str(d),
+        "receipt_sha256": digest,
+        "signature": content_signature(rc),
+        "bundle_id": rc["bundle_id"],
+        "executable": rc["executable"],
+        "app_name": rc["app_name"],
+        "version": rc.get("version"),
+        "embedded_js_bundle": rc["embedded_js_bundle"],
+    }
+
+
 def stage_launch(
     a: argparse.Namespace,
     host: Host,
@@ -787,8 +846,9 @@ def stage_launch(
             "token": f"timescale.{ts_n:d}",
             "clocks": "device time = epoch + (host - epoch) / N",
         }
-        if getattr(a, "app", None) and Path(a.app).is_dir():
-            reads = host.direct_timer_reads(a.app)
+        filed = _filed(a)
+        if filed and filed.is_dir():
+            reads = host.direct_timer_reads(filed)
             s["time_scale"]["direct_timer_reads"] = reads
             if reads:
                 print(
@@ -813,21 +873,8 @@ def stage_launch(
         s["readahead_trace_stop"] = (
             trace_stop  # lab 4 L4-0081: the supervisor creates it at first UI
         )
-    if (
-        getattr(a, "app", None)
-        and not getattr(a, "xct", None)
-        and not Path(a.app).is_dir()
-    ):
-        why = host.unreadable_why(
-            a.app
-        )  # lab 3 v50: a permission problem is not "no app"
-        if why:
-            raise host.Fail("usage", why)
-        raise host.Fail(
-            "usage",
-            f"no app at {a.app}",
-            next="frostline app list   (or: frostline app add PATH.app)",
-        )
+    if not getattr(a, "xct", None):
+        _refuse_no_app(a, host)
     if getattr(
         a, "xct", None
     ):  # canon4.9 H11: frostline test (an XCTest host / test root input, its run config)
@@ -842,6 +889,10 @@ def stage_launch(
             "version": None,
             "embedded_js_bundle": False,
         }
+        if x.get(
+            "under_test"
+        ):  # a UI test: the app above is its runner, this one the app it tests
+            s["app"]["under_test"] = x["under_test"]
         s["xct"] = x["config"]
         if (
             x["mode"] == "hosted"
@@ -856,17 +907,7 @@ def stage_launch(
             d, digest, rc = host.stage_app(a.app, staging=run / "overlay-app")
         else:
             d, digest, rc = host.stage_app(a.app)
-        s["app"] = {
-            "display": (host.H.app_info(a.app) or {}).get("display"),
-            "source": str(Path(a.app).resolve()),
-            "dir": str(d),
-            "receipt_sha256": digest,
-            "bundle_id": rc["bundle_id"],
-            "executable": rc["executable"],
-            "app_name": rc["app_name"],
-            "version": rc.get("version"),
-            "embedded_js_bundle": rc["embedded_js_bundle"],
-        }
+        s["app"] = app_record(host, a.app, d, digest, rc)
         host.metal_refused(d, a.variant, getattr(a, "target", None) or a.app)
         try:  # lab 4 L4-0140 (§4c step 6): each `up` of a new build used to leave its staged copy and LaunchServices store forever
             if overlay_expected is None:
@@ -958,22 +999,16 @@ def stage_launch(
             "clear_state": True,
             "why": "this launch keeps no app data (ephemeral)",
         }
-    # canon4.27 r1: --clear-state is a fresh device for this app, so it also forgets what frostline learned about the app's services
-    # (canon4.19 goal 4). MEASURED main lab: one TapLedger exit at c425r4b-sb10 (not a services fault) left it learned "on" for every
-    # later scoreboard; with the services its HID keys dropped under load (the kbd job: "Keyboard queue task timeout") and its Photos
-    # authorization (genuine tccd) let PhotoLibraryServices abort the app (nil CoreData model): core failed first try in 9 of 9 runs.
+    # --clear-state is a fresh device for this app, so it also forgets the WebGL it taught (DESIGN-webgl-06)
     if (
         getattr(a, "clear_state", False)
         and s.get("app")
         and not getattr(a, "xct", None)
         and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
         and os.environ.get("FROSTLINE_LEARNED_CLEAR", "1") != "0"
+        and host._webgl_forget_learned(s["app"].get("bundle_id") or "")
     ):
-        gone = host._learned_forget(s["app"].get("bundle_id") or "")
-        if gone:
-            s["services_learned_cleared"] = gone.get("state")
-        if host._webgl_forget_learned(s["app"].get("bundle_id") or ""):
-            s["webgl_learned_cleared"] = True  # the WebGL it taught (DESIGN-webgl-06)
+        s["webgl_learned_cleared"] = True
     want = cpu_want(a, host)
     slots = getattr(a, "slots", None) or int(
         os.environ.get("FROSTLINE_DEVICE_SLOTS", "0") or 0
@@ -1069,7 +1104,6 @@ def start_supervisor(
     bg_stopped = reservation.bg_stopped
     log = open(run / "supervisor.log", "ab")
     env = dict(os.environ, FROSTLINE_LOCK_FD=str(lock_fd), OS_ACTIVITY_MODE="disable")
-    env.pop("FROSTLINE_SERVICES_LEARNED", None)
     env.pop("FROSTLINE_WEBGL_SAVED", None)
     env.pop("FROSTLINE_APP_DATA_STORE", None)
     env.pop("FROSTLINE_LAUNCH_SECRETS", None)
@@ -1090,21 +1124,6 @@ def start_supervisor(
             env["FROSTLINE_GEO_CACHE_DIR"] = str(appdata.geo_cache(store))
     if store:  # canon4.25 goal 1: run.sh saves to it, launch.py hands it to the runner
         env["FROSTLINE_APP_DATA_STORE"] = store
-    lr = (
-        host._learned_all().get((s.get("app") or {}).get("bundle_id") or "")
-        if host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
-        else None
-    )
-    if lr and lr.get("state") in (
-        "pending",
-        "on",
-    ):  # canon4.19 goal 4: launch.py turns the services on (unless a token decides)
-        env["FROSTLINE_SERVICES_LEARNED"] = "{} ({})".format(
-            lr["state"],
-            lr.get("why") or "",
-        )
-        s["services_learned"] = lr["state"]
-        host.write_session(s, fields=("services_learned",))
     said = {"webgl", "nowebgl"} & set((getattr(a, "variant", None) or "").split("+"))
     if (  # webgl lane: the app's saved setting applies unless the caller's own variant names one (the core saves that)
         (not said or "variant" in intent.replayed)
@@ -1197,12 +1216,22 @@ def start_supervisor(
     if host_fd is not None:
         os.close(host_fd)  # L4-0097: and its shared hold on the solo LAUNCH.lock
     a._locks.clear()
-    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_pid"] = proc.pid
     s["supervisor_ino"] = SS.pidfs_inode(
         proc.pid
     )  # an unreaped child keeps its pid: no other task can hold it yet
-    GUARD.return_channel(channel, proc.pid, s["supervisor_ino"])
+    try:
+        GUARD.return_channel(channel, proc.pid, s["supervisor_ino"])
+    except OSError:
+        # The core this step runs for has stopped (a warm pool's refill outlives it): no record names this supervisor and no core
+        # reaches it, yet it would hold LAUNCH.lock, and the device's next up would be refused as busy or wait on its phone.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(
+                proc.pid, signal.SIGKILL
+            )  # its own session (above); unreaped, so the id is still its own
+        proc.wait()
+        raise
+    a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_t"] = time.time()
     host.write_session(
         s,
@@ -1374,11 +1403,7 @@ def finish_launch(
         if s.get(
             "loader_next"
         ):  # tooling r8: the loader said why; say what to do about it
-            out.update(
-                why="loader",
-                loader=s.get("loader_line"),
-                next=s["loader_next"] + "; then frostline down",
-            )
+            out.update(host.ERR.loader_says(s))
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
         # its state (session_state) because the kept session still answers logs, screenshot and doctor.
         out.update(

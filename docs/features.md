@@ -50,6 +50,9 @@ frostline up MyApp --dev
 frostline relaunch --app ./MyApp.app
 ```
 
+`up` never swaps the app on a device that is up. When that device runs an older build than the one you just made, the answer says so and
+names the command that starts the new one.
+
 **Choose the device.** iPhone 17 is the default. There is no iPad.
 
 ```sh
@@ -57,8 +60,8 @@ frostline device types
 frostline up MyApp --device-type iphone-17-pro-max
 ```
 
-Limit in release 0.2.0: on any type but the default, saving a picture (`look --out`) fails, and on the larger ones a tap right of
-x 402 or below y 874 is refused. Newer versions do both.
+In release 0.2.0 only the default type could save a picture (`look --out`), and the larger ones refused a tap right of x 402 or
+below y 874. Release 0.3.0 does both.
 
 **Set the language, time zone and status bar at launch.** Useful for screenshots that must look the same every time.
 
@@ -273,7 +276,8 @@ frostline --device two up MyApp
 
 A snapshot does not go over data that is already there: run `frostline state clear MyApp` first.
 
-**Fork a running device.** The new device starts with the app data of the first one, as it is now.
+**Fork a running device.** The new device starts with the app data of the first one, as it is now, and with the same build of the
+app, whatever was added under its name since.
 
 ```sh
 frostline fork two
@@ -287,6 +291,11 @@ them: Frostline replays the steps up to it. `test flow` prints the run's id.
 ```sh
 frostline up --state RUN:Compose
 ```
+
+If you built and added the app again since the run, the new build starts, and the answer says that it is not the build of the run.
+If another app has the same folder name by now, the run's own app starts, and the answer says that too.
+A phone started with `--dev` that still runs an older build gets the new one when the flow begins with `launchApp`. Any other phone stays as
+it is, and the answer names the command that starts the new build.
 
 Limits: a snapshot holds the app's data and keychain items, so treat it like a password. `state save` refuses a device that got
 photos from `device media add`.
