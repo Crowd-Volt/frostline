@@ -2317,6 +2317,7 @@ Arguments
 Flags
   --to localhost:P  the target on this machine's loopback (default: localhost:PORT)
   --end             end the forward of PORT
+  --localhost       the running app reaches it at its own localhost:PORT too
 ```
 
 #### `frostline net probe`

@@ -113,9 +113,9 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/devicehub.go":                1482, // the hidden `frostline _device-hub`: its usage refusals (root, a restricted origin, no config folder) and the front's call path handed to cli/devicehub; -9: the box's facts filled in by devicehub.ForThisBox
 	"cmd/frostline/extension_darwin.go":         83,
 	"cmd/frostline/extension_linux.go":          4463,
-	"cmd/frostline/forward_context.go":          11563, // +236: the hidden forward daemon refuses a restricted caller, as `net forward` does
+	"cmd/frostline/forward_context.go":          10522, // -1041: `net forward` on the box itself, and both of a forward's processes are cli/lforward's
 	"cmd/frostline/keeper.go":                   1072,
-	"cmd/frostline/main.go":                     21758, // +629: a recording's receipt (cli/callerio.Receipt) wired to the call's events and its next step into the three refusals; +120: `frostline appium` routed to cli/appium beside agent-device; -7: version answers JSON only when asked (argparse Options.AskedJSON), a comment shortened; +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser; +123: the hidden `frostline _device-hub` routed to cli/devicehub beside agent-device; +102: `frostline view` routed to cli/view beside agent-device
+	"cmd/frostline/main.go":                     21670, // -88: `net forward` on the box is forward_context.go's, no refusal here; +629: a recording's receipt (cli/callerio.Receipt) wired to the call's events and its next step into the three refusals; +120: `frostline appium` routed to cli/appium beside agent-device; -7: version answers JSON only when asked (argparse Options.AskedJSON), a comment shortened; +51: the pinned-token flag on the core call; +125: `frostline agent-device` routed to cli/agentdevice beside compare; +163: `help` refuses an option it does not take, before any help route (canary r24); +756: `look --compare` wired to cli/lookcompare (its looks are this front's own calls); -66: the --secret-arg warning call removed (the value is on no command line); -48: a mistyped verb through a context goes to the parser; +123: the hidden `frostline _device-hub` routed to cli/devicehub beside agent-device; +102: `frostline view` routed to cli/view beside agent-device
 	"cmd/frostline/mcp.go":                      10732, // -1: `mcp install` on the box writes its own agents' `frostline mcp` entry (mcpinstall.OnBox)
 	"cmd/frostline/mcp_remote.go":               2821,  // +180: a connected box's ssh master ends with the agent's session
 	"cmd/frostline/mcpbroker_linux.go":          568,   // +38: the caller's origin wired into the unit host, so `_team-enroll` tells the core who asks
@@ -125,7 +125,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/refusals.go":                 845,
 	"cmd/frostline/remote.go":                   18450, // +169: connect and _connect behind the same refusals as login, and context rm revokes a connected token; +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
 	"cmd/frostline/rn.go":                       3298,
-	"cmd/frostline/rn_linux.go":                 637,
+	"cmd/frostline/rn_linux.go":                 685, // +48: the box's front, for which a test can put another
 	"cmd/frostline/rn_other.go":                 325,
 	"cmd/frostline/routes.go":                   8711,
 	"cmd/frostline/screenshot.go":               3403,
@@ -164,7 +164,7 @@ var cmdLongLines = map[string]int{
 	"cmd/frostline-core/tap_linux.go":          5,
 	"cmd/frostline-core/tap_other.go":          1,
 	"cmd/frostline/device.go":                  1,
-	"cmd/frostline/forward_context.go":         4,
+	"cmd/frostline/forward_context.go":         2,
 	"cmd/frostline/main.go":                    7,
 	"cmd/frostline/mcp.go":                     1,
 	"cmd/frostline/remote.go":                  2,

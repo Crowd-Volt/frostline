@@ -5987,7 +5987,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "==SUPPRESS==",
+     "help": "the running app reaches it at its own localhost:PORT too",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -6026,6 +6026,7 @@
     "doc": "Carries a development server or backend on YOUR machine to the device. It runs where your agent runs, not in a script: call the MCP tool net({action: \"forward\", port: 8081}).",
     "keywords": "tunnel port localhost backend forward start end",
     "args": {"port": "integer", "to?": "string", "end?": "boolean"},
+    "cli_only_flags": {"--localhost": "a script starts no forward, and the net tool takes the port, to and end"},
     "reply": "FrostlineResult",
     "custom": "machine",
     "tool": "net",
