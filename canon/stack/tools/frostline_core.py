@@ -13446,7 +13446,7 @@ def _flow_step(s, st, out_dir, state):
     if cmd == 'launchApp':
         was_background = state.pop('background', False)   # a cold launch or a relaunch is in the foreground
         cur = read_session()
-        if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
+        if not cur or cur.get('state') in ('ended', 'failed') or _free_standby(cur) or not supervisor_alive(cur):   # a free standby: nobody's
             if IN_RUN:
                 raise StepFailed('launchApp: a code-mode run does not start a session that would outlive it; '
                                  'start one first with frostline up')
@@ -14288,7 +14288,7 @@ def flow_launch_options(session, variant, clock):
 def flow_selection(a):
     """Resolve only explicit inputs; bundle IDs in YAML are assertions, not a registry."""
     cur = read_session() or {}
-    live = bool(cur and cur.get('state') not in ('ended', 'failed') and supervisor_alive(cur))
+    live = bool(cur and cur.get('state') not in ('ended', 'failed') and not _free_standby(cur) and supervisor_alive(cur))
     app = getattr(a, 'app', None)
     selected = None
     if app:
@@ -14355,7 +14355,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                 raise Fail('unsupported', 'nested flow appId conflicts with the selected flow')
             if st['cmd'] == 'launchApp' and selected is None and not a.dry_run:   # a dry run checks the file only (ci-proof-01 F7)
                 cur = read_session() or {}
-                if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
+                if not cur or cur.get('state') in ('ended', 'failed') or _free_standby(cur) or not supervisor_alive(cur):
                     raise Fail('usage', 'YAML cold launch requires --app NAME or PATH; appId alone does not select an installed app',
                                next=ERR.Step('app', 'list', hint="run the flow again with --app and one of these names (over MCP: the flow tool's app argument)"))
             if st['cmd'] in ('launchApp', 'stopApp') and st.get('flow_app_id') != header.get('appId'):

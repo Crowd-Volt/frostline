@@ -283,10 +283,17 @@ func nothingToRelease(session map[string]any, runtimeStopped *bool) map[string]a
 		"cleanup_verified": true, "shared_cache_identity": "none: the launch was stopped before it named a prefix"}
 }
 
-// noView says whether the launch never reached its first screen, its record never took an app run and its runner recorded no
-// view (frostline_shutdown._no_view).
+// runReceipt is the kind of the receipt that a launch's runner saves (runtime/app-runner/run.py).
+const runReceipt = "linux-app-launch-diagnostic"
+
+// noView says whether the launch never reached its first screen and its runner recorded no view (frostline_shutdown._no_view). The record
+// of a phone that is kept ready names its run from the start: then the receipt that this run saves before it builds a view says so, and
+// nothing else does, a missing one neither.
 func noView(state string, session map[string]any, appRun string) bool {
-	if reachedReady(session) || truthy(session["app_run"]) {
+	recorded := session["app_run"]
+	named, _ := recorded.(string)
+	isNamed := truthy(recorded)
+	if reachedReady(session) || isNamed && (appRun == "" || filepath.Clean(named) != filepath.Clean(appRun)) {
 		return false
 	}
 	if appRun == "" {
@@ -303,7 +310,7 @@ func noView(state string, session map[string]any, appRun string) bool {
 		}
 	}
 	if written == "" {
-		return true
+		return !isNamed
 	}
 	receipt, err := tdReceipt(written)
 	if err != nil {
@@ -311,6 +318,11 @@ func noView(state string, session map[string]any, appRun string) bool {
 	}
 	_, view := receipt["resource_view"]
 	_, cache := receipt["view_cache"]
+	if isNamed {
+		_, stable := receipt["stable_simulator_root"]
+		_, steps := receipt["steps"].([]any)
+		return tdIs(receipt["kind"], runReceipt) && steps && !view && !cache && !stable
+	}
 	return !view || !cache
 }
 
@@ -704,12 +716,23 @@ func stableIdentity(state, views, viewRoot string, rows []mountRow, receipt, sta
 	}
 	// canon4.37.7.1: the runner records the mount as its own mount namespace numbers it; the same mount has another id here.
 	// It is identified by what it shows (root) and where (target); its id is reported, not compared.
-	if len(matches) != 1 || matches[0].Root != sourceRoot || matches[0].Target != target {
+	if len(matches) != 1 || !showsView(matches[0].Root, sourceRoot, generation) || matches[0].Target != target {
 		return "", nil, refused("current mount differs from receipt")
 	}
 	return "", map[string]any{"path": target, "generation": generation, "mount_id": matches[0].ID, "source": source,
 		"retention_policy": "runner retains stable simulator root across launches",
 		"ownership":        "shared; receipt proves use, not an exclusive lease"}, nil
+}
+
+// showsView says whether a mount's root is the view sourceRoot (.../views/GENERATION/runtime-resources). A view that did not pass its
+// check is renamed under its mounts (view_cache.py): the same folder stands there as .revoked-GENERATION-TIME from then on.
+func showsView(root, sourceRoot, generation string) bool {
+	if root == sourceRoot {
+		return true
+	}
+	views, inside := filepath.Dir(filepath.Dir(sourceRoot)), filepath.Base(sourceRoot)
+	stamp, revoked := strings.CutPrefix(filepath.Base(filepath.Dir(root)), ".revoked-"+generation+"-")
+	return revoked && isDigits(stamp) && root == filepath.Join(views, filepath.Base(filepath.Dir(root)), inside)
 }
 
 // verifyApplied is frostline_overlay.verify_applied: the receipt's applied artifacts are exactly the ones requested.

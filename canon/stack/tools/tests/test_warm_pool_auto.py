@@ -666,6 +666,41 @@ class PoolUp(unittest.TestCase):
         self.assertEqual(out["warm"]["path"], "warm")
         self.assertEqual(self.box.stops, [])
 
+    def beside_an_up_that_waits(self, flow: SimpleNamespace) -> Record | None:
+        """the launch FLOW comes while somebody's `up` waits for the standby to boot; -> what that `up` got"""
+        s = self.box.standby(self.ns, state="launching")
+        waits, booted = threading.Event(), threading.Event()
+        got: list[Record | None] = []
+
+        def wait(sb: Record, deadline: float) -> Record:
+            self.assertEqual(threading.current_thread(), up, "the flow waited too")
+            waits.set()
+            self.assertTrue(booted.wait(20))
+            self.box.put(dict(s, state="standby"))
+            return self.box.read() or {}
+
+        self.ns["_pool_wait_standby"] = wait
+        up = threading.Thread(target=lambda: got.append(self.ns["_pool_up"](up_args())))
+        up.start()
+        self.assertTrue(waits.wait(20))
+        try:
+            self.assertIsNone(self.ns["_pool_up"](flow))
+        finally:
+            booted.set()
+            up.join(20)
+        return got[0]
+
+    def test_a_flow_never_takes_the_standby_that_an_up_waits_for(self) -> None:
+        """whether it could take the standby or would end it, it does neither, and the up gets the phone it waited for"""
+        for options in ({}, {"appearance": "dark"}):  # the standby fits it; it does not
+            with self.subTest(options=options):
+                self.box.claims.clear()
+                flow = up_args(target="Settings", **options)
+                got = self.beside_an_up_that_waits(flow)
+                self.assertIn("another up on this device waits", flow._warm["why"])
+                self.assertEqual((self.box.stops, len(self.box.claims)), ([], 1))
+                self.assertEqual((got or {}).get("warm", {}).get("path"), "warm")
+
     def test_booting_standby_that_fails_is_discarded(self) -> None:
         s = self.box.standby(self.ns, state="booting")
         self.ns["_pool_wait_standby"] = lambda sb, deadline: dict(s, state="booting")

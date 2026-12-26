@@ -130,6 +130,26 @@ class PublicSelection(unittest.TestCase):
                 self.run_flow('--app', 'Example')
         self.up.assert_not_called()
 
+    def test_a_phone_kept_ready_is_nobodys_and_one_that_starts_is_in_use(self) -> None:
+        """a plain `down` leaves a spare phone of the last app on the device: a flow for another app starts beside it as on an empty one"""
+        spare = {**self.session, 'standby': {'pool': True}, 'app': {'bundle_id': 'test.last', 'source': '/apps/Last.app'}}
+        for state in ('launching', 'standby'):
+            with self.subTest(spare=state), patch.object(F, 'read_session', return_value={**spare, 'state': state}), \
+                    patch.object(F, 'supervisor_alive', return_value=True):
+                self.up.reset_mock()
+                self.assertTrue(self.run_flow('--app', 'Example')['ok'])
+                self.up.assert_called_once()
+                self.relaunch.assert_not_called()
+                self.flow.write_text('appId: test.last\n---\n- launchApp\n')
+                with self.assertRaisesRegex(F.Fail, 'requires --app NAME or PATH'):   # nor does the last app run for a flow that names none: said before a step
+                    self.run_flow()
+                self.flow.write_text('appId: test.example\n---\n- launchApp\n')
+        for state, claim in (('launching', {}), ('launching', {'claimed_at': 1.0}), ('ready', {'claimed_at': 1.0})):
+            taken = {**spare, 'state': state, 'standby': {'pool': True, **claim} if claim else None}
+            with self.subTest(state=state, claim=claim), patch.object(F, 'read_session', return_value=taken), \
+                    patch.object(F, 'supervisor_alive', return_value=True), self.assertRaisesRegex(F.Fail, 'cannot switch an active session'):
+                self.run_flow('--app', 'Example')
+
     def test_failed_boot_stops_optional_actions_and_completion_hook(self):
         self.flow.write_text('appId: test.example\nonFlowComplete:\n  - tapOn: done\n---\n- launchApp:\n    optional: true\n- tapOn: later\n')
         for failure in ({'ok': False, 'error': 'boot failed'}, F.Fail('boot', 'failed')):

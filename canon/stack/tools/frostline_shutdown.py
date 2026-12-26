@@ -108,6 +108,14 @@ def fs_root(rows, path):
     return (best['root'].rstrip('/') + path[len(best['target'].rstrip('/')):]) or '/'
 
 
+def shows_view(root: str, source_root: str, generation: str) -> bool:
+    """Whether a mount's ROOT is the view SOURCE_ROOT (.../views/GENERATION/runtime-resources). A view that did not pass its check is renamed
+    under its mounts (view_cache.py): the same folder stands there as .revoked-GENERATION-TIME from then on."""
+    views, inside = os.path.split(os.path.dirname(source_root))[0], os.path.basename(source_root)
+    return root == source_root or bool(re.fullmatch(
+        re.escape(views) + r'/\.revoked-' + re.escape(generation) + r'-[0-9]+/' + re.escape(inside), root))
+
+
 def private_root(state: str | Path, session: dict) -> Path:
     """The session's own private root STATE/dn-XXXXXXXX (its prefix is p inside it). Raises for anything else."""
     state = plain_path(state)
@@ -187,10 +195,15 @@ def nothing_to_release(session: dict, runtime_stopped: bool | None) -> dict | No
                 shared_cache_identity='none: the launch was stopped before it named a prefix')
 
 
+RUN_RECEIPT = 'linux-app-launch-diagnostic'   # the kind of the receipt that a launch's runner saves (runtime/app-runner/run.py)
+
+
 def _no_view(state: Path, session: dict, app_run: str | Path | None) -> bool:
-    """A launch that never reached its first screen, whose record never took an app run and whose runner recorded no view:
-    no receipt, or the one it saves before it builds the view (lab 10: a down 1.5 s into up found only its first step)."""
-    if reached_ready(session) or session.get('app_run'):
+    """A launch that never reached its first screen and whose runner recorded no view: no receipt, or the one it saves before it builds
+    the view (lab 10: a down 1.5 s into up found only its first step). The record of a phone that is kept ready names its run from the
+    start: then the receipt that this run saves before it builds a view says so, and nothing else does, a missing one neither."""
+    named = session.get('app_run')
+    if reached_ready(session) or (named and (app_run is None or Path(named) != Path(app_run))):
         return False
     if app_run is None:
         return True
@@ -199,11 +212,14 @@ def _no_view(state: Path, session: dict, app_run: str | Path | None) -> bool:
         return False
     written = [run / name for name in ('result.compact.json', 'result.json') if os.path.lexists(run / name)]
     if not written:
-        return True
+        return not named
     try:
         receipt = mapping(json.loads(read_bounded(plain_path(written[0]), 4 * 1024 * 1024)))
     except (OSError, ValueError, TypeError):
         return False
+    if named:
+        return (receipt.get('kind') == RUN_RECEIPT and isinstance(receipt.get('steps'), list)
+                and not {'resource_view', 'view_cache', 'stable_simulator_root'} & receipt.keys())
     return not {'resource_view', 'view_cache'} <= receipt.keys()
 
 
@@ -331,7 +347,7 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
             # tree runs in the namespace helper's namespace: the same mount has another ID here (MEASURED main lab: receipt
             # 830, host 846, and every `down` answered ok:false). The mount is identified by what it shows (root = the
             # view generation's folder, named by its content key) and where (target); its ID is reported, not compared.
-            if len(matches) != 1 or any(str(matches[0][k]) != str(dict(recorded, target=str(target), root=source_root)[k]) for k in ('root', 'target')):
+            if len(matches) != 1 or not shows_view(matches[0]['root'], source_root, generation) or matches[0]['target'] != str(target):
                 raise ValueError('current mount differs from receipt')
             out['retained_shared_caches'] = [dict(path=str(target), generation=generation,
                 mount_id=matches[0]['mount_id'], source=source,

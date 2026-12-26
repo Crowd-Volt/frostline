@@ -303,6 +303,8 @@ type waitRun struct {
 	device    string
 	// readFail is when the device runtime's reads began to fail in a row; nil while the last one answered.
 	readFail *time.Time
+	// admitted is when this wait first saw a shared cache that is there while the build that made it still runs (buildPhoneS).
+	admitted *time.Time
 	// endSeen is when this wait first saw that the device's app has ended (appGone); nil while it runs.
 	endSeen *time.Time
 	// pids are the processes whose exit may change what the next look finds: the supervisor and, for device-gone, the app.
@@ -857,7 +859,7 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			rep.seen.set("admitted_key", sc["admitted_key"])
 			rep.seen.set("background_running", running)
 			rep.seen.set("background_queued", queued)
-			rep.done = true
+			rep.done = !cacheBuildRunning(bg) || r.buildPhoneTooLong()
 			return rep
 		}
 		if !cacheBuildRunning(bg) && !queued {
@@ -1018,6 +1020,19 @@ func (r *waitRun) startBuild(ctx context.Context, rep *waitReport) bool {
 	default:
 		return true
 	}
+}
+
+// buildPhoneS is how long a cache-ready wait gives the build that made the cache to end. The cache is there as soon as the build's own phone
+// has published it, some seconds before that phone has shown its app and is down again (7 s on 8 CPUs): the start that the wait is for would
+// run beside it. A build that stands still there does not hold up a cache that launches can take.
+const buildPhoneS = 60
+
+func (r *waitRun) buildPhoneTooLong() bool {
+	now := r.h.clock()
+	if r.admitted == nil {
+		r.admitted = &now
+	}
+	return now.Sub(*r.admitted).Seconds() >= buildPhoneS
 }
 
 // cacheBuildRunning is frostline_core._cache_build_running.
