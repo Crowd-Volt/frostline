@@ -412,6 +412,7 @@ func TestPsEmptyBoxReportsALaunchFailure(t *testing.T) {
 	}{
 		{"failed", `{"id":"f1","state":"failed"}`, "launch-failed"},
 		{"exited before ui", `{"id":"f1","state":"ready","app_exited_before_ui":true,"supervisor_pid":0,"t_up":1099}`, "launch-failed"},
+		{"exited before ui, as the supervisor writes it", `{"id":"f1","state":"ready","app_exited_before_ui":950.5,"supervisor_pid":0,"t_up":1099}`, "launch-failed"},
 		{"ended", `{"id":"f1","state":"ended","app_exited_before_ui":true}`, "empty"},
 		{"orphaned", `{"id":"f1","state":"launching","app_exited_before_ui":true,"supervisor_pid":4343,"supervisor_t":10}`, "empty"},
 	} {

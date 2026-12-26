@@ -261,6 +261,7 @@ class UpLooksForTheApp(unittest.TestCase):
         self.assertIn("SIGTRAP at HelloWorld+0x735e4", said["reason_ui"])
         self.assertEqual(said["app_exit"]["pid"], 41)
         self.assertIs(said["app_exit"]["verified"], True)
+        self.assertEqual(said["app_run"], str(self.root / "app"))
         self.assertEqual(said, updates[-1])
 
     def test_a_phone_that_died_as_a_whole_is_not_the_app_s_crash(self) -> None:
@@ -376,16 +377,117 @@ class UpLooksForTheApp(unittest.TestCase):
             self.assertFalse(any("app_exit" in row for row in self.supervise()))
 
 
+class BeforeAnyPicture(unittest.TestCase):
+    """An app that ends in its first lines, before it draws: `up` said "app exited before first UI" and no word of why (MEASURED 12-23),
+    with "Fatal error: Unexpectedly found nil …" in the app's log."""
+
+    NIL = "App.swift:14: Fatal error: Unexpectedly found nil while unwrapping an Optional value\n"
+
+    def told(
+        self,
+        log: str,
+        pid: str | None = "41",
+        death: dict[str, Any] | None = None,
+        **record: str | None,
+    ) -> dict[str, Any]:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shown = pid if pid == "1" else "41"
+        (self.root / "stderr.log").write_text(log.replace("{pid}", shown))
+        (self.root / "result.json").write_text(
+            json.dumps({"server_death": death} if death else {})
+        )
+        if pid is not None:
+            (self.root / "client-pid.txt").write_text(pid)
+        s = {
+            "id": "s1",
+            "frames": str(self.root),
+            "ui_timeout": 60,
+            "app_exited_before_ui": 1.0,
+            **record,
+        }
+        with (
+            mock.patch.object(core, "own_app_run", return_value=self.root),
+            mock.patch.object(core, "app_exit_scrubber", return_value=lambda raw: raw),
+            mock.patch.object(FRU, "pid_reaped", return_value=True),
+            mock.patch.object(FRU, "unit_oom", return_value=False),
+        ):
+            return core._no_picture(s, core.early_exit_loader_line(s))
+
+    def test_the_app_s_own_words_are_in_the_record(self) -> None:
+        said = self.told(LAUNCHED + self.NIL + FAULT_BELOW + END)
+        self.assertEqual(said["app_exit"]["exit_signal"], "SIGTRAP")
+        self.assertIs(said["app_exit"]["verified"], True)
+        self.assertEqual(said["app_run"], str(self.root))
+        self.assertTrue(
+            said["reason_ui"].startswith(
+                "the app (pid 41) exited before its first picture (SIGTRAP in a call from EndsEarly+0x1108): "
+            ),
+            said["reason_ui"],
+        )
+        self.assertIn(self.NIL.strip(), said["reason_ui"])
+
+    def test_an_app_that_leaves_by_itself_is_told_with_its_status(self) -> None:
+        said = self.told(LAUNCHED + END.replace("85", "0"))
+        self.assertEqual(
+            said["reason_ui"],
+            "the app (pid 41) exited before its first picture (exit status 0)",
+        )
+
+    def test_what_is_not_known_stays_the_sentence_it_was(self) -> None:
+        dead = {"exit_signal": "SIGKILL", "t_run_s": 6.3, "generation": 1}
+        cases: dict[str, dict[str, Any]] = {
+            "no process of it is known": {"pid": None},
+            "a number the device made up": {"pid": "1"},
+            "no number": {"pid": "x"},
+            "its phone died": {"death": dead},
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    self.told(LAUNCHED + FAULT + END, **case),
+                    {"reason_ui": "app exited before first UI"},
+                )
+        with self.subTest("its log says nothing of an end"):
+            self.assertEqual(
+                self.told(LAUNCHED), {"reason_ui": "app exited before first UI"}
+            )
+
+    def test_the_runner_s_error_is_the_reason(self) -> None:
+        self.assertEqual(
+            self.told(LAUNCHED + FAULT + END, runner_error="no room"),
+            {"reason_ui": "app exited before first UI: runner: no room"},
+        )
+
+    def test_the_loader_s_own_line_is_the_reason(self) -> None:
+        with mock.patch.object(
+            core, "early_exit_loader_line", return_value=("dyld: no such library", "do")
+        ):
+            self.assertEqual(
+                self.told(LAUNCHED + FAULT + END),
+                {
+                    "reason_ui": "app exited before first UI: dyld: no such library",
+                    "loader_line": "dyld: no such library",
+                    "loader_next": "do",
+                },
+            )
+
+    def test_no_picture_in_time_is_no_end(self) -> None:
+        self.assertEqual(
+            self.told(LAUNCHED + FAULT + END, app_exited_before_ui=None),
+            {"reason_ui": "no first UI within 60 s"},
+        )
+
+
 class WhatUpAnswers(unittest.TestCase):
-    def test_the_crash_and_the_command_that_shows_the_rest(self) -> None:
+    WITHOUT = "canon4.19 launch: services=False auto=False\n"
+
+    def answer(
+        self, when: str, record: dict[str, Any], launched: str = "", **ended: object
+    ) -> core.Fail:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "s1"
         (folder / "run").mkdir(parents=True)
-        exit_ = {
-            "pid": 41,
-            "exit_signal": "SIGTRAP",
-            "fault_at": "at HelloWorld+0x735e4",
-            "verified": True,
-        }
+        (folder / "run/launch.stdout").write_text(launched)
+        exit_ = {"pid": 41, "exit_signal": "SIGTRAP", "verified": True, **ended}
         host = mock.Mock()
         host.Fail, host.ERR, host.DEVICE, host.HUMAN = core.Fail, ERR, "d1", False
         host.RUNS = folder.parent
@@ -393,12 +495,11 @@ class WhatUpAnswers(unittest.TestCase):
             "id": "s1",
             "state": "ready",
             "ui": False,
+            "app": {"source": "/apps/MyApp.app"},
             "app_exited_before_ui": 1.0,
             "app_exit": exit_,
-            "last_picture": "/runs/s1/last-picture.png",
-            "reason_ui": FRU.app_ended(41, exit_, "right after its first picture")[
-                "what"
-            ],
+            "reason_ui": FRU.app_ended(41, exit_, when)["what"],
+            **record,
         }
         carry = {
             "session": "s1",
@@ -419,21 +520,63 @@ class WhatUpAnswers(unittest.TestCase):
             )
         f = cm.exception
         self.assertEqual(f.kind, "launch-failed")
+        self.assertEqual(
+            (f.extra["why"], f.extra["state"]), ("app-exited", "app-exited")
+        )
+        self.assertEqual(f.extra["app_exit"], exit_)
+        self.assertTrue(
+            f.message.endswith("a minute more, for frostline relaunch"), f.message
+        )
+        return f
+
+    def test_the_crash_and_the_command_that_shows_the_rest(self) -> None:
+        f = self.answer(
+            "right after its first picture",
+            {"first_ui": 1.0, "last_picture": "/runs/s1/last-picture.png"},
+            fault_at="at HelloWorld+0x735e4",
+        )
         self.assertTrue(
             f.message.startswith(
                 "the app (pid 41) exited right after its first picture (SIGTRAP at HelloWorld+0x735e4)"
             ),
             f.message,
         )
-        self.assertEqual(
-            (f.extra["why"], f.extra["state"]), ("app-exited", "app-exited")
-        )
-        self.assertEqual(f.extra["app_exit"], exit_)
         self.assertEqual(f.extra["last_picture"], "/runs/s1/last-picture.png")
-        self.assertTrue(
-            f.message.endswith("a minute more, for frostline relaunch"), f.message
-        )
         self.assertTrue(f.extra["next"].startswith("frostline autopsy"), f.extra)
+
+    def test_an_app_that_ends_before_any_picture_can_be_tried_with_the_services(
+        self,
+    ) -> None:
+        """Apps start without part of iOS's services. No app that needs them to draw is known, so nothing starts them by guess: the one
+        that does is a typed line away."""
+        offer = "--variant services"
+        f = self.answer("before its first picture", {}, self.WITHOUT)
+        self.assertRegex(
+            f.extra["next"],
+            r"; if this happens only here: frostline --device d1 up MyApp --variant services$",
+        )
+        with self.subTest("the runner's record says that the phone did not end it"):
+            f = self.answer(
+                "before its first picture", {}, self.WITHOUT, killed_by=None
+            )
+            self.assertIn(offer, f.extra["next"])
+        for name, case in {
+            "its own words say why": {"abort_reason": "Fatal error: found nil"},
+            "the phone ended it": {"killed_by": "render-watchdog", "watchdog": {}},
+        }.items():
+            with (
+                self.subTest(name),
+                mock.patch.object(FRU, "watchdog_text", return_value="it drew nothing"),
+            ):
+                f = self.answer("before its first picture", {}, self.WITHOUT, **case)
+                self.assertNotIn(offer, f.extra["next"])
+        with self.subTest("it ran with them"):
+            services = self.WITHOUT.replace("services=False", "services=True")
+            f = self.answer("before its first picture", {}, services)
+            self.assertNotIn(offer, f.extra["next"])
+        with self.subTest("it drew a picture"):
+            f = self.answer("before", {"first_ui": 1.0}, self.WITHOUT)
+            self.assertNotIn(offer, f.extra["next"])
 
 
 if __name__ == "__main__":

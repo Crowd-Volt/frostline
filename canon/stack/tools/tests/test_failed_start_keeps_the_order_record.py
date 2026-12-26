@@ -9,19 +9,22 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from _scratch import scratch_dir
+from _scratch import run_folder_tmp, scratch_dir
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-failed-trace-"))
 import frostline_core as core  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 import frostline_shutdown as shutdown  # noqa: E402
 import readahead  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
 
 REFUSED = {"reason": "the box is full", "failure_kind": "slots"}
 
@@ -140,6 +143,44 @@ class ASupervisedStart(unittest.TestCase):
         tail.assert_called_once()
         self.assertEqual((self.session["state"], self.session["ui"]), ("ready", False))
         self.assertTrue(self.abort.exists())
+
+    def test_a_start_that_the_kits_own_check_refused(self) -> None:
+        """Of its line in the log to what `up` answers: the record has the line, what to do, and that the server that answers a look is
+        still to come; the answer blames the kit and not the loader."""
+        app_run = Path(scratch_dir(self.addCleanup, dir=run_folder_tmp()))
+        (app_run / "stderr.log").write_text(ERR.KIT_ROW + "iOS build T1: a row\n")
+        self.session |= {"app_run": str(app_run), "ui_timeout": 60}
+        with mock.patch.object(core.G, "channel_fd", return_value=7):
+            self.supervise(
+                runner=None,
+                timeline=lambda _run: {"marker:kit-row": 5.0},
+                INSTALLED=True,
+                boot_breakdown=lambda *_: {},
+                _session_bound_end=lambda *_: 1.0,
+                readahead_dir=lambda: None,
+                supervise_tail=mock.Mock(return_value=0),
+            )
+        said = (
+            "no first UI: this kit has a wrong entry for this iOS, so it stopped before it drew"
+            " anything: iOS build T1: a row"
+        )
+        self.assertEqual(self.session["reason_ui"], said)
+        self.assertIs(self.session.get("control_due"), True)
+        host = mock.Mock(DEVICE=None, HUMAN=False, ERR=ERR, Fail=core.Fail)
+        host.RUNS, host.read_session.return_value = self.root.parent, self.session
+        carry: dict[str, Any] = dict.fromkeys(("cache_warning", "recipe_app"))
+        carry |= dict.fromkeys(("lifetime", "given", "replayed"), {})
+        carry |= dict.fromkeys(("budget", "app_seconds", "free_gb", "t_start"), 100)
+        carry |= {"session": "s1", "run": str(self.root)}
+        with self.assertRaises(core.Fail) as failed:
+            up_effects.finish_launch(
+                Namespace(no_wait=False), host, carry, running=True, transient={}
+            )
+        answer = failed.exception
+        self.assertTrue(answer.message.startswith(said), answer.message)
+        self.assertEqual(answer.extra["why"], "kit")
+        self.assertNotIn("loader", answer.extra)
+        self.assertEqual(answer.extra["next"], self.session["loader_next"])
 
     def test_a_picture_ends_the_recording_with_its_record(self) -> None:
         ready = mock.Mock(return_value=0)

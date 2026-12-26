@@ -1377,10 +1377,12 @@ def finish_launch(
     except (OSError, ValueError):
         pass
     # canon4.22 goal 1: the Metal rule's decision (launch.py: on; an app it cannot draw was refused before boot)
+    launch_said = ""
     try:
         # the run folder is the device's to write: bounded, no link, no FIFO that hangs `up` (no record: no Metal/WebGL line)
         if (lo := FRU.own_text(run / "run/launch.stdout")) is None:
             raise OSError("no launch record")
+        launch_said = lo
         m = re.search(
             r"canon4\.22 launch: indiummetal on for this (?:Flutter|Metal) app \(([^;]*);",
             lo,
@@ -1404,14 +1406,22 @@ def finish_launch(
             "loader_next"
         ):  # tooling r8: the loader said why; say what to do about it
             out.update(host.ERR.loader_says(s))
-        elif ended := s.get(
-            "app_exit"
-        ):  # it drew something first: how it ended is known
+        elif ended := s.get("app_exit"):  # how it ended is known
             out.update(
                 why="app-exited",
                 app_exit=ended,
                 next=FRU.app_ended(ended["pid"], ended)["next"],
             )
+            # nothing drawn, and no word of its own about it: the one thing an app can need that this phone runs without
+            if (
+                not s.get("first_ui")
+                and not (ended.get("abort_reason") or ended.get("killed_by"))
+                and "launch: services=False " in launch_said
+            ):
+                again = host.ERR._up_line(s, host.DEVICE)
+                out["next"] += (
+                    f"; if this happens only here: {again} --variant services"
+                )
             if s.get("last_picture"):
                 out["last_picture"] = s["last_picture"]
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps

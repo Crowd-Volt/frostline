@@ -552,7 +552,7 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 		rep.stop = stop
 		return rep
 	}
-	firstUI, _ := s.doc["first_ui"].(bool)
+	firstUI := truthy(s.doc["first_ui"]) // the time of the first picture
 	var upFor any
 	if t, ok := s.doc["t_up"].(float64); ok && t != 0 {
 		upFor = status.Round(float64(h.now().UnixNano())/1e9-t, 1)
@@ -572,7 +572,7 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 }
 
 // startFailed is why the start of a session that is kept has failed, nil for any other: its app ended before the start was finished, or
-// drew nothing in the time it had (it still runs then, and may draw later: the answer says how to look). `up` answers both the same
+// drew nothing in the time it had (it may still run then, and draw later: the answer says how to look). `up` answers both the same
 // way; after `up --no-wait` this wait is who says it. A session with a relaunch on its record was made ready by that one.
 func startFailed(s *waitSession) *waitStop {
 	relaunches, _ := s.doc["relaunches"].([]any)
@@ -586,9 +586,13 @@ func startFailed(s *waitSession) *waitStop {
 	if reason, _ := s.doc["reason_ui"].(string); reason != "" {
 		stop.message = reason
 	}
-	if exited, _ := s.doc["app_exited_before_ui"].(float64); exited != 0 {
+	switch exit, ended := s.doc["app_exit"].(map[string]any); {
+	case truthy(s.doc["app_exited_before_ui"]):
 		stop.extra["why"], stop.extra["next"] = "app-exited", "frostline autopsy"
-	} else {
+	case ended: // it drew nothing in its time and ended after that: the record's reason is still the first of the two
+		stop.message += "; the app has ended since" + howEnded(exit)
+		stop.extra["why"], stop.extra["next"] = "app-exited", "frostline autopsy"
+	default:
 		stop.message += "; the app still runs"
 		stop.extra["next"] = "frostline look   (what it shows now); frostline autopsy   (why it was late)"
 	}
@@ -598,6 +602,17 @@ func startFailed(s *waitSession) *waitStop {
 		}
 	}
 	return stop
+}
+
+// howEnded is the signal or the exit status of a record's app_exit, in brackets as `up` writes it; "" when it knows neither.
+func howEnded(exit map[string]any) string {
+	if name := str(exit, "exit_signal"); name != "" {
+		return " (" + name + ")"
+	}
+	if status, ok := exit["exit_status"].(float64); ok {
+		return fmt.Sprintf(" (exit status %d)", int(status))
+	}
+	return ""
 }
 
 func stepRefusal(err error) *service.Failure {
