@@ -58,7 +58,7 @@ The updater that runs is the one the active kit installed. An update that starts
 installer that broke off, and prints its own JSON line after the installer's last line. The room check, the flush and the self-test
 come with the new kit's installer and hold for that update too.
 
-`--rollback` swaps the active and previous kit, then re-runs setup. Like an update, it waits for the shared cache only
+`--rollback` swaps the active and previous kit, then re-runs setup. A kit made from a clone never takes the previous place from a release: from the second clone on, the way back is still the release. Like an update, it waits for the shared cache only
 with `--warm`. A second `--rollback` goes forward again.
 On versioned installs, the rollback target is `/opt/frostline-kits/prev`.
 

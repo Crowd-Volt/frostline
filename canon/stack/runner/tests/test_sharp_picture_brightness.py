@@ -39,6 +39,9 @@ struct dh_img { char why[8]; };
 static int dh_img_for(struct dh_img *im, const void *base) { (void)im; (void)base; return 0; }
 static void *dh_img_addr(const struct dh_img *im, uint64_t rel, size_t len) { (void)im; (void)rel; (void)len; return 0; }
 static int dh_code_write(uintptr_t at, const void *code, size_t len) { (void)at; (void)code; (void)len; return 0; }
+static int dh_row_27(const char *runtime) { return !strncmp(runtime, "ios-27.", 7); }
+static int dh_img_row(struct dh_img *im, const void *base, const char *runtime) { (void)runtime; return dh_img_for(im, base); }
+static unsigned cvsc_field_shift(const char *runtime) { return dh_row_27(runtime) ? 8 : 0; }
 static uint64_t mach_absolute_time(void) { return 0; }
 static uint64_t ms;   /* the clock */
 #define clock_gettime(c, t) ((t)->tv_sec = (time_t)(ms / 1000), (t)->tv_nsec = (long)(ms % 1000 * 1000000))
@@ -70,7 +73,7 @@ static void line(const char *name) { printf("\n%s:", name); loud = 1; }
 int main(void) {
     int32_t size[2] = {8, 8};
     size_t row = 32, cap = sizeof px; void *p = px; asked block = {.invoke = invoke, .about = &about, .layer = 1, .client = 1};
-    memset(px, 255, sizeof px); ms = 5000;
+    memset(px, 255, sizeof px); ms = 5000; cvbl_waits = 1;   /* as on a build whose block was read */
     memcpy(s + 0x38, size, sizeof size); memcpy(s + 0x98, &row, sizeof row); memcpy(s + 0xa0, &p, sizeof p); memcpy(s + 0xb0, &cap, sizeof cap);
     int a = cvbl_calculate(0, s, bounds, &block); accepted += a; printf("shown %d told %d %.2f\n", a, told, value);
     paint(0);   /* the page is black in the sharp render */
@@ -87,6 +90,7 @@ int main(void) {
     line("a sharp one of another place"); page(15000, 1); page(15010, 0); cvbl_hold = 1; ask(15200, 0, 8, 1); cvbl_hold = 0; look(15270); look(15320);
     line("two places"); ask(16000, 1, 7, 1); ask(16000, 1, 7, 2); ask(16010, 0, 7, 1); ask(16020, 1, 7, 2); ask(16030, 1, 8, 1); look(16270); look(16320);
     line("a block of another length"); about.size = 0x50; page(17000, 1); page(17010, 0); printf(" %d", cvbl_kept); cvbl_hold = 1; page(17020, 0); cvbl_hold = 0; about.size = 0x48;
+    line("a build whose block nobody read"); cvbl_waits = 0; page(17500, 1); page(17510, 0); printf(" %d", cvbl_kept); cvbl_waits = 1;
     line("many places"); loud = 0; told = 0; for (uint64_t i = 0; i < 72; i++) ask(18000 + i, i < 32, 100 + (i < 64 ? i % 32 : i), 1);
     printf(" %d kept %d", told, cvbl_kept); cvbl_hold = 1; ask(18300, 0, 999, 1); cvbl_hold = 0; ms = 18400; cvbl_look_again(18400000000ull); cvbl_look_again(18460000000ull); printf(" then %d kept %d", told, cvbl_kept);
     printf("\naccepted %d called %d\n", accepted, called);
@@ -119,6 +123,7 @@ class SharpPictureBrightness(unittest.TestCase):
             'a sharp one of another place: 15000:=1.00 15010: 15270? 15320=0.00.',
             'two places:=1.00=1.00=1.00=1.00 16270? 16320=0.00.',   # the same layer number of another client, and another layer
             'a block of another length: 17000:=1.00 17010:=0.00 0 17020:no',   # nothing is known about it, so nobody waits
+            'a build whose block nobody read: 17500:=1.00 17510:=0.00 0',
             'many places: 48 kept 24 then 72 kept 0',   # one that has to make room goes out
             out[-1]])
         self.assertRegex(out[-1], r'^accepted (\d+) called \1$')   # a block that was accepted and never called keeps its client's context for good

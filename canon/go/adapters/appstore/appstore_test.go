@@ -609,5 +609,5 @@ func testStore(t *testing.T) Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = book.Close() })
-	return Store{State: t.TempDir(), Book: book}
+	return Store{State: t.TempDir(), Book: book, holds: &holds{wanted: map[string]int{}}}
 }
