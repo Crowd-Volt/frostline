@@ -14,7 +14,9 @@ PROGRAM = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include "screen_geometry.h"
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc > 1) return printf("%d\n", fl_screen_is_pad()) < 0;
     printf("%d %d %g %g %d %d %d\n", FL_SCREEN_PT_W, FL_SCREEN_PT_H, FL_SAFE_TOP, FL_SAFE_BOTTOM,
            fl_screen_geometry_valid(), FL_SCREEN_ROW_BYTES, (int)((FL_SCREEN_CA_MODE >> 14) & 0x3fff));
     return 0;
@@ -51,6 +53,14 @@ class ScreenGeometry(unittest.TestCase):
 
     def test_fractional_safe_area(self):
         self.assertEqual(self.run_with(FROSTLINE_SCREEN_SAFE='47.5,34')[2:5], ['47.5', '34', '1'])
+
+    def test_only_the_word_pad_is_an_ipad(self):
+        for word, pad in [(None, '0'), ('', '0'), ('phone', '0'), ('pa', '0'), ('pads', '0'), ('Pad', '0'), ('pad', '1')]:
+            e = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_SCREEN_IDIOM'}
+            if word is not None:
+                e['FROSTLINE_SCREEN_IDIOM'] = word
+            said = subprocess.run([str(self.exe), 'pad'], env=e, capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(said, pad, word)
 
     def test_malformed_size_is_zero_and_invalid(self):
         for bad in ['402', '402,', ',874', '402x874', '402,874,1', '-402,874', '402.5,874', '874,402', '100,200', '402,1401',

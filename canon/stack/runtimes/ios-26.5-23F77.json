@@ -509,7 +509,7 @@
       "kind": "image_offset",
       "offset_hint": 94208,
       "offset_hint_hex": "0x17000",
-      "source": "runtime/arm-display/screen_geometry.h:85",
+      "source": "runtime/arm-display/screen_geometry.h:92",
       "site_type": "data",
       "site_position": "interior",
       "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
