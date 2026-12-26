@@ -337,6 +337,34 @@ def loader_line(text, cap=520):
     return None, None
 
 
+KIT_ROW = 'frostline-kit-row refused: '   # runtime/arm-genuine-ca/cached_images.h fl_cached_refuse writes it, monitor.py marks it
+
+
+def kit_row_line(text: str | None) -> tuple[str | None, str | None]:
+    """The first check of the display host that one of this kit's rows refused, on an iOS build whose frameworks lie only in Apple's library cache.
+    -> (line, next) or (None, None). It is the kit's own fault, and no start of that iOS on it draws a picture."""
+    for line in (text or '').splitlines():
+        if KIT_ROW in line:
+            return ("this kit has a wrong entry for this iOS, so it stopped before it drew anything: " + line.split(KIT_ROW, 1)[1].strip()[:400],
+                    'frostline down, then the same command without --runtime: the iOS that Frostline starts by itself is not touched by this. '
+                    'Please report the line; a later kit mends it')
+    return None, None
+
+
+def no_first_ui(s: dict, said: str | None) -> str:
+    """Why the session S has no first picture. SAID: the loader's own words when the app is gone, the kit's (kit_row_line) while it runs."""
+    if s.get('app_exited_before_ui'):
+        return 'app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + said if said else '')
+    return 'no first UI: ' + said if said else f"no first UI within {s['ui_timeout']:.0f} s"
+
+
+def loader_says(s: dict) -> dict[str, str]:
+    """What `up` answers of the line that said why, and what to do: the loader's when the app is gone, else the kit's (the message has that line)."""
+    if not s.get('app_exited_before_ui'):
+        return {'why': 'kit', 'next': s['loader_next']}
+    return {'why': 'loader', 'loader': s['loader_line'], 'next': s['loader_next'] + '; then frostline down'}
+
+
 def helper_stderr_line(folder, error='', cap=320, skip=('stderr.log', 'app.stderr')):
     """a launch failed in a helper daemon: the daemon's OWN last stderr line, with its file. The >60-minute case printed
     "DNS-SD socket startup failed: the daemon did not report why; see .../stderr.log" (a file that does not exist) while

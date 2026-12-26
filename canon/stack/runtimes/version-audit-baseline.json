@@ -547,6 +547,12 @@
     "digest": "f7671a15ae583b126e1bbeece7cfc8f1d1b8341bacc524665278afd6513561d2"
    }
   },
+  "runtime/arm-genuine-ca/cached_images.h": {
+   "offset": {
+    "count": 103,
+    "digest": "e40f1fddf6c9e5237debcb39df7e8cc0a6300d229b471fe452cc2bdb2540dc51"
+   }
+  },
   "runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": {
    "offset": {
     "count": 9,

@@ -1389,11 +1389,7 @@ def finish_launch(
         if s.get(
             "loader_next"
         ):  # tooling r8: the loader said why; say what to do about it
-            out.update(
-                why="loader",
-                loader=s.get("loader_line"),
-                next=s["loader_next"] + "; then frostline down",
-            )
+            out.update(host.ERR.loader_says(s))
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
         # its state (session_state) because the kept session still answers logs, screenshot and doctor.
         out.update(

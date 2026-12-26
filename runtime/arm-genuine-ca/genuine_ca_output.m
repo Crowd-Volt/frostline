@@ -71,6 +71,11 @@ static NSString *readableImage(const char *path) {
     if(access(path,R_OK) && [s hasPrefix:@"/"])s=[@"/Volumes/SystemRoot" stringByAppendingString:s];return s;
 }
 #include "dh_image.h"   /* lab 2 t176: pinned offsets and islands with a cached QuartzCore */
+#include "cached_images.h"   /* a QuartzCore that an iOS build has only in its library cache */
+/* QuartzCore is the pinned one: IMAGE by the UUID of the mapped image, or the file at PATH by its bytes */
+static BOOL quartzCorePinned(const struct fl_cached_image *image,NSString *path) {
+    return image ? fl_cached_is(image,QCPin.UTF8String) : [sha([NSData dataWithContentsOfFile:path]) isEqual:QCPin];
+}
 #include "sw_fill18.h"
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
@@ -540,8 +545,7 @@ static int cvdmg_contains(const int32_t o[4],const int32_t i[4]) {
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #define dladdr cvMemoDladdr
 static BOOL at(const void *function,const void *base,uintptr_t offset) {
-    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base &&
-        (uintptr_t)function-(uintptr_t)base==offset;
+    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base && fl_cached_at(base,offset,function);
 }
 static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
                    const void *base,uintptr_t offset) {
@@ -1412,7 +1416,7 @@ static int cvNativeRecording(void) {
     self=[super init];if(!self)return nil;
     if(!path.isAbsolutePath || !w || !h || w>4096 || h>4096 || getenv("CA_FORCE_LOCAL_SERVER")) {
         fail(error,EINVAL,@"Need bounded geometry and fresh provider without inherited local-server flag.");return nil;}
-    if(![sha([NSData dataWithContentsOfFile:path]) isEqual:QCPin]) {
+    if(!quartzCorePinned(fl_cached_path(path.fileSystemRepresentation),path)) {
         fail(error,EACCES,@"QuartzCore file pin mismatch before initialization.");return nil;}
     bool expected=false;
     if(!atomic_compare_exchange_strong(&claimed,&expected,true)) {
@@ -1430,7 +1434,7 @@ static int cvNativeRecording(void) {
     if(!_image)return fail(error,ENOENT,@"Pinned QuartzCore dlopen failed.");
     Dl_info origin={0};void *anchor=dlsym(_image,"CARenderServerStart");
     if(!anchor || !dladdr(anchor,&origin) ||
-        ![sha([NSData dataWithContentsOfFile:readableImage(origin.dli_fname)]) isEqual:QCPin])
+        !quartzCorePinned(fl_cached_image_at(origin.dli_fbase),readableImage(origin.dli_fname)))
         return fail(error,EACCES,@"Mapped QuartzCore origin/hash mismatch.");
     _base=origin.dli_fbase;
 #define LOAD(field,symbol,offset) do { *(void **)(&_api.field)=dlsym(_image,symbol); \
@@ -1478,11 +1482,17 @@ static int cvNativeRecording(void) {
 #undef M
     Class ws=NSClassFromString(@"CAWindowServer"),vd=NSClassFromString(@"CAWindowServerVirtualDisplay");
     int fillError=cv18_install_fill();if(fillError)return fail(error,fillError,@"Pinned software fill adapter refused.");
+    /* The patches behind `byPlace` ask for no UUID: they compare a few words at the default runtime's places. In a QuartzCore that has rows
+     * (cached_images.h) other code lies there, and that its words differ would be luck, not a rule. So they are not tried on it; each comes
+     * back when it finds its place by the UUID, as the others here do. */
+    const BOOL byPlace=!fl_cached_image_at(_base);
+    if(!byPlace)fprintf(stderr,"frostline-by-place skipped: this QuartzCore has rows, and raster pool, distance memo, secure display, damage (full renders),"
+        " frame clock (1 s fallback), render demand and card search know only the default runtime's places\n");
     /* L4-0071: optional; a refused pin leaves the genuine dispatch_apply in place (logged, not fatal) */
-    (void)cvsw_install(_base);
-    (void)cvsdf_install(_base);   /* L4-0071: same policy */
+    if(byPlace)(void)cvsw_install(_base);
+    if(byPlace)(void)cvsdf_install(_base);   /* L4-0071: same policy */
     (void)cvhid_install(_base);   /* lab 2 C93: a refused pin leaves QuartzCore unchanged (logged, not fatal) */
-    (void)cvsec_install(_base);   /* lab 2 C94: same policy */
+    if(byPlace)(void)cvsec_install(_base);   /* lab 2 C94: same policy */
     (void)cvia_install(_base);   /* lab 2 t146: same policy */
     (void)cvsc_install(_base);   /* np1 r4: same policy */
     (void)cvbl_install(_base);   /* glass 12-16: same policy */
@@ -1490,10 +1500,10 @@ static int cvNativeRecording(void) {
     (void)cvmin_cases_install(_base);   /* glass 12-16: same policy (downsampled captures drawn again) */
     (void)cvvb_install(_base);   /* glass-2 12-16: same policy (backdrop-aware vibrant layers drawn) */
     (void)cvop_install(_base);   /* same policy (the opacityPair filter's layers drawn) */
-    {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
-    {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
-    if(cvclk.on)cvDemandInstall(_base);
-    cvcard_install(_base);
+    if(byPlace){int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
+    if(byPlace){int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
+    if(byPlace && cvclk.on)cvDemandInstall(_base);
+    if(byPlace)cvcard_install(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
     _port=_api.serverPort(NULL);mach_port_type_t type=0;

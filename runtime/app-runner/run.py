@@ -641,18 +641,18 @@ def verify_app(app, receipt, anchor=None):
 # Manager registers one complete deferring category per client as PENDING (hid_rule_registration.inc).
 HID_SOURCE_PINS = {
     'hid_delivery.h': '7e8d09d84097157c4341a39dbb7ea78b2972bbdc9ec2717b86be8778bd453c6c',
-    'hid_delivery.m': '57172ec776ee45f1d9f3fc9d816a7d8fcb2f29cb18b030daafe7f8461e4ecbfa',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_delivery.m': '87add35903b04a2f7b96dde73466694779f261d29a53aa7bf2f14bc5296acedc',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
     'hid_rule_inspector.inc': '58cbf6a3eeb16f966cac907223f09293b7d0b6c93a20bc05fbe535cb459919e5',
     'pinned-getters.inc': '0f9b0ce5ab518c9ab97f5c6d18da908bc9257241e213f10d808a7e4e2d5cccbe',
     'hid_rule_registration.inc': 'c063cbf292a98f1a27cf1f209f3d1fb19f60eaac5e10c3f49a426099adeab48f',
     'hid_observer.h': '845d038798e4ba19850d30432a990c5eb0a10884fc22fb8b8a0e672b280d50a6',
-    'hid_observer.m': 'cd2b995acd2ecab93dad287f7b22c01811585529af79a435e826256c3df80e6a',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_observer.m': '850d54011efbf1e0514e67326f3266cda39c2bbd081635dad47fbcdfef883be7',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
 }
 
 
 KEYBOARD_SOURCE_PINS = {
     'keyboard_service.h': 'c289d3dd50e6323a38e20a8efc78842f5504f5d65609dffe8768369a5b4a00c0',
-    'keyboard_service.m': '3cf6aec4ad97fe1b9168557e2767a2e2a1b3144322f1d9c9909f1e0583f12593',   # lab 4 L4-0141 reopen (app-only)
+    'keyboard_service.m': '0bf3e9bd4d43f2eb51e2abe1feeea657dd45b1f51dba879473c65db281748edd',   # lab 4 L4-0141 reopen (app-only)
     'keyboard_store.h': '4f6f2602e819c7ccc433dd12ce0adba21932aef676cecfadf5a0e04c7430a8b5',
     'keyboard_store.c': '11c97179bfa901f49353ac7bffe555fd498755143ecb87564e14d6c167fd90a9',
 }
@@ -11304,6 +11304,7 @@ def main(config=DEFAULT_CONFIG):
             record['display_provider']['sources']['arm-display/glass/glass_cpu.h'] = sha(SRC / 'arm-display/glass/glass_cpu.h')
             record['display_provider']['sources'].update({'arm-display/glass/' + h: sha(SRC / 'arm-display/glass' / h) for h in ['native_space.h', 'sdf_grid.h', 'sdf_grid_cache.h']})   # glass-artifact; np1 2a (glass_hint.m's too)
             record['display_provider']['sources']['arm-genuine-ca/dh_image.h'] = sha(SRC / 'arm-genuine-ca/dh_image.h')   # lab 2 t176
+            record['display_provider']['sources']['arm-genuine-ca/cached_images.h'] = sha(SRC / 'arm-genuine-ca/cached_images.h')
             if args.genuine_ca_server:
                 genuine_sources = SRC / 'arm-genuine-ca'
                 for name in ['genuine_ca_startup.h', 'genuine_ca_output.h', 'genuine_ca_output.m', 'sw_fill18.h', 'sw_raster_pool.h', 'sw_sdf_memo.h', 'sw_hidden_skip.h', 'sw_secure_display.h', 'sw_ignore_alpha.h', 'sw_minify.h', 'sw_surface_clear.h', 'sw_backdrop_luma.h', 'dh_image.h']:

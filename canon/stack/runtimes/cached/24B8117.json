@@ -1,0 +1,151 @@
+{
+ "kind": "frostline-cached-images",
+ "build": "24B8117",
+ "images": {
+  "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard": {
+   "uuid": "184af5d2a99a32faad43793215d92717",
+   "file_sha256": "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+   "methods": [
+    ["-[BSObjCValue type]", "0x255b8", "0x23d24"],
+    ["-[BSObjCMethod arguments]", "0x27f18", "0x26364"],
+    ["+[BSObjCProtocol protocolForProtocol:]", "0x283ac", "0x267dc", "34498d97a72f6bff119bca0e622ce79985dbfd3fe5dc100a11115a66463580f6"],
+    ["-[BSObjCProtocol methodForSelector:]", "0x294c0", "0x27868"],
+    ["-[BSObjCValue(BlockSupport) isBlock]", "0x2bf7c", "0x2a008"],
+    ["-[BSObjCValue(BlockSupport) blockArguments]", "0x2bfa8", "0x2a018"],
+    ["-[BSObjCValue(ObjectSupport) objectClass]", "0x2c03c", "0x2a090"],
+    ["-[BSObjCValue(ObjectSupport) objectContainedClasses]", "0x2c084", "0x2a0a0"],
+    ["-[BSObjCValue(ObjectSupport) isXPCObject]", "0x2c0a8", "0x2a0a8"],
+    ["-[BSObjCValue(ObjectSupport) isObjectNonnull]", "0x2c1a8", "0x2a1a0"],
+    ["-[BSObjCValue(MethodSupport) argumentIndex]", "0x2c1b8", "0x2a1b0"],
+    ["-[BSProcessHandle auditToken]", "0x545bc", "0x527b8"],
+    ["-[BSAuditToken realToken]", "0x88be8", "0x852d8", "3140a2a7af8a4dca15435aa0927dd050442bd69e736eb0932cde7c8336d22517"],
+    ["-[BSXPCCoder encodeObject:forKey:]", "0x8b79c", "0x87b50"],
+    ["-[BSXPCCoder containsValueForKey:]", "0x8c88c", "0x88bc8"],
+    ["-[BSXPCCoder decodeObjectOfClass:forKey:]", "0x8c9ec", "0x88d2c"],
+    ["-[BSXPCCoder decodeCollectionOfClass:containingClass:forKey:]", "0x8cc28", "0x88f58"],
+    ["-[BSXPCCoder decodeDictionaryOfClass:forKey:]", "0x8cc30", "0x88f60"],
+    ["-[BSXPCCoder decodeStringForKey:]", "0x8ccb8", "0x88fe8"],
+    ["-[BSXPCCoder _finishCoding]", "0x8efbc", "0x8b3c8"]
+   ]
+  },
+  "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices": {
+   "uuid": "857fd6b7ffac38c7af26b23564da6bf1",
+   "file_sha256": "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "methods": [
+    ["-[_BSServiceConnectionConfiguration setMessageHandler:]", "0x14eac", "0x13cf8"],
+    ["-[BSServiceConnection remoteProcess]", "0x16850", "0x15378"],
+    ["+[BSServiceConnection currentContext]", "0x168d8", "0x1546c", "dd308d4c9fd54c4c86f7250816ecfff3d83f9ccf9fbab3f7f978805bbaee3ec6"],
+    ["-[BSServiceConnection configureConnection:]", "0x16acc", "0x15b98"],
+    ["-[BSServiceConnection remoteTarget]", "0x18d90", "0x177cc"],
+    ["+[BSServiceDispatchQueue queueWithName:]", "0x28e04", "0x26a54", "d104bec56723738ad6c6ed2eac30d3a3db13dd87892d4aa1c3a8c7bd07442c40"],
+    ["-[BSServiceDispatchQueue performAfter:withBlock:]", "0x2ab6c", "0x284f4"],
+    ["-[BSServiceInterface server]", "0x2fa48", "0x31554"],
+    ["+[BSMutableServiceInterface interfaceWithIdentifier:]", "0x31d6c", "0x32438", "d104bec56723738ad6c6ed2eac30d3a3db13dd87892d4aa1c3a8c7bd07442c40"],
+    ["+[BSServiceConnectionListener listenerWithConfiguration:handler:]", "0x46cac", "0x47cac", "ae8596198895c4b5b56daee78cf07ee6810ad5b19caa690a824639c50e28e2f2"],
+    ["-[BSXPCServiceConnectionMessage send]", "0x49c30", "0x4a7e0"],
+    ["-[BSXPCServiceConnectionMessage expectsReply]", "0x4adb0", "0x4b7f8"],
+    ["-[BSXPCServiceConnectionMessage createReply]", "0x4adcc", "0x4b814"],
+    ["-[BSXPCServiceConnectionMessage invalidate]", "0x4afe4", "0x4ba14"]
+   ]
+  },
+  "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices": {
+   "uuid": "367a7d00b32c341d96807bb12cb2aa5f",
+   "file_sha256": "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "methods": [
+    ["+[BKSHIDKeyboardService sharedInstance]", "0x2c4c", "0x3274", "d1cdc769ce09e1a682bf32da2088998386325318fdb9ad4aab0039bb655ecf45"],
+    ["-[BKSHIDEventObserver _initWithConnectionFactory:]", "0x23ac8", "0x25534", "d104bec56723738ad6c6ed2eac30d3a3db13dd87892d4aa1c3a8c7bd07442c40"],
+    ["-[BKSHIDKeyboardDeviceProperties senderID]", "0x4e838", "0x50088", "f7ab779aeae1cf65ef0c52d892732f77e5adff31fb120d28297f11de5756e3c3"],
+    ["-[BKSHIDEventDeliveryManager _initWithConnectionFactory:forTesting:]", "0x53554", "0x55698", "e7089ea66c63a02cc3497e964ac052ced7faeecbcdb8a1ec774f55c614bb32ac"]
+   ]
+  },
+  "/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices": {
+   "uuid": "62a4fa66c3e3337f8788dcc2c3f1cfb0",
+   "file_sha256": "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+   "methods": [
+    ["-[FBSSceneSettingsCore frame]", "0x21208", "0x2316c"],
+    ["-[FBSSceneSettingsCore interfaceOrientation]", "0x213f8", "0x2334c"],
+    ["-[FBSSceneSettingsCore setInterfaceOrientation:]", "0x21450", "0x233a0", "3c8213ac1cae3193737e93f1c35fee1adddcb571387f0bdf52e85221550a0f21"],
+    ["-[FBSSceneSettings bounds]", "0x21990", "0x238b0"],
+    ["+[FBSSceneIdentityToken tokenWithHostEndpoint:workspace:identifier:]", "0x261d0", "0x27ef8"],
+    ["-[FBSSceneIdentityToken stringRepresentation]", "0x26890", "0x28588"],
+    ["-[FBSDisplayConfiguration hardwareIdentifier]", "0x2ac28", "0xeb40"],
+    ["-[FBSSettingsDiff settingsByApplyingToMutableCopyOfSettings:]", "0x2bf2c", "0x29854"],
+    ["+[FBSWorkspaceServiceSpecification interface]", "0x41c24", "0x3ee3c"],
+    ["-[FBSSceneIdentity internalWorkspaceIdentifier]", "0x46be8", "0x43234"],
+    ["-[FBSSceneIdentity identifier]", "0x46ffc", "0x435d4"],
+    ["-[FBSSceneLayer contextID]", "0x4ea54", "0x4ac08"],
+    ["-[FBSSceneLayer renderID]", "0x4ea5c", "0x4ac10"],
+    ["-[FBSSceneLayer type]", "0x4ea64", "0x4ac18"],
+    ["-[FBSSceneLayer alignment]", "0x4ea6c", "0x4ac20"],
+    ["-[FBSSceneLayer isCAContextLayer]", "0x4ea98", "0x4ac30"],
+    ["-[FBSSceneLayer isKeyboardLayer]", "0x4eaa8", "0x4ac40"],
+    ["-[FBSSceneLayer level]", "0x4eaf0", "0x4ac88"],
+    ["-[FBSSceneClientSettingsDiff settingsByApplyingToMutableCopyOfSettings:]", "0x54704", "0x509f4"],
+    ["-[FBSSceneClientSettingsCore layers]", "0x578f8", "0x53980"]
+   ]
+  },
+  "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices": {
+   "uuid": "37cfe7d9125e38ed80eed51d90587dad",
+   "file_sha256": "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+   "methods": [
+    ["-[UISApplicationInitializationContext initWithMainDisplayContext:launchDisplayContext:deviceContext:persistedSceneIdentifiers:supportAppSceneRequests:]", "0x13920", "0x13718", "6dd8b8c333341203f8a8ca9c1bb13b2b57a570c15ed449dde1ebb8774be3cc91"]
+   ]
+  },
+  "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore": {
+   "uuid": "dcd2fe69e81131f4a724f7f1a047154c",
+   "file_sha256": "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295",
+   "methods": [
+   ]
+  },
+  "/System/Library/Frameworks/QuartzCore.framework/QuartzCore": {
+   "uuid": "67ded336d4103abe88226985e6c5d9cd",
+   "file_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "methods": [
+    ["_CARenderRelease", "0xa7d30", "0xc5284"],
+    ["_CARenderContextById", "0xa7e08", "0xc535c"],
+    ["_CARenderContextGetCommitSeed", "0xa7e7c", "0xc53d0"],
+    ["_CARenderContextGetChangedSeed", "0xa7e84", "0xc53d8"],
+    ["_CARenderNotificationAddObserver", "0xa83f0", "0xc5958"],
+    ["_CARenderServerCreateBuffer", "0x13d850", "0x16800c"],
+    ["_CARenderServerBufferGetTypeID", "0x13da14", "0x168104"],
+    ["_CARenderServerGetBufferWidth", "0x13db18", "0x1682a8"],
+    ["_CARenderServerGetBufferHeight", "0x13db24", "0x1682b4"],
+    ["_CARenderServerGetBufferRowBytes", "0x13db30", "0x1682c0"],
+    ["_CARenderServerGetBufferData", "0x13db3c", "0x1682cc"],
+    ["_CARenderServerGetBufferDataSize", "0x13db4c", "0x1682dc"],
+    ["_CARenderServerGetServerPort", "0x13db5c", "0x1682ec"],
+    ["_CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags", "0x142590", "0x16cc9c"],
+    ["_CARenderServerIsRunning", "0x1431cc", "0x16d8d8"],
+    ["_CARenderServerStart", "0x1431e0", "0x16d8ec"],
+    ["-[CALayer(CALayerPrivate) inheritsTiming]", "0x1db67c", "0x215c9c"],
+    ["-[CALayer(CALayerPrivate) setInheritsTiming:]", "0x1db68c", "0x215cac"],
+    ["-[CAWindowServer addDisplay:]", "0x208e9c", "0x24351c"],
+    ["-[CAWindowServer displays]", "0x20988c", "0x244308"],
+    ["-[CAWindowServerDisplay bounds]", "0x20ad8c", "0x24561c"],
+    ["-[CAWindowServerDisplay nativeSize]", "0x20ae64", "0x2456e4"],
+    ["-[CAWindowServerDisplay scale]", "0x20aee4", "0x24577c"],
+    ["-[CAWindowServerDisplay name]", "0x20b248", "0x245b04"],
+    ["-[CAWindowServerDisplay displayId]", "0x20b284", "0x245b40"],
+    ["-[CAWindowServerDisplay setDisablesUpdates:]", "0x2104e8", "0x24b01c"],
+    ["+[CAWindowServer serverWithOptions:]", "0x214ebc", "0x242e48"],
+    ["+[CAWindowServer serverIfRunning]", "0x214f14", "0x2433e4"],
+    ["-[CAWindowServerVirtualDisplay initWithOptions:]", "0x215304", "0x24f390"],
+    ["-[CALayerHost init]", "0x2496d4", "0x2844d8"],
+    ["-[CALayerHost contextId]", "0x249e30", "0x284de0"],
+    ["-[CALayerHost setContextId:]", "0x249eac", "0x284e5c"],
+    ["-[CALayerHost hostingToken]", "0x249f80", "0x284f30"],
+    ["-[CALayerHost inheritsSecurity]", "0x24a0bc", "0x28506c"],
+    ["-[CALayerHost setInheritsSecurity:]", "0x24a11c", "0x2850cc"],
+    ["-[CALayerHost resizesHostedContext]", "0x24a5b0", "0x285560"],
+    ["-[CALayerHost setResizesHostedContext:]", "0x24a610", "0x28557c"],
+    ["+[CATransaction(CATransactionPrivate) synchronize]", "0x267480", "0x2a4f8c"],
+    ["-[CAContext invalidate]", "0x28f250", "0x2cddc0"],
+    ["-[CAContext contextId]", "0x28f2e8", "0x2cdf50"],
+    ["-[CAContext layer]", "0x28fb0c", "0x2ce748"],
+    ["-[CAContext setLayer:]", "0x28fb18", "0x2ce754"],
+    ["+[CAContext remoteContextWithOptions:]", "0x2917b4", "0x2cd748"],
+    ["_CATransform3DIdentity", "0x2d1060", "0x30a180"]
+   ]
+  }
+ }
+}
