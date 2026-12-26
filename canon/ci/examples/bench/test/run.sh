@@ -30,7 +30,7 @@ check "bench.json is JSON with schema" '[ "$(jq -r .schema "$J")" = frostline-be
 check "every result has a value, unit, label and drift" \
   '[ "$(jq "[.results[] | select((has(\"value\") and has(\"unit\") and has(\"drift\") and has(\"how\") and (.label == \"MEASURED\" or .label == \"INFERRED\")) | not)] | length" "$J")" = 0 ]'
 check "the expected numbers are there" \
-  '[ "$(jq -r ".results | [\"first_frame_cold_s\",\"first_frame_warm_s\",\"working_phones\",\"first_frame_under_load_s\",\"idle_mib_per_device\",\"active_mib_per_device\",\"idle_cores_per_device\",\"active_cores_per_device\",\"step_ms_p95\",\"devices_per_vcpu\",\"devices_per_gib\",\"cost_per_phone_hour\",\"idle_devices_by_memory\",\"frame_stats_rss_mb_per_device\"] - keys | length" "$J")" = 0 ]'
+  '[ "$(jq -r ".results | [\"start_cold_s\",\"start_warm_s\",\"start_under_load_s\",\"first_frame_cold_s\",\"first_frame_warm_s\",\"working_phones\",\"first_frame_under_load_s\",\"idle_mib_per_device\",\"active_mib_per_device\",\"idle_cores_per_device\",\"active_cores_per_device\",\"step_ms_p95\",\"devices_per_vcpu\",\"devices_per_gib\",\"cost_per_phone_hour\",\"idle_devices_by_memory\",\"frame_stats_rss_mb_per_device\"] - keys | length" "$J")" = 0 ]'
 check "working phones = 2 (rung 3 failed)" '[ "$(jq .results.working_phones.value "$J")" = 2 ]'
 check "rung granularity drift names the failed rung" '[ "$(jq .results.working_phones.drift.below "$J")" = 3 ]'
 check "cost = price / working phones, INFERRED" \
@@ -38,6 +38,12 @@ check "cost = price / working phones, INFERRED" \
 check "the price is the input, recorded" '[ "$(jq .inputs.price_per_hour "$J")" = 0.8 ]'
 check "warm first frame: median of 3 with a spread" \
   '[ "$(jq ".results.first_frame_warm_s | (.n == 3 and .label == \"MEASURED\" and (.drift.spread_pct | type) == \"number\")" "$J")" = true ]'
+check "warm start: median of 3 with a spread" \
+  '[ "$(jq ".results.start_warm_s | (.n == 3 and .label == \"MEASURED\" and (.drift.spread_pct | type) == \"number\")" "$J")" = true ]'
+check "the start at a rung: one number for each of its devices" \
+  '[ "$(jq "[.results.start_under_load_s.n, (.ladder | map(.start_s.n))[]] | @tsv" -r "$J")" = "$(printf "2\t1\t2\t3")" ]'
+check "cold start: one sample, drift unknown, says it was a fresh add" \
+  '[ "$(jq -r ".results.start_cold_s | [.drift[0:7], .condition] | @tsv" "$J")" = "$(printf "unknown\tfirst up after a fresh app add")" ]'
 check "cold first frame: one sample, drift unknown" '[ "$(jq -r .results.first_frame_cold_s.drift "$J" | cut -c1-7)" = unknown ]'
 check "cold condition says a fresh add" '[ "$(jq -r .results.first_frame_cold_s.condition "$J")" = "first up after a fresh app add" ]'
 check "ladder has 3 rungs, the last failed with a reason" \
@@ -73,7 +79,7 @@ rc=0; run_bench slots FAKE_UP_FAIL=bench-2 -- --price-per-hour 1 --ladder 1,2 --
 J=$WORK/slots/out/bench.json
 check "slot refusal: exit 0, working phones 1" '[ $rc = 0 ] && [ "$(jq .results.working_phones.value "$J")" = 1 ]'
 check "slot refusal: the reason is the reply message" '[ "$(jq -r ".ladder[1].why | test(\"1 of 2 devices came up: you have 6\")" "$J")" = true ]'
-check "slot refusal: no cold number when skipped" '[ "$(jq ".results | has(\"first_frame_cold_s\")" "$J")" = false ]'
+check "slot refusal: no cold number when skipped" '[ "$(jq ".results | has(\"first_frame_cold_s\") or has(\"start_cold_s\")" "$J")" = false ]'
 check "slot refusal: no device left up" '[ -z "$(ls -A "$WORK/slots/state/up")" ]'
 
 check "slot refusal: an up stop, so working phones is a floor" '[ "$(jq -r .ladder_stop_kind "$J")" = up ]'
@@ -118,6 +124,16 @@ check "a --reserve-mib that is not MiB: exit 2, nothing started" '[ $rc = 2 ] &&
 # 3d. one warm sample has no spread to show
 rc=0; run_bench onewarm -- --price-per-hour 1 --skip-ladder --skip-cold --warm-runs 1 || rc=$?
 check "one warm sample: drift unknown, not a 0% spread" '[ $rc = 0 ] && [ "$(jq -r .results.first_frame_warm_s.drift "$WORK/onewarm/out/bench.json" | cut -c1-7)" = unknown ]'
+
+# 3d2. the start is what a person waits, from the command to its end. The launch's own clock starts later: here it says 0.1 s of 0.6
+rc=0; run_bench wait FAKE_UP_DELAY=0.6 FAKE_FIRST_FRAME=0.1 -- --price-per-hour 1 --ladder 1 --warm-runs 1 || rc=$?
+J=$WORK/wait/out/bench.json
+check "a start counts from the command, cold, warm and at a rung" \
+  '[ $rc = 0 ] && [ "$(jq "[.results.start_cold_s.value, .results.start_warm_s.value, .results.start_under_load_s.value] | map(. >= 0.6 and . < 6) | all" "$J")" = true ]'
+check "the launch's own clock keeps its name and its numbers" \
+  '[ "$(jq "[.results.first_frame_cold_s.value, .results.first_frame_warm_s.value, .results.first_frame_under_load_s.value] | unique == [0.1]" "$J")" = true ]'
+check "each of the two says which clock it is" \
+  '[ "$(jq "[(.results | to_entries[] | select(.key | startswith(\"start_\")) | .value.how | test(\"what a person waits\")), (.results | to_entries[] | select(.key | startswith(\"first_frame_\")) | .value.how | test(\"A person waits longer\"))] | length == 6 and all" "$J")" = true ]'
 
 # 3e. an interrupt during a rung's ups (each in its own subshell) leaves nothing up, even an up that would finish after the
 # bench exits: the bench stops the frostline calls it started, not only their subshells

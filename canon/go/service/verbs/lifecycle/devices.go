@@ -263,6 +263,10 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	if unclaimedStandby(s.doc, s.alive) { // status marks the same session by the same rule (reads.go)
 		row["standby"] = true
 	}
+	// the phone of a test: a page that shows phones leaves it alone (review/live/live.py)
+	if str(s.doc, "xct") != "" && s.alive && !terminal(state) {
+		row["test"] = true
+	}
 	if h.Usage != nil {
 		up, _ := s.doc["t_up"].(float64)
 		ended, _ := s.doc["ended"].(float64)

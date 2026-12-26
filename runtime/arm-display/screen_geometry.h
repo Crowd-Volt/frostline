@@ -61,6 +61,17 @@ static inline int fl_screen_geometry_valid(void) {
     const char *s = getenv("FROSTLINE_SCREEN_SAFE");
     return fl_screen_pt_w() > 0 && (!(s && *s) || t > 0 || b > 0);
 }
+/* 1 on an iPad (FROSTLINE_SCREEN_IDIOM=pad, run.py from the device profile). Unset = a phone. An iPad has no sensor housing, keeps its
+ * top inset in every orientation and lets an app stand upside down. */
+static inline int fl_screen_is_pad(void) {
+    const char *e = getenv("FROSTLINE_SCREEN_IDIOM");
+    return e && e[0] == 'p' && e[1] == 'a' && e[2] == 'd' && !e[3];
+}
+/* May the scene stand upside down? An iPhone's only when the app started so (LAUNCH, UIInterfaceOrientation), an iPad's always. */
+static inline int fl_upside_down(long launch) { return launch == 2 || fl_screen_is_pad(); }
+/* The safe area of a scene on its side, as the struct TYPE {top, left, bottom, right}: an iPhone's housing and corners take TOP from both
+ * ends, an iPad keeps its status bar at the top. */
+#define FL_SIDE_INSETS(TYPE, TOP, BOTTOM) (fl_screen_is_pad() ? (TYPE){(TOP), 0, (BOTTOM), 0} : (TYPE){0, (TOP), (BOTTOM), (TOP)})
 #define FL_SCREEN_PT_W (fl_screen_pt_w())
 #define FL_SCREEN_PT_H (fl_screen_pt_h())
 #ifndef FL_SCREEN_SCALE
@@ -182,6 +193,27 @@ static inline int fl_panel_hosted_level(double level) {
  * touch injector, so drawing and touch delivery cannot disagree. */
 static inline int fl_host_on_unrotated_panel(int rotated, int above_overlay_pass, double level) {
     return rotated && !above_overlay_pass && fl_panel_hosted_level(level);
+}
+/* Which window an input plan goes to. ASKED is the number the sender kept for the app's window. The app may have another one by now (it
+ * was started again, or replaced its window), and an event with a number nobody has is lost without a word while its sender hears
+ * "done". IDS are the windows the picture on the screen was made of, LEVELS their UIWindowLevels, the lowest first, and PIDS whose they
+ * are (0 = not known, -1 = the window is gone: an app without a window leaves its last picture there).
+ * The asked one while it is the app's; else the app's lowest one, which is what a sender looks up; else the asked one while it is on
+ * the screen at all or nothing is known (N = 0). 0 = the app has no window there, so nothing can take the input. The app's lowest one is
+ * one below the status bar, or, when it has none there, one above it (an app may show only an alert's window). Never one on the status
+ * bar's own level, which is ours and lives in the app's process, also when the app has no window left (MEASURED), nor the keyboard's. */
+#define FL_STATUS_BAR_LEVEL 1000.0
+static inline uint32_t fl_input_window(uint32_t asked, long app, const uint32_t *ids, const int *pids, const double *levels, unsigned n) {
+    uint32_t own = 0, above = 0;
+    int there = 0;
+    for (unsigned k = 0; k < n; ++k) {
+        int mine = app > 0 && pids[k] == app;
+        if (ids[k] == asked && mine) return asked;
+        there |= ids[k] == asked && pids[k] >= 0;
+        if (mine && !own && levels[k] < FL_STATUS_BAR_LEVEL) own = ids[k];
+        if (mine && !above && levels[k] > FL_STATUS_BAR_LEVEL && !fl_panel_hosted_level(levels[k])) above = ids[k];
+    }
+    return own ? own : above ? above : there || !n ? asked : 0;
 }
 /* #2606: the orientation a hosted context is drawn at, for the AX hosted conversions (genuine_ca_output.m, ax_systemwide.m): a
  * context inside the rotated scene layer is turned by the composition's interface orientation; one on the unrotated panel (the

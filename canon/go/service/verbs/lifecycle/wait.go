@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
+	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/domain/waitcond"
 	"frostline/internal/events"
@@ -930,7 +931,7 @@ func (h *Wait) timedOut(c *service.Request, started time.Time, cond, arg string,
 	put("timeout_s", timeout)
 	put("seen", seen.object())
 	next := waitNext[cond]
-	next = strings.Replace(next, "%s", arg, 1)
+	next = strings.Replace(next, "%s", observe.ShellQuote(arg), 1)
 	put("next", next)
 	if hasArg {
 		put("arg", arg)

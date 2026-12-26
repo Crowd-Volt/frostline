@@ -182,6 +182,40 @@ func TestUpAsksWhetherItsPhoneAnswers(t *testing.T) {
 	}
 }
 
+// Both ways keep the words of the call once the phone answers, for a relaunch that has to start it again: a folder that was sent is kept
+// as one, by the name it was filed under, and a device that starts its own copy keeps the name, whose saved options still count.
+func TestUpKeepsWhetherAFolderWasSent(t *testing.T) {
+	const ready = `{"ok":true,"session":"s1","device":"d1","state":"ready","app":{}}`
+	for name, runtime := range map[string]*fake.Runtime{
+		"answered at once": {BootFn: func(ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
+			return ports.Launch{Done: fake.ReportOf(ready), Device: "d1"}, nil
+		}},
+		"followed": {
+			BootFn: func(ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
+				return ports.Launch{Session: "s1", Device: "d1", WaitS: 1}, nil
+			},
+			SettleFn: func(ports.RunAs, *ports.BootSpec, *ports.Launch, ports.Observed) (ports.Report, error) {
+				return fake.ReportOf(ready), nil
+			}},
+	} {
+		merged := ""
+		h := &Up{Runtime: runtime, Sessions: keptSessions{&merged, appRecord{doc: `{"id":"s1"}`}}, Add: (&addHarness{store: &fakeStore{}}).handler(),
+			Reads: Reads{WebGL: &savedWebGL{}}}
+		h.Judge = func() service.Judge { return service.Judge{} }
+		sent, _ := folderCall(t, 4<<20)
+		sent.Args = folderArgs(t, "up", `{"app":"/x/Probe.app"}`)
+		if _, err := h.Handle(t.Context(), sent); err != nil || !strings.Contains(merged, `"words":{"app":"Probe","no_recipe":true}`) {
+			t.Errorf("%s, a folder: %v, kept %s", name, err, merged)
+		}
+		merged = ""
+		own := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON,
+			Args: folderArgs(t, "up", `{"target":"Runner"}`)}
+		if _, err := h.Handle(startingOwn(t.Context(), &mine), own); err != nil || !strings.Contains(merged, `"words":{"target":"Runner"}`) {
+			t.Errorf("%s, its own copy: %v, kept %s", name, err, merged)
+		}
+	}
+}
+
 // Nobody looks again and again for the server: its start wakes the wait and the up at once, long before their own next look.
 func TestTheServerItselfWakesWhoWaitsForIt(t *testing.T) {
 	t.Parallel()
