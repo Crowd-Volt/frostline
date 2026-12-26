@@ -150,6 +150,37 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         self.assertEqual(run_up.call_count, len(answers))
         return out["apps"]
 
+    def test_a_row_says_how_long_the_launch_was_waited_for(self) -> None:
+        """14 s until it had answered, of which its own clock knows 9; the stop after it takes 26 s more"""
+        now = [1000.0]
+
+        def launch(*_a: object, **_k: object) -> dict[str, Any]:
+            now[0] += 14
+            return {"ok": True, "boot": {"first_frame": 9.0}}
+
+        def stopped(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+            now[0] += 26
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        with (
+            mock.patch.object(core.time, "time", lambda: now[0]),
+            mock.patch.object(core, "_prewarm_up", side_effect=launch),
+            mock.patch.object(core, "_prewarm_lsd_store", return_value=None),
+            mock.patch.object(core.subprocess, "run", side_effect=stopped),
+            mock.patch.object(core, "read_session", return_value=None),
+            mock.patch.object(core, "_launch_caches", return_value={"custody": "hit"}),
+            mock.patch.object(core, "down_own", return_value=["true"]),
+            mock.patch.object(core, "INSTALLED", new=False),
+            tempfile.TemporaryDirectory() as d,
+        ):
+            (Path(d) / "Info.plist").write_bytes(b"")
+            asked = Namespace(
+                app=[d], shot=None, timeout=60, variant="", cache="later", order="later"
+            )
+            row = core.cmd_prewarm(asked)["apps"][0]
+        took = (row["waited_s"], row["first_frame_s"], row["seconds"])
+        self.assertEqual(took, (14.0, 9.0, 40.0))
+
     def test_the_phone_of_a_person_who_was_first_is_the_check_of_the_kit(self) -> None:
         """An `up` that waited for an update gets in before the update's own first start"""
         busy = {"ok": False, "error": "busy", "message": "1 device session is running"}

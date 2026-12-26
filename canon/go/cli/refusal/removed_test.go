@@ -21,7 +21,8 @@ func TestOldNamesRewriteTheCallersCommand(t *testing.T) {
 		next string
 		msg  string
 	}{
-		{[]string{"tap-label", "Sign in", "--wait", "5"}, `frostline tap "Sign in" --wait 5`, "tap-label is now tap"},
+		{[]string{"tap-label", "Sign in", "--wait", "5"}, `frostline tap 'Sign in' --wait 5`, "tap-label is now tap"},
+		{[]string{"tap-label", "Pay `id` $5"}, "frostline tap 'Pay `id` $5'", "tap-label is now tap"},
 		{[]string{"tap-label", "Go", "--index", "2", "--hold", "300", "--no-wait"}, "frostline tap Go --index 2 --hold-ms 300", ""},
 		{[]string{"wait-stable", "500", "--timeout", "15"}, "frostline wait --still --ms 500 --timeout 15", "wait-stable is now wait"},
 		{[]string{"wait-stable"}, "frostline wait --still", ""},

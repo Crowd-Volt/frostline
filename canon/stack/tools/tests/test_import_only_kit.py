@@ -235,11 +235,26 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                 mock.patch.dict(S.STATUS, {"k": "complete"}),
                 mock.patch.object(S, "_prewarm_core", return_value=(None, None, None)),
                 mock.patch.object(S, "_prewarm_kits", return_value=(None, [])),
-                mock.patch.object(S, "kick_shared_cache"),
+                mock.patch.object(S, "kick_shared_cache") as kick,
                 mock.patch.object(S, "gc_views_after_derive"),
             ):
+                kick.return_value = {"state": "building"}
                 self.assertEqual(S.main(["--cache-dir", t, "--json", "--quiet"]), 0)
-            kept.assert_called_once()
+                kept.assert_called_once()
+                self.assertIn("Nothing to do.", ui.result.call_args.args[1][0])
+                # no cache can be made here: that is something to do, and the person reads it, not the JSON alone
+                kick.return_value = {
+                    "state": "unavailable",
+                    "note": "two file systems",
+                    "next": "put both on one",
+                }
+                self.assertEqual(S.main(["--cache-dir", t, "--json", "--quiet"]), 0)
+            said = "\n".join(map(str, ui.result.call_args.args[1]))
+            self.assertNotIn("Nothing to do", said)
+            self.assertIn("about four times the memory", said)
+            self.assertIn(
+                "Why: two file systems\n  To change it, put both on one", said
+            )
 
     def test_the_state_and_image_routes_say_they_need_the_download_kit(self) -> None:
         with self.assertRaisesRegex(

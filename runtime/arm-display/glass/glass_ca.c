@@ -169,13 +169,13 @@ typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHA
  * over the full screen and 28 to 30 when its shape had changed, twice a picture, and it got a shadow, since a shadow of 0 reads as "not
  * known" further down (MEASURED, full speed, iOS 26.5).
  * The table is that glass as the render tree carries it, one and the same set in every picture of both zooms, opening and closing. Only
- * this set is off. An input that is not in the table, one that is missing, one that is there twice, or any other value, however small: the
+ * this set is off, and the same with BleedDarkenBlend 0, which is what the glass carries in dark appearance (FG_OFF_DARKEN). An input that is not in the table, one that is missing, one that is there twice, or any other value, however small: the
  * glass is drawn as before. key: the input's atom (scene_tap_qc.h stq_fp_glass), n: how many numbers it holds (0: a name, not compared). */
 typedef struct { unsigned key; const char *name; unsigned n; double v[2]; } fg_off_input;
-enum { FG_OFF_LIMIT = 0x187, FG_OFF_FACE_FILL = 0x177, FG_OFF_SHADOW_FILL = 0x1a6 };
+enum { FG_OFF_DARKEN = 0x153, FG_OFF_LIMIT = 0x187, FG_OFF_FACE_FILL = 0x177, FG_OFF_SHADOW_FILL = 0x1a6 };
 static const fg_off_input fg_off[] = {
     {0x14d, "BleedAmount", 1, {0}}, {0x14e, "BleedBlurRadius", 1, {0}}, {0x14f, "BleedColorMatrixBlack", 1, {0}}, {0x151, "BleedColorMatrixSaturation", 1, {1}},
-    {0x152, "BleedColorMatrixWhite", 1, {1}}, {0x153, "BleedDarkenBlend", 1, {1}}, {0x154, "BleedDistance0", 1, {0}}, {0x155, "BleedDistance1", 1, {0}},
+    {0x152, "BleedColorMatrixWhite", 1, {1}}, {FG_OFF_DARKEN, "BleedDarkenBlend", 1, {1}}, {0x154, "BleedDistance0", 1, {0}}, {0x155, "BleedDistance1", 1, {0}},
     {0x156, "BleedHeight", 1, {0}}, {0x157, "BleedOpacity", 1, {0}}, {0x15a, "BlurDistance0", 1, {0}}, {0x15b, "BlurDistance1", 1, {0}},
     {0x15c, "BlurDistance2", 1, {0}}, {0x15d, "BlurDistance3", 1, {0}}, {0x15e, "BlurDistance4", 1, {0}}, {0x15f, "BlurOpacity0", 1, {0}},
     {0x160, "BlurOpacity1", 1, {0}}, {0x161, "BlurOpacity2", 1, {0}}, {0x162, "BlurOpacity3", 1, {0}}, {0x163, "BlurOpacity4", 1, {0}},
@@ -193,6 +193,7 @@ enum { FG_OFF_N = sizeof(fg_off) / sizeof(fg_off[0]) };
 _Static_assert(FG_OFF_N < 64, "one bit an input");
 static int fg_off_same(const fg_off_input *t, const double *v) {
     if (t->n == 5) return v[3] == 0;                 /* a colour: clear, whatever its red, green and blue */
+    if (t->key == FG_OFF_DARKEN) return v[0] == 1 || v[0] == 0;   /* light and dark: how the edge glow blends, of which there is none (opacity, amount and height 0) */
     if (t->key == FG_OFF_LIMIT) return v[0] >= 1;    /* a limit for what is brighter than white; below 1 it would darken */
     return v[0] == t->v[0] && (t->n < 2 || v[1] == t->v[1]);
 }

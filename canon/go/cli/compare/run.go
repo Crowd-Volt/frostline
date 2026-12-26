@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"frostline/domain/observe"
 )
 
 // Answer is the JSON a command printed last, field by field as it came (an absent field is empty). A command that printed none is the zero Answer.
@@ -151,7 +153,7 @@ func Run(ctx context.Context, o *Options, env Env) (int, *Result, *Error) {
 		switch failure.Kind {
 		case "recipe-failed":
 			result.Verdict, result.Error = RecipeFailed, failure.Message
-			result.Next = "frostline test flow " + flowTarget + ", then compare again"
+			result.Next = "frostline test flow " + observe.ShellQuote(flowTarget) + ", then compare again"
 		case "infra":
 			result.Verdict, result.Error = InfraFailed, failure.Message
 		default:

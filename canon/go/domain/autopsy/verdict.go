@@ -3,6 +3,7 @@ package autopsy
 import (
 	"fmt"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -71,18 +72,83 @@ func topFrameLabel(frames []value) string {
 	fr := asObj(frames[0])
 	if truthy(fr.Get("symbol")) {
 		if truthy(fr.Get("image")) {
-			return fmt.Sprintf("%s (%s)", pyStr(fr.Get("symbol")), pyStr(fr.Get("image")))
+			return fmt.Sprintf("%s (%s)", placeName(pyStr(fr.Get("symbol"))), placeName(pyStr(fr.Get("image"))))
 		}
-		return pyStr(fr.Get("symbol"))
+		return placeName(pyStr(fr.Get("symbol")))
 	}
 	if truthy(fr.Get("image")) && truthy(fr.Get("offset")) {
-		return pyStr(fr.Get("image")) + "+" + pyStr(fr.Get("offset"))
+		return programName(pyStr(fr.Get("image"))) + "+" + pyStr(fr.Get("offset"))
 	}
 	if truthy(fr.Get("address")) {
 		return pyStr(fr.Get("address"))
 	}
 	return ""
 }
+
+var rxPlainPlace = regexp.MustCompile(`^([A-Za-z0-9_$.:~<>,*&()+-]{1,120}|[+-]\[[A-Za-z0-9_$.()]{1,80} [A-Za-z0-9_$:]{1,80}\])(\+0x[0-9a-f]{1,16}| \+ [0-9]{1,9})?$`)
+
+// placeName is the name of a function or of its file as a line of the log gives it: one plain word stays, and so does a method of
+// Objective-C, with an offset or without. Everything else is quoted and cut, like a program's name.
+func placeName(symbol string) string {
+	if rxPlainPlace.MatchString(symbol) {
+		return symbol
+	}
+	return strconv.Quote(head(symbol, 160))
+}
+
+var rxPlainCite = regexp.MustCompile(`^[A-Za-z0-9._/+@-]{1,200}:[0-9]{1,18}$`)
+
+// citedLine is FILE:LINE of a log in a line for a person, quoted like a program's name when the file's name is not plain.
+func citedLine(ref string) string {
+	if rxPlainCite.MatchString(ref) {
+		return ref
+	}
+	return strconv.Quote(head(ref, 200))
+}
+
+var rxPlainName = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+
+// programName is a program's name as a crash shows it: up to 64 letters, digits and . _ + - as they are, anything else in quotes and
+// cut at 64 (frostline_runs.program_name, which `up` uses, does the same).
+func programName(name string) string {
+	switch {
+	case rxPlainName.MatchString(name):
+		return name
+	case chars(name) > 64:
+		return strconv.Quote(head(name, 64) + "...")
+	}
+	return strconv.Quote(name)
+}
+
+// ownFrameLabel is where a crash is for the person who wrote the app, with the word before it: the place itself, or the nearest call
+// above it that has an image of its own when the place is inside Apple's shared cache or in no image at all (Swift's fatalError traps
+// in libswiftCore: an offset in the cache helps nobody). A place with a name keeps it.
+func ownFrameLabel(frames []value) string {
+	at := prefixed(" at ", topFrameLabel(frames))
+	for i, f := range frames {
+		image, _ := asObj(f).Get("image").(string)
+		switch {
+		case i == 0 && truthy(asObj(f).Get("symbol")):
+			return at
+		case image == "" || strings.HasPrefix(image, "dyld_sim_shared_cache"):
+			continue
+		case i == 0:
+			return at
+		}
+		return " in a call from " + topFrameLabel([]value{f})
+	}
+	return at
+}
+
+func prefixed(with, text string) string {
+	if text == "" {
+		return ""
+	}
+	return with + text
+}
+
+// guestLoader is the program every process of the phone runs in: the core's fault lines name it as the executable of each of them.
+const guestLoader = "mldr"
 
 // matchSignature is _match_signature: the runtime failure a stack or a text names, if it is a known one.
 func matchSignature(frames []value, texts []value) value {
@@ -300,7 +366,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			sigName = signalName(nf.signal)
 		}
 		switch {
-		case nf.exe != "":
+		case nf.exe != "" && nf.exe != guestLoader:
 			procName = nf.exe
 		case in.ev.pidTags[tagKey(nf.hasPID, nf.pid)] != "":
 			procName = in.ev.pidTags[tagKey(nf.hasPID, nf.pid)]
@@ -308,12 +374,22 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			procName = in.ev.pidTags[nf.tidKey()]
 		case nf.process != "":
 			procName = nf.process
+		case nf.exe != "":
+			procName = nf.exe
 		default:
 			procName = "app"
 		}
+		who, reasonText := programName(procName), abortReasonText
+		if p := ev.procByPID[nf.pid]; nf.hasPID && p != nil && p.wordsBefore(nf) {
+			// in quotes, with control characters written out: these are the app's words
+			who = "The app wrote " + strconv.Quote(head(p.words, 160)) + " and then"
+			v.cite(nf.file, p.wordsLine, p.words)
+			if reasonText == nil {
+				reasonText = p.words
+			}
+		}
 		sigID := matchSignature(frames, []value{abortReasonText, nf.excerpt})
 		v.cite(nf.file, nf.line, nf.excerpt)
-		top := topFrameLabel(frames)
 		var signal, exitCode, faultAddr value
 		kind := "crash"
 		if nf.hasSignal && nf.signal != 0 {
@@ -330,10 +406,6 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if sigName != nil {
 			sigText = sigName.(string) //nolint:forcetypeassert // set just above
 		}
-		at := ""
-		if top != "" {
-			at = " at " + top
-		}
 		var pid value
 		if nf.hasPID {
 			pid = nf.pid
@@ -342,8 +414,8 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if t, ok := parseInt(nf.tid); ok {
 			tid = t
 		}
-		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s crashed with %s%s.", procName, sigText, at),
-			"signal", signal, "exit_code", exitCode, "fault_address", faultAddr, "abort_reason", abortReasonText,
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s crashed with %s%s.", who, sigText, ownFrameLabel(frames)),
+			"signal", signal, "exit_code", exitCode, "fault_address", faultAddr, "abort_reason", reasonText,
 			"faulting_process", processObj(procName, pid, roleOf(procName)), "faulting_thread", NewObj("tid", tid, "name", nil, "index", nil),
 			"signature", sigID, "stack_frames", frames)
 
@@ -365,7 +437,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if top != "" {
 			where = " in " + top
 		}
-		v.update("kind", "abort", "severity", "fatal", "summary", fmt.Sprintf("%s aborted (SIGABRT)%s.", procName, where),
+		v.update("kind", "abort", "severity", "fatal", "summary", fmt.Sprintf("%s aborted (SIGABRT)%s.", programName(procName), where),
 			"signal", NewObj("number", int64(6), "name", "SIGABRT", "code", nil), "exit_code", int64(134), "abort_reason", reasonText,
 			"faulting_process", processObj(procName, ab.pid, roleOf(procName)), "signature", sigID, "stack_frames", frames)
 
@@ -402,7 +474,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		}
 		stack := make([]value, min(len(frames), stackCap))
 		copy(stack, frames)
-		v.update("kind", tc.kind, "severity", "fatal", "summary", fmt.Sprintf("%s %s%s%s.", pyStr(firstTruthy(proc.Get("name"), "app")), verb, with, at),
+		v.update("kind", tc.kind, "severity", "fatal", "summary", fmt.Sprintf("%s %s%s%s.", programName(pyStr(firstTruthy(proc.Get("name"), "app"))), verb, with, at),
 			"signal", signal, "exit_code", exitCode, "fault_address", tc.faultAddress, "abort_reason", firstTruthy(tc.abortReason, abortReasonText),
 			"faulting_process", proc, "faulting_thread", tc.thread, "signature", sigID, "stack_frames", stack)
 
@@ -442,12 +514,12 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if l.status.exitCode != nil {
 			exitCode = *l.status.exitCode
 		}
-		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("Daemon %s entered a crash-loop (%d exits).", l.name, l.count),
+		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("Daemon %s entered a crash-loop (%d exits).", programName(l.name), l.count),
 			"signal", signal, "exit_code", exitCode, "faulting_process", processObj(l.name, nil, "daemon"))
 
 	case watchdog != nil:
 		v.cite(watchdog.file, watchdog.line, watchdog.excerpt)
-		v.update("kind", "hang", "severity", "fatal", "summary", fmt.Sprintf("Render watchdog SIGKILL (SI_TIMER) terminated %s.", watchdog.target),
+		v.update("kind", "hang", "severity", "fatal", "summary", fmt.Sprintf("Render watchdog SIGKILL (SI_TIMER) terminated %s.", programName(watchdog.target)),
 			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", int64(-2)), "exit_code", int64(137),
 			"faulting_process", processObj(watchdog.target, watchdog.targetPID, roleOf(watchdog.target)), "signature", "render-watchdog")
 
@@ -487,7 +559,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 				role = "daemon"
 			}
 			v.update("kind", "resource-limit", "severity", "error",
-				"summary", fmt.Sprintf("Run hit Frostline limit %s (%s/%s, action=%s) in %s.", h.row.Name, pyInt(h.row.Value), pyInt(h.row.Limit), h.row.Action, proc),
+				"summary", fmt.Sprintf("Run hit Frostline limit %s (%s/%s, action=%s) in %s.", h.row.Name, pyInt(h.row.Value), pyInt(h.row.Limit), h.row.Action, programName(proc)),
 				"faulting_process", processObj(proc, pid, role))
 		}
 
@@ -525,7 +597,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if bad.hasPID {
 			pid = bad.pid
 		}
-		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s exited with %s.", bad.who, sigText), "signal", signal,
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s exited with %s.", programName(bad.who), sigText), "signal", signal,
 			"exit_code", exitCode, "abort_reason", abortReasonText, "faulting_process", processObj(bad.who, pid, roleOf(bad.who)), "stack_frames", frames)
 
 	case appExitFailed(in.sess):
@@ -563,8 +635,14 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		if strings.Contains(low, "abort") || strings.Contains(low, "exception") || strings.Contains(low, "fatal error") {
 			kind = "abort"
 		}
-		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s fatal error: %s", fl.who, head(fl.reason, 140)), "abort_reason", fl.reason,
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s fatal error: %s", programName(fl.who), strconv.Quote(head(fl.reason, 140))), "abort_reason", fl.reason,
 			"faulting_process", processObj(fl.who, nil, roleOf(fl.who)), "signature", sigID)
+
+	case leftByItself(in.sess):
+		ae := in.sess.Obj("app_exit")
+		v.cite("session.json", 1, "app_exit="+marshalPy(ae))
+		v.update("kind", "exit-early", "severity", "error", "summary", "The app ended by itself with exit status 0 before its start was finished: nothing crashed.",
+			"exit_code", int64(0), "faulting_process", processObj("app", ae.Get("pid"), "app"))
 
 	case isTimeoutOrHang(in):
 		in.timeoutVerdict(v)
@@ -605,7 +683,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 	if reap == nil {
 		// SEC-2595-delta D3: a failed bootstrap-stage line with no host record is shown as what it is, the app-writable log's claim,
 		// beside whatever the verdict is; it never becomes it
-		if se := unrecordedStage(ev); se != nil {
+		if se := unrecordedStage(ev); se != nil && !tellsTheSameEnd(se, v.verdict) {
 			in.unrecorded = se
 			v.cite(se.file, se.line, se.excerpt)
 			v.verdict.Set("summary", v.verdict.Str("summary")+" "+unrecordedText(se, in.reaps))
@@ -639,6 +717,12 @@ func appExitFailed(sess *Obj) bool {
 		return false
 	}
 	return truthy(ae.Get("exit_signal")) || !isNoneOrZero(ae.Get("exit_status"))
+}
+
+// leftByItself says the app of a start that failed had ended with exit status 0, by the supervisor's record.
+func leftByItself(sess *Obj) bool {
+	ae, ok := sess.Get("app_exit").(*Obj)
+	return ok && sess.Get("ui") == false && ae.Has("exit_status") && ae.Get("exit_status") != nil && isNoneOrZero(ae.Get("exit_status"))
 }
 
 // isNoneOrZero is `v in (None, 0)`.
@@ -745,7 +829,7 @@ func (in *verdictInput) timeoutVerdict(v *verdictState) {
 	case len(in.ev.planTimeouts) > 0:
 		p := in.ev.planTimeouts[0]
 		v.cite(p.file, p.line, p.text)
-		v.update("kind", "hang", "severity", "error", "summary", fmt.Sprintf("Input/UI hang: injected input plan timed out (%s:%d).", p.file, p.line),
+		v.update("kind", "hang", "severity", "error", "summary", fmt.Sprintf("Input/UI hang: injected input plan timed out (%s).", citedLine(fmt.Sprintf("%s:%d", p.file, p.line))),
 			"faulting_process", app(), "signature", "input-stall")
 	case in.lastCall != nil:
 		c := in.lastCall
@@ -778,6 +862,13 @@ func unrecordedStage(ev *evidence) *exitEvent {
 	return nil
 }
 
+// tellsTheSameEnd says a stage line only repeats how the app ended: the stage ends with the app's own exit status, 128 and the signal
+// after a crash. Every crash has such a line, and beside the verdict it says nothing.
+func tellsTheSameEnd(se *exitEvent, verdict *Obj) bool {
+	code, ok := verdict.Get("exit_code").(int64)
+	return ok && se.status.exitCode != nil && *se.status.exitCode == code
+}
+
 // unrecordedText says what an unrecorded stage line is: the app could have written it, and there is no record to check it against.
 func unrecordedText(se *exitEvent, reaps []StageReap) string {
 	how := "a failure"
@@ -790,6 +881,6 @@ func unrecordedText(se *exitEvent, reaps []StageReap) string {
 	if len(reaps) > 0 {
 		why = "the host record does not say DisplayHost was killed"
 	}
-	return fmt.Sprintf("A bootstrap-stage line (%s:%d) says DisplayHost ended with %s; the app can write such a line and %s, so it is not the verdict.",
-		se.file, se.line, how, why)
+	return fmt.Sprintf("A bootstrap-stage line (%s) says DisplayHost ended with %s; the app can write such a line and %s, so it is not the verdict.",
+		citedLine(fmt.Sprintf("%s:%d", se.file, se.line)), how, why)
 }

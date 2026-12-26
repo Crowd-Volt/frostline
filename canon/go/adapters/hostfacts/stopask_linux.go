@@ -81,7 +81,6 @@ func (s *Stopper) Ask(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid
 	by := s.requester(w) // before the execs' wait, as Python's step named it on entry
 	session := s.session(raw)
 	execs := s.stopExecs(ctx, as.Device, sid)
-	alive := s.appAlive(ctx, &session.ControlSession)
 	audio := s.keepAudio(ctx, &session)
 	if truthy(doc["standby"]) && !session.Launch.IsZero() {
 		body := []byte(`{"t": ` + pyFloat(epochS(s.now())) + `}`)
@@ -93,19 +92,18 @@ func (s *Stopper) Ask(ctx context.Context, as ports.RunAs, w ports.StopSpec, sid
 		return ports.StopAsk{}, fmt.Errorf("the stop was cancelled before it was asked: %w", err)
 	}
 	stopFile := filepath.Join(stopDir(s.State, as.Device, doc), "stop-"+sid)
-	again := s.stopBegan(ctx, as.Device, sid, stopFile) // after the app was looked for
 	if err := writeStopFile(stopFile, by.encode(", ", ": ")); err != nil {
 		return ports.StopAsk{}, err
 	}
 	s.noteStop(doc, append(slices.Clone(by), kv{k: "action", v: "stop"}, kv{k: "session", v: sid}))
-	out := ports.StopAsk{By: by.encode(",", ":"), AliveAtDown: alive, Again: again, ExecsStopped: execs.encode(), Audio: json.RawMessage("null")}
+	out := ports.StopAsk{By: by.encode(",", ":"), ExecsStopped: execs.encode(), Audio: json.RawMessage("null")}
 	if audio != nil {
 		out.Audio = audio.encode(",", ":")
 	}
 	return out, nil
 }
 
-// stopSession is what the stop reads of the session record: its run, frames, runner and launch, and how long it has run.
+// stopSession is what the stop reads of the session record: its run, frames and launch, and how long it has run.
 type stopSession struct {
 	ControlSession
 	// Seconds is the time since the session's up (12 hours when the record has none).
@@ -115,38 +113,19 @@ type stopSession struct {
 // session is the stop's view of the session record raw.
 func (s *Stopper) session(raw []byte) stopSession {
 	var rec struct {
-		Frames   model.GuestPath `json:"frames"`
-		Run      string          `json:"run"`
-		Unit     string          `json:"unit"` // the launch's own unit: belowSession finds the app in it (it runs in no child of run.sh)
-		Launch   LaunchName      `json:"app_run"`
-		RunShPID json.RawMessage `json:"runsh_pid"`
-		Up       json.RawMessage `json:"t_up"`
+		Frames model.GuestPath `json:"frames"`
+		Run    string          `json:"run"`
+		Launch LaunchName      `json:"app_run"`
+		Up     json.RawMessage `json:"t_up"`
 	}
 	_ = json.Unmarshal(raw, &rec) // a field of another type is none
-	var runSh int64
-	if json.Unmarshal(rec.RunShPID, &runSh) != nil {
-		runSh = 0
-	}
 	seconds := 12 * 3600.0
 	var up float64
 	if json.Unmarshal(rec.Up, &up) == nil && up > 0 {
 		seconds = max(0, epochS(s.now())-up)
 	}
 	return stopSession{Seconds: seconds, ControlSession: ControlSession{Frames: rec.Frames, Run: rec.Run, Launch: rec.Launch,
-		RunShPID: runSh, Unit: rec.Unit, Endpoint: ControlEndpoint{Root: s.State, UID: s.uid()}}}
-}
-
-// stopBegan says session sid's end has begun before this stop: an earlier stop's file is there or, once its supervisor has removed
-// that, the record is no longer a running session's. The supervisor writes the record before it removes the file.
-func (s *Stopper) stopBegan(ctx context.Context, device, sid, stopFile string) bool {
-	if _, err := os.Lstat(stopFile); err == nil {
-		return true
-	}
-	doc, _, err := s.record(ctx, device)
-	if err != nil {
-		return false
-	}
-	return doc["id"] != sid || slices.Contains([]any{"stopping", "ended", "failed"}, doc["state"])
+		Endpoint: ControlEndpoint{Root: s.State, UID: s.uid()}}}
 }
 
 // writeStopFile writes the device's stop marker for the session (the supervisor ends at it), never through a link.
@@ -569,35 +548,6 @@ func descendants(root int) []int {
 		todo = append(todo, kids[x]...)
 	}
 	return out
-}
-
-// appAlive says the session's app runs (app_pid): the process frames/client-pid.txt names (the device writes it, so it only
-// names a candidate) is there and the kernel places it inside this session's launch.
-func (s *Stopper) appAlive(ctx context.Context, session *ControlSession) bool {
-	if session.Frames.IsZero() {
-		return false
-	}
-	dir, err := OpenFrames(ctx, s.State, s.uid(), session)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = dir.Close() }()
-	snapshot, err := dir.ReadFile(ctx, "client-pid.txt", maxClientPIDBytes)
-	if err != nil {
-		return false
-	}
-	text, err := io.ReadAll(snapshot.Reader())
-	if err != nil {
-		return false
-	}
-	pid, err := strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
-	if err != nil || pid <= 0 {
-		return false
-	}
-	if _, err := os.Stat("/proc/" + strconv.FormatInt(pid, 10)); err != nil {
-		return false
-	}
-	return belowSession(session, pid)
 }
 
 // keepAudio copies the device's audio capture (frames/audio, removed with the device's frames at teardown) to RUN/audio before the

@@ -143,8 +143,8 @@ func TestBlobHandlerRefusalsPinned(t *testing.T) {
 	// the archive budget's own refusal says which limit and how to free it, after the sentence clients already know
 	shortOfDisk := func(free string) blobWant {
 		w := spaceOut
-		w.message += ": the box is short of disk: " + free + " is free, this call and the others in progress need their room and 10.0 GiB must stay " +
-			"free after them. Next: " + room.AdminDiskNext
+		w.message += ": the box is short of disk: " + free + " is free, this call and the others in progress need 0.1 GB and 10.7 GB must stay " +
+			"free after them, so 1.3 GB more has to be free. Next: " + room.DiskNext(archiveDiskFloor+1)
 		return w
 	}
 	manifestFault := func(detail string) blobWant {
@@ -242,7 +242,7 @@ func TestBlobHandlerRefusalsPinned(t *testing.T) {
 		{name: "put: empty blob with a body", args: []string{"put", empty, "--size", "0", "--offset", "0"}, stdin: "x", want: input},
 		{name: "put: empty blob under another digest", args: []string{"put", goodSHA, "--size", "0", "--offset", "0"}, want: mismatch},
 		// :357 the archive ledger has no room for the partial
-		{name: "put: no room in the archive", args: []string{"put", goodSHA, "--size", "10", "--offset", "0"}, stdin: "hello blob", free: 1, want: shortOfDisk("10.0 GiB")},
+		{name: "put: no room in the archive", args: []string{"put", goodSHA, "--size", "10", "--offset", "0"}, stdin: "hello blob", free: 1, want: shortOfDisk("10.7 GB")},
 		// :604 the member's entry cap, after eviction
 		{name: "put: member entry cap", args: []string{"put", goodSHA, "--size", "10", "--offset", "0"}, stdin: "hello blob",
 			setup: func(t *testing.T, s *blobStore, _ *archiveBudget) {
@@ -350,7 +350,7 @@ func TestBlobHandlerRefusalsPinned(t *testing.T) {
 				b.probe = func(string) (archiveUsage, uint64, error) {
 					return archiveUsage{bytes: archiveDiskFloor, inodes: archiveInodeFloor + 100000}, 4096, nil
 				}
-			}, want: shortOfDisk("10.0 GiB")},
+			}, want: shortOfDisk("10.7 GB")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			free := tc.free

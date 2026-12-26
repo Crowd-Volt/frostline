@@ -1,7 +1,8 @@
 """Which glass is left alone because all its effects are off (runtime/arm-display/glass/glass_ca.c fg_empty_glass). Apple's zoom transition
-keeps such a glass, the size of the growing page, over the whole movement. The rule is cut out of the source between its two marks and compiled
-on the host; the render tree's objects are laid out in memory as the display host reads them. Both inputs below are what a phone wrote during a
-zoom (iOS 26.5): the filter of one picture, and the app's own P line."""
+keeps such a glass, the size of the growing page, over the whole movement. Three pieces are cut out of the source and compiled on the host: the rule
+between its two marks, the reader of the app's P line, and the part of the render that asks the rule. The render tree's objects are laid out in
+memory as the display host reads them. Both inputs below are what a phone wrote during a zoom (iOS 26.5, light): the filter of one picture, and the
+app's own P line."""
 import re
 import shutil
 import subprocess
@@ -23,19 +24,33 @@ TOLD = ('BlurRadius=0 FaceColorMatrixBlack=0 FaceColorMatrixWhite=1 FaceColorMat
         'SDRShadowOpacity=0 ShadowRadius=0 ShadowAmount=0 ShadowHeight=0 SDRHoldingToneWhite=1 Clamp=1 src=uikit').split()
 HINT = {'have': 1, 'tinted': 0, 'tintm': 0, 'ktint': 0, 'highlight': 1, 'key': 0, 'fill': 0}
 LEAST = 0.0005   # the hint writes four digits, and half of one of the 255 levels is 0.002
+PIECES = r'''
+static fg_hint fg_hints[24];
+static void read_words(char *line, fg_hint *cur) {
+    if (0) {
+    %s}
+}
+static int drawn;
+static void render(const char *kva, int best) {
+    int flat = 1; float scale = 1, cx0 = 0, cy0 = 0, cw = 402, ch = 874, H = 80;
+    %s(void)H; drawn = 1;
+}
+'''
 MAIN = r'''
-/* main HINT-NUMBERS -- FILTER-WORDS -- P-WORDS */
+/* main HINT-NUMBERS -- FILTER-WORDS -- P-LINE: what the rule says of the glass, then whether the render left it alone. Group 0 is the same glass with the other word about "off" */
 int main(int argc, char **argv) {
     fg_hint g; memset(&g, 0, sizeof(g)); int i = 1, n = 0; static char kva[0x18 + 8 * 80], item[80][0x20], value[80][0x18 + 8 * 8];
     g.n = 1; g.mat.have = atoi(argv[i++]); g.tinted = atoi(argv[i++]); g.tintm = atoi(argv[i++]); g.ktint = atoi(argv[i++]); g.highlight = atoi(argv[i++]);
-    g.lights[0].color[3] = strtof(argv[i++], NULL); g.lights[1].color[3] = strtof(argv[i++], NULL); g.mat.off = 1;
+    g.lights[0].color[3] = strtof(argv[i++], NULL); g.lights[1].color[3] = strtof(argv[i++], NULL);
     for (i++; strcmp(argv[i], "--"); i++, n++) {
         char *p; RD(uint32_t, item[n], 0x10) = strtoul(argv[i], &p, 16); RD(char *, item[n], 0x18) = value[n]; RD(char *, kva, 0x18 + 8 * n) = item[n];
         for (uint32_t k = 0; *p && strcmp(p, "=-"); k++) { RD(double, value[n], 0x18 + 8 * k) = strtod(p + 1, &p); RD(uint32_t, value[n], 0x10) = k + 1; }
     }
     RD(uint32_t, kva, 0x10) = n;
-    for (i++; i < argc; i++) { char *eq = strchr(argv[i], '='); *eq = 0; if (!fg_off_told(argv[i], eq + 1)) g.mat.off = 0; }
-    printf("%d\n", fg_empty_glass(&g, n ? kva : NULL));
+    if (g.mat.have) read_words(argv[i + 1], &g);
+    fg_hints[1] = g; fg_hints[0] = g; fg_hints[0].mat.off = !g.mat.off;
+    render(n ? kva : NULL, 1);
+    printf("%d %d\n", fg_empty_glass(&g, n ? kva : NULL), !drawn);
     return 0;
 }
 '''
@@ -48,24 +63,35 @@ class EmptyGlassTest(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory()
         cls.source = (GLASS / 'glass_ca.c').read_text()
-        rule = cls.source.split('/* fg-empty-begin', 1)[1].split('*/', 1)[1].split('/* fg-empty-end */', 1)[0]
+        rule = cls.cut('/* fg-empty-begin', '/* fg-empty-end */').split('*/', 1)[1]
         read = re.search(r'^#define RD\(.*$', cls.source, re.M)[0]
+        words = cls.cut("} else if (line[0] == 'P' && cur) {", "} else if (line[0] == 'H' && cur) {")
+        call = cls.cut('if (flat) {   /* glass-4', 'if (best < 0) {\n        /* lab 2 glass phase L')
         program = Path(cls.dir.name) / 'empty.c'
-        program.write_text('#include "glass_cpu.h"\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n' + read + '\n' + rule + MAIN)
+        heads = ''.join(f'#include {h}\n' for h in ('"glass_cpu.h"', '<math.h>', '<stdio.h>', '<stdlib.h>', '<string.h>'))
+        program.write_text(heads + read + '\n' + rule + PIECES % (words, call) + MAIN)
         cls.exe = program.with_suffix('')
-        build = subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Werror', '-I', str(GLASS), str(program), '-o', str(cls.exe)], capture_output=True, text=True)
+        build = subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Werror', '-I', str(GLASS), str(program), '-o', str(cls.exe), '-lm'], capture_output=True, text=True)
         if build.returncode:
             raise AssertionError(build.stderr)
+
+    @classmethod
+    def cut(cls, first, end):
+        """The source from one text up to another, each of which stands in it once in this order."""
+        start = cls.source.index(first)
+        return cls.source[start : cls.source.index(end, start)]
 
     @classmethod
     def tearDownClass(cls):
         cls.dir.cleanup()
 
     def empty(self, inputs=None, told=None, **hint):
-        words = [*map(str, {**HINT, **hint}.values()), '--', *(FILTER if inputs is None else inputs), '--', *(TOLD if told is None else told)]
+        words = [*map(str, {**HINT, **hint}.values()), '--', *(FILTER if inputs is None else inputs), '--', 'P ' + ' '.join(TOLD if told is None else told)]
         run = subprocess.run([str(self.exe), *words], capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
-        return run.stdout.strip() == '1'
+        rule, left = run.stdout.split()
+        self.assertEqual(rule, left, 'the render does what the rule says of this glass')
+        return rule == '1'
 
     def moved(self, words):
         """Every way to move one number of one word by the least that shows, up and down."""
@@ -84,6 +110,15 @@ class EmptyGlassTest(unittest.TestCase):
     def test_the_glass_of_a_zoom_is_empty(self):
         self.assertTrue(self.empty())
         self.assertTrue(self.empty(list(reversed(FILTER))), 'the order of the inputs says nothing')
+
+    def test_the_same_glass_in_dark_appearance_is_empty(self):
+        """In dark it differs in one input, and in no other way: how the edge glow blends, of which there is none."""
+        for blend, same in (('1', True), ('0', True), (str(LEAST), False), ('0.5', False), ('0.9995', False), ('-1', False)):
+            with self.subTest(blend):
+                self.assertEqual(self.empty([f'153={blend}' if w.startswith('153=') else w for w in FILTER]), same)
+        for name, inputs in self.moved(['153=0' if w.startswith('153=') else w for w in FILTER]):
+            with self.subTest(f'dark, {name}'):
+                self.assertFalse(self.empty(inputs))
 
     def test_the_least_of_any_effect_in_this_picture_brings_the_glass_back(self):
         cases = list(self.moved(FILTER))
@@ -104,6 +139,9 @@ class EmptyGlassTest(unittest.TestCase):
             with self.subTest(word):
                 self.assertFalse(self.empty(FILTER[:i] + FILTER[i + 1 :]))
                 self.assertFalse(self.empty(FILTER[:i] + FILTER[i + 1 :] + [FILTER[i - 1]]))
+                self.assertFalse(self.empty([*FILTER, word]))
+        self.assertFalse(self.empty(['164=0,0' if w == '164=0' else w for w in FILTER]), 'two numbers where there is one')
+        self.assertFalse(self.empty(['164=nan' if w == '164=0' else w for w in FILTER]))
         self.assertFalse(self.empty([*FILTER, '1b0=0']))
         self.assertFalse(self.empty([*FILTER[:-1], '1b0=0']))
         self.assertFalse(self.empty([]))

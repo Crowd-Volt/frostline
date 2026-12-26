@@ -88,12 +88,21 @@ func (g *gate) done(i int) { g.handOn[i]() }
 // boxLoad is what the gate reads of doctor's answer: the box's load readout (DESIGN-density-6-admission PR 1).
 type boxLoad struct {
 	Load *struct {
-		Host struct {
-			CPUSome      float64 `json:"psi_cpu_some_avg10"`
+		Pressure *float64 `json:"cpu_pressure"` // the one that counts (load.Host.Pressure); nil: a core from before it
+		Host     struct {
+			CPUSome      float64 `json:"psi_cpu_some_avg10"` // the box's, as the kernel gives it
 			MemAvailable float64 `json:"mem_available_bytes"`
 		} `json:"host"`
 		Headroom float64 `json:"mem_headroom_bytes"`
 	} `json:"load"`
+}
+
+// pressure is the CPU pressure the devices wait by: what a CPU limit of its own holds back beside idle CPUs is left out by the core.
+func (l boxLoad) pressure() float64 {
+	if l.Load.Pressure != nil {
+		return *l.Load.Pressure
+	}
+	return l.Load.Host.CPUSome
 }
 
 // wait is device i's turn and its room: nil when it may start now, else why it was not started (no flow was left waiting for a
@@ -133,19 +142,19 @@ func (g *gate) wait(ctx context.Context, env Env, p *pool, i int, up *Up, answer
 		if !ok { // doctor did not answer this time: the core's own admission still holds
 			return nil
 		}
-		if l.Load.Host.CPUSome >= g.psi {
+		if l.pressure() >= g.psi {
 			under = 0
 			why = fmt.Sprintf("the box's CPU is busy: psi cpu some %.0f%% over the last 10 s, and a device starts under %.0f%% read %d times in a row%s",
-				l.Load.Host.CPUSome, g.psi, roomReads, memory(l))
+				l.pressure(), g.psi, roomReads, memory(l))
 			if told.IsZero() || env.Now().Sub(told) >= roomTell {
 				told = env.Now()
 				env.Say(fmt.Sprintf("up %s: waits for room: %s; %s", up.Device, why, p.eta()))
 			}
 		} else {
 			busy.Reset()
-			if under++; under >= roomReads || l.Load.Host.CPUSome < g.psi/2 {
+			if under++; under >= roomReads || l.pressure() < g.psi/2 {
 				if why != "" {
-					env.Say(fmt.Sprintf("up %s: the box has CPU room now (psi cpu some %.0f%%); it starts", up.Device, l.Load.Host.CPUSome))
+					env.Say(fmt.Sprintf("up %s: the box has CPU room now (psi cpu some %.0f%%); it starts", up.Device, l.pressure()))
 				}
 				return nil
 			}

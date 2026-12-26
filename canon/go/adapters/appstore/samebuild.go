@@ -9,25 +9,69 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
-	"frostline/domain/lifecycle"
+	"golang.org/x/sys/unix"
+
 	"frostline/internal/apptree"
 	"frostline/ports"
 )
 
 // SameBuild is the app filed as rel when its files are the staged ones: the same names, permission bits and links, and byte
 // for byte the same contents. Else nil. File times are no part of a build here: unpacking an upload gives every file a new
-// one, so a signature of the staged tree never matches the one an `add` of the same folder recorded.
-func (s Store) SameBuild(rel string, staged ports.StagedApp) *lifecycle.AppInfo {
+// one, so a signature of the staged tree never matches the one an `add` of the same folder recorded. A build replaced while it was
+// compared is no answer.
+func (s Store) SameBuild(rel string, staged ports.StagedApp) *ports.AppAdded {
 	st, ok := staged.(*Staged)
 	if !ok || rel == "" {
 		return nil
 	}
 	dest := filepath.Join(s.apps(), rel+".app")
+	build := buildOf(dest)
 	if !isDir(dest) || !sameTree(dest, st.app) {
+		st.other = build
 		return nil
 	}
-	return readInfo(dest)
+	same := s.holdAt(build, dest)
+	if same != nil {
+		same.Name = rel
+	}
+	return same
+}
+
+// holdAt keeps what is filed at dest, when that is build ("" for any); nil when it is not. It looks under the install lock, beside the
+// launch steps that copy: while an install swaps two folders, a look without it can read a change time that is not the last (MEASURED on
+// ZFS: 1 of 480 busy runs held a name that no build had), and the launch would then be refused.
+func (s Store) holdAt(build, dest string) *ports.AppAdded {
+	unlock, err := s.lockAs(unix.LOCK_SH)
+	if err != nil {
+		return nil
+	}
+	defer unlock()
+	var st unix.Stat_t
+	info := readInfo(dest)
+	if info == nil || unix.Stat(dest, &st) != nil || build != "" && build != buildName(&st) {
+		return nil
+	}
+	build = buildName(&st)
+	return &ports.AppAdded{Info: info, Path: dest, Build: build, At: time.Unix(st.Ctim.Unix()), Release: s.hold(build, dest)}
+}
+
+// HoldFiled is ports.AppCopies.HoldFiled.
+func (s Store) HoldFiled(path string) *ports.AppAdded { return s.holdAt("", path) }
+
+// Signature is ports.AppCopies.Signature. Reading a large app takes a quarter of a second, and every up on a device that is up asks: what
+// was read of a build is remembered.
+func (s Store) Signature(filed *ports.AppAdded) string {
+	if sig := s.holds.signature(filed.Build); sig != "" {
+		return sig
+	}
+	sig, err := apptree.Signature(os.DirFS(filed.Path))
+	if err != nil || buildOf(filed.Path) != filed.Build { // replaced while it was read
+		return ""
+	}
+	s.holds.sign(filed.Build, sig)
+	return sig
 }
 
 // sameTree says whether two app folders hold the same build. Anything it cannot read makes them different.

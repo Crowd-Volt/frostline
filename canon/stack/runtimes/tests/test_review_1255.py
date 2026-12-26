@@ -382,6 +382,16 @@ class R4ExplicitPartialSetup(unittest.TestCase):
         self.assertEqual(json.loads(self.said('partial', '--json')[1])['note'], self.S.DATA_ONLY)
         self.assertNotIn('note', json.loads(self.said('opt-in', '--json')[1]))
 
+    def test_a_runtime_that_is_only_laid_down_is_told_nothing_of_a_shared_cache(self):
+        with patch.object(self.S, 'kick_shared_cache', return_value={'state': 'unavailable', 'note': 'no room'}) as asked:
+            for already in (False, True):
+                with self.subTest(already=already):
+                    self.assertNotIn('cache', self.said('partial', already=already)[1])
+            asked.assert_not_called()   # no phone starts on it
+            out = self.said('complete', already=True)[1]   # one that phones start on is told
+            self.assertIn('is set up.\n  Phones work here', out)
+            self.assertIn('Why: no room', out)
+
     def test_list_says_which_runtime_does_not_start(self):
         key = 'ios-27.2-24B8117-arm64'
         for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --key ' + key), ('opt-in', ' · opt-in: --key ' + key)):

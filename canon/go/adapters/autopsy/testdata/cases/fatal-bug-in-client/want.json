@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "app fatal error: BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state",
+   "summary": "app fatal error: \"BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -92,7 +92,7 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / runtime]: app fatal error: BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state",
+  "Autopsy run-001 [crash / runtime]: app fatal error: \"BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state\"",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   runtime (medium): Matched known Frostline/Darling runtime signature libdispatch-invalid-wlh.",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:1]",

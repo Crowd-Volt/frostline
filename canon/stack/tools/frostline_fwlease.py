@@ -160,7 +160,7 @@ def attach_localhost(
     high: int,
     unit: str,
 ) -> str:
-    if not re.fullmatch(r"ios-linux-app-[A-Za-z0-9_.@\-]+\.service", unit):
+    if not re.fullmatch(r"ios-linux-app-[A-Za-z0-9_.@\-]{1,200}\.service", unit):
         raise refused("localhost needs the device's app unit", "usage")
     if not own_unit(uid, spec["device"], unit):
         raise refused(

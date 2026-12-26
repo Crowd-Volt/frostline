@@ -1,0 +1,148 @@
+{
+ "h": 402,
+ "rows": [
+  {
+   "button": true,
+   "c": [
+    108.8,
+    25.2
+   ],
+   "id": "parity.nav.home",
+   "label": "Home",
+   "role": "button",
+   "size": [
+    69.7,
+    34.3
+   ]
+  },
+  {
+   "button": true,
+   "c": [
+    189.3,
+    25.2
+   ],
+   "id": "parity.nav.reset",
+   "label": "Reset",
+   "role": "button",
+   "size": [
+    67.3,
+    34.3
+   ]
+  },
+  {
+   "c": [
+    714.7,
+    25.2
+   ],
+   "id": "parity.route.current",
+   "label": "route=geo-live-resize#3",
+   "role": "text",
+   "size": [
+    170.7,
+    14.3
+   ]
+  },
+  {
+   "c": [
+    437.0,
+    73.8
+   ],
+   "id": "parity.geolive.size",
+   "label": "874x402 landscapeRight",
+   "role": "text",
+   "size": [
+    718.0,
+    14.3
+   ]
+  },
+  {
+   "button": true,
+   "c": [
+    436.8,
+    107.0
+   ],
+   "id": "parity.geolive.request",
+   "label": "Request landscape update",
+   "role": "text",
+   "size": [
+    718.0,
+    28.0
+   ]
+  },
+  {
+   "button": true,
+   "c": [
+    437.0,
+    107.0
+   ],
+   "id": "parity.geolive.request",
+   "label": "Request landscape update",
+   "role": "button",
+   "size": [
+    718.0,
+    28.0
+   ]
+  },
+  {
+   "c": [
+    436.5,
+    364.3
+   ],
+   "id": "parity.geolive.receipt",
+   "label": "{\"geometry_reader_changes\":3,\"geometry_reader_sizes\":\"402x709>402x696>750x300\",\"geometry_request\":\"pending\",\"idiom\":\"pho",
+   "role": "text",
+   "size": [
+    737.0,
+    19.3
+   ]
+  },
+  {
+   "c": [
+    437.0,
+    374.5
+   ],
+   "label": "{\"geometry_reader_changes\":3,\"geometry_reader_sizes\":\"402x709>402x696>750x300\",\"geometry_request\":\"pending\",\"idiom\":\"pho",
+   "role": "text"
+  },
+  {
+   "c": [
+    437.0,
+    375.5
+   ],
+   "id": "parity.geolive.receipt.c1",
+   "label": "launches_in_process\":1,\"layout_settled_frames\":4,\"live_size_change_without_rotation\":false,\"orientation\":\"landscapeRight",
+   "role": "text",
+   "size": [
+    738.0,
+    1.0
+   ]
+  },
+  {
+   "c": [
+    437.0,
+    376.5
+   ],
+   "id": "parity.geolive.receipt.c2",
+   "label": "izable_scene_supported\":false,\"safe_area_insets\":[0,62,20,62],\"scale\":3,\"scene_bounds\":[0,0,874,402],\"size_class_tuple\":",
+   "role": "text",
+   "size": [
+    738.0,
+    1.0
+   ]
+  },
+  {
+   "c": [
+    437.0,
+    377.5
+   ],
+   "id": "parity.geolive.receipt.c3",
+   "label": "/regular>compact\\/compact\",\"transition_calls\":1,\"transition_sizes\":\"874x402\",\"window_bounds\":[0,0,874,402],\"window_match",
+   "role": "text",
+   "size": [
+    738.0,
+    1.0
+   ]
+  }
+ ],
+ "w": 874
+}

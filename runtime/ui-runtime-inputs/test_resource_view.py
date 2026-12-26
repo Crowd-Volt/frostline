@@ -1098,6 +1098,36 @@ class ResourceViewTests(unittest.TestCase):
         self.assertTrue((view / app / 'Plugin.dylib').is_symlink())
         resource_view.after(record)
 
+    def test_the_programs_we_start_are_files_of_the_view_where_the_runtime_brings_them(self):
+        """A runtime with its own files has no added file under usr/libexec, so the whole folder was a link out of the view, and a process
+        started there has no main bundle (MEASURED: trustd ended at its first question, and no certificate was judged)."""
+        layer, _, _ = self.split_mount_store()
+        uuid = (0x1b).to_bytes(4, 'little') + (24).to_bytes(4, 'little') + bytes(range(16))
+        program = (b'\xcf\xfa\xed\xfe' + bytes(8) + (2).to_bytes(4, 'little') + (1).to_bytes(4, 'little') + (24).to_bytes(4, 'little')
+                   + bytes(8) + uuid + bytes(resource_view.VIEW_COPY_MAX))
+        started, other = ('usr/libexec/trustd', 'usr/libexec/securityd'), 'usr/libexec/another'
+        for rel in (*started, other):
+            for root in (layer, self.base):
+                write(root / rel, program + rel.encode(), 0o555)
+        for of_the_layer in (started, ()):   # and a runtime whose layer has none of them: the folder stays the link it was
+            if not of_the_layer:
+                shutil.rmtree(layer / 'usr')
+            entries = {}
+            for parent, dirs, files in os.walk(layer):
+                for name in dirs + files:
+                    relative = os.path.relpath(os.path.join(parent, name), layer)
+                    entries[relative] = ('d' if name in dirs else 'f', None)
+            record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+            view = Path(record['view_root'])
+            real = [rel for rel in started if (view / rel).resolve(strict=True) == view / rel]
+            self.assertEqual(real, list(of_the_layer))
+            for rel in real:
+                self.assertEqual((view / rel).read_bytes(), program + rel.encode())
+                self.assertEqual(stat.S_IMODE((view / rel).stat().st_mode), 0o555)
+                self.assertIn(rel, {x['relative'] for x in record['bundle_executable_links'] if x['copied']})
+            self.assertNotEqual((view / other).resolve(strict=True), view / other)
+            resource_view.after(record)
+
     def preference_bundles_layer(self):
         """A layer with Settings pane bundles: directly in PreferenceBundles, in one of its grouping folders (Privacy), with a
         bundle nested in a pane bundle, and an unrelated layer-only bundle elsewhere."""
@@ -1150,6 +1180,106 @@ class ResourceViewTests(unittest.TestCase):
             self.assertTrue((view / panes[-1]).is_symlink())   # the runtime's own link, kept, now resolving inside the view
             self.assertTrue((view / other).is_symlink() or (view / PurePosixPath(other).parent).is_symlink())
             resource_view.after(record)
+
+    def escape_view(self):
+        """A view with escapes: three languages in one framework, two in another."""
+        layer, base_layer, (shared, cryptex, _) = self.split_mount_store()
+        for language in (shared + '/fr.lproj', shared + '/de.lproj', cryptex + '/fr.lproj'):
+            write(layer / language / 'Localizable.strings', b'SYNTHETIC LANGUAGE')
+            base_layer['entries'].update({language: ('d', None), language + '/Localizable.strings': ('f', None)})
+        record = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=base_layer)
+        return layer, record, Path(record['view_root']), shared, cryptex
+
+    def test_languages_lead_through_one_short_link_per_folder(self):
+        layer, record, view, shared, cryptex = self.escape_view()
+        escapes = {x['relative']: x for x in record['base_layer_links'] + record['symlinks'] if x.get('escape')}
+        for language in (shared + '/en.lproj', shared + '/fr.lproj', shared + '/de.lproj', cryptex + '/fr.lproj'):
+            self.assertEqual(escapes[language]['target'], '/Volumes/SystemRoot' + str(layer / language), 'the record says the whole text')
+        folders = {x['relative']: x['target'] for x in record['folder_links']}
+        self.assertEqual(len(set(folders.values())), len(folders), 'one link per folder')
+        self.assertEqual(set(folders.values()), {'/Volumes/SystemRoot' + str(layer / f) for f in (shared, cryptex)})
+        for relative, link in escapes.items():
+            text = os.readlink(view / relative)
+            if PurePosixPath(relative).name not in ('fr.lproj', 'de.lproj'):
+                self.assertEqual(text, link['target'], 'one link to follow, not two, for what every start reads')
+                continue
+            folder, name = os.path.split(os.path.normpath(os.path.join(os.path.dirname(relative), text)))
+            self.assertLess(len(text), 60, 'ext4 keeps it in the inode')
+            self.assertEqual(folders[folder] + '/' + name, link['target'])
+            # what a guest reaches: the folder link inside the view, then the host folder
+            here = PurePosixPath('/runtime-resources')
+            self.assertEqual(guest_link_target(view.parent, (here / relative).parent, text), view / folder / name)
+            self.assertEqual(guest_link_target(view.parent, here / folder, os.readlink(view / folder)) / name, Path(link['resolved']))
+        self.assertEqual(os.readlink(view / shared / 'de.lproj').rpartition('/')[0], os.readlink(view / shared / 'fr.lproj').rpartition('/')[0])
+        for link in record['base_layer_links'] + record['symlinks']:
+            if not link.get('escape'):
+                self.assertEqual(os.readlink(view / link['relative']), link['target'], 'any other link keeps its own text')
+        self.assertEqual(resource_view.after(record), record)
+
+    def test_after_rejects_a_changed_folder_link(self):
+        def swap(path, text):
+            path.unlink()
+            path.symlink_to(text)
+
+        for change in ('swapped', 'swapped_in_the_record_too', 'other_folder', 'unknown_folder', 'too_few_steps_up', 'additional',
+                       'additional_in_the_record_too', 'a_real_folder', 'missing'):
+            with self.subTest(change=change):
+                shutil.rmtree(self.work / 'layer', ignore_errors=True)
+                _, record, view, shared, cryptex = self.escape_view()
+                resource_view.after(record)
+                away = '/Volumes/SystemRoot' + str(self.work)
+                link = view / shared / 'fr.lproj'
+                text = os.readlink(link)
+                folder = os.path.normpath(os.path.join(shared, text, '..'))
+                if change.startswith('swapped'):
+                    swap(view / folder, away)
+                    if change.endswith('too'):
+                        next(x for x in record['folder_links'] if x['relative'] == folder)['target'] = away
+                elif change == 'other_folder':
+                    deeper = cryptex.count('/') - shared.count('/')
+                    swap(link, os.readlink(view / cryptex / 'fr.lproj')[3 * deeper:])
+                elif change == 'unknown_folder':
+                    swap(link, '../' * (shared.count('/') + 1) + resource_view.FOLDERS + '/999/fr.lproj')
+                elif change == 'too_few_steps_up':
+                    swap(link, text[3:])
+                elif change.startswith('additional'):
+                    (view / resource_view.FOLDERS / '999').symlink_to(away)
+                    if change.endswith('too'):
+                        record['folder_links'].append({'relative': resource_view.FOLDERS + '/999', 'target': away})
+                else:
+                    (view / folder).unlink()
+                    if change == 'a_real_folder':
+                        (view / folder).mkdir()
+                with self.assertRaises((AssertionError, FileNotFoundError)):
+                    resource_view.after(record)
+
+    def test_a_view_from_before_folder_links_says_the_same(self):
+        """An update builds the new view beside the old one and carries the shared cache over when the two say the same."""
+        cache_spec = importlib.util.spec_from_file_location('view_cache_folders', Path(__file__).with_name('view_cache.py'))
+        view_cache = importlib.util.module_from_spec(cache_spec)
+        cache_spec.loader.exec_module(view_cache)
+        _, record, view, shared, _ = self.escape_view()
+        donor = self.work / 'donor'
+        old = donor / 'runtime-resources'
+        donor.mkdir()
+        shutil.copytree(view, old, symlinks=True, copy_function=lambda a, b: os.link(a, b, follow_symlinks=False))
+        shutil.rmtree(old / resource_view.FOLDERS)
+        for link in record['base_layer_links'] + record['symlinks']:
+            if link.get('escape'):
+                (old / link['relative']).unlink()
+                (old / link['relative']).symlink_to(link['target'])
+        (donor / 'donor.json').write_text('{"key": {}}')
+
+        def compared(new, before):
+            texts = [resource_view.whole_texts(view_cache._donor_links(top)) for top in (new, before / 'runtime-resources')]
+            return view_cache._lineage(new, before, texts[1], texts[0], {}, resource_view.FOLDERS)
+
+        self.assertNotEqual(view_cache._donor_links(view), view_cache._donor_links(old))
+        self.assertEqual(compared(view, donor)['structure'], 0)
+        moved = old / shared / 'fr.lproj'
+        moved.unlink()
+        moved.symlink_to('/Volumes/SystemRoot/elsewhere/fr.lproj')
+        self.assertEqual(compared(view, donor)['structure_sample'], [shared + '/fr.lproj'])
 
 
 if __name__ == '__main__':

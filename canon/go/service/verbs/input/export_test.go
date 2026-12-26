@@ -18,5 +18,8 @@ func (v *Verbs) Virtual() {
 	v.pause = func(_ context.Context, d time.Duration) { at = at.Add(d) }
 }
 
+// Advance lets d pass on the clock.
+func (v *Verbs) Advance(d time.Duration) { v.pause(context.Background(), d) }
+
 // NoDisplay makes a poll end by the clock alone: the virtual clock does not move while a display that is not there is waited on.
 func (v *Verbs) NoDisplay() { v.presents = false }

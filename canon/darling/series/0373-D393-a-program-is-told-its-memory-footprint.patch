@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 14:28:05 +0000
+Subject: [PATCH] fix(darlingserver): a program is told its memory footprint
+ (D393)
+
+What: task_info(TASK_VM_INFO) fills phys_footprint, its highest value, internal, external, compressed, and the highest resident size.
+getrusage() and wait4() give ru_maxrss in bytes. memorystatus_available_memory (534), which os_proc_available_memory() asks, answers 0.
+
+Why: phys_footprint was 0 for every program. It is the figure that crash reporters and performance libraries send, and that apps compare
+with a limit of their own. ru_maxrss came in Linux's unit, kB, so it was 1,024 times too small. The refusal of call 534 read as
+18,446,744,073,709,551,615 bytes that are left.
+
+XNU (osfmk/kern/task.c, TASK_VM_INFO): the footprint is the memory of the program's own that is resident or compressed. Linux counts
+the same in /proc/PID/status: RssAnon, with a program's private copies of file pages among them, and VmSwap. Shared memory is not in it:
+Linux counts pages of files on a tmpfs as shared memory too, and the runtime's files may lie on one. XNU answers 534 with 0 on a Mac for
+a process that has no memory limit (memorystatus_available_memory_internal()).
+
+Known gaps: memory that a program shares without a file (MAP_ANON with MAP_SHARED) is in XNU's footprint and not here. Linux has one figure
+for it and for files on a tmpfs, and only a walk over every mapping would tell them apart. Surfaces and textures that a program shares with
+others are in XNU's footprint of the program that made them, not here. The highest footprint is the highest anybody asked for. The
+purgeable and the per-kind fields stay 0.
+
+Evidence: guest probe memory_figures, and the pull request.
+
+Origin: written for this tree. That these are the lines of /proc/PID/status to take, and that swap stands for the compressor, is also how
+src/process.cpp in x86sim/darlingserver does it (GPL-3.0).
+---
+ .../include/darlingserver/duct-tape/types.h    |  4 ++++
+ .../darlingserver/duct-tape/task.h             |  2 ++
+ .../darlingserver/duct-tape/src/task.c         | 18 ++++++++++++++++--
+ .../internal-include/darlingserver/process.hpp |  4 ++++
+ src/external/darlingserver/src/process.cpp     | 15 +++++++++++++++
+ src/external/darlingserver/src/server.cpp      |  4 ++++
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c    |  6 ++++++
+ .../src/xnu_syscall/bsd/impl/misc/getrusage.c  |  2 ++
+ .../src/xnu_syscall/bsd/impl/process/wait4.c   |  3 +++
+ 9 files changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
+index 4c69897..3dd7662 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
+@@ -34,6 +34,10 @@ typedef struct dtape_memory_info {
+ 	uint64_t resident_size;
+ 	uint64_t page_size;
+ 	uint64_t region_count;
++	uint64_t resident_size_peak;   /* Darling D393, and the next three: see Process::MemoryInfo */
++	uint64_t internal_size;
++	uint64_t external_size;
++	uint64_t swapped_size;
+ } dtape_memory_info_t;
+ 
+ typedef enum dtape_memory_protection {
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h
+index a3b1c60..d4fdb99 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/task.h
+@@ -31,6 +31,8 @@ struct dtape_task {
+ 	/* Darling D355: held (never across a wait) while the ids change and while a child copies them, so a child gets one
+ 	 * consistent set. A native lock, not the task lock: a child is made on the main thread, which has no microthread. */
+ 	libsimple_lock_t ids_lock;
++	/* Darling D393: the largest footprint anybody was told; Linux keeps none */
++	uint64_t footprint_peak;
+ 	struct task xnu_task;
+ };
+ 
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index eb8ac41..1e16809 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -86,6 +86,7 @@ dtape_task_t* dtape_task_create(dtape_task_t* parent_task, uint32_t nsid, void*
+ 	task->has_sigexc = false;
+ 	task->dyld_info_addr = 0;
+ 	task->dyld_info_length = 0;
++	task->footprint_peak = 0;
+ 	libsimple_lock_init(&task->ids_lock);
+ 	task->p_ident.eid = dtape_hooks->task_eternal_id(context);
+ 	dtape_mutex_init(&task->dyld_info_lock);
+@@ -607,16 +608,28 @@ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_inf
+ 
+ 			info->page_size = meminfo.page_size;
+ 			info->resident_size = meminfo.resident_size;
+-			info->resident_size_peak = meminfo.resident_size;
+ 			info->virtual_size = meminfo.virtual_size;
+ 
+-			// TODO: fill in other stuff
++			/* Darling D393: the footprint is what a program calls its memory use; it was 0. As in XNU it is the memory of its own that
++			 * is resident or compressed. Linux's highest resident size can lag behind the present one by a few pages. Not here: the
++			 * surfaces a program shares with others (XNU counts those to the program that made them), and the other fields stay 0. */
++			info->resident_size_peak = meminfo.resident_size_peak > meminfo.resident_size ? meminfo.resident_size_peak : meminfo.resident_size;
++			info->internal = meminfo.internal_size;
++			info->external = meminfo.external_size;
++			info->compressed = meminfo.swapped_size;
++			uint64_t footprint = meminfo.internal_size + meminfo.swapped_size;
++			uint64_t footprint_peak = __atomic_load_n(&task->footprint_peak, __ATOMIC_RELAXED);
++			while (footprint_peak < footprint && !__atomic_compare_exchange_n(&task->footprint_peak, &footprint_peak, footprint, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
++			if (footprint_peak < footprint) {
++				footprint_peak = footprint;
++			}
+ 
+ 			*task_info_count = TASK_VM_INFO_REV0_COUNT;
+ 
+ 			if (orig_info_count >= TASK_VM_INFO_REV1_COUNT) {
+ 
+ 				*task_info_count = TASK_VM_INFO_REV1_COUNT;
++				info->phys_footprint = footprint;
+ 
+ 				if (orig_info_count >= TASK_VM_INFO_REV2_COUNT) {
+ 
+@@ -625,6 +638,7 @@ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_inf
+ 					if (orig_info_count >= TASK_VM_INFO_REV3_COUNT) {
+ 
+ 						*task_info_count = TASK_VM_INFO_REV3_COUNT;
++						info->ledger_phys_footprint_peak = (int64_t)footprint_peak;
+ 
+ 						if (orig_info_count >= TASK_VM_INFO_REV4_COUNT) {
+ 
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 4c487c7..812f5ef 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -73,6 +73,10 @@ namespace DarlingServer {
+ 			uint64_t residentSize;
+ 			uint64_t pageSize;
+ 			uint64_t regionCount;
++			uint64_t residentSizePeak;   // Darling D393, and the next three
++			uint64_t internalSize;       // memory of its own: anonymous pages, its private copies of file pages among them
++			uint64_t externalSize;       // pages of files, and of memory shared with others
++			uint64_t swappedSize;        // of its own, swapped out: what XNU calls compressed
+ 		};
+ 
+ 		struct MemoryRegionInfo {
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index c00cef4..1188eec 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -742,6 +742,21 @@ DarlingServer::Process::MemoryInfo DarlingServer::Process::memoryInfo() const {
+ 	// TODO
+ 	info.regionCount = 0;
+ 
++	// Darling D393: Linux counts resident pages in three kinds: anonymous ones, pages of files, and shared memory, which is also what
++	// a file on a tmpfs is. The first are XNU's "internal", and with what is swapped out they are its footprint. A process that ends
++	// meanwhile leaves these at 0.
++	std::ifstream status("/proc/" + std::to_string(_pid) + "/status");
++	std::string line;
++	while (std::getline(status, line)) {
++		auto kib = [&line](const char* name) -> uint64_t {
++			return line.compare(0, strlen(name), name) == 0 ? strtoull(line.c_str() + strlen(name), nullptr, 10) * 1024 : 0;
++		};
++		info.residentSizePeak += kib("VmHWM:");
++		info.internalSize += kib("RssAnon:");
++		info.externalSize += kib("RssFile:") + kib("RssShmem:");
++		info.swappedSize += kib("VmSwap:");
++	}
++
+ 	return info;
+ };
+ 
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 3cdd663..5cb3d55 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -436,6 +436,10 @@ struct DTapeHooks {
+ 			memory_info->resident_size = info.residentSize;
+ 			memory_info->page_size = info.pageSize;
+ 			memory_info->region_count = info.regionCount;
++			memory_info->resident_size_peak = info.residentSizePeak;   // Darling D393
++			memory_info->internal_size = info.internalSize;
++			memory_info->external_size = info.externalSize;
++			memory_info->swapped_size = info.swappedSize;
+ 			return true;
+ 		} catch (const std::system_error& e) {
+ 			if (e.code().value() != ESRCH) {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 52a2a20..23dec18 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -384,6 +384,11 @@ static long sys_memorystatus_control(uint32_t command, int32_t pid, uint32_t fla
+ 	return __unknown_syscall(440);   /* the unknown path (ENOSYS, logged), as before */
+ }
+ 
++/* D393: memorystatus_available_memory (534), which os_proc_available_memory() asks: 0 for a process without a memory limit, as XNU
++ * answers on a Mac (memorystatus_available_memory_internal()) and so for a simulator's app. It was refused, and the refusal read as
++ * 18,446,744,073,709,551,615 bytes. */
++static long sys_memorystatus_available_memory(void) { return 0; }
++
+ /* lab 3 v150 D250: persona (494). The only caller seen across the 78-app board (census v148: 67 apps, 3,386 logged lines) is
+  * -[_CFXPreferencesHandle init] (CoreFoundation): kpersona_pidinfo(getpid(), &info), which only acts on success with a
+  * managed/enterprise persona (type 4 or 6). A simulator process on macOS has no persona, and XNU answers PERSONA_OP_PIDINFO
+@@ -865,6 +870,7 @@ void* __bsd_syscall_table[600] = {
+ 	[521] = sys_abort_with_payload,
+ 	[524] = sys_setattrlistat,
+ 	[530] = sys_kqueue_workloop_ctl,
++	[534] = sys_memorystatus_available_memory,   /* D393 */
+ 	[540] = sys_preadv,   /* lab 3 v83 D189 */
+ 	[541] = sys_pwritev,   /* lab 3 v83 D189 */
+ 	[542] = sys_preadv_nocancel,   /* lab 3 v83 D189 */
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrusage.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrusage.c
+index a59b3cc..59c74a8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrusage.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrusage.c
+@@ -11,6 +11,8 @@ long sys_getrusage(int who, void* rusage)
+ 	ret = LINUX_SYSCALL(__NR_getrusage, who, rusage);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	else
++		((long*) rusage)[4] *= 1024;   /* D393: ru_maxrss, after the two times: Linux counts in kB, XNU in bytes */
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/wait4.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/wait4.c
+index 11af001..6b79284 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/wait4.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/wait4.c
+@@ -37,6 +37,9 @@ restart:
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
++	if (ret > 0 && rusage)
++		((long*) rusage)[4] *= 1024;   /* D393: ru_maxrss in bytes, as in getrusage.c */
++
+ 	if ((*status & 0x7f) != 0x7f) // process terminated
+ 	{
+ 		int signum;
