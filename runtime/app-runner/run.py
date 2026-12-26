@@ -3528,17 +3528,20 @@ def reset_device_time_env(env):
         os.environ[key] = ''
 
 
-def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20):
+def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20, look_s=0.05, quick=1000):
     """canon4.33 goal 3 (cold launch): the runner's preparation walks several trees one entry at a time: the runtime composition
     (the runtime-before verdict's tree identity, ~1,000 entries), the additions tree (additions.verify hashes every resource),
     the app bundle and its saved data. On a cold page cache each walk waits for one disk read at a time (MEASURED canon4.33,
     settled D4ps_v6 VMs, kits 4.31 and 4.32 alike: launch start -> app process 4.8-5.2 s cold vs 1.6 s warm; under strace the
-    runtime composition alone took 1.5 s). This walks the same roots in parallel worker threads at the start of preparation,
-    so the later sequential walks find their metadata cached: lstat only, never following links; roots marked advise also get
+    runtime composition alone took 1.5 s). This walks the same roots at the start of preparation, in parallel worker threads when the
+    disk is slow, so the later sequential walks find their metadata cached: lstat only, never following links; roots marked advise also get
     POSIX_FADV_WILLNEED readahead for their regular files (bounded). It reads nothing the runner does not read anyway, changes
-    nothing and is never waited for. FROSTLINE_COLD_PREFETCH=0 = off. Returns its live stats dict (filled in as it runs)."""
+    nothing and is never waited for. FROSTLINE_COLD_PREFETCH=0 = off. Returns its live stats dict (filled in as it runs).
+    One thread begins. Every LOOK_S it is asked how far it came: fewer than QUICK entries since the last time are a disk that is waited
+    for, and the other workers start. In memory one thread does the whole walk in that time, and sixteen only waited for each other's
+    interpreter lock, at every warm start (MEASURED on 8 CPUs: 0.30 s of CPU with sixteen, 0.03 with one)."""
     import queue
-    stats = {'roots': [str(r) for r, _ in roots], 'workers': workers, 'dirs': 0, 'entries': 0, 'advised_bytes': 0,
+    stats = {'roots': [str(r) for r, _ in roots], 'workers': 1, 'dirs': 0, 'entries': 0, 'advised_bytes': 0,
              'errors': 0, 'seconds': None, 'truncated': False}
     if fl_switch('FROSTLINE_COLD_PREFETCH') == '0':
         stats['off'] = True
@@ -3585,14 +3588,26 @@ def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20):
             finally:
                 q.task_done()
 
+    def begin(count):
+        for _ in range(count):
+            threading.Thread(target=work, name='cold-prefetch', daemon=True).start()
+
     def coordinate():
+        seen = 0
+        while stats['workers'] < workers:
+            with q.all_tasks_done:
+                if not q.unfinished_tasks or q.all_tasks_done.wait(look_s):
+                    break
+            if stats['entries'] - seen < quick:
+                stats['workers'] = workers
+                begin(workers - 1)
+            seen = stats['entries']
         q.join()
         stats['seconds'] = round(time.monotonic() - t0, 3)
-        for _ in range(workers):
+        for _ in range(stats['workers']):
             q.put(None)
 
-    for _ in range(workers):
-        threading.Thread(target=work, name='cold-prefetch', daemon=True).start()
+    begin(1)
     threading.Thread(target=coordinate, name='cold-prefetch-join', daemon=True).start()
     return stats
 
