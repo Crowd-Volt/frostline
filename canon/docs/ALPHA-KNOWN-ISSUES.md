@@ -76,6 +76,10 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
   RealityKit models (RealityView, ARView) may not draw: their material shaders need features that are missing.
+- **An app that makes an `MPSGraphDevice` ends** with `*** -[__NSArrayM insertObject:atIndex:]: object cannot be nil` in
+  `-[MPSGraphDeviceDescriptor initWithMPSGraphDevice:]`: the framework adds an architecture that the simulator's Metal does not name.
+  Apple's simulator on a Mac ends the app in the same place
+  ([1](https://github.com/pytorch/executorch/issues/11655), [2](https://github.com/pytorch/executorch/issues/14832)), so Frostline leaves it.
 - **The camera shows a still scene** (a picture, a QR code or a test pattern), not a video or a webcam. Turn it on
   before the app opens its camera screen: a screen that was already open (for example one Expo Go reopens at launch)
   sees the camera the next time the app opens it.

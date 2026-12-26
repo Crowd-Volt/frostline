@@ -62,11 +62,13 @@ class RunnerSwitches(unittest.TestCase):
 # lab 3 v176: every rollback switch reaches every consumer.
 # The images a consumer name stands for, as the sources run.py compiles into them (the step names are checked below).
 PIECES = tuple('linux-ui-observer/%s.m' % x for x in   # test_app_code_pieces.py: where each is linked
-               ('log_objects', 'runloop_fairness', 'symbol_names', 'gradient_space', 'rb_shadow_guard'))
+               ('log_objects', 'runloop_fairness', 'symbol_names', 'gradient_space', 'rb_shadow_guard',
+                'ci_context', 'gl_texture_limit', 'gl_clip_edge'))
 CONSUMER_SOURCES = {
     'DisplayHost': ('arm-iohid-transport/iohid_touch_injector.m', 'arm-frontboard-provider/host_scene.m',
-                    'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-display/glass/glass_ca.c',
-                    'arm-display/glass/hint_cache.h'),
+                    'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-genuine-ca/sw_minify.h',
+                    'arm-genuine-ca/sw_opacity_pair.h',
+                    'arm-display/glass/glass_ca.c', 'arm-display/glass/hint_cache.h'),
     'app': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),            # LinuxUIObserver.dylib
     'hosted': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),         # FrostlineHostedTree.dylib
     'service': ('linux-ui-observer/log_objects.m',),                                                # FrostlineXPCServiceRole.dylib
@@ -212,16 +214,43 @@ class RollbackSwitches(unittest.TestCase):
                 if f.endswith(('.m', '.c')) and (self.runtime / f).is_file():
                     self.assertTrue(Path(f).name in self.src, '%s: run.py compiles no %s' % (c, f))
 
+    def test_the_value_in_the_table_is_the_one_the_source_takes_as_back(self):
+        # a '1' for a '0' reached the process under the right name and switched nothing
+        watch = (self.runtime / 'arm-iohid-transport/fl_dir_watch.h').read_text()
+        self.assertIn('w->forced = poll_switch && !strcmp(poll_switch, "1");', watch)
+        others = {   # what is compared as a number: the value, and the line that takes it
+            'FROSTLINE_PACING_REST_BEAT_MS': ('1000', 'if(restBeatMs<1000)restBeatMs=1000;'),
+            'FROSTLINE_RB_MIN_SCALE': ('0', 'if (e) g_min = atof(e); if (g_min <= 0) return;'),
+        }
+        for name, value, consumers in self.table:
+            read = 0
+            for f in {f for c in consumers for f in CONSUMER_SOURCES[c]}:
+                path = self.runtime / f
+                src = path.read_text(errors='replace') if path.is_file() else ''
+                for m in re.finditer(r'getenv\("%s"\)' % name, src):
+                    read += 1
+                    line = src[src.rfind('\n', 0, m.start()) + 1 : src.index('\n', m.end())]
+                    if 'fl_dir_watch_init(' in line:
+                        self.assertEqual(value, '1', name)
+                    elif name in others:
+                        self.assertEqual(value, others[name][0], name)
+                        self.assertIn(others[name][1], src[m.start() : m.end() + 200], name)
+                    else:
+                        var = re.search(r'(\w+) ?= ?$', src[: m.start()])
+                        self.assertTrue(var, (name, f, line))
+                        self.assertRegex(src[m.end() : m.end() + 260], r'str(casec|c)mp\(%s, ?"%s"\)' % (var[1], re.escape(value)), (name, f))
+            self.assertTrue(read, name)
+
     def test_a_piece_in_a_shared_list_has_its_switch_here(self):
         # else FROSTLINE_CHILD_ENV_NAME=0 switches it off in an app started by hand, and under a UI test it stays on
         lists = runner_defs(self.src, 'APP_CODE_PIECES', 'APP_SCREEN_PIECES')
         rows = {name: set(consumers) for name, _, consumers in self.table}
         without = set()
         for piece in lists['APP_CODE_PIECES'] | lists['APP_SCREEN_PIECES']:
-            switch = re.search(r'getenv\("(\w+)"\)', (self.runtime / 'linux-ui-observer' / piece).read_text())
-            if switch:
+            switches = set(re.findall(r'getenv\("(\w+)"\)', (self.runtime / 'linux-ui-observer' / piece).read_text()))
+            if switches:   # one of them turns the piece off; the others are for looking into it
                 places = {'app', 'hosted'} | ({'service'} if piece in lists['APP_CODE_PIECES'] else set())
-                self.assertEqual(rows.get(switch[1]), places, (piece, switch[1]))
+                self.assertEqual([rows[s] for s in switches if s in rows], [places], (piece, switches))
             else:
                 without.add(piece)
         self.assertEqual(without, {'swift_deadline.m'})   # nobody wants pauses that return at once
