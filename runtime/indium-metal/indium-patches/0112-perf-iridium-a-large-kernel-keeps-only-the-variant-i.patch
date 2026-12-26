@@ -1,0 +1,498 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Wed, 23 Dec 2026 16:18:23 +0000
+Subject: [PATCH] perf(iridium): a large kernel keeps only the variant its
+ constants choose
+
+MetalPerformanceShaders keeps every data type and shape of an array kernel in one function, and picks by globals that air.static_init
+computes from the function constants. Nothing folded those globals: the loads of them came back only when the initialiser was inlined, and a
+global is not promoted. All variants were inlined and translated; the product of two arrays has 70,488 blocks that way and was not done
+after minutes.
+
+Before a function over the block limit is inlined, its initialisers are folded, and each global that one of them stores a constant to, and
+that nothing else writes, is replaced by that constant wherever it is read. The branches to the other variants go with it. The store stays,
+since an argument's index can be read from it. A function under the limit is translated as before, byte for byte.
+
+Test: test/kernel-variants.
+---
+ private-include/iridium/dynamic-llvm.hpp      |   1 +
+ src/iridium/air.cpp                           |  84 +++++++-
+ test/kernel-variants/README.md                |  16 ++
+ test/kernel-variants/kernel-variants.cpp      | 127 ++++++++++++
+ .../shadersrc/kernel-variants.ll              | 186 ++++++++++++++++++
+ 5 files changed, 408 insertions(+), 6 deletions(-)
+ create mode 100644 test/kernel-variants/README.md
+ create mode 100644 test/kernel-variants/kernel-variants.cpp
+ create mode 100644 test/kernel-variants/shadersrc/kernel-variants.ll
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 2731dbf..8bf0d7e 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -179,6 +179,7 @@ namespace Iridium {
+ 			_macro(LLVMGetCalledFunctionType) \
+ 			_macro(LLVMLinkModules2) \
+ 			_macro(LLVMSetLinkage) \
++			_macro(LLVMGetLinkage) \
+ 			_macro(LLVMAddFunction) \
+ 			_macro(LLVMFunctionType) \
+ 			_macro(LLVMAppendBasicBlockInContext) \
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 0dda7c0..af7e8a4 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -254,6 +254,61 @@ static size_t inlinedBlocks(LLVMValueRef function, std::unordered_map<LLVMValueR
+ 	return known[function] = blocks;
+ }
+ 
++// Indium 0112: a library's kernels choose their variant by globals that air.static_init computes from the function constants. Once the initialiser is
++// folded, such a global is stored one constant, before anything reads it: every load of it is that constant. Only a global that nothing else
++// writes and whose address goes nowhere else; the store stays, since an argument's index is read from it (argumentIndex).
++static bool runsFirst(LLVMValueRef function) {
++	const char* section = DynamicLLVM::LLVMGetSection(function);
++	if (!section || std::string_view(section) != "air.static_init") return false;
++	bool called = false;
++	for (auto use = DynamicLLVM::LLVMGetFirstUse(function); use && !called; use = DynamicLLVM::LLVMGetNextUse(use)) called = DynamicLLVM::LLVMIsACallInst(DynamicLLVM::LLVMGetUser(use));
++	if (!called) return false;
++	// a helper it calls could read a global before the store
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			if (!DynamicLLVM::LLVMIsACallInst(inst)) continue;
++			auto callee = DynamicLLVM::LLVMGetCalledValue(inst);
++			if (DynamicLLVM::LLVMGetValueKind(callee) != LLVMFunctionValueKind || !DynamicLLVM::LLVMIsDeclaration(callee)) return false;
++		}
++	return true;
++}
++
++static unsigned foldInitializedGlobals(LLVMModuleRef module) {
++	unsigned folded = 0;
++	for (auto global = DynamicLLVM::LLVMGetFirstGlobal(module); global; global = DynamicLLVM::LLVMGetNextGlobal(global)) {
++		if (DynamicLLVM::LLVMIsDeclaration(global) || DynamicLLVM::LLVMGetLinkage(global) != LLVMInternalLinkage) continue;
++		LLVMValueRef stored = nullptr;
++		std::vector<LLVMValueRef> loads;
++		bool plain = true;
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(global); use && plain; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			auto user = DynamicLLVM::LLVMGetUser(use);
++			if (!DynamicLLVM::LLVMIsAInstruction(user)) { plain = false; break; }
++			auto opcode = DynamicLLVM::LLVMGetInstructionOpcode(user);
++			auto block = DynamicLLVM::LLVMGetInstructionParent(user);
++			auto function = DynamicLLVM::LLVMGetBasicBlockParent(block);
++			const char* section = DynamicLLVM::LLVMGetSection(function);
++			const bool initializer = section && std::string_view(section) == "air.static_init";
++			if (opcode == LLVMLoad) {
++				// one inside an initialiser may run before the store
++				if (initializer) plain = false; else loads.push_back(user);
++			} else if (opcode == LLVMStore && !stored && initializer && DynamicLLVM::LLVMGetOperand(user, 0) != global &&
++				runsFirst(function) && block == DynamicLLVM::LLVMGetEntryBasicBlock(function) && DynamicLLVM::LLVMIsConstant(DynamicLLVM::LLVMGetOperand(user, 0))) {
++				stored = DynamicLLVM::LLVMGetOperand(user, 0);
++			} else {
++				plain = false;
++			}
++		}
++		if (!plain || !stored) continue;
++		for (auto load: loads) {
++			if (DynamicLLVM::LLVMTypeOf(load) != DynamicLLVM::LLVMTypeOf(stored)) continue;
++			DynamicLLVM::LLVMReplaceAllUsesWith(load, stored);
++			DynamicLLVM::LLVMInstructionEraseFromParent(load);
++			++folded;
++		}
++	}
++	return folded;
++}
++
+ static unsigned lowerLocalZeroMemsets(LLVMModuleRef module, LLVMValueRef function) {
+ 	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_MEMSET"); return !(v && !strcmp(v, "0")); }();
+ 	if (!on || !function) return 0;
+@@ -2040,8 +2095,29 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// function, and simplifycfg forms switches from if-chains too (a table dispatch's). 0022 kept the switches of a module with
+ 	// more than 32 cases, because Iridium's CFG analysis was set-based then and ImageIO's tables took minutes; since 0026 it
+ 	// works from a dominator tree, and RenderBox's fragments (96 to 220 cases a module) translate in milliseconds.
+-	auto passError = callsUnlinkedFunction(moduleRef) ? DynamicLLVM::LLVMRunPasses(moduleRef,   // Indium 0102
+-		"always-inline,function(sroa,mem2reg,gvn<no-pre;no-load-pre>,sccp,simplifycfg,adce)", nullptr, passOptions) : nullptr;
++	// Indium 0112: MetalPerformanceShaders keeps every data type and shape of a kernel in one function: a product of two arrays has 70,488
++	// blocks inlined, and an app uses one of its variants. The others go before anything is inlined; a function under the limit is
++	// translated as before.
++	auto entry = DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str());
++	auto countInlined = [&] {
++		std::unordered_map<LLVMValueRef, size_t> known;
++		const size_t blocks = entry ? inlinedBlocks(entry, known) : 0;
++		slow.size(blocks);
++		return blocks;
++	};
++	size_t blocks = countInlined();
++	LLVMErrorRef passError = nullptr;
++	if (blocks > unrollBlockLimit()) {
++		passError = DynamicLLVM::LLVMRunPasses(moduleRef, "function(sccp,simplifycfg)", nullptr, passOptions);
++		if (!passError && foldInitializedGlobals(moduleRef)) {
++			passError = DynamicLLVM::LLVMRunPasses(moduleRef, "function(sccp,simplifycfg)", nullptr, passOptions);
++			if (!passError) blocks = countInlined();
++		}
++	}
++	if (!passError && callsUnlinkedFunction(moduleRef)) {   // Indium 0102
++		passError = DynamicLLVM::LLVMRunPasses(moduleRef, "always-inline,function(sroa,mem2reg,gvn<no-pre;no-load-pre>,sccp,simplifycfg,adce)", nullptr, passOptions);
++		if (!passError) blocks = countInlined();
++	}
+ 	// Indium 0103: structurizecfg expects a block of its own in front of every loop (LLVM's loop-simplify form). AIR often has none:
+ 	// the test in front of a loop jumps into it. It then took that test into the loop and gave the way back a constant condition,
+ 	// so the loop ran once: every search that leaves its loop early found at most the first element.
+@@ -2051,10 +2127,6 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// (MEASURED on MetalPerformanceShaders' matrix product: 15,776 blocks became 57,929 and that pass took 73 s; without unrolling, 7 s).
+ 	// A loop that stays is translated as a loop.
+ 	if (!passError) {
+-		std::unordered_map<LLVMValueRef, size_t> known;
+-		auto entry = DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str());
+-		const size_t blocks = entry ? inlinedBlocks(entry, known) : 0;
+-		slow.size(blocks);
+ 		passError = DynamicLLVM::LLVMRunPasses(moduleRef, blocks <= unrollBlockLimit()
+ 			? "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)"
+ 			: "always-inline,function(sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)", nullptr, passOptions);
+diff --git a/test/kernel-variants/README.md b/test/kernel-variants/README.md
+new file mode 100644
+index 0000000..5768331
+--- /dev/null
++++ b/test/kernel-variants/README.md
+@@ -0,0 +1,16 @@
++# kernel-variants
++
++A library of array kernels keeps every data type and shape in one function and picks by globals that `air.static_init` computes from the
++function constants. Nothing folded those globals, so all variants were inlined and translated: the product of two arrays of
++MetalPerformanceShaders has 70,488 blocks that way. A function over the limit (8,192 blocks) gets them folded first (Indium 0112).
++
++`pick` holds four variants; each multiplies by a number of its own, which is looked for in the translated module. It runs as it is, where the
++module keeps all four as before, and with `FROSTLINE_IRIDIUM_UNROLL_BLOCKS=0`, where only the chosen one may be left. Both ways the values
++are compared, with globals that must not be folded among them: one the kernel writes too, one read through an element pointer, one a helper
++reads before its store, and one that names a buffer's index.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/kernel-variants.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh kernel-variants
+diff --git a/test/kernel-variants/kernel-variants.cpp b/test/kernel-variants/kernel-variants.cpp
+new file mode 100644
+index 0000000..f0d77e5
+--- /dev/null
++++ b/test/kernel-variants/kernel-variants.cpp
+@@ -0,0 +1,127 @@
++// Copyright (C) 2026 Frostline
++//
++// Runs `pick` of kernel-variants.metallib (shadersrc/kernel-variants.ll, hand-written AIR): a kernel that holds four variants and picks one by
++// globals computed from function constants. The program runs twice: as it is, and with FROSTLINE_IRIDIUM_UNROLL_BLOCKS=0, which sends every
++// function down the way of the large ones. Both have to give the same values; the second has to leave the other three variants out.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "kernel-variants.h"
++
++#include <indium/indium.hpp>
++#include <iridium/iridium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <thread>
++#include <unistd.h>
++#include <vector>
++
++namespace {
++
++constexpr float factors[4] = { 1.125f, 1.25f, 1.375f, 1.625f };
++constexpr size_t threads = 16;
++
++template<typename Constant> Constant constant(size_t index, uint32_t value) {
++	Constant c;
++	c.index = index;
++	c.bytes.resize(4);
++	std::memcpy(c.bytes.data(), &value, 4);
++	return c;
++}
++
++// which variants' factors are in the module that `pick` becomes for `kind`; the module is written for run-air-tests.sh to validate
++std::string variantsIn(uint32_t kind, uint32_t bias, const char* way) {
++	size_t size = 0;
++	Iridium::OutputInfo info;
++	void* spirv = Iridium::translateFunction(kernel_variants_metallib, kernel_variants_metallib_len, "pick",
++		{ constant<Iridium::FunctionConstant>(0, kind), constant<Iridium::FunctionConstant>(1, bias) }, {}, size, info);
++	if (!spirv) return "no module";
++	std::string found;
++	for (size_t v = 0; v < 4; ++v) {
++		uint32_t bits;
++		std::memcpy(&bits, &factors[v], 4);
++		for (size_t w = 0; w < size / 4; ++w)
++			if (static_cast<const uint32_t*>(spirv)[w] == bits) { found += char('a' + v); break; }
++	}
++	if (FILE* f = std::fopen(("pick." + std::string(way) + std::to_string(kind) + ".spv").c_str(), "wb")) { std::fwrite(spirv, 1, size, f); std::fclose(f); }
++	std::free(spirv);
++	return found;
++}
++
++}
++
++int main(int, char** argv) {
++	const bool large = std::getenv("FROSTLINE_IRIDIUM_UNROLL_BLOCKS") != nullptr;
++	const char* way = large ? "large" : "small";
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(kernel_variants_metallib, kernel_variants_metallib_len);
++		std::vector<float> in(threads);
++		for (size_t t = 0; t < threads; ++t) in[t] = float(t) + 0.5f;
++		for (uint32_t kind = 0; kind < 4; ++kind) {
++			const uint32_t bias = 7 + kind;
++			auto function = library ? library->newFunction("pick", { constant<Indium::FunctionConstantValue>(0, kind), constant<Indium::FunctionConstantValue>(1, bias) }) : nullptr;
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			if (!pipeline) {
++				std::printf("FAIL %s, variant %u: no pipeline\n", way, kind);
++				++failures;
++				continue;
++			}
++			std::vector<float> poison(threads * 2, -12345.0f);
++			auto inBuffer = device->newBuffer(in.data(), in.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++			auto out = device->newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			encoder->setBuffer(out, 0, 0);
++			encoder->setBuffer(inBuffer, 0, kind + 1);   // @index_expr
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			std::vector<float> got(threads * 2);
++			std::memcpy(got.data(), out->contents(), got.size() * sizeof(float));
++			unsigned wrong = 0;
++			for (size_t t = 0; t < threads; ++t) {
++				float value = in[t];
++				for (uint32_t r = 0; r < kind + 2; ++r) value *= factors[kind];
++				// @moved, @table, @early, @late, @sometimes and @pair; @was and @seen are 0
++				const float rest = float((bias + t) + ((t & 1) ? kind : bias) * 1000 + 500000 + 8000000 + (bias == 9 ? 30000 : 0) + (300 + 256));
++				if (got[2 * t] == value && got[2 * t + 1] == rest) continue;
++				if (!wrong++) std::printf("FAIL %s, variant %u, thread %zu: got %g and %.0f, expected %g and %.0f\n", way, kind, t, got[2 * t], got[2 * t + 1], value, rest);
++			}
++			if (!wrong) std::printf("PASS %s, variant %u: the values\n", way, kind);
++			failures += wrong != 0;
++			const std::string found = variantsIn(kind, bias, way), want = large ? std::string(1, char('a' + kind)) : "abcd";
++			std::printf("%s %s, variant %u: the module holds %s, expected %s\n", found == want ? "PASS" : "FAIL", way, kind, found.c_str(), want.c_str());
++			failures += found != want;
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	if (large) return failures ? 1 : 0;
++	std::fflush(stdout);
++	setenv("FROSTLINE_IRIDIUM_UNROLL_BLOCKS", "0", 1);
++	const int second = std::system(argv[0]);
++	return failures || second ? 1 : 0;
++}
+diff --git a/test/kernel-variants/shadersrc/kernel-variants.ll b/test/kernel-variants/shadersrc/kernel-variants.ll
+new file mode 100644
+index 0000000..d208cca
+--- /dev/null
++++ b/test/kernel-variants/shadersrc/kernel-variants.ll
+@@ -0,0 +1,186 @@
++; Hand-written AIR (no Metal compiler): one kernel that holds four variants and picks one by globals that air.static_init computes from two
++; function constants (kind, index 0; bias, index 1), the way a library of array kernels is built. Each variant multiplies by a number of its
++; own, so its presence in the translated module can be seen.
++; - @is_a .. @is_d: stored once, by the initialiser: folded, and three variants go
++; - @rounds: stored once, a loop's count
++; - @moved: stored by the initialiser and again by the kernel: not folded
++; - @table: written and read through element pointers: not folded
++; - @index_expr: the buffer index of `in` (kind + 1), read from the store in the initialiser: the store has to stay
++; - @early: its initialiser calls a helper that reads it before the store: not folded; the helper has to read 0
++; - @late: its initialiser reads it (into @seen) and then stores it: @seen has to stay 0
++; - @sometimes: stored on one way through the initialiser only, which a global that is not folded decides: not folded
++; - @pair: a vector whose second element is stored again through a constant expression: not folded
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++@kind_fc = internal unnamed_addr addrspace(2) externally_initialized constant i32 undef, section "air.fc_initializer", align 4
++@bias_fc = internal unnamed_addr addrspace(2) externally_initialized constant i32 undef, section "air.fc_initializer", align 4
++@is_a = internal unnamed_addr addrspace(2) global i8 0, align 1
++@is_b = internal unnamed_addr addrspace(2) global i8 0, align 1
++@is_c = internal unnamed_addr addrspace(2) global i8 0, align 1
++@is_d = internal unnamed_addr addrspace(2) global i8 0, align 1
++@rounds = internal unnamed_addr addrspace(2) global i32 0, align 4
++@moved = internal unnamed_addr addrspace(2) global i32 0, align 4
++@table = internal unnamed_addr addrspace(2) global [2 x i32] zeroinitializer, align 4
++@early = internal unnamed_addr addrspace(2) global i32 0, align 4
++@index_expr = internal addrspace(2) global i32 0, align 4
++@late = internal unnamed_addr addrspace(2) global i32 0, align 4
++@seen = internal unnamed_addr addrspace(2) global i32 0, align 4
++@sometimes = internal unnamed_addr addrspace(2) global i32 0, align 4
++@pair = internal unnamed_addr addrspace(2) global <2 x i32> zeroinitializer, align 8
++@was = internal unnamed_addr addrspace(2) global i32 0, align 4
++
++declare i8 @air.normalize_function_constant_predicate.i8(i8)
++
++define internal void @init_variants() section "air.static_init" {
++  %kind = load i32, ptr addrspace(2) @kind_fc, align 4
++  %bias = load i32, ptr addrspace(2) @bias_fc, align 4
++  %a = icmp eq i32 %kind, 0
++  %a8 = zext i1 %a to i8
++  %an = tail call i8 @air.normalize_function_constant_predicate.i8(i8 %a8)
++  store i8 %an, ptr addrspace(2) @is_a, align 1
++  %b = icmp eq i32 %kind, 1
++  %b8 = zext i1 %b to i8
++  store i8 %b8, ptr addrspace(2) @is_b, align 1
++  %c = icmp eq i32 %kind, 2
++  %c8 = zext i1 %c to i8
++  store i8 %c8, ptr addrspace(2) @is_c, align 1
++  %d = icmp ugt i32 %kind, 2
++  %d8 = zext i1 %d to i8
++  store i8 %d8, ptr addrspace(2) @is_d, align 1
++  %r = add i32 %kind, 2
++  store i32 %r, ptr addrspace(2) @rounds, align 4
++  store i32 %bias, ptr addrspace(2) @moved, align 4
++  %index = add i32 %kind, 1
++  store i32 %index, ptr addrspace(2) @index_expr, align 4
++  store i32 %bias, ptr addrspace(2) @table, align 4
++  store i32 %kind, ptr addrspace(2) getelementptr inbounds ([2 x i32], ptr addrspace(2) @table, i64 0, i64 1), align 4
++  %l = load i32, ptr addrspace(2) @late, align 4
++  store i32 %l, ptr addrspace(2) @seen, align 4
++  store i32 4, ptr addrspace(2) @late, align 4
++  store <2 x i32> <i32 300, i32 300>, ptr addrspace(2) @pair, align 8
++  store i32 256, ptr addrspace(2) getelementptr inbounds (<2 x i32>, ptr addrspace(2) @pair, i64 0, i64 1), align 4
++  %m = load i32, ptr addrspace(2) @moved, align 4
++  %nine = icmp eq i32 %m, 9
++  br i1 %nine, label %store, label %end
++store:
++  store i32 3, ptr addrspace(2) @sometimes, align 4
++  br label %end
++end:
++  ret void
++}
++
++define internal i32 @read_early() noinline {
++  %v = load i32, ptr addrspace(2) @early, align 4
++  ret i32 %v
++}
++
++define internal void @init_early() section "air.static_init" {
++  %v = call i32 @read_early()
++  store i32 %v, ptr addrspace(2) @was, align 4
++  store i32 5, ptr addrspace(2) @early, align 4
++  ret void
++}
++
++; x * factor, @rounds times
++define internal float @variant(float %x, float %factor) noinline {
++  %n = load i32, ptr addrspace(2) @rounds, align 4
++  br label %loop
++loop:
++  %i = phi i32 [ 0, %0 ], [ %next, %loop ]
++  %v = phi float [ %x, %0 ], [ %w, %loop ]
++  %w = fmul float %v, %factor
++  %next = add i32 %i, 1
++  %more = icmp ult i32 %next, %n
++  br i1 %more, label %loop, label %done
++done:
++  ret float %w
++}
++
++define void @pick(ptr addrspace(1) %out, ptr addrspace(1) %in, i32 %tid) {
++  %at = zext i32 %tid to i64
++  %from = getelementptr inbounds float, ptr addrspace(1) %in, i64 %at
++  %x = load float, ptr addrspace(1) %from, align 4
++  %fa = load i8, ptr addrspace(2) @is_a, align 1
++  %ta = icmp ne i8 %fa, 0
++  br i1 %ta, label %a, label %not_a
++a:
++  %va = call float @variant(float %x, float 1.125)
++  br label %join
++not_a:
++  %fb = load i8, ptr addrspace(2) @is_b, align 1
++  %tb = icmp ne i8 %fb, 0
++  br i1 %tb, label %b, label %not_b
++b:
++  %vb = call float @variant(float %x, float 1.25)
++  br label %join
++not_b:
++  %fc = load i8, ptr addrspace(2) @is_c, align 1
++  %tc = icmp ne i8 %fc, 0
++  br i1 %tc, label %c, label %not_c
++c:
++  %vc = call float @variant(float %x, float 1.375)
++  br label %join
++not_c:
++  %fd = load i8, ptr addrspace(2) @is_d, align 1
++  %td = icmp ne i8 %fd, 0
++  br i1 %td, label %d, label %join
++d:
++  %vd = call float @variant(float %x, float 1.625)
++  br label %join
++join:
++  %v = phi float [ %va, %a ], [ %vb, %b ], [ %vc, %c ], [ %vd, %d ], [ -1.0, %not_c ]
++  ; the kernel's own store: the thread's number on top of what the initialiser wrote
++  %m0 = load i32, ptr addrspace(2) @moved, align 4
++  %m1 = add i32 %m0, %tid
++  store i32 %m1, ptr addrspace(2) @moved, align 4
++  %m2 = load i32, ptr addrspace(2) @moved, align 4
++  %odd = and i32 %tid, 1
++  %odd64 = zext i32 %odd to i64
++  %entry = getelementptr inbounds [2 x i32], ptr addrspace(2) @table, i64 0, i64 %odd64
++  %t = load i32, ptr addrspace(2) %entry, align 4
++  %e = load i32, ptr addrspace(2) @early, align 4
++  %e0 = load i32, ptr addrspace(2) @was, align 4
++  %s0 = mul i32 %t, 1000
++  %s1 = add i32 %m2, %s0
++  %s2 = mul i32 %e, 100000
++  %s3 = add i32 %s1, %s2
++  %s4 = mul i32 %e0, 1000000
++  %s5 = add i32 %s3, %s4
++  %f0 = load i32, ptr addrspace(2) @late, align 4
++  %f1 = load i32, ptr addrspace(2) @seen, align 4
++  %f2 = load i32, ptr addrspace(2) @sometimes, align 4
++  %pair = load <2 x i32>, ptr addrspace(2) @pair, align 8
++  %pair0 = extractelement <2 x i32> %pair, i64 0
++  %pair1 = extractelement <2 x i32> %pair, i64 1
++  %f3 = add i32 %pair0, %pair1
++  %g0 = mul i32 %f0, 2000000
++  %g1 = mul i32 %f1, 100000
++  %g2 = mul i32 %f2, 10000
++  %g3 = add i32 %s5, %g0
++  %g4 = add i32 %g3, %g1
++  %g5 = add i32 %g4, %g2
++  %g6 = add i32 %g5, %f3
++  %sf = uitofp i32 %g6 to float
++  %o0 = shl i64 %at, 1
++  %p0 = getelementptr inbounds float, ptr addrspace(1) %out, i64 %o0
++  store float %v, ptr addrspace(1) %p0, align 4
++  %p1 = getelementptr inbounds float, ptr addrspace(1) %p0, i64 1
++  store float %sf, ptr addrspace(1) %p1, align 4
++  ret void
++}
++
++!air.kernel = !{!0}
++!air.function_constants = !{!30, !31}
++!air.version = !{!20}
++!air.language_version = !{!21}
++!0 = !{ptr @pick, !10, !11}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", ptr addrspace(2) @index_expr, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"in"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
++!30 = !{ptr addrspace(2) @kind_fc, !"uint", !"kind", i32 0, i1 true}
++!31 = !{ptr addrspace(2) @bias_fc, !"uint", !"bias", i32 1, i1 true}
+-- 
+2.43.0
+
