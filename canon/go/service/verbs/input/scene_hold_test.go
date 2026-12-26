@@ -241,7 +241,7 @@ func TestAnUnnamedImageIsWrittenOnAStillScreenAfterHoldUnnamed(t *testing.T) {
 	}
 	now := time.Unix(1000, 0)
 	var buf bytes.Buffer
-	s := newSceneSession(&buf)
+	s := newSceneSession(&buf, 1)
 	s.hold.now = func() time.Time { return now }
 	if err := s.run(context.Background(), steppedFeed{&tapFeed{frames: framed(t, msgs...)}, &now, 100 * time.Millisecond}); !errors.Is(err, io.EOF) {
 		t.Fatal(err)

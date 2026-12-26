@@ -1,14 +1,14 @@
 package inputverbs
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/png"
 	"io"
+	"iter"
+	"slices"
 	"sync"
 	"time"
 
@@ -34,16 +34,29 @@ import (
 //	                                                                   uses, and says why the scene starts over (no why:
 //	                                                                   another reader asked, or the tap itself)
 //	{"img":"<32 hex>","format":0,"w":W,"h":H,"type":"image/png","bytes":N}   then a PNG (FLS1 section 6), before the
-//	                                                                   first message that names it; again if
-//	                                                                   a checkpoint had dropped it
+//	                                                                   first message that names it, with --form 2 soon after
+//	                                                                   it (scene_pictures.go); again if a checkpoint had
+//	                                                                   dropped it. With --form 2 one of more than 64 KiB
+//	                                                                   comes in parts, each a record of its own with other
+//	                                                                   records between them: "of" is the PNG's size and
+//	                                                                   "from" where this part begins (no "from": at 0). One whose
+//	                                                                   PNG would be more than 16 MiB comes at half the size, and
+//	                                                                   "w" and "h" say so
 //	{"checkpoint":S,"images":["<hex>",...],"bytes":N}                 then a SNAPSHOT of the scene as of seq S, for a viewer
 //	                                                                   that joins later (live.py keeps it, never forwards it)
 //	{"refused":"bad scene","detail":"...","resyncs":R}                a tap message the host refused: the tap is asked for a
 //	                                                                   new SNAPSHOT
 //
+// stdin takes JSON lines; its end ends the session:
+//
+//	{"rows_ahead":874}   from now on the app's lists make their rows that many points above and below the screen, so that a
+//	                     viewer that moves a list with the finger, ahead of the device, has them (0 to 2000; 0: no longer, as
+//	                     at the start). The app is told of a row when it is on the screen, not before
+//
 // K counts the fls1 records. tag is hello, snapshot, commit, clock or bye; SNAPSHOT and COMMIT carry their seq, contiguous
 // from 1 for this call (a SNAPSHOT after a refusal starts the scene again). Node ids and seqs are this host's, and a COMMIT
-// carries only what changed (fls1.Viewer): a tap commit that changes nothing is not written. A SNAPSHOT record is also a checkpoint. The
+// carries only what changed (fls1.Viewer): a tap commit that changes nothing is not written. With --form 2 the messages have what form 2 of
+// the feed says more (fls1.FormGroups); without it every byte is what it was before there were two. A SNAPSHOT record is also a checkpoint. The
 // session ends when the caller's stdin ends, the device's session does, the tap says BYE, or the tap keeps breaking the format.
 type Scene struct{ verbs *Verbs }
 
@@ -51,6 +64,8 @@ type Scene struct{ verbs *Verbs }
 func (v *Verbs) Scene() *Scene { return &Scene{verbs: v} }
 
 const (
+	// sceneRowsMost bounds rows_ahead, in points: about two screens each way (rows_ahead.m asked() takes no more)
+	sceneRowsMost = 2000
 	// sceneRefusals within sceneRefusalWindow end the session: a tap that keeps breaking the format is not asked again.
 	sceneRefusals      = 20
 	sceneRefusalWindow = time.Minute
@@ -72,6 +87,9 @@ const (
 	// relay's line cap (live.py MAX_LINE, 1 MiB). A scene naming more is refused, as a SNAPSHOT or checkpoint a relay could
 	// not frame (SEC re-check N1).
 	sceneHeaderImages = 4096
+
+	// sceneImagePart is the most bytes of an image one record of form 2 carries (writeBody)
+	sceneImagePart = 64 << 10
 
 	// what this session asks the tap for a SNAPSHOT for (the SNAPSHOT's why)
 	whyRefused = "a message was refused"
@@ -114,6 +132,8 @@ type sceneRecord struct { //nolint:govet // wire key order
 	Type       string   `json:"type,omitempty"`
 	W          uint64   `json:"w,omitempty"`
 	H          uint64   `json:"h,omitempty"`
+	From       int      `json:"from,omitempty"`
+	Of         int      `json:"of,omitempty"`
 	Bytes      int      `json:"bytes,omitempty"`
 }
 
@@ -132,8 +152,13 @@ var errSceneBye = errors.New("the tap ended the stream")
 
 // Handle runs the session until the caller's stdin ends (the caller goes), the device's session ends or the tap stops.
 func (h *Scene) Handle(ctx context.Context, request Request) (Reply, error) {
-	if _, ok := service.TypedArguments(request.Call.Args).(*schema.SceneArgs); !ok {
-		return Reply{}, refusal(nextstep.Help("scene"), "scene takes no arguments")
+	args, ok := service.TypedArguments(request.Call.Args).(*schema.SceneArgs)
+	if !ok {
+		return Reply{}, refusal(nextstep.Help("scene"), "scene takes one option, --form")
+	}
+	form := 1
+	if args.Form != nil {
+		form = int(*args.Form)
 	}
 	if request.Call.Stdin == nil || request.Call.Stdout == nil {
 		return Reply{}, refusal(nextstep.Help("scene"), "scene needs the caller's stdin and stdout")
@@ -143,13 +168,14 @@ func (h *Scene) Handle(ctx context.Context, request Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, fmt.Errorf("open the screen: %w", err)
 	}
-	src, err := obs.SceneStream(ctx)
+	src, err := obs.SceneStream(ctx, form)
 	if err != nil {
 		return Reply{}, fmt.Errorf("open the scene stream: %w", err)
 	}
 	defer func() { _ = src.Close() }()
 	geometry := obs.Geometry()
-	s := newSceneSession(request.Call.Stdout)
+	s := newSceneSession(request.Call.Stdout, form)
+	defer s.stop()
 	one := 1
 	width, height := uint64(max(0, geometry.Width)), uint64(max(0, geometry.Height)) //nolint:gosec // clamped at 0
 	if werr := s.write(&sceneRecord{Scene: &one, Device: string(device), W: width, H: height}, nil); werr != nil {
@@ -157,8 +183,8 @@ func (h *Scene) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	session, stop := context.WithCancel(ctx)
 	defer stop()
-	go func() { // nothing is read from stdin: its end is the caller's stop
-		_, _ = io.Copy(io.Discard, request.Call.Stdin)
+	go func() { // its end is the caller's stop
+		readSceneAsks(session, request.Call.Stdin, src)
 		stop()
 	}()
 	checked := make(chan error, 1)
@@ -170,7 +196,7 @@ func (h *Scene) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	s.close()
 	ended := "the caller went"
-	ok := true
+	ok = true
 	switch {
 	case errors.Is(err, errSceneBye):
 		ended = err.Error()
@@ -181,6 +207,21 @@ func (h *Scene) Handle(ctx context.Context, request Request) (Reply, error) {
 	body.end(&footer{Command: "scene", Millis: tenth(float64(time.Since(request.Start)) / float64(time.Millisecond))})
 	return Reply{Body: body, Text: fmt.Sprintf("✓ scene · messages %d, images %d, refused %d (%s)", s.messages, s.images,
 		s.refused, ended)}, nil
+}
+
+// readSceneAsks carries out what the caller writes until stdin ends. A line it does not know is left alone, as kits from before the
+// first of these lines leave every line alone.
+func readSceneAsks(ctx context.Context, stdin io.Reader, src ports.SceneSource) {
+	lines := bufio.NewScanner(stdin)
+	for lines.Scan() {
+		var ask struct {
+			RowsAhead *int `json:"rows_ahead"`
+		}
+		if json.Unmarshal(lines.Bytes(), &ask) == nil && ask.RowsAhead != nil {
+			src.RowsAhead(ctx, min(max(*ask.RowsAhead, 0), sceneRowsMost))
+		}
+	}
+	_, _ = io.Copy(io.Discard, stdin) // a line too long for the scanner ends it, not the caller
 }
 
 // watchSession returns when the device's session is no longer the one the observer opened, or when ctx ends.
@@ -209,11 +250,16 @@ type sceneSession struct {
 	// sent is the images a late viewer still holds: live.py keeps only those the newest SNAPSHOT or checkpoint names, so an
 	// image it no longer names moves to dropped, and is written again when the tap sends it again
 	sent, dropped map[fls1.Hash]struct{}
+	// beside makes and writes the images beside the messages, form 2 only (nil: each is written before the message it is for)
+	beside *pictures
 	// readBack is the decoder's limits a checkpoint must pass (fls1.DefaultLimits, a viewer's; tests lower them)
 	readBack *fls1.Limits
 	// hold keeps a large image until the message that names it, and the images of a layer that keeps changing (scene_hold.go)
 	hold *imageHold
-	errs []time.Time // refusals within the window
+	// going is the images whose parts are being written now, under mu: a second write of one would lay its parts between them
+	going map[fls1.Hash]struct{}
+	errs  []time.Time // refusals within the window
+	kept  kept        // the PNGs written last, under mu
 
 	checkpointMin, checkpointCommits        int // sceneCheckpointMin, sceneCheckpointCommits (tests lower them)
 	sinceBytes, sinceCommits, snapshotBytes int
@@ -230,10 +276,23 @@ type sceneSession struct {
 	missing bool
 }
 
-func newSceneSession(w io.Writer) *sceneSession {
-	return &sceneSession{w: w, mirror: fls1.NewMirror(), viewer: fls1.NewViewer(), sent: map[fls1.Hash]struct{}{}, dropped: map[fls1.Hash]struct{}{},
+func newSceneSession(w io.Writer, form int) *sceneSession {
+	s := &sceneSession{w: w, mirror: fls1.NewMirror(), viewer: fls1.NewViewer(), sent: map[fls1.Hash]struct{}{}, dropped: map[fls1.Hash]struct{}{},
+		going:    map[fls1.Hash]struct{}{},
 		readBack: &fls1.DefaultLimits, askAgain: sceneAskAgain,
-		checkpointMin: sceneCheckpointMin, checkpointCommits: sceneCheckpointCommits, hold: newImageHold()}
+		checkpointMin: sceneCheckpointMin, checkpointCommits: sceneCheckpointCommits, hold: newImageHold(), kept: kept{most: keptMostBytes}}
+	if s.viewer.Form = form; form >= 2 {
+		s.beside, s.hold.from = newPictures(s.writePNG), 0
+	}
+	return s
+}
+
+// stop ends what works beside the session.
+func (s *sceneSession) stop() {
+	s.close()
+	if s.beside != nil {
+		s.beside.stop()
+	}
 }
 
 func (s *sceneSession) close() {
@@ -242,24 +301,32 @@ func (s *sceneSession) close() {
 	s.mu.Unlock()
 }
 
-func (s *sceneSession) write(head *sceneRecord, body []byte) error {
-	if body != nil {
-		head.Bytes = len(body)
+func (s *sceneSession) write(head *sceneRecord, body ...[]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeLocked(head, body...)
+}
+
+// writeLocked writes one record, its body in the pieces it lies in, under mu.
+func (s *sceneSession) writeLocked(head *sceneRecord, body ...[]byte) error {
+	for _, b := range body {
+		head.Bytes += len(b)
 	}
 	line, err := json.Marshal(head)
 	if err != nil {
 		return fmt.Errorf("encode a scene record: %w", err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
 		return errLiveClosed
 	}
 	if _, err := s.w.Write(append(line, '\n')); err != nil {
 		return fmt.Errorf("write a scene record: %w", err)
 	}
-	if len(body) > 0 {
-		if _, err := s.w.Write(body); err != nil {
+	for _, b := range body {
+		if len(b) == 0 {
+			continue
+		}
+		if _, err := s.w.Write(b); err != nil {
 			return fmt.Errorf("write a scene record: %w", err)
 		}
 	}
@@ -355,10 +422,9 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		s.seq++
 		snap := s.viewer.Snapshot(s.mirror, s.seq)
 		s.hold.reset() // the hold counts changes by the viewer's ids, which a snapshot names anew
-		if err := s.writeImages(s.hold.place(snap.Ops)); err != nil {
-			return err
-		}
-		if err := s.message(snap, func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 }); err != nil {
+		if err := s.show(snap.Ops, func() error {
+			return s.message(snap, func(b []byte) { s.snapshotBytes, s.sinceBytes, s.sinceCommits = len(b), 0, 0 })
+		}); err != nil {
 			return err
 		}
 		s.prune()
@@ -379,17 +445,15 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		// The tap names a layer by its render object, which Core Animation replaces each time the layer changes: only the
 		// viewer's ids stay with a layer, so the hold looks at the viewer's ops.
 		ops := s.viewer.Commit(s.mirror)
-		if err := s.writeImages(s.hold.place(ops)); err != nil {
+		if err := s.show(ops, func() error {
+			if len(ops) == 0 { // the tap described the same scene again
+				return nil
+			}
+			s.seq++
+			return s.message(fls1.Commit{Seq: s.seq, Media: m.Media, Ops: ops}, func(b []byte) { s.sinceBytes += len(b); s.sinceCommits++ })
+		}); err != nil || len(ops) == 0 {
 			return err
 		}
-		if len(ops) == 0 { // the tap described the same scene again
-			return nil
-		}
-		s.seq++
-		if err := s.message(fls1.Commit{Seq: s.seq, Media: m.Media, Ops: ops}, func(b []byte) { s.sinceBytes += len(b); s.sinceCommits++ }); err != nil {
-			return err
-		}
-		s.missing = s.missing || s.showsDropped(m)
 		if err := s.writeImages(s.hold.rested()); err != nil {
 			return err
 		}
@@ -401,6 +465,11 @@ func (s *sceneSession) handle(ctx context.Context, frame []byte) error {
 		}
 		return s.message(m, nil)
 	case fls1.Bye:
+		if s.beside != nil {
+			if err := s.beside.finish(); err != nil {
+				return err
+			}
+		}
 		if err := s.message(m, nil); err != nil {
 			return err
 		}
@@ -504,19 +573,62 @@ func (s *sceneSession) prune() {
 	}
 }
 
-// showsDropped says a commit shows an image every viewer has freed. The tap sends an image once per stream, so it does not
-// offer this one again by itself; an image this call never sent is not asked for (the tap could not send it).
-func (s *sceneSession) showsDropped(m fls1.Commit) bool {
-	for _, op := range m.Ops {
-		p, ok := op.(fls1.PropsOp)
-		if !ok || !p.Has(fls1.GContents) || p.Contents.Kind != fls1.ContentsImage {
-			continue
-		}
-		if _, gone := s.dropped[p.Contents.Hash]; gone {
-			return true
+// show writes a scene message with the images its ops name: before it, or in form 2 after it, made beside the messages.
+func (s *sceneSession) show(ops []fls1.Op, message func() error) error {
+	images := s.hold.place(ops)
+	if s.beside == nil {
+		if err := errors.Join(s.writeImages(images), s.writeAgain(ops)); err != nil {
+			return err
 		}
 	}
-	return false
+	if err := message(); err != nil || s.beside == nil {
+		return err
+	}
+	return errors.Join(s.writeImages(images), s.writeAgain(ops))
+}
+
+// writeAgain writes the images among ops that every viewer has freed. The tap sends an image once per stream, so it does not
+// offer one again by itself: it comes from the PNGs written last, else the tap is asked for everything (missing). An image this
+// call never sent is not asked for (the tap could not send it), nor one a layer waits for (it is on its way).
+func (s *sceneSession) writeAgain(ops []fls1.Op) error {
+	if len(s.dropped) == 0 {
+		return nil
+	}
+	for _, op := range ops {
+		p, ok := op.(fls1.PropsOp)
+		if !ok {
+			continue
+		}
+		for h, waits := range namedImages(&p) {
+			if _, gone := s.dropped[h]; !gone {
+				continue
+			}
+			s.mu.Lock()
+			png, ok := s.kept.pngs[h]
+			s.mu.Unlock()
+			if !ok {
+				s.missing = s.missing || !waits
+				continue
+			}
+			s.sends(h)
+			if err := s.writeBody(h, png); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// namedImages is the images a layer's properties name, each with whether the layer only waits for it.
+func namedImages(p *fls1.PropsOp) iter.Seq2[fls1.Hash, bool] {
+	return func(yield func(fls1.Hash, bool) bool) {
+		if p.Has(fls1.GContents) && p.Contents.Kind == fls1.ContentsImage && !yield(p.Contents.Hash, false) {
+			return
+		}
+		if p.Has(fls1.GWaits) && p.Waits.Kind == fls1.ContentsImage {
+			yield(p.Waits.Hash, true)
+		}
+	}
 }
 
 // imageNames is the hashes of the images the mirror's scene names, in hex. Past sceneHeaderImages it is a refusal: the
@@ -542,76 +654,92 @@ func (s *sceneSession) image(m fls1.RawImage) error {
 	if fls1.ImageHash(m.Format, uint32(m.W), uint32(m.H), m.Pixels) != m.Hash { //nolint:gosec // w, h <= ImageSide (decoded)
 		return refuse(fmt.Errorf("%w: image %s: its pixels hash otherwise", fls1.ErrShape, m.Hash))
 	}
-	if s.hold.take(m) {
-		return nil // written before the message that names it, or held while its layer moves
+	if m.Format != fls1.FormatRGBA8 && m.Format != fls1.FormatA8 {
+		return refuse(fmt.Errorf("%w: image format %d is not sent in v1", fls1.ErrEnum, m.Format))
 	}
-	return s.writeImage(m)
+	if s.hold.take(m) {
+		return nil // written with the message that names it, or held while its layer moves
+	}
+	return s.writeImages([]fls1.RawImage{m})
 }
 
+// writeImages writes checked images, each once, as PNGs: now, or in form 2 beside the messages.
 func (s *sceneSession) writeImages(ms []fls1.RawImage) error {
-	for _, m := range ms {
-		if _, done := s.sent[m.Hash]; done {
-			continue
+	ms = slices.DeleteFunc(ms, func(m fls1.RawImage) bool {
+		_, done := s.sent[m.Hash]
+		if !done {
+			s.sends(m.Hash)
 		}
-		if err := s.writeImage(m); err != nil {
+		return done
+	})
+	if s.beside != nil {
+		return s.beside.add(ms)
+	}
+	for _, m := range ms {
+		png, err := scenePNG(m)
+		if err != nil {
+			return refuse(err)
+		}
+		if err := s.writePNG(m.Hash, png); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// writeImage writes a checked image once as a PNG.
-func (s *sceneSession) writeImage(m fls1.RawImage) error {
-	body, err := scenePNG(m)
-	if err != nil {
-		return refuse(err)
-	}
+// sends counts an image as one the viewers hold from now on.
+func (s *sceneSession) sends(h fls1.Hash) {
 	if len(s.sent) >= sceneSentImages {
 		clear(s.sent)
 	}
-	s.sent[m.Hash] = struct{}{}
-	delete(s.dropped, m.Hash)
-	format := m.Format
-	if err := s.write(&sceneRecord{Img: m.Hash.String(), Format: &format, W: m.W, H: m.H, Type: "image/png"}, body); err != nil {
+	s.sent[h] = struct{}{}
+	delete(s.dropped, h)
+	s.images++
+}
+
+// writePNG writes an image's record and keeps it for a while. In form 2 it is called beside the session.
+func (s *sceneSession) writePNG(h fls1.Hash, png *keptPNG) error {
+	if err := s.writeBody(h, png); err != nil {
 		return err
 	}
-	s.images++
+	s.mu.Lock()
+	s.kept.put(h, png)
+	s.mu.Unlock()
 	return nil
 }
 
-// scenePNG is a canonical image as FLS1 section 6's PNG: RGBA8 premultiplied becomes straight RGBA, an A8 coverage mask
-// becomes white with the coverage as alpha.
-func scenePNG(m fls1.RawImage) ([]byte, error) {
-	w, h := int(m.W), int(m.H) //nolint:gosec // <= ImageSide (decoded)
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	switch m.Format {
-	case fls1.FormatRGBA8:
-		for i := 0; i+3 < len(m.Pixels) && i+3 < len(img.Pix); i += 4 {
-			r, g, b, a := m.Pixels[i], m.Pixels[i+1], m.Pixels[i+2], m.Pixels[i+3]
-			if a != 0 && a != 255 {
-				r, g, b = unpremultiply(r, a), unpremultiply(g, a), unpremultiply(b, a)
-			}
-			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = r, g, b, a
-		}
-	case fls1.FormatA8:
-		for i, a := range m.Pixels {
-			if 4*i+3 < len(img.Pix) {
-				img.Pix[4*i], img.Pix[4*i+1], img.Pix[4*i+2], img.Pix[4*i+3] = 255, 255, 255, a
-			}
-		}
-	default:
-		return nil, fmt.Errorf("%w: image format %d is not sent in v1", fls1.ErrEnum, m.Format)
+// writeBody writes an image's PNG: in one record, or in form 2 in parts, so that a message never waits for more than one part. A
+// photo's PNG is 5 MB, and on its way to the caller every message behind it was 120 to 140 ms late (MEASURED 12-24).
+func (s *sceneSession) writeBody(h fls1.Hash, png *keptPNG) error {
+	if s.beside == nil || len(png.blocks) <= 1 {
+		return s.write(png.head(h), png.blocks...)
 	}
-	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := enc.Encode(&buf, img); err != nil {
-		return nil, fmt.Errorf("encode an image: %w", err)
+	for i, part := range png.blocks {
+		head := &sceneRecord{Img: h.String()}
+		if i == 0 {
+			head = png.head(h)
+		}
+		head.From, head.Of = i*sceneImagePart, png.size
+		if on, err := s.writePart(h, head, part); err != nil || on {
+			return err
+		}
 	}
-	return buf.Bytes(), nil
+	return nil
 }
 
-// unpremultiply is c/a in 8 bits, rounded, at most 255 (a premultiplied value above its alpha is clamped).
-func unpremultiply(c, a uint8) uint8 {
-	v := (uint32(c)*255 + uint32(a)/2) / uint32(a)
-	return uint8(min(v, 255)) //nolint:gosec // clamped
+// writePart writes one part of an image. A feed that starts over can ask for an image whose parts are still being written: that write
+// is the one, on, and its last part comes after whatever asked. So its end is noted under the lock its last part is written with.
+func (s *sceneSession) writePart(h fls1.Hash, head *sceneRecord, part []byte) (on bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if head.From == 0 {
+		if _, on := s.going[h]; on {
+			return true, nil
+		}
+		s.going[h] = struct{}{}
+	}
+	if err = s.writeLocked(head, part); err != nil || head.From+len(part) == head.Of {
+		delete(s.going, h)
+	}
+	return false, err
 }

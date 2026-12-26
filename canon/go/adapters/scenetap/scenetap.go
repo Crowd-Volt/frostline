@@ -30,6 +30,8 @@ import (
 const (
 	DemandPage = "scene.demand"
 	RingFile   = "scene.fls1"
+	// RowsPage holds, while a reader asks for them (rows.go), how many points above and below the screen the app's lists make their rows
+	RowsPage = "scene.rows"
 
 	demandMagic = 0x44534C46 // 'FLSD'
 	demandSize  = 4096
@@ -65,6 +67,10 @@ var ErrNoTap = errors.New("scene tap: no ring")
 type Frames interface {
 	OpenRanges(ctx context.Context, name string, limit int64) (*guest.Ranges, error)
 	EditPage(ctx context.Context, name string, size int, wait time.Duration, create bool, edit func([]byte)) error
+	Exists(ctx context.Context, name string) (bool, error)
+	Publish(ctx context.Context, name string, body []byte) error
+	Swap(ctx context.Context, name string, body []byte) (bool, error)
+	Remove(ctx context.Context, name string) error
 }
 
 // Stream is one reader of a device's scene ring.
@@ -81,6 +87,7 @@ type Stream struct {
 	asked, why string
 	slow       slowness
 	seen       neighbours // under page
+	form       int        // the form of the feed this reader knows, 1 or 2 (place.go)
 
 	epoch   uint64
 	synced  int // 0 waiting for HELLO, 1 HELLO seen (a SNAPSHOT must follow), 2 streaming
@@ -94,6 +101,7 @@ type Stream struct {
 	torn    bool       // the last look found half a header, or a record that is none
 	waits   bool       // this ring's tap waits for its readers' places, and says reach; an older one does neither
 	page    sync.Mutex // one write of the page at a time, so that a SNAPSHOT owed is asked for once
+	rows    int        // what this reader wants on RowsPage (under page); 0: nothing
 
 	mu   sync.Mutex
 	want uint64 // the SNAPSHOT requests so far
@@ -104,9 +112,10 @@ type Stream struct {
 
 // Open starts the lease, asks the tap for a SNAPSHOT and opens the ring. same reports whether FRAMES/scene.fls1 is still the
 // file r reads (nil: never re-checked). now is the host's CLOCK_MONOTONIC in ns, 0 when it cannot be read (nil: CLOCK
-// stamps pass as the tap wrote them). The lease ends with Close or when ctx ends.
-func Open(ctx context.Context, frames Frames, same func(ctx context.Context, r *guest.Ranges) bool, now func() uint64) (*Stream, error) {
-	s := &Stream{frames: frames, sameAs: same, now: now, stop: make(chan struct{}), done: make(chan struct{}), want: 1,
+// stamps pass as the tap wrote them). form is the form of the feed this reader knows, 1 or 2 (FLS1 5.2). The lease ends with Close
+// or when ctx ends.
+func Open(ctx context.Context, frames Frames, form int, same func(ctx context.Context, r *guest.Ranges) bool, now func() uint64) (*Stream, error) {
+	s := &Stream{form: form, frames: frames, sameAs: same, now: now, stop: make(chan struct{}), done: make(chan struct{}), want: 1,
 		asked: whyFirst, id: readerID(), wake: make(chan struct{}, 1)}
 	// the cursor starts at the ring's head, and only then does the page ask for a SNAPSHOT (want is set): the tap's answer
 	// is written after the cursor, never behind it
@@ -127,6 +136,7 @@ func (s *Stream) bump(ctx context.Context) {
 	want, owed, at := s.want, s.want != s.told, s.at
 	s.said = at // also when the write fails: the next one is the next beat's, or placeEvery bytes on
 	s.mu.Unlock()
+	alone := false
 	err := s.frames.EditPage(ctx, DemandPage, demandSize, lockWait, true, func(p []byte) {
 		w0 := binary.LittleEndian.Uint64(p[0:])
 		w := [3]uint64{w0, binary.LittleEndian.Uint64(p[8:]), binary.LittleEndian.Uint64(p[16:])}
@@ -145,13 +155,14 @@ func (s *Stream) bump(ctx context.Context) {
 		binary.LittleEndian.PutUint64(p[8:], w[1])
 		binary.LittleEndian.PutUint64(p[16:], w[2])
 		binary.LittleEndian.PutUint64(p[24:], demandCheck(w[0], w[1], w[2]))
-		s.seen.say(p, s.id, at, time.Now())
+		alone = s.seen.say(p, s.id, at, s.form, time.Now())
 	})
 	if err == nil {
 		s.mu.Lock()
 		s.told = want // one asked for meanwhile is still owed
 		s.mu.Unlock()
 	}
+	s.sayRows(ctx, alone)
 }
 
 func demandCheck(w0, want, beat uint64) uint64 { return wordsCheck(w0, want, beat) }
@@ -231,6 +242,7 @@ func (s *Stream) Close() error {
 	s.once.Do(func() { close(s.stop) })
 	<-s.done
 	s.leave()
+	s.RowsAhead(context.Background(), 0)
 	if s.ring != nil {
 		return s.ring.Close() //nolint:wrapcheck // plain close
 	}

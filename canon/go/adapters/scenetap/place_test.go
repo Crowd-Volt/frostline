@@ -53,7 +53,7 @@ func readerSaysHowFarItIs(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 8<<20, 5)
 	w.put(t, frame(tagCommit, 1, 2, 3, 4))
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func readerSaysHowFarItIs(t *testing.T) {
 	if got := placesOn(t, dir)[s.id]; got != (place{epoch: 5, pos: w.head}) {
 		t.Fatalf("place %+v, want the ring's head %d", got, w.head)
 	}
-	other, err := Open(t.Context(), d, nil, nil)
+	other, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestSmallMessagesCostNoPageWrites(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<20, 5)
 	c := &pageCount{Frames: d}
-	s, err := Open(t.Context(), c, nil, nil)
+	s, err := Open(t.Context(), c, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestNoRequestIsLost(t *testing.T) {
 	dir, d := openDir(t)
 	newRing(t, dir, 1<<16, 5)
 	p := &heldPage{Frames: d}
-	s, err := Open(t.Context(), p, nil, nil)
+	s, err := Open(t.Context(), p, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestARequestIsMadeOnce(t *testing.T) {
 func TestATornPageStartsWithoutPlaces(t *testing.T) {
 	dir, d := openDir(t)
 	p := make([]byte, demandSize)
-	new(neighbours).say(p, 7, place{epoch: 1, pos: 100}, time.Now())
+	new(neighbours).say(p, 7, place{epoch: 1, pos: 100}, 1, time.Now())
 	binary.LittleEndian.PutUint64(p, demandMagic|1<<32)                            // and no check
 	if err := os.WriteFile(filepath.Join(dir, DemandPage), p, 0o644); err != nil { //nolint:gosec // a test file
 		t.Fatal(err)
@@ -230,15 +230,15 @@ func TestATornPageStartsWithoutPlaces(t *testing.T) {
 	}
 }
 
-// The page as this side writes it: the tap's own test reads the same bytes (canon/stack/runner/tests/test_scene_tap.py,
-// test_the_hosts_page_is_read_as_it_wrote_it).
+// The page as this side writes it, the second reader one that knows form 2: the tap's own tests read the same bytes
+// (canon/stack/runner/tests/test_scene_tap.py, test_the_hosts_page_is_read_as_it_wrote_it and the two about form 2).
 func TestThePageTheTapReads(t *testing.T) {
 	dir, d := openDir(t)
 	now := time.Now()
 	s := &Stream{frames: d, id: 0x0102030405060709, want: 1, at: place{epoch: 42, pos: 7654321}}
 	s.bump(t.Context())
-	s = &Stream{frames: d, id: 0x1112131415161719, at: place{epoch: 43, pos: 1234567}}
-	s.seen.say(make([]byte, demandSize), s.id, s.at, now)
+	s = &Stream{frames: d, id: 0x1112131415161719, at: place{epoch: 43, pos: 1234567}, form: 2}
+	s.seen.say(make([]byte, demandSize), s.id, s.at, 1, now)
 	s.bump(t.Context())
 	got, err := os.ReadFile(filepath.Join(dir, DemandPage)) //nolint:gosec // a test file
 	if err != nil {
@@ -271,7 +271,7 @@ func TestPlacesAreTakenAndFreed(t *testing.T) {
 	full := func() []byte { // eight other readers
 		p := make([]byte, demandSize)
 		for i := range uint64(places) {
-			new(neighbours).say(p, 1+i, place{epoch: 1, pos: 100 * i}, time.Now())
+			new(neighbours).say(p, 1+i, place{epoch: 1, pos: 100 * i}, 1, time.Now())
 		}
 		return p
 	}
@@ -279,9 +279,9 @@ func TestPlacesAreTakenAndFreed(t *testing.T) {
 	t.Run("the first free one, then always the same", func(t *testing.T) {
 		p, n := full(), neighbours{}
 		clear(p[placeAt+5*placeSize:][:placeSize])
-		n.say(p, me, at, t0)
+		n.say(p, me, at, 1, t0)
 		clear(p[placeAt+2*placeSize:][:placeSize])
-		n.say(p, me, place{epoch: 1, pos: 501}, t0.Add(BeatEvery))
+		n.say(p, me, place{epoch: 1, pos: 501}, 1, t0.Add(BeatEvery))
 		if w := p[placeAt+5*placeSize:]; mine(p) != 5 || binary.LittleEndian.Uint64(w[16:]) != 501 || binary.LittleEndian.Uint64(w[24:]) != 2 {
 			t.Fatalf("in place %d: %x", mine(p), w[:40])
 		}
@@ -289,7 +289,7 @@ func TestPlacesAreTakenAndFreed(t *testing.T) {
 	t.Run("one that does not check is free", func(t *testing.T) {
 		p, n := full(), neighbours{}
 		p[placeAt+3*placeSize+16]++
-		if n.say(p, me, at, t0); mine(p) != 3 {
+		if n.say(p, me, at, 1, t0); mine(p) != 3 {
 			t.Fatalf("in place %d", mine(p))
 		}
 	})
@@ -298,32 +298,32 @@ func TestPlacesAreTakenAndFreed(t *testing.T) {
 		for k := range 20 {
 			now := t0.Add(time.Duration(k) * BeatEvery)
 			for i := range uint64(places) {
-				new(neighbours).say(p, 1+i, place{epoch: 1, pos: 100 * i}, now) // a reader of a still screen: only its beat moves
+				new(neighbours).say(p, 1+i, place{epoch: 1, pos: 100 * i}, 1, now) // a reader of a still screen: only its beat moves
 			}
 			was := bytes.Clone(p)
-			if n.say(p, me, at, now); !bytes.Equal(p, was) {
+			if n.say(p, me, at, 1, now); !bytes.Equal(p, was) {
 				t.Fatalf("beat %d: it took place %d", k, mine(p))
 			}
 		}
 	})
 	t.Run("one whose process died is free after placeStale", func(t *testing.T) {
 		p, n := full(), neighbours{}
-		n.say(p, me, at, t0)
-		if n.say(p, me, at, t0.Add(placeStale-time.Millisecond)); mine(p) != -1 {
+		n.say(p, me, at, 1, t0)
+		if n.say(p, me, at, 1, t0.Add(placeStale-time.Millisecond)); mine(p) != -1 {
 			t.Fatal("taken too soon")
 		}
-		if n.say(p, me, at, t0.Add(placeStale)); mine(p) != 0 {
+		if n.say(p, me, at, 1, t0.Add(placeStale)); mine(p) != 0 {
 			t.Fatalf("in place %d", mine(p))
 		}
 	})
 	t.Run("a page of anything", func(t *testing.T) {
 		p, n := bytes.Repeat([]byte{0xff}, demandSize), neighbours{}
-		if n.say(p, me, at, t0); mine(p) != 0 {
+		if n.say(p, me, at, 1, t0); mine(p) != 0 {
 			t.Fatalf("in place %d", mine(p))
 		}
 		was := bytes.Clone(p)
-		n.say(p[:placeAt+places*placeSize-1], me, at, t0) // too short for the places: nothing
-		if n.say(p, 0, at, t0); !bytes.Equal(p, was) {    // and nothing for a reader without a name
+		n.say(p[:placeAt+places*placeSize-1], me, at, 1, t0) // too short for the places: nothing
+		if n.say(p, 0, at, 1, t0); !bytes.Equal(p, was) {    // and nothing for a reader without a name
 			t.Fatal("the page changed")
 		}
 	})
@@ -337,7 +337,7 @@ func TestAWriterThatWaitsForThePlaceNeverOverruns(t *testing.T) {
 		t.Helper()
 		dir, d := openDir(t)
 		w := newRing(t, dir, capacity, 9)
-		s, err := Open(t.Context(), d, nil, nil)
+		s, err := Open(t.Context(), d, 1, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +429,7 @@ func TestASlowReaderDoesNotAskAgainAndAgain(t *testing.T) {
 func TestASlowReaderWaitsBeforeItStartsTheOthersOver(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 1)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +491,7 @@ func TestAReaderThatKeptUpAsksAtOnce(t *testing.T) { synctest.Test(t, readerThat
 func readerThatKeptUpAsksAtOnce(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 1)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +521,7 @@ func readerThatKeptUpAsksAtOnce(t *testing.T) {
 func TestWhyTheStreamStartedOver(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 1)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +616,7 @@ func readerThatWaitsToAskSaysNoPlace(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 77)
 	p := &notedPage{Frames: d, dir: dir, t: t, with: map[uint64]place{}}
-	s, err := Open(t.Context(), p, nil, nil)
+	s, err := Open(t.Context(), p, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func readerThatWaitsToAskSaysNoPlace(t *testing.T) {
 func TestAReaderThatWaitsToAskIsNotPutOff(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 1)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +681,7 @@ func TestAReaderThatWaitsToAskIsNotPutOff(t *testing.T) {
 func TestAFallIsNotCountedAgain(t *testing.T) {
 	dir, d := openDir(t)
 	newRing(t, dir, 1<<16, 1)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,7 +709,7 @@ func oldTapIsAskedAtOnce(t *testing.T) {
 		} else if _, err := w.f.WriteAt(make([]byte, 8), 40); err != nil {
 			t.Fatal(err)
 		}
-		s, err := Open(t.Context(), d, nil, nil)
+		s, err := Open(t.Context(), d, 1, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -740,7 +740,7 @@ func recordIsBeingWrittenOver(t *testing.T, at uint64) {
 	t.Helper()
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 5)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +777,7 @@ func TestARecordThatIsWrittenOverWhileItIsCopied(t *testing.T) {
 	const size, end, capacity = 4 << 20, 1 << 16, 8 << 20
 	dir, d := openDir(t)
 	w := newRing(t, dir, capacity, 5)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

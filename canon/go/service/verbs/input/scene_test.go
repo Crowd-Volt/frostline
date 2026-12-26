@@ -25,6 +25,7 @@ type tapFeed struct {
 	asked   string // why it was last asked to start over
 	why     string // and that of the last HELLO
 	frames  [][]byte
+	rows    []int // what RowsAhead was asked for
 	at      int
 	resyncs int
 	skip    bool
@@ -48,6 +49,7 @@ func (f *tapFeed) Next(context.Context) ([]byte, error) {
 
 func (f *tapFeed) Resync(_ context.Context, why string) { f.resyncs++; f.skip, f.asked = true, why }
 func (f *tapFeed) Why() string                          { return f.why }
+func (f *tapFeed) RowsAhead(_ context.Context, n int)   { f.rows = append(f.rows, n) }
 func (f *tapFeed) Close() error                         { return nil }
 
 func framed(t testing.TB, msgs ...fls1.Message) [][]byte {
@@ -115,12 +117,21 @@ type sceneEnd struct{ err error }
 
 func runScene(t *testing.T, feed *tapFeed, tune func(*sceneSession)) (sceneOut, *sceneSession, sceneEnd) {
 	t.Helper()
+	return runSceneForm(t, 1, feed, tune)
+}
+
+func runSceneForm(t *testing.T, form int, feed *tapFeed, tune func(*sceneSession)) (sceneOut, *sceneSession, sceneEnd) {
+	t.Helper()
 	var buf bytes.Buffer
-	s := newSceneSession(&buf)
+	s := newSceneSession(&buf, form)
+	defer s.stop()
 	if tune != nil {
 		tune(s)
 	}
 	err := s.run(context.Background(), feed)
+	if s.beside != nil {
+		err = errors.Join(err, s.beside.finish())
+	}
 	return readScene(t, buf.Bytes()), s, sceneEnd{err}
 }
 
@@ -416,7 +427,7 @@ func TestTheCallsEndStopsTheMirrorMidMessage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var buf bytes.Buffer
-	s := newSceneSession(&buf)
+	s := newSceneSession(&buf, 1)
 	err := s.run(ctx, &tapFeed{frames: framed(t, hello(), scene0(1, ops...))})
 	if !errors.Is(err, context.Canceled) || s.refused != 0 {
 		t.Fatalf("ended with %v after %d refusals", err, s.refused)
@@ -438,8 +449,9 @@ func imageScene(seq uint32, n int) fls1.Snapshot {
 }
 
 // SEC-scene-delta2 D4: every viewer frees an image once a checkpoint no longer names it. When it comes back the tap does not
-// offer it again by itself, so the verb asks for a SNAPSHOT, and sends the image again. An image the tap never sent is not
-// asked for, nor one a SNAPSHOT could not bring back, and the tap is asked at most once per askAgain.
+// offer it again by itself, so the verb writes it again from the PNGs it kept, else it asks for a SNAPSHOT, and sends the image
+// again. An image the tap never sent is not asked for, nor one a SNAPSHOT could not bring back, and the tap is asked at most once
+// per askAgain.
 func TestAnImageThatLeftAndCameBackIsSentAgain(t *testing.T) {
 	img := rawImage(fls1.FormatA8, 2, 1, []byte{0, 128})
 	show := func(seq uint32, h fls1.Hash) fls1.Commit {
@@ -460,15 +472,19 @@ func TestAnImageThatLeftAndCameBackIsSentAgain(t *testing.T) {
 		then            []fls1.Message
 		askAgain        time.Duration
 		images, resyncs int
+		kept            int
 	}{
-		{"the tap offers it again", []fls1.Message{img, show(4, img.Hash)}, 0, 2, 0},
-		{"the tap does not: asked", []fls1.Message{show(4, img.Hash), hello(), img, shown(5, img.Hash), show(6, img.Hash)}, 0, 2, 1},
-		{"a SNAPSHOT without it ends the asking", []fls1.Message{show(4, img.Hash), hello(), shown(5, img.Hash), show(6, img.Hash), show(7, img.Hash)}, 0, 1, 1},
-		{"never sent: not asked", []fls1.Message{show(4, never), show(5, never)}, 0, 1, 0},
-		{"asked once per askAgain", []fls1.Message{show(4, img.Hash), hello(), node(5), img, show(6, img.Hash), hide(7), show(8, img.Hash), show(9, img.Hash)}, time.Hour, 2, 1},
+		{"the tap offers it again", []fls1.Message{img, show(4, img.Hash)}, 0, 2, 0, 0},
+		{"the tap does not: kept", []fls1.Message{show(4, img.Hash), hide(5), show(6, img.Hash)}, 0, 3, 0, keptMostBytes},
+		{"the tap does not: asked", []fls1.Message{show(4, img.Hash), hello(), img, shown(5, img.Hash), show(6, img.Hash)}, 0, 2, 1, 0},
+		{"a SNAPSHOT without it ends the asking", []fls1.Message{show(4, img.Hash), hello(), shown(5, img.Hash), show(6, img.Hash), show(7, img.Hash)}, 0, 1, 1, 0},
+		{"never sent: not asked", []fls1.Message{show(4, never), show(5, never)}, 0, 1, 0, keptMostBytes},
+		{"asked once per askAgain", []fls1.Message{show(4, img.Hash), hello(), node(5), img, show(6, img.Hash), hide(7), show(8, img.Hash), show(9, img.Hash)}, time.Hour, 2, 1, 0},
 	} {
 		feed := &tapFeed{frames: framed(t, append(append([]fls1.Message{}, start...), c.then...)...)}
-		out, s, end := runScene(t, feed, func(s *sceneSession) { s.checkpointMin, s.checkpointCommits, s.askAgain = 0, 1, c.askAgain })
+		out, s, end := runScene(t, feed, func(s *sceneSession) {
+			s.checkpointMin, s.checkpointCommits, s.askAgain, s.kept.most = 0, 1, c.askAgain, c.kept
+		})
 		if !errors.Is(end.err, io.EOF) || s.refused != 0 {
 			t.Fatalf("%s: ended with %v after %d refusals", c.name, end.err, s.refused)
 		}
@@ -491,7 +507,7 @@ func TestAnImageThatLeftAndCameBackIsSentAgain(t *testing.T) {
 				}
 			}
 		}
-		if c.images == 2 && c.askAgain == 0 && !held[img.Hash.String()] {
+		if c.images >= 2 && c.askAgain == 0 && !held[img.Hash.String()] {
 			t.Errorf("%s: a late viewer would not get the image", c.name)
 		}
 	}
@@ -505,7 +521,7 @@ func TestARecordHeaderNeverOutgrowsARelaysLine(t *testing.T) {
 		refused bool
 	}{{sceneHeaderImages, false}, {sceneHeaderImages + 1, true}} {
 		var buf bytes.Buffer
-		s := newSceneSession(&buf)
+		s := newSceneSession(&buf, 1)
 		feed := &tapFeed{frames: framed(t, hello(), imageScene(1, c.images))}
 		if err := s.run(context.Background(), feed); !errors.Is(err, io.EOF) {
 			t.Fatalf("%d images: the session ended: %v", c.images, err)

@@ -340,20 +340,7 @@ func (j *jw) props(p *PropsOp) {
 		j.u("mask", p.MaskNode)
 	}
 	if p.Has(GContents) {
-		c := p.Contents
-		j.obj("contents", func() {
-			j.u("kind", uint64(c.Kind))
-			if c.Kind == 0 {
-				return
-			}
-			if c.Kind == 1 {
-				j.h("hash", c.Hash).u("w", c.W).u("h", c.H).u("format", uint64(c.Format))
-			} else {
-				j.u("surface_id", c.SurfaceID).u("w", c.W).u("h", c.H)
-			}
-			j.f("scale", c.Scale).fs("rect", c.Rect[:]).fs("center", c.Center[:]).u("gravity", uint64(c.Gravity)).
-				u("min_filter", uint64(c.MinFilter)).u("mag_filter", uint64(c.MagFilter)).u("flags", uint64(c.Flags))
-		})
+		j.contents("contents", &p.Contents)
 	}
 	if p.Has(GTint) {
 		j.list("tint", len(p.Tint), func(i int) { j.u("role", uint64(p.Tint[i].Role)).color("color", p.Tint[i].Color) })
@@ -419,6 +406,43 @@ func (j *jw) props(p *PropsOp) {
 	if p.Has(GSDF) {
 		j.obj("sdf", func() { j.s("shape", p.SDF.Shape); j.params("params", p.SDF.Params) })
 	}
+	if p.Has(GWaits) {
+		j.contents("waits", &p.Waits)
+	}
+	if p.Has(GMesh) {
+		j.obj("mesh", func() { j.lines("x", p.Mesh.X); j.lines("y", p.Mesh.Y) })
+	}
+	if p.Has(GFilters2) {
+		j.filters("filters2", p.Filters2)
+	}
+	if p.Has(GContentsTransform) {
+		j.fs("contentsTransform", p.ContentsTransform[:])
+	}
+}
+
+func (j *jw) contents(k string, c *Contents) {
+	j.obj(k, func() {
+		j.u("kind", uint64(c.Kind))
+		if c.Kind == 0 {
+			return
+		}
+		if c.Kind == 1 {
+			j.h("hash", c.Hash).u("w", c.W).u("h", c.H).u("format", uint64(c.Format))
+		} else {
+			j.u("surface_id", c.SurfaceID).u("w", c.W).u("h", c.H)
+		}
+		j.f("scale", c.Scale).fs("rect", c.Rect[:]).fs("center", c.Center[:]).u("gravity", uint64(c.Gravity)).
+			u("min_filter", uint64(c.MinFilter)).u("mag_filter", uint64(c.MagFilter)).u("flags", uint64(c.Flags))
+	})
+}
+
+// lines is a mesh's lines, from and to in turn.
+func (j *jw) lines(k string, ls [][2]float32) {
+	out := make([]float32, 0, 2*len(ls))
+	for _, l := range ls {
+		out = append(out, l[0], l[1])
+	}
+	j.fs(k, out)
 }
 
 func (j *jw) ops(ops []Op) {

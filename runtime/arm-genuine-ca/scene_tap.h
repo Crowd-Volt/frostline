@@ -43,7 +43,8 @@
  * only while the slowest of them has little left to read (st_ring_room): pictures never run over the ones before them, and the
  * words behind them come soon. A reader whose next bytes have lain there for ST_PLACE_NS holds up nobody else, and may then
  * fall behind the ring, as without places (st_demand_slowest). A host that writes no places leaves zeros there: nothing waits.
- * The beat is for the readers among themselves (whose place is free again). */
+ * The beat is for the readers among themselves (whose place is free again). A sixth word says that the reader knows form 2 of the
+ * feed (st_demand_form): st_words_check over {reader, 2}, so what an older host left there never says it for the next one. */
 #ifndef FL_SCENE_TAP_H
 #define FL_SCENE_TAP_H
 #include <stdint.h>
@@ -63,7 +64,7 @@ enum {
     ST_MAX_CTX = 240,               /* contexts, below 256 */
     ST_MAX_STR = 4000,              /* string bytes, below 4,096 */
     ST_MAX_IMAGE_SIDE = 16384,
-    ST_GROUPS = 29,                 /* property groups 0..28 (FLS1 5.2) */
+    ST_GROUPS = 33,                 /* property groups 0..28 (FLS1 5.2), and form 2's 29..32 */
     ST_MAX_ANIMS = 64,              /* animations kept per node */
     ST_MAX_STOPS = 64,              /* gradient stops (FLS1 9) */
     ST_MAX_ID = 1 << 20,            /* node ids restart at every SNAPSHOT; past this a SNAPSHOT is forced */
@@ -89,7 +90,9 @@ enum { ST_K_LAYER = 0, ST_K_HOST = 1, ST_K_SHAPE = 2, ST_K_GRADIENT = 3, ST_K_T3
 enum { ST_G_BOUNDS = 0, ST_G_POSITION, ST_G_ANCHOR, ST_G_Z, ST_G_TRANSFORM, ST_G_SUBLAYER_TRANSFORM, ST_G_OPACITY, ST_G_FLAGS,
        ST_G_CORNERS, ST_G_BACKGROUND, ST_G_BORDER, ST_G_SHADOW, ST_G_MASK, ST_G_CONTENTS, ST_G_TINT, ST_G_FILTERS,
        ST_G_BACKGROUND_FILTERS, ST_G_COMPOSITING_FILTER, ST_G_SHAPE, ST_G_GRADIENT, ST_G_TIMING, ST_G_NAME, ST_G_HOST_CTX,
-       ST_G_TILE, ST_G_UNSUPPORTED, ST_G_REPLICATOR, ST_G_BACKDROP, ST_G_PORTAL, ST_G_SDF };
+       ST_G_TILE, ST_G_UNSUPPORTED, ST_G_REPLICATOR, ST_G_BACKDROP, ST_G_PORTAL, ST_G_SDF,
+       ST_G_WAITS, ST_G_MESH, ST_G_FILTERS2,   /* form 2 alone, and */
+       ST_G_CONTENTS_TRANSFORM };   /* 6 f32 a b c d tx ty: moves the contents inside the layer, in its own coordinates */
 
 /* ---------- growable byte buffer ---------- */
 typedef struct { uint8_t *p; size_t n, cap; int bad; } st_buf;
@@ -277,6 +280,9 @@ typedef struct {
     uint8_t nanim; struct st_animrec *anims;   /* attached animations: key hash, body hash, key text */
     uint16_t iwait; uint32_t iwgen; uint32_t iwn;   /* the reader's image wait for this node (commits in a row, last, bytes) */
     uint32_t src;                   /* a portal's source node as the reader last resolved it (0: none); never sent by itself */
+    uint8_t mod_odd;                /* the reader said of it that a modifier moves something it does not follow (stq_place.odd) */
+    uint8_t glass;                  /* it has a filter this phone draws with its own code (scene_glass.h says what it drew) */
+    uint8_t shadow_path[16];        /* the path its shadow group names: a modifier may move the rest of the shadow with no walk */
 } st_node;
 struct st_animrec { uint64_t key, val; char txt[96]; uint8_t len; uint32_t src; };   /* src: a match animation's source node, as the
                                                                                       * reader last resolved it */
@@ -293,8 +299,8 @@ typedef struct st_tap {
     uint32_t *drops; uint32_t ndrops, drops_cap;
     st_buf pre;                              /* PATH ops and other definitions that must precede their users */
     /* per-node encoding in progress */
-    st_buf gbuf[ST_GROUPS]; uint32_t gset;   /* groups described by the reader this node */
-    st_buf dflt[ST_GROUPS]; uint32_t dflt_ok; /* each group's default bytes, made once */
+    st_buf gbuf[ST_GROUPS]; uint64_t gset;   /* groups described by the reader this node */
+    st_buf dflt[ST_GROUPS]; uint64_t dflt_ok; /* each group's default bytes, made once */
     uint32_t cur;                            /* slot + 1 of the node being described */
     int cur_new, cur_skip;
     st_buf abuf; uint64_t akey[ST_MAX_ANIMS], aval[ST_MAX_ANIMS]; uint32_t aoff[ST_MAX_ANIMS], alen[ST_MAX_ANIMS], asrc[ST_MAX_ANIMS]; uint8_t nak;
@@ -460,7 +466,7 @@ static inline int st_node_begin(st_tap *t, uint32_t ctx, uint64_t ident, unsigne
 /* the scratch buffer for group `bit` of the current node; the reader fills it with the group's exact bytes */
 static inline st_buf *st_group(st_tap *t, unsigned bit) {
     if (bit >= ST_GROUPS) bit = ST_G_UNSUPPORTED;
-    t->gset |= 1u << bit; t->gbuf[bit].n = 0; t->gbuf[bit].bad = 0;
+    t->gset |= 1ull << bit; t->gbuf[bit].n = 0; t->gbuf[bit].bad = 0;
     return &t->gbuf[bit];
 }
 /* the full child list of the current node (node ids from st_node_begin, back to front) */
@@ -524,8 +530,9 @@ static inline int st_default_group(unsigned bit, st_buf *b) {
     case ST_G_SHADOW: { uint8_t z[16] = {0}; st_color(b, 0, 0, 0, 0, 1); st_f32(b, 0); st_f32(b, 3); st_f32(b, 0); st_f32(b, -3); st_raw(b, z, 16); return 1; }
     case ST_G_MASK: case ST_G_HOST_CTX: st_vu(b, 0); return 1;
     case ST_G_CONTENTS: case ST_G_TINT: case ST_G_FILTERS: case ST_G_BACKGROUND_FILTERS: case ST_G_COMPOSITING_FILTER:
-    case ST_G_UNSUPPORTED: st_u8(b, 0); return 1;
+    case ST_G_UNSUPPORTED: case ST_G_WAITS: case ST_G_MESH: case ST_G_FILTERS2: st_u8(b, 0); return 1;
     case ST_G_TIMING: st_f64(b, 0); st_f32(b, 1); st_f64(b, 0); return 1;
+    case ST_G_CONTENTS_TRANSFORM: for (int i = 0; i < 6; i++) st_f32(b, i == 0 || i == 3); return 1;
     case ST_G_NAME: st_vu(b, 0); return 1;
     default: return 0;
     }
@@ -545,14 +552,14 @@ static inline uint64_t st_group_hash(unsigned bit, const void *p, size_t n) { re
  * (hash 0): sent only when it was not before. Also for a node whose turn in the walk is over (t->cur 0): the message takes
  * operations until st_commit_end, and the last word about a group counts */
 static inline void st_send_groups(st_tap *t, st_node *n) {
-    uint32_t mask = 0; uint64_t h[ST_GROUPS];
+    uint64_t mask = 0, h[ST_GROUPS];
     for (unsigned b = 0; b < ST_GROUPS; b++) {
         h[b] = 0;
         if (!(t->gset >> b & 1)) continue;
-        if (!(t->dflt_ok >> b & 1)) { st_default_group(b, &t->dflt[b]); t->dflt_ok |= 1u << b; }
+        if (!(t->dflt_ok >> b & 1)) { st_default_group(b, &t->dflt[b]); t->dflt_ok |= 1ull << b; }
         int dflt = t->dflt[b].n && t->dflt[b].n == t->gbuf[b].n && !memcmp(t->dflt[b].p, t->gbuf[b].p, t->gbuf[b].n);
         h[b] = dflt ? 0 : st_group_hash(b, t->gbuf[b].p, t->gbuf[b].n);
-        if (h[b] != n->group[b]) mask |= 1u << b;
+        if (h[b] != n->group[b]) mask |= 1ull << b;
     }
     if (mask) {
         st_op_begin(t, ST_OP_PROPS); st_vu(&t->ops, n->id); st_vu(&t->ops, mask);
@@ -569,7 +576,7 @@ static inline void st_node_end(st_tap *t, int described_anims) {
     if (!t->cur_skip) {
         /* a group not described is at its default: when it was sent before, its default bytes are sent now */
         for (unsigned b = 0; b < ST_GROUPS; b++)
-            if (!(t->gset >> b & 1) && n->group[b] && st_default_group(b, &t->gbuf[b])) t->gset |= 1u << b;
+            if (!(t->gset >> b & 1) && n->group[b] && st_default_group(b, &t->gbuf[b])) t->gset |= 1ull << b;
         st_send_groups(t, n);
     }
     if (described_anims) {
@@ -782,7 +789,7 @@ static inline int st_ring_room(const st_ring *r, uint64_t unread, size_t n, size
 enum { ST_PLACES = 8, ST_PLACE_AT = 64, ST_PLACE_SIZE = 64, ST_DEMAND_READ = ST_PLACE_AT + ST_PLACES * ST_PLACE_SIZE };
 #define ST_PLACE_NS 250000000ull
 #define ST_STOOD 120
-typedef struct { uint64_t reader, epoch, pos; unsigned stood; } st_place;   /* stood: marks since pos moved with something left to read */
+typedef struct { uint64_t reader, epoch, pos; unsigned stood; int form; uint64_t beat, said; } st_place;   /* stood: marks since pos moved with something left to read; said: when its beat last moved */
 typedef struct { int fd; dev_t dev; ino_t ino; uint64_t next_check, want, beat, beat_ns; int have, active, why, why_told;
                  st_place place[ST_PLACES]; int behind; uint64_t slowest;   /* behind: a reader counts, at slowest (st_demand_slowest) */
                  uint64_t ring, old, mark, aged, tick_ns; } st_demand;   /* the ring's head ST_PLACE_NS ago or longer (old), and `aged` ns ago (mark) */
@@ -795,15 +802,25 @@ static inline uint64_t st_demand_check(uint64_t w0, uint64_t want, uint64_t beat
     uint64_t w[3] = {w0, want, beat}; return st_words_check(w, 3);
 }
 /* the readers' places as the page has them now. One that is being written (its check does not hold) keeps what it said before */
-static inline void st_demand_places(st_demand *d, const uint8_t *b, size_t n) {
+static inline void st_demand_places(st_demand *d, const uint8_t *b, size_t n, uint64_t now) {
     for (int i = 0; i < ST_PLACES; i++) {
-        st_place *p = &d->place[i]; uint64_t w[5] = {0};
+        st_place *p = &d->place[i]; uint64_t w[6] = {0};
         size_t at = ST_PLACE_AT + (size_t)i * ST_PLACE_SIZE;
-        if (at + sizeof w <= n) for (int j = 0; j < 5; j++) for (int k = 0; k < 8; k++) w[j] |= (uint64_t)b[at + 8 * j + k] << 8 * k;
+        if (at + sizeof w <= n) for (int j = 0; j < 6; j++) for (int k = 0; k < 8; k++) w[j] |= (uint64_t)b[at + 8 * j + k] << 8 * k;
         if (!w[0]) { memset(p, 0, sizeof *p); continue; }
         if (w[4] != st_words_check(w, 4)) continue;
-        if (p->reader != w[0] || p->epoch != w[1] || p->pos != w[2]) *p = (st_place){w[0], w[1], w[2], 0};
+        uint64_t f[2] = {w[0], 2};
+        if (p->reader != w[0] || p->epoch != w[1] || p->pos != w[2]) *p = (st_place){w[0], w[1], w[2], 0, 1, p->beat, p->reader == w[0] ? p->said : 0};
+        p->form = w[5] == st_words_check(f, 2) ? 2 : 1;
+        if (!p->said || p->beat != w[3]) { p->beat = w[3]; p->said = now; }
     }
+}
+/* the form of the feed every reader knows: 2 when each place says so, else 1 (no reader names a place, or one is of a host from
+ * before form 2). A place whose beat stood still for a lease is of a reader that was killed: it says nothing. What form 2 says more is in FLS1 5.2: words that begin with a plus, and the groups 29 to 31 */
+static inline int st_demand_form(const st_demand *d, uint64_t now) {
+    int n = 0;
+    for (int i = 0; i < ST_PLACES; i++) if (d->place[i].reader && now - d->place[i].said < ST_LEASE_NS) { n++; if (d->place[i].form != 2) return 1; }
+    return n ? 2 : 1;
 }
 /* finds the reader of ring r that pictures wait for (d->behind, d->slowest), once per tick before anything is written. A place
  * counts when it is of this ring and not further back than the ring holds or ahead of its head (nobody read what is not
@@ -867,7 +884,7 @@ static inline int st_demand_poll(st_demand *d, const char *path, uint64_t now) {
     }
     int was = d->active;
     uint8_t b[ST_DEMAND_READ]; ssize_t got = d->fd >= 0 ? pread(d->fd, b, sizeof b, 0) : -1;
-    st_demand_places(d, b, got > 0 ? (size_t)got : 0);
+    st_demand_places(d, b, got > 0 ? (size_t)got : 0, now);
     if (got >= 32) {
         uint64_t w[4]; for (int i = 0; i < 4; i++) { w[i] = 0; for (int k = 0; k < 8; k++) w[i] |= (uint64_t)b[8 * i + k] << 8 * k; }
         if ((uint32_t)w[0] == ST_DEMAND_MAGIC && (uint32_t)(w[0] >> 32) == 1 && w[3] == st_demand_check(w[0], w[1], w[2])) {

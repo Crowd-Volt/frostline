@@ -13,6 +13,10 @@ const (
 	blurRadiusMax     = 500       // stq_filter: inputRadius (key 0x190, gaussianBlur's only) within 0..500
 	backdropScaleMin  = 1.0 / 256 // stq_backdrop: sc >= 1.0f / 256 (no tiny or denormal scale, SEC-3271 F6)
 	backdropScaleMax  = 4         // stq_backdrop: sc <= 4
+	fullFilterParams  = 64        // stq_filters_full: STQ_FPARAMS, the parameters of one filter
+	fullFilterNumbers = 20        // stq_filters_full: the numbers of one value
+	fullFilterMax     = 1e6       // stq_filters_full: every number within ±1e6
+	meshLines         = 8         // stq_mesh: STQ_MESH_LINES, the lines of a mesh each way
 )
 
 // filterParam is one parameter a shipped filter may carry and its value count: 1 travels as a float (vtype 0), more as a
@@ -93,6 +97,55 @@ func (r *reader) shippedFilters(fs []Filter) {
 	}
 }
 
+// fullFilters holds form 2's list (group 31) to the reader's rules (stq_filters_full): any type and parameter by a plain name, each
+// parameter one to fullFilterNumbers numbers, or an empty string where the device has the name of a layer.
+func (r *reader) fullFilters(fs []Filter) {
+	if r.err == nil && len(fs) > maxShippedFilters {
+		r.fail(ErrCap, "%d filters, over the %d a tap ships", len(fs), maxShippedFilters)
+	}
+	for _, f := range fs {
+		if r.err == nil && (!plainName(f.Type) || len(f.Params) > fullFilterParams) {
+			r.fail(ErrShape, "filter %q with %d parameters", f.Type, len(f.Params))
+		}
+		for _, p := range f.Params {
+			if r.err == nil && (!plainName(p.Name) || !fullValue(p.Value)) {
+				r.fail(ErrShape, "%s.%s is not a value a tap ships", f.Type, p.Name)
+			}
+		}
+	}
+}
+
+func fullValue(v Value) bool {
+	var vs []float32
+	switch v := v.(type) {
+	case VFloat:
+		vs = []float32{float32(v)}
+	case VFloats:
+		vs = v
+	case VString:
+		return v == ""
+	default:
+		return false
+	}
+	for _, x := range vs {
+		if !(x >= -fullFilterMax && x <= fullFilterMax) {
+			return false
+		}
+	}
+	return len(vs) > 0 && len(vs) <= fullFilterNumbers
+}
+
+// plainName is a name as Core Animation spells its own: letters, digits and underscores, under 64 of them.
+func plainName(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return s != "" && len(s) < 64
+}
+
 func (r *reader) shippedFilter(f *Filter) bool {
 	allowed, ok := shippedFilter(f.Type)
 	if !ok {
@@ -149,8 +202,11 @@ func (r *reader) shippedValue(typ string, p Param, n int) bool {
 	return true
 }
 
+// BackdropOff is form 2's flag of a backdrop that is switched off: it takes nothing of what lies below.
+const BackdropOff = 2
+
 // shippedBackdrop holds a backdrop to the reader's rules (stq_backdrop): scale in [1/256, 4] (no tiny or denormal scale, SEC-3271
-// F6), flags 0 or 1 (captureOnly), and a group that is "" (none) or "g" and 16 lowercase hex digits (a keyed hash, SEC-3271
+// F6), flags 0 or 1 (captureOnly) or BackdropOff alone, and a group that is "" (none) or "g" and 16 lowercase hex digits (a keyed hash, SEC-3271
 // F7); or the exact marker the reader writes for a backdrop it does not ship (group "", scale 0, flags 0, beside unsupported
 // "backdrop"; -0 too, as the viewer's `scale === 0`).
 func (r *reader) shippedBackdrop(b *Backdrop) {
@@ -158,8 +214,8 @@ func (r *reader) shippedBackdrop(b *Backdrop) {
 	case r.err != nil, b.Group == "" && b.Scale == 0 && b.Flags == 0:
 	case !(b.Scale >= backdropScaleMin && b.Scale <= backdropScaleMax):
 		r.fail(ErrShape, "backdrop scale %g is not in [1/256, %d]", b.Scale, backdropScaleMax)
-	case b.Flags > 1:
-		r.fail(ErrShape, "backdrop flags %d: a tap ships 0 or 1 (captureOnly)", b.Flags)
+	case b.Flags > 1 && (b.Flags != BackdropOff || b.Group != ""):
+		r.fail(ErrShape, "backdrop flags %d: a tap ships 0, 1 (captureOnly) or 2 (off, in no group)", b.Flags)
 	case b.Group != "" && !backdropGroup(b.Group):
 		r.fail(ErrShape, "a backdrop group of %d bytes is not \"g\" and 16 lowercase hex digits", len(b.Group))
 	}

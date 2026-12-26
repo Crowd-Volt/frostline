@@ -74,7 +74,7 @@ func (o *fakeObserver) Ask(context.Context, string, string, time.Duration, bool)
 func (o *fakeObserver) SetForeground(_ context.Context, foreground bool, _ time.Duration) (ports.SceneState, error) {
 	return ports.SceneState{Foreground: foreground}, nil
 }
-func (o *fakeObserver) SceneStream(context.Context) (ports.SceneSource, error) {
+func (o *fakeObserver) SceneStream(context.Context, int) (ports.SceneSource, error) {
 	return nil, errors.New("no scene tap")
 }
 

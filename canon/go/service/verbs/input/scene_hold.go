@@ -18,7 +18,7 @@ const (
 	holdWithin    = time.Second
 	holdRest      = 600 * time.Millisecond // no change for this long: it rests, and its newest image is written
 	holdUnnamed   = time.Second            // an image waiting this long that nothing named is written anyway
-	holdMostBytes = 64 << 20               // pixel bytes waiting or held, all together; past it an image is written at once
+	holdMostBytes = 32 << 20               // pixel bytes waiting or held, all together; past it an image is written at once
 	holdMostNodes = 4096                   // layers whose changes are counted; past it the counts start again
 )
 
@@ -39,18 +39,19 @@ type imageHold struct {
 	moving  map[uint64]*layerMotion // the layers whose held is set: rested looks only at these
 	now     func() time.Time
 	bytes   int
+	from    int // holdFrom; in form 2 every image waits for the message it follows
 	held    int // images never written because their layer moved on (for the reply and the tests)
 }
 
 func newImageHold() *imageHold {
 	return &imageHold{waiting: map[fls1.Hash]*heldImage{}, layers: map[uint64]*layerMotion{}, moving: map[uint64]*layerMotion{},
-		now: time.Now}
+		now: time.Now, from: holdFrom}
 }
 
 // take says whether a checked image waits (true) or is written at once (false).
 func (h *imageHold) take(m fls1.RawImage) bool {
 	n := len(m.Pixels)
-	if n < holdFrom || h.bytes+n > holdMostBytes {
+	if n < h.from || h.bytes+n > holdMostBytes {
 		return false
 	}
 	if _, ok := h.waiting[m.Hash]; ok {
@@ -61,12 +62,19 @@ func (h *imageHold) take(m fls1.RawImage) bool {
 	return true
 }
 
-// place goes through the image-contents of a message about to be written. It returns the images to write before the
-// message: those it names on a layer that does not move, and those that waited too long unnamed.
+// place goes through the image-contents of a message about to be written. It returns the images to write with the
+// message: those it names on a layer that does not move, or that a layer waits for, and those that waited too long unnamed.
 func (h *imageHold) place(ops []fls1.Op) (write []fls1.RawImage) {
 	now := h.now()
 	for _, op := range ops {
 		p, ok := op.(fls1.PropsOp)
+		if ok && p.Has(fls1.GWaits) && p.Waits.Kind == fls1.ContentsImage {
+			if w := h.waiting[p.Waits.Hash]; w != nil {
+				delete(h.waiting, p.Waits.Hash)
+				h.bytes -= len(w.img.Pixels)
+				write = append(write, w.img)
+			}
+		}
 		if !ok || !p.Has(fls1.GContents) || p.Contents.Kind != fls1.ContentsImage {
 			continue
 		}

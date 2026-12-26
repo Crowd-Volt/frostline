@@ -11442,6 +11442,12 @@ def main(config=DEFAULT_CONFIG):
                     'mechanism': '23F77 GLEngine _gleClipPoly entry branch (LC_UUID + entry-byte SHA-256 checked, run-time trampoline); '
                                  'after the genuine clip, output vertices with clip x/y == +-w get window x/y rounded to the integer '
                                  'when within 1/64 px'}
+                # While a viewer draws the scene and asks for it (`scene`, rows_ahead on its stdin), lists make their rows ahead of the glass, and the app hears of a row
+                # when it is on the glass. With nobody asking every method is Apple's own.
+                ra_source = observer_o2('rows-ahead-compile', 'rows_ahead.m')
+                record['rows_ahead'] = {'source_sha256': sha(ra_source), 'lease_sha256': sha(SRC / 'arm-genuine-ca/scene_tap.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'command': 'scene, {"rows_ahead":POINTS} on stdin (/frames/scene.rows)',
+                    'mechanism': '-[UICollectionView _visibleBounds] larger while _updateVisibleCellsNow: runs; the delegate and AppearanceEffect are told when a row touches the glass'}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')
@@ -11914,7 +11920,7 @@ def main(config=DEFAULT_CONFIG):
                 objects.append(gobj)
                 record['display_provider']['sources']['arm-display/glass/' + gname] = sha(gsrc)
             record['display_provider']['sources']['arm-display/glass/glass_cpu.h'] = sha(SRC / 'arm-display/glass/glass_cpu.h')
-            record['display_provider']['sources'].update({'arm-display/glass/' + h: sha(SRC / 'arm-display/glass' / h) for h in ['native_space.h', 'sdf_grid.h', 'sdf_grid_cache.h']})   # glass-artifact; np1 2a (glass_hint.m's too)
+            record['display_provider']['sources'].update({'arm-display/glass/' + h: sha(SRC / 'arm-display/glass' / h) for h in ['native_space.h', 'glass_said.h', 'sdf_grid.h', 'sdf_grid_cache.h']})   # glass-artifact; np1 2a (glass_hint.m's too)
             record['display_provider']['sources']['arm-genuine-ca/dh_image.h'] = sha(SRC / 'arm-genuine-ca/dh_image.h')   # lab 2 t176
             record['display_provider']['sources']['arm-genuine-ca/cached_images.h'] = sha(SRC / 'arm-genuine-ca/cached_images.h')
             if args.genuine_ca_server:

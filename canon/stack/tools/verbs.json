@@ -14097,6 +14097,20 @@
      "reach": "none"
     },
     {
+     "name": "form",
+     "flags": ["--form"],
+     "action": "store",
+     "type": "int",
+     "choices": [1, 2],
+     "nargs": null,
+     "default": 1,
+     "required": false,
+     "help": "2: also what form 2 of the feed says more (docs/scene/FLS1.md 5.2), each message before the images it names",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -14128,7 +14142,7 @@
      {
       "title": "options",
       "description": null,
-      "members": [0, 1]
+      "members": [0, 1, 2]
      }
     ],
     "mutex": []

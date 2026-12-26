@@ -29,8 +29,12 @@ export const G = Object.freeze({
   BACKGROUND: 9, BORDER: 10, SHADOW: 11, MASK: 12, CONTENTS: 13, TINT: 14, FILTERS: 15, BACKGROUND_FILTERS: 16,
   COMPOSITING_FILTER: 17, SHAPE: 18, GRADIENT: 19, TIMING: 20, NAME: 21, HOST: 22, TILE: 23, UNSUPPORTED: 24,
   REPLICATOR: 25, BACKDROP: 26, PORTAL: 27, SDF: 28,
+  // Form 2's (`frostline scene --form 2`; live.py asks for form 1, which has none of them). WAITS: the picture the node waits for, or
+  // one that stands in for it, as CONTENTS. MESH: a mesh that moves the lines of a grid. FILTERS2: the filters in full.
+  // CONTENTS_TRANSFORM moves the contents inside the node, a b c d tx ty: UIKit places a symbol, whose picture is cut to its ink, with it.
+  WAITS: 29, MESH: 30, FILTERS2: 31, CONTENTS_TRANSFORM: 32,
 });
-const G_COUNT = 29;
+const G_COUNT = 33;
 
 export const FLAG = Object.freeze({ HIDDEN: 1, MASKS_TO_BOUNDS: 2, DOUBLE_SIDED: 4, GEOMETRY_FLIPPED: 8, GROUP_OPACITY: 16,
   EDGE_AA: 32, RASTERIZE: 64, OPAQUE: 128 });
@@ -178,7 +182,8 @@ export const FILTER_RULES = Object.freeze({
   blurRadius: 500,        // gaussianBlur's inputRadius within 0..blurRadius
   backdropScaleMin: 1 / 256,  // a backdrop's scale within [backdropScaleMin, backdropScale] (no tiny or denormal scale)
   backdropScale: 4,
-  backdropFlags: 1,       // a backdrop's flags at most this (captureOnly); its group '' or 'g' and 16 lowercase hex digits
+  backdropFlags: 1,       // a backdrop's flags at most this (captureOnly), or backdropOff alone; its group '' or 'g' and 16 lowercase hex digits
+  backdropOff: 2,         // form 2: a backdrop that is switched off, it takes nothing of what lies below
   sourceOver: Object.freeze(['normalBlendMode', 'sourceOver']),   // compositing names the reader ships as no filter (source-over)
   springRatioMin: 1e-6,   // a spring's stiffness / mass, as float32s, within [springRatioMin, springRatioMax]
   springRatioMax: 1e8,
@@ -237,7 +242,46 @@ function filterRuleBroken(list, compositing) {
   return null;
 }
 
-// A backdrop group as the guest's reader writes it (stq_backdrop): scale in [1/256, 4], flags 0 or 1, the group
+// Form 2's filter list (stq_filters_full): any type and parameter by a plain name, each value one to FULL.numbers numbers, or an
+// empty string where the device has the name of a layer. A viewer draws those it knows and leaves out the node of any other.
+const FULL = Object.freeze({ params: 64, numbers: 20, value: 1e6, lines: 8 });
+const PLAIN_NAME = /^\w{1,63}$/;
+function readFullFilters(r) {
+  const n = r.u8();
+  if (n > FILTER_RULES.filters) throw new FormatError(`filters ${n}`);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const type = r.str(), np = r.u8(), params = Object.create(null);
+    if (!PLAIN_NAME.test(type) || np > FULL.params) throw new FormatError(`filter type of ${type.length} characters, params ${np}`);
+    for (let k = 0; k < np; k++) {
+      const name = r.str(), v = readValue(r), xs = typeof v === 'number' ? [v] : v;
+      const plain = v === '' || Array.isArray(xs) && xs.length > 0 && xs.length <= FULL.numbers && xs.every(x => Math.abs(x) <= FULL.value);
+      if (!PLAIN_NAME.test(name) || !plain || Object.hasOwn(params, name)) throw new FormatError(`filter ${type} parameter ${name}`);
+      params[name] = v;
+    }
+    out.push({ type, params });
+  }
+  return out;
+}
+
+// A mesh (form 2): line i across (x) or down (y) goes from [0] to [1], both in the unit square of the node's bounds, and what is
+// between two lines is stretched with them. null: no mesh.
+function readMesh(r) {
+  const nx = r.u8();
+  if (nx === 0) return null;
+  const ny = r.u8();
+  if (nx < 2 || ny < 2 || nx > FULL.lines || ny > FULL.lines) throw new FormatError(`mesh ${nx} x ${ny}`);
+  const lines = n => {
+    const ls = Array.from({ length: n }, () => r.f32s(2));
+    for (const k of [0, 1]) {
+      if (ls[0][k] !== 0 || ls[n - 1][k] !== 1 || ls.some((l, i) => i > 0 && l[k] < ls[i - 1][k])) throw new FormatError('mesh lines');
+    }
+    return ls;
+  };
+  return { x: lines(nx), y: lines(ny) };
+}
+
+// A backdrop group as the guest's reader writes it (stq_backdrop): scale in [1/256, 4], flags 0, 1 or (off, in no group) 2, the group
 // '' or 'g' and 16 lowercase hex digits (a keyed hash, F7); or its placeholder for one it does not ship (no group, scale 0,
 // flags 0, beside an unsupported "backdrop": the node is tiled).
 function readBackdrop(r) {
@@ -246,7 +290,7 @@ function readBackdrop(r) {
   if (placeholder) return b;
   if (!(b.scale >= FILTER_RULES.backdropScaleMin && b.scale <= FILTER_RULES.backdropScale)) throw new FormatError(`backdrop scale ${b.scale}`);
   if (r.asReader) return b;   // a recording made before the reader hashed groups
-  if (b.flags > FILTER_RULES.backdropFlags) throw new FormatError(`backdrop flags ${b.flags}`);
+  if (b.flags > FILTER_RULES.backdropFlags && (b.flags !== FILTER_RULES.backdropOff || b.group !== '')) throw new FormatError(`backdrop flags ${b.flags}`);
   if (b.group !== '' && !BACKDROP_GROUP.test(b.group)) throw new FormatError(`backdrop group of ${b.group.length} characters`);
   return b;
 }
@@ -440,6 +484,13 @@ function readProps(r, mask) {
     }
     v.sdf = { shape, params };
   }
+  if (has(G.WAITS)) v.waits = readContents(r);
+  if (has(G.MESH)) v.mesh = readMesh(r);
+  if (has(G.FILTERS2)) v.filters2 = readFullFilters(r);
+  if (has(G.CONTENTS_TRANSFORM)) {
+    v.contentsTransform = r.f32s(6);
+    if (v.contentsTransform.some(x => Math.abs(x) > FULL.value)) throw new FormatError('contentsTransform');
+  }
   if (r.tiled) v.unsupported = [...(v.unsupported || []), 'filters'];   // asReader only
   return v;
 }
@@ -621,10 +672,19 @@ function writeAnim(w, a) {
 export function propsMask(p) {
   const names = ['bounds', 'position', 'anchor', 'zPosition', 'transform', 'sublayerTransform', 'opacity', 'flags', 'corners',
     'background', 'border', 'shadow', 'mask', 'contents', 'tint', 'filters', 'backgroundFilters', 'compositingFilter', 'shape',
-    'gradient', 'timing', 'name', 'hostContext', 'tile', 'unsupported', 'replicator', 'backdrop', 'portal', 'sdf'];
+    'gradient', 'timing', 'name', 'hostContext', 'tile', 'unsupported', 'replicator', 'backdrop', 'portal', 'sdf',
+    'waits', 'mesh', 'filters2', 'contentsTransform'];
   let m = 0;
   names.forEach((k, i) => { if (p[k] !== undefined) m += 2 ** i; });
   return m;
+}
+
+function writeContents(w, c) {
+  if (!c) { w.u8(0); return; }
+  if (c.type === 'surface') w.u8(2).vu(c.id).vu(c.w).vu(c.h);
+  else w.u8(1).hash(c.hash).vu(c.w).vu(c.h).u8(c.format || 0);
+  w.f32(c.scale || 1).f32s(c.rect || [0, 0, 1, 1]).f32s(c.center || [0, 0, 1, 1]).u8(c.gravity || 0).u8(c.minFilter || 0)
+    .u8(c.magFilter || 0).u8(c.flipped ? 1 : 0);
 }
 
 // p uses the writer's own shape: corners {radius | radii[8], masked, curve}, border {width, color}, tint {a8, multiply}
@@ -647,16 +707,7 @@ function writeProps(w, p) {
   if (p.border !== undefined) { w.f32(p.border.width); writeColor(w, p.border.color); }
   if (p.shadow !== undefined) { const s = p.shadow; writeColor(w, s.color); w.f32(s.opacity).f32(s.radius).f32s(s.offset).hash(s.path); }
   if (p.mask !== undefined) w.vu(p.mask);
-  if (p.contents !== undefined) {
-    const c = p.contents;
-    if (!c) w.u8(0);
-    else {
-      if (c.type === 'surface') w.u8(2).vu(c.id).vu(c.w).vu(c.h);
-      else w.u8(1).hash(c.hash).vu(c.w).vu(c.h).u8(c.format || 0);
-      w.f32(c.scale || 1).f32s(c.rect || [0, 0, 1, 1]).f32s(c.center || [0, 0, 1, 1]).u8(c.gravity || 0).u8(c.minFilter || 0)
-        .u8(c.magFilter || 0).u8(c.flipped ? 1 : 0);
-    }
-  }
+  if (p.contents !== undefined) writeContents(w, p.contents);
   if (p.tint !== undefined) {
     const t = [];
     if (p.tint.a8) t.push([0, p.tint.a8]);
@@ -685,6 +736,13 @@ function writeProps(w, p) {
   if (p.unsupported !== undefined) { w.u8(p.unsupported.length); for (const s of p.unsupported) w.str(s); }
   if (p.replicator !== undefined || p.portal !== undefined || p.sdf !== undefined) throw new Error('write: group not supported by the test writer');
   if (p.backdrop !== undefined) w.str(p.backdrop.group || '').f32(p.backdrop.scale).u8(p.backdrop.flags || 0);
+  if (p.waits !== undefined) writeContents(w, p.waits);
+  if (p.mesh !== undefined) {
+    if (!p.mesh) w.u8(0);
+    else { w.u8(p.mesh.x.length).u8(p.mesh.y.length); for (const l of [...p.mesh.x, ...p.mesh.y]) w.f32s(l); }
+  }
+  if (p.filters2 !== undefined) writeFilters(w, p.filters2);
+  if (p.contentsTransform !== undefined) w.f32s(p.contentsTransform);
 }
 
 function writeOps(w, ops) {

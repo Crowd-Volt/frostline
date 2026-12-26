@@ -334,7 +334,13 @@ LIVE = Command[LiveArgs, Host, Result | None](
 
 @dataclass(frozen=True, slots=True)
 class SceneArgs:
-    pass
+    form: int = flag(
+        1,
+        "--form",
+        help="2: also what form 2 of the feed says more (docs/scene/FLS1.md 5.2), each message before the images it names",
+        choices=(1, 2),
+        convert=int,
+    )
 
 
 # A held session for a scene viewer: the device's scene as checked FLS1 records on stdout (service/verbs/input/scene.go).

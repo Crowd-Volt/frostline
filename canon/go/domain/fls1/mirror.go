@@ -84,6 +84,9 @@ type Mirror struct {
 	made    map[uint64]struct{}
 	roots   map[uint64]uint64
 	ctxGone map[uint64]struct{}
+	// last is the scene that the last message, a SNAPSHOT, took the place of (its nodes and context roots alone), for
+	// Viewer.Snapshot; nil after a COMMIT.
+	last    *Mirror
 	drawn   []Hash
 	display uint64
 	media   float64
@@ -116,8 +119,12 @@ func (m *Mirror) Bytes() int { return m.bytes }
 func (m *Mirror) Apply(ctx context.Context, msg Message) error {
 	switch x := msg.(type) {
 	case Snapshot:
+		var last *Mirror
+		if m.ready {
+			last = &Mirror{nodes: m.nodes, ctxs: m.ctxs}
+		}
 		*m = *NewMirror()
-		m.display, m.media = x.DisplayCtx, x.Media
+		m.display, m.media, m.last = x.DisplayCtx, x.Media, last
 		if err := m.apply(ctx, x.Ops); err != nil {
 			m.ready = false
 			return err
@@ -128,7 +135,7 @@ func (m *Mirror) Apply(ctx context.Context, msg Message) error {
 		if !m.ready {
 			return sceneErr("a COMMIT before any SNAPSHOT")
 		}
-		m.media = x.Media
+		m.media, m.last = x.Media, nil
 		if err := m.apply(ctx, x.Ops); err != nil {
 			m.ready = false
 			return err
@@ -525,6 +532,9 @@ func (m *Mirror) Images() []Hash {
 		if n.props.Has(GContents) && n.props.Contents.Kind == ContentsImage {
 			seen[n.props.Contents.Hash] = struct{}{}
 		}
+		if n.props.Has(GWaits) && n.props.Waits.Kind == ContentsImage {
+			seen[n.props.Waits.Hash] = struct{}{}
+		}
 	}
 	return slices.SortedFunc(maps.Keys(seen), cmpHash)
 }
@@ -638,6 +648,14 @@ func mergeProps(dst, src *PropsOp) {
 			dst.Portal = src.Portal
 		case GSDF:
 			dst.SDF = src.SDF
+		case GWaits:
+			dst.Waits = src.Waits
+		case GMesh:
+			dst.Mesh = src.Mesh
+		case GFilters2:
+			dst.Filters2 = src.Filters2
+		case GContentsTransform:
+			dst.ContentsTransform = src.ContentsTransform
 		}
 	}
 }

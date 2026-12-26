@@ -627,7 +627,61 @@ func (r *reader) props(id uint64) PropsOp {
 	if p.Has(GSDF) {
 		p.SDF = SDF{Shape: r.str(), Params: r.params()}
 	}
+	if p.Has(GWaits) {
+		p.Waits = r.contents()
+	}
+	if p.Has(GMesh) {
+		p.Mesh = r.mesh()
+	}
+	if p.Has(GFilters2) {
+		p.Filters2 = r.filters()
+		r.fullFilters(p.Filters2)
+	}
+	if p.Has(GContentsTransform) {
+		for i := range p.ContentsTransform {
+			x := r.f32()
+			if x < -maxPlace || x > maxPlace {
+				r.fail(ErrShape, "contentsTransform %g is past %g", x, float32(maxPlace))
+			}
+			p.ContentsTransform[i] = x
+		}
+	}
 	return p
+}
+
+// maxPlace is as far as the tap says a place (STQ_POINT_MAX in scene_tap_qc.h).
+const maxPlace = 1e6
+
+// mesh is a grid's lines: 2 to meshLines each way, from 0 to 1 and never going back, in both places.
+func (r *reader) mesh() Mesh {
+	nx := r.u8()
+	if nx == 0 {
+		return Mesh{}
+	}
+	ny := r.u8()
+	if nx < 2 || ny < 2 || nx > meshLines || ny > meshLines {
+		r.fail(ErrShape, "a mesh of %d x %d lines", nx, ny)
+		return Mesh{}
+	}
+	return Mesh{X: r.lines(int(nx)), Y: r.lines(int(ny))}
+}
+
+func (r *reader) lines(n int) [][2]float32 {
+	ls := make([][2]float32, n)
+	for i := range ls {
+		ls[i] = r.pair()
+	}
+	for k := range 2 {
+		if r.err == nil && (ls[0][k] != 0 || ls[n-1][k] != 1) {
+			r.fail(ErrShape, "a mesh's lines go from %g to %g", ls[0][k], ls[n-1][k])
+		}
+		for i := 1; i < n && r.err == nil; i++ {
+			if ls[i][k] < ls[i-1][k] {
+				r.fail(ErrShape, "a mesh's line %d is before the last", i)
+			}
+		}
+	}
+	return ls
 }
 
 var verbFloats = [5]int{2, 2, 4, 6, 0}
