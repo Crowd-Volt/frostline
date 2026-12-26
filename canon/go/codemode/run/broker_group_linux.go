@@ -241,7 +241,7 @@ func (b *Broker) groupCall(ctx context.Context, path string, options any, names 
 	return map[string]any{"ok": len(failed) == 0, "failed": failed, "devices": rows}
 }
 
-// eachRun is a running fl.each: `frostline _each` in its own process group.
+// eachRun is a running call that the front does outside this run: `frostline _each` or `frostline _review`, in its own process group.
 type eachRun struct{ cmd *exec.Cmd }
 
 // eachCall is fl.each: the Go front fans out (`frostline _each`: one `frostline run` per device, as this caller).
@@ -283,46 +283,9 @@ func (b *Broker) eachCall(ctx context.Context, raw any) (map[string]any, error) 
 		record := runjson.Encode(map[string]any{"run_id": request["nonce"], "pid": os.Getpid(), "started": float64(time.Now().UnixNano()) / 1e9})
 		_ = writeRecord(filepath.Join(b.opts.State, "run-dev-"+DeviceKey(name.(string))+".lend"), record) //nolint:forcetypeassert // names are strings
 	}
-	// its own process group, which stopEach kills whole; the deadline below bounds it, not this context
-	command := exec.CommandContext(context.WithoutCancel(ctx), b.opts.Front, "_each") // #nosec G204 -- the kit's own front
-	// the run's environment, never this process's: in `frostline mcp` that names no session or another, and each child run's
-	// calls would reach the core as no session's or that one's, past custody
-	command.Env = append([]string{}, b.opts.Environ...)
-	command.Stdin = strings.NewReader(string(runjson.Encode(request)))
-	var out strings.Builder
-	command.Stdout = &out
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return nil, refuse("the run is over")
-	}
-	if err := command.Start(); err != nil {
-		b.mu.Unlock()
-		return nil, refuse("fl.each ended without its rows (%s)", "OSError")
-	}
-	b.each = &eachRun{cmd: command}
-	b.mu.Unlock()
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	bounded, cancel := context.WithTimeout(ctx, time.Duration((timeout+60)*float64(time.Second)))
-	defer cancel()
-	select {
-	case <-done:
-	case <-bounded.Done():
-		b.stopEach()
-		<-done
-		if ctx.Err() == nil {
-			return nil, refuse("fl.each ended without its rows (%s)", "TimeoutExpired")
-		}
-	}
-	b.mu.Lock()
-	b.each = nil
-	b.mu.Unlock()
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	reply, ok := runjson.DecodeObject([]byte(lines[len(lines)-1]))
-	if !ok {
-		return nil, refuse("fl.each ended without its rows (%s)", "IndexError")
+	reply, err := b.outside(ctx, "fl.each", "_each", "its rows", request, time.Duration((timeout+60)*float64(time.Second)))
+	if err != nil {
+		return nil, err
 	}
 	calls, _ := runjson.Int(reply["calls"])
 	delete(reply, "calls")
@@ -338,7 +301,95 @@ func (b *Broker) eachCall(ctx context.Context, raw any) (map[string]any, error) 
 	return reply, nil
 }
 
-// stopEach kills a running fl.each's process group: `_each` and its child runs' launchers.
+// outside has the front answer one call outside this run, as this caller: the request on its stdin, the reply its last line.
+func (b *Broker) outside(ctx context.Context, name, word, what string, request map[string]any, limit time.Duration) (map[string]any, error) {
+	// its own process group, which stopEach kills whole; the deadline below bounds it, not this context
+	command := exec.CommandContext(context.WithoutCancel(ctx), b.opts.Front, word) // #nosec G204 -- the kit's own front, one of its fixed words
+	// the run's environment, never this process's: in `frostline mcp` that names no session or another, and each child run's
+	// calls would reach the core as no session's or that one's, past custody
+	command.Env = append([]string{}, b.opts.Environ...)
+	command.Stdin = strings.NewReader(string(runjson.Encode(request)))
+	var out strings.Builder
+	command.Stdout = &out
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil, refuse("the run is over")
+	}
+	if err := command.Start(); err != nil {
+		b.mu.Unlock()
+		return nil, refuse("%s ended without %s (%s)", name, what, "OSError")
+	}
+	b.each = &eachRun{cmd: command}
+	b.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	bounded, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	select {
+	case <-done:
+	case <-bounded.Done():
+		b.stopEach()
+		<-done
+		if ctx.Err() == nil {
+			return nil, refuse("%s ended without %s (%s)", name, what, "TimeoutExpired")
+		}
+	}
+	b.mu.Lock()
+	b.each = nil
+	b.mu.Unlock()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	reply, ok := runjson.DecodeObject([]byte(lines[len(lines)-1]))
+	if !ok {
+		return nil, refuse("%s ended without %s (%s)", name, what, "IndexError")
+	}
+	return reply, nil
+}
+
+// reviewCall is review.compare and review.flow: the front reads the recordings, or plays the steps on a phone of the review's own as a
+// job that outlives this run (cli/reviewflow).
+func (b *Broker) reviewCall(ctx context.Context, raw any) (map[string]any, error) {
+	args, ok := raw.(map[string]any)
+	action, _ := args["action"].(string)
+	name := "review." + action
+	switch {
+	case !ok || action != "compare" && action != "flow":
+		return nil, malformed("expected compare or flow and its arguments")
+	case b.opts.Token != nil || b.opts.Each:
+		return nil, refuse("%s runs from a script of your own session: not inside fl.each or a run on several devices, and not under a token", name)
+	case !onlyKeys(args, "action", "name", "source", "before_app", "after_app", "before", "after", "meant", "times", "wait", "dark", "large_text", "image", "still"):
+		return nil, refuse("%s was given something it does not take", name)
+	}
+	left := 600.0
+	if !b.opts.Deadline.IsZero() {
+		left = time.Until(b.opts.Deadline).Seconds()
+	}
+	request := make(map[string]any, len(args))
+	for key, value := range args {
+		if value != nil {
+			request[key] = value
+		}
+	}
+	if asked, isNumber := runjson.Number(args["wait"]); isNumber && asked < left {
+		left = asked
+	}
+	request["wait"] = left
+	reply, err := b.outside(ctx, name, "_review", "an answer", request, time.Duration((left+30)*float64(time.Second)))
+	if err != nil {
+		return nil, err
+	}
+	images, _ := reply["images"].([]any)
+	delete(reply, "images")
+	for _, raw := range images {
+		image, _ := raw.(map[string]any)
+		b.captureImage(nil, image["data"], pyStr(image["label"]), nativeImageBytes)
+	}
+	return reply, nil
+}
+
+// stopEach kills the process group of a running call outside: `_each` and its child runs' launchers, or the `_review` that waits for a
+// job. The job itself goes on.
 func (b *Broker) stopEach() {
 	b.mu.Lock()
 	run := b.each

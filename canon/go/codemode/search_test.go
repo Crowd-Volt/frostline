@@ -197,9 +197,15 @@ func TestSearchListsEveryHelperOfFl(t *testing.T) {
 	surface := loadSurface(t)
 	helpers := surface.helperSearchEntries()
 	names := surface.HelperNames()
-	if len(helpers) != len(names) || len(names) == 0 {
-		t.Fatalf("%d entries for helpers %v", len(helpers), names)
+	if len(helpers) != len(names)+2 || len(names) == 0 {
+		t.Fatalf("%d entries for helpers %v and review's two", len(helpers), names)
 	}
+	for i, path := range []string{"review.compare", "review.flow"} {
+		if entry := helpers[len(names)+i].Entry; entry.Path != path || entry.Description == "" || !strings.HasPrefix(entry.Signature, path+"(") {
+			t.Errorf("entry %+v", entry)
+		}
+	}
+	helpers = helpers[:len(names)]
 	for i := range helpers {
 		entry := helpers[i].Entry
 		if entry.Path != "fl."+names[i] || entry.Description == "" || !strings.HasPrefix(entry.Signature, entry.Path) {
@@ -209,6 +215,11 @@ func TestSearchListsEveryHelperOfFl(t *testing.T) {
 	page, err := surface.Search([]byte(`"each"`))
 	if err != nil || page.Items[0].Path != "fl.each" || !strings.Contains(page.Items[0].Signature, "FrostlineEachResult<R>") {
 		t.Fatalf("%v %+v", err, page.Items[0])
+	}
+	for query, want := range map[string]string{`"compare two builds"`: "review.flow", `"what did my change break, before and after"`: "review.flow", `"compare recordings"`: "review.compare"} {
+		if got := searchPaths(t, surface, query); !slices.Contains(got[:min(3, len(got))], want) {
+			t.Errorf("search(%s) begins with %v, not %s", query, got[:min(3, len(got))], want)
+		}
 	}
 	if only := searchPaths(t, surface, `{"namespace":"device","query":"each"}`); slices.Contains(only, "fl.each") {
 		t.Fatalf("a namespace search listed a helper: %v", only)

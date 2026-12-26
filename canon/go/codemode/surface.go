@@ -190,7 +190,7 @@ func (s *Surface) ExecuteDescription() string {
 			lines = append(lines, Brief(entry.Signature, briefMembers))
 		}
 	}
-	lines = append(lines, s.catalog.text("several_devices"),
+	lines = append(lines, s.catalog.text("several_devices"), s.catalog.text("two_builds"),
 		`Use search({namespace}) or search("query") in the script, or the MCP search tool:`)
 	for _, namespace := range s.Namespaces() {
 		count := 0

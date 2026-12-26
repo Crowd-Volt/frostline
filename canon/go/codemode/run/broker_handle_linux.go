@@ -210,6 +210,8 @@ func (b *Broker) dispatch(ctx context.Context, raw any, s *step) (map[string]any
 		return b.groupEnvelope(ctx, args, s)
 	case "each":
 		return b.eachCall(ctx, args)
+	case "review":
+		return b.reviewCall(ctx, args)
 	case "device":
 		reply, err := b.typedEnvelope(ctx, args, s)
 		if reply != nil || err != nil {
@@ -452,7 +454,7 @@ func (b *Broker) refused(s *step, err error) map[string]any {
 	message := err.Error()
 	isValue := isValueError(err)
 	op, _ := s.op.(string)
-	if s.typedPath != "" || op == "artifacts" || op == "screenshot" || op == "record" || op == "search" || op == "each" {
+	if s.typedPath != "" || op == "artifacts" || op == "screenshot" || op == "record" || op == "search" || op == "each" || op == "review" {
 		accepted, _ := runverbs.CallDeclaration(firstOf(s.typedPath, op))
 		why := "the arguments were refused"
 		if isValue && message != "" {

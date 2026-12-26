@@ -699,6 +699,60 @@ function each(...given) {
     return reply;
 }
 
+// review.compare(before, after, {meant}) sorts what differs between recordings this script kept. review.flow(name, {before, after},
+// steps) plays the same steps on two builds, on a phone of its own, and does the same with what it saw. Both are done outside this
+// script; a flow goes on when the script ends, and the same call in the next script picks it up.
+const review = (() => {
+    const shapes = {
+        compare: "review.compare(before, after, {meant?, name?, image?}), each a kept recording, its artifact, or a list of them",
+        flow: "review.flow(name, {before, after, meant?, dark?, largeText?, motion?, times?, wait?, image?}, (d) => { ... })",
+    };
+    const fail = (method, problem) => {
+        const error = new TypeError("review." + method + " " + problem + ". Accepted: " + shapes[method]);
+        usages.add(error);
+        error.kind = error.code = "usage";
+        return error;
+    };
+    const named = (method, options, allowed) => {
+        const wrong = plainObject(options) ? Object.keys(options).find(key => !allowed.includes(key)) : "options";
+        if (wrong !== undefined) throw fail(method, "does not take " + wrong);
+        const {meant = []} = options;
+        if (!Array.isArray(meant) || meant.some(name => typeof name !== "string")) throw fail(method, "takes meant as a list of names, as they are on the screen");
+        return meant;
+    };
+    const flag = (method, options, key) => {
+        if (options[key] !== undefined && typeof options[key] !== "boolean") throw fail(method, "takes " + key + " as true or false");
+        return options[key] === true;
+    };
+    const ask = (method, args) => {
+        const reply = rpc("review", {action: method, ...args});
+        if (!reply.ok && reply.error === "usage") throw fail(method, "refused: " + String(reply.message).replace(/\.$/, ""));
+        return checked("review." + method, reply);
+    };
+    const kept = (method, given) => (Array.isArray(given) ? given : [given]).map(item => {
+        const id = typeof item === "string" ? item : item?.artifact?.id ?? item?.id;
+        if (typeof id !== "string") throw fail(method, "takes recordings made with d.record({layers: true, keep: true, ...})");
+        return id;
+    });
+    return Object.freeze({
+        compare(before, after, options = {}) {
+            const meant = named("compare", options, ["meant", "name", "image"]);
+            return ask("compare", {before: kept("compare", before), after: kept("compare", after), meant, name: options.name ?? null, image: flag("compare", options, "image")});
+        },
+        flow(name, options, steps) {
+            if (typeof name !== "string" || !name.trim()) throw fail("flow", "takes a name first: what the steps do");
+            const meant = named("flow", options, ["before", "after", "meant", "dark", "largeText", "motion", "times", "wait", "image"]);
+            if (typeof options.before !== "string" || typeof options.after !== "string") throw fail("flow", "takes two builds, before and after, by the names d.app.list() gives them");
+            if (typeof steps !== "function") throw fail("flow", "takes the steps as a function of d last");
+            const source = String(steps);
+            if (source.includes("[native code]")) throw fail("flow", "runs a function written in the script, not a built-in one");
+            if (source.length > 65536) throw fail("flow", "takes steps of at most 64 KiB");
+            return ask("flow", {name, source, before_app: options.before, after_app: options.after, meant, dark: flag("flow", options, "dark"),
+                large_text: flag("flow", options, "largeText"), image: flag("flow", options, "image"), still: options.motion !== undefined && !flag("flow", options, "motion"), times: options.times ?? null, wait: options.wait ?? null});
+        },
+    });
+})();
+
 function groupObject(fields, prefix) {
     return new Proxy(Object.freeze(Object.assign(Object.create(null), fields)), {
         get(target, prop) {
