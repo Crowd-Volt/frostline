@@ -59,14 +59,16 @@ typedef struct { void *isa; int flags, reserved; void (*invoke)(void *, float); 
 _Static_assert(sizeof(asked) == 0x48 && __builtin_offsetof(asked, invoke) == 0x10 && __builtin_offsetof(asked, about) == 0x18 && __builtin_offsetof(asked, layer) == 0x20 &&
                __builtin_offsetof(asked, client) == 0x40, "the block of update_backdrop_luma");
 static int accepted;
-static void paint(int white) { memset(px, white ? 255 : 0, sizeof px); for (int i = 3; i < (int)sizeof px; i += 4) px[i] = 255; }
-/* at AT ms the LAYER of CLIENT is asked for, white or black. What went out by then is printed by invoke */
+static void paint(int white) { memset(px, white == 1 ? 255 : 0, sizeof px); if (white != 2) for (int i = 3; i < (int)sizeof px; i += 4) px[i] = 255; }
+/* at AT ms the LAYER of CLIENT is asked for, white (1), black (0) or with nothing drawn there (2). What went out by then is printed by invoke */
 static int ask(uint64_t at, int white, uint64_t layer, uint32_t client) {
     static asked blocks[400]; static int n; asked *b = &blocks[n++];
     *b = (asked){.invoke = invoke, .about = &about, .layer = layer, .client = client};
     ms = at; paint(white); int a = cvbl_calculate(0, s, bounds, b); accepted += a; return a;
 }
 static void page(uint64_t at, int white) { printf(" %llu:", (unsigned long long)at); if (!ask(at, white, 7, 1)) printf("no"); }
+static int ours(uint32_t client) { return client == 9; }   /* the status bar's window */
+static void bar(uint64_t at, int white, uint64_t layer) { printf(" %llu:", (unsigned long long)at); if (!ask(at, white, layer, 9)) printf("no"); }
 static void look(uint64_t at) { printf(" %llu", (unsigned long long)at); ms = at; int owed = cvbl_look_again(at * 1000000); printf(owed ? "?" : "."); }
 static void line(const char *name) { printf("\n%s:", name); loud = 1; }
 
@@ -91,6 +93,9 @@ int main(void) {
     line("two places"); ask(16000, 1, 7, 1); ask(16000, 1, 7, 2); ask(16010, 0, 7, 1); ask(16020, 1, 7, 2); ask(16030, 1, 8, 1); look(16270); look(16320);
     line("a block of another length"); about.size = 0x50; page(17000, 1); page(17010, 0); printf(" %d", cvbl_kept); cvbl_hold = 1; page(17020, 0); cvbl_hold = 0; about.size = 0x48;
     line("a build whose block nobody read"); cvbl_waits = 0; page(17500, 1); page(17510, 0); printf(" %d", cvbl_kept); cvbl_waits = 1;
+    line("nothing drawn there"); page(17600, 1); page(17610, 2); bar(17620, 2, 50); cvbl_bar = ours; page(17630, 2);
+    line("nothing under the status bar"); bar(17640, 2, 50); look(17850); look(17900); look(17950); bar(17960, 2, 50);
+    line("an app that draws later"); bar(17970, 2, 51); bar(17980, 1, 51); look(17990); printf(" %d", cvbl_kept);
     line("many places"); loud = 0; told = 0; for (uint64_t i = 0; i < 72; i++) ask(18000 + i, i < 32, 100 + (i < 64 ? i % 32 : i), 1);
     printf(" %d kept %d", told, cvbl_kept); cvbl_hold = 1; ask(18300, 0, 999, 1); cvbl_hold = 0; ms = 18400; cvbl_look_again(18400000000ull); cvbl_look_again(18460000000ull); printf(" then %d kept %d", told, cvbl_kept);
     printf("\naccepted %d called %d\n", accepted, called);
@@ -124,6 +129,9 @@ class SharpPictureBrightness(unittest.TestCase):
             'two places:=1.00=1.00=1.00=1.00 16270? 16320=0.00.',   # the same layer number of another client, and another layer
             'a block of another length: 17000:=1.00 17010:=0.00 0 17020:no',   # nothing is known about it, so nobody waits
             'a build whose block nobody read: 17500:=1.00 17510:=0.00 0',
+            'nothing drawn there: 17600:=1.00 17610:no 17620:no 17630:no',   # a glass keeps what it last heard
+            'nothing under the status bar: 17640: 17850. 17900? 17950=0.00. 17960:=0.00',   # what lies there is the display, black, when it is so for a while
+            'an app that draws later: 17970: 17980:x=1.00 17990. 0',   # a starting app: the bar never hears of black
             'many places: 48 kept 24 then 72 kept 0',   # one that has to make room goes out
             out[-1]])
         self.assertRegex(out[-1], r'^accepted (\d+) called \1$')   # a block that was accepted and never called keeps its client's context for good

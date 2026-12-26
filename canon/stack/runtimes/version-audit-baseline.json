@@ -609,8 +609,8 @@
     "digest": "e55ca0d2db2ff895e0e0f0dd6ab0b491d3e6e5344c9e99a01948a2f430de0c70"
    },
    "version": {
-    "count": 8,
-    "digest": "de202cf5c2062834903c8f050dd57aaa65450271c590a74a81cacd9e87e3eb47"
+    "count": 9,
+    "digest": "7297bbe9dace7056699380507cabafb92bf2c4e63e0d2b4cdc298a5e315d27b5"
    }
   },
   "runtime/arm-genuine-ca/hid_init_oracle.py": {
@@ -665,12 +665,12 @@
   },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
    "offset": {
-    "count": 8,
-    "digest": "db476800b99c711f9a6212a26f095f6e479e6e1f76cfba5e987c5058d310966f"
+    "count": 11,
+    "digest": "8ae11f783dc3da9f729338c2a6f2d0046bfdc0096a9bda5ca6b6aab3e8648f91"
    },
    "version": {
-    "count": 4,
-    "digest": "53aa4af777f49b1fdad11639ae708fc747b7d78f05bbc7f8cdaf00f2e26ef946"
+    "count": 5,
+    "digest": "6b198c658dd67ed45d0c4012472352a1b7675135ff16bb636ddf0b3fd080daba"
    }
   },
   "runtime/arm-genuine-ca/sw_cut_shadow.h": {
@@ -1418,9 +1418,13 @@
    }
   },
   "runtime/linux-ui-observer/status_bar.m": {
+   "offset": {
+    "count": 2,
+    "digest": "0a1002b8fce300dfe512967fcd0fc14a6c710d135412c4acd7c824df6e02b686"
+   },
    "version": {
-    "count": 1,
-    "digest": "468f095e2898d48fd54853c4543630dafd4f71a52c063c1d42eb343336d4db87"
+    "count": 2,
+    "digest": "ab4eb71fec4c3d3fdc261e1dd1a38e7084292133384d4977b30cc9ef6168a4d1"
    }
   },
   "runtime/linux-ui-observer/stub_slot.h": {

@@ -188,11 +188,11 @@ static inline uint32_t fl_edge_of_touch(uint32_t *kept, int phase, double x, dou
 static inline int fl_panel_hosted_level(double level) {
     return level >= 1e6 && level < 1e8;
 }
-/* Whether genuine_ca_output.m hosts a context on the unrotated panel: only in a rotated composition, only in the first (below
- * the system overlay) pass, and only in the keyboard band. The compositor hosts by it and records the same contexts for the
- * touch injector, so drawing and touch delivery cannot disagree. */
-static inline int fl_host_on_unrotated_panel(int rotated, int above_overlay_pass, double level) {
-    return rotated && !above_overlay_pass && fl_panel_hosted_level(level);
+/* Whether genuine_ca_output.m hosts a context on the unrotated panel: only in a rotated composition, and only in the keyboard
+ * band. The compositor hosts by it and records the same contexts for the touch injector, so drawing and touch delivery cannot
+ * disagree. */
+static inline int fl_host_on_unrotated_panel(int rotated, double level) {
+    return rotated && fl_panel_hosted_level(level);
 }
 /* Which window an input plan goes to. ASKED is the number the sender kept for the app's window. The app may have another one by now (it
  * was started again, or replaced its window), and an event with a number nobody has is lost without a word while its sender hears
