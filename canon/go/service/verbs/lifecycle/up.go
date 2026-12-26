@@ -753,6 +753,9 @@ func (h *Up) answerUp(ctx context.Context, c *service.Request, started time.Time
 	if c.Private(device) && res["ok"] == true {
 		res["private"] = true
 	}
+	if said := sayGoesWithSession(c, device); said != "" && res["ok"] == true && res["already"] != true {
+		res[goesField] = said
+	}
 	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string {
 		lines := upLines(m, o, c.Origin, waited)
 		if o["private"] == true {
@@ -760,6 +763,21 @@ func (h *Up) answerUp(ctx context.Context, c *service.Request, started time.Time
 		}
 		return lines
 	})
+}
+
+// goesField is what `up` says of a device that ends with the agent's session.
+const goesField = "ends_with_session"
+
+// sayGoesWithSession tells an agent whose shell started a device without a name what becomes of it, "" for every other caller and device: a
+// device with a name stays, and so does each that a person's shell starts.
+func sayGoesWithSession(c *service.Request, device string) string {
+	switch goes, data := c.GoesWithSession(device); {
+	case data:
+		return "this device ends with your agent session, and its app data goes with it; one started with --device NAME stays and keeps its data"
+	case goes: // a session that somebody gave a name keeps the data for who comes back to it
+		return "this device ends with your agent session; one started with --device NAME stays up"
+	}
+	return ""
 }
 
 const mcpInstall = "frostline mcp install"
@@ -789,6 +807,9 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin, waited time.Dur
 	}
 	if older := str(o, "newer_build"); older != "" {
 		lines = append(lines, "  Build       "+older)
+	}
+	if said := str(o, goesField); said != "" {
+		lines = append(lines, "  Session     "+said)
 	}
 	if shot := str(o, "screenshot"); shot != "" {
 		lines = append(lines, "  Screenshot  "+shot)

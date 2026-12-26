@@ -130,6 +130,8 @@ func TestAShortAnswerLosesNoNews(t *testing.T) {
 			`"end":"frostline --device ada down","full":"frostline --device ada status --verbose"}` + "\n",
 		`{"ok":true,"rn_session":"still-ending"}` + "\n": `{"ok":true,"rn_session":"still-ending","next":"frostline --device ada look",` +
 			`"end":"frostline --device ada down","full":"frostline --device ada status --verbose"}` + "\n",
+		`{"ok":true,"already":true,"ends_with_session":"it does"}` + "\n": `{"ok":true,"already":true,"ends_with_session":"it does",` +
+			`"next":"frostline --device ada look","full":"frostline --device ada status --verbose"}` + "\n",
 		`{"ok":true,"already":true}` + "\n":            `{"ok":true,"already":true,"next":"frostline --device ada look","full":"frostline --device ada status --verbose"}` + "\n", // it ran before: whose it is, the answer does not say
 		"usage: frostline up\n  NAME":                  "usage: frostline up\n  NAME",
 		"{\"ok\":true} {\"ok\":true}\n[1]\n{\"a\":}\n": "{\"ok\":true} {\"ok\":true}\n[1]\n{\"a\":}\n",

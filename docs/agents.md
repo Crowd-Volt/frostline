@@ -86,12 +86,14 @@ A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expecta
 - On your own box, a device you start from your shell without `--device` holds the whole box. End it
   (`frostline down`) before an agent starts its own, or start yours with `--device NAME`. An `up` beside it is refused and
   says whose phone has the machine and until when; `frostline up MyApp --queue 600` waits in line and starts by itself when
-  that phone ends. `frostline status` says `free: true` or `false`.
+  that phone ends. The line orders those who wait in it: an `up --device NAME` without `--queue` can start before them.
+  `frostline status` says `free: true` or `false`.
 - On the box, the agent's own shell belongs to its session: a command there that names no device goes to the session's
   device, and a device the shell starts is one its scripts can drive too. While an agent is connected, such a device
-  belongs to its session, and scripts of other sessions no longer drive it; your own typed command still does. Frostline
-  tells the shell by its process, so your own terminal is never taken for the agent's, and nobody else's device becomes the
-  agent's.
+  belongs to its session, and scripts of other sessions no longer drive it; your own typed command still does. One it starts
+  without a name is the session's own: it goes down, with its app data, after the agent does, and the answer of that `up`
+  says so (`ends_with_session`). One it starts with `--device NAME` stays up. Frostline tells the shell by its process, so
+  your own terminal is never taken for the agent's, and nobody else's device becomes the agent's.
 
 ## The skill
 
@@ -109,7 +111,7 @@ The same script runs without an agent:
 frostline run first.ts          # the script above, saved as first.ts
 ```
 
-Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it: it is one whole command; `or` lists other commands that are a way on too, and `hint` says the rest in words, sometimes alone). A step whose `hint` says that a person decides, or to ask a person, is for them: do not run it unasked. `frostline help --json` describes every verb, option, exit code and example.
+Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it: it is one whole command; `or` lists other commands that are a way on too, and `hint` says the rest in words, sometimes alone). `next_options` is what 0.2.0 called `or`; the few refusals that had it keep it beside `or` in this release, and the next release has it no more. A step whose `hint` says that a person decides, or to ask a person, is for them: do not run it unasked. `frostline help --json` describes every verb, option, exit code and example.
 
 When an agent with a Frostline MCP server types `frostline up`, `rn up`, `status`, `down` or `autopsy` in its shell, a good
 answer is short: the app, the device (or what ended the app) and the commands that go on and print the rest. With `--json` or `--verbose`

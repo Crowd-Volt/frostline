@@ -189,8 +189,8 @@ func TestACommandOfAnAgentsShellGoesToItsSessionsDevice(t *testing.T) {
 			if calls[0].RunOwnerOnly && c.env["FROSTLINE_RUN_ID"] == "" {
 				t.Error("a plain command of the shell was sent as a script's")
 			}
-			if c.nobody && asked != 0 {
-				t.Error("the core was asked on a machine where no agent runs")
+			if (c.nobody || c.env[session.Env] != "") && asked != 0 {
+				t.Error("the core was asked, though no agent runs or the environment names the session")
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package rn
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -178,6 +179,26 @@ func TestReloadTapsExpoGosPageThatCameWithTheReload(t *testing.T) {
 	result, err := box.env.reloadWithProof(t.Context(), keeper.serve(t), "Continue", 0, 20*time.Second)
 	if err != nil || !ok(result) || keeper.reloads != 1 || keeper.taps() != 1 || text(result, "tapped") != "Try again" {
 		t.Fatalf("%v, %v: %d reloads, %d taps", result, err, keeper.reloads, keeper.taps())
+	}
+}
+
+// A reload right after another one waits first, and its answer says that it did and why; one that did not wait says nothing of it.
+func TestReloadSaysThatItWaitedForTheOneBefore(t *testing.T) {
+	quick(t)
+	for _, tc := range []struct {
+		says   string
+		before float64 // seconds since the last reload
+	}{{"", 1000}, {"2 s, as another reload had just happened", 1}} {
+		box := newFakeBox(t, false)
+		keeper := &fakeKeeper{box: box, app: "MyApp", bundle: func(*fakeKeeper) string { return "loaded" }}
+		dir := keeper.serve(t)
+		if err := os.WriteFile(filepath.Join(dir, "last-reload"), []byte(fmt.Sprint(unixNow()-tc.before)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := box.env.reloadWithProof(t.Context(), dir, "Continue", 3*time.Second, 20*time.Second)
+		if err != nil || !ok(result) || !strings.HasPrefix(text(result, "waited"), tc.says) || tc.says == "" && result["waited"] != nil {
+			t.Errorf("a reload %v s after another: %v, %v", tc.before, result, err)
+		}
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -329,6 +330,17 @@ func expoErrorPage(labels []string) bool {
 	return title && again && home
 }
 
+// pageReason is what Expo Go's error page says beside its title and its buttons, "" while it says nothing.
+func pageReason(labels []string) string {
+	at := slices.IndexFunc(labels, func(label string) bool {
+		return !strings.HasPrefix(label, expoErrorTitle) && label != expoTryAgain && label != expoGoHome && !clockRx.MatchString(label)
+	})
+	if at < 0 {
+		return ""
+	}
+	return labels[at]
+}
+
 // shows says whether message, or its beginning, stands in one of labels.
 func shows(labels []string, message string) bool {
 	message = strings.TrimPrefix(message, notReadyPrefix)
@@ -401,10 +413,13 @@ func (e *Env) shownError(ctx context.Context, after float64, place placer) *appE
 	if err != nil {
 		return nil
 	}
-	page := expoErrorPage(labels) // it says that the start failed, and not why
+	page, why := expoErrorPage(labels), ""
+	if page && after == 0 { // the log's error may be an old one, long mended: the page itself says why it is there, a moment after it came
+		why = pageReason(labels)
+	}
 	for _, row := range rows {
 		message := text(row, "message")
-		if !page && !shows(labels, message) {
+		if (!page || why != "") && !shows(labels, message) {
 			continue
 		}
 		plain, early := strings.CutPrefix(message, notReadyPrefix)
@@ -414,6 +429,9 @@ func (e *Env) shownError(ctx context.Context, after float64, place placer) *appE
 		stack, _ := row["stack"].([]any)
 		shown.placed(ctx, row, parseFrames(stack), place)
 		return shown
+	}
+	if why != "" {
+		return &appError{Message: cut(observe.TerminalText(why), 300)}
 	}
 	return nil
 }

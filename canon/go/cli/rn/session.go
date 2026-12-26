@@ -266,6 +266,9 @@ func (e *Env) humanSummary(result map[string]any) {
 	if warning := text(result, "warning"); warning != "" {
 		lines = append(lines, "Warning: "+warning)
 	}
+	if goes := text(result, "ends_with_session"); goes != "" { // what the box's `up` says of a phone that an agent's shell starts without a name
+		lines = append(lines, "Session: "+goes)
+	}
 	what, stop := "Stop it and its forwards: ", "down"
 	if text(result, "metro_log") != "" {
 		what, stop = "Stop the phone and Metro: ", "rn down"
@@ -745,7 +748,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 
 // upKept are the keys of the box's `up` that an answer keeps when the app came up and is not what was asked for: what it says of the phone's
 // start is not what the caller has to read then.
-var upKept = []string{"ok", "device", "session", "state", "warning", "front_log", "metro_log", "metro_url", "prewarm", "config", "forwards", "keeper_pid"}
+var upKept = []string{"ok", "device", "session", "state", "warning", "ends_with_session", "front_log", "metro_log", "metro_url", "prewarm", "config", "forwards", "keeper_pid"}
 
 func shortUp(result map[string]any) map[string]any {
 	out := map[string]any{}

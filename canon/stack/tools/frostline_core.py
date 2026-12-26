@@ -135,11 +135,17 @@ def set_device(name):
     LAUNCH_LOCK = STATE / 'LAUNCH.lock'
 
 
-def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False) -> 'ERR.Step':
+def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False, exited: bool = False) -> 'ERR.Step':
     """the way on for an `up` of a device that SESSION has. Whoever started what is there may still need it, so no command here ends it; and none
-    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for"""
+    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for; EXITED: that app has ended"""
     if (session or {}).get('state') == 'stopping':
         return ERR.Step('wait', '--for', 'device-gone', '--timeout', 120, hint='it is going down: type the same line again when it is gone')
+    if same_app and exited:
+        return ERR.Step('relaunch', ways=[ERR.Step('autopsy')],
+                        hint=f'{DEVICE or "the device"} is still up: this starts the app there again, and autopsy says why it exited')
+    if same_app and not DEVICE:   # it has the whole machine
+        line = _same_up_in_line([session or {}])
+        return ERR.Step('look', ways=[line] if line.commands else [], hint='this app is up already: go on with it there. One more waits in line until it ends')
     if same_app:
         return ERR.Step('look', hint=f'this app is up on {DEVICE} already: go on with it there. For one more, give the up another --device name')
     return ERR.Step('status', hint=f'{DEVICE} is in use: give the up another --device name, or take this one down if you started it, then type the same line again')
@@ -2040,7 +2046,7 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
         except (OSError, ValueError):
             time.sleep(min(0.005, max(0, wait_until - clock())))
             if alive[0] and clock() >= alive[1]:   # checked twice a second: the wait ends once its process is gone
-                if FRU.pid_reaped(alive[0], s):   # read again first: a result written as it exited still counts
+                if FRU.pid_reaped(int(alive[0]), s):   # read again first: a result written as it exited still counts
                     alive[0], wait_until = None, min(wait_until, clock() + 0.05)
                     continue
                 alive[1] = clock() + 0.5
@@ -5524,6 +5530,8 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     else:
         kind, reason, state = 'launch-prefix-exit', f'run.sh exited before the launch prefix: {detail}', 'stopping'
     log_next = ERR.Step('report', '--run', sid, '--out', '.')
+    if kind == 'launch-prefix-exit' and (held := ERR.bonjour_port_held(detail)):
+        reason, log_next = held
     if state == 'launch-pending':
         log_next = ERR.Step('report', '--run', sid, '--out', '.', hint='then take the device down if you started it')
     s['reason'] = reason
@@ -10670,8 +10678,9 @@ def pixel_look(raw, spec, size=None):
 
 def unread_next(label: str) -> 'ERR.Step':
     """the way on after `expect --gone LABEL` on a screen that was not read whole"""
-    return ERR.Step('expect', '--gone', label, '--timeout', 40, hint='a slow part is left out for up to 30 s; if this part is never read, --allow-unread accepts it unread',
-                    ways=[ERR.Step('expect', '--gone', label, '--allow-unread')])
+    gone = [f'--gone={label}'] if label.startswith('-') else ['--gone', label]   # else its own option to the command line
+    return ERR.Step('expect', *gone, '--timeout', 40, hint='a slow part is left out for up to 30 s; if this part is never read, --allow-unread accepts it unread',
+                    ways=[ERR.Step('expect', *gone, '--allow-unread')])
 
 
 class Expect:

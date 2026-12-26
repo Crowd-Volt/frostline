@@ -594,6 +594,13 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
     )
 
 
+def _asks_for_a_place(a: argparse.Namespace) -> bool:
+    """whether the typed `up` waits in line for the machine (--queue)"""
+    typed: list[str] = list(getattr(a, "_typed_argv", None) or ())
+    ours = typed[: typed.index("--")] if "--" in typed else typed
+    return any(w.split("=", 1)[0] == "--queue" for w in ours)
+
+
 def reserve_launch(
     a: argparse.Namespace, host: Host, intent: LaunchIntent
 ) -> Reservation:
@@ -662,13 +669,22 @@ def reserve_launch(
                 next=host.ERR.start_again(f"with {only.flag}"),
                 why=f"{only.flag} {only.why}",
             )
-        if not host.DEVICE:  # it holds the whole machine: the next step waits for it
+        if not host.DEVICE and (
+            not same_app or _asks_for_a_place(a) or host.own_first_start()
+        ):  # it holds the whole machine: the next step waits for it
             host.busy_solo_holds_box()
+        exited = FRU.app_gone(s) is not None  # the device stays up for its logs
+        if exited:
+            h["state"] = "app-exited"
         raise host.Fail(
             "busy",
-            "{} is already {} {}({}). Start another on {}, or end this one first if you started it ({}).".format(
+            "{} {} {}({}). {}".format(
                 h["app"],
-                "running" if s.get("state") == "ready" else s.get("state"),
+                "has exited, and is still up"
+                if exited
+                else "is already running"
+                if s.get("state") == "ready"
+                else f"is already {s.get('state')}",
                 f"on device {host.DEVICE} " if host.DEVICE else "",
                 ", ".join(
                     x
@@ -679,13 +695,14 @@ def reserve_launch(
                     if x
                 )
                 or "live",
-                host._another_device_text(),
-                host._run_text(cmd),
+                f"Start another on {host._another_device_text()}, or end this one first if you started it ({host._run_text(cmd)})."
+                if host.DEVICE
+                else "It has no device name, so it has the whole machine: another starts when it ends.",
             ),
             session=s.get("id"),
             device=host.DEVICE,
             holders=[h],
-            next=host.busy_next(s, same_app),
+            next=host.busy_next(s, same_app, exited),
             why="One app runs per device (or in the solo session) at a time.",
         )
     if lock_fd is None:

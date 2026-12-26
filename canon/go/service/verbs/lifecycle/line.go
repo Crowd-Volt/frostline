@@ -22,6 +22,8 @@ type Line struct {
 
 // inLine is one up's wait.
 type inLine struct {
+	// says is why in the words for one reader, when they are not the same for each (a phone that not every call may read of); it wins over why.
+	says   func(c *service.Request) string
 	since  time.Time
 	asked  time.Time // its last ask: an up in line asks every 2 s
 	reason load.Reason
@@ -75,6 +77,9 @@ func (l *Line) rows(c *service.Request, now time.Time, runs func(pid int, ino ui
 		}
 		if _, _, mine := c.Holds(device); !mine || !c.Reaches(device) {
 			continue
+		}
+		if w.says != nil {
+			w.why = w.says(c)
 		}
 		out = append(out, map[string]any{
 			"device": nilIfEmpty(device), "state": "waiting", "reason": w.reason, "why": w.why,

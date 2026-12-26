@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -208,6 +209,42 @@ func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	}
 	if got := launchFailureLines(m, cliFail("busy", "Another launch is using this box or device", nil)); len(got) != 1 {
 		t.Fatalf("a why the message already says is not said twice: %q", got)
+	}
+}
+
+// next_options is 0.2.0's name for `or`, beside it for one release (frostline_errors.settled): a program gets both lists of the runtime's
+// refusal as they are, and a reader sees each way once.
+func TestARefusalKeepsTheOlderFieldOfTheOtherWays(t *testing.T) {
+	t.Parallel()
+	ways := []string{"frostline --device d1 wait --for cache-ready", "frostline device list"}
+	fields := map[string]json.RawMessage{"next": mustRaw(ways[0]), "or": mustRaw(ways[1:]), "next_options": mustRaw(ways)}
+	answer := ports.Report{"ok": mustRaw(false), "error": mustRaw("launch-failed"), "message": mustRaw("home not ready within 60 s")}
+	maps.Copy(answer, fields)
+	for name, runtime := range map[string]ports.Booter{
+		"a start that is refused": &fake.Runtime{BootFn: func(ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
+			return ports.Launch{}, &ports.StopFailure{Class: "full", Message: "the box is full: no memory", Fields: fields}
+		}},
+		"a start that fails": &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: answer}},
+	} {
+		var out, text strings.Builder
+		h := &Up{Runtime: runtime}
+		for output, to := range map[wire.OutputMode]*strings.Builder{wire.OutputJSON: &out, wire.OutputHuman: &text} {
+			c := &service.Request{Output: output, Stdout: to, Stderr: to, Args: upArgs(t), Device: "d1"}
+			if r, err := h.Handle(t.Context(), c); err != nil || r.Code == 0 {
+				t.Fatalf("%s: %+v %v", name, r, err)
+			}
+		}
+		if strings.Count(text.String(), "wait --for cache-ready") != 1 || strings.Count(text.String(), "Or:    frostline device list\n") != 1 {
+			t.Errorf("%s: a reader sees %q", name, text.String())
+		}
+		var said struct {
+			Next    string   `json:"next"`
+			Or      []string `json:"or"`
+			Options []string `json:"next_options"`
+		}
+		if err := json.Unmarshal([]byte(out.String()), &said); err != nil || !slices.Equal(said.Options, ways) || !slices.Equal(append([]string{said.Next}, said.Or...), ways) {
+			t.Errorf("%s: %v: %s", name, err, out.String())
+		}
 	}
 }
 
