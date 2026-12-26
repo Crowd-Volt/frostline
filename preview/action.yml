@@ -53,6 +53,10 @@ inputs:
     description: A bash command run before each run of a flow, base and head alike, to put the app's backend back to one known state (it gets FL_SIDE, base or head, and with device-types FL_DEVICE_TYPE). A failure stops the job
     required: false
     default: ''
+  keep-base:
+    description: true keeps the base's screens for the pull request's next runs, and takes them when the commit, the app, the flow, the device and Frostline are the same. The page names the run that recorded them. Only for a flow whose data stays the same, since a live server's would age, and never for a pull request from a fork. With forward or before-flow, a name for that data instead of true, such as a hash of the server's files
+    required: false
+    default: 'false'
   base-revision:
     description: The base commit
     required: false
@@ -147,6 +151,32 @@ runs:
         FL_MAKE_ROOM: ${{ inputs.make-room }}
         FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
       run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/install.sh" install
+    - name: Look for a kept base
+      id: kept
+      if: inputs.keep-base != '' && inputs.keep-base != 'false'
+      shell: bash
+      env:
+        FL_ARTIFACT: ${{ inputs.artifact }}
+        FL_DEVICE_TYPES: ${{ inputs.device-types }}
+        FL_BASE_APP: ${{ inputs.base-app }}
+        FL_BASE_PROJECT: ${{ inputs.base-project }}
+        FL_BASE_FLOW: ${{ inputs.base-flow }}
+        FL_BASE_REV: ${{ inputs.base-revision }}
+        FL_KEPT_DATA: ${{ inputs.keep-base }}
+      run: |
+        if said=$(python3 -I "$GITHUB_ACTION_PATH/../canon/ci/action/kept_base.py" where 2>&1); then
+          [[ -z $said ]] || printf '%s\n' "$said" >> "$GITHUB_OUTPUT"
+        else
+          echo "::notice::keep-base: the base is recorded in this job and not kept: $(tail -1 <<< "$said")"
+        fi
+    - name: Restore the kept base
+      if: steps.kept.outputs.dir != ''
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.kept.outputs.dir }}
+        key: ${{ steps.kept.outputs.key }}
+        restore-keys: ${{ steps.kept.outputs.key }}
     - name: Run the base and the head, and compare them
       id: run
       shell: bash
@@ -169,11 +199,21 @@ runs:
         FL_DEVICE_TYPES: ${{ inputs.device-types }}
         FL_FORWARD: ${{ inputs.forward }}
         FL_BEFORE_FLOW: ${{ inputs.before-flow }}
+        FL_KEPT_DIR: ${{ steps.kept.outputs.dir }}
+        FL_KEPT_KEY: ${{ steps.kept.outputs.key }}
+        FL_KEPT_DATA: ${{ inputs.keep-base }}
         FL_PR_URL: ${{ github.event.pull_request.html_url }}
         FL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         FL_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
       run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/preview.sh"
+    - name: Keep the base
+      if: always() && steps.run.outputs.kept-key != ''
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.kept.outputs.dir }}
+        key: ${{ steps.run.outputs.kept-key }}
     - name: Upload the page
       id: page
       if: always() && steps.run.outputs.page != ''

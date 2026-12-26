@@ -310,6 +310,25 @@ def commits(meta: dict) -> list[tuple[str, str | None]]:
     return out
 
 
+RUN = re.compile(r'\b([Rr]un) ([1-9]\d{7,19})\b')
+
+
+def note(text: str, meta: dict, plain, link) -> str:
+    """a note's words, each `run NUMBER` in it a link to that workflow run when --repo-url is known; PLAIN escapes, LINK(address, words) links"""
+    repo = str(meta.get('repo_url') or '').rstrip('/')
+    if not re.fullmatch(r'https://[^\s"<>()]+', repo):
+        return plain(text)
+    out, at = '', 0
+    for m in RUN.finditer(text):
+        out += plain(text[at:m.start()]) + link('%s/actions/runs/%s' % (repo, m[2]), plain(m[0]))
+        at = m.end()
+    return out + plain(text[at:])
+
+
+def note_md(text: str, meta: dict) -> str:
+    return '_%s_' % note(text, meta, md, lambda url, words: '[%s](%s)' % (words, url))
+
+
 def commits_md(meta: dict) -> str:
     return 'Base %s, head %s.' % tuple('[`%s`](%s)' % (md(rev), url) if url else '`%s`' % md(rev) for rev, url in commits(meta))
 
@@ -361,7 +380,7 @@ def summary_md(result: dict, meta: dict) -> str:
     for b in result['broken']:
         lines += ['', broke_md(b)]
     for n in meta.get('notes') or []:
-        lines += ['', '_%s_' % md(n)]
+        lines += ['', note_md(n, meta)]
     aside = sum(1 for e in result['entries'] if e.get('not_counted'))
     if aside:
         lines += ['', 'In %d %s, rows differ only in what changes by itself, such as an age or a time. They are not counted; the page names them.' % (
@@ -440,7 +459,7 @@ def _top(meta: dict, said: list[str], what: list[str]) -> list[str]:
     revs = ['<a class="key" href="%s">%s</a>' % (e(url), e(rev)) if url else '<span class="key">%s</span>' % e(rev) for rev, url in commits(meta)]
     body.append('<p class="sub">Base %s · head %s%s</p>' % (*revs, (' · ' + ' · '.join(links)) if links else ''))
     for n in meta.get('notes') or []:
-        body.append('<p class="sub">%s</p>' % e(n))
+        body.append('<p class="sub">%s</p>' % note(n, meta, e, lambda url, words: '<a href="%s">%s</a>' % (e(url), words)))
     return body
 
 
@@ -584,7 +603,7 @@ def summary_md_devices(runs: list[Run], meta: dict) -> str:
     for r in runs:
         lines += [x for b in r['result']['broken'] for x in ('', broke_md(b, r['name']))]
     for n in meta.get('notes') or []:
-        lines += ['', '_%s_' % md(n)]
+        lines += ['', note_md(n, meta)]
     if any(en.get('not_counted') for r in runs for en in r['result']['entries']):
         lines += ['', 'Rows that differ only in what changes by itself, such as an age or a time, are not counted; the page names them.']
     lines += ['', commits_md(meta)]
