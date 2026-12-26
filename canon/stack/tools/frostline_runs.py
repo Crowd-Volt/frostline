@@ -606,6 +606,8 @@ def take_end_for_dead_app(cur: dict) -> dict | None:
 
 WATCHDOG_NEXT = ERR.Step('device', 'list', hint='run fewer devices, takes or builds at once on this machine, then relaunch; autopsy shows the evidence',
                          ways=[ERR.Step('relaunch'), ERR.Step('autopsy')])   # Go's inputverbs.tapWatchdogNext
+OWN_CHECK = 'own-check'   # app_exit's killed_by when Frostline's own check of its files ended the app, with own_check: what it found
+OWN_CHECK_NEXT = ERR.Step('doctor', hint='take the device down if you started it, then start the app again; if it ends so again, doctor looks at the files')   # Go's observe.ownCheckNext
 
 
 def launch_unit(s):
@@ -715,9 +717,13 @@ def started_again(s: dict, exit_: dict) -> bool:
 def end_reason(s: dict, now: float) -> str:
     """why a session is over whose launch ended by itself, when nothing has said it yet: its app had ended and nobody started it
     again, or its --minutes ran out. The receipt of the app's pid can be gone by now (the launch took its frames away), so the
-    record of the exit decides, unless a relaunch came after it."""
+    record of the exit decides, unless a relaunch came after it. A start that Frostline's own check ended is over for that reason."""
     exit_ = s.get('app_exit') or {}
     pid = exit_.get('pid')
+    if s.get('own_check') and not s.get('relaunches'):
+        return ERR.own_check_text(s['own_check'])
+    if exit_.get('killed_by') == OWN_CHECK:   # nothing starts again in a launch whose files did not pass
+        return ERR.own_check_text(exit_['own_check'])
     bound = s.get('bound_end') or (s['t_up'] + s['app_seconds'] if s.get('t_up') and s.get('app_seconds') else None)
     early = bound is not None and now < bound - BOUND_SLACK_S
     if early and server_death(s.get('app_run')):   # it takes the app with it: that is no end of the app's own
@@ -784,7 +790,9 @@ def app_exit(s, pid, scrub=None, reaped_before=False):
     # SEC-2571 N2: who killed DisplayHost comes from the runner's host record only; a stderr line is the app's to write (the
     # budget and stall it names are only shown). No record yet (the generation has not ended) = ask again later
     reap = stage_reap(s['app_run'], pid)
-    if reap is not None and reap_is_watchdog(reap):
+    if exit_.get('killed_by') == OWN_CHECK:   # the supervisor's word (_record_dead_app): it ended the device's host too
+        pass
+    elif reap is not None and reap_is_watchdog(reap):
         exit_.update(killed_by='render-watchdog', watchdog=watchdog_kill(raw or b'', reap['pid'])
                      or {'budget_s': WATCHDOG_BASE_S, 'stall_pct': None, 'pid': reap['pid']})
     elif reap is not None:
@@ -897,6 +905,8 @@ def exit_words(exit_: dict) -> str:
         how = f"{how} {exit_['fault_at']}"
     detail = ' (%s)' % how if how else ''
     reason = exit_.get('abort_reason')
+    if exit_.get('killed_by') == OWN_CHECK:
+        return f"{detail}: {ERR.own_check_text(exit_['own_check'])}"
     if exit_.get('killed_by') == 'render-watchdog':   # SEC-2571 N2: the watchdog's line is in the app's log too; keep its abort
         return f"{detail}: {watchdog_text(exit_['watchdog'])}{'; ' + aborted_text(reason, also=True) if reason else ''}"
     return detail + (': ' + aborted_text(reason) if reason else '')
@@ -908,6 +918,8 @@ def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') 
     what = f'the app (pid {pid}) exited {when}{exit_words(exit_)}'
     if exit_.get('killed_by') == 'render-watchdog':
         return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_, 'what': what, 'next': WATCHDOG_NEXT}
+    if exit_.get('killed_by') == OWN_CHECK:
+        return {'why': 'app-exited', 'killed_by': OWN_CHECK, 'pid': pid, 'app_exit': exit_, 'what': what, 'next': OWN_CHECK_NEXT}
     return {'why': 'app-exited', 'pid': pid, 'what': what,
             'app_exit': exit_,
             'next': ERR.app_exited_next()}

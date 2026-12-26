@@ -645,6 +645,39 @@ class Claim(unittest.TestCase):
                 if name == "failed":
                     self.assertIn("no store", str(e.exception))
 
+    def test_a_claim_that_frostlines_own_check_ended_names_the_check(self) -> None:
+        # the runner's own last line is only "completed": what ended the app is the check
+        box = Box(self)
+        ns = box.ns()
+        real_write = ns["control_write"]
+
+        def write_then_end(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            box.session.update(
+                state="ready",
+                ui=False,
+                runner_error="the launch worker ended",
+                own_check="a file differs",
+                reason_ui="app exited before first UI: Frostline ended it: a file differs: runner: "
+                + "its long last line " * 30,
+            )
+
+        ns["control_write"] = write_then_end
+        with self.assertRaises(Fail) as e:
+            ns["_up_warm"](warm_args())
+        self.assertIn("Frostline ended it: a file differs", str(e.exception))
+        self.assertEqual(e.exception.extra["why"], "own-check")
+        self.assertEqual(e.exception.extra["own_check"], "a file differs")
+        step: Any = e.exception.extra["next"]
+        self.assertEqual(
+            step.said(None),
+            {
+                "next": "frostline down",
+                "hint": "then give the same command again; if it ends so again, doctor looks at the files",
+                "or": ["frostline doctor"],
+            },
+        )
+
     def test_a_standby_whose_launch_ended_is_refused_at_once(self) -> None:
         # a request to a runner that has exited would be answered only by the timeout
         box = Box(self)

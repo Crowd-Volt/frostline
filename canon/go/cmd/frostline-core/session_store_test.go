@@ -44,6 +44,26 @@ func jsonArg(t *testing.T, v any) string {
 	return string(b)
 }
 
+// The core's own session verb asks its channels at a claim: a kept phone it holds no channel of is not given away, one it holds is.
+func TestTheCoreClaimsOnlyAKeptPhoneItReaches(t *testing.T) {
+	store := testOwners(t)
+	h := sessionVerb(store, t.TempDir(), nil).Handle
+	_, held := testResident(t)
+	claim := func(key string, ino uint64) service.Reply {
+		t.Helper()
+		seedSession(t, store, key, fmt.Appendf(nil, `{"id":%q,"state":"standby","standby":{"idle_s":1},"supervisor_pid":%d,"supervisor_ino":%d}`, "s-"+key, os.Getpid(), ino))
+		out, _ := sessionCall(t, h, serviceUser, jsonArg(t, map[string]string{"action": "merge", "device": key,
+			"doc": fmt.Sprintf(`{"id":%q,"state":"launching","standby":{"idle_s":1,"claimed_at":5}}`, "s-"+key), "fields": `["state","standby"]`}))
+		return out
+	}
+	if out := claim("reached", held); out.Code != 0 {
+		t.Fatalf("the claim of a phone this core reaches: %+v (%v)", out, out.Err)
+	}
+	if out := claim("lost", 1); out.Err == nil || out.Err.Code != wire.CodeStaleSession {
+		t.Fatalf("the claim of a phone this core does not reach: %+v (%v)", out, out.Err)
+	}
+}
+
 func TestSessionHandlerRolesAndOperations(t *testing.T) {
 	state := t.TempDir()
 	store := testOwners(t)

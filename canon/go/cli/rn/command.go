@@ -404,7 +404,7 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 			_ = ready
 		})
 	}
-	if live, err := e.liveSession(ctx, dir); err == nil && ok(live) {
+	if live := e.running(ctx, dir); live != nil {
 		result := e.adopt(ctx, o, dir, live)
 		printJSON(e.IO.Stdout, result)
 		e.humanSummary(result)
@@ -437,6 +437,31 @@ func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
 func kept(result map[string]any) bool {
 	k, _ := result["session_kept"].(bool)
 	return k
+}
+
+// deviceAskWait is how long the device's own state may take before a session that answers is believed without it.
+const deviceAskWait = 5 * time.Second
+
+// running is the status of the RN session that runs on this device, or nil. `down` answers before the session's keeper has seen its
+// forwards close, and for that moment the keeper still says that it runs (MEASURED 2026-12-25: an rn up 0.03 s after a down answered
+// ok with the ended session and started nothing). So a session whose app was up is believed only while its device is: a new one then
+// waits for that keeper to end (lockSession). A device that does not say its state leaves the keeper's word standing.
+func (e *Env) running(ctx context.Context, dir string) map[string]any {
+	live, err := e.liveSession(ctx, dir)
+	if err != nil || !ok(live) {
+		return nil
+	}
+	if text(live, "session") == "" { // its app is still starting
+		return live
+	}
+	device, err := e.CLI.JSON(ctx, []string{"status"}, deviceAskWait)
+	if err != nil || !ok(device) {
+		return live
+	}
+	if !inUse(device) || startsNow(device) && text(device, "session") != text(live, "session") { // ended, a spare, or the next spare's start
+		return nil
+	}
+	return live
 }
 
 // adopt is `rn up` over a session that already runs on this device. As a second `up` of the running app answers already, the

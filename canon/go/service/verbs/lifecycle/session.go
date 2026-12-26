@@ -80,6 +80,9 @@ type Session struct {
 	// starts its watch, and one that makes it not free (a claim, an expiry, a stop, a new record) thaws it before the write is
 	// answered (standbyWrite).
 	Freezer ports.StandbyFreezer
+	// Reached says whether this core reaches the supervisor of a session record (nil: not asked). A claim of a warm-pool standby
+	// whose supervisor it does not reach is refused (errStandbyUnreached): the phone would come up and answer nobody.
+	Reached func(ctx context.Context, record []byte) bool
 	lists   map[string]*pendingList // the unsent pages of lists in progress, by cursor
 	// Prepared keeps the devices' prepared devices (prepared-take, prepared-refill); nil refuses them (a core that cannot fork
 	// or pause devices).
@@ -92,6 +95,10 @@ type Session struct {
 	State string
 	mu    sync.Mutex // guards lists
 }
+
+// errStandbyUnreached refuses the claim of a kept phone that answers nobody: a core that stopped while the phone started took the
+// supervisor's control channel with it, and nothing can give it another.
+var errStandbyUnreached = errors.New("the phone kept ready for this device does not answer: Frostline's service was stopped while it started")
 
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
@@ -159,6 +166,11 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 	var illegal *lifecycle.TransitionError
 	if errors.As(err, &illegal) {
 		return transitionRefusal(illegal), nil
+	}
+	if errors.Is(err, errStandbyUnreached) {
+		f := service.FailCode(wire.CodeStaleSession, err.Error()) // the claimer ends this standby and starts the device anew
+		f.Class = service.ClassDeviceFailed
+		return f.Outcome(), nil
 	}
 	if err != nil {
 		return refusal(wire.CodeDeviceFailure, err), nil
@@ -324,12 +336,15 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		if slices.Contains(fields, coreNote) {
 			return nil, fmt.Errorf("%w: %s is the core's own note of a record (up --state writes it)", errSessionUsage, coreNote)
 		}
-		claims := h.Boost != nil && h.claimPublished(ctx, key, doc, fields)
+		free, claims := h.claimPublished(ctx, key, doc, fields)
+		if claims && h.Reached != nil && !h.Reached(ctx, free) {
+			return nil, errStandbyUnreached
+		}
 		wrote, rev, err := h.merge(ctx, key, doc, fields, expect, own)
 		if err != nil {
 			return nil, err
 		}
-		if wrote && claims {
+		if wrote && claims && h.Boost != nil {
 			h.Boost.Begin(key)
 		}
 		return map[string]any{"wrote": wrote, "rev": rev}, nil
@@ -498,17 +513,18 @@ func (h *Session) moved(ctx context.Context, from string, id json.RawMessage) (a
 // claimPublished is whether a merge of doc's fields claims the warm-pool standby the record at key holds: it writes a standby
 // with a claimed_at over a record whose standby has none (frostline_warm_pool._up_warm's publication). The claimed launch starts
 // here: the `up` that claims it answers only once the claimed app is ready, so its own Begin reads a record past its boot. A
-// refused claim writes no claimed_at and falls back to a plain launch, whose up tells the boost as before.
-func (h *Session) claimPublished(ctx context.Context, key string, doc []byte, fields []string) bool {
+// refused claim writes no claimed_at and falls back to a plain launch, whose up tells the boost as before. The record is returned
+// as it stands before the claim.
+func (h *Session) claimPublished(ctx context.Context, key string, doc []byte, fields []string) ([]byte, bool) {
 	type standby struct {
 		Standby json.RawMessage `json:"standby"`
 	}
 	var next, was standby
 	if !slices.Contains(fields, "standby") || json.Unmarshal(doc, &next) != nil || claimedAt(next.Standby) == 0 {
-		return false
+		return nil, false
 	}
 	stored, _, found, err := h.Store.Session(ctx, key)
-	return err == nil && found && json.Unmarshal(stored, &was) == nil && given(was.Standby) && claimedAt(was.Standby) == 0
+	return stored, err == nil && found && json.Unmarshal(stored, &was) == nil && given(was.Standby) && claimedAt(was.Standby) == 0
 }
 
 // Changed is closed at the next change to the session record at key: what a wait on a record reads it again on.

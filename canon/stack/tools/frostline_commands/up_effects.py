@@ -1423,7 +1423,6 @@ def start_supervisor(
     except BaseException:
         GUARD.return_channel(channel, 0, None)
         raise
-    a._pending_launch_secrets = None  # the supervisor owns the file from here
     os.close(
         lock_fd
     )  # the supervisor's copy of the open file description keeps LAUNCH.lock
@@ -1445,6 +1444,7 @@ def start_supervisor(
             )  # its own session (above); unreaped, so the id is still its own
         proc.wait()
         raise
+    a._pending_launch_secrets = None  # the supervisor owns the file from here
     a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (the core's stop: hostfacts traceAbort)
     s["supervisor_t"] = time.time()
     host.write_session(
@@ -1652,8 +1652,9 @@ def finish_launch(
                 out[
                     "next"
                 ].hint += "; if this happens only here, start it on a new device with --variant services"
-            if s.get("last_picture"):
-                out["last_picture"] = s["last_picture"]
+        if s.get("last_picture"):
+            out["last_picture"] = s["last_picture"]
+        out.update(host.ERR.own_check_ended(s))
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
         # its state (session_state) because the kept session still answers logs, screenshot and doctor.
         out.update(

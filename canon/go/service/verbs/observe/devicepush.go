@@ -216,8 +216,8 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 		return r.failed(f), nil
 	}
 	session := device.Session()
-	if exited, reason := device.AppExited(ctx); exited {
-		return r.failed(urlAppGone(&session, reason)), nil
+	if exited, record := device.AppExited(ctx); exited {
+		return r.failed(urlAppGone(&session, record)), nil
 	}
 	if session.BundleID != *args.Bundle {
 		return r.failed(fail("usage", "device push goes to the app that is up, "+strconv.Quote(session.BundleID)+", not "+

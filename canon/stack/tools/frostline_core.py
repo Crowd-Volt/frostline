@@ -1886,6 +1886,19 @@ def _trace_abort(s: Mapping[str, Any]) -> None:
             os.close(os.open(stop + '.abort', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600))
 
 
+def own_check_reason(s: dict) -> str | None:
+    """why Frostline's own check of the files a phone starts from ended this start (app-runner/run.py IntegrityRevoke stops the app and
+    says it on the runner's stderr), or None"""
+    said = controller_file(s, 'app.stderr', tail=True) or b''
+    for line in reversed(said.splitlines()):
+        if line.startswith(b'frostline-integrity revoked '):
+            try:
+                return ' '.join(str(json.loads(line.split(b' ', 2)[2])['reason']).split())[:300] or None
+            except (ValueError, KeyError, TypeError):
+                return None
+    return None
+
+
 def end_refused_launch(s, proc, update):   # lab 7 12-07, #3053: a unit that ended before its worker completed fails now
     import frostline_launch as FLA
     if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'), DEVICE)) is None:   # SEC-2632 F1: the unit this supervisor named
@@ -5611,10 +5624,11 @@ def _ended_before_picture(s: dict) -> dict:
 def _no_picture(s: dict, loader: tuple) -> dict:
     """what the record says of a start without a first picture; LOADER: the line that says why, the loader's own or the kit's while the app
     runs, and what to do about it"""
-    said = {'reason_ui': ERR.no_first_ui(s, loader[0])}
+    own = own_check_reason(s) if s.get('app_exited_before_ui') else None
+    said = {'reason_ui': ERR.no_first_ui({**s, 'own_check': own}, loader[0]), **({'own_check': own} if own else {})}
     if loader[0]:
         return {**said, 'loader_line': loader[0], 'loader_next': loader[1]}
-    return {**said, **_ended_before_picture(s)} if s.get('app_exited_before_ui') else said
+    return {**said, **_ended_before_picture(s)} if s.get('app_exited_before_ui') and not own else said   # the check ended the app: not its own end
 
 
 def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None], run: Path, pid: int):
@@ -5627,11 +5641,15 @@ def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update
                **ERR.failure_fields(ERR.Step('autopsy', hint='it says what ended the phone; then up starts a new one'), DEVICE))
         stop_run(s, proc)
         return _supervise_end(s, proc, stop_file, update, terminal_state='failed') or 8
-    exit_ = _how_app_ended(s, pid, app_run)
+    if own := own_check_reason(s):   # as in _no_picture: the check ended the app
+        how = {'own_check': own, 'reason_ui': 'app exited right after its first picture: ' + ERR.own_check_text(own)}
+    else:
+        exit_ = _how_app_ended(s, pid, app_run)
+        how = {'app_exit': exit_, 'reason_ui': FRU.app_ended(pid, exit_, 'right after its first picture')['what']}
     now, boot, picture = time.time(), boot_breakdown(s, None), _keep_last_picture(s, run)
     update(state='ready', ui=False, ready_at=now, app_exited_before_ui=now, **({'last_picture': picture} if picture else {}), ready_confirm_until=None, boot=boot,
            **({'app_run': str(app_run)} if app_run else {}),   # with the state: autopsy, asked the moment `up` answers, reads the app's log by it
-           app_exit=exit_, reason_ui=FRU.app_ended(pid, exit_, 'right after its first picture')['what'],
+           **how,
            bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or now) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
     SS.boot_write(run.name, boot)
     return supervise_tail(s, proc, stop_file, update, run, None)
@@ -5706,6 +5724,12 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     stop_file = STATE / ('stop-' + sid)
     if stop_file.exists():   # lab 3 v198 (REVIEW-1266 P1-4): a down or discard accepted before this supervisor ran: honour it
         supervisor_merge(sid, s, {'state': 'ended', 'ended': time.time(), 'reason': 'stopped before the launch started'})
+        return
+    if G.channel_lost():   # nothing has started yet: no phone is left that no record names or that answers nobody
+        with contextlib.suppress(KeyError, OSError):   # no runner comes to read this launch's secrets and delete them
+            os.unlink(os.environ['FROSTLINE_LAUNCH_SECRETS'])
+        supervisor_merge(sid, s, {'state': 'ended', 'ended': time.time(), 'reason': G.CHANNEL_LOST})
+        _trace_abort(s)
         return
 
     def update(expect=None, **kw):
@@ -6257,6 +6281,8 @@ def _record_dead_app(s, update, known_pid=None):
             got = FRU.app_exit(dict(current, app_exit=got), pid, scrub, reaped_before=True)
     except Exception as e:   # SEC-2578 S3: the app wrote that log; a line it shaped never stops the loop that records its end
         got = {'pid': pid, 'read_error': type(e).__name__}   # the same every time: recorded and logged once
+    if own := own_check_reason(current):   # the runner says it before it ends the app
+        got.update(killed_by=FRU.OWN_CHECK, own_check=own)
     evt = dict(got, verified=True)
     if evt != last:
         if 'read_error' in evt:

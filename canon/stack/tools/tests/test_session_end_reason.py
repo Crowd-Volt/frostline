@@ -315,6 +315,87 @@ class EndReason(unittest.TestCase):
             show(state="ended", reason="down", ended=NOW)["end"]["cause"], "down"
         )
 
+    def test_a_start_that_frostlines_own_check_ended_keeps_that_reason(self) -> None:
+        """its launch is over some seconds later: neither did the app end by itself then, nor did nothing say why"""
+        said = "Frostline ended it: its own check of the files a phone starts from failed: a file differs"
+        for exit_ in (None, CRASH):
+            with self.subTest(exit_):
+                s = session(own_check="a file differs", app_exit=exit_)
+                self.assertEqual(FRU.end_reason(s, NOW), said)
+        ended = session(
+            own_check="a file differs", state="ended", reason=said, ended=NOW
+        )
+        message, extra = ERR.no_session(ended, False)
+        self.assertIn(said, message)
+        self.assertEqual(extra["why"], "ended")
+        again = session(own_check="a file differs", relaunches=[{"pid": 70}])
+        self.assertEqual(FRU.end_reason(again, NOW), FRU.APP_EXITED)
+
+    def test_an_app_that_frostlines_own_check_ended_after_its_start_is_told_so(
+        self,
+    ) -> None:
+        """the check looks 20 s after a start, when `up` has long answered: `look`, `status` and `frostline review` said that the app had
+        ended by itself"""
+        s = session(app_exit=None, app_run="/none")
+        written: dict[str, Any] = {}
+        said = b'frostline-integrity revoked {"reason": "a file differs"}\nmore\n'
+        ended = {"pid": 70, "exit_signal": "SIGTERM", "settled": True}
+        with (
+            mock.patch.object(F, "read_session_raw", return_value=s),
+            mock.patch.object(F, "app_exit_scrubber", return_value=None),
+            mock.patch.object(F, "controller_file", return_value=said) as controller,
+            mock.patch.object(FRU, "app_exit", side_effect=lambda *a, **k: dict(ended)),
+            mock.patch.object(FRU, "dead_app_pid", return_value=70),
+            mock.patch.object(FRU, "pid_reaped", return_value=True),
+        ):
+            F._record_dead_app(s, lambda expect=None, **kw: written.update(kw))
+            exit_ = dict(written["app_exit"])
+            controller.return_value = b"an app that crashed\n"
+            F._record_dead_app(s, lambda expect=None, **kw: written.update(kw))
+        self.assertNotIn("killed_by", written["app_exit"])
+        self.assertEqual(
+            (exit_["killed_by"], exit_["own_check"]), ("own-check", "a file differs")
+        )
+        check = "Frostline ended it: its own check of the files a phone starts from failed: a file differs"
+        gone = FRU.app_ended(70, exit_)
+        self.assertEqual(
+            gone["what"],
+            "the app (pid 70) exited while the session stayed up (SIGTERM): " + check,
+        )
+        self.assertEqual((gone["why"], gone["killed_by"]), ("app-exited", "own-check"))
+        self.assertEqual(gone["next"].said()["next"], "frostline doctor")
+        self.assertEqual(FRU.end_reason(session(app_exit=exit_), NOW), check)
+        # the runner's record of the device's host, which the check ended too, changes nothing
+        for settled in (True, False):
+            with (
+                mock.patch.object(FRU, "stage_reap", return_value={"pid": 9}),
+                mock.patch.object(FRU, "reap_is_watchdog", return_value=False),
+            ):
+                again = FRU.app_exit(
+                    session(app_exit=dict(exit_, settled=settled), app_run="/none"), 70
+                )
+            self.assertEqual(again["killed_by"], "own-check")
+
+    def test_status_says_who_ended_the_app_in_the_words_of_look_and_tap(self) -> None:
+        """the table that Go's look, tap and wait are asked by (observeverbs.TestEveryReadSaysWhoEndedTheApp)"""
+        table = HERE.parent.parent / "go/domain/observe/testdata/app-ends.json"
+        ends = json.loads(table.read_text())
+        self.assertGreaterEqual(len(ends), 4)
+        for end in ends:
+            with self.subTest(end["name"]):
+                s = session(app_exit=dict(end["record"], settled=True), app_run="/none")
+                with (
+                    mock.patch.object(FRU, "dead_app_pid", return_value=70),
+                    mock.patch.object(FRU, "app_exit", return_value=s["app_exit"]),
+                ):
+                    gone = FRU.app_gone(s)
+                self.assertEqual(gone["why"], "app-exited")
+                self.assertEqual(gone.get("killed_by", ""), end["killed_by"])
+                self.assertIn(end["says"], gone["what"])
+                if not end["killed_by"]:
+                    self.assertNotIn("Frostline", gone["what"])
+                self.assertEqual(gone["next"].said()["next"], end["next"])
+
     def test_the_time_of_a_record_is_read_as_utc(self) -> None:
         with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
             time.tzset()

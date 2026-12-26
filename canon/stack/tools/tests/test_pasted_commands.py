@@ -396,6 +396,7 @@ MAY_END = {
     "frostline_core.py:_next_down": "for a session whose launch is dead: nobody works on it",
     "frostline_errors.py:home_not_ready": "this up started the phone, and its home screen never came",
     "frostline_errors.py:loader_says": "this up started the phone, and no start of this app or this iOS draws a picture",
+    "frostline_errors.py:own_check_ended": "this up started the phone",
     "up_effects.py:finish_launch": "this up started the phone",
     "host_reads.py:_gc": "gc's own answer: the list that it just showed",
 }

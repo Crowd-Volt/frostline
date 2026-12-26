@@ -17,7 +17,7 @@ import (
 // sessionVerb wires _session (service/verbs/lifecycle) to the core's store and launch boost.
 func sessionVerb(store lifecycleverbs.Store, state string, boost ports.LaunchBoost) *lifecycleverbs.Session {
 	return &lifecycleverbs.Session{Store: store, State: state, Gone: replaceable(service.HostBootID()), Boost: boost,
-		ShellOf: session.AccountBook().ShellOf, Typed: session.AccountBook().Typed}
+		ShellOf: session.AccountBook().ShellOf, Typed: session.AccountBook().Typed, Reached: hostfacts.SupervisorReached}
 }
 
 // replaceable reports whether a new session may take the slot of a stored record that is not over. Only `up` publishes a

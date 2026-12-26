@@ -1319,6 +1319,21 @@ def held_file(uid: int) -> str:
     return os.path.join(account_dir(uid), "walk.held")
 
 
+def account_files(uid: int) -> list[str]:
+    """every plain file the service keeps in the account's folder, but for its namespace's record (a stop of the namespace deletes
+    that one): what a removed member no longer needs. A new file in that folder gets its name here, or `team remove` leaves it"""
+    d = account_dir(uid)
+    return [
+        os.path.join(d, "lock"),
+        core_file(uid),
+        walk_file(uid),
+        walking_file(uid),
+        walking_file(uid) + ".new",
+        held_file(uid),
+        *(os.path.join(d, f"root-wait.{i}") for i in range(ROOT_WAITERS)),
+    ]
+
+
 def _stat_state(pid: int) -> tuple[str, int] | None:
     """(state letter, start time) of /proc/PID/stat, or None when no such process."""
     try:

@@ -125,9 +125,12 @@ func TestTheSupervisorEndingDropsItsChannel(t *testing.T) {
 	if err := r.Bind(id, core); err != nil {
 		t.Fatal(err)
 	}
+	if !r.Holds(id) || r.Holds(ID{PID: 7, Ino: 9}) { // held before it serves; a reused pid is another supervisor
+		t.Fatal("the channel of a living supervisor is not held, or another one's is")
+	}
 	_, _ = syscall.Write(sup, []byte{servingByte})
 	_ = syscall.Close(sup)
-	eventually(t, "the channel dropped", func() bool { return r.Len() == 0 })
+	eventually(t, "the channel dropped", func() bool { return r.Len() == 0 && !r.Holds(id) })
 	if _, err := r.Dial(context.Background(), id); !errors.Is(err, ErrNoChannel) {
 		t.Fatalf("dial after the end: %v", err)
 	}

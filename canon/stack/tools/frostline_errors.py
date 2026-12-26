@@ -589,6 +589,19 @@ LOADER_HINTS = (   # what the loader says -> what to do about it, for a person
 )
 
 
+def own_check_text(own: str) -> str:
+    """in words that Frostline's own check of the files a phone starts from ended a start; OWN is what the check found"""
+    return 'Frostline ended it: its own check of the files a phone starts from failed: ' + own
+
+
+def own_check_ended(s: dict) -> dict:
+    """what `up` answers beside the words when Frostline's own check of the files a phone starts from ended the start; {} for any other"""
+    return {'why': 'own-check', 'own_check': s['own_check'],
+            # this `up` started the phone, so its step may end it (as loader_says)
+            'next': Step('down', hint='then give the same command again; if it ends so again, doctor looks at the files',
+                         ways=[Step('doctor')])} if s.get('own_check') else {}
+
+
 def loader_line(text, cap=520):
     """the loader's own words when an app dies before its first screen: dyld's first complaint in the app's stderr (the line and
     its indented continuation lines, joined), cut to CAP with the reason in parentheses kept. -> (line, hint) or (None, None).
@@ -639,7 +652,9 @@ def kit_row_line(text: str | None) -> tuple[str | None, str | None]:
 def no_first_ui(s: dict, said: str | None) -> str:
     """Why the session S has no first picture. SAID: the loader's own words when the app is gone, the kit's (kit_row_line) while it runs."""
     if s.get('app_exited_before_ui'):
-        return 'app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + said if said else '')
+        own = own_check_text(s['own_check']) if s.get('own_check') else None
+        words = (own, 'runner: ' + s['runner_error'] if s.get('runner_error') else None, said)   # nothing the app says explains the first
+        return ': '.join(('app exited before first UI', *filter(None, words)))
     return 'no first UI: ' + said if said else f"no first UI within {s['ui_timeout']:.0f} s"
 
 

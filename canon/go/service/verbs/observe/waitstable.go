@@ -35,8 +35,8 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if !ok {
 		return refused, nil
 	}
-	if exited, reason := obs.AppExited(ctx); exited {
-		return r.failed(appGone("the app exited while the session stayed up", reason)), nil
+	if exited, record := obs.AppExited(ctx); exited {
+		return r.failed(appGone("the app exited while the session stayed up", record)), nil
 	}
 	if hold := obs.Scene(ctx); hold != ports.SceneShown {
 		return r.failed(inBackground(hold)), nil
@@ -82,12 +82,12 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	result, err := w.sample(watched)
 	if err != nil {
 		if end := endedApp(ctx, &watched, obs); end != nil {
-			return r.failed(appGone("the app exited while waiting for the screen to settle", observe.AbortReason(end.Record))), nil
+			return r.failed(appGone("the app exited while waiting for the screen to settle", end.Record)), nil
 		}
 		return r.failed(sampleFailure(err)), nil
 	}
-	if exited, reason := obs.AppExited(ctx); exited {
-		return r.failed(appGone("the app exited while waiting for the screen to settle", reason)), nil
+	if exited, record := obs.AppExited(ctx); exited {
+		return r.failed(appGone("the app exited while waiting for the screen to settle", record)), nil
 	}
 	if err = obs.Check(ctx); err != nil {
 		return r.failed(readFailure(err)), nil
@@ -183,9 +183,13 @@ func inBackground(hold ports.SceneHold) *service.Failure {
 		With("why", encode("background")).WithStep(foregroundNext)
 }
 
-// appGone is the answer of a read that met an exited app; an abort's reason the supervisor recorded is said with it, as Python's
-// app_gone says it.
-func appGone(message, abortReason string) *service.Failure {
+// appGone is the answer of a read that met an exited app. When Frostline itself ended the app the answer says so, as every other one does
+// (observe.ReadAppEnd); an abort's reason the supervisor recorded is said with it, as Python's app_gone says it.
+func appGone(message string, record []byte) *service.Failure {
+	if end := observe.ReadAppEnd(record); end.KilledBy != "" {
+		return fail("gone", end.Text(message)).With("why", encode("app-exited")).With("killed_by", encode(end.KilledBy)).WithStep(end.Next)
+	}
+	abortReason := observe.AbortReason(record)
 	if abortReason == "" {
 		return fail("gone", message).With("why", encode("app-exited")).WithStep(afterExit)
 	}

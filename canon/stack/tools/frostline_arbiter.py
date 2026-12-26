@@ -2932,13 +2932,13 @@ def _drop_store_unit(uid: int) -> None:
 
 
 def _drop_account_dir(uid: int) -> None:
-    """the namespace service's folders for the account (its folder with the lock and core files, forget made it, and its supervisors/
+    """the namespace service's folders for the account (its folder with the service's own files, forget made it, and its supervisors/
     folder; its slot and stand-in folders): a member no longer has them. Folders are only rmdir'd: one that holds anything else stays,
-    and member_leftovers names it"""
+    and member_leftovers names it. A walk that its kill does not end still holds the walk files: all of them stay with it"""
     d = N.account_dir(uid)
-    for name in ("core", "lock"):
+    for path in N.account_files(uid) if N.held_walk(uid) is None else []:
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(os.path.join(d, name))
+            os.unlink(path)
     # the records of processes the removal ended: a supervise's or stand-in's file is named by its pid. One whose pid is no
     # longer a process of this uid is stale (removed); a plain file only, never a link or a folder
     live = {str(p) for p in _uid_processes(uid)}

@@ -52,7 +52,7 @@ type fakeObserver struct {
 	searched    []uint32               // the number of each read of a reader that searches
 	lastAction  []byte                 // the run's last-action record
 	records     []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
-	abortReason string                 // the abort's reason the supervisor recorded with the exit
+	endedRecord []byte                 // the supervisor's record of the exit
 	pixels      []byte
 	life        fake.AppLife // the app's life; the zero value runs
 	reads       int
@@ -76,7 +76,7 @@ func (o *fakeObserver) App() ports.AppLife                       { return &o.lif
 func (o *fakeObserver) Geometry() model.Geometry                 { return model.Geometry{Width: 402, Height: 874} }
 func (o *fakeObserver) TimeScale() int64                         { return max(o.scale, 1) }
 func (o *fakeObserver) Check(context.Context) error              { return nil }
-func (o *fakeObserver) AppExited(context.Context) (bool, string) { return o.exited, o.abortReason }
+func (o *fakeObserver) AppExited(context.Context) (bool, []byte) { return o.exited, o.endedRecord }
 func (o *fakeObserver) Ask(context.Context, string, string, time.Duration, bool) (json.RawMessage, error) {
 	return json.RawMessage(`{}`), nil
 }

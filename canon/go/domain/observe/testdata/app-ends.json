@@ -1,0 +1,6 @@
+[
+  {"name": "by itself", "record": {"pid": 70, "verified": true, "exit_status": 3}, "killed_by": "", "says": "", "next": "frostline autopsy"},
+  {"name": "by a crash", "record": {"pid": 70, "verified": true, "exit_signal": "SIGABRT", "abort_reason": "Fatal error: boom"}, "killed_by": "", "says": "its log says it aborted: \"Fatal error: boom\"", "next": "frostline autopsy"},
+  {"name": "by Frostline's own check", "record": {"pid": 70, "verified": true, "exit_signal": "SIGTERM", "killed_by": "own-check", "own_check": "a file differs"}, "killed_by": "own-check", "says": "Frostline ended it: its own check of the files a phone starts from failed: a file differs", "next": "frostline doctor"},
+  {"name": "by the render watchdog", "record": {"pid": 70, "verified": true, "killed_by": "render-watchdog", "watchdog": {"budget_s": 40, "stall_pct": 70, "pid": 9}}, "killed_by": "render-watchdog", "says": "Frostline's render watchdog killed the device's DisplayHost, not your app: no frame finished within its 40 s budget (host stall 70% when it was armed)", "next": "frostline device list"}
+]

@@ -57,8 +57,8 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	defer device.Close()
 	session := device.Session()
-	if exited, reason := device.AppExited(ctx); exited {
-		return r.failed(urlAppGone(&session, reason)), nil
+	if exited, record := device.AppExited(ctx); exited {
+		return r.failed(urlAppGone(&session, record)), nil
 	}
 	if session.BundleID != *args.Bundle {
 		return r.failed(fail("usage", "device privacy sets a permission of the app that is up, "+strconv.Quote(session.BundleID)+

@@ -99,7 +99,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/record_directory.go":    13171, // +2495: a take's own name on its folder, the wait for one in use (openWithin), and which refusal a held name gets (takeExists); -1017: what the takes hold is counted in adapters/workspace/take_room.go; +10: a take's walks use no cache; +945: the budget's hold of a stopped take's tar (archiveBudget.reserveTar, #3010)
 	"cmd/frostline-core/record_key.go":          1423,
 	"cmd/frostline-core/record_session.go":      2349,
-	"cmd/frostline-core/session_store.go":       2683, // +99: the same book for `_session mine`; +549: the lab route's Down on a tree's state (hostfacts.Stopper with no kit, no background build); +782: a stop's orphan view and the run's record copy
+	"cmd/frostline-core/session_store.go":       2721, // +99: the same book for `_session mine`; +549: the lab route's Down on a tree's state (hostfacts.Stopper with no kit, no background build); +782: a stop's orphan view and the run's record copy
 	"cmd/frostline-core/status_handler.go":      1613,
 	"cmd/frostline-core/tap_linux.go":           17714, // +134: the life of the app a call was opened on and the name it was called by (tap.Call.App, Name), one line; +212: a call without a session says why there is none (observeverbs.NoSession), four lines; -22: the session makes its own control client (hostfacts.ControlSession.Client)
 	"cmd/frostline-core/tap_locator_linux.go":   9000,

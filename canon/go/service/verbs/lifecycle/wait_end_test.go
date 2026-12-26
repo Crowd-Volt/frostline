@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,37 @@ func TestWaitForReadyKnowsAnAppThatHasEnded(t *testing.T) {
 				t.Fatalf("exit %d %v", reply.Code, body)
 			}
 		})
+	}
+}
+
+// The table is that of look, tap and status (observeverbs.TestEveryReadSaysWhoEndedTheApp).
+func TestWaitForReadySaysWhoEndedTheApp(t *testing.T) {
+	raw, err := os.ReadFile("../../../domain/observe/testdata/app-ends.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends []struct {
+		Name     string          `json:"name"`
+		KilledBy string          `json:"killed_by"`
+		Says     string          `json:"says"`
+		Next     string          `json:"next"`
+		Record   json.RawMessage `json:"record"`
+	}
+	if err := json.Unmarshal(raw, &ends); err != nil || len(ends) < 4 {
+		t.Fatal(err, len(ends))
+	}
+	for _, end := range ends {
+		rig := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "state": "ready", "first_ui": true, "supervisor_pid": 7, "t_up": 990.0, "boot_id": "b"}, nil, nil)
+		rig.h.AppEnded = func(context.Context, string) (json.RawMessage, bool) { return end.Record, true }
+		reply, body, _ := rig.run(t, `{"cond":["ready"],"timeout":60}`)
+		message, _ := body["message"].(string)
+		next, _ := body["next"].(string)
+		exit, _ := body["app_exit"].(map[string]any)
+		by, _ := exit["killed_by"].(string)
+		if reply.Code != 6 || body["why"] != "app-exited" || by != end.KilledBy || !strings.Contains(message, end.Says) ||
+			end.KilledBy == "" && strings.Contains(message, "Frostline") || next != end.Next {
+			t.Errorf("an app ended %s: exit %d %v", end.Name, reply.Code, body)
+		}
 	}
 }
 

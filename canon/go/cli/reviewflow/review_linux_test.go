@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/codemode/artifacts"
+	"frostline/domain/observe"
 	"frostline/review"
 	"frostline/review/reviewtest"
 )
@@ -45,6 +46,7 @@ type buildOf struct {
 	effect   float64
 	crashes  bool // the app ends after the tap
 	noStart  bool // the app ends before its first screen
+	ownCheck bool // Frostline's own check of its files ends the start
 	smooth   bool // its motion is read well as it comes
 }
 
@@ -58,6 +60,7 @@ type box struct {
 	calls    []string
 	most     int // how many phones may be up at once, 0: any
 	loseRuns int // so many runs lose their phone
+	ownCheck int // in so many runs Frostline's own check of its files ends the app
 	runs     int
 	mu       sync.Mutex
 }
@@ -125,6 +128,10 @@ func (b *box) front(_ context.Context, stdin string, argv ...string) ([]byte, in
 			app = words[n+1]
 			b.on[device] = app
 		}
+		if q := b.builds[app]; q != nil && q.ownCheck {
+			return said(map[string]any{"ok": false, "error": "launch-failed", "why": "own-check", "next": "frostline down",
+				"message": "app exited before first UI: Frostline ended it: its own check of the files a phone starts from failed: a file differs"}), 1, nil
+		}
 		if q := b.builds[app]; q != nil && q.noStart {
 			return said(map[string]any{"ok": false, "error": "launch-failed", "message": "app exited before first UI"}), 1, nil
 		}
@@ -135,7 +142,11 @@ func (b *box) front(_ context.Context, stdin string, argv ...string) ([]byte, in
 		if !up {
 			return said(map[string]any{"ok": false, "error": "no-session", "message": "nothing is up"}), 1, nil
 		}
-		return said(map[string]any{"ok": true, "state": "ready", "app_alive": !strings.HasSuffix(app, "!"), "app": map[string]any{"receipt_sha256": "sum of " + strings.TrimSuffix(app, "!"), "bundle_id": "dev.shop"},
+		exit := map[string]any{}
+		if q := b.builds[app]; q != nil && q.ownCheck {
+			exit = map[string]any{"pid": 70, "exit_signal": "SIGTERM", "killed_by": observe.OwnCheck, "own_check": "a file differs"}
+		}
+		return said(map[string]any{"ok": true, "state": "ready", "app_alive": !strings.HasSuffix(app, "!"), "app_exit": exit, "app": map[string]any{"receipt_sha256": "sum of " + strings.TrimSuffix(app, "!"), "bundle_id": "dev.shop"},
 			"device_type": map[string]any{"name": "iPhone 17", "points": []int{reviewtest.W, reviewtest.H}}}), 0, nil
 	case "run":
 		out, code := b.run(device, stdin)
@@ -155,6 +166,10 @@ func (b *box) run(device, script string) ([]byte, int) {
 	q := b.builds[b.on[device]]
 	if q == nil {
 		return nil, 1
+	}
+	if b.ownCheck > 0 {
+		b.ownCheck--
+		q = &buildOf{second: q.second, crashes: true, ownCheck: true}
 	}
 	mark := markText.FindStringSubmatch(script)[1]
 	stepped, short := placesAt.FindStringSubmatch(script)[1] != "null", untilAt.FindStringSubmatch(script)[1] != "null"
@@ -363,6 +378,15 @@ func TestACrashOnTheNewSide(t *testing.T) {
 	}
 }
 
+// Frostline's own check of its files can end a start. That says nothing about the build: it is no crash of the app.
+func TestAStartThatFrostlineEndedIsNoFinding(t *testing.T) {
+	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears")}, "New": {ownCheck: true}})
+	a, _, err := b.review(request())
+	if err == nil || !strings.Contains(err.Error(), "its own check of the files") {
+		t.Errorf("%v, %+v", err, a)
+	}
+}
+
 func TestStepsThatStop(t *testing.T) {
 	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears")}, "New": {second: shop(), fails: "“Your cart” is not on the screen"}})
 	a, _, err := b.review(request())
@@ -378,6 +402,19 @@ func TestStepsThatStop(t *testing.T) {
 func TestALostPhoneIsNoFinding(t *testing.T) {
 	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears")}, "New": {second: cart("Two pears")}})
 	b.loseRuns = 1
+	a, _, err := b.review(request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Differences) != 0 || a.Stopped != nil || a.Before.Plays+a.After.Plays != 4 {
+		t.Errorf("%+v", a)
+	}
+}
+
+// The check looks some seconds after a start, when the steps are being played: they are played again on a new phone.
+func TestAPhoneThatFrostlineEndedUnderAPlayIsNoFinding(t *testing.T) {
+	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears")}, "New": {second: cart("Two pears")}})
+	b.ownCheck = 1
 	a, _, err := b.review(request())
 	if err != nil {
 		t.Fatal(err)

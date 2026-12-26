@@ -49,7 +49,7 @@ WORDS, NEXT = ERR.PREP_STEP_WORDS["runtime-before"]
 class UpOnTheRunnerEndedRoute(unittest.TestCase):
     """the supervisor saw the runner end before the first UI: state ready, ui False, runner_error set"""
 
-    def finish(self, result: object) -> core.Fail:
+    def finish(self, result: object, **record: object) -> core.Fail:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "s1"
         (folder / "run").mkdir(parents=True)
         host = mock.Mock()
@@ -61,6 +61,7 @@ class UpOnTheRunnerEndedRoute(unittest.TestCase):
             "ui": False,
             "runner_error": "runner exited with status 1: RuntimeError('runtime-before failed') (x/result.json)",
             "reason_ui": "app exited before first UI: runner: runner exited with status 1",
+            **record,
         }
         host.own_app_run.return_value = folder / "app-run"
         carry = {
@@ -100,6 +101,27 @@ class UpOnTheRunnerEndedRoute(unittest.TestCase):
                 f = self.finish(result)
                 self.assertIn("app exited before first UI", f.message)
                 self.assertNotIn("step", f.extra)
+
+    def test_a_start_that_frostline_ended_itself_says_so(self) -> None:
+        # MEASURED 2026-12-25: `up` said only "app exited before first UI"; which check had stopped it stood in the run's app.stderr
+        why = "resource view generation differs from its build identity"
+        f = self.finish(
+            None,
+            runner_error=None,
+            app_exited_before_ui=1.0,
+            own_check=why,
+            reason_ui="app exited before first UI: Frostline ended it: its own check of the files a phone starts from failed: "
+            + why,
+            last_picture="/runs/s1/last-picture.png",  # it may come after the first picture
+        )
+        self.assertEqual(f.kind, "launch-failed")
+        self.assertIn(why, f.message)
+        self.assertEqual((f.extra["why"], f.extra["own_check"]), ("own-check", why))
+        self.assertEqual(f.extra["last_picture"], "/runs/s1/last-picture.png")
+        self.assertEqual(
+            (f.extra["next"], f.extra["or"]), ("frostline down", ["frostline doctor"])
+        )
+        self.assertIn("give the same command again", f.extra["hint"])
 
 
 class PrewarmPassesTheWordsOn(unittest.TestCase):

@@ -2,15 +2,18 @@ package hostfacts
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"syscall"
+	"time"
 
 	"frostline/adapters/ctrl"
 	"frostline/adapters/ctrlchan"
 	"frostline/domain/model"
+	"frostline/internal/sampler"
 )
 
 const (
@@ -47,6 +50,33 @@ func (e ControlEndpoint) Dial(ctx context.Context) (net.Conn, error) {
 		return nil, fmt.Errorf("connect device control: %w", err)
 	}
 	return conn, nil
+}
+
+// supervisorReachWait is how long SupervisorReached looks for a channel the core does not hold yet: the step that started the
+// supervisor returns it at its own end, which a loaded box can hold up. A channel that is there is seen at once.
+const supervisorReachWait = 2 * time.Second
+
+// SupervisorReached says whether this core holds the control channel of the supervisor a session record names. Without it nothing on
+// the device answers: no look, no tap, no live view. True in a process that keeps no channels, which cannot know, and for a call that
+// ended while it looked: a cut off look is no answer, and what the call writes next fails by itself.
+func SupervisorReached(ctx context.Context, record []byte) bool {
+	channels := ctrlchan.Core()
+	var rec struct {
+		PID int32  `json:"supervisor_pid"`
+		Ino uint64 `json:"supervisor_ino"`
+	}
+	if channels == nil {
+		return true
+	}
+	if json.Unmarshal(record, &rec) != nil || rec.PID <= 0 || rec.Ino == 0 {
+		return false
+	}
+	bounded, cancel := context.WithTimeout(ctx, supervisorReachWait)
+	defer cancel()
+	err := sampler.Until(bounded, sampler.Retry, 20*time.Millisecond, func(context.Context) (bool, error) {
+		return channels.Holds(ctrlchan.ID{PID: rec.PID, Ino: rec.Ino}), nil
+	})
+	return err == nil || ctx.Err() != nil
 }
 
 func openControlDirectory(ctx context.Context, root model.HostPath) (int, error) {
