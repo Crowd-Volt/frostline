@@ -161,6 +161,24 @@ class Restore(unittest.TestCase):
         self.assertLess(len(opened), 300, "one for each file, and the folders once")
         self.assertEqual(opened.count("icons"), 1)
 
+    def saved_icons(self) -> None:
+        folder = self.store / "home" / runner.ICON_GROUP / "Library/Caches"
+        folder.mkdir(parents=True)
+        (folder / "drawn.isdata").write_bytes(b"icon")
+        beside = folder.parents[2] / "systemgroup.com.apple.configurationprofiles"
+        beside.mkdir()
+        (beside / "f").write_bytes(b"its own")
+
+    def test_the_drawn_icons_of_the_last_start_do_not_come_back(self) -> None:
+        self.saved_icons()
+        out = self.restore()
+        self.assertEqual((out["restore"], out["files"]), ("restored", 4))
+        self.assertFalse((self.users / runner.ICON_GROUP).exists())
+        beside = self.users / runner.ICON_GROUP.parent
+        self.assertEqual(
+            os.listdir(beside), ["systemgroup.com.apple.configurationprofiles"]
+        )
+
     def test_a_link_inside_the_home_is_followed_within_it(self) -> None:
         group = self.users / "Containers/Shared/AppGroup/U1"
         group.mkdir(parents=True)

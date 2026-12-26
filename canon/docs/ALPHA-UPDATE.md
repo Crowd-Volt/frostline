@@ -1,11 +1,13 @@
 # Frostline update (for agents)
 
-Move to a fixed kit in one command, and roll back if it's worse.
+Move to the newest release in one command, and roll back if it's worse.
 
-**To move to the newest release**, run `frostline down --all` in each account that uses Frostline, then the install line again (`curl -fsSL https://frostline.sh | bash`). It downloads the newest release, checks it against the release key, and upgrades in place; `frostline update --rollback` goes back. An update while a device is still up is refused and names the device.
-`frostline update` on the box does not download a release itself: it takes a kit you name with `--from`.
+**To move to the newest release**, run `frostline down --all` in each account that uses Frostline, then `frostline update`. It says which version comes and how much it downloads, and asks once. Off a terminal (an agent, a script) it changes nothing without `--yes`: the kit is the whole machine's, so a person decides it. Then it checks the release against the release key that the kit you run carries, and upgrades in place; `frostline update --rollback` goes back. On the newest release already, it says so and changes nothing. An update while a device is still up is refused before the download and names the device.
+A kit that is no release (your own build) and one newer than the newest release stay as they are.
+Up to 0.3.0, `frostline update` asks for `--from`: run the install line again there (`curl -fsSL https://frostline.sh | bash`). It does the same.
 
 ```
+frostline update                                                 # asks once; --yes off a terminal
 frostline update --from ./frostline-kit.tar --sha256 HEX
 frostline update --from https://host/kit.tar --sha256 HEX       # --sha256 is REQUIRED for a URL
 frostline update --rollback
@@ -25,8 +27,9 @@ if your sudo does.
    run it as each account named, then update (or `--rollback`) again. An older target kit's installer may have no such check, so this one
    comes first.
    It refuses, too, when the disk has too little room: what every launch asks to find free (10 GB, or what the administrator set
-   on the core as `FROSTLINE_MIN_FREE_GB`), the kit, and a shared cache when none of this kit is there (3.3 GB), about 15 GB in
-   all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
+   on the core as `FROSTLINE_MIN_FREE_GB`), the kit, the build of a shared cache when none of this kit is there (5.6 GB; 3.3 of them stay), and the view of
+   iOS's resources that its first start builds (2.1 GB; not counted when a kit on the machine has the same files that make it),
+   about 19 GB in all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
    at the moment the update really starts; that kit itself stays, so `--rollback` still works. Else the refusal names both
    numbers, what can go, and the command that removes it. A rollback is never refused for room. Only the disk that holds the
    account's state folder is asked; a store or a kit folder on another disk is not. All of this comes before the service is held for the
@@ -58,8 +61,9 @@ The updater that runs is the one the active kit installed. An update that starts
 installer that broke off, and prints its own JSON line after the installer's last line. The room check, the flush and the self-test
 come with the new kit's installer and hold for that update too.
 
-`--rollback` swaps the active and previous kit, then re-runs setup. Like an update, it waits for the shared cache only
-with `--warm`. A second `--rollback` goes forward again.
+`--rollback` swaps the active and previous kit, then re-runs setup. A kit made from a clone never takes the previous place from a release: from the second clone on, the way back is still the release. Like an update, it waits for the shared cache only
+with `--warm`. A second `--rollback` goes forward again. After an update that was killed or lost the power before it switched,
+`--rollback` keeps the active kit, puts what is left of that update right, and says so.
 On versioned installs, the rollback target is `/opt/frostline-kits/prev`.
 
 `frostline update` itself lives outside the kit (`/usr/local/lib/frostline/frostline_update.py`, put there by the
@@ -74,12 +78,12 @@ last hour, and remove the rest. Views in the shared store go the same way once t
 is gone and the view it was made with stay until the new kit has made a cache of its own, which starts from it; then they go
 by themselves. `frostline gc` lists what is left.
 
-A shared cache (3.3 GB) is made or taken over only when the disk still holds what every launch asks to find free (10 GB); else
+A shared cache (3.3 GB; its build needs 5.6 GB) is made or taken over only when the disk still holds what every launch asks to find free (10 GB); else
 launches run without it, and `frostline doctor` says so and names the `frostline gc` command that makes the room. That one
 removes the caches no installed kit uses, then the previous kit's, then the oldest records of ended sessions.
 
 ## Rules
 
 - Kits never carry the runtime or Apple files. `--from` takes a kit tarball you downloaded (a release's `frostline-kit-*.tar`,
-  with `--sha256` from its `SHA256SUMS`) or built; `update` itself downloads nothing.
+  with `--sha256` from its `SHA256SUMS`) or built, for a machine without a network or a version you choose.
 - No recursive chmod/chown of kit or view trees; the sealed base layer is shared, never relinked by `update`.

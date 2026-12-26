@@ -1,5 +1,5 @@
 /* CoreMotion's sensors for third-party apps: accelerometer, gyro, magnetometer and device motion, embedded in
- * LinuxUIObserver.dylib (the launched app's process only).
+ * LinuxUIObserver.dylib (the app that was started) and in FrostlineHostedTree.dylib (there for the app under a UI test only).
  *
  * Ported from x86Sim (https://github.com/x86sim/x86sim), host/simmotion/simmotion.m at
  * 629d26c87fa292bdafedea2974c3fece9ad1e837, GPL-3.0-or-later; docs/protocols/MOTION.md there describes the behaviour.
@@ -25,6 +25,7 @@
 #include <os/lock.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include "fl_app_name.h"
 #include "fl_motion_sample.h"
 
 typedef struct { float x, y, z; } fl_f3;
@@ -442,9 +443,8 @@ static bool layout_ok(const char *cls, const char *sel, const char *want)
 
 __attribute__((constructor)) static void motion_sim_init(void)
 {
-	const char *bundle = getenv("LINUX_UI_OBSERVER_BUNDLE");
 	void *mm = raw_class("CMMotionManager");
-	if (!bundle || !*bundle || !strncmp(bundle, "com.apple.", 10)) {   /* third-party apps only: Apple's keep their own */
+	if (!fl_app_is_theirs()) {   /* third-party apps only: Apple's keep their own */
 		g_off = "apple-app";
 		return;
 	}

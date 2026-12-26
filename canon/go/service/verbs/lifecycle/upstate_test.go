@@ -177,6 +177,7 @@ func (w *stateWorld) up() *Up {
 		panic(err)
 	}
 	u.DecodeDown, u.DecodeTest, u.DecodeUp = service.SchemaDecoder(&cat, "down"), service.SchemaDecoder(&cat, "test"), service.SchemaDecoder(&cat, "up")
+	u.DecodeRelaunch = service.SchemaDecoder(&cat, "relaunch")
 	h := &Up{Sessions: sess, State: u}
 	h.Judge = func() service.Judge { return service.Judge{} }
 	return h
@@ -428,6 +429,66 @@ func TestUpStateReplaysOntoATakenDeviceFromAFreshLaunch(t *testing.T) {
 	}
 	if cut := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(cut, "launchApp") {
 		t.Fatalf("the launch was replayed:\n%s", cut)
+	}
+}
+
+// up --state does not change whose localhost the device has: one that is up with another is refused, as by a plain up; a paused copy with another is
+// not taken; and a session that makes way for a fresh launch hands its own on.
+func TestUpStateKeepsWhoseLocalhostTheDeviceHas(t *testing.T) {
+	parity := map[string]any{"source": "/x/Parity.app"}
+	for _, c := range []struct{ variant, word, refused string }{
+		{"lean", "", ""}, {"lean", `,"own_localhost":true`, "without a localhost of its own"}, {"lean", `,"machine_localhost":true`, ""},
+		{"lean+ownlocalhost", "", ""}, {"lean+ownlocalhost", `,"own_localhost":true`, ""},
+		{"lean+ownlocalhost", `,"machine_localhost":true`, "without this machine's localhost"},
+	} {
+		w := newStateWorld(t)
+		w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "variant": c.variant, "app": parity}))
+		w.screens["mia-1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		answer, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"`+c.word+`}`, nil)
+		if c.refused == "" && (reply.Err != nil || answer["session"] != "live") ||
+			c.refused != "" && (reply.Err == nil || reply.Err.Code != "busy" || !strings.Contains(reply.Err.Message, c.refused)) {
+			t.Errorf("%s, asked with %q: %+v %v", c.variant, c.word, reply.Err, answer)
+		}
+	}
+	for _, c := range []struct{ live, paused, via string }{
+		{"lean+ownlocalhost", "lean", "replay"}, {"lean", "lean+ownlocalhost", "replay"}, {"lean+ownlocalhost", "ownlocalhost", "copy"}, {"lean", "machinelocalhost", "copy"},
+	} {
+		w := newStateWorld(t)
+		w.put("mia-1", rec("live", map[string]any{"device": "mia-1", "variant": c.live, "app": parity}))
+		w.screens["mia-1"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		w.copyAt("mia-1-c1", "copy1", "success", 6, "", rampHash(false))
+		if doc := w.docs["mia-1-c1"]; doc != nil {
+			doc["variant"] = c.paused
+		}
+		if answer, reply := stateCall(t, w.up(), "mia-1", `{"state":"0123456789ab:success"}`, nil); reply.Err != nil || reachedOf(t, answer)["via"] != c.via {
+			t.Errorf("%s up, a copy of %s: %+v %v", c.live, c.paused, reply.Err, answer)
+		}
+	}
+	for _, c := range []struct{ variant, word, want string }{ // a word that somebody says now is theirs, and no device's
+		{"lean+ownlocalhost", "", "own, standing in"}, {"machinelocalhost", "", "machine, standing in"}, {"lean", "", ", standing in"},
+		{"lean+ownlocalhost", `,"machine_localhost":true`, "machine"},
+	} {
+		w := newStateWorld(t)
+		h := w.up()
+		w.put("mia-3", rec("taken", map[string]any{"device": "mia-3", "variant": c.variant, "stop_dir": "/state/devices/mia-3-c2", "app": parity}))
+		w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		h.State.Down = func(ctx context.Context, r *service.Request) (service.Reply, error) {
+			reply, err := w.stateDown(ctx, r)
+			w.put(string(r.Device), rec("taken", map[string]any{"state": "ended"}))
+			return reply, err
+		}
+		var upped []string
+		h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
+			said := localhostOf(&schema.UpArgs{OwnLocalhost: spec.OwnLocalhost, MachineLocalhost: spec.MachineLocalhost})
+			if spec.StandsIn {
+				said += ", standing in"
+			}
+			upped = append(upped, said)
+			w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3"}))
+		}}
+		if _, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"`+c.word+`}`, nil); reply.Err != nil || !slices.Equal(upped, []string{c.want}) {
+			t.Errorf("%s goes down for a fresh launch, asked with %q: %q %+v", c.variant, c.word, upped, reply.Err)
+		}
 	}
 }
 

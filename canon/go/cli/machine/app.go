@@ -124,7 +124,8 @@ func addReply(answer *codemode.Record) *codemode.Record {
 	}
 	if name := answer.Text("name"); name != "" {
 		quoted, _ := json.Marshal(name)
-		out.SetString("next", "d.up("+string(quoted)+")")
+		up := "d.up(" + string(quoted) + ")"
+		out.SetString("next", up+"  // on a device that is up, which keeps the build it runs: d.down(); "+up)
 	}
 	return out
 }

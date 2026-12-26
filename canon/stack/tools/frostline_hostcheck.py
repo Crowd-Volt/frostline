@@ -18,7 +18,10 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from frostline_config import Config
 
 
 # canon4.37.9 (setup 5): the memory floors of kit/install.sh (FLOOR_MEM_MIB, WARN_MEM_MIB there; tests/test_floors.py compares
@@ -80,6 +83,16 @@ CPU_FIX = ('this CPU cannot run Frostline: it lacks %s. Use an ARMv8.4-or-newer 
 # the kernel floors kit/install.sh raises (its `chk` lines; tests/test_floors.py compares them)
 KERNEL_FLOORS = {'fs.inotify.max_user_watches': 262144, 'fs.inotify.max_user_instances': 8192, 'vm.max_map_count': 1048576,
                  'kernel.pid_max': 4194304}
+
+
+def cpus_check() -> dict[str, Any]:
+    """the CPUs the phones may use: those that a limit leaves, on the container or on the phones' own group, when there is one"""
+    import frostline_cgroup
+    import frostline_config as FC
+    cpus, shown = frostline_cgroup.cpus_allowed(phones=FC._unit_cgroup_dir())
+    return _check('cpus', 'ok' if cpus >= 4 else 'warn' if shown >= 2 else 'fail',   # a limit makes it slow, not impossible
+                  f'{cpus:.4g} usable' + (f' (a CPU limit: {cpus:.4g} of the {shown} this machine shows)' if cpus < shown else ''),
+                  None if cpus >= 4 else 'works on 2-3, but launches are faster with 4 or more')
 
 
 def kernel_limits_check(root: str = '/proc/sys') -> dict[str, Any]:
@@ -321,6 +334,35 @@ def launch_namespace_check(cfg):
         return _check('launch namespace', 'fail', f"Landlock ABI {abi}: every device refuses, because ABI 6 (Linux 6.12) is what stops "
                       "a device from signalling, or reaching the abstract sockets of, processes outside it", kernel_upgrade(platform.release()))
     return _check('launch namespace', 'ok', f"the account's own namespace (no capability in a device tree). Landlock ABI {abi} scopes signals.")
+
+
+NFT = '/usr/sbin/nft'
+WALLS = {'local-wall.why': "this machine's local services (databases, dev servers, debug ports), though it asked for a localhost of its own",   # frostline_nsd.py LOCAL_WHY
+         'cloud-guard.why': "the addresses where a cloud answers with this machine's identity"}      # CLOUD_WHY
+
+
+def device_walls_check(cfg: 'Config', run: str = '/run/frostline-nsd') -> dict[str, Any] | None:
+    """Whether the namespace service keeps the devices from what is the machine's own (frostline_forward_lease.py LocalWall, CloudGuard), and
+    whose localhost this account's devices have."""
+    if not cfg.installed:
+        return None
+    import frostline_config as FC
+    if not os.access(NFT, os.X_OK):
+        return _check('device walls', 'warn', f'nftables is not installed: a device can reach {WALLS["cloud-guard.why"]}, and up --own-localhost starts nothing',
+                      'sudo apt install nftables, then start the devices again')
+    broken = {}
+    for name in WALLS:
+        try:
+            broken[name] = Path(run, name).read_text().strip()
+        except OSError:   # never written: nothing has failed
+            continue
+    broken = {name: why for name, why in broken.items() if why}
+    if broken:
+        return _check('device walls', 'warn', '; '.join(f'a device can reach {WALLS[name]}: {why[:300]}' for name, why in broken.items()),
+                      'journalctl -u frostline-nsd; put the reason right, then start the devices again')
+    whose = (f'your account gives every launch a localhost of its own ({FC.OWN_LOCALHOST_FILE})' if FC.account_own_localhost() else
+             "an app's localhost is this machine, as in Apple's simulator (frostline up --own-localhost shuts it for an app you do not trust)")
+    return _check('device walls', 'ok', "a device does not reach a cloud's metadata addresses; " + whose)
 
 
 TEAM_JSON = '/etc/frostline/team.json'
@@ -629,12 +671,7 @@ def run(cfg, read_session=None):
     ps = os.sysconf('SC_PAGE_SIZE')
     out.append(_check('page size', 'ok' if ps == 4096 else 'fail', '%d bytes' % ps,
                       None if ps == 4096 else 'boot a 4 KiB-page kernel (16K/64K kernels cannot run Darling arm64)'))
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except OSError:
-        cpus = os.cpu_count() or 1
-    out.append(_check('cpus', 'ok' if cpus >= 4 else 'warn' if cpus >= 2 else 'fail', '%d usable' % cpus,
-                      None if cpus >= 4 else 'works on 2-3, but launches are faster with 4 or more'))
+    out.append(cpus_check())
     try:
         mem = int(next(l for l in open('/proc/meminfo') if l.startswith('MemTotal')).split()[1]) / 1048576
     except (OSError, StopIteration, ValueError):
@@ -654,6 +691,10 @@ def run(cfg, read_session=None):
     out.append(_check('disk', 'ok' if free >= need_free else 'fail', '%.0f GB free in %s' % (free, state),
                       None if free >= need_free else GC.floor_check(free, need_free)[2] if ready else
                       f'free up space: df -h {state}   (setup needs about 30 GB at its peak)'))
+    try:
+        GC.pins(state)
+    except GC.PinsUnreadable as e:   # said here before the disk is full, as no clean-up removes anything meanwhile
+        out.append(_check('kept runs', 'warn', str(e), e.next))
     # tooling lane (audit row 12): free space against the floor launches refuse below (the check above is setup's need)
     try:
         floor = FC.min_free_gb(cfg) if cfg.installed else 50.0
@@ -711,9 +752,7 @@ def run(cfg, read_session=None):
         ok = False
     out.append(_check('systemd --user', 'ok' if ok else 'fail', 'reachable' if ok else 'not reachable for %s' % svc,
                       None if ok else 'sudo loginctl enable-linger %s' % svc))
-    namespace = launch_namespace_check(cfg)
-    if namespace:
-        out.append(namespace)
+    out += [check for check in (launch_namespace_check(cfg), device_walls_check(cfg)) if check]
     # canon4.35.1 (root: team box doctor FAILED "no gcc" on a fresh 4.34 install while launches worked): since canon4.15 the kit
     # carries the DNS-SD daemon prebuilt (prebuilt-dnssd, dnssd_reuse.py --kit-store) and launches use it with no compiler; gcc
     # is only the fallback when the kit template does not fit. The installer adds build-essential after the install.

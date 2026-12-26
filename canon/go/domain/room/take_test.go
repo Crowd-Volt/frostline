@@ -154,6 +154,33 @@ func TestTheWayOutOfAShareFullOfRecordings(t *testing.T) {
 	}
 }
 
+// A disk that is too full: how much is missing, and the step of whoever can take it. On a box of several accounts an admin does.
+func TestAFullDiskSaysHowMuchIsMissingAndWhoMakesTheRoom(t *testing.T) {
+	const gb = 1 << 30
+	limits := &Limits{Floor: Usage{Bytes: 10 * gb, Inodes: 50}, UID: Usage{Bytes: 20 * gb, Inodes: 99}, Box: Usage{Bytes: 20 * gb, Inodes: 99}}
+	use := &Use{Free: Usage{Bytes: 8 * gb, Inodes: 99}, Peak: Usage{Bytes: gb}, Incoming: Usage{Bytes: gb / 2, Inodes: 9}}
+	refused := Judge(use, limits, nil, ErrNoRoom)
+	// 11.5 GiB are 12.35 GB, so to 14 GB, and 5.4 GB more than the 8.6 that are free
+	const said = "the box is short of disk: 8.6 GB is free, this call and the others in progress need 1.6 GB and 10.7 GB must stay free after them, " +
+		"so 5.4 GB more has to be free"
+	const next = "frostline gc --free-to 14   (on the box itself: lists what can go and how much it frees; its last line is the command that deletes it)"
+	if refused == nil || refused.What != said || refused.Next != next || refused.Free != 8*gb || refused.Want != 11*gb+gb/2 || refused.Admin {
+		t.Fatalf("alone on the box: %+v", refused)
+	}
+	limits.Team = true
+	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.What != said || refused.Next != AdminDiskNext || refused.Want != 11*gb+gb/2 || !refused.Admin {
+		t.Fatalf("on a team box: %+v", refused)
+	}
+	use.Free = Usage{Bytes: 100 * gb, Inodes: 55}
+	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.Next != AdminDiskNext {
+		t.Fatalf("no inodes on a team box: %+v", refused)
+	}
+	limits.Team = false
+	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || strings.Contains(refused.Next, "admin") || refused.Want != 0 {
+		t.Fatalf("no inodes, alone: %+v", refused)
+	}
+}
+
 // What a call may write outside its folder stands against the volume's floor, and against no share.
 func TestTheCopyOutsideATakesFolderIsJudgedByTheFloorAlone(t *testing.T) {
 	const gb = 1 << 30

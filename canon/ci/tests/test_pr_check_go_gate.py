@@ -614,14 +614,14 @@ class Gate(unittest.TestCase):
             ran = self.gate({'FROSTLINE_GORU_TESTS': '0'}, mode)
             for module in self.G.LINT_MODULES:
                 folder = self.G.ROOT.parent / module
-                lines = [r for r in ran if r.endswith(f'@{folder}') or f'@{folder} ' in r]
+                lines = [r for r in ran if (r.endswith(f'@{folder}') or f'@{folder} ' in r) and not r.startswith('go ')]   # (the fuzz step's go commands)
                 self.assertEqual(len(lines), 2, (mode, module, ran))
                 self.assertIn(f'golangci-lint run -c {config} ', lines[0])   # nilaway after the lint
                 path = self.G.module_path(folder)
                 self.assertIn(f'/cache/nilaway -include-pkgs={path} -include-errors-in-files=/ ./... @{folder}', lines[1])
             goru = [r for r in ran if '/goru-worker' in r and ('golangci-lint' in r or 'nilaway' in r)]
             self.assertIn('--modules-download-mode=mod', goru[0])
-            self.assertTrue(all('-modfile=' in r for r in goru), goru)   # nilaway resolves goru as the lint does
+            self.assertTrue(all('-modfile=' in r and '-trimpath' in r for r in goru), goru)   # nilaway resolves goru as the lint does
             self.assertTrue(any(r.startswith('go mod edit -replace=github.com/caffeineduck/goru=/cache/goru-source-x ') for r in ran))
             self.assertEqual(any(r.endswith('golangci-lint run ./...') for r in ran), canon_go, mode)   # canon/go itself
             self.assertEqual(any(r.endswith(f'-include-pkgs=frostline -include-errors-in-files=/ ./... @{self.G.ROOT}') for r in ran),
@@ -697,18 +697,24 @@ class Gate(unittest.TestCase):
 
     def worker_step(self, env, answer=None, listed='', manager=True):
         """The jail lane alone -> (build.sh's environment or None, the step of the real worker's tests as (args, env) or None, what was said).
-        ANSWER: what its `go test -json` says, else every test passes. MANAGER: this user has a systemd of their own."""
-        seen = {}
+        ANSWER: what its `go test -json` says, else every test passes. MANAGER: this user has a systemd of their own, or what asking for it raises.
+        self.steps: 'manager', 'build' and 'tests', in the order they came; self.asked: the environment of the question."""
+        seen, self.steps, self.asked = {}, [], None
 
         def run(*args, env, capture=False, tee=False, events=None):
             if args[:2] == ('go', 'list'):
                 return listed
-            if args[0] == 'systemd-run' and not manager:
-                raise subprocess.CalledProcessError(1, args)
+            if args[0] == 'systemd-run':
+                self.steps.append('manager')
+                self.asked = env
+                if manager is not True:
+                    raise manager
             if 'goru-worker/build.sh' in str(args[1]):
+                self.steps.append('build')
                 seen['build'] = env
                 return self.built_worker(args)
             if events:
+                self.steps.append('tests')
                 worker = Path(env['FROSTLINE_TEST_GORU'])
                 seen['tests'] = list(map(str, args)), env, worker.read_bytes(), Path(f'{worker}.sha256').read_text().split()
                 seen['text'] = events(answer(args) if answer else self.all_pass(args))
@@ -733,6 +739,7 @@ class Gate(unittest.TestCase):
         self.assertEqual((worker, pin), (b'worker', [hashlib.sha256(b'worker').hexdigest()]))
         self.assertEqual(build['FROSTLINE_GORU_TEST_BINARY'], env['FROSTLINE_TEST_GORU_PROBE'])
         self.assertIn('-race', args)
+        self.assertIn('-count=1', env['GOFLAGS'].split())
         self.assertEqual({a for a in args if a.startswith('./')}, {'./' + p.removeprefix('frostline/') for p in tests})
         self.assertEqual(set(args[args.index('-run') + 1][2:-2].split('|')), {name for names in tests.values() for name in names})
         self.assertIn('skips: 0 of ', self.said)
@@ -753,8 +760,21 @@ class Gate(unittest.TestCase):
             self.assertEqual(len([a for a in args if a.startswith('./')]), len(self.G.worker_tests()), more)
 
     def test_a_machine_without_a_systemd_user_manager_is_told_so_before_anything_is_built(self):
-        with self.assertRaisesRegex(ValueError, 'need a systemd user manager, .* enable-linger'):
-            self.worker_step({'FROSTLINE_GORU_TESTS': '1'}, manager=False)
+        for why in (subprocess.CalledProcessError(1, 'systemd-run'), FileNotFoundError(2, 'No such file or directory', 'systemd-run')):
+            with self.assertRaisesRegex(ValueError, 'need a systemd user manager, .* enable-linger'):
+                self.worker_step({'FROSTLINE_GORU_TESTS': '1'}, manager=why)
+            self.assertEqual(self.steps, ['manager'], why)
+        self.worker_step({'FROSTLINE_GORU_TESTS': '1'})
+        self.assertEqual(self.steps, ['manager', 'build', 'tests'])
+
+    def test_the_question_for_a_user_manager_has_the_workers_own_default(self):
+        """a bare cron job has no XDG_RUNTIME_DIR, and the worker starts there all the same (userBus in codemode/run/worker_linux.go)"""
+        with mock.patch.dict(os.environ):
+            os.environ.pop('XDG_RUNTIME_DIR', None)
+            self.worker_step({'FROSTLINE_GORU_TESTS': '1'})
+            self.assertEqual(self.asked['XDG_RUNTIME_DIR'], f'/run/user/{os.getuid()}')
+        self.worker_step({'FROSTLINE_GORU_TESTS': '1', 'XDG_RUNTIME_DIR': '/run/mine'})
+        self.assertEqual(self.asked['XDG_RUNTIME_DIR'], '/run/mine')
 
     def test_one_of_them_that_skips_or_does_not_run_is_red_there(self):
         one = 'TestGoruContainedWorker'
@@ -1079,27 +1099,51 @@ class Gate(unittest.TestCase):
             ran = self.gate({'FROSTLINE_GO_PINS': value}, 'tests')
             self.assertEqual(any('go-pins.sh' in r for r in ran), runs, value)
 
-    def test_every_fuzz_target_runs_its_full_count_one_at_a_time_or_several(self):
-        for i, n in enumerate('ABCDE'):
-            (self.tmp / f'p{i}').mkdir()
-            (self.tmp / f'p{i}/a_test.go').write_text(f'package p\n\nfunc Fuzz{n}(f *testing.F) {{\n}}\n')
-        listing = ''.join(f'{self.tmp}/p{i}\tp/{i}\t\ta_test.go\n' for i in range(5))
-        for at_once in (1, 2, 8):
-            ran = []
+    def fuzz(self, listed, host='linux-arm64', **how):
+        """-> (the folders fuzz() lists, the targets it fuzzes as (folder, package, name, the rest)). LISTED(folder): the test files go names
+        there; None as a folder is canon/go."""
+        asked, ran = [], []
 
-            def run(*args, env, capture=False, tee=False):
-                if capture:
-                    return listing
-                ran.append(args)
-                return ''
-            run_mock = mock.MagicMock(side_effect=run)
-            with mock.patch.object(self.G, 'run', run_mock):
-                self.quiet(lambda: self.G.fuzz({}, 1234, at_once=at_once))
-            self.assertEqual(sorted((a[3], a[4], a[5], a[6]) for a in ran),
-                             [('-fuzz=^Fuzz%s$' % n, '-fuzztime=1234x', '-parallel=2', 'p/%d' % i)
-                              for i, n in enumerate('ABCDE')], at_once)
-        with mock.patch.object(self.G, 'run', mock.MagicMock(return_value='')), self.assertRaisesRegex(ValueError, 'no fuzz target found'):
-            self.G.fuzz({}, 1234)
+        def run(*args, env, capture=False, cwd=None):
+            if capture:
+                asked.append(cwd)
+                return ''.join(f'{f.parent}\t{f.parent.name}\t\t{f.name}\n' for f in listed(cwd or self.G.ROOT))
+            ran.append((cwd, args[-1], args[3], args[4:-1]))
+            return ''
+        with mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), mock.patch.object(self.G, 'host_name', return_value=host):
+            self.quiet(lambda: self.G.fuzz({}, 1234, **how))
+        return asked, ran
+
+    def test_every_fuzz_target_of_every_module_runs_its_full_count_one_at_a_time_or_several(self):
+        root, beside = self.tmp / 'canon/go', self.tmp / 'canon/beside'
+        for folder, names in ((root / 'p0', 'A'), (root / 'p1', 'BC'), (beside, 'D'), (self.tmp / 'canon/none', '')):
+            folder.mkdir(parents=True)
+            (folder / 'a_test.go').write_text('package p\n' + ''.join(f'\nfunc Fuzz{n}(f *testing.F) {{\n}}\n' for n in names))
+        how = ('-fuzztime=1234x', '-parallel=2')
+        with mock.patch.object(self.G, 'ROOT', root), mock.patch.object(self.G, 'LINT_MODULES', ('none', 'beside')):
+            for at_once in (1, 2, 8):
+                asked, ran = self.fuzz(lambda folder: sorted(folder.rglob('*_test.go')), at_once=at_once)
+                self.assertEqual(asked, [beside, None])   # a module without a target is not asked: goru-worker's needs modules it has no vendor/ for
+                self.assertEqual(sorted(ran, key=lambda r: r[2]), [(None, 'p0', '-fuzz=^FuzzA$', how), (None, 'p1', '-fuzz=^FuzzB$', how),
+                                                                   (None, 'p1', '-fuzz=^FuzzC$', how), (beside, 'beside', '-fuzz=^FuzzD$', how)], at_once)
+            self.assertEqual(self.fuzz(lambda folder: sorted(folder.rglob('*_test.go')), 'darwin-arm64')[0], [None])   # the resident worker compiles on Linux only
+            for silent in (root, beside):
+                with self.assertRaisesRegex(ValueError, f'^no fuzz target found in {re.escape(str(silent))}: '):
+                    self.fuzz(lambda folder, silent=silent: [] if folder == silent else sorted(folder.rglob('*_test.go')))
+
+    def test_every_fuzz_target_in_the_tree_is_fuzzed(self):
+        """the resident worker's, in a module of its own, never was until 2026-12-23: the step listed canon/go alone"""
+        repo = self.G.ROOT.parents[1]
+        files = subprocess.run(['git', 'ls-files', '--', '*_test.go'], cwd=repo, capture_output=True, text=True)
+        if files.returncode:
+            self.skipTest('not a git checkout: ' + files.stderr.strip())
+        tests = [repo / p for p in files.stdout.splitlines() if '/vendor/' not in p and (repo / p).is_file()]
+        written = {(f.parent, name) for f in tests for name in re.findall(r'^[ \t]*func\s+(Fuzz(?![a-z])\w*)\s*\(', f.read_text(), re.M)}
+        self.assertIn((repo / 'canon/stack/tools/resident-worker', 'FuzzRidLogInterleavings'), written)
+        module = {folder: next(p for p in (folder, *folder.parents) if (p / 'go.mod').is_file()) for folder in {f.parent for f in tests}}
+        _, ran = self.fuzz(lambda folder: [f for f in tests if module[f.parent] == folder])
+        names = [name.removeprefix('-fuzz=^').removesuffix('$') for _, _, name, _ in ran]
+        self.assertEqual(sorted(names), sorted(name for _, name in written))
 
     def test_the_fuzz_targets_are_read_from_the_source_and_the_race_run_is_red_for_one_that_is_not_seen(self):
         """until 2026-12-23 `go test -list` built all 139 test binaries for these names, 32 to 34 s"""
@@ -1196,6 +1240,41 @@ class RaceSelection(unittest.TestCase):
     def test_no_selection_or_a_folder_that_is_no_package_means_all(self):
         self.assertIsNone(self.chosen(''))
         self.assertIsNone(self.chosen('a gone'))
+
+
+class OneBuildForAllCheckouts(unittest.TestCase):
+    """The same commit in two folders is compiled once. Without -trimpath Go puts the folder into the key of every package (MEASURED 2026-12-23: the
+    second folder cost 123 CPU s and 492 MB, with it 1 s and 1 MB), and a machine with 80 worktrees kept 5 GB more an hour."""
+
+    def test_the_gates_environment_gives_two_folders_one_build(self):
+        gate = load('frostline_go_check_one_build', GATE)
+        kept = []
+        with tempfile.TemporaryDirectory(prefix='one-build-') as scratch:
+            env = dict(gate.go_env(gate.toolchain(gate.cache_dir(os.environ))), GOCACHE=f'{scratch}/cache')
+            for name in ('one', 'two'):
+                folder = Path(scratch, name)
+                (folder / 'low').mkdir(parents=True)
+                (folder / 'go.mod').write_text('module frostline\n\ngo 1.25\n')
+                (folder / 'low/low.go').write_text('package low\n\nfunc Low() int { return 1 }\n')
+                (folder / 'top.go').write_text('package top\n\nimport "frostline/low"\n\nfunc Top() int { return low.Low() }\n')
+                done = subprocess.run(['go', 'list', '-export', '-f', '{{.Export}}', './...'], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=300)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                kept.append(done.stdout.split())
+                for file in kept[-1]:
+                    self.assertNotIn(str(folder).encode(), Path(file).read_bytes())
+        self.assertEqual((len(kept[0]), kept[0]), (2, kept[1]))
+
+    def test_no_test_is_answered_from_gos_cache(self):
+        """with one build for all folders the test program is the same in each, so Go would say `ok (cached)` for a tree or a jail nobody tried"""
+        gate = load('frostline_go_check_no_cached_answer', GATE)
+        self.assertLess({'-trimpath', '-count=1'}, set(gate.go_env(Path('/go/bin'))['GOFLAGS'].split()))
+        script = (CI.parent / 'stack/tools/goru-worker/build.sh').read_text()
+        runs = [line.split() for line in script.splitlines() if re.search(r'\bgo test\b', line) and not line.lstrip().startswith('#')]
+        self.assertEqual(len(runs), 2)
+        for line in runs:
+            self.assertIn('-trimpath', line)
+            self.assertTrue('-count=1' in line or '-c' in line, line)
 
 
 class Planted(unittest.TestCase):

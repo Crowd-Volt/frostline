@@ -59,12 +59,14 @@ cp -- go.mod go.sum ./*.go "$scratch/"
     go mod edit -replace 'github.com/caffeineduck/goru=./goru'
     go mod vendor
     if [[ ${FROSTLINE_GORU_TEST:-0} == 1 ]]; then
-        # Containment applies to every thread only without cgo, as in the kit build.
-        CGO_ENABLED=0 go test -mod=vendor .
+        # Containment applies to every thread only without cgo, as in the kit build. -trimpath: this folder is a new one each time, and without
+        # it Go compiled all of it again, and kept it. -count=1: so the test program is the same each time, and Go would answer from its
+        # cache; what the suite proves is about this machine and its kernel now.
+        CGO_ENABLED=0 go test -mod=vendor -trimpath -count=1 .
     fi
     if [[ -n $test_binary ]]; then
         # The escape suite's probe child (tests/test_goru_containment.py EscapeSuite) runs the same containment code.
-        CGO_ENABLED=0 go test -mod=vendor -c -o "$test_binary" .
+        CGO_ENABLED=0 go test -mod=vendor -trimpath -c -o "$test_binary" .
     fi
     CGO_ENABLED=0 go build -mod=vendor -buildvcs=false -trimpath -ldflags=-buildid= -o "$output" .
 )

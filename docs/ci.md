@@ -16,7 +16,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 ## The smallest workflow
 
 You already have an arm64 simulator build of your app (`MyApp.app`) and Maestro flows in your repository. No build yet?
-[GitHub's Mac makes one](#no-build-yet-and-no-mac). To try this workflow before that, each release has `frostline-sample-paritylab-canon<build>.tar.gz` (for 0.2.0, `frostline-sample-paritylab-canon4.38.48.tar.gz`), a sample app with its flow.
+[GitHub's Mac makes one](#no-build-yet-and-no-mac). To try this workflow before that, each release has `frostline-sample-paritylab-canon<build>.tar.gz` (for 0.3.0, `frostline-sample-paritylab-canon4.38.49.tar.gz`), a sample app with its flow.
 
 ```yaml
 # .github/workflows/ios.yml
@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@v0.2.0     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.3.0     # pin the commit SHA of the release you reviewed
         with:
           app: build/MyApp.app                # an arm64 simulator build
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
@@ -106,7 +106,7 @@ Mac job runs only when native code changes.
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
-      - uses: crowd-volt/frostline@v0.2.0     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.3.0     # pin the commit SHA of the release you reviewed
         with:
           rn-shell: shell/MyApp.app           # Release, arm64 simulator, from a macOS job
           rn-project: .
@@ -178,7 +178,7 @@ runner for your repository, and set `install: false`:
     runs-on: [self-hosted, linux, ARM64]
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@v0.2.0
+      - uses: crowd-volt/frostline@v0.3.0
         with:
           install: false
           app: build/MyApp.app

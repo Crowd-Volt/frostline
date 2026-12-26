@@ -539,6 +539,27 @@ static inline void st_mask(st_tap *t, uint32_t mask) {
     me->mask = mask;
     st_node *m = st_byid(t, mask); if (m) { m->parent = me->id; m->pending_drop = 0; }
 }
+/* the hash a group's bytes are remembered by (st_node.group) */
+static inline uint64_t st_group_hash(unsigned bit, const void *p, size_t n) { return st_fnv(ST_FNV0 ^ bit, p, n) | 1; }
+/* PROPS for those groups of t->gset whose bytes changed. A group described with its default bytes counts as the default
+ * (hash 0): sent only when it was not before. Also for a node whose turn in the walk is over (t->cur 0): the message takes
+ * operations until st_commit_end, and the last word about a group counts */
+static inline void st_send_groups(st_tap *t, st_node *n) {
+    uint32_t mask = 0; uint64_t h[ST_GROUPS];
+    for (unsigned b = 0; b < ST_GROUPS; b++) {
+        h[b] = 0;
+        if (!(t->gset >> b & 1)) continue;
+        if (!(t->dflt_ok >> b & 1)) { st_default_group(b, &t->dflt[b]); t->dflt_ok |= 1u << b; }
+        int dflt = t->dflt[b].n && t->dflt[b].n == t->gbuf[b].n && !memcmp(t->dflt[b].p, t->gbuf[b].p, t->gbuf[b].n);
+        h[b] = dflt ? 0 : st_group_hash(b, t->gbuf[b].p, t->gbuf[b].n);
+        if (h[b] != n->group[b]) mask |= 1u << b;
+    }
+    if (mask) {
+        st_op_begin(t, ST_OP_PROPS); st_vu(&t->ops, n->id); st_vu(&t->ops, mask);
+        for (unsigned b = 0; b < ST_GROUPS; b++) if (mask >> b & 1) st_raw(&t->ops, t->gbuf[b].p, t->gbuf[b].n);
+    }
+    for (unsigned b = 0; b < ST_GROUPS; b++) if (t->gset >> b & 1) n->group[b] = h[b];
+}
 /* ends the current node: PROPS for every group whose bytes changed (a group described as its default value is sent only
  * when it was sent before), ANIM/UNANIM for changed animations. described_anims: the reader described the node's animations
  * (0 keeps them as they were, for a skipped node). */
@@ -549,21 +570,7 @@ static inline void st_node_end(st_tap *t, int described_anims) {
         /* a group not described is at its default: when it was sent before, its default bytes are sent now */
         for (unsigned b = 0; b < ST_GROUPS; b++)
             if (!(t->gset >> b & 1) && n->group[b] && st_default_group(b, &t->gbuf[b])) t->gset |= 1u << b;
-        /* a group described with its default bytes counts as the default (hash 0): sent only when it was not before */
-        uint32_t mask = 0; uint64_t h[ST_GROUPS];
-        for (unsigned b = 0; b < ST_GROUPS; b++) {
-            h[b] = 0;
-            if (!(t->gset >> b & 1)) continue;
-            if (!(t->dflt_ok >> b & 1)) { st_default_group(b, &t->dflt[b]); t->dflt_ok |= 1u << b; }
-            int dflt = t->dflt[b].n && t->dflt[b].n == t->gbuf[b].n && !memcmp(t->dflt[b].p, t->gbuf[b].p, t->gbuf[b].n);
-            h[b] = dflt ? 0 : st_fnv(ST_FNV0 ^ b, t->gbuf[b].p, t->gbuf[b].n) | 1;
-            if (h[b] != n->group[b]) mask |= 1u << b;
-        }
-        if (mask) {
-            st_op_begin(t, ST_OP_PROPS); st_vu(&t->ops, n->id); st_vu(&t->ops, mask);
-            for (unsigned b = 0; b < ST_GROUPS; b++) if (mask >> b & 1) st_raw(&t->ops, t->gbuf[b].p, t->gbuf[b].n);
-        }
-        for (unsigned b = 0; b < ST_GROUPS; b++) if (t->gset >> b & 1) n->group[b] = h[b];
+        st_send_groups(t, n);
     }
     if (described_anims) {
         for (unsigned i = 0; i < n->nanim; i++) {   /* removed keys */

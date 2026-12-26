@@ -91,8 +91,13 @@ class LoaderOptIn(unittest.TestCase):
     def test_the_descriptor_says_who_brings_the_library_cache(self):
         rd = S.RD
         self.assertIsNone(rd.own_cache(F.doc(F.DEFAULT_KEY)))   # 26.5: files, and a cache Frostline may build from them
-        self.assertEqual(rd.own_cache(F.doc('ios-27.2-24B8117')), {'directory': 'System/Library/Caches/com.apple.dyld',
-                                                                   'stem': 'dyld_sim_shared_cache_arm64', 'uuid': 'c54ad6fa9ff23edb9c8a53a82682d342'})
+        cache = rd.own_cache(F.doc('ios-27.2-24B8117'))
+        self.assertEqual({k: v for k, v in cache.items() if k != 'images'}, {
+            'directory': 'System/Library/Caches/com.apple.dyld', 'stem': 'dyld_sim_shared_cache_arm64', 'uuid': 'c54ad6fa9ff23edb9c8a53a82682d342'})
+        self.assertEqual(rd.own_caches(), {'24B8117': cache})   # the default runtime is not in the table
+        # every framework DisplayHost opens by its identity has a row (run.py, PROVIDER_PINNED_FRAMEWORKS)
+        self.assertEqual(sorted(i.rsplit('/', 1)[1] for i in cache['images']), [
+            'BackBoardServices', 'BaseBoard', 'BoardServices', 'FrontBoardServices', 'QuartzCore', 'UIKitCore', 'UIKitServices'])
         own = F.with_own_cache(F.fake(status='opt-in'))
         self.assertEqual(rd.validate_descriptor(own), [])
         self.assertEqual(rd.layer_path(own), F.FAKE_SETUP_KEY + '.simruntime/Contents/Resources')
@@ -106,12 +111,15 @@ class LoaderOptIn(unittest.TestCase):
             self.assertEqual(wrong(lambda c, cap, u=uuid: c.update(uuid=u)), ['dyld_cache.uuid'], uuid)
         self.assertEqual(wrong(lambda c, cap: c.pop('uuid')), ['dyld_cache.uuid'])
         self.assertEqual(wrong(lambda c, cap: c.pop('cache_stem')), ['dyld_cache.cache_stem'])
+        for images in (None, {}, {'UIKitCore': 'c' * 32}, {'/x': 'c' * 31}, ['/x']):
+            self.assertEqual(wrong(lambda c, cap, i=images: c.update(images=i)), ['dyld_cache.images'], images)
         # the measured fact and the launch rule never say two things
         self.assertEqual(wrong(lambda c, cap: cap.update(value=False)), ['dyld_cache.mode'])
-        self.assertEqual(wrong(lambda c, cap: (c.update(mode='optional'), c.pop('uuid'))), ['dyld_cache.mode'])
+        self.assertEqual(wrong(lambda c, cap: (c.update(mode='optional'), c.pop('uuid'), c.pop('images'))), ['dyld_cache.mode'])
         plain = F.fake()
         self.assertEqual(wrong(lambda c, cap: cap.update(value=True), plain), ['dyld_cache.mode'])
         self.assertEqual(wrong(lambda c, cap: c.update(uuid='c' * 32), plain), ['dyld_cache.uuid'])
+        self.assertEqual(wrong(lambda c, cap: c.update(images={'/x': 'c' * 32}), plain), ['dyld_cache.images'])
 
     def test_status_looks_where_the_runtime_lies(self):
         runtime = 'ios-27.2-24B8117-arm64'

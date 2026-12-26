@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
 
@@ -70,6 +71,33 @@ class Config:
 def personal_state() -> str:
     """the account's own state folder: the one the installer makes and the core is started with"""
     return os.path.expanduser('~/.local/state/frostline')
+
+
+# Whether a device has a localhost of its own when neither its launch nor its account says so: no, as in Apple's simulator, where an app's
+# localhost is the developer's machine. The only line to change for another default (then harness/dev-launch-support.sh, whose device asks a
+# server of this machine, gives its launches the token machinelocalhost).
+OWN_LOCALHOST = False
+OWN_LOCALHOST_FILE = '~/.config/frostline/own-localhost'   # it is there: every launch of the account has one
+
+
+def account_own_localhost() -> bool:
+    """whether the account asks for it for all its launches; a file that cannot be looked for counts as there"""
+    try:
+        os.lstat(os.path.expanduser(OWN_LOCALHOST_FILE))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def own_localhost(tokens: Iterable[str]) -> bool:
+    """whether the device of a launch with these variant tokens gets a localhost of its own (frostline_forward_lease.LocalWall): `up
+    --own-localhost`, `up --machine-localhost`, then the account, then the default"""
+    words = set(tokens)
+    if words & {'ownlocalhost', 'machinelocalhost'}:
+        return 'ownlocalhost' in words
+    return OWN_LOCALHOST or account_own_localhost()
 
 
 def resolve(export=True):

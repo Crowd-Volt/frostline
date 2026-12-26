@@ -5,8 +5,10 @@
 only, runs on any machine with Python 3, and never needs a device.
 
 ```
-diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--title T] [--pr-url URL] [--run-url URL]
+diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--title T] [--pr-url URL] [--run-url URL] [--repo-url URL]
 ```
+
+For one app on several devices, give `--base` and `--head` once for each device: the first `--base` belongs to the first `--head`.
 
 `OUT` gets `index.html` (one page, no script, nothing from the network), `assets/` (its pictures), `diff.json` and `summary.md`.
 
@@ -16,10 +18,11 @@ A state is one screen of the app: its accessibility tree, its picture, its name 
 named it) and the inputs that reached it. Its **key** is the first 16 hex digits of the SHA-256 of its *normalised* tree
 (`states.py`):
 
-- **Left out:** the status bar (rows whose centre is above 59 pt), the radio and battery rows, and a list's scroll
-  indicator (`Vertical scroll bar, 2 pages`: in the tree for a second or two after any scroll). The system keyboard's
-  keys become one row, `keyboard "shown"`: whether a keyboard is up counts, but its keys vary by machine (one runner shows
-  a Dictate key, another does not).
+- **Left out:** the status bar, the radio and battery rows, and a list's scroll indicator (`Vertical scroll bar, 2 pages`: in
+  the tree for a second or two after any scroll). The status bar is the rows whose centre is above 59 pt on an upright phone
+  and above 29 pt on an iPad, upright or on its side. A phone on its side shows none. The tree's own `w` and `h` say which
+  it is. The system keyboard's keys become one row, `keyboard "shown"`: whether a keyboard is up counts, but its keys vary by
+  machine (one runner shows a Dictate key, another does not).
 - **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
   timestamps, relative times (`5 min ago`, `yesterday`, and a feed's `22s`, `3m`, `1h` or `now` when it is the whole
   label or a whole piece between dots), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
@@ -65,7 +68,7 @@ States pair up, in this order:
 | class | when |
 |---|---|
 | `unchanged` | a pair with one key |
-| `changed` | a pair with two keys: the page shows both pictures and the diff of the normalised trees |
+| `changed` | a pair with two keys: the page says in words what became of its texts, and shows both pictures and the diff of the normalised trees |
 | `added` | only the head has it |
 | `removed` | only the base has it, and the head's flow no longer declares it |
 | `not-reached` | the base has it, the head's flow declares it, and the head's run broke first |
@@ -86,6 +89,12 @@ state's `not_counted`: `{"rows": 2, "kinds": ["an age", "a time"], "texts": [{"b
 A row that also moved or changed otherwise is in the tree diff, with its token, and not in this line.
 
 ## `diff.json` (`frostline.preview-diff/1`)
+
+`normalise.status_bar_pt` is a list when the screens do not all have the same one (an app that turns on its side, or two devices).
+
+With several devices (`--base` and `--head` given once for each) `sentence` and `verdict` are for all of them, `summary` is their sum,
+and there is one more field, `devices`: `[{"name": "iPhone 17", "verdict", "sentence", "summary", "base", "head"}, …]`. Each entry of
+`states` and `broken` then has a `device`, one of these names. `base` and `head` at the top are the first device's.
 
 ```json
 {"format": "frostline.preview-diff/1", "verdict": "changed", "sentence": "Changes 1 screen. 2 unchanged.",
