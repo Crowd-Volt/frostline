@@ -162,7 +162,8 @@ func (c *Caller) markUsed(device, caller string) *Failure {
 }
 
 // CallShare is the account's call share as this call sees it (limit "calls"): how many calls the account may hold at once and how
-// many it holds, this one among them. False for a call the server did not make (tests) and for root, whom no share holds.
+// many it holds, this one among them unless it takes no place of the share (doctor, device list). False for a call the server did
+// not make (tests) and for root, whom no share holds.
 func (c *Caller) CallShare() (Limit, bool) {
 	if c.share == nil || c.Principal.UID == 0 {
 		return Limit{}, false

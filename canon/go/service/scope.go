@@ -44,7 +44,7 @@ func callShareRefusal(limit int, store, diag bool, waited time.Duration) *Failur
 		return limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline store calls open%s; retry when one ends", limit, after),
 			Limit{Name: "store-calls", Scope: "account", Value: limit, Used: limit, WaitedMS: waitedMS}, whenOneEnds(), "")
 	case diag:
-		return limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline doctor and ps calls open%s; retry when one ends", limit, after),
+		return limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline doctor and device list calls open%s; retry when one ends", limit, after),
 			Limit{Name: "diagnostic-calls", Scope: "account", Value: limit, Used: limit, WaitedMS: waitedMS}, whenOneEnds(), "")
 	}
 	raise := fmt.Sprintf("each device you have up adds 2 calls, from %d up to %d", MaxPerUID, MaxCallShare)

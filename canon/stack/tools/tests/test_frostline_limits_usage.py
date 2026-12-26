@@ -350,6 +350,9 @@ class Limits(Extension):
         text = self.run_ext("frostline_limits.py").stdout
         self.assertIn("8 devices on this box (FROSTLINE_MAX_DEVICES)", text)
         self.assertIn("10 calls at once for your account", text)
+        self.assertRegex(
+            text, r"(?m)^calls .* 2 open$"
+        )  # the list takes no place of the calls it counts
         self.assertIn("ALPHA-KNOWN-ISSUES.md", text)
 
     def test_a_core_without_limits_says_so(self) -> None:

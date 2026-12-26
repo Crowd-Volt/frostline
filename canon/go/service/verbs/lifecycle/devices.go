@@ -131,10 +131,16 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the private devices could not be read: "+err.Error())
 	}
 	if calls, ok := c.CallShare(); ok { // the core's own limits; the box's device cap is Python's (status config.resources)
-		res["limits"] = []service.Limit{calls}
+		res["limits"] = []listedLimit{{calls, calls.Used}}
 	}
 	h.statusFields(c, all, res)
 	return h.reply(c, "device list", started, res, func(status.Marks) []string { return deviceLines(res) })
+}
+
+// listedLimit is a limit as `device list` shows it: `used` stands there at 0 too. The list takes no place of the calls it counts.
+type listedLimit struct {
+	service.Limit
+	Used int `json:"used"`
 }
 
 // accountDevicesUp is how many devices the account has up, whoever started them: `live` by the same rule, over every record.

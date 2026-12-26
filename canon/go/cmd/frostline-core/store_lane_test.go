@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,5 +126,51 @@ func TestDoctorIsNotRefusedWhileTheAccountHoldsItsCallShare(t *testing.T) {
 	}
 	if r := roundTrip(t, b.sock, call("doctor", "sleep-more", `{}`, nil)); r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
 		t.Fatalf("doctor %d was not refused: %+v", service.MaxDiagCalls+1, r)
+	}
+}
+
+// `device list` is what a person runs to see who holds the machine, and what a page asks again and again: it is answered while viewers hold
+// the account's whole share, beside every process query of its running calls and a crowd of `doctor`s. Once its own lane is full it is
+// refused at once, with the reason, not after the wait for a place.
+func TestDeviceListIsAnsweredWhileTheAccountHoldsItsCallShare(t *testing.T) {
+	t.Parallel()
+	uid, _ := me(t)
+	if uid == 0 {
+		t.Skip("root is exempt from the per-account call limit")
+	}
+	release := make(chan struct{})
+	defer close(release)
+	held := heldUntil(release, nil)
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"look": held, "_ps": held, "doctor": held,
+		"device list": func(context.Context, *service.Request) (service.Reply, error) { return service.Reply{}, nil }})
+	hold := func(verb string, from, to int) {
+		for i := range to - from {
+			w := dial(t, b.sock)
+			must(t, w.Send(call(verb, "d"+strconv.Itoa(from+i), `{}`, nil)))
+			if frame, ok := firstFrame(t, w).(wire.Accepted); !ok {
+				t.Fatalf("%s %d not accepted: %+v", verb, from+i+1, frame)
+			}
+		}
+	}
+	list := func() (*wire.Error, time.Duration) {
+		began := time.Now()
+		r := roundTrip(t, b.sock, call("device list", "", `{}`, nil))
+		if r.exit == nil {
+			t.Fatalf("no answer: %+v", r)
+		}
+		return r.exit.Error, time.Since(began)
+	}
+	hold("look", 0, service.MaxPerUID)
+	hold("_ps", 0, service.MaxStoreConns)
+	hold("doctor", 0, service.MaxDiagCalls-1)
+	for range 5 {
+		if refused, took := list(); refused != nil || took > service.ShareWait/2 {
+			t.Fatalf("device list after %s: %+v", took, refused)
+		}
+	}
+	hold("doctor", service.MaxDiagCalls-1, service.MaxDiagCalls)
+	refused, took := list()
+	if refused == nil || refused.Code != wire.CodeBusy || !strings.Contains(refused.Message, "doctor and device list calls open") || took > service.ShareWait/2 {
+		t.Fatalf("device list with its lane full, after %s: %+v", took, refused)
 	}
 }

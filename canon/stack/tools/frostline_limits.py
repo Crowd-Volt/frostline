@@ -194,7 +194,7 @@ def lines(rows: list[dict[str, Any]]) -> list[str]:
     used = {
         "devices": "{} up",
         "memory": "{} up",
-        "calls": "{} open, this one among them",
+        "calls": "{} open",
     }
     out = []
     for r in rows:

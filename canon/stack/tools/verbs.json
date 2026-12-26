@@ -9939,7 +9939,7 @@
     "serve_scope": ["drive"],
     "serve_pinned": {"refuse": true}
    },
-   "authz": {"reads": ["open", "resolved"]},
+   "authz": {"reads": ["open", "resolved"], "diagnostic": true},
    "kit": [
     "frostline.py",
     "frostline_commands/host.py",
