@@ -77,6 +77,8 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
 - Visible functions (`[[visible]]`, function tables, linked functions) are answered as functions of type Visible with no
   translation; a pipeline that needs a visible function table or a device pointer read from a buffer (RealityKit's
   `vsRealityPbr`) is not translated yet.
+- Function graphs come as an `MTLStitchedLibraryDescriptor` or, from MetalPerformanceShaders, as a text (`newLibraryWithDAG:functions:error:`,
+  `fl_dag.h`). The text's form is what iOS 26.5 sends; anything else in it is refused with its place.
 - `newLibraryWithSource:` (runtime MSL compilation) needs the flmslc host service (`msl/`): with
   `FROSTLINE_INDIUM_MSL_CACHE` set, MapLibre's maps and Rive's runtime shaders draw; without it the call fails.
   The service is started by hand on the lab; the ship form (run.py starts it with the variant) is not written yet.
