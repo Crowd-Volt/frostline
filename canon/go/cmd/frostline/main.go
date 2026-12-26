@@ -452,6 +452,11 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		carried = new(bytes.Buffer)
 		streams.Stdout = carried
 	}
+	var named *bytes.Buffer // `logs --js`: the box's reply, with the project's own lines put into its errors
+	if string(parsed.Args["js"]) == "true" && verb == "logs" && parsed.JSON && !dispatchOnly {
+		named = new(bytes.Buffer)
+		streams.Stdout = named
+	}
 	if callerio.StreamsInput(catalog, verb, args) {
 		streams.Stdin = app.stdin
 	}
@@ -525,6 +530,9 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 			return ended.Exit
 		}
 		return writeFailure(app.stderr, err)
+	}
+	if named != nil {
+		_, _ = app.stdout.Write(app.nameLines(ctx, named.Bytes(), device))
 	}
 	if carried != nil {
 		return app.writeNetStatus(carried.Bytes(), reply.Code, parsed.JSON, app.remoteContext, device)

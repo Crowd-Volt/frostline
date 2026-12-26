@@ -136,23 +136,13 @@ def set_device(name):
 
 
 def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False) -> 'ERR.Step':
-    """the way on for an `up` whose own place SESSION has. Whoever started what is there may still need it, so no command here ends it; and none
+    """the way on for an `up` of a device that SESSION has. Whoever started what is there may still need it, so no command here ends it; and none
     starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for"""
-    if not DEVICE:
-        return _solo_next()
     if (session or {}).get('state') == 'stopping':
         return ERR.Step('wait', '--for', 'device-gone', '--timeout', 120, hint='it is going down: type the same line again when it is gone')
     if same_app:
         return ERR.Step('look', hint=f'this app is up on {DEVICE} already: go on with it there. For one more, give the up another --device name')
     return ERR.Step('status', hint=f'{DEVICE} is in use: give the up another --device name, or take this one down if you started it, then type the same line again')
-
-
-def _solo_next() -> 'ERR.Step':
-    """the account's solo session holds the whole host, so no device can start beside it"""
-    return ERR.Step(*(('--solo',) if DEVICE else ()), 'status', hint='the session without a name takes the whole machine: end it if you started it, '
-                    'or wait until it ends; then type the same line again')
-
-
 def _device_from_argv():
     d = os.environ.get('FROSTLINE_DEVICE') or None
     argv = sys.argv
@@ -944,7 +934,10 @@ class ReadyWatch:
     someone answers the alert. `up` then waited out EARLY_S (MEASURED on a lab box, NetNewsWire: 10.4 s on 4.37.4, 18.8 s on
     4.37.5, ready_by settled). The alert on screen IS the app's first state: ready ALERT_S after the alert was shown, once
     there is a first UI (ready_by "system-alert", the title in ready_reason). FROSTLINE_READY_ALERT_S=0: off. 12-18: add's warm-up
-    (id add-warm-) of a held app with no embedded script (a dev client) is ready at its quiet first UI, or CAP_S after it."""
+    (id add-warm-) of a held app with no embedded script (a dev client) is ready at its quiet first UI, or CAP_S after it.
+    12-24: an app that shows a JavaScript error of its own will not mount the content that ui-ready waits for (MEASURED, a
+    project whose first import throws: its red page stood at 8 s, `up` waited until 85 s and called it ready without a word). Ready
+    once the error is in the app's console log and its text on the screen (ready_by "js-error", the error in ready_reason)."""
     try:   # lab 3 v166: a caller's value now crosses sudo; one that is not a number keeps the default
         ALERT_S = float(os.environ.get('FROSTLINE_READY_ALERT_S', '0.5'))
     except ValueError:
@@ -958,6 +951,8 @@ class ReadyWatch:
     DEFERRED_WAIT_S = 3.0
     DEFERRED_CHANGE_SHARE = 0.01
     DEFERRED_LABEL_TIMEOUT_S = 0.075
+    JS_LOOK_S = 0.25
+    JS_LABEL_TIMEOUT_S = 0.5   # the app has said that it failed: there is no launch left to disturb
 
     def __init__(self, s, grace=60.0, from_end=False, settle=True, previous_context=None):
         self.s, self.grace, self.t0 = s, grace, time.time()
@@ -985,6 +980,50 @@ class ReadyWatch:
         self.app_clock_scale = session_time_scale(s)
         self.warm_dev = str(s.get('id') or '').startswith('add-warm-') and not app.get('embedded_js_bundle')
         self.warm_last, self.warm_anchor, self.warm_quiet_t0 = None, None, 0.0
+        self.js_log = Path(frames(s)) / 'frostline-js-console.log' if s.get('frames') else None
+        self.js_offset, self.js_errors, self.js_look_at = 0, [], 0.0
+        if from_end and self.js_log is not None:   # what the app before this one wrote is no error of this one
+            with contextlib.suppress(OSError):
+                self.js_offset = os.lstat(self.js_log).st_size
+
+    def _js_errors(self) -> list[str]:
+        """The first lines of the newest JavaScript errors that would have ended a release of the app, as its own console log has them."""
+        if self.js_log is None:
+            return self.js_errors
+        try:
+            if os.lstat(self.js_log).st_size < self.js_offset:   # the full log was put aside
+                self.js_offset = 0
+        except OSError:
+            return self.js_errors
+        data, _ = _milestone_lines(self.js_log, self.js_offset)
+        data = data[:data.rfind(b'\n') + 1]   # a row that is being written is read whole at the next look
+        self.js_offset += len(data)
+        for line in data.splitlines():
+            if b'"fatal"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                said = row['message'].splitlines()[0].strip() if row.get('fatal') and row.get('kind') in ('js-error', 'js-exception') else ''
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                continue
+            if len(said) >= 8 and said not in self.js_errors:   # a shorter one could stand on any screen
+                self.js_errors = [*self.js_errors, said][-4:]
+        return self.js_errors
+
+    def _shows_js_error(self, now: float) -> bool:
+        if self.js_log is None or self.first_ui is None or now < self.js_look_at:
+            return False
+        self.js_look_at = now + self.JS_LOOK_S
+        errors = self._js_errors()
+        labels = self._ready_labels(*screen_size(self.s), timeout=self.JS_LABEL_TIMEOUT_S) if errors else None
+        for said in reversed(errors):
+            text = said.removeprefix('[runtime not ready]: ')[:60]
+            if any(text in label for label in labels or ()):
+                from frostline_scrub import scrub_text
+                self._mark_ready(b'', now)
+                self.by, self.reason = 'js-error', f'the app shows a JavaScript error: {scrub_text(said)[:300]}'
+                return True
+        return False
 
     def _warm_settle(self, raw: bytes, body: bytes, sw: int, now: float) -> None:
         cur = content_sha(raw, w=sw)
@@ -1004,9 +1043,8 @@ class ReadyWatch:
         self.frame_wait = 'served' if raw else 'timeout'
         self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
 
-    def _ready_labels(self, width: int, height: int) -> set[str] | None:
+    def _ready_labels(self, width: int, height: int, timeout: float = DEFERRED_LABEL_TIMEOUT_S) -> set[str] | None:
         # Read the observer's existing accessibility labels without loading the lazy AX bundles at launch.
-        timeout = self.DEFERRED_LABEL_TIMEOUT_S
         if self.deferred_candidate is not None:
             timeout = min(timeout, self.deferred_deadline() - time.time())
         if timeout <= 0:
@@ -1198,7 +1236,7 @@ class ReadyWatch:
     def poll(self):
         now = time.time()
         self.finish_deferred_wait(now)
-        if self.deferred_candidate is not None and self.ready() is not None:
+        if self.ready() is None and self._shows_js_error(now) or self.deferred_candidate is not None and self.ready() is not None:
             return
         early = self.settle and not self.deferred and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
         sample_deferred = self.deferred and self.ready() is None and now >= self.deferred_sample_at
@@ -3528,7 +3566,8 @@ def _holder(key, x):
     A private device is counted and says until when it runs, never its name or its app."""
     key, t = SS.key(key), x.get('t_up')
     hidden = _private(_session_device(key))
-    row = {'device': _said(_session_device(key)), 'app': 'an app' if hidden else Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+    row = {'device': _said(_session_device(key)), **({'started_by': x['started_by']} if x.get('started_by') and not hidden else {}),
+           'app': 'an app' if hidden else Path((x.get('app') or {}).get('app_name') or 'an app').stem,
            **({'private': True} if hidden else {}),
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
@@ -3578,6 +3617,37 @@ def _same_up_on_device(words: 'Sequence[str] | None' = None, device: str | None 
     if end and typed[0][:1] != '-' and not any(x[:1] == '-' for x in typed[end + 1:]):
         typed = [typed[0], *typed[end + 1:], *typed[1:end]]
     return ERR.Step(*(('--device', device) if device else ()), *typed, hint=hint)
+
+
+QUEUE_MAX_S = 1800   # the longest `up --queue S`
+QUEUE_BARE_S = 600   # a bare --queue
+
+
+def _same_up_in_line(holders: list[dict]) -> 'ERR.Step':
+    """this command again, waiting in line until the phones that hold the machine have ended by themselves (as long as --queue goes);
+    words alone where the command may hold a password"""
+    typed = _same_up_on_device(device=DEVICE)
+    if not typed.commands:
+        return ERR.Step(hint='type the same line again, with --queue at its end: it waits in line and starts by itself')
+    ends = max((x.get('bound_end') or (x.get('t_up') or 0) + (x.get('app_seconds') or 0) for x in holders), default=0)
+    seconds = min(QUEUE_MAX_S, max(QUEUE_BARE_S, math.ceil((ends - time.time()) / 60 + 1) * 60))
+    words = typed.commands[0][1:]
+    end = words.index('--') if '--' in words else len(words)
+    asked = next((i for i, x in enumerate(words[:end]) if x == '--queue' or x.startswith('--queue=')), None)
+    if asked is not None:   # it waited already: the new time takes the place of the old one
+        after = asked + 1 + (words[asked] == '--queue' and asked + 1 < end and words[asked + 1].isdigit())
+        words, end = words[:asked] + words[after:], end - (after - asked)
+    return ERR.Step(*words[:end], '--queue', seconds, *words[end:])
+
+
+def _machine_busy(message: str, why: str, holders: list[tuple[str, dict]], beside: 'ERR.Step | None' = None) -> Fail:
+    """the refusal of an `up` that phones keep out of the machine. It says `waits_for`: the core's `up --queue` waits for their end and asks
+    again. The next step waits for them, or starts BESIDE them; it never ends one, which may be somebody else's work."""
+    step = _same_up_in_line([x for _, x in holders])
+    if beside:
+        step = ERR.Step(ways=[beside, step]) if step.commands else ERR.Step(
+            hint='type the same line again with --device auto, or with --queue at its end: then it waits in line and starts by itself')
+    return Fail('busy', message, holders=[_holder(p, x) for p, x in holders], why=why, waits_for='machine', next=step)
 
 
 def _proc_launch(pid):
@@ -3641,14 +3711,14 @@ def busy_if_devices(evict=False):
         if not devs or not all(_free_standby(x) and x['standby'].get('pool') for x in devs):
             return   # none, or a real device: the host lock and preflight refuse as before
         _pool_evict_for_capacity('a solo launch needs the whole box')
-    devs = [_holder(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
+    held = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
+    devs = [_holder(p, x) for p, x in held]
     if devs:
         listed = '; '.join(_holder_text(h) for h in devs[:4]) + ('; and %d more' % (len(devs) - 4) if len(devs) > 4 else '')
-        raise Fail('busy', '%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
-                   'them to end. Start yours on a device instead (`--device auto`), or end those that you started (%s).' % (
-                       len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed,
-                       '; '.join(_run_text(_down_cmd(h)) for h in devs[:4])),
-                   holders=devs, why='Devices share the box; a solo launch runs alone.', next=_same_up_on_device())
+        raise _machine_busy('%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
+                            'them to end. Start yours on a device beside them instead (`--device auto`).' % (
+                                len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed),
+                            'Devices share the box; a solo launch runs alone.', held, beside=_same_up_on_device())
 
 
 def _proc_started(pid):
@@ -3701,19 +3771,14 @@ def busy_solo_holds_box():
     """L4-0247: a device `up` while the solo session holds the box (the host LAUNCH.lock exclusive)"""
     if own := own_first_start():
         ago = max(0, int(time.time() - float(own.get('t_up') or time.time())))
-        raise Fail('busy', f'Frostline is updating: its own first start of the new kit has run for {ago} s and is not done yet. Nothing is wrong and '
-                   'there is nothing to end; it ends by itself. Try again in a minute.', why='The first start of a new kit runs alone on the machine.',
-                   next=_same_up_on_device(device=DEVICE, hint='the same line again, in a minute'))
+        raise _machine_busy(f'Frostline is updating: its own first start of the new kit has run for {ago} s and is not done yet. Nothing is wrong and '
+                            'there is nothing to end; it ends by itself. Try again in a minute.', 'The first start of a new kit runs alone on the machine.', [(None, own)])
     solo = [(p, x) for p, x in live_sessions() if _session_device(p) is None]
     if solo:
-        h = _holder(*solo[0])
-        raise Fail('busy', 'A solo session of %s is using the whole box; devices can start once it ends. Wait for it, or, if you started it, %s '
-                   'and try again.' % (_holder_text(h), _run_text(_down_cmd(h))),
-                   holders=[h], why='A solo session runs alone; devices share the box only with each other.',
-                   next=_solo_next())
-    raise Fail('busy', 'A solo launch is starting or stopping and is using the whole box; devices can start once it ends. '
-               'Try again in a minute.', why='A solo session runs alone on the box.', next=_solo_next())
-
+        raise _machine_busy('A solo session of %s is using the whole box; devices can start once it ends.' % _holder_text(_holder(*solo[0])),
+                            'A solo session runs alone; devices share the box only with each other.', solo[:1])
+    raise _machine_busy('A solo launch is starting or stopping and is using the whole box; devices can start once it ends.',
+                        'A solo session runs alone on the box.', [])
 
 
 def host_cpus():

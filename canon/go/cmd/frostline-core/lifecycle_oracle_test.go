@@ -208,7 +208,7 @@ func TestPsMatchesPythonOracle(t *testing.T) {
 	}{
 		{"leftover", "frostline doctor", "by its exact PID (7, 8, 9)", []int{0, 1}, procs},
 		{"empty", "", "", nil, nil},
-		{"clean_live", "", "`down` with a device's name stops it", []int{1}, procs[:1]},
+		{"clean_live", "", "", []int{1}, procs[:1]},
 	} {
 		docs := map[string]json.RawMessage{}
 		var alive []int

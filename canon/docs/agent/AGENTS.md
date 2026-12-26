@@ -18,7 +18,7 @@ frostline tap "Sign in" --wait 5 --expect-visible "Welcome"   # act and check in
 frostline type "hello"                    # type into the focused field; secrets: type --secret < FILE
 frostline wait "Loading" --gone --timeout 20   # wait on a condition
 frostline record /tmp/take --seconds 5 --video --min-frames 1   # a clip as evidence (also of a still screen)
-frostline down --all --wait               # end: every device of yours, and proof that nothing is left
+frostline down --wait                     # end: the device you started, and proof that nothing of it is left
 ```
 
 For a React Native or Expo development build, run `frostline rn up MyApp --port 8081 --wait-for Home` on the machine running Metro; it returns once the app is ready and `frostline rn down` ends it (`--forward PORT` for a local backend). Use your own ready label.

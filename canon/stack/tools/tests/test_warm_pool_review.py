@@ -18,6 +18,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
+import frostline_errors as ERR  # noqa: E402
 import test_warm_pool_auto as T  # noqa: E402
 
 Record = dict[str, Any]
@@ -226,7 +227,7 @@ class SoloUpBesideAStandby(unittest.TestCase):
             self,
             box,
             DEVICE=None,
-            _same_up_on_device=lambda: "frostline --device auto up",
+            _same_up_on_device=lambda **_: ERR.Step("--device", "auto", "up"),
         )
         ns["_holder"] = lambda p, x: {"device": p, "session": x["id"]}
         ns["_holder_text"] = lambda h: f"{h['session']} on {h['device']}"
@@ -291,8 +292,10 @@ class SoloUpBesideAStandby(unittest.TestCase):
         ns = self.solo(box, ends=False)
         with self.assertRaises(Fail) as cm:
             ns["busy_if_devices"](evict=True)
-        self.assertIn("p-1 on a-2", str(cm.exception))  # named, with its down
-        self.assertIn("'device': 'a-2'", str(cm.exception))
+        self.assertIn(
+            "p-1 on a-2", str(cm.exception)
+        )  # named, and nothing offers to end it
+        self.assertNotIn("down", str(cm.exception))
         self.assertLessEqual(ns["_now"] - ns["_t0"], 25)  # bounded (fake clock)
 
     def test_a_claim_at_the_lock_wins_and_the_solo_up_is_busy(self) -> None:

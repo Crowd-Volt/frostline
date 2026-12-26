@@ -1,6 +1,7 @@
 package lifecycleverbs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -115,9 +116,13 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	if !force && args.SourceSig != nil {
 		sig = *args.SourceSig
 	}
+	check := isSet(args.Check)
 	if keep != "" {
 		keep = lifecycle.NamespacedApp(keep, "", shared)
 		if kept := h.Store.Kept(keep, sig); kept != nil {
+			if check {
+				return h.checked(c, started, keep, src, true)
+			}
 			h.Store.MarkAdded(keep)
 			return h.kept(ctx, c, started, kept, isSet(args.OwnLocalhost))
 		}
@@ -139,6 +144,11 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		return h.cliFail(c, started, err)
 	}
 	defer func() { _ = staged.Close() }()
+	if check {
+		prog.done()
+		name := cmp.Or(keep, lifecycle.NamespacedApp(staged.Stem(), "", shared))
+		return h.checked(c, started, name, src, h.Store.SameBuild(name, staged) != nil)
+	}
 	prog.at(stepFile)
 	plan := &ports.AppPlan{Alias: args.Name, Shared: shared, Sig: sig, ResourcesOnly: isSet(args.ResourcesOnly), Source: src, Start: startsUp}
 	added, err := h.Store.Install(staged, plan)
@@ -332,6 +342,29 @@ func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, i
 		res[k] = v
 	}
 	return h.reply(c, "app add", started, res, func(m status.Marks) []string { return addLines(m, res) })
+}
+
+// checked answers `add --check`: whether the build that the caller has is the one filed as name. Nothing is filed.
+func (h *Add) checked(c *service.Request, started time.Time, name, src string, same bool) (service.Reply, error) {
+	res := map[string]any{"ok": true, "name": name, "same": same, "message": name + " is added from this very build"}
+	if !same {
+		res["message"] = "another build is added as " + name
+		if _, there := h.Store.Existing(name); !there {
+			res["message"] = "no app named " + name + " is added"
+		}
+		words := []string{"app", "add", src}
+		if filepath.Base(src) != name+".app" {
+			words = append(words, "--name", name)
+		}
+		res["next"] = nextstep.Frostline(words...).Hint("it adds this build")
+	}
+	return h.reply(c, "app add", started, res, func(m status.Marks) []string {
+		mark := m.OK
+		if !same {
+			mark = m.Warn
+		}
+		return append([]string{mark + " " + res["message"].(string)}, saidNext(res).Lines()...) //nolint:forcetypeassert // set above
+	})
 }
 
 // warm runs the launch part of an add. A warm-up that could not report is told as a failed warm-up, never as a failed add.

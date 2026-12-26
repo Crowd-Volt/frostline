@@ -88,6 +88,7 @@ type Request struct {
 	InputFile     *os.File
 	InputApp      *os.File
 	Env           map[string]string
+	Cwd           string // the caller's folder on this machine, "" for a caller on another one
 	FlowEnv       map[string]string
 	LaunchSecrets map[string]string
 	Commit        func() error
@@ -1016,7 +1017,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, OwnerPass: s.ownerPass, Commit: commit, Artifact: artifact, Event: func(e wire.Event) error { return c.send(e) }, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Calls: s.watchCalls, People: &s.people, StopAgents: s.stopAgents, AgentClient: s.agentClient, OwnerPass: s.ownerPass, Commit: commit, Artifact: artifact, Event: func(e wire.Event) error { return c.send(e) }, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, Cwd: callerFolder(w), FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY}
 	var tailEnd func()
@@ -1149,6 +1150,14 @@ func conditionWaitTimeout(args Args) (time.Duration, bool) {
 		return 0, false
 	}
 	return time.Duration(min(s, float64(wire.MaxDeadline)/1000) * float64(time.Second)), true
+}
+
+// callerFolder is the folder a call was typed in: none of a call through a context, whose front stands on another machine and says "/".
+func callerFolder(w *wire.Call) string {
+	if w.Origin.Restricted() || w.Cwd == "/" {
+		return ""
+	}
+	return w.Cwd
 }
 
 // upQueueMax is the longest an `up --queue S` waits in one line (the service clamps S to it too); upLineDefault is how long an

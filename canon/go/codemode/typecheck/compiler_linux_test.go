@@ -91,7 +91,7 @@ func checkScript(t *testing.T, surface *Surface, tsc Compiler, lang, script stri
 const everyForm = `d.up("App"); d.up({app: "App", minutes: 3}); d.down(); d.down({}); d.relaunch(); d.status(); d.status({});
 d.tap("x"); d.tap(10, 20); d.tap({label: "a"}, {count: 2, expect: {visible: "b"}}); d.tap({x: 1, y: 2});
 d.type("x", {into: "Email"}); d.type({text: "x", via: "text"});
-d.swipe(1, 2, 3, 4); d.swipe(1, 2, 3, 4, 100); d.swipe({x1: 1, y1: 2, x2: 3, y2: 4, fingers: 2});
+d.swipe(1, 2, 3, 4); d.swipe(1, 2, 3, 4, 100); d.swipe({x1: 1, y1: 2, x2: 3, y2: 4, fingers: 2}); d.swipe({x1: 1, y1: 2, x2: 3, y2: 4}, {settle: true});
 d.key("back"); d.key({name: "return", count: 2});
 d.wait("Home"); d.wait({label: "x", gone: true}); d.wait({still: true}); d.wait({still: true, or_after: 3}); d.wait({ms: 5});
 const found = d.wait(() => d.look().labels, {every: 0.5}); d.wait("a", {timeout: 3, contains: true});

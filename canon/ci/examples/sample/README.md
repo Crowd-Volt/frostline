@@ -19,7 +19,7 @@ cd ~/frostline/frostline-sample-paritylab
 frostline up ./ParityLab.app                      # install it and launch it
 frostline run check.ts                            # prints "ParityLab sample: 4 checks passed"
 frostline test flow parity.yaml --app ParityLab   # 10 steps, each one passed or failed
-frostline down --all --wait
+frostline down
 ```
 
 `check.ts` starts from the app's first screen; the flow relaunches the app, so it runs from anywhere.

@@ -303,3 +303,23 @@ func TestTheRecipeMarkIsAFieldOfTheLaunchRequestOnly(t *testing.T) {
 		}
 	}
 }
+
+// Who asked for a launch is a field that the core sets, and no word of the up: a caller cannot give itself another name.
+func TestTheStarterIsAFieldOfTheLaunchRequestOnly(t *testing.T) {
+	for _, tc := range []struct {
+		by   *ports.Starter
+		want string
+	}{
+		{nil, ""},
+		{&ports.Starter{Folder: "/home/me/shop"}, `{"folder":"/home/me/shop"}`},
+		{&ports.Starter{Agent: "claude-code", Project: "fern", Folder: "/f"}, `{"agent":"claude-code","project":"fern","folder":"/f"}`},
+	} {
+		cli := &recorder{answers: []string{`{"launch":{"session":"s1","token":{}}}`}}
+		if _, err := (Runtime{CLI: cli}).Boot(t.Context(), ports.RunAs{Device: "a1"}, &ports.BootSpec{Target: text("Demo"), StartedBy: tc.by}); err != nil {
+			t.Fatal(err)
+		}
+		if _, sent := request(t, cli.stdin[0]); string(sent["started_by"]) != tc.want || string(sent["words"]) != `["--","Demo"]` {
+			t.Errorf("%+v: %v", tc.by, sent)
+		}
+	}
+}

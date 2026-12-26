@@ -198,7 +198,7 @@ RECORD = Command[RecordArgs, Host, Result](
 
 
 CAPTURE_COMMANDS = (RECORD,)
-QUEUE_HELP = "wait in line up to S seconds (default 600, at most 1800): while the box is at its CPU knee or start pace (an up without --queue waits 600 s there too), and on a team box whose device slots are full, for one, instead of being refused full or busy at once; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP"  # up --queue (ARBITER.md "The queue")
+QUEUE_HELP = "wait in line up to S seconds (default 600, at most 1800) and start then, instead of being refused busy or full at once: while a phone without a name has the whole machine (or this one has none and others run), while the box is at its CPU knee or start pace (an up without --queue waits 600 s there too), and on a team box whose device slots are full; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP"  # up --queue (ARBITER.md "The queue")
 STATE_HELP = "start at one state of an earlier flow run, RUN:STATE (STATE: a state the flow declares, or a step number): a paused copy of it is resumed, else the run's flow replays to it; the answer's reached says which, and how long it took"  # up --state: Go serves it (service/verbs/lifecycle/upstate.go); this is its grammar
 PAUSED_HELP = "with --state: leave the device paused at the state, a copy a later up --state RUN:STATE resumes (in place of a replay)"
 UNTIL_HELP = "run only the flow's top-level steps up to STATE (a takeScreenshot's name) or step N, then stop with the device there"  # test flow --until: the Go core cuts the flow (flowruns.go)
@@ -703,7 +703,7 @@ DEVICES = Command[DevicesArgs, Host, Result](
     examples=(
         "frostline device list --json",
         "frostline device list --all",
-        "frostline down --all --wait   (stop your devices and check nothing is left)",
+        "frostline --device NAME look   (what one of them shows)",
     ),
 )
 
@@ -1143,6 +1143,12 @@ class AddArgs:
         action="store_true",
         help="copy it again even when this build is already added unchanged",
     )
+    check: bool = flag(
+        False,
+        "--check",
+        action="store_true",
+        help="add nothing: say whether this is the build that is added under its name (or --name): `same` true or false",
+    )
     shared: bool = flag(
         False,
         "--shared",
@@ -1409,7 +1415,7 @@ DOWN = Command[DownArgs, Host, Result](
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         "frostline down",
-        "frostline down --all --wait   (every device of yours, and check that nothing is left)",
+        "frostline down --all --wait   (every device of this account, whoever started it, and check that nothing is left)",
     ),
 )
 

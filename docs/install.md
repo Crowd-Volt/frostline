@@ -282,7 +282,7 @@ frostline look --raw                                      # inspect visible labe
 frostline tap "General" --expect-change          # tap by label and assert screen changed
 frostline wait --still --ms 500                              # wait until the screen settles (never sleep)
 frostline record /tmp/take --seconds 5 --video --min-frames 1
-frostline down --all --wait                            # stop devices and verify clean teardown
+frostline down --wait                                  # stop it and verify clean teardown
 ```
 
 To run your own app, build it for the **ARM64 iOS Simulator** (`-sdk iphonesimulator -arch arm64`), copy the `.app` (or `.zip` / `.tar.gz`) to the machine, then:

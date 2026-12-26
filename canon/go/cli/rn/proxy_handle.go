@@ -163,8 +163,8 @@ func (h *handling) stream(up *upConn, got, h0 []byte, upward *relayCount, done <
 			}
 			if t != nil {
 				tail = append(tail, got...)
-				if len(tail) > 8192 {
-					tail = append([]byte(nil), tail[len(tail)-8192:]...)
+				if len(tail) > errorBodyMax {
+					tail = append([]byte(nil), tail[len(tail)-errorBodyMax:]...)
 				}
 			}
 			if _, err := conn.Write(got); err != nil {
@@ -201,7 +201,7 @@ func (h *handling) stream(up *upConn, got, h0 []byte, upward *relayCount, done <
 		case code == 200:
 			t.end("loaded", "", kv{k: "bytes", v: sent}, kv{k: "status", v: 200})
 		default:
-			t.end("failed", "Metro answered "+statusText(code)+": "+metroErrorText(tail), kv{k: "bytes", v: sent}, kv{k: "status", v: statusValue(code)})
+			t.end("failed", metroSaid(code, tail, ""), kv{k: "bytes", v: sent}, kv{k: "status", v: statusValue(code)})
 		}
 	}
 	if loopErr != nil {
@@ -275,7 +275,7 @@ func (h *handling) buffered(up *upConn, got []byte, hdrs headers, path []byte, c
 		case code != 200:
 			why := f.UpstreamName() + " closed the connection without an answer"
 			if sep {
-				why = "Metro answered " + statusText(code) + ": " + metroErrorText(body)
+				why = metroSaid(code, body, "")
 			}
 			t.end("failed", why, kv{k: "status", v: statusValue(code)})
 		case ended != 0 && f.clock()-ended > 0.5:

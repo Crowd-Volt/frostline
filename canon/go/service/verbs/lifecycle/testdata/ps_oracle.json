@@ -17,7 +17,6 @@
    ],
    "leftover": [],
    "live": 1,
-   "next": "frostline down --all --wait   (stops your devices and checks nothing is left)",
    "ok": true,
    "status": "running"
   },

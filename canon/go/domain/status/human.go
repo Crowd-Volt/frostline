@@ -256,10 +256,12 @@ func wayLines(o object) []string {
 
 func statusLines(m Marks, o object) []string {
 	st := o.str("state")
-	if !o.has("state") || st == "none" || !o.truthy("session") {
+	session, last := o.str("session"), o.sub("last")
+	if !o.truthy("session") && last.truthy("session") {
+		session = last.str("session")
+	} else if !o.has("state") || st == "none" || !o.truthy("session") {
 		return []string{"No app is running.", "  Next  " + nextstep.Frostline("app", "list").Said("").Next, "  Hint  up starts one of these names"}
 	}
-	session := o.str("session")
 	if st == "ready" {
 		dtPart := ""
 		if dt := o.sub("device_type"); dt.truthy("name") && dt.truthy("points") {

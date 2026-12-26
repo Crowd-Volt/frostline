@@ -127,6 +127,8 @@ Flags
                    --own-localhost
   --keep N         older copies to keep for rollback (default 2)
   --force          copy it again even when this build is already added unchanged
+  --check          add nothing: say whether this is the build that is added under its name (or
+                   --name): `same` true or false
   --shared         refused on a team box: every member adds their own apps
 
 See also
@@ -246,13 +248,14 @@ Flags
                                 --requires)
   --cpus CPUS                   CPU budget: share (default), auto, all, a list or a count
   --slots N                     with --cpus auto or share: plan for N devices
-  --queue [S]                   wait in line up to S seconds (default 600, at most 1800): while
-                                the box is at its CPU knee or start pace (an up without --queue
-                                waits 600 s there too), and on a team box whose device slots are
-                                full, for one, instead of being refused full or busy at once;
-                                members take turns, the reply says your place, and leaving
-                                (`frostline down`, or the up that waits ending) gives the place
-                                up. Put it after APP
+  --queue [S]                   wait in line up to S seconds (default 600, at most 1800) and start
+                                then, instead of being refused busy or full at once: while a phone
+                                without a name has the whole machine (or this one has none and
+                                others run), while the box is at its CPU knee or start pace (an up
+                                without --queue waits 600 s there too), and on a team box whose
+                                device slots are full; members take turns, the reply says your
+                                place, and leaving (`frostline down`, or the up that waits ending)
+                                gives the place up. Put it after APP
   --state RUN:STATE             start at one state of an earlier flow run, RUN:STATE (STATE: a
                                 state the flow declares, or a step number): a paused copy of it is
                                 resumed, else the run's flow replays to it; the answer's reached
@@ -301,7 +304,7 @@ Usage
 
 Examples
   frostline down
-  # every device of yours, and check that nothing is left
+  # every device of this account, whoever started it, and check that nothing is left
   frostline down --all --wait
 
 Flags
@@ -525,8 +528,8 @@ Usage
 Examples
   frostline device list --json
   frostline device list --all
-  # stop your devices and check nothing is left
-  frostline down --all --wait
+  # what one of them shows
+  frostline --device NAME look
 
 Flags
   --all      also ended and failed sessions and the runtime's own background device
@@ -2393,7 +2396,8 @@ bytecode, and adds the app, or writes it to --out. It refuses when the project's
 changed since that build.
 
 Usage
-  frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]
+  frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL [--timeout SECONDS]]
+  [--queue SECONDS]
   frostline rn up --attach | rn down | rn status
   frostline rn reload [--expect LABEL] [--settle SECONDS]
   frostline rn devmenu
@@ -2413,7 +2417,8 @@ Commands
                        project: Expo Go
   down                 stop it and its forwards
   status               what is running, and the last failed launch's run folder
-  reload               reload the JavaScript bundle
+  reload               reload the JavaScript bundle; over Expo Go's error page, open the project
+                       again
   devmenu              open the app's React Native dev menu (Metro's d)
   push                 put the project's JavaScript into a release build and add it as APP; later
                        pushes reuse the build
@@ -2424,10 +2429,16 @@ Flags
   --port PORT          Metro's port on this machine's 127.0.0.1 (default 8081)
   --forward PORT       a backend on 127.0.0.1 the app calls, at the device address rn up prints
                        (repeat up to 7 times)
-  --wait-for LABEL     return once LABEL is on screen
+  --wait-for LABEL     return once LABEL is on screen, or, with what is there instead, once the
+                       screen without it stands still for 5 s
+  --timeout SECONDS    up: wait this long for that LABEL, also on a screen that stands still (a
+                       slow answer is to come)
+  --queue SECONDS      up: another phone has the machine or this device: wait in line until it
+                       ends, and start then (at most 1800)
   --attach             up: hold the session in this process (default: return once ready)
   --expect LABEL       reload: wait for LABEL after reloading
-  --settle SECONDS     reload: how long to wait for the screen to settle
+  --settle SECONDS     reload: how long after the reload before it (default 20; a second one right
+                       after the first can end the app)
   --shell PATH.app     push: the release build to start from (default: the one the last push of
                        APP used)
   --out PATH.app       push: write the app there and add nothing; needs no device

@@ -267,6 +267,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/suite/run.go:readReport",                                    // host: the report.json a flow call of this suite wrote in the folder it named
 		"cli/callerio/flow_tree.go:copyFlowTree",                         // host: the caller's own flow folder, below an os.Root, no link followed
 		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
+		"cli/callerio/flow_tree.go:localFailurePicture",                  // host: the names of the failure pictures in the caller's own state folder
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
 		"cli/callerio/output_sync.go:syncOutput",                         // host: the folders above the caller's own output directory, to sync them

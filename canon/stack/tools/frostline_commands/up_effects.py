@@ -74,6 +74,25 @@ def share_the_box(host: Host, fd: int) -> float:
     return time.monotonic() - started
 
 
+def whole_box(host: Host, fd: int) -> None:
+    """the hold of the host LAUNCH.lock of a launch without a device name, which has the machine alone. A phone that runs shares it until
+    its own end, so no wait ends that: the caller refuses at once (MEASURED 2026-12-24: 30 s of nothing, then busy). One that is ending,
+    an add's first launch, a spare of the pool and a finishing background build get the bounded wait (L4-0160)."""
+    try:
+        host._launch_lock(fd, fcntl.LOCK_EX, timeout=0, solo=True)
+        return
+    except OSError:
+        if any(
+            host._session_device(key) not in (None, host.BG_DEVICE, host.LS_DEVICE)
+            and x.get("state") != "stopping"
+            and not _warming(x)
+            and not (host._free_standby(x) and x["standby"].get("pool"))
+            for key, x in host.live_sessions()
+        ):
+            raise
+    host._launch_lock(fd, fcntl.LOCK_EX, solo=True)
+
+
 def execute(a: argparse.Namespace, host: Host) -> Result:
     """The lab route's `up` (no core there; the installed `up` is the Go core's, which waits itself) and the runtime's own launches."""
     started = begin(a, host)
@@ -627,8 +646,6 @@ def reserve_launch(
             host.DEVICE, s
         )  # L4-0247: say where, since when, and what to do
         cmd = host._down_cmd(h)
-        if not host.DEVICE and host.own_first_start():
-            host.busy_solo_holds_box()  # nobody here started it, and nobody is told to end it
         filed = _filed(a)
         app = host.H.app_info(filed) if filed else None
         up_now = (s.get("app") or {}).get("bundle_id")
@@ -645,6 +662,8 @@ def reserve_launch(
                 next=host.ERR.start_again(f"with {only.flag}"),
                 why=f"{only.flag} {only.why}",
             )
+        if not host.DEVICE:  # it holds the whole machine: the next step waits for it
+            host.busy_solo_holds_box()
         raise host.Fail(
             "busy",
             "{} is already {} {}({}). Start another on {}, or end this one first if you started it ({}).".format(
@@ -676,7 +695,10 @@ def reserve_launch(
             host.busy_if_devices(evict=True)
         lock_fd = os.open(host.LAUNCH_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            host._launch_lock(lock_fd, fcntl.LOCK_EX, solo=not host.DEVICE)
+            if host.DEVICE:
+                host._launch_lock(lock_fd, fcntl.LOCK_EX, solo=False)
+            else:
+                whole_box(host, lock_fd)
         except OSError:
             os.close(lock_fd)
             if host.DEVICE:  # L4-0247 (was: 'device dN is held by another launch')
@@ -691,17 +713,10 @@ def reserve_launch(
                     ),
                 ) from None
             host.busy_if_devices()  # devices hold the host lock shared
-            raise host.Fail(
-                "busy",
-                "Another `frostline up` is starting on this box right now. Wait for it (`frostline status`), "
-                "then try again.",
-                why="A solo launch runs alone on the box.",
-                next=host._same_up_on_device(
-                    getattr(a, "_typed_argv", None),
-                    None,
-                    hint="the same line again in a minute: a start on the whole machine lets no other start beside it, also one that Frostline makes "
-                    "itself after an update; status shows it",
-                ),
+            raise host._machine_busy(
+                "Another `frostline up` is starting on this box right now.",
+                "A solo launch runs alone on the box.",
+                [],
             ) from None
         a._locks.append(lock_fd)
     if host._DEV_ARG != "auto":  # under the lock; auto cleaned its slot as it took it
@@ -1007,6 +1022,9 @@ def stage_launch(
         "app_seconds": app_seconds,
         "t_up": host.T_START,
         "launch": getattr(a, "_launch", None),  # the agent claim's token (#2089)
+        "started_by": getattr(
+            a, "_started_by", None
+        ),  # the agent, or the shell's folder (ports.Starter)
         "recipe_sha256": hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
         "sigtrace": bool(a.sigtrace),
         "ui_timeout": float(getattr(a, "ui_timeout", None) or 300),

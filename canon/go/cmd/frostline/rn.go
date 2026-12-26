@@ -84,6 +84,29 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	return code
 }
 
+// nameLines is a `logs --js` answer with the project's own files and lines in its errors, when this account runs an RN session for the
+// device: rn.NameLines.
+func (app *frontend) nameLines(ctx context.Context, answer []byte, device wire.DeviceID) []byte {
+	if restrictedOrigin(app.lookupEnv) {
+		return answer
+	}
+	home, err := app.rnHome()
+	if err != nil {
+		return answer
+	}
+	env := rn.Env{Home: home, Device: string(device), JSON: true}
+	if rc := app.remoteContext; app.remote != nil && rc != nil {
+		env.CLI = rn.CLI{Env: []string{"FROSTLINE_CONTEXT=" + rc.Name}}
+	} else {
+		boxCLI, refusal := app.rnBoxCLI(device, true)
+		if refusal != "" {
+			return answer
+		}
+		env.CLI = boxCLI
+	}
+	return env.NameLines(ctx, answer)
+}
+
 func (app *frontend) rnHome() (string, error) {
 	if app.home != nil {
 		return app.home()

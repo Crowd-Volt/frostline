@@ -20,6 +20,8 @@ const (
 	ReasonMemory   Reason = "memory"
 	ReasonStarting Reason = "starting"
 	ReasonCount    Reason = "devices"
+	// ReasonMachine is an up that waits for the machine itself: a phone without a name holds all of it (up --queue).
+	ReasonMachine Reason = "machine"
 )
 
 // Want is the device asking to start and what the box already carries that the sample does not show yet.

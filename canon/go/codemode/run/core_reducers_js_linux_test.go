@@ -402,6 +402,19 @@ console.log(JSON.stringify({
 	tySame(t, result, `{"hits": ["`+label+`", "Other"], "unselected": 0, "disabled": 1, "checked": 1, "offKeyboard": 1, "noMixedNames": 0}`)
 }
 
+// Options are the last argument of a swipe as they are of a tap. One that both objects have is a mistake.
+func TestASwipeTakesItsOptionsBehindItsPoints(t *testing.T) {
+	result, events := tyExecute(t, `const travel = {x1: 200, y1: 600, x2: 200, y2: 300};
+d.swipe(travel, {ms: 120});
+let said = "";
+try { d.swipe({...travel, ms: 5}, {ms: 6}); } catch (error) { said = error.message.split(".")[0] + "|" + error.name; }
+console.log(JSON.stringify([travel.ms ?? null, said]));`, nil, nil)
+	if len(events) != 1 || !slices.Equal(events[0], []string{"swipe", "200.0", "600.0", "200.0", "300.0", "120"}) {
+		t.Fatalf("device calls %q", events)
+	}
+	tySame(t, result, `[null, "d|TypeError"]`)
+}
+
 func TestReducersScrollChecksTheInitialFrameThenStopsOnAMatch(t *testing.T) {
 	screen := []any{402, 874}
 	initial := tyTree([]runjson.Object{tyNode(1, "Top")}, "screen", screen)
