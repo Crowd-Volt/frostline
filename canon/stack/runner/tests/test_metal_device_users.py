@@ -51,9 +51,9 @@ class MetalDeviceUsers(unittest.TestCase):
 
 
 class LayerRendererDefault(unittest.TestCase):
-    def test_layer_default_names_scenekit_spritekit_and_quartzcore(self):
+    def test_layer_default_names_scenekit_spritekit_jet_and_quartzcore(self):
         src = (HERE.parents[3] / 'runtime/indium-metal/FLIndiumMetal.mm').read_text()
-        self.assertIn('std::string list = v ? v : "VectorKit,CoreRE,SceneKit,SpriteKit,QuartzCore";', src)
+        self.assertIn('std::string list = v ? v : "VectorKit,CoreRE,SceneKit,SpriteKit,Jet,QuartzCore";', src)
 
 
 if __name__ == '__main__':

@@ -3165,6 +3165,8 @@ static void fl_rebind_section(intptr_t slide, const struct section_64 *sect, con
 // without one). metal-batch 12-06: SceneKit and SpriteKit, which render with Metal on iOS and otherwise fall back to the
 // Apple software OpenGL ES renderer (a different picture: SceneKit's Metal shader modifiers fail there, shadows and floors
 // go missing); SpriteKit too, because a SceneKit view's overlay SKScene needs SpriteKit on Metal once SceneKit is (lab 3 v115);
+// Jet too, the library SpriteKit draws with: an SKView asks Jet whether there is Metal when it chooses its layer's class, and draws with the
+// device that SpriteKit has. Without Jet here the layer was OpenGL's, and an SKView beside an SCNView ended the app (-[CAEAGLLayer setDevice:]);
 // QuartzCore too: with SceneKit's device but none in QuartzCore (CAMetalLayer), SCNView never committed a frame (MEASURED
 // lab 3: blank window, 0 tree nodes, main thread idle after -supportsFeatureSet:; with QuartzCore listed it draws).
 // Matched by framework name;
@@ -3174,7 +3176,7 @@ static void fl_rebind_section(intptr_t slide, const struct section_64 *sect, con
 static std::vector<std::string> *fl_renderers;
 static void fl_renderers_init(void) {
     fl_renderers = new std::vector<std::string>();
-    const char *v = getenv("FROSTLINE_INDIUM_METAL_IMAGES"); std::string list = v ? v : "VectorKit,CoreRE,SceneKit,SpriteKit,QuartzCore";
+    const char *v = getenv("FROSTLINE_INDIUM_METAL_IMAGES"); std::string list = v ? v : "VectorKit,CoreRE,SceneKit,SpriteKit,Jet,QuartzCore";
     if (list == "none") return;
     size_t a = 0; while (a <= list.size()) { size_t b = list.find(',', a); if (b == std::string::npos) b = list.size();
         if (b > a) fl_renderers->push_back("/" + list.substr(a, b - a) + ".framework/"); a = b + 1; }

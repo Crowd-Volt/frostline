@@ -92,7 +92,7 @@ These are variables of the app. In front of a command each has `FROSTLINE_CHILD_
 |---|---|
 | `FROSTLINE_INDIUM_METAL=0` | off |
 | `FROSTLINE_INDIUM_METAL_SCOPE=all` | rebind in system images too |
-| `FROSTLINE_INDIUM_METAL_IMAGES=A,B` | system frameworks that get the device besides app images (default `VectorKit,CoreRE,SceneKit,SpriteKit,QuartzCore`: MKMapView's renderer, SceneKit, its SpriteKit overlay renderer and CAMetalLayer, metal-batch 12-06, RealityKit's engine, `none` = app images only) |
+| `FROSTLINE_INDIUM_METAL_IMAGES=A,B` | system frameworks that get the device besides app images (default `VectorKit,CoreRE,SceneKit,SpriteKit,Jet,QuartzCore`: MKMapView's renderer, SceneKit, SpriteKit and Jet, which it draws with, CAMetalLayer, metal-batch 12-06, RealityKit's engine, `none` = app images only) |
 | `FROSTLINE_INDIUM_IMAGE_TRACE=1` | log the images the rebind hook sees (map frameworks and every 100th) |
 | `FROSTLINE_IRIDIUM_FIRST_MEMBER=0` | refuse offset-0 first-member, byte-offset and vector-lane accesses to logical objects again (0033) |
 | `FROSTLINE_METAL_RULE=nomap` | the auto rule ignores MapKit links (launch.py) |
