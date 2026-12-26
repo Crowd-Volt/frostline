@@ -90,8 +90,9 @@ class SetupAndTroubleshootingGuides(unittest.TestCase):
         rc, out, _ = cli('help', 'trouble', '--json')
         self.assertEqual(rc, 0)
         guide = json.loads(out.strip().splitlines()[-1])['guide']
-        for word in ('frostline report', 'gc --dry-run', 'next'):
+        for word in ('frostline report', '`frostline gc` lists', 'next'):
             self.assertIn(word, guide)
+        self.assertNotIn('gc --yes', guide)
 
 class MediaTopic(unittest.TestCase):
     def test_media_and_its_aliases_point_to_push_file(self) -> None:

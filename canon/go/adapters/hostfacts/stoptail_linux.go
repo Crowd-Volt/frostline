@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,8 +33,8 @@ import (
 	"frostline/ports"
 )
 
-// What follows a stop's finish, in the core (frostline_commands.lifecycle._tail before L3b): the learned services, the
-// first-touch tracer's abort and the warm pool's refill request; then the runtime's job that follows a clean stop (the
+// What follows a stop's finish, in the core (frostline_commands.lifecycle._tail before L3b): the first-touch tracer's abort
+// and the warm pool's refill request; then the runtime's job that follows a clean stop (the
 // order-record kick and the retention pass, `_cache-kick --after-down`), started and never waited for. All of it is advisory:
 // what fails is said in its field.
 
@@ -52,8 +51,7 @@ const (
 	warmPoolIdleMax     = 1440 - 60
 	// WarmPoolFile is root's pool policy, in the one folder the namespace service binds read-only into the core's namespace
 	// (frostline_nsd.POOL_DIR): the core reads it at each down, so a change needs no restart of the core.
-	WarmPoolFile     = "/etc/frostline/pool/warm-pool"
-	learnedStdoutMax = 16 << 20
+	WarmPoolFile = "/etc/frostline/pool/warm-pool"
 	// jobStartTimeout is the start's context (checked before the fork and exec, the only part the core's stop waits for).
 	jobStartTimeout = 5 * time.Second
 	// jobHoldMax bounds how long one job holds the next back; the job itself runs on.
@@ -65,32 +63,21 @@ var (
 	policyIdleRE = regexp.MustCompile(`^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
 )
 
-var servicesLaunchRE = regexp.MustCompile(`canon4\.19 launch: services=(True|False) auto=(True|False)`)
-
-// tailIn is what the tail is told of its finish: whether it ended clean, whether the app was alive
-// when the stop was asked, whether an earlier stop of the session was asked before it, and the pool epoch the begin read.
+// tailIn is what the tail is told of its finish: whether it ended clean, and the pool epoch the begin read.
 type tailIn struct {
-	PoolEpoch   *int
-	OK          bool
-	AliveAtDown bool
-	Again       bool
+	PoolEpoch *int
+	OK        bool
 }
 
 // tail adds what follows the finish of rec to out.
 func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, rec map[string]any, in tailIn, out map[string]any) {
-	// A second stop finds the app the first one ended, not an app that exited: it teaches nothing. MEASURED lab 5 12-17: 3 of 66
-	// prepared devices were stopped twice within 0.75 s, and those 3 turned the services on for every later launch of the app.
-	if !in.Again {
-		if row := s.learnServices(ctx, as.Device, rec, in.AliveAtDown); row != nil { // canon4.19 goal 4
-			out["services_learned"] = row
-		}
-	}
 	traceAbort(rec) // lab 4 L4-0143
 	if !in.OK || truthy(rec["dev_overlay"]) {
 		return
 	}
-	if s.Jobs != nil { // lab 4 L4-0122 + round 8: an order-record pass that left apps pending starts again, the retention pass runs
+	if s.Jobs != nil { // lab 4 L4-0122: an order-record pass that left apps pending starts again
 		s.StartJob(ctx, as, ports.JobAfterDown)
+		s.askTidy(as)
 	}
 	if !w.NoRefill { // lab 3 v197: the warm pool boots this device's next standby
 		if pool := s.requestRefill(ctx, as, rec, in.OK, in.PoolEpoch); pool != nil {
@@ -99,254 +86,8 @@ func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, re
 	}
 }
 
-// readRunStdout is RUN/run/launch.stdout of a session's run, which must be a direct child of the runs folder (STATE/runs, or a lab
-// tree's), read by readDeviceFile's rules from the runs folder's parent: at most limit bytes, a larger file refused.
-func (s *Stopper) readRunStdout(ctx context.Context, run string, limit int64) ([]byte, error) {
-	runs := filepath.Clean(s.runs())
-	if run == "" || !filepath.IsAbs(run) || filepath.Clean(run) != run || filepath.Dir(run) != runs {
-		return nil, fmt.Errorf("%w: %s is not a run folder", errDeviceFile, run)
-	}
-	return readDeviceFile(ctx, filepath.Dir(runs), s.uid(), filepath.Join(run, "run", "launch.stdout"), limit)
-}
-
-// learnServices is the deleted frostline_core._learn_services_at_down (testdata/stop_learn_golden.jsonl): an app launched without
-// its services whose app was gone by its down is marked pending (its next launch gets them); a pending app keeps them when its app
-// lived to its down, else goes back to off for good. It answers the row it wrote, nil when it wrote none, or {"error": why} when
-// the rows could not be read.
-func (s *Stopper) learnServices(ctx context.Context, device string, rec map[string]any, alive bool) map[string]any {
-	if truthy(rec["dev_overlay"]) || device == bgDevice || device == lsDevice || !truthy(rec["app"]) || truthy(rec["xct"]) {
-		return nil
-	}
-	app, _ := rec["app"].(map[string]any)
-	bid, _ := app["bundle_id"].(string)
-	variant, _ := rec["variant"].(string)
-	for _, tok := range regexp.MustCompile(`[,+ ]+`).Split(variant, -1) {
-		if tok == "services" || tok == "noservices" || tok == "noautoservices" {
-			return nil
-		}
-	}
-	run, _ := rec["run"].(string)
-	if bid == "" || run == "" {
-		return nil
-	}
-	raw, err := s.readRunStdout(ctx, run, learnedStdoutMax)
-	if err != nil {
-		return nil // a launch with no readable output (or one over the cap) taught nothing
-	}
-	// Python read it with read_text(errors='replace'): bytes that are not UTF-8 become U+FFFD and the rest still teaches. The 16 MiB
-	// cap is kept on purpose (Python read any size): a launch's one line is far shorter, and a file that large is no launch output.
-	stdout := strings.ToValidUTF8(string(raw), "\uFFFD")
-	m := servicesLaunchRE.FindStringSubmatch(stdout)
-	if m == nil || !truthy(rec["ready_at"]) {
-		return nil
-	}
-	// lab 3 v197: a launch that never ran its app teaches nothing, nor does an unclaimed standby's
-	standby, _ := rec["standby"].(map[string]any)
-	if truthy(rec["runner_error"]) || truthy(rec["standby"]) && !truthy(standby["claimed_at"]) {
-		return nil
-	}
-	s.learnedMu.Lock()
-	defer s.learnedMu.Unlock()
-	all, err := s.learnedAll()
-	if err != nil {
-		return map[string]any{"error": truncRunes(err.Error(), 200)}
-	}
-	cur, _ := all[bid].(map[string]any)
-	var row map[string]any
-	switch on := m[1] == "True"; {
-	case rec["services_learned"] == "pending":
-		row = map[string]any{}
-		for k, v := range cur {
-			row[k] = v
-		}
-		row["state"], row["checked"] = "off", rec["id"]
-		if alive {
-			row["state"] = "on"
-		}
-	case !on && !alive && len(cur) == 0:
-		row = map[string]any{"state": "pending", "why": "the app exited without the services (session " + pyStr(rec["id"]) + ")"}
-	default:
-		return nil
-	}
-	put := map[string]any{"t": observe.PyFloat(epochS(s.now()))}
-	for k, v := range row {
-		if k != "t" {
-			put[k] = v
-		}
-	}
-	all[bid] = put
-	if !s.learnedWrite(all, bid) {
-		return nil // a row that is not in the file was not learned
-	}
-	return row
-}
-
-// learnedFile is the learned rows' file. Its "-2" began with the stop that reads the app's launch unit: before it, every live app
-// read as gone at its down, so the rows of an older file are not kept (frostline_core.SERVICES_LEARNED names the same file).
-const learnedFile = "services-learned-2.json"
-
-func (s *Stopper) learnedPath() string { return filepath.Join(s.agent(), learnedFile) }
-
-// learnedAll is frostline_core._learned_all: the learned rows, none when the file is missing or not JSON. A file that is JSON but
-// not an object is an error (Python's row lookup raised on it), and nothing is written over it.
-func (s *Stopper) learnedAll() (map[string]any, error) {
-	raw, err := os.ReadFile(s.learnedPath())
-	if err != nil {
-		return map[string]any{}, nil //nolint:nilerr // no file is no rows
-	}
-	var v any
-	dec := json.NewDecoder(bytes.NewReader(nonFiniteAsOverflow(raw)))
-	dec.UseNumber()
-	if dec.Decode(&v) != nil {
-		return map[string]any{}, nil //nolint:nilerr // a file that is not JSON is no rows
-	}
-	all, ok := v.(map[string]any)
-	if !ok {
-		return nil, errors.New(learnedFile + " is not an object")
-	}
-	for k, row := range all { // a row that cannot be written back (an overflowing number, a NaN) is dropped alone, never the file
-		if pyDumpsIndent(&bytes.Buffer{}, row, " ") != nil {
-			delete(all, k)
-		}
-	}
-	return all, nil
-}
-
-// nonFiniteAsOverflow reads the NaN, Infinity and -Infinity that Python's json.loads accepts (and Go's decoder refuses outright, which
-// would lose every row of the file) as 1e999, a number pyDumpsIndent cannot write: learnedAll then drops that row and keeps the rest.
-func nonFiniteAsOverflow(raw []byte) []byte {
-	var out []byte
-	inString := false
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		switch {
-		case inString:
-			out = append(out, c)
-			if c == '\\' && i+1 < len(raw) {
-				i++
-				out = append(out, raw[i])
-			} else if c == '"' {
-				inString = false
-			}
-		case c == '"':
-			inString = true
-			out = append(out, c)
-		default:
-			skip := 0
-			for _, word := range []string{"NaN", "Infinity"} {
-				if bytes.HasPrefix(raw[i:], []byte(word)) {
-					skip = len(word)
-				}
-			}
-			if skip == 0 {
-				out = append(out, c)
-				continue
-			}
-			out = append(out, "1e999"...) // a leading '-' already in out makes -Infinity the overflow too
-			i += skip - 1
-		}
-	}
-	return out
-}
-
-// learnedWrite is the deleted frostline_core._learned_put's write: the whole file as json.dumps(indent=1, sort_keys=True), replaced
-// whole. A row that cannot be written is left out alone. It answers whether the file now holds bid's row: a write that fails is
-// dropped, as Python drops it, but the stop must not then say it learned.
-func (s *Stopper) learnedWrite(all map[string]any, bid string) bool {
-	for k, row := range all {
-		if pyDumpsIndent(&bytes.Buffer{}, row, " ") != nil {
-			delete(all, k)
-		}
-	}
-	if _, ok := all[bid]; !ok {
-		return false
-	}
-	var b bytes.Buffer
-	if pyDumpsIndent(&b, all, "") != nil {
-		return false
-	}
-	b.WriteByte('\n')
-	if os.MkdirAll(s.agent(), 0o755) != nil { //nolint:gosec // AGENT_ROOT, the launch reads it
-		return false
-	}
-	// every stop of the core writes here; launch.py reads it
-	return replace(s.learnedPath(), ".services-learned-2.*", b.Bytes()) == nil
-}
-
-// pyDumpsIndent writes v as Python's json.dumps(v, indent=1, sort_keys=True) writes what json.loads read (ensure_ascii; a
-// number keeps the text it had unless Python would write its float otherwise).
-func pyDumpsIndent(b *bytes.Buffer, v any, indent string) error {
-	inner := indent + " "
-	switch x := v.(type) {
-	case nil:
-		b.WriteString("null")
-	case bool:
-		b.WriteString(map[bool]string{true: "true", false: "false"}[x])
-	case string:
-		observe.WritePyString(b, x)
-	case observe.PyFloat:
-		text, err := x.MarshalJSON()
-		if err != nil {
-			return fmt.Errorf("a float: %w", err)
-		}
-		b.Write(text)
-	case json.Number:
-		if !strings.ContainsAny(x.String(), ".eE") {
-			b.WriteString(x.String())
-			return nil
-		}
-		f, err := x.Float64()
-		if err != nil {
-			return fmt.Errorf("a number: %w", err)
-		}
-		return pyDumpsIndent(b, observe.PyFloat(f), indent)
-	case []any:
-		if len(x) == 0 {
-			b.WriteString("[]")
-			return nil
-		}
-		b.WriteString("[\n")
-		for i, e := range x {
-			if i > 0 {
-				b.WriteString(",\n")
-			}
-			b.WriteString(inner)
-			if err := pyDumpsIndent(b, e, inner); err != nil {
-				return err
-			}
-		}
-		b.WriteString("\n" + indent + "]")
-	case map[string]any:
-		if len(x) == 0 {
-			b.WriteString("{}")
-			return nil
-		}
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool { return slices.Compare([]rune(keys[i]), []rune(keys[j])) < 0 })
-		b.WriteString("{\n")
-		for i, k := range keys {
-			if i > 0 {
-				b.WriteString(",\n")
-			}
-			b.WriteString(inner)
-			observe.WritePyString(b, k)
-			b.WriteString(": ")
-			if err := pyDumpsIndent(b, x[k], inner); err != nil {
-				return err
-			}
-		}
-		b.WriteString("\n" + indent + "}")
-	default:
-		return fmt.Errorf("no JSON form for %T", v)
-	}
-	return nil
-}
-
-// traceAbort is the deleted frostline_core._trace_abort: a session that started a first-touch tracer and ends with no first UI and
-// no stop file tells the tracer to quit without a record (readahead.trace polls STOP.abort). "No stop file" is os.path.exists, as
+// traceAbort is the stop's part of frostline_core._trace_abort (a start that fails says it itself): a session that started a first-touch
+// tracer and ends with no first UI and no stop file tells the tracer to quit without a record (readahead.trace polls STOP.abort). "No stop file" is os.path.exists, as
 // the tracer reads it: a dangling link at the stop path is none (Stat follows it). The path is in the box's readahead folder
 // under a name with a random token, in the record the core wrote; only the core's own uid (and root) can create entries there, the
 // guest kept out by its sandbox, and planting a link at the stop path can then only make the abort fire. The marker itself is never made through a link: O_NOFOLLOW refuses a link at STOP.abort.
@@ -582,6 +323,12 @@ func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	if truthy(rec["xct"]) || truthy(rec["exec_host"]) || truthy(rec["time_scale"]) {
 		return ""
 	}
+	variant, _ := rec["variant"].(string)
+	for tok := range strings.FieldsFuncSeq(variant, func(r rune) bool { return r == '+' || r == ',' }) {
+		if strings.HasPrefix(tok, "runtime.") { // up --runtime: a standby boots the default iOS, which this app was not started on
+			return ""
+		}
+	}
 	app, _ := rec["app"].(map[string]any)
 	dir, _ := app["dir"].(string)
 	name, _ := app["app_name"].(string)
@@ -727,23 +474,20 @@ func (s *Stopper) warmKitID() string {
 	return hex.EncodeToString(h.Sum(nil))[:20]
 }
 
-// AfterUp implements ports.AfterLaunch: the records' retention pass, when its stamp says one is due (retentionDue). It needs no
-// device: the job runs as the caller, with the caller's environment.
-func (s *Stopper) AfterUp(ctx context.Context, as ports.RunAs) {
-	if s.Jobs != nil && retentionDue(s.State, as.Env, s.now()) {
-		s.StartJob(ctx, ports.RunAs{Env: as.Env}, ports.JobRetention)
-	}
-}
+// AfterUp implements ports.AfterLaunch: it asks for the records' retention pass, which tidyUp starts when nobody starts a phone.
+func (s *Stopper) AfterUp(_ context.Context, as ports.RunAs) { s.askTidy(as) }
 
 // orderDueMax is the latest a recording is ever noted ahead (frostline_core.REORDER_QUIET_S is 300 s); past it the clock went back.
 const orderDueMax = time.Hour
 
-// StartDue implements ports.DueStarter: it reads the noted time (AGENT/bgcache.due, frostline_core.BG_DUE). While a device is up it
-// moves that time itself, by the pause the note asks for: the job would start a Python process only to do the same.
+// StartDue implements ports.DueStarter: the retention pass that was asked for (tidyUp), and the recordings whose noted time has come
+// (AGENT/bgcache.due, frostline_core.BG_DUE). While a device is up it moves that time itself, by the pause the note asks for: the job
+// would start a Python process only to do the same.
 func (s *Stopper) StartDue(ctx context.Context) {
 	if s.Jobs == nil {
 		return
 	}
+	s.tidyUp(ctx)
 	path := filepath.Join(s.agent(), "bgcache.due")
 	due := readJSON(path)
 	if due == nil || due["at"] == nil {
@@ -767,13 +511,12 @@ func (s *Stopper) StartDue(ctx context.Context) {
 	s.StartJob(ctx, ports.RunAs{}, ports.JobOrderDue)
 }
 
-// StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, or a due retention pass, ports.JobRetention), one
-// at a time: while one runs, a second would find the same work (both run the retention pass), so it is skipped (the next stop or
-// launch asks again). The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,
+// StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, a due retention pass, ports.JobRetention, or a due
+// recording, ports.JobOrderDue), one at a time: while one runs, a second is skipped (false) and asked for again later. The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,
 // bounded by jobStartTimeout, never for the job, and starts none once it is stopping.
-func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) {
+func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) bool {
 	if !s.kicking.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	start := func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobStartTimeout)
@@ -796,5 +539,7 @@ func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) {
 		go start()
 	} else if !s.Background(start) {
 		s.kicking.Store(false)
+		return false
 	}
+	return true
 }

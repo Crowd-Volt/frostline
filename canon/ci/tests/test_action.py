@@ -22,8 +22,9 @@ FROSTLINE = r'''
 echo "${FROSTLINE_DEVICE:+[$FROSTLINE_DEVICE] }$*" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
   "version --json") echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
+  "device types") echo "${FAKE_TYPES:-}" ;;
   "status --json") echo "{\"shared_cache\":{\"ready\":${FAKE_CACHE_READY:-false}}}" ;;
-  "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -c "up $2\$" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
+  "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -cE "up $2( |\$)" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
   "test xctest"|"test flow")
     out=; prev=; for a in "$@"; do case $prev in --junit) out=$a ;; --output) out=$a/junit.xml ;; esac; prev=$a; done
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi
@@ -447,7 +448,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             app = self.root / side / 'My App.app'
             app.mkdir(parents=True)
             with open(app / 'Info.plist', 'wb') as f:
-                plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f, fmt=plistlib.FMT_BINARY)
+                plistlib.dump({'CFBundleIdentifier': 'com.example.app', 'CFBundleDisplayName': '--My <%s>\n App' % side}, f, fmt=plistlib.FMT_BINARY)
             apps.append(app)
         # the fake device runs no flow: each side is a bundle of a run that broke before its first state, and the diff says so
         result = self.preview(FL_BASE_APP=str(apps[0]), FL_HEAD_APP=str(apps[1]))
@@ -459,7 +460,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertIn('app add %s --name preview-base --no-warm' % apps[0], log)
         self.assertRegex(log, r'\[pv-[0-9a-f]{10}\] up preview-head')
         # a broken run goes once more, and the page says so
-        self.assertEqual(len(re.findall(r'\] up preview-base\n', log)), 2)
+        self.assertEqual(len(re.findall(r'\] up preview-base --status-bar-941\n', log)), 2)
         self.assertIn('the base flow broke on its first run', result.stdout)
         self.assertIn('was run once more', (Path(self.outputs()['page']) / 'summary.md').read_text())
         self.assertIn('"tries_head_s": 2', (self.root / 'preview/timings.json').read_text())
@@ -467,6 +468,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(out['verdict'], 'broken')
         for f in ('index.html', 'diff.json', 'summary.md'):
             self.assertTrue((Path(out['page']) / f).is_file(), f)
+        self.assertIn('<h1>--My &lt;head&gt; App</h1>', (Path(out['page']) / 'index.html').read_text())   # the app's own name, not ours for it
         self.assertTrue((Path(out['bundles']) / 'head/bundle.json').is_file())
         self.assertIn('"preview_s"', (self.root / 'preview/timings.json').read_text())
 
@@ -480,6 +482,55 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
                 plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f)
             apps['FL_%s_APP' % side.upper()] = str(app)
         return apps
+
+    TYPES = json.dumps({'types': [{'id': 'iphone-17', 'name': 'iPhone 17', 'covers': ['iPhone 17 Pro']}, {'id': 'ipad-a16', 'name': 'iPad (A16)'},
+                                  {'id': 'iphone-duo', 'name': 'iPhone Duo (open)', 'requires_runtime': '27.1'}]})
+
+    def test_preview_runs_each_side_on_each_device_and_shows_them_on_one_page(self) -> None:
+        python = self.bin / 'python3'
+        python.write_text('#!/bin/bash\n[[ "$*" != *preview/diff.py* ]] || echo "compare $*" >> "$FAKE_LOG"\nexec %s "$@"\n' % sys.executable)
+        python.chmod(0o755)
+        result = self.preview(**self.native_apps(), FL_DEVICE_TYPES=' iphone-17,\niPad (A16)\n', FL_BEFORE_FLOW='echo "before $FL_SIDE $FL_DEVICE_TYPE" >> "$FAKE_LOG"',
+                              FAKE_CACHE_READY='true', FAKE_TYPES=self.TYPES)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.root / 'log').read_text()
+        self.assertEqual(log.count('app add '), 2)   # each side's app is made once
+        ups = re.findall(r'\[(pv-[0-9a-f]{10}(?:-1)?)\] up (preview-\w+) --status-bar-941 --device-type (.*)', log)
+        one, two = ups[0][0], ups[0][0] + '-1'       # a device of its own for each type: no data of an iPhone on the iPad
+        self.assertEqual(ups, [(d, 'preview-' + s, t) for s in ('base', 'head') for d, t in ((one, 'iphone-17'), (two, 'iPad (A16)')) for _ in range(2)])
+        self.assertEqual(re.findall('before (.*)', log)[:4], ['base iphone-17'] * 2 + ['base iPad (A16)'] * 2)
+        out = self.outputs()
+        self.assertEqual(sorted(p.name for p in Path(out['bundles']).iterdir()), ['base-ipad-a16', 'base-iphone-17', 'head-ipad-a16', 'head-iphone-17'])
+        self.assertEqual(len(json.loads((Path(out['page']) / 'diff.json').read_text())['devices']), 2)
+        self.assertEqual(re.findall(r'--(base|head) \S*/bundles/(\S+)', re.findall('compare (.*)', log)[0]),   # pairs, in the order the job named the devices
+                         [(s, s + '-' + d) for s in ('base', 'head') for d in ('iphone-17', 'ipad-a16')])
+        self.assertEqual(out['verdict'], 'broken')
+        summary = (Path(out['page']) / 'summary.md').read_text()
+        self.assertIn('on 2 devices', summary)
+        self.assertEqual(re.findall(r'\| (Head: .*) \| [0-9.]+ \|', summary),   # in the order the job named them
+                         ['Head: %s, %s' % (what, d) for d in ('iphone-17', 'ipad-a16') for what in ('up', 'flow')])
+        self.assertIn('the base flow broke on its first run on iPad (A16)', result.stdout)
+        self.assertEqual(len(json.loads((self.root / 'preview/timings.json').read_text())), len(re.findall('"[a-z_0-9-]+_s":', (self.root / 'preview/timings.json').read_text())))
+
+    def test_preview_on_one_named_device_is_the_page_for_one(self) -> None:
+        result = self.preview(**self.native_apps(), FL_DEVICE_TYPES='ipad-a16', FAKE_CACHE_READY='true', FAKE_TYPES='not json')   # an old kit: `up` says it
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex((self.root / 'log').read_text(), r'\[pv-[0-9a-f]{10}\] up preview-base --status-bar-941 --device-type ipad-a16\n')
+        self.assertEqual(sorted(p.name for p in Path(self.outputs()['bundles']).iterdir()), ['base', 'head'])
+        self.assertNotIn('devices', json.loads((Path(self.outputs()['page']) / 'diff.json').read_text()))
+
+    def test_preview_says_a_wrong_device_before_it_starts_anything(self) -> None:
+        apps = self.native_apps()
+        for given, said in (('iphone-17, iphone 17', 'names iphone 17 twice'), ('ipad;reboot', 'takes device types'), ('--dev', 'takes device types'),
+                            ('iphone-17,ipad-mini', 'this kit has no device ipad-mini. It has: iphone-17, ipad-a16')):
+            with self.subTest(given):
+                (self.root / 'log').write_text('')
+                result = self.preview(**apps, FL_DEVICE_TYPES=given, FAKE_TYPES=self.TYPES)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertNotIn(' up ', (self.root / 'log').read_text())
+        for given in ('iPhone 17 Pro', 'IPAD_A16'):
+            self.assertEqual(self.preview(**apps, FL_DEVICE_TYPES=given, FAKE_TYPES=self.TYPES, FAKE_CACHE_READY='true').returncode, 0, given)
 
     def test_preview_carries_the_apps_localhost_to_this_runners_server(self):
         import http.server
@@ -789,7 +840,7 @@ new AsyncFunction('require', 'context', 'github', fs.readFileSync(process.argv[2
                 self.assertTrue(links.startswith('[▶ Recording of x'), links)
                 self.assertIn('](https://example.test/v) · [Run](https://github.example/o/r/actions/runs/7)', links)
                 label = links[len('[▶ Recording of '):links.index('](https://example.test/v)')]
-                bare = re.sub(r'\\[!-/:-?\[-`{-~]', '', label.replace('@&#8203;', ''))   # every mark escaped, every @ broken
+                bare = re.sub(r'\\[!-/:-?\[-`{-~]', '', re.sub('@?&#8203;', '', label))   # every mark escaped, every @ broken
                 self.assertIsNone(re.search(r'[!-/:-@\[-`{-~]', bare), label)
                 self.assertNotIn('@octocat', links)
         self.assertTrue(self.comment(FL_RECORDING_URL='https://example.test/v').rstrip().splitlines()[-1].startswith('[▶ Recording](https://example.test/v)'))
@@ -821,14 +872,22 @@ new AsyncFunction('require', 'context', 'github', fs.readFileSync(process.argv[2
         self.assertIn('### ❌ iOS tests failed\n\n_Summary truncated', crossing)
 
     def test_the_comment_escapes_as_the_summary_does(self):
-        for value in self.FILE_NAMES + (self.HOSTILE, 'a\nb\rc\td', '<b>&amp;</b> *x* _y_ ~z~ #1 | ! " $ % \' + , - . / : ; = ? \\ ^ { }', 'plain name'):
+        for value in self.FILE_NAMES + (self.HOSTILE, 'a\nb\rc\td', '<b>&amp;</b> *x* _y_ ~z~ #1 | ! " $ % \' + , - . / : ; = ? \\ ^ { }', 'plain name', 'gh-1 GH-2 GH-x #3 \\#4 $5 $$x$$ \\$6 a@b#7'):
             with self.subTest(value=value):
                 self.assertEqual(self.md_text_js(value), self.md_text_sh(value))
 
     # a line break or tab in a name folds to a space
     def test_md_text_folds_line_breaks_and_tabs(self):
         self.assertEqual(self.md_text_sh('a\nb\r\nc\td'), 'a b  c d')
-        self.assertEqual(self.md_text_sh('# x\n| y'), '\\# x \\| y')
+        self.assertEqual(self.md_text_sh('# x\n| y'), '\\#&#8203; x \\| y')
+
+    # MEASURED 2026-12-23 with GitHub's own renderer: a backslash or an entity stops none of these, a zero-width space all
+    def test_words_that_github_reads_through_a_backslash_are_broken(self):
+        for typed, shown in (('iPhone 17 #2', 'iPhone 17 \\#&#8203;2'), ('o/r#1', 'o\\/r\\#&#8203;1'), ('GH-1, gh-22', 'GH\\-&#8203;1\\, gh\\-&#8203;22'),
+                             ('from $5 to $6', 'from &#8203;\\$&#8203;5 to &#8203;\\$&#8203;6'), ('\\$x$', '\\\\&#8203;\\$&#8203;x&#8203;\\$&#8203;'),
+                             ('GH-x', 'GH\\-x')):
+            with self.subTest(typed):
+                self.assertEqual(self.md_text_sh(typed), shown)
 
     # a second use of the action in one job never shows the first one's summary or refusal
     def test_preflight_clears_the_last_summary_and_refusal(self):

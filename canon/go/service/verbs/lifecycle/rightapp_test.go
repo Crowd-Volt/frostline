@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"frostline/api/wire"
-	"frostline/domain/lifecycle"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -18,10 +17,12 @@ import (
 )
 
 // oneName is a registry whose one name anybody files a build under: lies is the build that is there now.
+// A launch lets go of its own when it has its copy.
 type oneName struct {
 	*fakeStore
 	lies  string
 	filed int
+	letGo bool
 }
 
 func (s *oneName) Install(st ports.StagedApp, p *ports.AppPlan) (*ports.AppAdded, error) {
@@ -32,10 +33,11 @@ func (s *oneName) Install(st ports.StagedApp, p *ports.AppPlan) (*ports.AppAdded
 	s.filed++
 	s.lies = fmt.Sprintf("mine-%d", s.filed)
 	added.Build = s.lies
+	added.Release = func() { s.letGo = true }
 	return added, nil
 }
 
-// copies is the runtime's rule (frostline_appstage.require_build): the build that lies there is the launch's own, or nothing starts.
+// copies is the runtime's rule (frostline_appstage.filed_tree): the build it finds is the launch's own, or nothing starts.
 func (s *oneName) copies(build string) error {
 	if build == s.lies {
 		return nil
@@ -56,9 +58,9 @@ func folderArgs(t *testing.T, verb, raw string) service.Args {
 	return args
 }
 
-// folderLaunch calls verb with the caller's folder /x/Probe.app while others file their own build as Probe before each of the
-// first OTHERS copies, and answers the exit, the answer and the builds the launches were given.
-func folderLaunch(t *testing.T, verb string, others int, runs string, more ...func(*Add)) (code int, answer map[string]any, given []string) {
+// folderLaunch calls verb with the caller's folder /x/Probe.app, and answers the exit, the answer and the builds the launches were
+// given. LOST: the registry could not keep the build that was filed for it. MORE changes the registry side before the call.
+func folderLaunch(t *testing.T, verb string, lost bool, runs string, more ...func(*Add)) (code int, answer map[string]any, given []string) {
 	t.Helper()
 	input, err := os.Create(t.TempDir() + "/in")
 	if err != nil {
@@ -78,7 +80,10 @@ func folderLaunch(t *testing.T, verb string, others int, runs string, more ...fu
 			t.Errorf("launched %q", path)
 		}
 		given = append(given, build)
-		if len(given) <= others {
+		if store.letGo {
+			t.Error("the build was let go before the launch had its copy")
+		}
+		if lost {
 			store.lies = "another"
 		}
 		if refused := store.copies(build); refused != nil {
@@ -122,28 +127,28 @@ func folderLaunch(t *testing.T, verb string, others int, runs string, more ...fu
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !store.letGo {
+		t.Error("the build is held for ever")
+	}
 	return reply.Code, decode(t, out.String()), given
 }
 
-// Two folders of one name, launched side by side: a build another call files between this one's filing and its copy is never
-// started. The launch files its own once more, and is refused when it is replaced again.
+// Two folders of one name, launched side by side: each launch is given the build that was filed for it, and holds it until it has
+// its copy. One whose build is gone all the same is refused, and says how to go on.
 func TestALaunchOfAFolderStartsThatFolderOrNothing(t *testing.T) {
 	const own = "dev.test.probe"
 	for _, verb := range []string{"up", "relaunch"} {
-		if code, o, given := folderLaunch(t, verb, 0, own); code != 0 || o["ok"] != true || strings.Join(given, " ") != "mine-1" {
-			t.Errorf("%s alone: exit %d, %v, given %v", verb, code, o, given)
+		if code, o, given := folderLaunch(t, verb, false, own); code != 0 || o["ok"] != true || strings.Join(given, " ") != "mine-1" {
+			t.Errorf("%s: exit %d, %v, given %v", verb, code, o, given)
 		}
-		if code, o, given := folderLaunch(t, verb, 1, own); code != 0 || o["ok"] != true || strings.Join(given, " ") != "mine-1 mine-2" {
-			t.Errorf("%s replaced once: exit %d, %v, given %v", verb, code, o, given)
-		}
-		code, o, given := folderLaunch(t, verb, 9, own)
+		code, o, given := folderLaunch(t, verb, true, own)
 		start := map[string]string{"up": "up", "relaunch": "relaunch --app"}[verb]
 		if want := "the same command again; or give this build a name of its own: frostline app add /x/Probe.app --name Probe-2, then frostline " +
 			start + " Probe-2"; o["next"] != want {
 			t.Errorf("%s: next is %q, want %q", verb, o["next"], want)
 		}
-		if code != service.ExitFor("busy") || o["ok"] != false || o["error"] != "busy" || o[replacedField] != "dev.test.other" || len(given) != 2 {
-			t.Errorf("%s replaced each time: exit %d, %v, given %v", verb, code, o, given)
+		if code != service.ExitFor("busy") || o["ok"] != false || o["error"] != "busy" || o[replacedField] != "dev.test.other" || len(given) != 1 {
+			t.Errorf("%s whose build is gone: exit %d, %v, given %v", verb, code, o, given)
 		}
 	}
 }
@@ -165,10 +170,10 @@ func TestALaunchSaysWhatWentForItsRoom(t *testing.T) {
 				return ports.WayOut{Cleared: went}, nil
 			}}
 		}
-		if code, o, _ := folderLaunch(t, verb, 0, own, full); code != 0 || o["ok"] != true || o["cleared"] != went {
+		if code, o, _ := folderLaunch(t, verb, false, own, full); code != 0 || o["ok"] != true || o["cleared"] != went {
 			t.Errorf("%s on a full disk: exit %d, %v", verb, code, o)
 		}
-		if code, o, _ := folderLaunch(t, verb, 0, own); code != 0 || o["cleared"] != nil {
+		if code, o, _ := folderLaunch(t, verb, false, own); code != 0 || o["cleared"] != nil {
 			t.Errorf("%s with room: exit %d, %v", verb, code, o)
 		}
 	}
@@ -176,24 +181,51 @@ func TestALaunchSaysWhatWentForItsRoom(t *testing.T) {
 
 // The last guard: a launch that says ok while the device runs an app of another bundle id is an error.
 func TestAnotherAppOnTheDeviceIsAnError(t *testing.T) {
-	code, o, _ := folderLaunch(t, "up", 0, "dev.test.other")
+	code, o, _ := folderLaunch(t, "up", false, "dev.test.other")
 	said, _ := o["message"].(string)
 	if code == 0 || o["ok"] != false || !strings.Contains(said, "dev.test.other") || !strings.Contains(said, "dev.test.probe") ||
 		o["next"] != "frostline --device d1 down, then the same up again" {
 		t.Fatalf("exit %d, %v", code, o)
 	}
-	gave := "dev.test.probe"
-	filed := &ports.AppAdded{Info: &lifecycle.AppInfo{BundleID: &gave}}
+	const gave = "dev.test.probe"
 	for name, answer := range map[string]map[string]any{
 		"the same app":    {"ok": true, "app": map[string]any{"bundle_id": gave}},
 		"no app named":    {"ok": true, "state": "booting"},
 		"a failed launch": {"ok": false, "app": map[string]any{"bundle_id": "dev.test.other"}},
 	} {
-		if f := wrongApp(answer, filed); f != nil {
+		if f := wrongApp(answer, gave); f != nil {
 			t.Errorf("%s: %v", name, f)
 		}
 	}
-	if f := wrongApp(map[string]any{"ok": true, "app": map[string]any{"bundle_id": "dev.test.other"}}, nil); f != nil {
+	if f := wrongApp(map[string]any{"ok": true, "app": map[string]any{"bundle_id": "dev.test.other"}}, ""); f != nil {
 		t.Errorf("a launch by name: %v", f)
+	}
+}
+
+// A launch never takes the place of an app somebody added, also one that was added while it unpacked its folder.
+func TestALaunchOfAFolderReplacesNoAddedApp(t *testing.T) {
+	input, err := os.Create(t.TempDir() + "/in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = input.Close() }()
+	h := &Up{Add: (&addHarness{store: &fakeStore{installErr: ports.ErrAddedApp}}).handler(), Runtime: &fake.Runtime{
+		BootFn: func(ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
+			t.Error("the launch was started")
+			return ports.Launch{}, nil
+		}}}
+	var out bytes.Buffer
+	c := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &out, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON,
+		InputFile: input, InputKind: wire.FDInDir, Args: folderArgs(t, "up", `{"app":"/x/Probe.app"}`)}
+	reply, err := h.Handle(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := decode(t, out.String())
+	said, _ := o["message"].(string)
+	next, _ := o["next"].(string)
+	if reply.Code != service.ExitFor("usage") || !strings.Contains(said, "a launch does not replace an added app") ||
+		!strings.Contains(next, "frostline app add /x/Probe.app") {
+		t.Fatalf("exit %d, %s", reply.Code, out.String())
 	}
 }

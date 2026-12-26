@@ -15,12 +15,15 @@ What it never removes:
   - anything that is not a direct child of RUNS or LAUNCH/r, a symlink, or a path that resolves elsewhere
 Callers' stages (/var/tmp/frostline-stage-UID/out-*) belong to the callers: they are listed with their size, never removed.
 
+The launches' copies of apps (STATE/frostline-apps) that nothing needs any more go too: see app_copies.
+
 App-data snapshots (STATE/appdata-snapshots/@MEMBER/NAME, `frostline state save`): a snapshot older than --snapshot-days
 (30) is listed as stale with its owner and size; it is a member's saved login, so `gc --yes` removes it only with --snapshots.
 A snapshot's half-built or half-removed hidden folder (.NAME.fork-new, .fork-old, .rm) older than an hour belongs to a save or
 removal that died: `gc --yes` removes those."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -51,16 +54,43 @@ SESSION_DEVICE_PREFIX, SESSION_DATA_IDLE_H = 'a-', 3.0   # frostline_session.DEV
 PROOF_DEVICE = re.compile(r'proof-[0-9a-f]{10}')   # canon/proofs/runner.py names each proof's devices once (canary lab, 12-05: 533 of them left 42 GiB)
 
 
-def pins(state_dir, env=None):
-    env = os.environ if env is None else env
-    out = set(ALWAYS_PINNED)
-    out.update(x.strip() for x in (env.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())
+class PinsUnreadable(Exception):
+    """gc-pins.json is there and does not say what it pins: whoever reads it removes nothing"""
+
+    def __init__(self, path: Path, why: str) -> None:
+        super().__init__(f'{path} names the runs to keep and cannot be read ({why}), so nothing is removed')
+        self.next = f'write {path} as a list of run names, ["RUN", "RUN"], or delete it when no run is to be kept, then retry'
+
+
+def _run_name(said: str) -> str:
+    """the name of the run that a pin says, by its name or by its folder"""
+    return Path(said.strip()).name
+
+
+def pins(state_dir: str | os.PathLike, env: Mapping[str, str] | None = None) -> set[str]:
+    """the names of the runs to keep. A gc-pins.json that is not there names none; one that cannot be read raises PinsUnreadable, as
+    it may name the run that would go."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    out = {*ALWAYS_PINNED, *(_run_name(x) for x in (source.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())}
+    path = Path(state_dir) / 'gc-pins.json'
     try:
-        obj = json.loads((Path(state_dir) / 'gc-pins.json').read_text())
-        out.update(str(x) for x in (obj if isinstance(obj, list) else obj.get('pins') or []))
-    except (OSError, ValueError, AttributeError):
-        pass
-    return out
+        if path.exists() and not (path.is_file() or path.is_dir()):   # a pipe would hold up whoever reads it
+            raise PinsUnreadable(path, 'it is no plain file')
+        obj = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError) as e:
+        if isinstance(e, FileNotFoundError) and not path.is_symlink():
+            return out
+        raise PinsUnreadable(path, getattr(e, 'strerror', None) or str(e)) from e
+    if isinstance(obj, dict):
+        if obj and 'pins' not in obj:
+            raise PinsUnreadable(path, 'it has no list under "pins"')
+        obj = obj.get('pins') or []   # {} and an empty "pins" name nothing, as they always did
+    if not isinstance(obj, list):
+        raise PinsUnreadable(path, 'it is no list of run names')
+    for x in obj:
+        if isinstance(x, bool) or not isinstance(x, (str, int)):
+            raise PinsUnreadable(path, f'{json.dumps(x)[:80]} is no run name')
+    return out | {_run_name(str(x)) for x in obj}
 
 
 def is_pinned(path, names):
@@ -139,6 +169,11 @@ def _force_remove(path):
     for _, _, _, fd in os.fwalk(path, follow_symlinks=False):
         os.fchmod(fd, 0o700)
     shutil.rmtree(path)
+
+
+# what every advice to clean up says beside the command. No line of ours names `gc --yes` to somebody who has not seen the list: that deletes
+# at once, and the listing ends with the `--yes` command for exactly what it listed
+LISTS_FIRST = 'lists what can go; its last line is the command that deletes it'
 
 
 def snapshots(root, older_than_days=SNAPSHOT_STALE_DAYS, now=None, remove_stages=False, remove_stale=False, cap=20):
@@ -363,6 +398,90 @@ def read_copies(tmp, older_than_s=3600, remove=False, now=None):
             rec['removed'] = not p.exists()
         out.append(rec)
     return out
+
+
+COPIES_RULE = (
+    'a copy that no phone uses, no launch holds and no kept flow run points to, nor the last run of a phone when that is pinned: of an app that '
+    'is not filed any more, or the edit copy (`up --dev`, `relaunch --app`) of a phone that has been down for 15 minutes. The next start makes it again')
+NO_COPIES = {'count': 0, 'bytes': 0, 'gb': 0.0, 'copies': [], 'left': [], 'rule': COPIES_RULE}
+
+
+def app_copies(apps: Path, registry: Path, filed: Collection[str], in_use: Callable[[], tuple[set, set]], take: Callable,
+               only: Collection[str] | None = None) -> dict[str, Any]:
+    """The copies that launches run their apps from (APPS, STATE/frostline-apps) and that nothing needs any more. `up` tidies the copies of the
+    app it starts alone, so those of an app that was removed stayed for good, and so did every live slot.
+    FILED has the bundle ids of the filed apps (REGISTRY is their folder). A copy of an app from another place (iOS's own Settings) stays while
+    that app is there. IN_USE answers what phones, launches and runs need (frostline_core._copies_in_use). ONLY has the
+    paths of an earlier list: those go, by TAKE, and no other. TAKE answers None when somebody has one by now, and judges each once more, as a
+    launch may begin after the list was made. An error of IN_USE is one here: nobody knows then what is needed.
+    -> {'count', 'bytes', 'gb', 'copies': [{app, bundle_id, device, age_h, bytes, path, why}], 'left': [...], 'rule'}, the largest first"""
+    ours = [os.path.realpath(p) + '/' for p in (apps, registry)]
+
+    def unneeded(d: Path) -> dict[str, Any] | None:
+        copies, devices = in_use()
+        return judge(d, copies, devices)
+
+    def judge(d: Path, copies: set, devices: set) -> dict[str, Any] | None:
+        try:
+            body = (d / 'receipt.json').read_bytes()
+            made = d.stat().st_mtime
+            receipt = json.loads(body)
+            bid, app, source = receipt['bundle_id'], receipt['app_name'], receipt['app']
+        except (OSError, ValueError, KeyError, TypeError):
+            return None   # no launch's copy: a test run's products, or one that is being made
+        here = os.path.realpath(d)
+        if copies & {(here, ''), (here, hashlib.sha256(body).hexdigest())} or 0 < made - time.time() <= 3600:   # frostline_core._mark_given
+            return None
+        name, device = re.sub(r'[^0-9A-Za-z.-]', '_', bid), None
+        if d.name.startswith(name + '-live-'):
+            device = d.name[len(name + '-live-'):]
+            if device in devices:
+                return None
+        elif not re.fullmatch(r'-[0-9a-f]{12}', d.name.removeprefix(name)) or bid in filed or (
+                not os.path.realpath(source).startswith(tuple(ours)) and os.path.isdir(source)):
+            return None
+        return {'app': app.removesuffix('.app'), 'bundle_id': bid, 'device': device, 'age_h': round(max(0.0, time.time() - made) / 3600, 1),
+                'path': str(d), 'why': 'the app is not filed any more' if device is None else f'the edit copy of {device}, which is down'}
+
+    rows, left = [], []
+    try:
+        found = sorted(d for d in Path(apps).iterdir() if not d.name.startswith('.') and d.is_dir() and not d.is_symlink())
+    except OSError:
+        found = []
+    copies, devices = in_use() if found else (set(), set())
+    for d in found:
+        row = judge(d, copies, devices)
+        if only is not None and str(d) not in only:
+            continue
+        if row is None:
+            if only is not None:
+                left.append({'path': str(d), 'why': 'it is needed by now'})
+            continue
+        row['bytes'] = tree_bytes(d, 50000)[0]
+        if only is not None:
+            try:
+                why = None if take(d, lambda d=d: unneeded(d) is None) is not None else 'it is needed by now'
+            except OSError as e:
+                why = e.strerror or str(e)
+            if why:
+                left.append({**row, 'why': why})
+                continue
+            with contextlib.suppress(OSError):   # a live slot's record of its files' hashes
+                (d.parent / f'.{d.name}.ids.json').unlink()
+        rows.append(row)
+    rows.sort(key=lambda x: -x['bytes'])
+    size = sum(x['bytes'] for x in rows)
+    return dict(NO_COPIES, count=len(rows), bytes=size, gb=round(size / 1e9, 2), copies=rows, left=left)
+
+
+def going(records: list, caches: dict, snaps: dict, old_saves: bool, orphans: dict, copies: list, apps: dict) -> str:
+    """what `gc --yes` is about to remove, by kind and count, '' for nothing: said before the first is gone, so a wrong command is at least seen"""
+    kinds = [x['kind'] for x in records]
+    each = ', '.join(f'{kinds.count(k)} {k}' for k in sorted(set(kinds)))
+    rows = ((f'records ({each})', len(records)), ('shared caches', caches.get('count')), ('app copies no phone needs', apps['count']),
+            ('old snapshots of saved data', old_saves and snaps['stale_count']), ('half-made snapshots of saved data', len(snaps['stages'])),
+            ('raw frames whose recorder was killed', orphans['count']), ('private copies of folders whose call is gone', len(copies)))
+    return ', '.join(f'{what}: {n}' for what, n in rows if n)
 
 
 def remove(items, runs_dir, launch_r, pin_names, protected):
@@ -811,6 +930,30 @@ def retire_old_device_caches(appdata_root: str | os.PathLike, live_devices: Coll
     return out
 
 
+ICON_SET_UNUSED_S = 30 * 86400
+
+
+def retire_icon_sets(root: str | os.PathLike, now: float | None = None, remove: bool = True, unused_s: float = ICON_SET_UNUSED_S) -> list[str]:
+    """the sets of the runtime's drawn icons under ROOT (run.py icon_set) that no phone started from for UNUSED_S (their complete.json
+    is touched at each use; one without it goes too): a runtime or a look nobody runs any more. A set is a few MB and is drawn again. Under the runner's lock, passed
+    over while a phone holds it; never raises. -> their names, removed with REMOVE"""
+    out: list[str] = []
+    with contextlib.suppress(OSError), open(os.path.join(root, '.lock'), 'rb+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for e in sorted(os.scandir(root), key=lambda e: e.name):
+            with contextlib.suppress(OSError):
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+                used = 0.0
+                with contextlib.suppress(FileNotFoundError):
+                    used = os.stat(os.path.join(e.path, 'complete.json')).st_mtime
+                if (time.time() if now is None else now) - used > unused_s or unused_s <= 0:
+                    out.append(e.name)
+                    if remove:
+                        shutil.rmtree(e.path)
+    return out
+
+
 def auto_settings(env: Mapping[str, str] | None = None) -> dict:
     """the automatic bounds: FROSTLINE_RUNS_MAX_GB (4), FROSTLINE_RUNS_MAX_AGE_H (24); 0 turns one off; FROSTLINE_GC_AUTO=0 all of it"""
     source: Mapping[str, str] = os.environ if env is None else env
@@ -829,18 +972,25 @@ def _stamp(state_dir: Path) -> tuple[float, bool]:
     """(when the last pass ran, whether it left work)"""
     try:
         stamp = json.loads((state_dir / AUTO_STAMP).read_text())
-        return float(stamp.get('t') or 0), bool(stamp.get('more'))
+        return 0.0 if stamp.get('put_off') else float(stamp.get('t') or 0), bool(stamp.get('more'))
     except (OSError, ValueError, AttributeError, TypeError):
         return 0.0, False
 
 
+def put_off(state_dir: str | os.PathLike, why: str) -> None:
+    """a pass that cannot be made: the core starts none at each launch (retentionDue), but after the usual wait. It holds up no pass that can"""
+    _write_json(Path(state_dir) / AUTO_STAMP, {'t': time.time(), 'more': False, 'put_off': True, 'last': {'ran': False, 'error': why[:300]}})
+
+
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
          pin_names: set, env: Mapping[str, str] | None = None, now: float | None = None, force: bool = False, budget_s: float = 20.0,
-         clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = ()) -> dict:
+         clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = (),
+         icon_sets: str | os.PathLike | None = None, join: bool = False) -> dict:
     """one bounded retention pass over run and launch records: leftover view spills of ended runners, records past the age bound,
     then the oldest records past the size bound. At most once in every_s (the stamp STATE/gc-auto.json), one pass at a time (a lock),
     and never raises: a record it cannot remove is reported and left. BUDGET_S bounds measuring and deleting together: what it did not
-    get to waits for the next pass (a minute later). -> {ran, spills, removed, refused, freed_bytes, deferred_count, ...}"""
+    get to waits for the next pass (a minute later). JOIN: a pass that runs already is waited for, within BUDGET_S: the caller has no room
+    and measures again afterwards. -> {ran, spills, removed, refused, freed_bytes, deferred_count, ...}"""
     cfg = auto_settings(env)
     if cfg['off']:
         return {'ran': False, 'skipped': 'FROSTLINE_GC_AUTO=0'}
@@ -851,16 +1001,20 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
     except OSError as e:
         return {'ran': False, 'skipped': 'no lock: %s' % (e.strerror or e)}
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return {'ran': False, 'skipped': 'another pass is running'}
+        t_end = clock() + budget_s
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if not join or clock() >= t_end:
+                    return {'ran': False, 'skipped': 'another pass is running'}
+                time.sleep(0.05)
         last, more = _stamp(state_dir)
         wait = AUTO_MORE_EVERY_S if more else cfg['every_s']   # a pass that left work behind is followed by one soon
         if not force and 0 <= now - last < wait:
             return {'ran': False, 'skipped': f'ran {int(now - last)} s ago'}
         more = False   # set again below only when this pass stops with work left
-        t_end = clock() + budget_s
         launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
         out: dict = {'ran': True,
                      'rule': {'older_than_h': cfg['older_than_h'], 'keep': cfg['keep'], 'max_gb': round(cfg['max_bytes'] / 1e9, 2)}}
@@ -906,6 +1060,8 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             deferred += sdata.get('deferred', 0)
             if appdata_root and (retired := retire_old_device_caches(appdata_root, held_devices)):   # each app keeps its own now
                 out['old_device_caches'] = retired[:50]
+            if icon_sets and (unused := retire_icon_sets(icon_sets, now)):
+                out['icon_sets'] = unused
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:
                 deferred += work(_cap_items([r for r in rows if 'at' in r], protected, pin_names, cfg['max_bytes'], cfg['keep'], now, t_end,
@@ -945,7 +1101,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
 
 def expire(state_dir: str | os.PathLike, older_than_h: float, now: float | None = None) -> dict:
     """the account's daily cleanup: the run and launch records not written for OLDER_THAN_H hours that no pin holds go
-    -> {removed_count, refused}"""
+    -> {removed_count, refused}. PinsUnreadable when it cannot be told what is pinned"""
     runs, launch, names = Path(state_dir) / 'runs', launch_roots(state_dir), pins(state_dir)
     items = plan(runs, launch, [], names, older_than_h, keep=0, now=now, sizes=False)['remove']
     done, refused = remove(items, runs, launch, names, [])
@@ -1047,7 +1203,7 @@ def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.Pat
     said = f"Can go: {', '.join(can)}."
     if short > 0:
         said += f' That is {short:.1f} GB less than a launch wants: the rest of the disk is yours to free.'
-    return said, f'frostline gc --yes --free-to {to}   (--dry-run in place of --yes lists it first), then retry'
+    return said, f'frostline gc --free-to {to}   ({LISTS_FIRST}), then retry'
 
 
 def floor_check(free_gb, floor_gb, margin_gb=5.0):
@@ -1057,7 +1213,7 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
     saw = f'{free} GB free; launches refuse below {floor_gb:.0f} GB'
     if free_gb < floor_gb:
         to = f'--free-to {int(floor_gb) + 2}'
-        return 'fail', saw, f'frostline gc --dry-run {to}   (what can go and how much it frees), then frostline gc --yes {to}'
+        return 'fail', saw, f'frostline gc {to}   ({LISTS_FIRST})'
     if free_gb < floor_gb + margin_gb:
         return 'warn', saw + ' (%.1f GB of room: one recording or install can cross it)' % (free_gb - floor_gb), \
             'frostline gc --dry-run   (what can go and how much it frees)'
@@ -1065,6 +1221,9 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
 
 
 if __name__ == '__main__':   # the daily cleanup unit (make_kit412.py): frostline_gc.py STATE HOURS
-    result = expire(sys.argv[1], float(sys.argv[2]))
+    try:
+        result = expire(sys.argv[1], float(sys.argv[2]))
+    except PinsUnreadable as unread:
+        sys.exit(f'{unread}: {unread.next}')
     print(json.dumps(result))
     sys.exit(bool(result['refused']))

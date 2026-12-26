@@ -387,19 +387,19 @@ func addLines(m status.Marks, o map[string]any) []string {
 	}
 	lines := []string{fmt.Sprintf("%s Added %s  (%s, %s)", m.OK, named, deref0(bundle), size)}
 	var warm struct {
-		FirstFrame *float64 `json:"first_frame_s"`
-		Message    string   `json:"message"`
-		Seconds    float64  `json:"seconds"`
-		OK         bool     `json:"ok"`
+		Message string  `json:"message"`
+		Waited  float64 `json:"waited_s"` // until the launch had answered; Seconds is with the picture taken and the phone stopped
+		Seconds float64 `json:"seconds"`
+		OK      bool    `json:"ok"`
 	}
 	if raw, ok := o["warm"].(json.RawMessage); ok {
 		_ = json.Unmarshal(raw, &warm)
 	}
 	switch {
 	case warm.OK:
-		took := warm.Seconds
-		if warm.FirstFrame != nil && *warm.FirstFrame != 0 {
-			took = *warm.FirstFrame
+		took := warm.Waited
+		if took == 0 {
+			took = warm.Seconds
 		}
 		lines = append(lines, m.OK+" First launch done in "+status.HumanTime(took)+"; the next one is a normal cold start.")
 	case warm.Message != "":

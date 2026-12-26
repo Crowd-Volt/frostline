@@ -255,6 +255,13 @@ def _fd_ids() -> dict[int, tuple[os.stat_result, str]]:
     return ids
 
 
+def lost_groups() -> list[int]:
+    """the groups this process holds that its account lacks now: the account was taken out of them after the process (or the service
+    it comes from) began. No process can give one back by itself: its service has to start again"""
+    account = pwd.getpwuid(os.getuid())
+    return sorted(set(os.getgroups()) - set(os.getgrouplist(account.pw_name, account.pw_gid)))
+
+
 def worker_problem(kind: str, env: Mapping[str, str] = os.environ) -> str | None:
     """what a worker holds that it must not (None when it holds nothing): checked at its exec, before anything runs"""
     if kind not in WORKERS:
@@ -285,8 +292,8 @@ def worker_problem(kind: str, env: Mapping[str, str] = os.environ) -> str | None
         return f'uid {uid} has no account'
     if uid == 0 or gid != account.pw_gid:
         return f'runs as uid {uid} gid {gid}, not as its account'
-    if extra := set(os.getgroups()) - set(os.getgrouplist(account.pw_name, account.pw_gid)):
-        return f'holds groups {sorted(extra)} its account lacks'
+    if extra := lost_groups():
+        return f'holds groups {extra} its account lacks'
     return None
 
 

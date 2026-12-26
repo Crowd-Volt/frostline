@@ -27,6 +27,7 @@ extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *)
 #import <objc/message.h>
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
+#include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
 #define dladdr cvMemoDladdr
 #endif
 
@@ -324,6 +325,8 @@ static BOOL signatureUncached(id object, SEL selector, const char *types) {
 static BOOL pinnedImage(const char *className, NSString *expected) {
     Class cls=objc_getClass(className); Dl_info info={0};
     if (!cls || !dladdr((__bridge const void *)cls,&info) || !info.dli_fname) return NO;
+    const struct fl_cached_image *cached=fl_cached_image_at(info.dli_fbase);   /* no file: known by its UUID */
+    if (cached) return fl_cached_is(cached,expected.UTF8String);
     int fd=open(info.dli_fname,O_RDONLY);
     if (fd<0 && info.dli_fname[0]=='/') {
         NSString *mapped=[@"/Volumes/SystemRoot" stringByAppendingString:@(info.dli_fname)];
@@ -357,7 +360,7 @@ static long CVBundleLaunchOrientation(NSString *bundle) {
     NSDictionary *info=[NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]];
     NSArray *names=@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationPortraitUpsideDown",
                      @"UIInterfaceOrientationLandscapeRight",@"UIInterfaceOrientationLandscapeLeft"];
-    id list=info[@"UISupportedInterfaceOrientations~iphone"];
+    id list=info[fl_screen_is_pad()?@"UISupportedInterfaceOrientations~ipad":@"UISupportedInterfaceOrientations~iphone"];
     if(![list isKindOfClass:[NSArray class]])list=info[@"UISupportedInterfaceOrientations"];
     if(![list isKindOfClass:[NSArray class]])return 1;
     BOOL listed[5]={NO,NO,NO,NO,NO};
@@ -386,7 +389,7 @@ static BOOL methodOrigin(const char *name, SEL selector, BOOL classMethod, uintp
     IMP implementation=method ? method_getImplementation(method) : NULL;
     return implementation && dladdr((const void *)implementation,&methodInfo) &&
         dladdr((__bridge const void *)cls,&classInfo) && methodInfo.dli_fbase==classInfo.dli_fbase &&
-        (uintptr_t)implementation-(uintptr_t)methodInfo.dli_fbase==offset;
+        fl_cached_at(methodInfo.dli_fbase,offset,(const void *)implementation);
 }
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
 /* FrontBoardServices a24a988d: FBSSceneSettingsCore -setInterfaceOrientation:
@@ -420,7 +423,7 @@ static BOOL ownedFBSDispatch(id object, SEL selector, const char *types, uintptr
         impInfo.dli_fbase!=coreInfo.dli_fbase) return NO;
     uintptr_t delta=(uintptr_t)imp-(uintptr_t)impInfo.dli_fbase;
     if (actualOffset) *actualOffset=delta;
-    return !offset || delta==offset;
+    return !offset || fl_cached_at(impInfo.dli_fbase,offset,(const void *)imp);
 }
 static NSArray *ownedRectArray(CGRect r) {
     return @[@(r.origin.x),@(r.origin.y),@(r.size.width),@(r.size.height)];
@@ -843,7 +846,10 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     if (!ownedFBSDispatch(settings,@selector(setInterfaceOrientation:),"v24@0:8q16",CVOwnedOrientationSetterOffset,&setter))
         return fail(EPROTO,@"Live setInterfaceOrientation: does not resolve to the pinned FBSSceneSettingsCore IMP.");
     IMP imp=class_getMethodImplementation(object_getClass(settings),@selector(setInterfaceOrientation:));
-    if (!dh_code_same((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode)))   /* lab 2 t176 */
+    const void *image=(const void *)((uintptr_t)imp-setter);   /* ownedFBSDispatch: SETTER is the offset in the image that has IMP */
+    const struct fl_cached_image *cached=fl_cached_image_at(image);
+    if (!(cached ? fl_cached_code_same(image,CVOwnedOrientationSetterOffset,(const void *)imp) :
+          dh_code_same((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode))))   /* lab 2 t176 */
         return fail(EPROTO,@"Live orientation setter code bytes differ from the pinned FBS image.");
     id<CVPinnedOwnedPortraitSettings> typed=settings;
     long launchOrientation=[self launchOrientation];
@@ -865,7 +871,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         @"setter_image_offset":[NSString stringWithFormat:@"0x%lx",(unsigned long)setter],@"setter_code32_matched":@YES,
         @"getter_image_offsets":@{@"interfaceOrientation":[NSString stringWithFormat:@"0x%lx",(unsigned long)getter],
             @"frame":[NSString stringWithFormat:@"0x%lx",(unsigned long)framed],@"bounds":[NSString stringWithFormat:@"0x%lx",(unsigned long)bounded]},
-        @"image_sha256":CVOwnedFBSImage,@"readback_orientation":@(orientation),
+        cached ? @"library_cache_build" : @"image_sha256":cached ? @(cached->build) : CVOwnedFBSImage,@"readback_orientation":@(orientation),
         @"readback_frame":ownedRectArray(frame),@"readback_bounds":ownedRectArray(bounds),@"application_state_written":@NO};
     return nil;
 }
@@ -970,7 +976,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                             if (!signature(settings,sides[k],"v48@0:8{UIEdgeInsets=dddd}16")) {
                                 fprintf(stderr,"frostline-scene-safe-area landscape abi-differs %s\n",sel_getName(sides[k]));continue;
                             }
-                            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,sides[k],(CVSceneInsets){0,top,lbottom,top});
+                            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,sides[k],FL_SIDE_INSETS(CVSceneInsets,top,lbottom));
                         }
                         fprintf(stderr,"frostline-scene-safe-area landscape left=right=%g bottom=%g\n",top,lbottom);
                     }
@@ -988,7 +994,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                     BOOL okH=signature(settings,setH,"v24@0:8d16"), okD=signature(settings,setD,"v32@0:8d16q24");
                     if (okH) ((void (*)(id,SEL,double))objc_msgSend)(settings,setH,height);
                     /* UIInterfaceOrientationPortrait 1, PortraitUpsideDown 2 (this host is portrait-only) */
-                    if (okD) for (long o=1;o<=2;o++) ((void (*)(id,SEL,double,long))objc_msgSend)(settings,setD,height,o);
+                    if (okD) for (long o=1;o<=(fl_screen_is_pad()?4:2);o++) ((void (*)(id,SEL,double,long))objc_msgSend)(settings,setD,height,o);
                     double back=[settings respondsToSelector:@selector(statusBarHeight)]?((double (*)(id,SEL))objc_msgSend)(settings,@selector(statusBarHeight)):-1;
                     fprintf(stderr,"frostline-scene-status-bar set %g height=%d default=%d readback %g\n",height,okH,okD,back);
                 } else if (sbh && *sbh) fprintf(stderr,"frostline-scene-status-bar ignored '%s'\n",sbh);
@@ -1459,7 +1465,7 @@ static void CVApplyLandscapeInsets(id next, long want) {
         typedef struct { double top,left,bottom,right; } CVSceneInsets;
         SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
         for (int k=0;k<2;k++) if (signature(next,sides[k],"v48@0:8{UIEdgeInsets=dddd}16"))
-            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],(CVSceneInsets){0,top,lbottom,top});
+            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],FL_SIDE_INSETS(CVSceneInsets,top,lbottom));
         CVApplyHomeAffordanceAllowance(next,lbottom,"rotation");
     }
 }
@@ -1648,7 +1654,7 @@ static long CVReadDeviceOrientation(void) {
     unsigned long mask=signature(client,@selector(supportedInterfaceOrientations),"Q16@0:8") ?
         ((unsigned long (*)(id,SEL))objc_msgSend)(client,@selector(supportedInterfaceOrientations)) : 0;
     long want=fl_interface_for_device(device);
-    if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && launch!=2))) want=0;   /* the app does not support it: keep */
+    if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && !fl_upside_down(launch)))) want=0;   /* the app does not support it: keep */
     if (want==current) want=0;
     /* only a foreground scene turns (on the UI-test route the runner is backgrounded while the target runs); a background one
      * still learns the device orientation */
@@ -2587,12 +2593,12 @@ typedef int (*cv_flag_fn)(void);
                 requestAction=a; requestMask=((unsigned long (*)(id,SEL))objc_msgSend)(a,@selector(requestedInterfaceOrientationMask));
             }
     }
-    #define CV_ALLOWED(o) ((o)>=1 && (o)<=4 && (!mask || (mask & (1UL<<(o)))) && ((o)!=2 || launch==2))
+    #define CV_ALLOWED(o) ((o)>=1 && (o)<=4 && (!mask || (mask & (1UL<<(o)))) && ((o)!=2 || fl_upside_down(launch)))
     long want=0;
     if (requestAction) {   /* the requested mask, within the app's: keep the current orientation if it is in it */
         unsigned long m=requestMask & (mask ? mask : ~0UL);
         if (!(m & (1UL<<current))) { const long order[]={1,3,4,2};
-            for (int k=0;k<4 && !want;k++) if ((m & (1UL<<order[k])) && (order[k]!=2 || launch==2)) want=order[k]; }
+            for (int k=0;k<4 && !want;k++) if ((m & (1UL<<order[k])) && (order[k]!=2 || fl_upside_down(launch))) want=order[k]; }
         fprintf(stderr,"frostline-scene-rotation geometry-request mask=0x%lx app-mask=0x%lx current=%ld -> %ld\n",requestMask,mask,current,want?want:current);
     }
     /* lab 2 C99: act on a CHANGE of the client's requested orientation. The client settings keep the last request (UIKit

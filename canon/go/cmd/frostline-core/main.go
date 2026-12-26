@@ -134,7 +134,7 @@ func serve(args []string) error {
 		return errors.New("serve: the kit and the state folder are named by --home and --state (or FROSTLINE_HOME and FROSTLINE_STATE)")
 	}
 	*state = filepath.Clean(*state) // a configured state folder may end in a slash (REVIEW-1605 N11)
-	// The installer holds the core for a kit switch with this root-owned lock (install.sh CORE_HOLD_SH), as do the units:
+	// The installer holds the core for a kit switch with this lock (install.sh CORE_HOLD_SH), as do the units:
 	// a start by any route ends here, before the socket or the kit is used.
 	if err := workspace.Switching(SwitchLock); err != nil {
 		return err

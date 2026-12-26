@@ -67,6 +67,8 @@ const (
 	ReadStalled
 	// ReadTimedOut: the read took longer than it was given, with no word from the observer.
 	ReadTimedOut
+	// ReadNoTarget: the command is for the app under a UI test, and the test has none running.
+	ReadNoTarget
 )
 
 // ReadError is a read that did not answer.

@@ -320,6 +320,7 @@ class CallersDrivenThroughTheCheck(unittest.TestCase):
         SS.run_session("r1")
         SS.recent_runs(5)
         SS.app_records()
+        SS.run_copies()
         SS.app_launch_write("e1", {"k": 1})
         SS.boot_write("r1", {"k": 1})
         self.assertEqual(
@@ -335,6 +336,7 @@ class CallersDrivenThroughTheCheck(unittest.TestCase):
                     "run-get",
                     "run-recent",
                     "app-list",
+                    "run-copies",
                     "app-launch-put",
                     "boot-put",
                 )

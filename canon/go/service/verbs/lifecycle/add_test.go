@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,12 @@ type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
 	same       map[string]*ports.AppAdded
+	needs      map[string]string          // an app filed as KEY, or a copy in the folder KEY, runs only on the runtime with that setup key
+	copies     map[string]string          // the launches' copies: folder to receipt
+	now        map[string]*ports.AppAdded // what is filed at a path
+	sig        string                     // and its signature
+	sigs       map[string]string          // or by path
+	let        []string                   // and those a launch held and let go
 	noShared   *ports.AppError
 	installErr error
 	stageErr   error
@@ -36,6 +43,8 @@ type fakeStore struct {
 	filed      string
 	marked     []string
 	entries    int // what Stage tells of a folder before it writes it: 0, nothing
+	held       int // how often HoldFiled held one
+	replaced   int // how often another build is filed while Signature reads
 	closed     bool
 }
 
@@ -53,7 +62,30 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
-func (s *fakeStore) AddedVia(string) string                  { return "" }
+func (s *fakeStore) CheckRuns(rel, runtime, start string) *ports.AppError {
+	needs := s.needs[rel]
+	if needs == "" || needs == runtime {
+		return nil
+	}
+	return &ports.AppError{Class: "usage", What: rel + " needs " + needs + ".", Why: "it is too new", Next: cmp.Or(start, "frostline up "+rel) + " --runtime " + needs}
+}
+func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
+	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
+}
+func (s *fakeStore) HoldFiled(path string) *ports.AppAdded {
+	if s.now[path] != nil {
+		s.held++
+	}
+	return s.now[path]
+}
+func (s *fakeStore) Signature(filed *ports.AppAdded) string {
+	if s.replaced > 0 {
+		s.replaced--
+		return ""
+	}
+	return cmp.Or(s.sigs[filed.Path], s.sig)
+}
+
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }
@@ -330,10 +362,14 @@ func TestAnInputTheServiceCannotTakeInIsAStageFailureAndAFailureOfTheServiceIsNo
 func TestHumanLines(t *testing.T) {
 	bid, ver := "dev.test.probe", "1.0"
 	res := map[string]any{"name": "carol/Probe", "display": "SheetProbe", "version": &ver, "bundle_id": &bid, "bytes": int64(51438),
-		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
+		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"waited_s":24.2,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
 	got := strings.Join(addLines(status.UnicodeMarks, res), "\n")
 	// the screenshot is a file on the box, so only --json names it
-	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 18 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 24 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+		t.Fatalf("lines:\n%s", got)
+	}
+	res["warm"] = json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60}`) // no word of the wait: the whole step, never the launch's own clock
+	if got = strings.Join(addLines(status.UnicodeMarks, res), "\n"); !strings.Contains(got, "First launch done in 1m 00s;") {
 		t.Fatalf("lines:\n%s", got)
 	}
 	res["warm"] = json.RawMessage(`{"ok":false,"message":"no first frame"}`)

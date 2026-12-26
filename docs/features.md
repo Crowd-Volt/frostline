@@ -50,6 +50,9 @@ frostline up MyApp --dev
 frostline relaunch --app ./MyApp.app
 ```
 
+`up` never swaps the app on a device that is up. When that device runs an older build than the one you just made, the answer says so and
+names the command that starts the new one.
+
 **Choose the device.** iPhone 17 is the default. There is no iPad.
 
 ```sh
@@ -273,7 +276,8 @@ frostline --device two up MyApp
 
 A snapshot does not go over data that is already there: run `frostline state clear MyApp` first.
 
-**Fork a running device.** The new device starts with the app data of the first one, as it is now.
+**Fork a running device.** The new device starts with the app data of the first one, as it is now, and with the same build of the
+app, whatever was added under its name since.
 
 ```sh
 frostline fork two
@@ -287,6 +291,11 @@ them: Frostline replays the steps up to it. `test flow` prints the run's id.
 ```sh
 frostline up --state RUN:Compose
 ```
+
+If you built and added the app again since the run, the new build starts, and the answer says that it is not the build of the run.
+If another app has the same folder name by now, the run's own app starts, and the answer says that too.
+A phone started with `--dev` that still runs an older build gets the new one when the flow begins with `launchApp`. Any other phone stays as
+it is, and the answer names the command that starts the new build.
 
 Limits: a snapshot holds the app's data and keychain items, so treat it like a password. `state save` refuses a device that got
 photos from `device media add`.
@@ -447,6 +456,9 @@ frostline report --out /tmp    # one file to attach to a bug report
 ```
 
 `report` writes a file and sends nothing. Read it before you share it: it can hold pictures of your app.
+
+When an app ends right at its start, the run also keeps the screen as the app left it, `last-picture.png`. `up` and `autopsy` name it.
+It stays in the run's folder and goes when the run goes; `report` does not take it.
 
 **Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
 
