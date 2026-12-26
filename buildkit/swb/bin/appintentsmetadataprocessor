@@ -1,0 +1,21 @@
+#!/usr/bin/env -S python3 -I -B
+"""App Intents for swift-build on Linux: the code is compiled as it is, but the description that Siri, Shortcuts and Spotlight read is not written yet. The app
+starts and runs; its intents are not offered outside of it. Also called as appintentsnltrainingprocessor and appshortcutstringsprocessor. The second checks the phrases of
+shortcuts and answers with a list of what is wrong, which swift-build reads; here the list is empty."""
+import os
+import re
+import sys
+from pathlib import Path
+
+
+def value(option):
+    return sys.argv[sys.argv.index(option) + 1] if option in sys.argv[:-1] else ''
+
+
+if os.path.basename(sys.argv[0]) == 'appintentsmetadataprocessor' and value('--source-file-list'):
+    # swift-build calls it for every module, whether it has intents or not
+    names = [line.replace('\\', '') for line in Path(value('--source-file-list')).read_text().splitlines() if line]
+    if any(re.search(r'^\s*import AppIntents\b', Path(name).read_text(errors='replace'), re.M) for name in names if os.path.isfile(name)):
+        print('warning: the App Intents of %s are not offered to Siri and Shortcuts: their description cannot be written on Linux yet' % (value('--module-name') or 'the app'), file=sys.stderr)
+elif os.path.basename(sys.argv[0]) == 'appshortcutstringsprocessor':
+    print('[]')

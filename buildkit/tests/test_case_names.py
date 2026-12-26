@@ -1,0 +1,86 @@
+"""swb/case_names.py: headers that are included by a name in another case."""
+import contextlib
+import io
+import os
+import shutil
+import subprocess
+
+from support import Case, load, unittest
+
+CLANG = shutil.which('clang') or shutil.which('gcc')
+
+
+class CaseNames(Case):
+    def prepare(self, files, headers=(), project='src'):
+        """What is in the folder after it was made for FILES of a project with a framework Kit that gives out HEADERS"""
+        for name, text in files.items():
+            self.file('%s/%s' % (project, name), text)
+        tree = {'children': [{'type': 'group', 'children': [{'type': 'file', 'guid': 'F%d' % at, 'path': 'Sources/' + name} for at, name in enumerate(headers)]}]}
+        build = [{'fileReference': 'F%d' % at, 'headerVisibility': 'public' if name != 'Own.h' else 'project'} for at, name in enumerate(headers)]
+        objects = [{'type': 'project', 'contents': {'projectDirectory': str(self.dir / project), 'projectIsPackage': 'false', 'groupTree': tree}},
+                   {'type': 'project', 'contents': {'projectDirectory': str(self.dir / 'package'), 'projectIsPackage': 'true'}},
+                   {'type': 'target', 'contents': {'productTypeIdentifier': 'com.apple.product-type.framework', 'productReference': {'name': 'Kit.framework'}, 'buildPhases': [{'buildFiles': build}]}}]
+        self.folder, self.products, said = self.dir / 'work/case-names', self.dir / 'products', io.StringIO()
+        with contextlib.redirect_stderr(said):
+            load('swb/case_names.py').prepare(objects, self.dir / 'sdk', self.folder, self.products)
+        self.said_there = said.getvalue()
+        return {str(path.relative_to(self.folder)): path.read_text() for path in self.folder.rglob('*') if path.is_file()}
+
+    def test_a_header_is_found_by_the_name_it_is_included_by(self):
+        made = self.prepare({'App/main.m': '#import "myHeader.h"\n#include <lib/zip.h>\n#import "Exact.h"\n#import "nothing.h"\n#import "../up/case.h"\n', 'App/MyHeader.h': '', 'Lib/Zip.h': '',
+                             'Exact.h': '', 'up/Case.h': '', 'b.swift': '// #import "exact.h"\n'})
+        self.assertEqual(made, {'myHeader.h': '#include "%s/src/App/MyHeader.h"\n' % self.dir, 'lib/zip.h': '#include "%s/src/Lib/Zip.h"\n' % self.dir})
+        self.assertIn('lib/zip.h, myHeader.h', self.said_there)
+
+    def test_nothing_is_guessed(self):
+        made = self.prepare({'a.m': '#import "pair.h"\n#import "both.h"\n#if __has_include("maybe.h")\n#import "maybe.h"\n#endif\n', 'X/Pair.h': '', 'Y/PAIR.h': '',
+                             'both.h': '', 'Both.h': '', 'Maybe.h': ''})
+        self.assertEqual(made, {})
+        self.assertIn('two do: pair.h', self.said_there)
+
+    def test_names_are_compared_as_on_a_mac(self):
+        made = self.prepare({'a.c': '#include "straße.h"\n#include "caf\u00e9.h"\n', 'STRASSE.h': '', 'Cafe\u0301.h': ''})
+        self.assertEqual(list(made), ['caf\u00e9.h'])
+
+    def test_the_folder_holds_what_is_needed_now(self):
+        self.prepare({'a.m': '#import "x.h"\n#import "y.h"\n#import "sub/z.h"\n', 'X.h': '', 'Y.h': '', 'Sub/Z.h': ''})
+        os.utime(self.folder / 'x.h', (1000, 1000))
+        elsewhere = self.file('elsewhere', 'precious')
+        (self.folder / 'y.h').unlink()
+        (self.folder / 'y.h').symlink_to(elsewhere)
+        made = self.prepare({'a.m': '#import "x.h"\n#import "y.h"\n'})
+        self.assertEqual(sorted(made), ['x.h', 'y.h'])
+        self.assertEqual((self.folder / 'x.h').stat().st_mtime, 1000, 'everything that includes it would be compiled again')
+        self.assertEqual(elsewhere.read_text(), 'precious')
+        self.assertFalse((self.folder / 'sub').exists())
+
+    def test_the_sdks_two_modules(self):
+        self.file('sdk/usr/include/dispatch/dispatch.h')
+        self.assertEqual(self.prepare({}), {'Dispatch/Dispatch.h': '#include <dispatch/dispatch.h>\n'})
+        self.assertEqual(self.said_there, '')
+
+    def test_a_name_that_the_sdk_has_is_the_sdks(self):
+        self.file('sdk/usr/include/string.h')
+        self.assertEqual(self.prepare({'a.c': '#include <string.h>\n#ifdef _WIN32\n#include <windows.h>\n#endif\n', 'One/String.h': '', 'Two/String.h': '', 'One/Windows.h': '', 'Two/Windows.h': ''}), {})
+        self.assertEqual(self.said_there, '')
+        self.assertEqual(self.prepare({'a.c': '#include <string.h>\n', 'Two/String.h': ''}, project='second'), {})
+        self.assertEqual(self.said_there, '')
+
+    def test_a_framework_gives_a_header_out_under_that_name_too(self):
+        made = self.prepare({'Kit.h': '#import <Kit/thing.h>\n#import <Kit/Kit.h>\n#import <Kit/own.h>\n#import <Kit/pair.h>\n#import <Other/thing.h>\n'}, ['Kit.h', 'Thing.h', 'Own.h', 'Pair.h', 'PAIR.h'])
+        headers = self.products / 'Kit.framework/Headers'
+        self.assertEqual({name: os.readlink(headers / name) for name in os.listdir(headers)}, {'thing.h': 'Thing.h'})
+        self.assertFalse((self.products / 'Other.framework').exists())
+        self.assertEqual(made, {})
+        self.assertIn('two do: Kit/pair.h', self.said_there)
+
+    @unittest.skipUnless(CLANG and os.path.isfile('/usr/include/string.h'), 'no compiler on this machine')
+    def test_a_header_of_the_system_goes_first(self):
+        self.prepare({'String.h': '#error the project\'s String.h\n', 'Mine.h': 'extern int mine;\n', 'a.c': '#include <string.h>\n#include "mine.h"\nint f(void) { return mine; }\n'})
+        self.assertEqual(sorted(os.listdir(self.folder)), ['mine.h', 'string.h'])
+        done = subprocess.run([CLANG, '-fsyntax-only', '-idirafter', str(self.folder), str(self.dir / 'src/a.c')], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,65 @@
+#!/usr/bin/env -S python3 -I -B
+"""defaults for the scripts of projects on Linux, for property list files only: a Linux machine has no preferences of a Mac.
+
+  defaults read FILE KEY     defaults write FILE KEY [-string|-int|-float|-bool] VALUE     defaults delete FILE KEY"""
+import math
+import os
+import plistlib
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+
+
+def number(text):
+    if not math.isfinite(float(text)):
+        raise ValueError('%s is no number that a property list can hold' % text)
+    return float(text)
+
+
+def truth(text):
+    if text.lower() not in ('true', 'yes', '1', 'false', 'no', '0'):
+        raise ValueError('%s is neither true nor false' % text)
+    return text.lower() in ('true', 'yes', '1')
+
+
+KINDS = {'-string': str, '-int': int, '-integer': int, '-float': number, '-bool': truth, '-boolean': truth}
+
+
+def main(words):
+    if len(words) < 3 or words[0] not in ('read', 'write', 'delete') or '/' not in words[1] or words[0] != 'write' and len(words) > 3:
+        raise ValueError('only "read", "write" and "delete" with the path of a property list and a key are supported on Linux')
+    verb, name, *rest = words
+    path = Path(name if os.path.exists(name) or name.endswith('.plist') else name + '.plist').resolve()
+    data = path.read_bytes() if verb != 'write' or path.exists() else b''
+    root = plistlib.loads(data) if data else {}
+    if verb == 'read':
+        found = root[rest[0]]
+        if not isinstance(found, (str, int, float)):
+            raise ValueError('%s is a list or a dictionary; only texts, numbers and truth values can be read on Linux' % rest[0])
+        print(int(found) if isinstance(found, bool) else found)
+        return
+    if verb == 'delete':
+        del root[rest[0]]
+    else:
+        key, *value = rest
+        kind = value.pop(0) if value and value[0] in KINDS else '-string'
+        if len(value) != 1 or value[0].startswith('-') and kind == '-string' and len(rest) == 2:
+            raise ValueError('one value is needed: a text, a number or a truth value')
+        root[key] = KINDS[kind](value[0])
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+    handle, made = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(handle, 'wb') as stream:
+        plistlib.dump(root, stream, fmt=plistlib.FMT_BINARY if data.startswith(b'bplist') else plistlib.FMT_XML, sort_keys=False)
+    os.chmod(made, mode)
+    os.replace(made, path)
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except KeyError as error:
+        sys.exit('defaults: error: %s is not there' % error)
+    except (ValueError, OSError) as error:
+        sys.exit('defaults: error: %s' % error)

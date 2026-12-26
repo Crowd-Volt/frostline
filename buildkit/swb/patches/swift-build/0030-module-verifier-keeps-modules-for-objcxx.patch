@@ -1,0 +1,25 @@
+swift-build: the module verifier keeps modules in Objective-C++ (after 0012).
+Patch 0012 takes the module flags from every C++ compile, and so from the verifier's own check. A header that Swift generated imports its frameworks
+only with modules, and the check then failed on UIKit types. Apple's clang allows Objective-C modules under -fno-cxx-modules, the open clang only
+with -fcxx-modules, so the verifier gets that.
+
+diff --git a/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift b/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift
+index 226b3c24..f6ce1ea2 100644
+--- a/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift
++++ b/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift
+@@ -703,7 +703,14 @@ public class ClangCompilerSpec : CompilerSpec, SpecIdentifierType, GCCCompatible
+         // before libclang scanning, not just when the compiler process runs.
+         // Otherwise the CAS include tree can contain module-owned headers whose
+         // module maps the non-modular compiler never loads.
+-        if inputFileType.languageDialect?.isPlusPlus == true,
++        // The module verifier keeps modules: it checks a framework module, and a Swift-generated header imports its
++        // frameworks only under __has_feature(objc_modules). Apple clang allows Objective-C modules in Objective-C++
++        // under -fno-cxx-modules; upstream clang needs -fcxx-modules for that (Xcode's verifier passes such a
++        // header, ours failed on UIKit types without it).
++        if inputFileType.languageDialect?.isPlusPlus == true, self is ClangModuleVerifierSpec,
++           ProcessInfo.processInfo.environment["FL_CLANG_NO_CPP_MODULES"] == "1" {
++            commandLine = commandLine.map { $0 == "-fno-cxx-modules" ? "-fcxx-modules" : $0 }
++        } else if inputFileType.languageDialect?.isPlusPlus == true,
+            ProcessInfo.processInfo.environment["FL_CLANG_NO_CPP_MODULES"] == "1" {
+             let drop: Set<String> = ["-fmodules", "-fcxx-modules", "-fno-cxx-modules",
+                 "-fmodules-validate-once-per-build-session", "-fmodules-validate-system-headers"]

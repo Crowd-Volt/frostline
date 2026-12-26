@@ -1,0 +1,72 @@
+#!/usr/bin/env -S python3 -I -B
+"""Swift's open clang, told what Apple's clang takes for granted. Called as fl-clang, fl-clang++, or as clang and clang++ of the kit's c-family folder.
+
+  - C++ and Objective-C++ read headers as text. Xcode passes -fmodules -fno-cxx-modules and module maps there; the open clang imports modules all the
+    same and stops at the first import inside of a namespace.
+  - C++ without a chosen standard is GNU++14, as with Apple's clang; the open one starts with GNU++17.
+  - The toolchain's own include folder is searched last (<swift/bridging> lies there), as in Xcode's.
+  - In Objective-C the documentation warnings are off: the open clang ends with a segmentation fault when an @implementation holds declarations that come
+    from two files. The object file is the same.
+Everything else reaches clang as it was given."""
+import os
+import shlex
+import sys
+from pathlib import Path
+
+NAME = 'clang++' if sys.argv[0].endswith('++') else 'clang'
+REAL = str(Path(__file__).resolve().parents[2] / 'swift/usr/bin' / NAME)
+ONE_VALUE = {'-o', '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros', '-MF', '-MT', '-MQ', '-target', '--target', '-isysroot', '--sysroot', '-resource-dir',
+             '-arch', '-working-directory', '-main-file-name', '-dependency-file', '-Xclang', '-Xlinker', '-framework', '--serialize-diagnostics', '-serialize-diagnostic-file'}
+LANGUAGES = {'.c': 'c', '.i': 'c', '.m': 'objective-c', '.mi': 'objective-c', '.mm': 'objective-c++', '.M': 'objective-c++', '.mii': 'objective-c++',
+             **dict.fromkeys(('.cpp', '.cc', '.cxx', '.c++', '.cp', '.C', '.CPP', '.ii'), 'c++')}
+MODULES = ('-fmodules', '-fcxx-modules', '-fno-cxx-modules', '-fmodules-validate-once-per-build-session', '-fmodules-validate-system-headers')
+MODULE_OPTIONS = ('-fmodule-map-file=', '-fmodule-name=', '-fmodules-cache-path=', '-fmodules-prune-', '-fbuild-session-file=', '-fmodules-ignore-macro=')
+
+
+def expanded(words):
+    """WORDS with every @file replaced by the words in it"""
+    for word in words:
+        if word.startswith('@') and os.path.isfile(word[1:]):
+            yield from expanded(shlex.split(Path(word[1:]).read_text()))
+        else:
+            yield word
+
+
+def languages(words):
+    """The languages of the sources that WORDS compile"""
+    said, found, words = None, set(), iter(words)
+    for word in words:
+        if word == '-x' or word.startswith('-x') and len(word) > 2:
+            said = word[2:] or next(words, '')
+        elif word in ONE_VALUE:
+            next(words, None)
+        elif word == '--':
+            found |= {said or LANGUAGES.get(os.path.splitext(one)[1]) for one in words}
+        elif not word.startswith('-'):
+            found.add(said if said and said != 'none' else LANGUAGES.get(os.path.splitext(word)[1]))
+    found.discard(None)
+    return {one.replace('c', 'c++', 1) if NAME == 'clang++' and one == 'c' else 'objective-c++' if NAME == 'clang++' and one == 'objective-c' else one for one in found}
+
+
+def told(words):
+    """The words for the real clang"""
+    if words[:1] == ['-cc1']:                                       # a job that clang itself has planned
+        return words
+    found, more = languages(words), []
+    cxx = bool(found) and all(one.startswith(('c++', 'objective-c++')) for one in found)
+    apple = any(value == '-target' and '-apple-' in after or value.startswith('--target=') and '-apple-' in value for value, after in zip(words, [*words[1:], '']))
+    if cxx:
+        if not any(word.startswith('-Wsystem-headers-in-module=') for word in words):        # the module verifier needs its modules
+            words = [word for word in words if word not in MODULES and not word.startswith(MODULE_OPTIONS)]
+        if not any(word == '-ansi' or word.startswith(('-std=', '--std=')) for word in words):
+            more.append('-std=gnu++14')
+    if any(one.startswith('objective-c') for one in found) and any(word == '-Weverything' or word.startswith(('-Wdocumentation', '-Werror=documentation')) for word in words):
+        more += ['-Wno-documentation', '-Wno-documentation-unknown-command']
+    if apple:
+        more += ['-idirafter', str(Path(REAL).parents[1] / 'include')]
+    at = words.index('--') if '--' in words else len(words)
+    return [*words[:at], *more, *words[at:]]
+
+
+if __name__ == '__main__':
+    os.execv(REAL, [REAL, *told(list(expanded(sys.argv[1:])))])

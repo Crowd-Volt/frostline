@@ -1,0 +1,81 @@
+swift-build: read the build service's messages with read(2) on Linux.
+The same race as in 0014, on the one pipe between swbuild and its service: one read source was set up and torn down per message. A blocking read per
+request keeps the order, the end of file and the exit message as they were. Each connection has its own queue.
+
+diff --git a/Sources/SWBServiceCore/ServiceHostConnection.swift b/Sources/SWBServiceCore/ServiceHostConnection.swift
+index 59d1a17..0d9a6a2 100644
+--- a/Sources/SWBServiceCore/ServiceHostConnection.swift
++++ b/Sources/SWBServiceCore/ServiceHostConnection.swift
+@@ -52,6 +52,12 @@ final class ServiceHostConnection: @unchecked Sendable {
+     /// The file descriptor to read on.
+     private let inputFD: FileDescriptor
+ 
++    #if os(Linux)
++    /// Where this connection's blocking reads of `inputFD` wait (one per connection, so connections never queue
++    /// behind each other's reads).
++    private let readQueue = SWBQueue(label: "SWBBuildService.ServiceHostConnection.readQueue", qos: .userInitiated)
++    #endif
++
+     /// The file descriptor to write on.
+     private let outputFD: FileDescriptor
+ 
+@@ -150,7 +156,13 @@ final class ServiceHostConnection: @unchecked Sendable {
+                 // Read data.
+                 let result: Int
+                 do {
++                    #if os(Linux)
++                    // One dispatch read source per message is swift-corelibs-libdispatch#949's pattern; read with
++                    // blocking read(2) on a worker thread instead (see DispatchFD.blockingReadChunk).
++                    let buf = try await DispatchFD(fileDescriptor: self.inputFD).blockingReadChunk(upToLength: tmpBufferSize, on: self.readQueue)
++                    #else
+                     let buf = try await DispatchFD(fileDescriptor: self.inputFD).readChunk(upToLength: tmpBufferSize)
++                    #endif
+                     result = buf.count
+                     buf.copyBytes(to: tmp)
+                 } catch let readError {
+diff --git a/Sources/SWBUtil/SWBDispatch.swift b/Sources/SWBUtil/SWBDispatch.swift
+index a6a81ac..afd9967 100644
+--- a/Sources/SWBUtil/SWBDispatch.swift
++++ b/Sources/SWBUtil/SWBDispatch.swift
+@@ -102,6 +102,41 @@ extension DispatchFD {
+ }
+ #endif
+ 
++#if os(Linux)
++extension DispatchFD {
++    /// One `read(2)` of up to `maxLength` bytes, run on a dispatch worker thread rather than through a dispatch
++    /// read source: returns what is available, or empty data at EOF. Like `readChunk(upToLength:)` it reads only
++    /// when asked, so nothing is consumed ahead of the caller.
++    ///
++    /// `readChunk(upToLength:)` sets up and tears down a dispatch read source on every call, which is the pattern
++    /// behind swift-corelibs-libdispatch#949 (see `blockingReadStream()`). The race is between that teardown and
++    /// the manager thread draining epoll events, so one descriptor read repeatedly is exposed as well.
++    ///
++    /// The caller must keep the descriptor open until the call returns, and passes the queue the read blocks on:
++    /// one serial queue per connection (a serial queue targets an overcommit root queue, so a worker blocked in
++    /// `read(2)` makes libdispatch start another thread for other work instead of starving it).
++    public func blockingReadChunk(upToLength maxLength: Int, on queue: SWBQueue) async throws -> SWBDispatchData {
++        let fd = rawValue
++        return try await withCheckedThrowingContinuation { continuation in
++            queue.queue.async {
++                let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: maxLength, alignment: 16)
++                defer { buffer.deallocate() }
++                while true {
++                    let count = read(fd, buffer.baseAddress, maxLength)
++                    if count >= 0 {
++                        continuation.resume(returning: SWBDispatchData(bytes: UnsafeRawBufferPointer(rebasing: buffer[0..<count])))
++                        return
++                    } else if errno != EINTR {
++                        continuation.resume(throwing: POSIXError(errno))
++                        return
++                    }
++                }
++            }
++        }
++    }
++}
++#endif
++
+ // @unchecked: rdar://130051790 (DispatchData should be Sendable)
+ public struct SWBDispatchData: @unchecked Sendable {
+     fileprivate var dispatchData: DispatchData

@@ -1,0 +1,4 @@
+# accord (MiloLug/dine-accord, MIT): the actool replacement Frostline builds from source.
+# build.sh checks out this commit and applies patches/*.patch with `git apply`.
+UPSTREAM_URL=https://github.com/MiloLug/dine-accord
+UPSTREAM_COMMIT=405ddf992c5837e55b51b41cb742f165e1bfe378

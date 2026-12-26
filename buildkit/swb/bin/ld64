@@ -1,0 +1,226 @@
+#!/usr/bin/env -S python3 -I -B
+"""LLVM's ld64.lld with the two things that Xcode's build asks of Apple's linker and that it does not have.
+
+Relocatable links (-r). Xcode merges the objects of each package target into one object, Binary/<Target>.o. ld64.lld cannot do that, so the "object" here
+is an archive of the same objects. Only options that cannot change an object are taken; anything else stops the link and is named.
+
+The links after that. Such an archive counts as one object: every member is linked, whether something asks for it or not (-force_load). Targets are merged
+together with the targets they use, so two archives can hold the same object; it is linked once. Two different objects of targets that define one symbol fail, as
+with Apple's linker. The archives stand where their objects stood on the command line, ahead of the libraries: behind them, the linker would first
+take a symbol from a library that has it too, and then find it twice.
+
+One fault of ld64.lld is mended on the way: swb/selector_names.py says which. Two libraries that define the same names are linked where Apple's linker links them, and a warning says so:
+swb/same_names.py.
+
+Everything else reaches ld64.lld as it was given."""
+import fcntl
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(KIT / 'swb'))
+import same_names
+import selector_names
+
+LLD, AR = str(KIT / 'llvm23/bin/ld64.lld'), str(KIT / 'swift/usr/bin/llvm-ar')
+ARCHIVE, OBJECT, FAT = b'!<arch>\n', b'\xcf\xfa\xed\xfe', (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf')
+# options whose next word is their value and no input
+VALUED = {'-o', '-object_path_lto', '-lto_library', '-dependency_info', '-map', '-order_file', '-exported_symbols_list', '-unexported_symbols_list', '-force_load', '-load_hidden',
+          '-add_ast_path', '-install_name', '-arch', '-syslibroot', '-u', '-e', '-rpath', '-L', '-F', '-weak_library', '-reexport_library', '-framework', '-weak_framework',
+          '-needed_framework', '-mllvm', '-current_version', '-compatibility_version', '-bundle_loader', '-final_output', '-client_name'}
+# what a relocatable link may be told: these say nothing about the objects. Libraries are named again by the link that makes the program.
+PLAIN = {'-r', '-demangle', '-dynamic', '-export_dynamic', '-w', '-no_deduplicate'}
+WITH_VALUE = {'-o', '-arch', '-dependency_info', '-syslibroot', '-object_path_lto', '-lto_library', '-add_ast_path', '-final_output', '-framework', '-weak_framework',
+              '-needed_framework', '-F', '-L'}
+
+
+def expanded(words):
+    for word in words:
+        if word.startswith('@') and os.path.isfile(word[1:]):           # clang passes a long command as a file
+            yield from expanded(shlex.split(Path(word[1:]).read_text()))
+        else:
+            yield word
+
+
+def begins(path, size=8):
+    try:
+        with open(path, 'rb') as stream:
+            return stream.read(size)
+    except OSError:
+        return b''
+
+
+def members(path):
+    """The files in an archive, as bytes with their names; the symbol tables are left out"""
+    data, at, names = Path(path).read_bytes(), 8, b''
+    while at + 60 <= len(data):
+        name, size = data[at:at + 16].rstrip(), int(data[at + 48:at + 58])
+        body, at = data[at + 60:at + 60 + size], at + 60 + size + (size & 1)
+        if name == b'//':
+            names = body
+            continue
+        if name.startswith(b'#1/'):
+            length = int(name[3:])
+            name, body = body[:length].rstrip(b'\0'), body[length:]
+        elif re.fullmatch(rb'/\d+', name):
+            name = names[int(name[1:]):].split(b'\n', 1)[0]
+        if name not in (b'/', b'/SYM64/') and not name.startswith(b'__.SYMDEF'):
+            yield os.path.basename(os.fsdecode(name.rstrip(b'/'))) or 'object.o', body
+
+
+def objects(paths):
+    """The objects in PATHS, where one can be an archive of them, each content once and in order: (name, bytes)"""
+    seen = set()
+    for path in paths:
+        for name, body in members(path) if begins(path) == ARCHIVE else [(os.path.basename(path), Path(path).read_bytes())]:
+            mark = hashlib.sha256(body).digest()
+            if mark not in seen:
+                seen.add(mark)
+                yield name, body
+
+
+def archive(out, content):
+    """Write CONTENT, objects(), into the archive OUT. Objects of one name are all kept."""
+    folder = Path(out + '.objects')
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    files = []
+    for number, (name, body) in enumerate(content):
+        files.append(folder / str(number) / name)
+        files[-1].parent.mkdir(parents=True)
+        files[-1].write_bytes(body)
+    Path(out).unlink(missing_ok=True)
+    listed = folder / 'list'
+    listed.write_text('\n'.join(shlex.quote(str(one)) for one in files))
+    subprocess.run([AR, 'qcsD', out, '@%s' % listed], check=True)
+    return folder
+
+
+def is_library(path):
+    """A dynamic library, the text that stands for one, or a universal file of libraries: a relocatable link has no use for it"""
+    head = begins(path, 4096)
+    if head[:4] in FAT or head[:5] == b'--- !':
+        return True
+    return head[:4] == OBJECT and len(head) >= 16 and struct.unpack_from('<I', head, 12)[0] == 6 or head[:8] == ARCHIVE and path.endswith('.a')
+
+
+def listed(value):
+    """The inputs that the value of -filelist names: a file with one on each line, and after a comma the folder they lie in"""
+    name, _, folder = value.partition(',')
+    return [os.path.join(folder, line.strip()) for line in Path(name).read_text().splitlines() if line.strip()]
+
+
+def relocatable(words):
+    """The link with -r"""
+    out = info = None
+    inputs, rest = [], iter(words)
+    for word in rest:
+        if word in PLAIN or re.fullmatch(r'-(weak-|needed-)?l[^/]+', word) or word.startswith(('-F', '-L')) and len(word) > 2:
+            continue
+        if word == '-filelist':
+            inputs += listed(next(rest))
+        elif word == '-platform_version':
+            next(rest), next(rest), next(rest)
+        elif word == '-mllvm' and next(rest) == '-enable-linkonceodr-outlining':
+            continue
+        elif word in WITH_VALUE:
+            value = next(rest)
+            out, info = value if word == '-o' else out, value if word == '-dependency_info' else info
+        elif not word.startswith('-') and word.endswith('.o'):
+            inputs.append(word)
+        elif word.startswith('-') or not is_library(word):
+            sys.exit('ld64: error: a relocatable link (-r) on Linux does not know %s' % word)
+    if not out or not inputs:
+        sys.exit('ld64: error: a relocatable link (-r) needs -o and an object')
+    content = list(objects(inputs))
+    for name, body in content:
+        if body[:4] != OBJECT:
+            sys.exit('ld64: error: a relocatable link (-r) on Linux takes Mach-O objects of one processor only; %s is none' % name)
+    shutil.rmtree(archive(out, content))
+    if info:                                                        # what was read and written, in the form of Apple's linker
+        Path(info).write_bytes(b'\0ld64\0' + b''.join(b'\x10' + os.fsencode(one) + b'\0' for one in inputs) + b'\x40' + os.fsencode(out) + b'\0')
+
+
+def own_place(words):
+    """Where a link's own files go: beside its list of inputs or another file that belongs to it alone, and never into the product. A link that names no such file
+    has a folder in the user's cache. The place is the same each time, since the debug information of the program names it."""
+    named = next((words[number + 1].partition(',')[0] for number, word in enumerate(words) if word in ('-filelist', '-object_path_lto', '-dependency_info')), None)
+    out = os.path.abspath(words[words.index('-o') + 1] if '-o' in words else 'a.out')
+    if named:
+        beside = os.path.abspath(named)
+    else:
+        cache = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
+        beside = os.path.join(cache, 'buildkit/links', hashlib.sha256(os.fsencode(out)).hexdigest()[:24], os.path.basename(out))
+    os.makedirs(os.path.dirname(beside), mode=0o700, exist_ok=True)
+    return beside
+
+
+def run(words, beside):
+    """The linker itself. When it crashes it prints a list of addresses, and clang says only that a command failed."""
+    def lld(words):
+        done = subprocess.run([LLD, *words], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', errors='surrogateescape')
+        return done.returncode, done.stdout, done.stderr
+    status, out, errors = same_names.link(words, beside, lld)
+    for stream, said in (sys.stdout, out), (sys.stderr, errors):
+        stream.buffer.write(said.encode(errors='surrogateescape'))
+        stream.flush()
+    if status < 0:
+        print('error: ld64.lld was ended from outside (signal %d), often for want of memory' % -status if status in (-9, -15) else 'error: ld64.lld itself crashed (signal %d)' % -status, file=sys.stderr)
+        return 128 - status
+    return status
+
+
+def link(words):
+    """Any other link"""
+    kept, merged, at, words = [], [], None, list(words)
+    number = 0
+    while number < len(words):
+        word = words[number]
+        before = words[number - 1] if number else ''
+        if word == '-filelist':
+            at, inputs = len(kept) if at is None else at, listed(words[number + 1])
+            whole = [one for one in inputs if one.endswith('.o') and begins(one) == ARCHIVE]
+            if whole:
+                shorter = words[number + 1].partition(',')[0] + '.objects'
+                Path(shorter).write_text(''.join(one + '\n' for one in inputs if one not in whole))
+                merged += whole
+                kept += ['-filelist', shorter]
+            else:
+                kept += ['-filelist', words[number + 1]]
+            number += 2
+            continue
+        if word.endswith('.o') and not word.startswith('-') and before not in VALUED:
+            at = len(kept) if at is None else at
+            if begins(word) == ARCHIVE:
+                merged.append(word)
+                number += 1
+                continue
+        kept.append(word)
+        number += 1
+    merged = list(dict.fromkeys(merged))
+    beside = own_place(words)
+    names = selector_names.unknown_to_lld(words)
+    if names:
+        kept.append(beside + '.names.o')
+        selector_names.write(names, kept[-1])
+    at = len(kept) if at is None else at
+    if len(merged) < 2:
+        return run([*kept[:at], *(part for one in merged for part in ('-force_load', one)), *kept[at:]], beside)
+    # The debug information names this archive, so it has a place of its own beside the link's list of inputs and stays there. One link at a time writes it.
+    whole = beside + '.merged.a'
+    with open(whole + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        shutil.rmtree(archive(whole, objects(merged)))
+        return run([*kept[:at], '-force_load', whole, *kept[at:]], beside)
+
+
+if __name__ == '__main__':
+    given = list(expanded(sys.argv[1:]))
+    sys.exit(relocatable(given) if '-r' in given else link(given))

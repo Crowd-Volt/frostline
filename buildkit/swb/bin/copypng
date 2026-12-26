@@ -1,0 +1,11 @@
+#!/usr/bin/env -S python3 -I -B
+"""copypng IN OUT for swift-build on Linux: a copy. Xcode's also packs the picture in a form of Apple's own; iOS reads both."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import publish
+
+if len(sys.argv) != 3 or sys.argv[1].startswith('-'):
+    sys.exit('copypng: error: only "copypng IN OUT" is known on Linux; set COMPRESS_PNG_FILES = NO')
+publish.publish(*sys.argv[1:])

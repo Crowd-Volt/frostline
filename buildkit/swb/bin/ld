@@ -1,0 +1,44 @@
+#!/usr/bin/env -S python3 -I -B
+"""ld, for a clang that was not told which linker to take and looks for `ld` on its PATH. swift-build does that when it puts an empty program into a framework that has
+none, as the ready-made static ones of some packages are embedded. A link for one of Apple's systems goes to ld64 beside this file, any other to the linker of this
+machine as it was given.
+
+A clang that does not know the linker's version names the system in an old form, -ios_simulator_version_min 15.0. ld64.lld has only the newer one,
+-platform_version ios-simulator 15.0 SDK."""
+import json
+import os
+import sys
+
+OLD = {'-ios_simulator_version_min': 'ios-simulator', '-iphoneos_version_min': 'ios', '-macosx_version_min': 'macos', '-tvos_simulator_version_min': 'tvos-simulator',
+       '-watchos_simulator_version_min': 'watchos-simulator', '-maccatalyst_version_min': 'mac-catalyst'}
+
+
+def sdk_version(words):
+    """The version of the SDK that the link names, or None"""
+    try:
+        with open(os.path.join(words[words.index('-syslibroot') + 1], 'SDKSettings.json')) as settings:
+            return json.load(settings)['Version']
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
+def newer(words):
+    made, rest = [], iter(words)
+    for word in rest:
+        if word in OLD and '-platform_version' not in words:
+            oldest = next(rest, '')
+            made += ['-platform_version', OLD[word], oldest, sdk_version(words) or oldest]
+        else:
+            made.append(word)
+    return made
+
+
+if __name__ == '__main__':
+    given = sys.argv[1:]
+    if '-arch' in given or '-platform_version' in given:
+        front = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'ld64')
+        os.execv(front, [front, *newer(given)])
+    for host in ('/usr/bin/ld', '/usr/bin/ld.bfd', '/usr/bin/ld.lld'):
+        if os.access(host, os.X_OK):
+            os.execv(host, [host, *given])
+    sys.exit('ld: error: this machine has no linker of its own')

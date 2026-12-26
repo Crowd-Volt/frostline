@@ -1,0 +1,107 @@
+swift-build: read helper processes with read(2) on Linux.
+libdispatch on Linux can free the record of a pipe that is still registered with epoll when many read sources come and go
+(swift-corelibs-libdispatch#949); the engine then ends with a segmentation fault while it plans. A thread that blocks in read(2) uses no source.
+
+diff --git a/Sources/SWBUtil/Dispatch+Async.swift b/Sources/SWBUtil/Dispatch+Async.swift
+index 972d76d..15e002c 100644
+--- a/Sources/SWBUtil/Dispatch+Async.swift
++++ b/Sources/SWBUtil/Dispatch+Async.swift
+@@ -66,7 +66,10 @@ extension DispatchFD {
+     @available(watchOS, deprecated: 11.0, message: "Use the AsyncSequence-returning overload.")
+     @available(visionOS, deprecated: 2.0, message: "Use the AsyncSequence-returning overload.")
+     public func _dataStream() -> AsyncThrowingStream<SWBDispatchData, any Error> {
+-        AsyncThrowingStream<SWBDispatchData, any Error> {
++        #if os(Linux)
++        return blockingReadStream()   // swift-corelibs-libdispatch#949: see blockingReadStream()
++        #else
++        return AsyncThrowingStream<SWBDispatchData, any Error> {
+             while !Task.isCancelled {
+                 let chunk = try await readChunk(upToLength: 4096)
+                 if chunk.isEmpty {
+@@ -76,12 +79,16 @@ extension DispatchFD {
+             }
+             throw CancellationError()
+         }
++        #endif
+     }
+ 
+     /// Returns an async stream which reads bytes from the specified file descriptor. Unlike `FileHandle.bytes`, it does not block the caller.
+     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
+     public func dataStream() -> AsyncThrowingStream<SWBDispatchData, any Error> {
+-        AsyncThrowingStream<SWBDispatchData, any Error> {
++        #if os(Linux)
++        return blockingReadStream()   // swift-corelibs-libdispatch#949: see blockingReadStream()
++        #else
++        return AsyncThrowingStream<SWBDispatchData, any Error> {
+             while !Task.isCancelled {
+                 let chunk = try await readChunk(upToLength: 4096)
+                 if chunk.isEmpty {
+@@ -91,5 +98,6 @@ extension DispatchFD {
+             }
+             throw CancellationError()
+         }
++        #endif
+     }
+ }
+diff --git a/Sources/SWBUtil/SWBDispatch.swift b/Sources/SWBUtil/SWBDispatch.swift
+index 1efc472..a6a81ac 100644
+--- a/Sources/SWBUtil/SWBDispatch.swift
++++ b/Sources/SWBUtil/SWBDispatch.swift
+@@ -51,6 +51,57 @@ public struct DispatchFD: Sendable {
+     }
+ }
+ 
++#if os(Linux)
++extension DispatchFD {
++    /// Reads the descriptor to EOF with blocking `read(2)` on a dedicated thread, without libdispatch.
++    ///
++    /// swift-corelibs-libdispatch on Linux can free an epoll "muxnote" while it is still registered when
++    /// read sources on pipes are set up and torn down concurrently (swift-corelibs-libdispatch#949,
++    /// swift-corelibs-foundation#3276): the manager thread then dereferences freed memory in
++    /// `_dispatch_event_loop_drain` and the process dies with SIGSEGV. Every `DispatchIO.read` call registers
++    /// and tears down such a source. This stream (`dataStream()`/`_dataStream()`, reached only through
++    /// `Process.getOutput`, `Process.getMergedOutput` and `Process.makeStream`) reads the output of the helper
++    /// processes the engine runs itself (such as tool and spec discovery during planning), which upstream reads
++    /// 4 KiB per `DispatchIO.read`. Compile, link and script tasks are spawned by llbuild and are not read here.
++    /// A thread blocked in `read(2)` uses no dispatch source at all.
++    ///
++    /// The thread reads its own copy of the descriptor, made with `F_DUPFD_CLOEXEC` so that neither the child
++    /// about to be started nor any process spawned at the same moment on another thread inherits it, and so that
++    /// the caller closing its own copy early can never leave the thread reading an unrelated file that reused
++    /// the number. It ends at EOF (every writer exited or closed) or on a read error.
++    func blockingReadStream() -> AsyncThrowingStream<SWBDispatchData, any Error> {
++        let fd = fcntl(rawValue, F_DUPFD_CLOEXEC, 0)
++        let copyErrno = errno   // read now: setting up the stream below may allocate and change errno
++        return AsyncThrowingStream<SWBDispatchData, any Error> { continuation in
++            guard fd >= 0 else {
++                continuation.finish(throwing: POSIXError(copyErrno))
++                return
++            }
++            let thread = Thread {
++                defer { close(fd) }
++                let size = 65536
++                let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: size, alignment: 16)
++                defer { buffer.deallocate() }
++                while true {
++                    let count = read(fd, buffer.baseAddress, size)
++                    if count > 0 {
++                        continuation.yield(SWBDispatchData(bytes: UnsafeRawBufferPointer(rebasing: buffer[0..<count])))
++                    } else if count == 0 {
++                        continuation.finish()
++                        return
++                    } else if errno != EINTR {
++                        continuation.finish(throwing: POSIXError(errno))
++                        return
++                    }
++                }
++            }
++            thread.name = "SWBPipeReader"
++            thread.start()
++        }
++    }
++}
++#endif
++
+ // @unchecked: rdar://130051790 (DispatchData should be Sendable)
+ public struct SWBDispatchData: @unchecked Sendable {
+     fileprivate var dispatchData: DispatchData

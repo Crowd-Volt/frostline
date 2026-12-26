@@ -1,0 +1,111 @@
+"""The code that a build writes by itself: the names of assets (swb/asset_symbols.py)."""
+import json
+import plistlib
+import re
+import sys
+
+from support import Case, unittest
+
+NEW = ['--platform', 'iphonesimulator', '--minimum-deployment-target', '17.0', '--bundle-identifier', 'dev.example.App', '--generate-swift-asset-symbol-extensions', 'YES',
+       '--generate-asset-symbol-framework-support', 'SwiftUI UIKit AppKit']
+# What Xcode calls an asset whose name has this form: its name, in Swift, in Objective-C after ACImageName or ACColorName
+NAMES = [('TV-16', 'TV_16', '_TV_16'), ('API-ON-24', 'API_ON_24', '_API_ON_24'), ('API-Closed-24', 'apiClosed24', 'APIClosed24'), ('TV', 'TV', 'TV'), ('M', 'M', 'M'),
+         ('TVShow-24', 'tvShow24', 'TVShow24'), ('24-API', '_24_API', '_24_API'), ('APIs-24', 'apIs24', 'APIs24'), ('\u00c9T\u00c9-24', '\u00c9T\u00c9_24', '_\u00c9T\u00c9_24'),
+         ('menu-icon', 'menuIcon', 'MenuIcon'), ('custom.star', 'customStar', 'CustomStar'), ('share-24x24', 'share24X24', 'Share24X24'), ('TV17', 'TV_17', '_TV_17')]
+
+
+class AssetNames(Case):
+    def catalog(self, *names, space=()):
+        for name in names:
+            self.file('A.xcassets/%s/Contents.json' % name, '{}')
+        for name in space:
+            self.file('A.xcassets/%s/Contents.json' % name, json.dumps({'properties': {'provides-namespace': True}}))
+        return self.dir / 'A.xcassets'
+
+    def write(self, *names, space=(), options=NEW):
+        catalog, out = self.catalog(*names, space=space), self.dir / 'out'
+        out.mkdir(exist_ok=True)
+        done = self.run_tool(sys.executable, self.kit_once() / 'swb/bin/actool', '--generate-swift-asset-symbols', out / 's.swift', '--generate-objc-asset-symbols', out / 's.h',
+                             '--generate-asset-symbol-index', out / 'i.plist', *options, catalog)
+        self.assertEqual(done.stderr, '')
+        self.swift, self.header = (out / 's.swift').read_text(), (out / 's.h').read_text()
+        self.index = plistlib.loads((out / 'i.plist').read_bytes())
+
+    def kit_once(self):
+        return self.dir / 'kit' if (self.dir / 'kit').exists() else self.kit()
+
+    def members(self, text=None):
+        """{(name in Swift, resource): enclosing namespaces} of the Swift file"""
+        return {(found[1], found[2]) for found in re.finditer(r'static let (\S+) = [\w.]+\(name: "([^"]+)"', text or self.swift)}
+
+    def test_names_are_those_of_xcode(self):
+        kinds = ('imageset', 'colorset', 'symbolset')
+        self.write(*('%s%s.%s' % (place, name, kind) for place in ('', 'CASES/') for name, _, _ in NAMES for kind in kinds), space=['CASES'])
+        records = {one['relativePath']: one for each in self.index.values() for one in each}
+        for name, swift, objc in NAMES:
+            for kind, before in zip(kinds, ('ACImageName', 'ACColorName', 'ACImageName')):
+                for place in ('', 'CASES/'):
+                    with self.subTest(name=name, kind=kind, place=place):
+                        one = records['./%s%s.%s' % (place, name, kind)]
+                        self.assertEqual((one['swiftSymbol'], one['objcSymbol']), (swift, before + objc))
+                        self.assertIn((swift, place + name), self.members())
+                self.assertIn('%s%s AC_SWIFT_PRIVATE = @"%s";' % (before, objc, name), self.header)
+        self.assertIn('enum CASES {', self.swift)
+
+    def test_a_colours_last_word(self):
+        self.write('AccentColor.colorset', 'Color.colorset', 'Colorful.colorset', 'RedColor.imageset')
+        self.assertEqual(self.members(), {('accent', 'AccentColor'), ('color', 'Color'), ('colorful', 'Colorful'), ('redColor', 'RedColor')})
+        for text in ('static var accent: SwiftUI.Color', 'static var accent: UIKit.UIColor', 'static var redColor: UIKit.UIImage', 'extension SwiftUI.ShapeStyle where Self == SwiftUI.Color'):
+            self.assertIn(text, self.swift)
+        self.assertNotIn('AppKit', self.swift)
+
+    def test_a_word_of_swift(self):
+        self.write('public.imageset', '2nd.imageset')
+        self.assertEqual({name for name, _ in self.members()}, {'`public`', '_2Nd'})
+
+    def test_two_assets_with_one_name(self):
+        self.write('some-name.imageset', 'Some Name.imageset', 'photo.imageset', 'photo.symbolset')
+        self.assertEqual(len([name for name, _ in self.members() if name == 'someName']), 1)
+        self.assertEqual(self.swift.count('static let photo ='), 1)
+        self.assertEqual(self.swift.count('#warning('), 1)
+        self.assertEqual(self.header.count('* const ACImageNamePhoto '), 1)
+        self.assertIn('#warning the asset photo', self.header)
+
+    def test_a_picture_and_a_namespace_with_one_name(self):
+        self.write('menu.imageset', 'menu/top.imageset', space=['menu'])
+        self.assertEqual(self.members(), {('menu', 'menu'), ('top', 'menu/top')})
+        self.assertIn('enum Menu {', self.swift)
+
+    def test_without_shortcuts(self):
+        self.write('a.imageset', options=[*NEW[:6], '--generate-swift-asset-symbol-extensions', 'NO'])
+        self.assertIn('static let a = ', self.swift)
+        self.assertNotIn('static var', self.swift)
+
+    def test_an_app_for_an_older_ios_brings_the_two_types(self):
+        self.write('a.imageset', options=['--platform', 'iphonesimulator', '--minimum-deployment-target', '16.0'])
+        self.assertIn('struct ImageResource: Hashable', self.swift)
+        self.assertNotIn('DeveloperToolsSupport', self.swift)
+
+    def test_an_app_for_ios_12_or_10(self):
+        self.write('a.imageset', 'b.colorset', options=['--platform', 'iphonesimulator', '--minimum-deployment-target', '12.0'])
+        since = {place: before for before, place in re.findall(r'^(@available\(.*\)\n|)extension ([\w.]+(?: where .*)?) \{$', self.swift, re.M) if '.' in place}
+        self.assertEqual(set(since), {'UIKit.UIColor', 'UIKit.UIImage', 'SwiftUI.Color', 'SwiftUI.Image', 'SwiftUI.ShapeStyle where Self == SwiftUI.Color'})
+        for place, before in since.items():
+            self.assertIn('(iOS 13.0, ' if place.startswith('SwiftUI') else '(iOS 11.0, ', before, place)
+
+    def test_an_app_with_a_type_of_that_name(self):
+        """Kingfisher has an ImageResource too. The compiler takes the app's own when the system's is not called by its full name."""
+        self.write('a.imageset', 'b.colorset', 'Space/c.imageset', space=['Space'])
+        self.assertEqual(re.findall(r'(?<![.\w])(?:Color|Image)Resource\b', self.swift), [])
+        for text in ('extension DeveloperToolsSupport.ImageResource {', 'static let c = DeveloperToolsSupport.ImageResource(name: "Space/c"', '.init(resource: DeveloperToolsSupport.ImageResource.a)'):
+            self.assertIn(text, self.swift)
+
+    def test_tags(self):
+        self.file('A.xcassets/a.imageset/Contents.json', json.dumps({'properties': {'on-demand-resource-tags': ['b', 'a']}}))
+        self.file('A.xcassets/c.imageset/Contents.json', '{}')
+        done = self.run_tool(sys.executable, self.kit() / 'swb/bin/actool', '--print-asset-tag-combinations', self.dir / 'A.xcassets')
+        self.assertEqual(plistlib.loads(done.stdout.encode()), {'com.apple.actool.asset-tag-combinations': [['a', 'b']]})
+
+
+if __name__ == '__main__':
+    unittest.main()

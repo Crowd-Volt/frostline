@@ -1,0 +1,447 @@
+swift-build: a tool that fails while the engine asks it something is an error.
+While it plans, the engine asks the string catalog compiler, the linker and the signer about their inputs. A failing answer was read as an empty one:
+outputs went missing without a word. Each of them now stops the plan with a message. Tests for each are in the patch.
+
+diff --git a/Sources/SWBApplePlatform/XCStringsCompiler.swift b/Sources/SWBApplePlatform/XCStringsCompiler.swift
+index 0e7a839..7d6494a 100644
+--- a/Sources/SWBApplePlatform/XCStringsCompiler.swift
++++ b/Sources/SWBApplePlatform/XCStringsCompiler.swift
+@@ -263,40 +263,8 @@ public final class XCStringsCompilerSpec: GenericCompilerSpec, SpecIdentifierTyp
+ 
+     /// Emits errors by parsing the errors output by `xcstringstool compile --dry-run`.
+     private func emitErrorsFromDryRunFailure(_ error: any Error, path: Path, delegate: any TaskGenerationDelegate) {
+-        // An error here almost certainly means the file couldn't be read, probably because the file is invalid.
+-        // We will attempt to get any actual error message output by xcstringstool.
+-
+-        // But otherwise we'll fallback to a less readable representation.
+-        func emitFallbackError() {
+-            delegate.error("Could not read xcstrings file: \(error)", location: .path(path, fileLocation: nil))
+-        }
+-
+-        let xcstringsToolOutput: ByteString?
+-        if let dryRunFailure = error as? RunProcessNonZeroExitError {
+-            switch dryRunFailure.output {
+-            case .separate(stdout: _, let stderr):
+-                xcstringsToolOutput = stderr
+-            case .merged(let byteString):
+-                xcstringsToolOutput = byteString
+-            case .none:
+-                xcstringsToolOutput = nil
+-            }
+-        } else {
+-            emitFallbackError()
+-            return
+-        }
+-
+-        // - First comes the filename, which is an optional prefix followed by a colon.
+-        // - Not going to capture the filename because we already have it.
+-        // - Capturing errors only.
+-        let pattern = RegEx(patternLiteral: "^(?:[^:]+: )?error: (.*)$", options: .anchorsMatchLines)
+-        if let outputString = xcstringsToolOutput?.stringValue {
+-            let errorMessages = pattern.matchGroups(in: outputString).flatMap({ $0 })
+-            for message in errorMessages {
+-                delegate.error(message, location: .path(path, fileLocation: nil))
+-            }
+-        } else {
+-            emitFallbackError()
++        for message in xcstringsDryRunErrorMessages(error) {
++            delegate.error(message, location: .path(path, fileLocation: nil))
+         }
+     }
+ 
+@@ -330,3 +298,28 @@ public final class XCStringsCompilerSpec: GenericCompilerSpec, SpecIdentifierTyp
+     }
+ 
+ }
++
++/// A nonzero output-discovery exit must always produce a planning error, even if
++/// a stand-in or process launcher does not use Xcode's diagnostic prefix.
++package func xcstringsDryRunErrorMessages(_ error: any Error) -> [String] {
++    let output: ByteString?
++    if let failure = error as? RunProcessNonZeroExitError {
++        switch failure.output {
++        case .separate(let stdout, let stderr):
++            output = ByteString(stdout.bytes + [0x0A] + stderr.bytes)
++        case .merged(let bytes):
++            output = bytes
++        case .none:
++            output = nil
++        }
++    } else {
++        output = nil
++    }
++    let pattern = RegEx(patternLiteral: "^(?:[^:]+: )?error: (.*)$", options: .anchorsMatchLines)
++    if let text = output?.stringValue {
++        let messages = pattern.matchGroups(in: text).flatMap({ $0 })
++        if !messages.isEmpty { return messages }
++    }
++    // RunProcessNonZeroExitError's description includes status and both streams.
++    return ["Could not compute xcstrings outputs: \(error)"]
++}
+diff --git a/Sources/SWBBuildService/BuildOperationMessages.swift b/Sources/SWBBuildService/BuildOperationMessages.swift
+index fe78a31..1f79285 100644
+--- a/Sources/SWBBuildService/BuildOperationMessages.swift
++++ b/Sources/SWBBuildService/BuildOperationMessages.swift
+@@ -312,7 +312,14 @@ final class ActiveBuild: ActiveBuildOperation {
+         self.preparationProgressDelegate?.buildDescriptionCreated(description.ID)
+ 
+         guard !self.onlyCreatesBuildDescription else {
+-            self.completeBuild(status: .succeeded, metrics: nil)
++            // Plan-only clients need construction diagnostics too. Creating a graph
++            // with failed discovery must not be reported as a successful plan.
++            for (_, diagnostics) in description.diagnostics {
++                for diagnostic in diagnostics {
++                    sendDiagnosticMessage(self.request, diagnostic, targetID: nil, taskInfo: nil)
++                }
++            }
++            self.completeBuild(status: description.hadErrors ? .failed : .succeeded, metrics: nil)
+             return
+         }
+ 
+diff --git a/Sources/SWBBuildSystem/BuildOperation.swift b/Sources/SWBBuildSystem/BuildOperation.swift
+index 278b11a..2996083 100644
+--- a/Sources/SWBBuildSystem/BuildOperation.swift
++++ b/Sources/SWBBuildSystem/BuildOperation.swift
+@@ -861,7 +861,7 @@ package final class BuildOperation: BuildSystemOperation {
+                 do {
+                     _ = try await validateCAS(info, onlyIfNeeded: true)
+                 } catch {
+-                    errors.append("cas validation failed for \(info.options.casPath.str)")
++                    errors.append("cas validation failed for \(info.options.casPath.str): \(error)")
+                 }
+             }
+         }
+@@ -907,16 +907,10 @@ package final class BuildOperation: BuildSystemOperation {
+             ])
+         }
+         let result: Processes.ExecutionResult = try await clientDelegate.executeExternalTool(commandLine: commandLine)
+-        // In a task we might use a discovered tool info to detect if the tool supports validation, but without that scaffolding, just check the specific error.
+-        if result.exitStatus == .exit(1) && (result.stderr.contains(ByteString("Unknown command line argument '-validate-if-needed'")) ||
+-                                             result.stderr.contains(ByteString("plugin cas doesn't support validation"))) {
+-            delegate.emit(data: ByteString("validation not supported").bytes, for: activityId, signature: signature)
+-            status = .succeeded
+-        } else {
+-            delegate.emit(data: ByteString(result.stderr).bytes, for: activityId, signature: signature)
+-            delegate.emit(data: ByteString(result.stdout).bytes, for: activityId, signature: signature)
+-            status = result.exitStatus.isSuccess ? .succeeded : result.exitStatus.wasCanceled ? .cancelled : .failed
+-        }
++        delegate.emit(data: ByteString(result.stderr).bytes, for: activityId, signature: signature)
++        delegate.emit(data: ByteString(result.stdout).bytes, for: activityId, signature: signature)
++        try requireSuccessfulCASValidation(result, commandLine: commandLine)
++        status = .succeeded
+         return status
+     }
+ 
+@@ -2737,3 +2731,10 @@ extension WorkspaceContext {
+         return buildEnvironment
+     }
+ }
++
++/// Validation was explicitly requested: an unsupported operation is not a valid cache.
++package func requireSuccessfulCASValidation(_ result: Processes.ExecutionResult, commandLine: [String]) throws {
++    guard result.exitStatus.isSuccess else {
++        throw RunProcessNonZeroExitError(args: commandLine, workingDirectory: nil, environment: .init(), status: result.exitStatus, stdout: ByteString(result.stdout), stderr: ByteString(result.stderr))
++    }
++}
+diff --git a/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift b/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
+index 639146b..ccf0888 100644
+--- a/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
++++ b/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
+@@ -127,7 +127,10 @@ public final class DiscoveredCommandLineToolSpecInfoCache: Sendable {
+     }
+ 
+     public func run(_ delegate: any CoreClientTargetDiagnosticProducingDelegate, _ toolName: String, _ path: Path, _ process: @Sendable (_ contents: Data) async throws -> any DiscoveredCommandLineToolSpecInfo) async throws -> any DiscoveredCommandLineToolSpecInfo {
+-        try await cache.value(forKey: .filePath(path)) {
++        if path.isAbsolute, let generator = delegate as? any TaskGenerationDelegate {
++            generator.access(path: path)
++        }
++        return try await cache.value(forKey: .filePath(path)) {
+             let fileContents = try await delegate.withActivity(ruleInfo: "ReadFileContents " + path.str, executionDescription: "Discovering version info for \(toolName)", signature: ByteString(encodingAsUTF8: "ReadFileContents \(path.str)"), target: nil, parentActivity: ActivityID.buildDescriptionActivity) { _ in
+                 try Data(localFS.read(path))
+             }
+@@ -136,8 +139,16 @@ public final class DiscoveredCommandLineToolSpecInfoCache: Sendable {
+     }
+ 
+     public func run(_ delegate: any CoreClientTargetDiagnosticProducingDelegate, _ toolName: String?, _ commandLine: [String], _ process: @Sendable (_ processResult: Processes.ExecutionResult) async throws -> any DiscoveredCommandLineToolSpecInfo) async throws -> any DiscoveredCommandLineToolSpecInfo {
+-        try await cache.value(forKey: .commandLine(commandLine)) {
+-            try await process(processExecutionCache.run(delegate, commandLine, executionDescription: ["Discovering version info", toolName.map { "for \($0)" } ?? commandLine.first.map { tool in "for \(Path(tool).basename)" }].compactMap { $0 }.joined(separator: " ")))
++        if let executable = commandLine.first.map(Path.init), executable.isAbsolute,
++           let generator = delegate as? any TaskGenerationDelegate {
++            generator.access(path: executable)
++        }
++        return try await cache.value(forKey: .commandLine(commandLine)) {
++            let result = try await processExecutionCache.run(delegate, commandLine, executionDescription: ["Discovering version info", toolName.map { "for \($0)" } ?? commandLine.first.map { tool in "for \(Path(tool).basename)" }].compactMap { $0 }.joined(separator: " "))
++            guard result.exitStatus.isSuccess else {
++                throw RunProcessNonZeroExitError(args: commandLine, workingDirectory: nil, environment: .init(), status: result.exitStatus, stdout: ByteString(result.stdout), stderr: ByteString(result.stderr))
++            }
++            return try await process(result)
+         }
+     }
+ }
+@@ -1440,6 +1451,11 @@ open class CommandLineToolSpec : PropertyDomainSpec, SpecType, TaskTypeDescripti
+     }
+ 
+     public func executeExternalTool<T>(_ cbc: CommandBuildContext, _ delegate: any TaskGenerationDelegate, commandLine: [String], workingDirectory: Path?, environment: [String: String], executionDescription: String?, _ parse: @escaping (ByteString) throws -> T) async throws -> T {
++        // Discovery results affect the graph, including a legitimate empty output list.
++        // Replan when the tool itself changes, not only when its input catalog changes.
++        if let executable = commandLine.first.map(Path.init), executable.isAbsolute {
++            delegate.access(path: executable)
++        }
+         let executionResult = try await delegate.executeExternalTool(commandLine: commandLine, workingDirectory: workingDirectory, environment: environment, executionDescription: executionDescription)
+         guard executionResult.exitStatus.isSuccess else {
+             throw RunProcessNonZeroExitError(args: commandLine, workingDirectory: workingDirectory, environment: .init(environment), status: executionResult.exitStatus, stdout: ByteString(executionResult.stdout), stderr: ByteString(executionResult.stderr))
+diff --git a/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift b/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift
+index 1df32f7..608a824 100644
+--- a/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift
++++ b/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift
+@@ -2020,28 +2020,24 @@ public func discoveredLinkerToolsInfo(_ producer: any CommandProducer, _ delegat
+ 
+                 return DiscoveredLdLinkerToolSpecInfo(linker: .ld64, toolPath: toolPath, toolVersion: details.version, architectures: details.architectures)
+             })
+-        } catch let e as CommandLineOutputJSONParsingError {
+-            let vCommandLine = [toolPath.str, "-v"]
+-            return try await producer.discoveredCommandLineToolSpecInfo(delegate, nil, vCommandLine, { executionResult in
+-                let lld = [
+-                    #/LLD (?<version>[\d.]+).*/#,
+-                ]
+-                if let match = try lld.compactMap({ try $0.firstMatch(in: String(decoding: executionResult.stdout, as: UTF8.self)) }).first {
+-                    return DiscoveredLdLinkerToolSpecInfo(linker: .lld, toolPath: toolPath, toolVersion: try Version(String(match.output.version)), architectures: Set())
++        } catch let initialError where initialError is CommandLineOutputJSONParsingError || initialError is RunProcessNonZeroExitError {
++            // Linkers use different version switches. A rejected spelling may fall back,
++            // but only a successful probe may supply version information.
++            var lastError: any Error = initialError
++            for flag in ["-v", "--version"] {
++                let commandLine = [toolPath.str, flag]
++                do {
++                    return try await producer.discoveredCommandLineToolSpecInfo(delegate, nil, commandLine, { executionResult in
++                        if let match = try #/LLD (?<version>[\d.]+).*/#.firstMatch(in: String(decoding: executionResult.stdout, as: UTF8.self)) {
++                            return DiscoveredLdLinkerToolSpecInfo(linker: .lld, toolPath: toolPath, toolVersion: try Version(String(match.output.version)), architectures: Set())
++                        }
++                        throw CommandLineOutputJSONParsingError(commandLine: commandLine, data: executionResult.stdout, hostOS: producer.hostOperatingSystem)
++                    })
++                } catch {
++                    lastError = error
+                 }
+-
+-                let versionCommandLine = [toolPath.str, "--version"]
+-                return try await producer.discoveredCommandLineToolSpecInfo(delegate, nil, versionCommandLine, { executionResult in
+-                    let lld = [
+-                        #/LLD (?<version>[\d.]+).*/#,
+-                    ]
+-                    if let match = try lld.compactMap({ try $0.firstMatch(in: String(decoding: executionResult.stdout, as: UTF8.self)) }).first {
+-                        return DiscoveredLdLinkerToolSpecInfo(linker: .lld, toolPath: toolPath, toolVersion: try Version(String(match.output.version)), architectures: Set())
+-                    }
+-
+-                    throw e
+-                })
+-            })
++            }
++            throw lastError
+         }
+     } catch {
+         delegate.error(error)
+diff --git a/Sources/SWBCore/TaskGeneration.swift b/Sources/SWBCore/TaskGeneration.swift
+index 3a790a3..befe107 100644
+--- a/Sources/SWBCore/TaskGeneration.swift
++++ b/Sources/SWBCore/TaskGeneration.swift
+@@ -844,7 +844,11 @@ extension TaskGenerationDelegate {
+ extension CoreClientTargetDiagnosticProducingDelegate {
+     public func executeExternalTool(commandLine: [String], workingDirectory: Path? = nil, environment: [String: String] = [:], executionDescription: String?) async throws -> Processes.ExecutionResult {
+         try await withActivity(ruleInfo: "ExecuteExternalTool " + commandLine.joined(separator: " "), executionDescription: executionDescription ?? CommandLineToolSpec.fallbackExecutionDescription, signature: ByteString(encodingAsUTF8: "\(commandLine) \(String(describing: workingDirectory)) \(environment)"), target: nil, parentActivity: ActivityID.buildDescriptionActivity) { activity in
+-            try await coreClientDelegate.executeExternalTool(commandLine: commandLine, workingDirectory: workingDirectory, environment: environment)
++            let result: Processes.ExecutionResult = try await coreClientDelegate.executeExternalTool(commandLine: commandLine, workingDirectory: workingDirectory, environment: environment)
++            guard result.exitStatus.isSuccess else {
++                throw RunProcessNonZeroExitError(args: commandLine, workingDirectory: workingDirectory, environment: .init(environment), status: result.exitStatus, stdout: ByteString(result.stdout), stderr: ByteString(result.stderr))
++            }
++            return result
+         }
+     }
+ }
+diff --git a/Sources/SWBTaskExecution/TaskActions/EmbedSwiftStdLibTaskAction.swift b/Sources/SWBTaskExecution/TaskActions/EmbedSwiftStdLibTaskAction.swift
+index d73c8d8..3125bf7 100644
+--- a/Sources/SWBTaskExecution/TaskActions/EmbedSwiftStdLibTaskAction.swift
++++ b/Sources/SWBTaskExecution/TaskActions/EmbedSwiftStdLibTaskAction.swift
+@@ -637,7 +637,9 @@ public final class EmbedSwiftStdLibTaskAction: TaskAction {
+             // this to avoid unnecessary copies during delta installs
+             // to devices.
+             // FIXME: The build system should handle this.
+-            let oldSignatureData = try? await queryCodeSignature(codesign: codesign, dst)
++            let oldSignatureData = try await previousEmbeddedCodeSignature {
++                try await queryCodeSignature(codesign: codesign, dst)
++            }
+ 
+             if oldSignatureData != nil {
+                 // Make a copy of the existing file, with permissions and mtime preserved.
+@@ -929,3 +931,22 @@ public final class EmbedSwiftStdLibTaskAction: TaskAction {
+         }
+     }
+ }
++
++/// A first signing may find an unsigned file. Other probe failures must not be
++/// mistaken for that answer, including unsupported stand-in operations.
++func previousEmbeddedCodeSignature(_ query: () async throws -> ByteString) async throws -> ByteString? {
++    do {
++        return try await query()
++    } catch let failure as RunProcessNonZeroExitError {
++        let output: ByteString
++        switch failure.output {
++        case .merged(let bytes): output = bytes
++        case .separate(let stdout, let stderr): output = ByteString(stdout.bytes + stderr.bytes)
++        case .none: throw failure
++        }
++        let message = output.asString.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard failure.status == .exit(1), !message.contains("\n"),
++              message.hasSuffix(": code object is not signed at all") else { throw failure }
++        return nil
++    }
++}
+diff --git a/Tests/SWBApplePlatformTests/XCStringsProbeFailureTests.swift b/Tests/SWBApplePlatformTests/XCStringsProbeFailureTests.swift
+new file mode 100644
+index 0000000..fa1466a
+--- /dev/null
++++ b/Tests/SWBApplePlatformTests/XCStringsProbeFailureTests.swift
+@@ -0,0 +1,21 @@
++import Testing
++import SWBUtil
++@testable import SWBApplePlatform
++
++@Suite struct XCStringsProbeFailureTests {
++    @Test(arguments: ["plain rejection", "xcstringstool: unsupported variation plural", "", "file: error: formatted rejection"])
++    func failedDryRunAlwaysHasDiagnostic(text: String) {
++        for stdoutOnly in [false, true] {
++            let error = RunProcessNonZeroExitError(args: ["xcstringstool", "compile", "--dry-run"], workingDirectory: nil, environment: .init(), status: .exit(23), stdout: stdoutOnly ? ByteString(encodingAsUTF8: text) : ByteString(), stderr: stdoutOnly ? ByteString() : ByteString(encodingAsUTF8: text))
++            let messages = xcstringsDryRunErrorMessages(error)
++            #expect(!messages.isEmpty)
++            if !text.isEmpty {
++                #expect(messages.joined(separator: "\n").contains(text.hasPrefix("file: error:") ? "formatted rejection" : text))
++            }
++        }
++    }
++
++    @Test func launchFailureAlwaysHasDiagnostic() {
++        #expect(!xcstringsDryRunErrorMessages(StubError.error("cannot launch synthetic tool")).isEmpty)
++    }
++}
+diff --git a/Tests/SWBBuildSystemTests/CASProbeFailureTests.swift b/Tests/SWBBuildSystemTests/CASProbeFailureTests.swift
+new file mode 100644
+index 0000000..242d5dc
+--- /dev/null
++++ b/Tests/SWBBuildSystemTests/CASProbeFailureTests.swift
+@@ -0,0 +1,18 @@
++import Foundation
++import Testing
++import SWBUtil
++@testable import SWBBuildSystem
++
++@Suite struct CASProbeFailureTests {
++    @Test(arguments: ["Unknown command line argument '-validate-if-needed'", "synthetic checksum mismatch", ""])
++    func failedValidationIsNotSuccessful(text: String) {
++        let result = Processes.ExecutionResult(exitStatus: .exit(1), stdout: Data(), stderr: Data(text.utf8))
++        #expect(throws: RunProcessNonZeroExitError.self) {
++            try requireSuccessfulCASValidation(result, commandLine: ["synthetic-llvm-cas", "-validate-if-needed"])
++        }
++    }
++
++    @Test func successfulValidationIsUnchanged() throws {
++        try requireSuccessfulCASValidation(.init(exitStatus: .exit(0), stdout: Data(), stderr: Data()), commandLine: ["synthetic-llvm-cas", "-validate-if-needed"])
++    }
++}
+diff --git a/Tests/SWBCoreTests/ToolProbeFailureTests.swift b/Tests/SWBCoreTests/ToolProbeFailureTests.swift
+new file mode 100644
+index 0000000..0b5d825
+--- /dev/null
++++ b/Tests/SWBCoreTests/ToolProbeFailureTests.swift
+@@ -0,0 +1,46 @@
++import Foundation
++import Testing
++@_spi(Testing) import SWBCore
++import SWBProtocol
++import SWBUtil
++
++private final class ProbeDelegate: CoreClientDelegate, CoreClientTargetDiagnosticProducingDelegate {
++    let result: ExternalToolResult
++    init(_ result: ExternalToolResult) { self.result = result }
++    var coreClientDelegate: any CoreClientDelegate { self }
++    let engine = DiagnosticsEngine()
++    var activityFailed = false
++    let diagnosticContext: DiagnosticContextData = .init(target: nil)
++    var hadErrors: Bool { engine.hasErrors }
++    func diagnosticsEngine(for target: ConfiguredTarget?) -> DiagnosticProducingDelegateProtocolPrivate<DiagnosticsEngine> { .init(engine) }
++    func beginActivity(ruleInfo: String, executionDescription: String, signature: ByteString, target: ConfiguredTarget?, parentActivity: ActivityID?) -> ActivityID { .init(rawValue: -1) }
++    func endActivity(id: ActivityID, signature: ByteString, status: BuildOperationTaskEnded.Status) { activityFailed = status == .failed }
++    func emit(data: [UInt8], for activity: ActivityID, signature: ByteString) {}
++    func emit(diagnostic: Diagnostic, for activity: ActivityID, signature: ByteString) {}
++    func executeExternalTool(commandLine: [String], workingDirectory: Path?, environment: [String: String]) async throws -> ExternalToolResult { result }
++}
++
++private struct ProbeInfo: DiscoveredCommandLineToolSpecInfo {
++    let toolPath = Path("/synthetic-tool")
++    let toolVersion: Version? = Version(1)
++    func hasFeature(_ feature: String) -> Bool { false }
++}
++
++@Suite struct ToolProbeFailureTests {
++    @Test(arguments: ["clang", "swiftc", "libtool", "ld", "tapi", "ibtool", "actool", "mig", "iig"])
++    func failedProbeCannotSupplyInfo(tool: String) async throws {
++        let cache = DiscoveredCommandLineToolSpecInfoCache(processExecutionCache: ProcessExecutionCache())
++        let delegate = ProbeDelegate(.result(status: .exit(23), stdout: Data("plausible version 1.0".utf8), stderr: Data("synthetic failure".utf8)))
++        await #expect(throws: RunProcessNonZeroExitError.self) {
++            _ = try await cache.run(delegate, nil, [tool, "--version"]) { _ in ProbeInfo() }
++        }
++        #expect(delegate.activityFailed)
++    }
++
++    @Test func successfulProbeStillSuppliesInfo() async throws {
++        let cache = DiscoveredCommandLineToolSpecInfoCache(processExecutionCache: ProcessExecutionCache())
++        let delegate = ProbeDelegate(.result(status: .exit(0), stdout: Data("1.0".utf8), stderr: Data()))
++        let result = try await cache.run(delegate, nil, ["synthetic", "--version"]) { _ in ProbeInfo() }
++        #expect(result.toolVersion == Version(1))
++    }
++}
+diff --git a/Tests/SWBTaskExecutionTests/SignatureProbeFailureTests.swift b/Tests/SWBTaskExecutionTests/SignatureProbeFailureTests.swift
+new file mode 100644
+index 0000000..183f986
+--- /dev/null
++++ b/Tests/SWBTaskExecutionTests/SignatureProbeFailureTests.swift
+@@ -0,0 +1,41 @@
++import Testing
++import SWBUtil
++@testable import SWBTaskExecution
++
++@Suite struct SignatureProbeFailureTests {
++    @Test(arguments: ["codesign: unsupported option/operation -r-", "synthetic display failure", ""])
++    func rejectedDisplayIsNotUnsigned(text: String) async {
++        await #expect(throws: RunProcessNonZeroExitError.self) {
++            _ = try await previousEmbeddedCodeSignature {
++                throw RunProcessNonZeroExitError(args: ["synthetic-codesign", "-r-", "--display"], workingDirectory: nil, environment: .init(), status: .exit(1), mergedOutput: ByteString(encodingAsUTF8: text))
++            }
++        }
++    }
++
++    @Test func genuineUnsignedAnswerAllowsFirstSigning() async throws {
++        let result = try await previousEmbeddedCodeSignature {
++            throw RunProcessNonZeroExitError(args: ["synthetic-codesign", "--display"], workingDirectory: nil, environment: .init(), status: .exit(1), mergedOutput: ByteString(encodingAsUTF8: "/synthetic.dylib: code object is not signed at all\n"))
++        }
++        #expect(result == nil)
++    }
++
++    @Test func otherStatusCannotMasqueradeAsUnsigned() async {
++        await #expect(throws: RunProcessNonZeroExitError.self) {
++            _ = try await previousEmbeddedCodeSignature {
++                throw RunProcessNonZeroExitError(args: ["synthetic-codesign", "--display"], workingDirectory: nil, environment: .init(), status: .exit(23), mergedOutput: ByteString(encodingAsUTF8: "/synthetic.dylib: code object is not signed at all"))
++            }
++        }
++    }
++
++    @Test func existingSignatureIsPreserved() async throws {
++        let signature = ByteString(encodingAsUTF8: "synthetic requirements")
++        let result = try await previousEmbeddedCodeSignature { signature }
++        #expect(result == signature)
++    }
++
++    @Test func launchFailurePropagates() async {
++        await #expect(throws: StubError.self) {
++            _ = try await previousEmbeddedCodeSignature { throw StubError.error("synthetic launch failure") }
++        }
++    }
++}

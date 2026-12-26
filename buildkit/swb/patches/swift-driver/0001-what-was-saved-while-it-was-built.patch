@@ -1,0 +1,168 @@
+swift-driver: a file that is saved while the module is built is compiled again.
+The incremental build looked at whole seconds, so a file saved twice within one second counted as unchanged. And a file saved during a build was read
+by some compile jobs as it was before and by others as it was after; the record then held the new state only and nobody looked again. This patch reads
+nanoseconds, compiles such a module's files once more, and writes down which jobs began, so a build that was killed is not taken for a finished one.
+
+diff --git a/Sources/SwiftDriver/Utilities/VirtualPath.swift b/Sources/SwiftDriver/Utilities/VirtualPath.swift
+--- a/Sources/SwiftDriver/Utilities/VirtualPath.swift
++++ b/Sources/SwiftDriver/Utilities/VirtualPath.swift
+@@ -18,6 +18,10 @@
+ 
+ #if canImport(Darwin)
+ import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#elseif canImport(Musl)
++import Musl
+ #endif
+ 
+ import enum TSCBasic.SystemError
+@@ -795,6 +799,14 @@
+       }
+       return TimePoint(seconds: UInt64(s.st_mtimespec.tv_sec),
+                        nanoseconds: UInt32(s.st_mtimespec.tv_nsec))
++      #elseif canImport(Glibc) || canImport(Musl)
++      // With whole seconds a file that was saved twice within one second was the same file.
++      var s = stat()
++      guard stat(path.pathString, &s) == 0 else {
++        throw SystemError.stat(errno, path.pathString)
++      }
++      return TimePoint(seconds: UInt64(max(0, s.st_mtim.tv_sec)),
++                       nanoseconds: UInt32(s.st_mtim.tv_nsec))
+       #else
+       // `getFileInfo` is going to ask Foundation to stat this path, and
+       // Foundation is always going to use `lstat` to do so. This is going to
+diff --git a/Sources/SwiftDriver/IncrementalCompilation/BuildRecordInfo.swift b/Sources/SwiftDriver/IncrementalCompilation/BuildRecordInfo.swift
+--- a/Sources/SwiftDriver/IncrementalCompilation/BuildRecordInfo.swift
++++ b/Sources/SwiftDriver/IncrementalCompilation/BuildRecordInfo.swift
+@@ -154,6 +154,7 @@
+         jobs: jobs,
+         finishedJobResults: finishedJobResults,
+         skippedInputs: skippedInputs,
++        compileAgain: compiledWhileSomethingWasSaved(),
+         compilationInputModificationDates: compilationInputModificationDates,
+         actualSwiftVersion: actualSwiftVersion,
+         argsHash: currentArgsHash,
+@@ -162,6 +163,39 @@
+     }
+   }
+ 
++  // MARK: What was saved while it was built
++
++  /// The compiled inputs that have to be compiled once more, because a file of the module was saved while they were: each of them may have read that file as it was before, and
++  /// the file itself was compiled as it is after. Then the graph knows the new state only, and nobody would look at them again. With one compiled input there is nobody else.
++  private func compiledWhileSomethingWasSaved() -> Set<TypedVirtualPath> {
++    let compiled = Set(finishedJobResults.flatMap { $0.job.inputsGeneratingCode })
++    guard compiled.count > 1 else { return [] }
++    let saved = compilationInputModificationDates.contains { input, metadata in (try? fileSystem.lastModificationTime(for: input.file)) != metadata.mTime }
++    return saved ? compiled : []
++  }
++
++  /// The inputs whose compilation began since the record was written last. It is only written at the end, so after a build that was killed it is older than the object files.
++  private var begunPath: VirtualPath { dependencyGraphPath.parentDirectory.appending(component: dependencyGraphPath.basename + ".begun") }
++
++  func inputsBegunAndNotRecorded() -> Set<String> {
++    guard let text = try? fileSystem.readFileContents(begunPath) else { return [] }
++    return Set(text.contents.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
++  }
++
++  /// JOBS are about to run. When that cannot be written down, the record goes: the next build compiles everything.
++  func begins(_ jobs: [Job]) {
++    let names = jobs.filter { $0.kind == .compile }.flatMap { $0.primaryInputs.map(\.file.name) }
++    guard !names.isEmpty else { return }
++    let all = inputsBegunAndNotRecorded().union(names).sorted().joined(separator: "\0")
++    do { try fileSystem.writeFileContents(begunPath, bytes: ByteString(encodingAsUTF8: all), atomically: true) } catch {
++      if let record = dependencyGraphPath.absolutePath { try? fileSystem.removeFileTree(record) }
++    }
++  }
++
++  func recorded() {
++    if let path = begunPath.absolutePath { try? fileSystem.removeFileTree(path) }
++  }
++
+   func removeBuildRecord() {
+     guard let absPath = buildRecordPath.absolutePath else {
+       return
+diff --git a/Sources/SwiftDriver/IncrementalCompilation/BuildRecord.swift b/Sources/SwiftDriver/IncrementalCompilation/BuildRecord.swift
+--- a/Sources/SwiftDriver/IncrementalCompilation/BuildRecord.swift
++++ b/Sources/SwiftDriver/IncrementalCompilation/BuildRecord.swift
+@@ -48,6 +48,7 @@
+   init(jobs: [Job],
+        finishedJobResults: [BuildRecordInfo.JobResult],
+        skippedInputs: Set<TypedVirtualPath>?,
++       compileAgain: Set<TypedVirtualPath> = [],
+        compilationInputModificationDates: [TypedVirtualPath: FileMetadata],
+        actualSwiftVersion: String,
+        argsHash: String,
+@@ -62,7 +63,7 @@
+       .map { input, metadata -> (VirtualPath, InputInfo) in
+         let status = InputInfo.Status(  wasSkipped: skippedInputs?.contains(input),
+                                         jobResult: jobResultsByInput[input])
+-        return (input.file, InputInfo(status: status, previousModTime: metadata.mTime, hash: metadata.hash))
++        return (input.file, InputInfo(status: status == .upToDate && compileAgain.contains(input) ? .needsNonCascadingBuild : status, previousModTime: metadata.mTime, hash: metadata.hash))
+       }
+ 
+     self.init(
+diff --git a/Sources/SwiftDriver/IncrementalCompilation/FirstWaveComputer.swift b/Sources/SwiftDriver/IncrementalCompilation/FirstWaveComputer.swift
+--- a/Sources/SwiftDriver/IncrementalCompilation/FirstWaveComputer.swift
++++ b/Sources/SwiftDriver/IncrementalCompilation/FirstWaveComputer.swift
+@@ -57,6 +57,7 @@
+       return try blockingConcurrentAccessOrMutation {
+         let (initiallySkippedCompileJobs, skippedNonCompileJobs, mandatoryJobsInOrder, afterCompiles) =
+         try computeInputsAndGroups(batchJobFormer: &batchJobFormer)
++        buildRecordInfo.begins(mandatoryJobsInOrder)
+         return FirstWave(
+           initiallySkippedCompileJobs: initiallySkippedCompileJobs,
+           skippedNonCompileJobs: skippedNonCompileJobs,
+@@ -351,11 +352,13 @@
+   private func computeChangedInputs(
+     _ outOfDateBuildRecord: BuildRecord
+   ) -> [ChangedInput] {
+-    jobsInPhases.compileJobs.compactMap { job in
++    let begun = buildRecordInfo.inputsBegunAndNotRecorded()
++    return jobsInPhases.compileJobs.compactMap { job in
+       let input = job.primaryInputs[0]
+       let metadata = buildRecordInfo.compilationInputModificationDates[input] ?? FileMetadata(mTime: .distantFuture)
+       let inputInfo = outOfDateBuildRecord.inputInfos[input.file]
+-      let previousCompilationStatus = inputInfo?.status ?? .newlyAdded
++      // The record is of a build before the one that wrote its object file.
++      let previousCompilationStatus = inputInfo.map { $0.status == .upToDate && begun.contains(input.file.name) ? .needsNonCascadingBuild : $0.status } ?? .newlyAdded
+       let previousModTime = inputInfo?.previousModTime
+       let previousHash = inputInfo?.hash
+ 
+diff --git a/Sources/SwiftDriver/IncrementalCompilation/IncrementalCompilationProtectedState.swift b/Sources/SwiftDriver/IncrementalCompilation/IncrementalCompilationProtectedState.swift
+--- a/Sources/SwiftDriver/IncrementalCompilation/IncrementalCompilationProtectedState.swift
++++ b/Sources/SwiftDriver/IncrementalCompilation/IncrementalCompilationProtectedState.swift
+@@ -75,7 +75,8 @@
+     mutationSafetyPrecondition()
+     // batch in here to protect the Driver from concurrent access
+     return try collectUnbatchedJobsDiscoveredToBeNeededAfterFinishing(job: finishedJob)
+-      .map {try driver.formBatchedJobs($0,
++      .map {moduleDependencyGraph.info.buildRecordInfo.begins($0)
++            return try driver.formBatchedJobs($0,
+                                        showJobLifecycle: driver.showJobLifecycle,
+                                        jobCreatingPch: jobCreatingPch,
+                                        jobEmitModule: jobEmitModule,
+diff --git a/Sources/SwiftDriver/IncrementalCompilation/ModuleDependencyGraph.swift b/Sources/SwiftDriver/IncrementalCompilation/ModuleDependencyGraph.swift
+--- a/Sources/SwiftDriver/IncrementalCompilation/ModuleDependencyGraph.swift
++++ b/Sources/SwiftDriver/IncrementalCompilation/ModuleDependencyGraph.swift
+@@ -651,7 +651,7 @@
+       else {
+         return false
+       }
+-      return fileModTime < self.buildStartTime
++      return fileModTime < self.buildStartTime && self.buildStartTime <= .now()
+     }
+   }
+ }
+diff --git a/Sources/SwiftDriver/Driver/Driver.swift b/Sources/SwiftDriver/Driver/Driver.swift
+--- a/Sources/SwiftDriver/Driver/Driver.swift
++++ b/Sources/SwiftDriver/Driver/Driver.swift
+@@ -2096,6 +2096,7 @@
+ 
+     do {
+       try incrementalCompilationState.writeDependencyGraph(to: buildRecordInfo.dependencyGraphPath, buildRecord)
++      buildRecordInfo.recorded()
+     } catch {
+       diagnosticEngine.emit(
+         .warning("next compile won't be incremental; could not write dependency graph: \(error.localizedDescription)"))

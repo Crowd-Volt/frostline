@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# bkit: the kit's compilers with the flags for the iOS simulator already in place. flb calls it; by hand it is good for trying one file.
+#   bkit swiftc ARGS...   compile or link Swift
+#   bkit clang ARGS...    compile or link C and Objective-C (bkit clang++ for C++ and Objective-C++)
+#   bkit spm ARGS...      `swift build` of a package for the simulator; --target-swiftc FLAG and --target-linker FLAG add a flag for the
+#                         package's own code only, not for its macros and plugins, which run on this machine
+#   bkit swb PROJECT TARGET WORK CONFIGURATION     one target of an Xcode project through swift-build (swb/build.py)
+#   bkit sign APP         sign an app ad hoc
+#   bkit version          what the kit was built from
+set -euo pipefail
+KIT=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
+# setup.sh holds the kit's lock alone, everybody else together.
+if [ "${BKIT_INSTALL_LOCKED:-}" != "$KIT" ] || [ "$(readlink /proc/self/fd/8 2>/dev/null || true)" != "$KIT.install.lock" ]; then
+  if [ -f "$KIT.install.lock" ] && [ -f "$KIT.install-lock.py" ]; then exec 8<"$KIT.install.lock"; /usr/bin/python3 -I -B "$KIT.install-lock.py" shared 8; fi
+fi
+args=(); target_swiftc=(); target_linker=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --target-swiftc) target_swiftc+=("${2:?missing flag}"); shift 2;;
+    --target-linker) target_linker+=("${2:?missing flag}"); shift 2;;
+    *) args+=("$1"); shift;;
+  esac
+done
+set -- "${args[@]}"
+cmd=${1:-help}; shift || true
+case "$cmd" in
+  version) exec cat "$KIT/VERSION";;
+  help|-h|--help) sed -n '2,9p' "$0" | cut -c3-; exit 0;;
+  sign) exec "$KIT/rcodesign/rcodesign" sign "$@";;
+esac
+. "$KIT/lib/flags.sh"
+compile_only() {  # swiftc links with -emit-module only when it also emits an executable or a library
+  local a module=1
+  for a in "$@"; do case "$a" in -emit-executable|-emit-library) module=0;; esac; done
+  for a in "$@"; do case "$a" in
+    -c|-S|-E|-emit-object|-typecheck|-parse|-dump-ast|-emit-sil|-emit-ir|-fsyntax-only|-M|-MM) return 0;;
+    -emit-module) [ "$module" = 1 ] && return 0;;
+  esac; done
+  return 1
+}
+case "$cmd" in
+  swiftc)
+    if compile_only "$@"; then exec "$SWIFT_BIN/swiftc" "${SWIFT_COMPILE_FLAGS[@]}" "$@"; fi
+    exec "$SWIFT_BIN/swiftc" "${SWIFT_COMPILE_FLAGS[@]}" "${SWIFT_LINK_FLAGS[@]}" "$@" ;;
+  clang|clang++)
+    if compile_only "$@"; then exec "$KIT/swb/bin/fl-$cmd" "${CLANG_COMPILE_FLAGS[@]}" "$@"; fi
+    exec "$KIT/swb/bin/fl-$cmd" "${CLANG_COMPILE_FLAGS[@]}" "${CLANG_LINK_FLAGS[@]}" "$@" ;;
+  spm)
+    # The simulator's flags go into a toolset, which SwiftPM uses for the target only. Given as -Xswiftc they would reach the package's macros and
+    # plugin tools too, which are Linux programs. The file is named by its content, so builds with the same flags share it.
+    toolset=$(python3 -I -B "$KIT/lib/toolset.py" "$CACHE/spm-toolsets" "${SWIFT_COMPILE_FLAGS[@]:4}" "${SWIFT_LINK_FLAGS[@]}" "${target_swiftc[@]}" \
+      -- -fixup_chains -F"$SDK/System/Library/SubFrameworks" "$IOSSIM_RT" "${target_linker[@]}")
+    # A manifest asks this machine what it is built for (#if os(macOS)): it gets the answer of a Mac.
+    export SWIFT_EXEC_MANIFEST="$KIT/swb/manifest-swiftc" SPM_CUDA=0        # swb/packages.py says what the second is for
+    # SwiftPM 6.4's own default, its swiftbuild system, finds no simulator from these flags.
+    exec "$SWIFT_BIN/swift" build --build-system native --triple "$TARGET" --sdk "$SDK" --toolset "$toolset" "$@" ;;
+  swb) export KIT SDK SDK_VERSION IOSSIM_RT; exec "$KIT/swb/build.py" "$@" ;;
+  *) echo "bkit: unknown command $cmd" >&2; sed -n '2,9p' "$0" | cut -c3- >&2; exit 2 ;;
+esac

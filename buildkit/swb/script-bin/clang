@@ -1,0 +1,50 @@
+#!/usr/bin/env -S python3 -I -B
+"""clang, clang++, cc and c++ for the scripts of a project. Xcode's compile for the SDK in $SDKROOT; the open ones compile for this machine.
+
+  - What the command itself says decides: a target, or the oldest iOS it is for (-mios-simulator-version-min=...), or an Apple processor (-arch).
+  - A link with options that only a linker of Linux has is one for this machine: Rust links the programs of its own build that way.
+  - Else a script of a build compiles for the app. A script that takes $SDKROOT out of its environment gets a program for this machine, as on a Mac.
+A link for the app uses the kit's linker."""
+import os
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+KIT = HERE.parents[1]
+NAME = 'clang++' if sys.argv[0].endswith('++') else 'clang'
+OLDEST = '-miphonesimulator-version-min=', '-mios-simulator-version-min='
+OF_LINUX = re.compile(r'(-Wl,(.*,)?)?(--as-needed|--no-as-needed|-z|--eh-frame-hdr|--gc-sections|--version-script|-soname|-Bstatic|-Bdynamic|--start-group|--hash-style|--dynamic-linker)([,=].*)?'
+                      r'|-lgcc(_s)?|-static-libgcc|-fuse-ld=(bfd|gold|mold)')
+NO_LINK = {'-c', '-S', '-E', '-M', '-MM', '-fsyntax-only', '-dumpmachine', '--version', '-print-resource-dir'}
+
+
+def told(words, env):
+    """None for a program for this machine, else the words for the kit's clang"""
+    after = dict(zip(words, words[1:]))
+    target = after.get('-target') or after.get('--target') or next((word.partition('=')[2] for word in words if word.startswith('--target=')), None)
+    oldest = next((word.partition('=')[2] for word in words if word.startswith(OLDEST)), None)
+    says_nothing = not target and not oldest and '-arch' not in words
+    if target and '-apple-' not in target or says_nothing and (not env.get('SDKROOT') or any(map(OF_LINUX.fullmatch, words))):
+        return None
+    if words.count('-arch') > 1:
+        sys.exit('clang: error: one -arch at a time on Linux')
+    more = []
+    if not target:
+        processor = after.get('-arch', 'arm64')
+        if '-arch' in words:
+            at = words.index('-arch')
+            words = words[:at] + words[at + 2:]
+        target = '%s-apple-ios%s-simulator' % (processor, oldest or env.get('IPHONEOS_DEPLOYMENT_TARGET', ''))
+        more += ['-target', target]
+    if '-isysroot' not in words and target.endswith('-simulator'):
+        more += ['-isysroot', env.get('SDKROOT') or str((KIT / 'sdk/default/SDK').resolve())]
+    if not NO_LINK & set(words):
+        more += ['-fuse-ld=lld', '--ld-path=%s' % (KIT / 'swb/bin/ld64')]
+    return [*more, *words]
+
+
+if __name__ == '__main__':
+    given = told(sys.argv[1:], os.environ)
+    tool = str(KIT / 'swift/usr/bin' / NAME if given is None else KIT / 'swb/bin' / ('fl-' + NAME))
+    os.execv(tool, [tool, *(sys.argv[1:] if given is None else given)])

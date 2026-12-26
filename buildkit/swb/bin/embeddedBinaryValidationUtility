@@ -1,0 +1,32 @@
+#!/usr/bin/env -S python3 -I -B
+"""embeddedBinaryValidationUtility for swift-build on Linux: whether an app extension fits the app it lies in. iOS refuses to install the app otherwise.
+
+  embeddedBinaryValidationUtility EXTENSION.appex [-signing-cert ID] -info-plist-path APP.app/Info.plist"""
+import argparse
+import plistlib
+import sys
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('bundle', type=Path)
+    parser.add_argument('-signing-cert')
+    parser.add_argument('-info-plist-path', type=Path, required=True)
+    given = parser.parse_args()
+    try:
+        inner, outer = (plistlib.loads(path.read_bytes()) for path in (given.bundle / 'Info.plist', given.info_plist_path))
+    except OSError as error:
+        sys.exit('%s: error: %s' % (given.bundle, error))
+    program, name, app = inner.get('CFBundleExecutable', ''), inner.get('CFBundleIdentifier', ''), outer.get('CFBundleIdentifier', '')
+    if not program or not (given.bundle / program).is_file():
+        sys.exit('%s: error: its program %r is not there' % (given.bundle, program))
+    if 'WKCompanionAppBundleIdentifier' not in inner and not name.startswith(app + '.'):
+        sys.exit('%s: error: its bundle identifier %r must begin with that of the app, %r, and a dot' % (given.bundle, name, app))
+    for key in ('CFBundleShortVersionString', 'CFBundleVersion'):
+        if key in inner and key in outer and inner[key] != outer[key]:
+            print('%s: warning: its %s is %r, that of the app is %r' % (given.bundle, key, inner[key], outer[key]), file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,810 @@
+accord: .icon documents for iOS as the iOS build of actool compiles them.
+
+Which documents are compiled, appearance variants, alternates, the loose files and the Info.plist keys.
+
+diff --git a/src/icon_bundle.rs b/src/icon_bundle.rs
+index e82ba339b52ca61d8914a2145ea87ac4d8adc195..d68896a7be3c739e040ea25cb7ae8f9a5363bf44 100644
+--- a/src/icon_bundle.rs
++++ b/src/icon_bundle.rs
+@@ -12,6 +12,81 @@ use image::imageops::FilterType;
+ use std::fs;
+ use std::path::{Path, PathBuf};
+ 
++/// Icon Composer's square idiom is the shared iOS/macOS icon shape, not a
++/// device family. Resolve it before appearance selection, retaining appearance
++/// variants. Xcode's iOS catalog references the square images and positioned
++/// frames, omitting the overridden generic images.
++fn select_square_idiom(value: &mut serde_json::Value, platform: &str) -> Result<()> {
++    use serde_json::Value;
++    match value {
++        Value::Object(object) => {
++            let keys: Vec<_> = object.keys().filter(|k| k.ends_with("-specializations")).cloned().collect();
++            for key in keys {
++                let Some(specs) = object.get_mut(&key).and_then(Value::as_array_mut) else { continue };
++                if specs.is_empty() || (!specs.iter().any(|s| s.get("idiom").is_some()) && !(key == "position-specializations" && matches!(platform, "iphoneos" | "iphonesimulator"))) { continue; }
++                anyhow::ensure!(matches!(platform, "iphoneos" | "iphonesimulator" | "macosx"),
++                    "square Icon Composer idiom is not supported on {platform}");
++                for spec in specs.iter() {
++                    let entry = spec.as_object().ok_or_else(|| anyhow::anyhow!("invalid {key} entry"))?;
++                    let watch = spec.get("idiom").and_then(Value::as_str) == Some("circle") && spec.get("platform").and_then(Value::as_str) == Some("watchos");
++                    anyhow::ensure!(entry.keys().all(|k| matches!(k.as_str(), "idiom" | "appearance" | "value") || (watch && k == "platform")), "unsupported {key} condition: {spec}");
++                    if let Some(idiom) = spec.get("idiom") {
++                        anyhow::ensure!(matches!(idiom.as_str(), Some("square" | "circle")), "unsupported {key} idiom: {idiom}");
++                    }
++                    if let Some(appearance) = spec.get("appearance") {
++                        anyhow::ensure!(matches!(appearance.as_str(), Some("light" | "dark" | "tinted")), "unsupported {key} appearance: {appearance}");
++                    }
++                }
++                // The sole evidence for skipping this entry is its explicit platform: watchos tag.
++                // No general circle-to-watchOS inference or Xcode capture is claimed.
++                specs.retain(|spec| {
++                    let skip = spec.get("idiom").and_then(Value::as_str) == Some("circle") &&
++                        spec.get("platform").and_then(Value::as_str) == Some("watchos");
++                    if skip { eprintln!("accord: skipping {key} specialization for watchos circle on {platform}: {spec}"); }
++                    !skip
++                });
++                if specs.is_empty() || (!specs.iter().any(|s| s.get("idiom").is_some()) && !(key == "position-specializations" && matches!(platform, "iphoneos" | "iphonesimulator"))) { continue; }
++                let mut conditions = std::collections::HashSet::new();
++                for spec in specs.iter() {
++                    let entry = spec.as_object().ok_or_else(|| anyhow::anyhow!("invalid {key} entry"))?;
++                    anyhow::ensure!(entry.keys().all(|k| matches!(k.as_str(), "idiom" | "appearance" | "value")),
++                        "unsupported {key} condition");
++                    anyhow::ensure!(entry.get("idiom").is_none() || entry.get("idiom").and_then(Value::as_str) == Some("square"),
++                        "unsupported {key} idiom");
++                    let appearance = entry.get("appearance").and_then(Value::as_str);
++                    anyhow::ensure!(entry.get("appearance").is_none() || matches!(appearance, Some("light" | "dark" | "tinted")),
++                        "unsupported {key} appearance");
++                    anyhow::ensure!(entry.contains_key("value"), "missing {key} value");
++                    anyhow::ensure!(conditions.insert((appearance, entry.contains_key("idiom"))), "duplicate {key} condition");
++                }
++                let square_appearances: Vec<_> = specs.iter().filter(|s| s.get("idiom").is_some())
++                    .map(|s| s.get("appearance").cloned()).collect();
++                specs.retain(|s| s.get("idiom").is_some() || !square_appearances.contains(&s.get("appearance").cloned()));
++                let has_square = specs.iter().any(|s| s.get("idiom").is_some());
++                for spec in specs.iter_mut() { spec.as_object_mut().unwrap().remove("idiom"); }
++                // Position has no appearance-aware renderer yet. Do not silently
++                // discard an unsupported condition while accepting the icon.
++                if key == "position-specializations" {
++                    anyhow::ensure!(specs.len() == 1 && specs[0].get("appearance").is_none(),
++                        "appearance-specific Icon Composer positions are not supported");
++                    let position = specs[0]["value"].clone();
++                    let _: crate::icon_json::Position = serde_json::from_value(position.clone())?;
++                    // Xcode 27.2, iOS: an explicit position wins over a generic
++                    // one and over the one for squares, in either
++                    // order of the properties. macOS keeps what it did before.
++                    if !object.contains_key("position") || (has_square && platform == "macosx") {
++                        object.insert("position".into(), position);
++                    }
++                }
++            }
++            for child in object.values_mut() { select_square_idiom(child, platform)?; }
++        }
++        Value::Array(array) => for child in array { select_square_idiom(child, platform)?; },
++        _ => (),
++    }
++    Ok(())
++}
++
+ /// One facet entry in the FACETKEYS tree: (facet_name, element, part, identifier).
+ type FacetEntry = (String, u16, Option<u16>, u16);
+ 
+@@ -134,8 +209,10 @@ pub fn document(
+     let icon_json_text = fs::read_to_string(&icon_json_path).map_err(|e| {
+         anyhow::anyhow!("could not read {}: {e}", icon_json_path.display())
+     })?;
+-    let icon_json_value: serde_json::Value = serde_json::from_str(&icon_json_text)?;
+-    let parsed: IconJson = IconJson::parse(&icon_json_text)?;
++    let mut icon_json_value: serde_json::Value = serde_json::from_str(icon_json_text.strip_prefix("\u{feff}").unwrap_or(&icon_json_text))?;
++    drop_watch_positions_on_ios(&mut icon_json_value, platform);
++    select_square_idiom(&mut icon_json_value, platform)?;
++    let parsed: IconJson = serde_json::from_value(icon_json_value.clone())?;
+ 
+     // Apple errors on `{}` but accepts `{"groups": []}`; the serde-default Vec can't tell
+     // them apart.
+@@ -143,14 +220,14 @@ pub fn document(
+         anyhow::bail!("icon.json missing required `groups` field");
+     }
+ 
+-    validate_layer_image_refs(icon_path, &icon_json_value)?;
++    validate_layer_image_refs(icon_path, &parsed)?;
+ 
+-    let source_images = find_all_source_images(icon_path, &icon_json_value);
++    let source_images = find_all_source_images(icon_path, &parsed);
+     if source_images.is_empty() {
+         return Ok(crate::assemble::Document::default());
+     }
+     let facet_prefix = bundle_facet_prefix(icon_path);
+-    let layer_assets = collect_layer_assets(icon_path, &parsed, &facet_prefix);
++    let layer_assets = collect_layer_assets(icon_path, &parsed, &facet_prefix)?;
+     // Apple gives every group a facet, unnamed ones "Group"; repeated names get " 2", " 3", …
+     // (ding_icon's unnamed groups, VLC's three "group"s).
+     let group_facet_names: Vec<String> = {
+@@ -391,6 +468,40 @@ fn ios_document(
+                 template_rendering_intent: 0,
+                 ..Rendition::default()
+             });
++            // Xcode 26 also keeps the gray tinted pre-render as 16-bit gray (GA16) at
++            // DisplayGamut 1; Xcode 27 does not.
++            if appearance == 10 && opts.xcode_version.keeps_deep_tinted_render() {
++                let to_ga16 = |g: f32, a: u8| {
++                    let g = half::f16::from_f32(g / 255.0).to_le_bytes();
++                    let a = half::f16::from_f32(a as f32 / 255.0).to_le_bytes();
++                    [g[0], g[1], a[0], a[1]]
++                };
++                let ga16: Vec<u8> = if &pixel_format == b" 8AG" {
++                    pixel_data.chunks_exact(2).flat_map(|p| to_ga16(p[0] as f32, p[1])).collect()
++                } else {
++                    // BGRA (render noise): the mean of the colour channels.
++                    pixel_data
++                        .chunks_exact(4)
++                        .flat_map(|p| to_ga16((p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0, p[3]))
++                        .collect()
++                };
++                doc.renditions.push(Rendition {
++                    name: name.clone(),
++                    identifier: ident,
++                    part: car::PART_ICON,
++                    width,
++                    height,
++                    pixel_data: ga16,
++                    pixel_format: *b"61AG",
++                    dim2: 1,
++                    appearance,
++                    idiom,
++                    display_gamut: 1,
++                    colorspace_id: car::colorspace_for_pixel_format(b"61AG"),
++                    template_rendering_intent: 0,
++                    ..Rendition::default()
++                });
++            }
+         }
+     }
+     for &idiom in idioms.iter().filter(|_| pre_rendered) {
+@@ -413,6 +524,21 @@ fn ios_document(
+         }
+         let name = opts.app_icon.as_deref().unwrap_or(facet_prefix);
+         doc.plist.extend(crate::compiler::ios_icon_plist(name, &loose, &[]));
++    } else if opts.include_all_app_icons || opts.alternate_app_icons.iter().any(|a| a == facet_prefix) {
++        // An `.icon` named by --alternate-app-icon is listed under CFBundleAlternateIcons, for
++        // each device it was rendered for; the documents' plists are merged afterwards.
++        let mut alt = plist::Dictionary::new();
++        alt.insert("CFBundleIconName".into(), facet_prefix.into());
++        for (device, key) in [("iphone", "CFBundleIcons"), ("ipad", "CFBundleIcons~ipad")] {
++            if !opts.target_devices.is_empty() && !opts.target_devices.iter().any(|d| d == device) {
++                continue;
++            }
++            let mut alternates = plist::Dictionary::new();
++            alternates.insert(facet_prefix.into(), alt.clone().into());
++            let mut icons = plist::Dictionary::new();
++            icons.insert("CFBundleAlternateIcons".into(), alternates.into());
++            doc.plist.insert(key.into(), icons.into());
++        }
+     }
+     Ok(doc)
+ }
+@@ -434,78 +560,53 @@ fn save_resized(bgra: &[u8], size: u32, px: u32, path: &Path) -> Result<()> {
+ 
+ /// One `<stem>_Assets/<image stem>` asset per distinct layer image found in `Assets/` or the
+ /// bundle root.
+-fn collect_layer_assets(
+-    bundle: &Path,
+-    json: &IconJson,
+-    facet_prefix: &str,
+-) -> Vec<LayerAsset> {
++fn collect_layer_assets(bundle: &Path, json: &IconJson, facet_prefix: &str) -> Result<Vec<LayerAsset>> {
+     let mut out = Vec::new();
+-    let mut seen = std::collections::HashSet::new();
++    let mut seen = std::collections::HashMap::<String, PathBuf>::new();
+     for (_group, layer) in json.iter_layers() {
+-        let Some(image_name) = layer.image_name.as_deref() else {
+-            continue;
+-        };
+-        let assets_path = bundle.join("Assets").join(image_name);
+-        let resolved = if assets_path.exists() {
+-            assets_path
+-        } else {
+-            let root_path = bundle.join(image_name);
+-            if !root_path.exists() {
++        for image_name in layer.all_image_names() {
++            let assets = bundle.join("Assets").join(image_name);
++            let resolved = if assets.exists() { assets } else { bundle.join(image_name) };
++            let stem = Path::new(image_name).file_stem().and_then(|s| s.to_str()).unwrap_or(image_name);
++            let facet_name = format!("{facet_prefix}_Assets/{}", facet_component(stem));
++            if let Some(previous) = seen.get(&facet_name) {
++                anyhow::ensure!(previous == &resolved, "conflicting layer image facet {facet_name}");
+                 continue;
+             }
+-            root_path
+-        };
+-        // Apple names the facet after the image file stem, not the layer `name` (KYA: AppIcon.svg
+-        // → "AppIcon" for layer "Logo"; tagspaces: Image 2.png → "Image 2").
+-        let stem = std::path::Path::new(image_name)
+-            .file_stem()
+-            .and_then(|s| s.to_str())
+-            .unwrap_or(image_name);
+-        let facet_name = format!("{facet_prefix}_Assets/{}", facet_component(stem));
+-        if !seen.insert(facet_name.clone()) {
+-            continue;
++            seen.insert(facet_name.clone(), resolved.clone());
++            out.push(LayerAsset { facet_name, source_path: resolved });
+         }
+-        out.push(LayerAsset {
+-            facet_name,
+-            source_path: resolved,
+-        });
+     }
+-    out
++    Ok(out)
+ }
+ 
+-/// Apple's actool errors on a layer without `image-name` or whose image is in neither `Assets/`
+-/// nor the bundle root.
+-fn validate_layer_image_refs(bundle: &Path, json: &serde_json::Value) -> Result<()> {
+-    let groups = match json.get("groups").and_then(|v| v.as_array()) {
+-        Some(g) => g,
+-        None => return Ok(()),
+-    };
+-    for group in groups {
+-        let Some(layers) = group.get("layers").and_then(|v| v.as_array()) else {
+-            continue;
+-        };
+-        for layer in layers {
+-            let layer_name = layer
+-                .get("name")
+-                .and_then(|v| v.as_str())
+-                .unwrap_or("(unnamed)");
+-            let image_name = match layer.get("image-name").and_then(|v| v.as_str()) {
+-                Some(n) => n,
+-                None => {
+-                    anyhow::bail!(
+-                        "the layer \"{layer_name}\" does not have an image name"
+-                    );
+-                }
+-            };
+-            let in_assets = bundle.join("Assets").join(image_name);
+-            let in_root = bundle.join(image_name);
+-            if !in_assets.exists() && !in_root.exists() {
+-                anyhow::bail!(
+-                    "the layer \"{layer_name}\" references an image named \
+-                     \"{image_name}\" that does not exist"
+-                );
++/// Every appearance must resolve an image; validate all specialization references.
++fn validate_layer_image_refs(bundle: &Path, json: &IconJson) -> Result<()> {
++    use crate::icon_effects::Appearance::{Light, Dark, Tinted};
++    for (_group, layer) in json.iter_layers() {
++        let layer_name = layer.name.as_deref().unwrap_or("(unnamed)");
++        if let Some(specs) = &layer.image_name_specializations {
++            let mut conditions = std::collections::HashSet::new();
++            for spec in specs {
++                let object = spec.as_object().ok_or_else(|| anyhow::anyhow!("invalid image-name specialization in {layer_name}"))?;
++                anyhow::ensure!(object.keys().all(|k| matches!(k.as_str(), "appearance" | "value")),
++                    "unsupported image-name specialization condition in {layer_name}");
++                let appearance = object.get("appearance");
++                anyhow::ensure!(appearance.is_none() || matches!(appearance.and_then(|a| a.as_str()), Some("light" | "dark" | "tinted")),
++                    "unsupported image-name specialization appearance in {layer_name}");
++                let condition = appearance.and_then(|a| a.as_str()).unwrap_or("");
++                anyhow::ensure!(conditions.insert(condition), "duplicate image-name specialization in {layer_name}");
++                anyhow::ensure!(object.get("value").and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()),
++                    "invalid image-name specialization value in {layer_name}");
+             }
+         }
++        for look in [Light, Dark, Tinted] {
++            anyhow::ensure!(layer.image_name_for(look).is_some(), "the layer \"{layer_name}\" does not have an image name for {}", look.json_name());
++        }
++        for name in layer.all_image_names() {
++            anyhow::ensure!(!name.is_empty() && (bundle.join("Assets").join(name).is_file() || bundle.join(name).is_file()),
++                "the layer \"{layer_name}\" references an image named \"{name}\" that does not exist");
++        }
+     }
+     Ok(())
+ }
+@@ -699,7 +800,7 @@ fn collect_stack_layers(
+             if layer.hidden == Some(true) {
+                 continue;
+             }
+-            let Some(name) = layer.image_name.as_deref() else { continue };
++            let Some(name) = layer.image_name_for(appearance) else { continue };
+             let assets = crate::catalog::entry_path(&bundle.join("Assets"), name);
+             let path =
+                 if assets.exists() { assets } else { crate::catalog::entry_path(bundle, name) };
+@@ -807,7 +908,7 @@ fn layer_native_size(path: &Path) -> (u32, u32) {
+         }
+         (1024, 1024)
+     } else {
+-        image::image_dimensions(path).unwrap_or((1024, 1024))
++        crate::color::dimensions(path).unwrap_or((1024, 1024))
+     }
+ }
+ 
+@@ -1122,31 +1223,14 @@ fn render_layer_stack(
+     Ok(out)
+ }
+ 
+-fn find_all_source_images(bundle: &Path, json: &serde_json::Value) -> Vec<PathBuf> {
++fn find_all_source_images(bundle: &Path, json: &IconJson) -> Vec<PathBuf> {
+     let mut out = Vec::new();
+     let mut seen = std::collections::HashSet::new();
+-    if let Some(groups) = json.get("groups").and_then(|v| v.as_array()) {
+-        for group in groups {
+-            if let Some(layers) = group.get("layers").and_then(|v| v.as_array()) {
+-                for layer in layers {
+-                    let Some(name) = layer.get("image-name").and_then(|v| v.as_str())
+-                    else {
+-                        continue;
+-                    };
+-                    if !seen.insert(name.to_string()) {
+-                        continue;
+-                    }
+-                    let assets_path = crate::catalog::entry_path(&bundle.join("Assets"), name);
+-                    if assets_path.exists() {
+-                        out.push(assets_path);
+-                        continue;
+-                    }
+-                    let root_path = crate::catalog::entry_path(bundle, name);
+-                    if root_path.exists() {
+-                        out.push(root_path);
+-                    }
+-                }
+-            }
++    for (_group, layer) in json.iter_layers() {
++        for name in layer.all_image_names() {
++            if !seen.insert(name.to_string()) { continue; }
++            let assets = crate::catalog::entry_path(&bundle.join("Assets"), name);
++            out.push(if assets.exists() { assets } else { crate::catalog::entry_path(bundle, name) });
+         }
+     }
+     out
+@@ -1319,7 +1403,7 @@ fn build_icon_car(
+             scale: 1,
+             width: img.width,
+             height: img.height,
+-            slices: Some(image::image_dimensions(&asset.source_path)?),
++            slices: Some(crate::color::dimensions(&asset.source_path)?),
+             colorspace_id: car::colorspace_for_pixel_format(&img.pixel_format),
+             pixel_data: img.pixel_data,
+             pixel_format: img.pixel_format,
+@@ -2149,7 +2233,7 @@ fn group_layer_refs(
+         if layer.hidden == Some(true) {
+             continue;
+         }
+-        let Some(img) = layer.image_name.as_deref() else { continue };
++        let Some(img) = layer.image_name_for(look) else { continue };
+         let stem = Path::new(img).file_stem().and_then(|s| s.to_str()).unwrap_or(img);
+         let facet = format!("{icon_name}_Assets/{}", facet_component(stem));
+         let Some(asset) = layer_assets.iter().find(|a| a.facet_name == facet) else { continue };
+@@ -2551,3 +2635,295 @@ mod tests {
+     }
+ }
+ 
++
++
++#[cfg(test)]
++mod image_name_specializations_tests {
++    use super::*;
++    use crate::icon_effects::Appearance::{Light, Dark, Tinted};
++
++    #[test]
++    fn appearance_images_reach_rendering_and_group_references() {
++        let dir = tempfile::TempDir::new().unwrap();
++        for (name, pixel) in [("day.png", [255, 0, 0, 255]), ("night.png", [0, 0, 255, 255])] {
++            image::RgbaImage::from_pixel(256, 256, image::Rgba(pixel)).save(dir.path().join(name)).unwrap();
++        }
++        let parsed = IconJson::parse(r#"{"groups":[{"shadow":{"kind":"none"},"layers":[{"name":"Panel","glass":false,
++            "image-name-specializations":[{"value":"day.png"},{"appearance":"dark","value":"night.png"},
++            {"appearance":"tinted","value":"night.png"}]}]}]}"#).unwrap();
++        validate_layer_image_refs(dir.path(), &parsed).unwrap();
++        let assets = collect_layer_assets(dir.path(), &parsed, "Probe").unwrap();
++        assert_eq!(assets.len(), 2);
++        assert_eq!(find_all_source_images(dir.path(), &parsed).len(), 2);
++        for (look, name, bgra) in [(Light, "day.png", [0, 0, 255, 255]),
++                                  (Dark, "night.png", [255, 0, 0, 255]),
++                                  (Tinted, "night.png", [255, 0, 0, 255])] {
++            let layers = collect_stack_layers(dir.path(), &parsed, look, crate::icon_render::Shape::Squircle);
++            assert_eq!(layers.len(), 1); assert_eq!(layers[0].source.file_name().unwrap(), name);
++            let pixels = render_layer_stack(&layers, 64, None).unwrap();
++            assert_eq!(&pixels[(32 * 64 + 32) * 4..][..4], &bgra);
++            let refs = group_layer_refs(&parsed.groups[0], look, "Probe", &assets, &[], &[]);
++            let stem = Path::new(name).file_stem().unwrap().to_str().unwrap();
++            assert_eq!(refs.len(), 1); assert_eq!(refs[0].identifier, hash_name(&format!("Probe_Assets/{stem}")));
++        }
++    }
++
++    #[test]
++    fn missing_or_ambiguous_specializations_are_errors() {
++        let dir = tempfile::TempDir::new().unwrap();
++        std::fs::write(dir.path().join("day.png"), b"only existence is checked").unwrap();
++        for specs in [r#"[{"value":"day.png"},{"appearance":"dark","value":"missing.png"}]"#,
++                      r#"[{"value":"day.png"},{"value":"day.png"}]"#,
++                      r#"[{"value":"day.png","idiom":"watchOS"}]"#] {
++            let parsed = IconJson::parse(&format!(r#"{{"groups":[{{"layers":[{{"image-name-specializations":{specs}}}]}}]}}"#)).unwrap();
++            assert!(validate_layer_image_refs(dir.path(), &parsed).is_err());
++        }
++    }
++}
++
++/// As Xcode 27.2 has it: watchOS position specializations do not
++/// participate in an iOS icon, and their omission produces no diagnostic.
++fn drop_watch_positions_on_ios(value: &mut serde_json::Value, platform: &str) {
++    if !matches!(platform, "iphoneos" | "iphonesimulator") { return; }
++    fn visit(value: &mut serde_json::Value) {
++        match value {
++            serde_json::Value::Object(object) => {
++                if let Some(specs) = object.get_mut("position-specializations").and_then(serde_json::Value::as_array_mut) {
++                    specs.retain(|spec| {
++                        let Some(entry) = spec.as_object() else { return true; };
++                        !(entry.get("idiom").and_then(serde_json::Value::as_str) == Some("watchOS")
++                          && entry.contains_key("value")
++                          && entry.keys().all(|key| matches!(key.as_str(), "idiom" | "appearance" | "value")))
++                    });
++                }
++                for child in object.values_mut() { visit(child); }
++            }
++            serde_json::Value::Array(array) => for child in array { visit(child); },
++            _ => (),
++        }
++    }
++    visit(value);
++}
++
++#[cfg(test)]
++mod measured_watch_position_tests {
++    use super::*;
++
++    // As Xcode 27.2 has it, with and without the position for watchOS and
++    // without a shadow. Both iOS outputs are identical,
++    // with no warning. The inputs are written for this test.
++    fn icon(root: &Path, with_watch: bool) -> PathBuf {
++        let dir = root.join("Probe.icon");
++        fs::create_dir_all(dir.join("Assets")).unwrap();
++        image::RgbaImage::from_pixel(1024, 1024, image::Rgba([30, 90, 180, 255]))
++            .save(dir.join("Assets/Probe.png")).unwrap();
++        let mut positions = vec![serde_json::json!({"value":{"scale":0.75,"translation-in-points":[0,0]}})];
++        if with_watch {
++            positions.push(serde_json::json!({"idiom":"watchOS","value":{"scale":1.25,"translation-in-points":[60,-60]}}));
++        }
++        fs::write(dir.join("icon.json"), serde_json::json!({
++            "fill":{"solid":"srgb:0.1,0.2,0.5,1"},
++            "groups":[{"layers":[{"glass":false,"image-name":"Probe.png","position-specializations":positions}]}],
++            "supported-platforms":{"circles":["watchOS"],"squares":"shared"}
++        }).to_string()).unwrap();
++        dir
++    }
++
++    #[test]
++    fn ios_watch_position_has_the_same_outputs_as_the_generic_control() {
++        let root = tempfile::tempdir().unwrap();
++        let opts = crate::compiler::Options {
++            platform:"iphonesimulator".into(), min_deploy:"26.0".into(), app_icon:Some("Probe".into()),
++            target_devices:vec!["iphone".into(),"ipad".into()], ..Default::default()
++        };
++        let mut outputs = Vec::new();
++        for (name, watch) in [("control",false),("watch",true)] {
++            let source = icon(&root.path().join(name), watch);
++            let out = root.path().join(format!("out-{name}"));
++            fs::create_dir_all(&out).unwrap();
++            let doc = document(&source, &out, &opts).unwrap();
++            let groups: Vec<_> = doc.renditions.iter()
++                .filter(|r| r.layout == car::LAYOUT_ICON_GROUP).collect();
++            assert!(!groups.is_empty(), "missing icon layer metadata");
++            // The numbers of Xcode 27.2: scale 0.75 on a 1024
++            // layer is LayerPosition 128,128 and LayerSize 768,768.
++            // Check actual emitted CSI metadata, not control/watch equality:
++            // both formerly ignored the generic position in the same way.
++            let frame: Vec<u8> = [128_i32, 128, 768, 768].into_iter()
++                .flat_map(i32::to_le_bytes).collect();
++            for group in groups {
++                let csi = group.csi_override.as_ref().unwrap();
++                assert!(csi.windows(frame.len()).any(|bytes| bytes == frame),
++                    "{name}: generic 0.75 position missing from layer metadata");
++            }
++            let files = crate::compiler::compile(&[source], &out, &opts).unwrap();
++            let mut content = std::collections::BTreeMap::new();
++            for file in files {
++                content.insert(file.file_name().unwrap().to_owned(), fs::read(file).unwrap());
++            }
++            assert!(content.contains_key(std::ffi::OsStr::new("Assets.car")));
++            outputs.push(content);
++        }
++        assert_eq!(outputs[0].keys().collect::<Vec<_>>(), outputs[1].keys().collect::<Vec<_>>());
++        for (name, data) in &outputs[0] {
++            assert!(Some(data) == outputs[1].get(name), "watch position changed resource {:?}", name);
++        }
++    }
++}
++
++#[cfg(test)]
++mod square_idiom_tests {
++    use super::*;
++    use crate::icon_effects::Appearance::{Light, Dark, Tinted};
++
++    #[test]
++    fn square_overrides_images_and_positions_without_unused_generic_assets() {
++        let dir = tempfile::TempDir::new().unwrap();
++        image::RgbaImage::from_pixel(256, 256, image::Rgba([255, 0, 0, 255]))
++            .save(dir.path().join("square.png")).unwrap();
++        let mut json = serde_json::json!({"groups":[{
++            "shadow":{"kind":"none"},
++            "position-specializations":[{"idiom":"square","value":{"scale":2,"translation-in-points":[0,2]}}],
++            "layers":[{"glass":false,
++                "image-name-specializations":[{"value":"unused.png"},{"idiom":"square","value":"square.png"}],
++                "position-specializations":[{"idiom":"square","value":{"scale":0.5,"translation-in-points":[3,4]}}]
++            }]}]});
++        select_square_idiom(&mut json, "iphonesimulator").unwrap();
++        let parsed: IconJson = serde_json::from_value(json).unwrap();
++        validate_layer_image_refs(dir.path(), &parsed).unwrap();
++        let assets = collect_layer_assets(dir.path(), &parsed, "Probe").unwrap();
++        assert_eq!(assets.len(), 1);
++        for look in [Light, Dark, Tinted] {
++            assert_eq!(parsed.groups[0].layers[0].image_name_for(look), Some("square.png"));
++            let refs = group_layer_refs(&parsed.groups[0], look, "Probe", &assets, &[], &[]);
++            assert_eq!(refs[0].identifier, hash_name("Probe_Assets/square"));
++            assert_eq!(refs[0].frame, [390,394,256,256]);
++            let layers = collect_stack_layers(dir.path(), &parsed, look, crate::icon_render::Shape::FullBleed);
++            assert_eq!(layers[0].source.file_name().unwrap(), "square.png");
++            let pixels = render_layer_stack(&layers, 64, None).unwrap();
++            assert_eq!(&pixels[(32 * 64 + 32) * 4..][..4], &[0,0,255,255]);
++        }
++    }
++
++    #[test]
++    fn explicitly_watch_circle_skips_but_unknown_conditions_refuse() {
++        let mut value = serde_json::json!({"image-name":"base.png","image-name-specializations":[
++            {"idiom":"circle","platform":"watchos","value":"watch.png"},
++            {"appearance":"dark","value":"dark.png"}, {"idiom":"square","value":"square.png"}]});
++        select_square_idiom(&mut value,"iphonesimulator").unwrap();
++        let layer: crate::icon_json::Layer = serde_json::from_value(value).unwrap();
++        assert_eq!(layer.image_name_for(Light),Some("square.png"));
++        assert_eq!(layer.image_name_for(Dark),Some("dark.png"));
++        for (bad, named) in [(serde_json::json!({"idiom":"future","value":"bad"}),"idiom: \"future\""),
++                    (serde_json::json!({"appearance":"future-look","value":"bad"}),"appearance: \"future-look\""),
++                    (serde_json::json!({"idiom":"square","appearance":"future-look","value":"bad"}),"appearance: \"future-look\""),
++                    (serde_json::json!({"idiom":"square","unknown-key":true,"value":"bad"}),"unknown-key")] {
++            let mut value = serde_json::json!({"image-name-specializations":[{"idiom":"square","value":"square.png"},bad]});
++            let error=select_square_idiom(&mut value,"iphonesimulator").unwrap_err().to_string();
++            assert!(error.contains(named),"expected {named}, got {error}");
++        }
++    }
++
++    #[test]
++    fn square_conditions_are_order_independent_and_reject_ambiguity() {
++        for reverse in [false,true] {
++            let mut specs = vec![serde_json::json!({"idiom":"square","appearance":"dark","value":"square.png"}),
++                serde_json::json!({"appearance":"dark","value":"generic.png"}),serde_json::json!({"value":"default.png"})];
++            if reverse { specs.reverse(); }
++            let mut json = serde_json::json!({"image-name-specializations":specs});
++            select_square_idiom(&mut json, "iphoneos").unwrap();
++            let layer: crate::icon_json::Layer = serde_json::from_value(json).unwrap();
++            assert_eq!(layer.image_name_for(Dark),Some("square.png"));
++            assert_eq!(layer.image_name_for(Light),Some("default.png"));
++        }
++        for specs in [serde_json::json!([{"idiom":"circle","value":"x"}]),
++                      serde_json::json!([{"idiom":"square","value":"x"},{"idiom":"square","value":"y"}]),
++                      serde_json::json!([{"idiom":"square","platform":"other","value":"x"}])] {
++            let mut json = serde_json::json!({"image-name-specializations":specs});
++            assert!(select_square_idiom(&mut json,"iphonesimulator").is_err());
++        }
++    }
++}
++
++#[cfg(test)]
++mod measured_position_precedence_tests {
++    use super::*;
++    use crate::icon_effects::Appearance::{Light, Dark, Tinted};
++    #[test]
++    fn explicit_position_wins_over_generic_in_both_property_orders() {
++        // As Xcode 27.2 has it, with the explicit position alone and with
++        // both in either order, in all three appearances.
++        let root = tempfile::tempdir().unwrap();
++        image::RgbaImage::from_pixel(1024,1024,image::Rgba([255,0,0,255]))
++            .save(root.path().join("probe.png")).unwrap();
++        for reverse in [false, true] {
++            let fields = [r#""position":{"scale":0.5,"translation-in-points":[40,-24]}"#,
++                          r#""position-specializations":[{"value":{"scale":0.75,"translation-in-points":[0,0]}}]"#];
++            let position = if reverse {format!("{},{}", fields[1], fields[0])} else {fields.join(",")};
++            let raw = format!(r#"{{"groups":[{{"layers":[{{"image-name":"probe.png",{position}}}]}}]}}"#);
++            let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
++            select_square_idiom(&mut value,"iphonesimulator").unwrap();
++            let parsed: IconJson = serde_json::from_value(value).unwrap();
++            let assets = collect_layer_assets(root.path(), &parsed, "Probe").unwrap();
++            for look in [Light,Dark,Tinted] {
++                let layers=group_layer_refs(&parsed.groups[0],look,"Probe",&assets,&[],&[]);
++                assert_eq!(layers[0].frame,[296,232,512,512]);
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod measured_icon_bom_tests {
++    use super::*;
++    #[test]
++    fn document_reader_accepts_a_leading_bom() {
++        // As Xcode 27.2 has it.
++        let root = tempfile::tempdir().unwrap();
++        let icon = root.path().join("Probe.icon");
++        fs::create_dir_all(icon.join("Assets")).unwrap();
++        image::RgbaImage::from_pixel(64,64,image::Rgba([30,90,180,255]))
++            .save(icon.join("Assets/probe.png")).unwrap();
++        fs::write(icon.join("icon.json"), "\u{feff}{\"groups\":[{\"layers\":[{\"image-name\":\"probe.png\"}]}]}").unwrap();
++        let out = root.path().join("out"); fs::create_dir(&out).unwrap();
++        let opts = crate::compiler::Options {
++            platform:"iphonesimulator".into(), min_deploy:"26.0".into(),
++            app_icon:Some("Probe".into()), ..Default::default()
++        };
++        let doc = document(&icon, &out, &opts).unwrap();
++        assert!(!doc.renditions.is_empty());
++    }
++}
++
++#[cfg(test)]
++mod measured_square_explicit_tests {
++    use super::*;
++    use crate::icon_effects::Appearance::{Light, Dark, Tinted};
++    #[test]
++    fn explicit_wins_over_square_in_both_property_orders() {
++        // The numbers of Xcode 27.2. Explicit,
++        // Both/BothReordered: (296,232), 512x512; Square: (128,128), 768x768.
++        // The inputs are written for this test.
++        let root = tempfile::tempdir().unwrap();
++        image::RgbaImage::from_pixel(1024,1024,image::Rgba([35,100,180,255]))
++            .save(root.path().join("probe.png")).unwrap();
++        for explicit in [false,true] {
++            for reverse in [false,true] {
++                let fields = [r#""position":{"scale":0.5,"translation-in-points":[40,-24]}"#,
++                    r#""position-specializations":[{"idiom":"square","value":{"scale":0.75,"translation-in-points":[0,0]}}]"#];
++                let position = if !explicit { fields[1].to_string() } else if reverse {
++                    format!("{},{}",fields[1],fields[0])
++                } else {fields.join(",")};
++                let raw = format!(r#"{{"groups":[{{"layers":[{{"image-name":"probe.png",{position}}}]}}]}}"#);
++                let mut value: serde_json::Value=serde_json::from_str(&raw).unwrap();
++                select_square_idiom(&mut value,"iphonesimulator").unwrap();
++                let parsed: IconJson=serde_json::from_value(value).unwrap();
++                let assets=collect_layer_assets(root.path(),&parsed,"Probe").unwrap();
++                for look in [Light,Dark,Tinted] {
++                    let layers=group_layer_refs(&parsed.groups[0],look,"Probe",&assets,&[],&[]);
++                    assert_eq!(layers[0].frame,if explicit {[296,232,512,512]} else {[128,128,768,768]});
++                }
++            }
++        }
++    }
++}
+diff --git a/src/icon_json.rs b/src/icon_json.rs
+index 5e2ca267fc2b28af56d66b7302e29e36c171309f..20e81690e1fdfdc653e55507ae3057eb496fac5d 100644
+--- a/src/icon_json.rs
++++ b/src/icon_json.rs
+@@ -73,6 +73,8 @@ pub struct Layer {
+     pub name: Option<String>,
+     #[serde(default, rename = "image-name")]
+     pub image_name: Option<String>,
++    #[serde(default, rename = "image-name-specializations")]
++    pub image_name_specializations: Option<Vec<serde_json::Value>>,
+     #[serde(default)]
+     pub glass: Option<bool>,
+     #[serde(default)]
+@@ -99,6 +101,37 @@ pub struct Layer {
+     pub fill: Option<Fill>,
+ }
+ 
++impl Layer {
++    pub(crate) fn image_name_for(&self, look: crate::icon_effects::Appearance) -> Option<&str> {
++        self.image_name_specializations.as_ref()
++            .and_then(|s| crate::icon_effects::spec_value(s, look))
++            .and_then(serde_json::Value::as_str)
++            .or(self.image_name.as_deref())
++    }
++
++    /// Light first for the primary source, then every distinct referenced image.
++    pub(crate) fn all_image_names(&self) -> Vec<&str> {
++        use crate::icon_effects::Appearance::{Light, Dark, Tinted};
++        let mut names = Vec::new();
++        for look in [Light, Dark, Tinted] {
++            if let Some(name) = self.image_name_for(look) {
++                if !names.contains(&name) { names.push(name); }
++            }
++        }
++        if let Some(name) = self.image_name.as_deref() {
++            if !names.contains(&name) { names.push(name); }
++        }
++        if let Some(specs) = &self.image_name_specializations {
++            for spec in specs {
++                if let Some(name) = spec.get("value").and_then(serde_json::Value::as_str) {
++                    if !names.contains(&name) { names.push(name); }
++                }
++            }
++        }
++        names
++    }
++}
++
+ #[derive(Debug, Clone, Deserialize)]
+ pub struct Position {
+     #[serde(default)]
+@@ -153,7 +186,7 @@ pub struct SupportedPlatforms {
+ 
+ impl IconJson {
+     pub fn parse(text: &str) -> serde_json::Result<Self> {
+-        serde_json::from_str(text)
++        serde_json::from_str(text.strip_prefix("\u{feff}").unwrap_or(text))
+     }
+ 
+     pub fn parse_file(path: &Path) -> std::io::Result<Self> {
+@@ -262,3 +295,12 @@ mod tests {
+         assert_eq!(names, vec!["a", "b", "c"]);
+     }
+ }
++
++#[cfg(test)]
++mod bom_manifest_tests {
++    #[test]
++    fn icon_manifest_accepts_a_leading_bom() {
++        let value = super::IconJson::parse("\u{feff}{\"groups\":[{\"name\":\"\u{feff}keep\",\"layers\":[]}]}" ).unwrap();
++        assert_eq!(value.groups[0].name.as_deref(), Some("\u{feff}keep"));
++    }
++}
+diff --git a/src/icon_render.rs b/src/icon_render.rs
+index 507cdda6f5f6c670746662ccee038801fff03014..44fdc12536c9b98e85713684ebb4e5f856b761c6 100644
+--- a/src/icon_render.rs
++++ b/src/icon_render.rs
+@@ -203,7 +203,10 @@ pub fn composite_icon(
+             (margin + (1.0 - p[1] as f64) * content) as f32,
+         )
+     };
+-    let rgb = |c: [f64; 3]| Color::from_rgba(c[0] as f32, c[1] as f32, c[2] as f32, 1.0).unwrap();
++    // Wide-gamut stops can exceed 1 (display-p3:1.0625,...); tiny-skia refuses a channel
++    // outside 0..1, so clamp to the device range this fallback rendition is drawn in (NaN -> 0).
++    let unit = |v: f64| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) as f32 };
++    let rgb = |c: [f64; 3]| Color::from_rgba(unit(c[0]), unit(c[1]), unit(c[2]), 1.0).unwrap();
+     let mut paint = Paint::default();
+     paint.shader = LinearGradient::new(
+         to_px(gradient.start),
+@@ -329,6 +332,21 @@ mod tests {
+         assert_eq!(alpha(size / 2, size / 2), 255, "center must be opaque");
+     }
+ 
++    #[test]
++    fn wide_gamut_stops_outside_unit_range_do_not_panic() {
++        let size = 64u32;
++        let layer = vec![0u8; (size * size * 4) as usize];
++        let fill = GradientFill {
++            start_rgb: [1.0625, 0.3, 0.4],
++            stop_rgb: [-0.02, f64::NAN, 0.36],
++            start: [0.5, 0.0],
++            stop: [0.5, 1.0],
++            shape: Shape::Squircle,
++        };
++        let out = composite_icon(size, &fill, &layer, None).unwrap();
++        assert_eq!(out.len(), (size * size * 4) as usize);
++    }
++
+     #[test]
+     fn icon_lighting_brightens_inner_edge() {
+         let size = 256u32;
+diff --git a/src/xcode.rs b/src/xcode.rs
+index c279ab2992843d29cde269cfc19d39ba754a3a1b..3552819f9226b7e292f5864559de0f48494971b5 100644
+--- a/src/xcode.rs
++++ b/src/xcode.rs
+@@ -87,6 +87,24 @@ impl XcodeVersion {
+         }
+     }
+ 
++    /// Whether an iOS build with --app-icon leaves out the .icon documents it does not name
++    /// (Xcode 27.0 and 27.1; Xcode 26.0.1 compiled one).
++    pub fn skips_unnamed_icons(self) -> bool {
++        match self {
++            Self::V26 => false,
++            Self::V27 => true,
++        }
++    }
++
++    /// Whether an iOS .icon's tinted pre-render also gets a 16-bit gray (GA16) copy at
++    /// DisplayGamut 1 (Xcode 26.6 writes one, Xcode 27.1 does not).
++    pub fn keeps_deep_tinted_render(self) -> bool {
++        match self {
++            Self::V26 => true,
++            Self::V27 => false,
++        }
++    }
++
+     /// Whether turning `--enable-icon-stack-fallback-generation` off leaves out the pre-rendered
+     /// icons.
+     pub fn honours_fallback_no(self) -> bool {

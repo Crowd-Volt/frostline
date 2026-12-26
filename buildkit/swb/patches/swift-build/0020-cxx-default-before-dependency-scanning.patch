@@ -1,0 +1,15 @@
+swift-build: C++ without a chosen standard is GNU++14, as in Xcode.
+Apple's clang starts with GNU++14, the open clang with GNU++17. The flag is part of the engine's description of clang, so the scanner and the compiler
+both see it. A project that chooses a standard keeps it; C and Objective-C get no flag.
+
+--- a/Sources/SWBUniversalPlatform/Specs/Clang.xcspec
++++ b/Sources/SWBUniversalPlatform/Specs/Clang.xcspec
+@@ -232,7 +232,7 @@
+                 );
+                 DefaultValue = "compiler-default";
+                 CommandLineArgs = {
+-                    "compiler-default" = ();
++                    "compiler-default" = ("-std=gnu++14");
+                     // We need these two entries that reference c++0x to
+                     // maintain compatibility of old build settings.
+                     "c++0x" = ( "-std=c++11" );

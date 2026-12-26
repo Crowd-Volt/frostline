@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""flb: build iOS simulator apps on arm64 Linux and start them on a Frostline phone.
+
+  flb new NAME        make a folder NAME with a small SwiftUI app
+  flb build PATH      build the app; the last line is the path of the .app
+  flb run PATH        build it and show it on a phone; run it again after each edit
+  flb clean PATH      delete what was built for PATH
+
+PATH is an Xcode project (.xcodeproj, or a folder with one in it), a Swift package that makes one program, or a folder of .swift files.
+Build only projects you trust: a build runs the project's own scripts, macros and package plugins, with your rights.
+
+What flb builds lies in its cache ($FLB_CACHE, else ~/.cache/flb), nothing in the project. The compilers come from the kit that
+toolchain/setup.sh installed; the phone is Frostline's (`frostline up`, `frostline relaunch`)."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import plistlib
+import pwd
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+KIT = Path(os.environ.get('BKIT_PREFIX') or (HERE.parent if (HERE / 'bkit').is_file() else Path.home() / 'buildkit-tc'))
+sys.path.insert(0, str((HERE.parent if (HERE / 'bkit').is_file() else HERE) / 'swb'))
+import listen  # noqa: E402
+from listen import ELSEWHERE, Fail, read_json, run, say  # noqa: E402
+
+BKIT = KIT / 'bin/bkit'
+SKIP = {'.build', 'build', 'DerivedData', 'Pods', 'node_modules', 'Tests', '.git'}
+NOT_IN_A_FOLDER = {'.metal', '.storyboard', '.xib', '.xcdatamodeld', '.xcstrings', '.strings', '.stringsdict', '.m', '.mm', '.c', '.cpp', '.mlmodel', '.mlpackage', '.scnassets', '.intentdefinition'}
+DEVICE = 'flb'
+OPEN = Path('/var/tmp')            # for a home that is closed to other accounts
+MINUTES = 60
+XCODEGEN = '. XcodeGen runs on Linux too: buildkit/README.md has the lines that build it'
+
+
+# ---------------------------------------------------------------- where things are built
+def enterable(folder):
+    return all(one.stat().st_mode & 0o001 for one in (folder, *folder.parents))
+
+
+def cache():
+    """The folder for everything flb builds. Frostline's service reads an app where it lies, so the folder must be one that other accounts can enter."""
+    if os.environ.get('FLB_CACHE'):
+        return Path(os.environ['FLB_CACHE']).resolve()
+    home = Path.home().resolve()
+    if enterable(home):
+        return home / '.cache/flb'
+    folder = OPEN / ('flb-' + pwd.getpwuid(os.getuid()).pw_name)
+    try:
+        folder.mkdir(mode=0o755)
+    except FileExistsError:
+        pass
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Fail('%s belongs to somebody else; set FLB_CACHE to a folder of yours' % folder)
+    return folder
+
+
+def readable(app):
+    """Whether Frostline's service can read APP; says once what is in the way."""
+    for folder in Path(app).resolve().parents:
+        if not folder.stat().st_mode & 0o001:
+            say('warning: %s is closed to other accounts, so Frostline cannot read the app there; set FLB_CACHE to an open folder' % folder)
+            return False
+    for one, needed in ((Path(app), 0o005), (Path(app) / 'Info.plist', 0o004)):
+        if one.exists() and one.stat().st_mode & needed != needed:
+            say('warning: %s is closed to other accounts (your umask is %03o), so Frostline cannot read it; `umask 022` before the build makes it readable' % (one, umask()))
+            return False
+    return True
+
+
+def umask():
+    now = os.umask(0)
+    os.umask(now)
+    return now
+
+
+def submodules(folder):
+    """Say it when the project's repository names submodules that were not checked out. Their folders are empty, and a build stops somewhere that does not say so."""
+    top = next((one for one in (folder, *folder.parents) if (one / '.git').exists()), None)
+    if not top or not (top / '.gitmodules').is_file():
+        return
+    paths = re.findall(r'^\s*path\s*=\s*(.+?)\s*$', (top / '.gitmodules').read_text(errors='replace'), re.M)
+    empty = [one for one in paths if not (top / one).is_dir() or not os.listdir(top / one)]
+    if empty:
+        say('warning: these submodules are not checked out: %s. `git submodule update --init --recursive` in %s fetches them' % (', '.join(empty), top))
+
+
+class Project:
+    def __init__(self, path, options):
+        self.options, self.path = options, Path(path).resolve()
+        if not self.path.exists():
+            raise Fail('no such file or folder: %s' % path)
+        self.kind, self.root = kind_of(self.path)
+        self.config = options.config
+        self.work = cache() / ('%s-%s' % (re.sub(r'[^A-Za-z0-9_.-]', '-', self.root.stem), hashlib.sha256(str(self.root).encode()).hexdigest()[:8]))
+
+    def lock(self):
+        self.work.mkdir(parents=True, exist_ok=True, mode=0o755)
+        self.held = open(self.work / 'lock', 'w')
+        try:
+            fcntl.flock(self.held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say('another build of this project is running; waiting for it')
+            fcntl.flock(self.held, fcntl.LOCK_EX)
+
+    def build(self):
+        self.lock()
+        submodules(self.root if self.root.is_dir() else self.root.parent)
+        return {'xcodeproj': self.xcode, 'package': self.package, 'swift': self.folder}[self.kind]()
+
+    # -------------------------------------------------- an Xcode project
+    def xcode(self):
+        target = self.options.target or self.application()
+        work = self.work / 'xcode'
+        run([BKIT, 'swb', self.root, target, work, self.config], self.work / 'build.log', env=self.environment())
+        folder = work / 'dd/Build/Products' / (self.config + '-iphonesimulator')
+        made = json.loads((work / 'product.json').read_text())
+        app = folder / made['name']
+        if app.suffix != '.app' or not app.is_dir():
+            raise Fail('the target %s was built, but it is no app: %s' % (target, app))
+        return app
+
+    def application(self):
+        """The project's one application for iOS, by name."""
+        sys.path.insert(0, str(KIT / 'swb'))
+        import project
+        try:
+            apps = project.applications(str(self.root), self.config)
+        except ValueError as error:
+            raise Fail(str(error))
+        if not apps:
+            raise Fail('%s has no app for iOS; name another target with --target' % self.root.name)
+        if len(apps) > 1:
+            raise Fail('%s has several apps: %s. Choose one with --target' % (self.root.name, ', '.join(apps)))
+        return apps[0]
+
+    # -------------------------------------------------- a Swift package with one program
+    def package(self):
+        swift, scratch = KIT / 'swift/usr/bin/swift', self.work / 'package'
+        said = subprocess.run([swift, 'package', '--package-path', self.root, '--scratch-path', scratch, 'dump-package'], stdout=subprocess.PIPE, env=self.environment())
+        if said.returncode:
+            raise Fail('Swift could not read %s/Package.swift' % self.root)
+        described = json.loads(said.stdout)
+        programs = [one['name'] for one in described['products'] if 'executable' in one['type']] or [one['name'] for one in described['targets'] if one['type'] == 'executable']
+        if self.options.target:
+            programs = [self.options.target]
+        if len(programs) != 1:
+            raise Fail('%s should make one program, it makes %s; name one with --target' % (self.root.name, len(programs)))
+        name = programs[0]
+        info = self.info(name)
+        run([BKIT, 'spm', '-c', self.config.lower(), '--package-path', self.root, '--scratch-path', scratch, '-j', self.options.jobs, '--product', name,
+             *self.entitlements(info, '--target-linker'), *versions(info, '--target-linker')], self.work / 'build.log', env=self.environment(info))
+        made = list(scratch.glob('arm64-apple-ios*-simulator/%s/%s' % (self.config.lower(), name)))
+        if len(made) != 1:
+            raise Fail('SwiftPM built no %s' % name)
+        app = self.bundle(made[0], name, info)
+        for resources in made[0].parent.glob('*.bundle'):
+            shutil.rmtree(app / resources.name, ignore_errors=True)
+            shutil.copytree(resources, app / resources.name)
+        return self.sign(app)
+
+    # -------------------------------------------------- a folder of .swift files
+    def folder(self):
+        name, sources = re.sub(r'\W', '', self.root.name) or 'App', self.sources()
+        for one in (*sources, self.root / 'Info.plist'):
+            if not one.resolve().is_relative_to(self.root):
+                raise Fail('%s is a link that leads out of the project; put the file itself there' % one.relative_to(self.root))
+        info = self.info(name)
+        left = [one for one in sorted(str(one.relative_to(self.root)) for one in self.root.rglob('*') if one.suffix in NOT_IN_A_FOLDER) if not set(Path(one).parts) & SKIP]
+        if left:
+            say('warning: not in the app, since only an Xcode project can have such files: %s%s' % (', '.join(left[:5]), ' and %d more' % (len(left) - 5) if len(left) > 5 else ''))
+        made, objects = self.work / name, self.work / 'objects'
+        objects.mkdir(exist_ok=True)
+        # The compiler keeps its own record of what depends on what, but it compares times in whole seconds: a file saved twice within one second
+        # would count as unchanged. So a file whose content changed loses its object here.
+        outputs = {'': {'swift-dependencies': str(objects / 'module.swiftdeps')}}
+        before, now = read_json(self.work / 'sources.json') or {}, {}
+        for source in map(str, sources):
+            stem = objects / ('%s-%s' % (Path(source).stem, hashlib.sha256(source.encode()).hexdigest()[:16]))
+            outputs[source] = {'object': '%s.o' % stem, 'swift-dependencies': '%s.swiftdeps' % stem}
+            now[source] = hashlib.sha256(Path(source).read_bytes()).hexdigest()
+            if before.get(source) != now[source]:
+                for old in outputs[source].values():
+                    Path(old).unlink(missing_ok=True)
+        (self.work / 'outputs.json').write_text(json.dumps(outputs))
+        linked = [info, *self.entitlements(info)]
+        if read_json(self.work / 'linked.json') != linked:
+            made.unlink(missing_ok=True)
+        run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, '-Onone' if self.config == 'Debug' else '-O', '-incremental',
+             '-output-file-map', self.work / 'outputs.json', '-j%s' % self.options.jobs, *sources, *linked[1:],
+             *versions(info), '-o', made], self.work / 'build.log', env=self.environment(info))
+        for path, value in (('sources.json', now), ('linked.json', linked)):
+            (self.work / path).write_text(json.dumps(value))
+        return self.sign(self.bundle(made, name, info))
+
+    def sources(self):
+        found = sorted(one for one in self.root.rglob('*.swift') if not set(one.relative_to(self.root).parts) & SKIP)
+        if not found:
+            raise Fail('no .swift files in %s' % self.root)
+        return found
+
+    def info(self, name):
+        """The app's Info.plist: what Xcode's templates write, with the project's own Info.plist over it."""
+        sdk = sdk_version()
+        info = {'CFBundleExecutable': name, 'CFBundleIdentifier': 'dev.example.' + name, 'CFBundleName': name, 'CFBundleDisplayName': name,
+                'CFBundlePackageType': 'APPL', 'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
+                'CFBundleSupportedPlatforms': ['iPhoneSimulator'], 'DTPlatformName': 'iphonesimulator', 'DTSDKName': 'iphonesimulator' + sdk,
+                'MinimumOSVersion': '26.0', 'LSRequiresIPhoneOS': True, 'UIDeviceFamily': [1, 2], 'UILaunchScreen': {}}
+        texts = [one.read_text(errors='replace') for one in self.sources()]
+        if any('@main' in text and re.search(r'^\s*import\s+SwiftUI\b', text, re.M) and re.search(r':\s*(SwiftUI\.)?App\b', text) for text in texts):
+            info['UIApplicationSceneManifest'] = {'UIApplicationSupportsMultipleScenes': True, 'UISceneConfigurations': {}}
+        own = self.root / 'Info.plist'
+        if own.is_file():
+            try:
+                given = plistlib.loads(own.read_bytes())
+                info.update(given)
+            except (ValueError, TypeError) as error:
+                raise Fail('%s cannot be read: %s' % (own, error))
+            if '$(' in str(given) or '${' in str(given):
+                raise Fail('%s uses build settings such as $(PRODUCT_NAME). Only an Xcode project has those; write the values' % own)
+        return info
+
+    def environment(self, info=None):
+        env = dict(os.environ, BKIT_JOBS=str(self.options.jobs))
+        if info:
+            env.setdefault('BKIT_TARGET', 'arm64-apple-ios%s-simulator' % info['MinimumOSVersion'])
+        if self.kind == 'package':
+            env.update(SWIFT_EXEC_MANIFEST=str(KIT / 'swb/manifest-swiftc'))
+        return env
+
+    def entitlements(self, info, option='-Xlinker'):
+        """What puts the app's identifier into the program, as Xcode does for the simulator. Without it the keychain refuses the app."""
+        folder, data = self.work / 'entitlements', plistlib.dumps({'application-identifier': 'FAKETEAMID.' + info['CFBundleIdentifier']})
+        stem = folder / hashlib.sha256(data).hexdigest()[:16]
+        folder.mkdir(exist_ok=True)
+        xml, der = Path('%s.plist' % stem), Path('%s.der' % stem)
+        xml.write_bytes(data)
+        subprocess.run([sys.executable, '-I', KIT / 'swb/bin/derq', 'query', '-f', 'xml', '-i', xml, '-o', der, '--raw'], check=True)
+        words = ['-sectcreate', '__TEXT', '__entitlements', str(xml), '-sectcreate', '__TEXT', '__ents_der', str(der)]
+        return [part for word in words for part in (option, word)]
+
+    def bundle(self, program, name, info):
+        app, resources = self.work / (name + '.app'), self.root / 'Resources'
+        if self.kind == 'swift':
+            self.inside(*[resources] * resources.is_dir(), *self.catalog_folders())
+        shutil.rmtree(app, ignore_errors=True)
+        app.mkdir()
+        shutil.copyfile(program, app / name)
+        (app / name).chmod(0o755)
+        info = dict(info, **self.catalogs(app))
+        (app / 'Info.plist').write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+        (app / 'PkgInfo').write_bytes(b'APPL????')
+        if self.kind == 'swift' and resources.is_dir():
+            shutil.copytree(resources, app, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.*'))
+        return app
+
+    def inside(self, *folders):
+        """Stop at a link in FOLDERS that leads out of the project: what it names would be copied into the app."""
+        waiting, seen = list(folders), set()
+        while waiting:
+            folder = waiting.pop().resolve()
+            if not folder.is_relative_to(self.root):
+                raise Fail('%s lies outside of the project; put the files themselves into it' % folder)
+            for one in sorted(folder.iterdir()) if folder not in seen else ():
+                if not one.resolve().is_relative_to(self.root):
+                    raise Fail('%s is a link that leads out of the project; put the file itself there' % one.relative_to(self.root))
+                if one.is_symlink() and folder.is_relative_to(one.resolve()):
+                    raise Fail('%s is a link to a folder that it lies in' % one.relative_to(self.root))
+                if one.is_dir():
+                    waiting.append(one)
+            seen.add(folder)
+
+    def catalog_folders(self):
+        return [one for one in sorted(self.root.rglob('*.xcassets')) if not set(one.relative_to(self.root).parts) & SKIP] if self.kind == 'swift' else []
+
+    def catalogs(self, app):
+        """Compile the asset catalogs of a folder of Swift files into APP. Returns the Info.plist keys that belong to them (the icon's)."""
+        found = self.catalog_folders()
+        if not found:
+            return {}
+        partial, names = self.work / 'catalog.plist', {one.name for catalog in found for one in catalog.iterdir()}
+        options = [word for option, folder in (('--app-icon', 'AppIcon.appiconset'), ('--accent-color', 'AccentColor.colorset')) if folder in names for word in (option, folder.split('.')[0])]
+        run([KIT / 'swb/bin/actool', '--compile', app, '--platform', 'iphonesimulator', '--minimum-deployment-target', '26.0', '--target-device', 'iphone',
+             '--target-device', 'ipad', '--output-partial-info-plist', partial, *options, *found], self.work / 'catalog.log', env=dict(os.environ, ACCORD=str(KIT / 'bin/accord')))
+        return plistlib.loads(partial.read_bytes()) if partial.is_file() else {}
+
+    def sign(self, app):
+        run([BKIT, 'sign', app], self.work / 'sign.log')
+        return app
+
+
+def kind_of(path):
+    """('xcodeproj' | 'package' | 'swift', the folder that is it)"""
+    if path.suffix == '.xcodeproj':
+        return refuse_pods(path.parent) or ('xcodeproj', path)
+    if path.name == 'Package.swift':
+        return 'package', path.parent
+    if path.suffix == '.xcworkspace':
+        raise Fail('workspaces are not supported yet; give the .xcodeproj')
+    if not path.is_dir():
+        raise Fail('%s is neither an Xcode project nor a folder' % path)
+    projects = sorted(path.glob('*.xcodeproj'))
+    if len(projects) > 1:
+        raise Fail('%s holds several projects, give one of them: %s' % (path, ', '.join(one.name for one in projects)))
+    if projects:
+        return refuse_pods(path) or ('xcodeproj', projects[0])
+    if (path / 'pubspec.yaml').is_file() or (path / 'package.json').is_file():
+        raise Fail('%s looks like a React Native, Expo or Flutter project. This version of flb does not build those yet. %s' % (path, ELSEWHERE))
+    for name, maker in (('project.yml', 'xcodegen generate'), ('Project.swift', 'tuist generate')):
+        if (path / name).is_file():
+            raise Fail('%s has a %s and no Xcode project yet; make it with `%s` first%s' % (path, name, maker, XCODEGEN if name == 'project.yml' else ''))
+    below, package = projects_below(path), (path / 'Package.swift').is_file()
+    if below:
+        raise Fail('%s%s; these projects lie below it, give one of them: %s' % (path, ' is a Swift package (give its Package.swift to build that)' if package else ' holds no Xcode project itself',
+                                                                                ', '.join(str(one.relative_to(path)) for one in below[:8])))
+    if package:
+        return 'package', path
+    if any(path.rglob('*.swift')):
+        return 'swift', path
+    raise Fail('%s holds no Xcode project, no Swift package and no .swift files' % path)
+
+
+def projects_below(folder):
+    """The Xcode projects up to four folders below FOLDER, the nearest first"""
+    found, level = [], [folder]
+    for _ in range(5):
+        level = [one for each in level for one in sorted(each.iterdir()) if one.is_dir() and not one.is_symlink() and one.name[0] != '.' and one.name not in SKIP | {'Carthage', 'vendor'}]
+        found += [one for one in level if one.suffix == '.xcodeproj']
+        level = [one for one in level if not one.suffix]
+    return found
+
+
+def refuse_pods(folder):
+    if (folder / 'Podfile').is_file():
+        raise Fail('%s uses CocoaPods, which this version of flb does not build yet' % folder)
+
+
+def sdk_version():
+    settings = read_json(KIT / 'sdk/default/SDK/SDKSettings.json')
+    if not settings:
+        raise Fail('the kit %s has no SDK; run toolchain/setup.sh' % KIT)
+    return settings['Version']
+
+
+def versions(info, option='-Xlinker'):
+    """The compiler would write the oldest iOS that the app allows as the SDK's version too. iOS reads that number to choose between old and new behaviour."""
+    return [part for word in ('-platform_version', 'ios-simulator', info['MinimumOSVersion'], sdk_version()) for part in (option, word)]
+
+
+# ---------------------------------------------------------------- the phone
+def frostline(device, *words, minutes=10):
+    """The answer of `frostline --device DEVICE WORDS --json`."""
+    command = [os.environ.get('FROSTLINE') or 'frostline', '--device', device, *map(str, words), '--json']
+    try:
+        done = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=60 * minutes)
+    except FileNotFoundError:
+        raise Fail('Frostline is not installed here (no `frostline` on PATH)')
+    except subprocess.TimeoutExpired:
+        raise Fail('`%s` gave no answer within %d minutes' % (' '.join(command), minutes))
+    for line in reversed(done.stdout.splitlines()):
+        if line.startswith('{'):
+            try:
+                return json.loads(line)
+            except ValueError:
+                pass
+    return {'ok': False, 'message': 'exit status %d' % done.returncode}
+
+
+def show(app, device):
+    """Start APP on DEVICE, or put it into the phone that flb started there before. Another person's phone is left alone."""
+    record = cache() / 'phones' / (re.sub(r'\W', '-', device) + '.json')
+    mine, now = (read_json(record) or {}).get('session'), frostline(device, 'status')
+    if now.get('state') in ('ready', 'relaunching') and now.get('session'):
+        if now['session'] != mine:
+            raise Fail('the phone %s is running and flb did not start it. Take another name with --device, or end it: frostline --device %s down' % (device, device))
+        answer = frostline(device, 'relaunch', '--app', app, '--until', 'ready')
+        if answer.get('ok'):
+            return 'updated'
+        say('the running phone did not take the new build (%s); starting it again' % (answer.get('message') or answer.get('error')))
+        frostline(device, 'down')
+    answer = frostline(device, 'up', '--dev', '--minutes', MINUTES, '--app', app)
+    if not answer.get('ok'):
+        raise Fail('the phone did not start: %s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else ''))
+    record.parent.mkdir(exist_ok=True)
+    record.write_text(json.dumps({'session': answer.get('session')}))
+    return 'started'
+
+
+# ---------------------------------------------------------------- the commands
+def build(options):
+    began = time.monotonic()
+    if not BKIT.is_file():
+        raise Fail('there is no kit in %s; run toolchain/setup.sh first, or set BKIT_PREFIX' % KIT)
+    app = Project(options.path, options).build()
+    readable(app)
+    return app, time.monotonic() - began
+
+
+def command_build(options):
+    app, seconds = build(options)
+    say('built in %.1f s. Start it: frostline up APP, or let flb do both: flb run' % seconds)
+    print(app)
+
+
+def command_run(options):
+    app, seconds = build(options)
+    began = time.monotonic()
+    how = show(app, options.device)
+    say('built in %.1f s, %s on the phone %s in %.1f s' % (seconds, how, options.device, time.monotonic() - began))
+    say('look: frostline --device %s look --out screen.png    end it: frostline --device %s down' % (options.device, options.device))
+    print(app)
+
+
+def command_clean(options):
+    project = Project(options.path, options)
+    project.lock()
+    shutil.rmtree(project.work)
+
+
+NAME = re.compile(r'[A-Za-z][A-Za-z0-9]*')
+APP = '''import SwiftUI
+
+@main
+struct %sApp: App {
+    var body: some Scene {
+        WindowGroup { ContentView() }
+    }
+}
+'''
+VIEW = '''import SwiftUI
+
+struct ContentView: View {
+    @State private var count = 0
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Hello from %s").font(.title)
+            Text("Count: \\(count)")
+            Button("Add one") { count += 1 }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding()
+    }
+}
+'''
+
+
+def square(size, colour):
+    """A PNG file, SIZE pixels wide and high, of one colour"""
+    def part(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = (b'\0' + bytes(colour) * size) * size
+    return b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0)) + part(b'IDAT', zlib.compress(rows, 9)) + part(b'IEND', b'')
+
+
+def command_new(options):
+    name = options.name
+    if not NAME.fullmatch(name):
+        raise Fail('the name is a letter and then letters and digits: %r is not' % name)
+    folder = Path(name)
+    if folder.exists():
+        raise Fail('%s is there already' % folder)
+    about, catalog = {'author': 'xcode', 'version': 1}, folder / 'Assets.xcassets'
+    icon = {'images': [{'filename': 'icon.png', 'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'}], 'info': about}
+    files = {folder / (name + 'App.swift'): (APP % name).encode(), folder / 'ContentView.swift': (VIEW % name).encode(),
+             folder / 'Info.plist': plistlib.dumps({'CFBundleIdentifier': 'dev.example.' + name, 'CFBundleDisplayName': name}),
+             catalog / 'Contents.json': json.dumps({'info': about}).encode(), catalog / 'AppIcon.appiconset/Contents.json': json.dumps(icon, indent=1).encode(),
+             catalog / 'AppIcon.appiconset/icon.png': square(1024, (52, 120, 246))}
+    for path, data in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    print('made %s. Next: flb run %s' % (folder, folder))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='flb', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--version', action='store_true', help='what this kit was built from')
+    commands = parser.add_subparsers(dest='command', metavar='COMMAND')
+    new = commands.add_parser('new', help='make a folder with a small SwiftUI app')
+    new.add_argument('name')
+    new.set_defaults(call=command_new)
+    for name, call, text in (('build', command_build, 'build the app'), ('run', command_run, 'build it and show it on a phone'), ('clean', command_clean, 'delete what was built')):
+        one = commands.add_parser(name, help=text)
+        one.add_argument('path', nargs='?', default='.')
+        one.add_argument('--target', help='which target, when there are several')
+        one.add_argument('--config', default='Debug', help='the build configuration (Debug)')
+        one.add_argument('--jobs', type=int, default=int(os.environ.get('FLB_JOBS') or min(8, len(os.sched_getaffinity(0)))), help='compile jobs at once')
+        if name == 'run':
+            one.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE') or DEVICE, help='the phone\'s name (%s)' % DEVICE)
+        one.set_defaults(call=call)
+    options = parser.parse_args()
+    if options.version:
+        print((KIT / 'VERSION').read_text().strip() if (KIT / 'VERSION').is_file() else 'no kit in %s' % KIT)
+        return 0
+    if not options.command:
+        parser.print_help()
+        return 2
+    try:
+        options.call(options)
+    except Fail as error:
+        say(str(error))
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

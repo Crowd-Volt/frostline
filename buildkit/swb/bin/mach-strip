@@ -1,0 +1,125 @@
+#!/usr/bin/env -S python3 -I -B
+"""strip for swift-build on Linux, over LLVM's llvm-strip: [-D] [-x | -S] [-T] [-no_atom_info] [-o OUT] FILE...
+
+llvm-strip 18 has two faults that would spoil an app without a word:
+  - A library that has no code of its own (a package product that only names other targets) is linked with a segment that holds nothing. llvm-strip gives it no
+    size and writes the next one over the start of the file. Such a file has next to nothing to strip and stays as it is.
+  - With -T it takes away Swift symbols that the table of indirect symbols still names. They get the mark "referenced dynamically" first, and stay.
+And it stops at two commands that only Apple's tools write: LC_ATOM_INFO, which is taken out before, and LC_REEXPORT_DYLIB in a file that has no debug symbols
+anyway, which is copied as it is."""
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+TOOL = str(Path(__file__).resolve().parents[2] / 'llvm18/bin/llvm-strip')
+FAT = {b'\xca\xfe\xba\xbe': ('>II', 20), b'\xca\xfe\xba\xbf': ('>QQ', 32)}
+SYMTAB, DYSYMTAB, SEGMENT, ATOM_INFO, OBJECT = 0x2, 0xb, 0x19, 0x36, 1
+
+
+def slices(data):
+    """Where the 64-bit Mach-O files in DATA begin: one, or those of a universal file"""
+    if bytes(data[:4]) in FAT:
+        form, size = FAT[bytes(data[:4])]
+        found = [struct.unpack_from(form, data, 8 + number * size + 8)[0] for number in range(struct.unpack_from('>I', data, 4)[0])]
+    else:
+        found = [0]
+    return [start for start in found if data[start:start + 4] == b'\xcf\xfa\xed\xfe']
+
+
+def commands(data, start):
+    at = start + 32
+    for _ in range(struct.unpack_from('<I', data, start + 16)[0]):
+        kind, size = struct.unpack_from('<II', data, at)
+        yield kind, at, size
+        at += size
+
+
+def is_hollow(data, start):
+    if struct.unpack_from('<I', data, start + 12)[0] == OBJECT:
+        return False
+    return any(kind == SEGMENT and data[at + 8:at + 24].rstrip(b'\0') != b'__LINKEDIT' and struct.unpack_from('<Q', data, at + 48)[0] and not struct.unpack_from('<I', data, at + 64)[0]
+               for kind, at, _ in commands(data, start))
+
+
+def has_debug_symbols(data, start):
+    for kind, at, _ in commands(data, start):
+        if kind == SEGMENT and data[at + 8:at + 24].rstrip(b'\0') == b'__DWARF':
+            return True
+        if kind == SYMTAB:
+            place, count = struct.unpack_from('<II', data, at + 8)
+            if any(data[start + place + number * 16 + 4] & 0xe0 for number in range(count)):
+                return True
+    return False
+
+
+def mark_named_symbols(data, start):
+    symbols = named = (0, 0)
+    for kind, at, _ in commands(data, start):
+        symbols = struct.unpack_from('<II', data, at + 8) if kind == SYMTAB else symbols
+        named = struct.unpack_from('<II', data, at + 56) if kind == DYSYMTAB else named
+    for number in set(struct.unpack_from('<%dI' % named[1], data, start + named[0])):
+        if number < symbols[1]:
+            data[start + symbols[0] + number * 16 + 6] |= 0x10
+
+
+def without_atom_info(data, start):
+    count, total = struct.unpack_from('<II', data, start + 16)
+    kept = [bytes(data[at:at + size]) for kind, at, size in commands(data, start) if kind != ATOM_INFO]
+    data[start + 32:start + 32 + total] = b''.join(kept).ljust(total, b'\0')
+    struct.pack_into('<II', data, start + 16, len(kept), sum(map(len, kept)))
+
+
+def strip(path, out, flags):
+    data = bytearray(Path(path).read_bytes())
+    starts = slices(data)
+    if not starts:
+        os.execv('/usr/bin/strip', ['strip', *sys.argv[1:]])    # a program for this machine
+    if any(is_hollow(data, start) for start in starts):
+        if any(has_debug_symbols(data, start) for start in starts):
+            print('strip: warning: %s has a segment without sections, which llvm-strip would damage; its debug symbols stay' % path, file=sys.stderr)
+        return copy(path, out)
+    for start in starts:
+        if '-no_atom_info' in flags:
+            without_atom_info(data, start)
+        if '-T' in flags:
+            mark_named_symbols(data, start)
+    with tempfile.TemporaryDirectory(prefix='.strip-', dir=os.path.dirname(os.path.abspath(out))) as work:
+        made = os.path.join(work, os.path.basename(path))
+        Path(made).write_bytes(data)
+        done = subprocess.run([TOOL, *[flag for flag in flags if flag in ('-x', '-S', '-T')], made], capture_output=True, text=True)
+        if done.returncode:
+            if 'unsupported load command' in done.stderr and '-S' in flags and '-T' not in flags and not any(has_debug_symbols(data, start) for start in starts):
+                return copy(path, out)
+            sys.exit('strip: error: %s: %s' % (path, done.stderr.strip()))
+        shutil.copymode(path, made)
+        os.replace(made, out)
+
+
+def copy(path, out):
+    if os.path.realpath(path) != os.path.realpath(out):
+        shutil.copy(path, out)
+
+
+def main(words):
+    flags, paths, out, rest = [], [], None, iter(words)
+    for word in rest:
+        if word == '-o':
+            out = next(rest)
+        elif word in ('-D', '-x', '-S', '-T', '-no_atom_info'):
+            flags.append(word)
+        elif word.startswith('-'):
+            sys.exit('strip: error: the option %s is not known on Linux' % word)
+        else:
+            paths.append(word)
+    if not paths or out and len(paths) != 1:
+        sys.exit('strip: error: which file?')
+    for path in paths:
+        strip(path, out or path, flags)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

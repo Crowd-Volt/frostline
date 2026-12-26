@@ -1,0 +1,19 @@
+# Programs that are called by more than one name: the other name, and the program beside it. setup.sh makes the links in the kit.
+swb/bin/TextureAtlas not-yet
+swb/bin/TextureConverter not-yet
+swb/bin/appintentsnltrainingprocessor appintentsmetadataprocessor
+swb/bin/appshortcutstringsprocessor appintentsmetadataprocessor
+swb/bin/copySceneKitAssets not-yet
+swb/bin/coremlc not-yet
+swb/bin/fl-clang++ fl-clang
+swb/bin/intentbuilderc not-yet
+swb/bin/ibtool not-yet
+swb/bin/mapc not-yet
+swb/bin/metal not-yet
+swb/bin/metallib not-yet
+swb/bin/momc not-yet
+swb/bin/scntool not-yet
+swb/bin/xcodebuild not-yet
+swb/script-bin/c++ clang
+swb/script-bin/cc clang
+swb/script-bin/clang++ clang

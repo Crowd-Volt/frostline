@@ -1,0 +1,364 @@
+"""Xcode's project files, read and written out for swift-build: swb/pbx.py, swb/syncgroups.py and swb/project.py."""
+import contextlib
+import io
+import json
+import os
+import sys
+
+from support import ROOT, Case, unittest
+
+sys.path.insert(0, str(ROOT / 'swb'))
+import pbx                          # noqa: E402
+import project                      # noqa: E402
+
+APP, FRAMEWORK, WATCH = 'com.apple.product-type.application', 'com.apple.product-type.framework', 'com.apple.product-type.application.watchapp2'
+
+
+def written(value):
+    """VALUE as a project file writes it"""
+    if isinstance(value, dict):
+        return '{%s}' % ''.join('%s = %s;' % (written(key), written(one)) for key, one in value.items())
+    if isinstance(value, list):
+        return '(%s)' % ''.join(written(one) + ',' for one in value)
+    return '"%s"' % str(value).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+
+
+class ProjectCase(Case):
+    def project(self, objects=None, target=None, settings=None, name='App', files=(), groups=None):
+        """A project App with one application App. OBJECTS are added to it, TARGET and SETTINGS change the application, GROUPS are the children of its main group."""
+        everything = {
+            'P': {'isa': 'PBXProject', 'mainGroup': 'G', 'buildConfigurationList': 'PL', 'targets': ['T'], 'knownRegions': ['en']},
+            'G': {'isa': 'PBXGroup', 'sourceTree': '<group>', 'children': groups or []},
+            'PL': {'isa': 'XCConfigurationList', 'buildConfigurations': ['PC'], 'defaultConfigurationName': 'Debug'},
+            'PC': {'isa': 'XCBuildConfiguration', 'name': 'Debug', 'buildSettings': {'SDKROOT': 'iphoneos'}},
+            'TL': {'isa': 'XCConfigurationList', 'buildConfigurations': ['TC']},
+            'TC': {'isa': 'XCBuildConfiguration', 'name': 'Debug', 'buildSettings': settings or {}},
+            'T': {'isa': 'PBXNativeTarget', 'name': 'App', 'productType': APP, 'productReference': 'R', 'buildConfigurationList': 'TL', 'buildPhases': [], **(target or {})},
+            'R': {'isa': 'PBXFileReference', 'explicitFileType': 'wrapper.application', 'path': 'App.app', 'sourceTree': 'BUILT_PRODUCTS_DIR'}}
+        for key, value in (objects or {}).items():
+            everything[key] = {**everything.get(key, {}), **value}
+        for one in files:
+            self.file(one)
+        self.file('%s.xcodeproj/project.pbxproj' % name, '// !$*UTF8*$!\n' + written({'archiveVersion': '1', 'objects': everything, 'rootObject': 'P'}))
+        return self.dir / ('%s.xcodeproj' % name)
+
+    def converted(self, *given, **named):
+        """(project, {name: target}, what was said) of a project"""
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            one = project.Converter(str(self.project(*given, **named)))
+            one.leave_out_other_platforms()
+            objects = one.objects(one.tree(), {})
+        json.dumps(objects)
+        return objects[0]['contents'], {each['contents']['name']: each['contents'] for each in objects[1:]}, said.getvalue()
+
+    def phase(self, one, **more):
+        """The one phase ONE of the application, converted"""
+        _, targets, said = self.converted({'X': one, **more.pop('objects', {})}, target={'buildPhases': ['X']}, **more)
+        self.said_there = said
+        return targets['App']['buildPhases'][0]
+
+
+def names(phase, tree):
+    """The paths of a phase's files"""
+    found, waiting = {}, [tree]
+    while waiting:
+        one = waiting.pop()
+        found[one['guid']] = one.get('path') or one.get('name')
+        waiting += one.get('children', [])
+    return sorted(found[file['fileReference']] for file in phase['buildFiles'])
+
+
+def phases(target):
+    return {one['type'].rpartition('.')[2]: one for one in target['buildPhases']}
+
+
+class Reading(ProjectCase):
+    def test_the_old_property_list(self):
+        self.assertEqual(pbx.parse('// !$*UTF8*$!\n{ /* a comment */ a = b.c; "d e" = ( 1, "two; }", ); f = {}; g = "say \\"it\\"\\n\\U00e9\\ud83d\\ude00\\101"; }'),
+                         {'a': 'b.c', 'd e': ['1', 'two; }'], 'f': {}, 'g': 'say "it"\n\u00e9\U0001f600A'})
+
+    def test_a_broken_escape_is_said(self):
+        for text in (r'"\U12"', r'"\u"', r'"\q"'):
+            with self.subTest(text), self.assertRaises(pbx.NotAProject):
+                pbx.parse('{ a = %s; }' % text)
+
+    def test_a_file_that_is_no_project_is_named(self):
+        path = self.project()
+        whole = (path / 'project.pbxproj').read_text()
+        for text in ('', '<html></html>', whole[:200], '{ archiveVersion = 1; }', whole.replace('"rootObject" = "P"', '"rootObject" = "nobody"')):
+            (path / 'project.pbxproj').write_text(text)
+            with self.subTest(text[:20]), self.assertRaisesRegex(pbx.NotAProject, 'App.xcodeproj/project.pbxproj is no Xcode project'):
+                pbx.Project(str(path))
+
+    def test_the_format_of_xcode_27_is_named(self):
+        self.file('New.xcodeproj/project.xcproj')
+        with self.assertRaisesRegex(pbx.NotAProject, 'xcodebuild -convert-project'):
+            pbx.Project(str(self.dir / 'New.xcodeproj'))
+
+    def test_where_a_file_lies(self):
+        one = pbx.Project(str(self.project({
+            'P': {'projectDirPath': 'src'}, 'A': {'isa': 'PBXGroup', 'path': 'App', 'sourceTree': '<group>', 'children': ['B', 'C', 'D']},
+            'B': {'isa': 'PBXFileReference', 'path': 'a.swift', 'sourceTree': '<group>'}, 'C': {'isa': 'PBXFileReference', 'path': 'b.swift', 'sourceTree': 'SOURCE_ROOT'},
+            'D': {'isa': 'PBXFileReference', 'path': '/tmp/c.swift', 'sourceTree': '<absolute>'}}, groups=['A'])))
+        self.assertEqual([one.path_of(name) for name in 'BCD'], [str(self.dir / 'src/App/a.swift'), str(self.dir / 'src/b.swift'), '/tmp/c.swift'])
+
+    def test_a_name_in_another_case(self):
+        self.file('Shared/View.swift')
+        self.assertEqual(pbx.on_disk(str(self.dir / 'shared/view.swift')), str(self.dir / 'Shared/View.swift'))
+        self.assertIsNone(pbx.on_disk(str(self.dir / 'shared/other.swift')))
+        self.file('shared/other')
+        self.assertIsNone(pbx.on_disk(str(self.dir / 'SHARED/View.swift')), 'two folders could be meant')
+
+
+class SynchronizedFolders(ProjectCase):
+    FOLDER = {'isa': 'PBXFileSystemSynchronizedRootGroup', 'path': 'App', 'sourceTree': '<group>'}
+
+    def folder(self, files, folder=None, target=None, settings=None, **objects):
+        for one in files:
+            self.file('App/' + one)
+        self.tree, targets, self.said_there = self.converted({'S': {**self.FOLDER, **(folder or {})}, **objects}, groups=['S'],
+                                                             target={'fileSystemSynchronizedGroups': ['S'], **(target or {})}, settings=settings)
+        return targets
+
+    def files(self, target, phase):
+        return names(phases(target)[phase], self.tree['groupTree']) if phase in phases(target) else []
+
+    def test_every_file_goes_where_its_kind_belongs(self):
+        app = self.folder(['App.swift', 'Views/List.swift', 'old.m', 'old.h', 'data.json', 'Assets.xcassets/Contents.json', 'notes.md', '.hidden', 'App.entitlements'])['App']
+        self.assertEqual(self.files(app, 'sources'), ['App.swift', 'List.swift', 'old.m'])
+        self.assertEqual(self.files(app, 'resources'), ['Assets.xcassets', 'data.json', 'notes.md'])
+        self.assertEqual(app['predominantSourceCodeLanguage'], 'Xcode.SourceCodeLanguage.Swift')
+
+    def test_exceptions(self):
+        app = self.folder(['App.swift', 'Not.swift', 'fast.m'], folder={'exceptions': ['E']}, E={
+            'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T', 'membershipExceptions': ['Not.swift'],
+            'additionalCompilerFlagsByRelativePath': {'fast.m': '-O3 -DFAST=1'}, 'platformFiltersByRelativePath': {'App.swift': ['ios', 'ios-maccatalyst']}})['App']
+        self.assertEqual(self.files(app, 'sources'), ['App.swift', 'fast.m'])
+        swift, objc = phases(app)['sources']['buildFiles']
+        self.assertEqual(swift['platformFilters'], [{'platform': 'ios', 'environment': ''}, {'platform': 'ios', 'environment': 'maccatalyst'}])
+        self.assertEqual(objc['additionalCompilerOptions'], '-O3 -DFAST=1')
+        self.assertNotIn('platformFilters', objc)
+
+    def test_a_filter_of_a_folder_holds_for_what_is_in_it(self):
+        app = self.folder(['App.swift', 'Mac/Window.swift'], folder={'exceptions': ['E']}, E={
+            'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T', 'platformFiltersByRelativePath': {'Mac': ['macos']}})['App']
+        self.assertEqual([one.get('platformFilters') for one in phases(app)['sources']['buildFiles']], [None, [{'platform': 'macos', 'environment': ''}]])
+
+    def test_a_file_that_belongs_to_another_target(self):
+        targets = self.folder(['App.swift', 'Shared.swift'], folder={'exceptions': ['E']},
+                              P={'targets': ['T', 'T2']}, T2={'isa': 'PBXNativeTarget', 'name': 'Kit', 'productType': FRAMEWORK, 'buildConfigurationList': 'TL', 'buildPhases': []},
+                              E={'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T2', 'membershipExceptions': ['Shared.swift']})
+        self.assertEqual(self.files(targets['App'], 'sources'), ['App.swift', 'Shared.swift'])
+        self.assertEqual(self.files(targets['Kit'], 'sources'), ['Shared.swift'])
+
+    def test_a_file_for_one_named_phase(self):
+        app = self.folder(['App.swift', 'tool.js'], folder={'exceptions': ['E']}, target={'buildPhases': ['C']},
+                          C={'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolderSpec': '7', 'dstPath': 'web'},
+                          E={'isa': 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet', 'buildPhase': 'C', 'membershipExceptions': ['tool.js']})['App']
+        self.assertEqual(self.files(app, 'copy-files'), ['tool.js'])
+        self.assertEqual(self.files(app, 'resources'), [])
+
+    def test_the_targets_own_information_list_is_not_copied(self):
+        for said in ('App/Info.plist', './App/Info.plist'):
+            app = self.folder(['App.swift', 'Info.plist', 'More/Info.plist'], settings={'INFOPLIST_FILE': said})['App']
+            self.assertEqual(names(phases(app)['resources'], self.tree['groupTree']), ['Info.plist'], 'the other one is a plain resource')
+
+    def test_it_can_be_named_in_an_xcconfig_file_or_by_the_projects_folder(self):
+        self.file('Base.xcconfig', '#include "More.xcconfig"\n')
+        base = {'C': {'isa': 'PBXFileReference', 'path': 'Base.xcconfig', 'sourceTree': '<group>'}, 'TC': {'baseConfigurationReference': 'C'}}
+        for said, left in (('App/Info.plist', []), ('"$(SRCROOT)/App/Info.plist"', []), ('${PROJECT_DIR}/App/info.plist', []), ('$(inherited)', ['Info.plist']), ('$(OTHER)/Info.plist', ['Info.plist'])):
+            self.file('More.xcconfig', 'INFOPLIST_FILE = %s\n' % said)
+            app = self.folder(['App.swift', 'Info.plist'], **base)['App']
+            self.assertEqual(self.files(app, 'resources'), left, said)
+
+    def test_languages_are_one_file_with_variants(self):
+        app = self.folder(['App.swift', 'en.lproj/Info.strings', 'de.lproj/Info.strings', 'Base.lproj/Main.storyboard', 'de.lproj/Main.strings'])['App']
+        self.assertEqual(self.files(app, 'resources'), ['Info.strings', 'Main.storyboard'])
+        groups = {one['name']: one for one in self.tree['groupTree']['children'][0]['children'] if one['type'] == 'variantGroup'}
+        self.assertEqual([(one['regionVariantName'], one['path']) for one in groups['Main.storyboard']['children']], [('Base', 'Base.lproj/Main.storyboard'), ('de', 'de.lproj/Main.strings')])
+        self.assertEqual([one['fileType'] for one in groups['Main.storyboard']['children']], ['file.storyboard', 'text.plist.strings'])
+
+    def test_a_folder_that_is_one_piece(self):
+        app = self.folder(['App.swift', 'Guide.help/index.html', 'Look.icon/icon.json', 'Model.xcdatamodeld/M.xcdatamodel/contents', 'web/index.html', 'en.lproj/Guide.help/index.html'],
+                          folder={'explicitFolders': ['web']})['App']
+        self.assertEqual(self.files(app, 'sources'), ['App.swift', 'Model.xcdatamodeld'])
+        self.assertEqual(self.files(app, 'resources'), ['Guide.help', 'Guide.help', 'Look.icon', 'web'])
+
+    def test_a_link_that_leads_back(self):
+        self.file('App/App.swift')
+        (self.dir / 'App/again').symlink_to(self.dir / 'App')
+        app = self.folder([])['App']
+        self.assertEqual(self.files(app, 'sources'), ['App.swift'])
+        self.assertIn('leads back', self.said_there)
+
+    def test_headers_of_a_framework(self):
+        kit = self.folder(['Kit.h', 'Inner.h', 'Kit.m'], folder={'exceptions': ['E']}, target={'productType': FRAMEWORK}, E={
+            'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T', 'publicHeaders': ['Kit.h']})['App']
+        self.assertEqual([one.get('headerVisibility') for one in phases(kit)['headers']['buildFiles']], [None, 'public'])
+
+
+class FilesAndGroups(ProjectCase):
+    def test_a_file_that_no_group_has(self):
+        tree, targets, _ = self.converted({'X': {'isa': 'PBXSourcesBuildPhase', 'files': ['B']}, 'B': {'isa': 'PBXBuildFile', 'fileRef': 'F'},
+                                           'F': {'isa': 'PBXFileReference', 'path': 'lost.swift', 'sourceTree': '<group>'}}, target={'buildPhases': ['X']})
+        self.assertEqual(names(targets['App']['buildPhases'][0], tree['groupTree']), ['lost.swift'])
+        self.assertEqual(tree['groupTree']['children'][0]['sourceTree'], 'SOURCE_ROOT')
+
+    def test_what_the_project_names_and_does_not_have(self):
+        phase = self.phase({'isa': 'PBXSourcesBuildPhase', 'files': ['nobody', 'B', 'C']}, objects={'B': {'isa': 'PBXBuildFile', 'fileRef': 'gone'}, 'C': {'isa': 'PBXBuildFile'}})
+        self.assertEqual(phase['buildFiles'], [])
+
+    def test_a_file_whose_name_has_another_case_on_the_disk(self):
+        tree, _, said = self.converted({'A': {'isa': 'PBXGroup', 'path': 'shared', 'sourceTree': '<group>', 'children': ['F', 'U']},
+                                        'F': {'isa': 'PBXFileReference', 'path': 'view.swift', 'sourceTree': '<group>'},
+                                        'U': {'isa': 'PBXFileReference', 'path': '../other/B.swift', 'sourceTree': '<group>'}}, groups=['A'], files=['Shared/View.swift', 'Other/b.swift'])
+        group = tree['groupTree']['children'][0]
+        self.assertEqual([group['path'], *(one['path'] for one in group['children'])], ['Shared', 'View.swift', '../Other/b.swift'])
+        self.assertIn('a Mac does not tell them apart', said)
+
+    def test_languages_and_versions(self):
+        tree, _, _ = self.converted({'V': {'isa': 'PBXVariantGroup', 'name': 'L.strings', 'sourceTree': '<group>', 'children': ['F']},
+                                     'F': {'isa': 'PBXFileReference', 'name': 'de', 'path': 'de.lproj/L.strings', 'sourceTree': '<group>'},
+                                     'M': {'isa': 'XCVersionGroup', 'path': 'M.xcdatamodeld', 'sourceTree': '<group>', 'versionGroupType': 'wrapper.xcdatamodel', 'children': []}}, groups=['V', 'M'])
+        languages, versions = tree['groupTree']['children']
+        self.assertEqual((languages['type'], languages['children'][0]['regionVariantName']), ('variantGroup', 'de'))
+        self.assertEqual((versions['type'], versions['fileType']), ('versionGroup', 'wrapper.xcdatamodeld'))
+
+    def test_what_is_said_of_a_file_in_a_phase(self):
+        phase = self.phase({'isa': 'PBXFrameworksBuildPhase', 'files': ['B']}, objects={
+            'F': {'isa': 'PBXFileReference', 'path': 'a.framework', 'sourceTree': '<group>'},
+            'B': {'isa': 'PBXBuildFile', 'fileRef': 'F', 'platformFilter': 'ios', 'settings': {'ATTRIBUTES': ['Weak', 'CodeSignOnCopy', 'RemoveHeadersOnCopy'], 'COMPILER_FLAGS': '-w'}}}, groups=['F'])
+        self.assertEqual(phase['buildFiles'], [{'guid': 'B', 'fileReference': 'F', 'platformFilters': [{'platform': 'ios', 'environment': ''}], 'codeSignOnCopy': 'true',
+                                                'removeHeadersOnCopy': 'true', 'shouldLinkWeakly': 'true', 'additionalCompilerOptions': '-w'}])
+
+
+class Settings(ProjectCase):
+    def settings(self, given, **named):
+        _, targets, self.said_there = self.converted(settings=given, **named)
+        return targets['App']['buildConfigurations'][0]['buildSettings']
+
+    def test_a_list_is_joined_as_xcode_joins_it(self):
+        self.assertEqual(self.settings({'OTHER_SWIFT_FLAGS': ['$(inherited)', '-Xcc -fmodule-map-file=X', '"$(SRCROOT)/My Dir"']}),
+                         {'OTHER_SWIFT_FLAGS': '$(inherited) -Xcc -fmodule-map-file=X "$(SRCROOT)/My Dir"'})
+
+    def test_paths_are_called_as_on_the_disk(self):
+        made = self.settings({'INFOPLIST_FILE': 'app/info.plist', 'CODE_SIGN_ENTITLEMENTS': '$(SRCROOT)/app/a.entitlements', 'DEVELOPMENT_ASSET_PATHS': '"app/preview content"', 'NAME': 'app/info.plist'},
+                             files=['App/Info.plist', 'App/Preview Content/a.json'])
+        self.assertEqual(made, {'INFOPLIST_FILE': 'App/Info.plist', 'CODE_SIGN_ENTITLEMENTS': '$(SRCROOT)/app/a.entitlements', 'DEVELOPMENT_ASSET_PATHS': '"App/Preview Content"', 'NAME': 'app/info.plist'})
+
+    def test_the_sdk_is_the_simulators(self):
+        self.assertEqual(self.settings({'SDKROOT': 'iphoneos', 'SDKROOT[sdk=macosx*]': 'macosx'})['SDKROOT'], 'iphonesimulator')
+
+    def test_a_product_that_was_renamed(self):
+        self.file('Names.xcconfig', '// names\n#include "More.xcconfig"\nPRODUCT_NAME = $(TARGET_NAME) ${KIND}; // the name\n')
+        self.file('More.xcconfig', 'KIND = Beta\n')
+        _, targets, _ = self.converted({'N': {'isa': 'PBXFileReference', 'path': 'Names.xcconfig', 'sourceTree': '<group>'}, 'TC': {'baseConfigurationReference': 'N'}}, groups=['N'])
+        self.assertEqual(targets['App']['productReference']['name'], 'App Beta.app')
+        self.assertEqual(self.converted(settings={'PRODUCT_NAME': 'New'})[1]['App']['productReference']['name'], 'New.app')
+        for unknown in ('$(NOBODY)', 'a/b', '$(inherited)'):
+            self.assertEqual(self.converted(settings={'PRODUCT_NAME': unknown})[1]['App']['productReference']['name'], 'App.app')
+
+
+class Phases(ProjectCase):
+    def test_where_a_copy_phase_copies_to(self):
+        for said, place in (({'dstSubfolderSpec': '10'}, '$(FRAMEWORKS_FOLDER_PATH)'), ({'dstSubfolder': 'Frameworks'}, '$(FRAMEWORKS_FOLDER_PATH)'),
+                            ({'dstSubfolder': 'PlugIns'}, '$(PLUGINS_FOLDER_PATH)'), ({'dstSubfolderSpec': '16'}, '<builtProductsDir>'), ({'dstSubfolderSpec': '0'}, '<absolute>')):
+            with self.subTest(said):
+                self.assertEqual(self.phase({'isa': 'PBXCopyFilesBuildPhase', 'dstPath': 'x', **said})['destinationSubfolder'], place)
+        with self.assertRaisesRegex(ValueError, 'Elsewhere'):
+            self.phase({'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolder': 'Elsewhere'})
+
+    def test_a_script(self):
+        phase = self.phase({'isa': 'PBXShellScriptBuildPhase', 'name': 'Say', 'shellPath': '/bin/sh', 'shellScript': ['set -eu', "printf '%s' value", ''], 'inputPaths': ['$(SRCROOT)/a'],
+                            'outputPaths': ['$(DERIVED_FILE_DIR)/b'], 'alwaysOutOfDate': '1', 'dependencyFile': '$(DERIVED_FILE_DIR)/c.d'})
+        self.assertEqual(phase['scriptContents'], "set -eu\nprintf '%s' value\n")
+        self.assertTrue(phase['shellPath'].endswith('swb/bin/mac-sh'))
+        self.assertEqual((phase['inputFilePaths'], phase['outputFilePaths'], phase['alwaysOutOfDate'], phase['dependencyFilePaths']),
+                         (['$(SRCROOT)/a'], ['$(DERIVED_FILE_DIR)/b'], 'true', ['$(DERIVED_FILE_DIR)/c.d']))
+
+    def test_the_macs_own_programs_are_the_kits(self):
+        given = '#!/usr/libexec/PlistBuddy\n/usr/libexec/PlistBuddy -c "Print" a.plist\n[ -x /usr/libexec/PlistBuddy ] && echo /usr/libexec/PlistBuddy.txt\n'
+        found = self.phase({'isa': 'PBXShellScriptBuildPhase', 'shellScript': given})['scriptContents']
+        if os.path.exists('/usr/libexec/PlistBuddy'):
+            self.assertEqual(found, given)
+        else:
+            self.assertEqual(found, given.replace('\n/usr/libexec/PlistBuddy -c', '\nPlistBuddy -c'))
+
+    def test_a_script_file_whose_name_has_another_case(self):
+        self.file('Tools/make.py')
+        for given, found in (('python3 tools/make.py "an argument"\n', 'python3 Tools/make.py "an argument"\n'), ('bash ./tools/make.py', 'bash ./Tools/make.py'),
+                             ('cd x; python3 tools/make.py', None), ('echo tools/make.py', None), ('python3 tools/none.py', None), ('python3 "$MAKE"', None)):
+            with self.subTest(given):
+                self.assertEqual(self.phase({'isa': 'PBXShellScriptBuildPhase', 'shellScript': given})['scriptContents'], found or given)
+
+    def test_what_nobody_knows_is_said(self):
+        for one in ({'isa': 'PBXRezBuildPhase'}, {'isa': 'PBXShellScriptBuildPhase', 'shellScript': ['a', {}]}):
+            with self.subTest(one), self.assertRaises(ValueError):
+                self.phase(one)
+
+    def test_rules(self):
+        _, targets, _ = self.converted({'U': {'isa': 'PBXBuildRule', 'fileType': 'pattern.proxy', 'filePatterns': '*.txt', 'compilerSpec': 'com.apple.compilers.proxy.script', 'script': 'cp a b',
+                                              'outputFiles': ['$(DERIVED_FILE_DIR)/b'], 'outputFilesCompilerFlags': ['-w -O0']}}, target={'buildRules': ['U']})
+        rule = targets['App']['buildRules'][0]
+        self.assertEqual((rule['filePatterns'], rule['scriptContents'], rule['outputFilesCompilerFlags']), ('*.txt', 'cp a b', [['-w', '-O0']]))
+
+
+class Targets(ProjectCase):
+    def test_a_target_for_another_platform_is_left_out(self):
+        _, targets, said = self.converted({
+            'P': {'targets': ['T', 'W']}, 'W': {'isa': 'PBXNativeTarget', 'name': 'Watch', 'productType': WATCH, 'productReference': 'WR', 'buildConfigurationList': 'WL', 'buildPhases': []},
+            'WL': {'isa': 'XCConfigurationList', 'buildConfigurations': ['WC']}, 'WC': {'isa': 'XCBuildConfiguration', 'name': 'Debug', 'buildSettings': {'SDKROOT': 'watchos'}},
+            'WR': {'isa': 'PBXFileReference', 'path': 'Watch.app', 'sourceTree': 'BUILT_PRODUCTS_DIR'}, 'D': {'isa': 'PBXTargetDependency', 'target': 'W', 'targetProxy': 'Y'}, 'Y': {'isa': 'PBXContainerItemProxy'},
+            'X': {'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolderSpec': '16', 'files': ['B']}, 'B': {'isa': 'PBXBuildFile', 'fileRef': 'WR'}},
+            target={'dependencies': ['D'], 'buildPhases': ['X']})
+        self.assertEqual(list(targets), ['App'])
+        self.assertEqual((targets['App']['dependencies'], targets['App']['buildPhases'][0]['buildFiles']), ([], []))
+        self.assertIn('App is built without Watch', said)
+
+    def test_a_target_for_ios_and_the_mac_stays(self):
+        _, targets, _ = self.converted(settings={'SDKROOT': 'auto', 'SUPPORTED_PLATFORMS': 'macosx iphoneos iphonesimulator'})
+        self.assertEqual(list(targets), ['App'])
+
+    def test_a_target_of_another_project(self):
+        inner = self.dir / 'Lib'
+        inner.mkdir()
+        outer, self.dir = self.dir, inner
+        self.project({'T': {'name': 'Lib', 'productType': FRAMEWORK, 'productReference': 'LR'}, 'LR': {'isa': 'PBXFileReference', 'path': 'Lib.framework', 'sourceTree': 'BUILT_PRODUCTS_DIR'}}, name='Lib')
+        # identifiers are one space for swift-build, so the inner target has its own here
+        text = (inner / 'Lib.xcodeproj/project.pbxproj').read_text()
+        (inner / 'Lib.xcodeproj/project.pbxproj').write_text(text.replace('"T"', '"LT"'))
+        self.dir = outer
+        _, targets, _ = self.converted({
+            'P': {'projectReferences': [{'ProductGroup': 'Q', 'ProjectRef': 'O'}]}, 'Q': {'isa': 'PBXGroup', 'children': ['Z'], 'sourceTree': '<group>'},
+            'O': {'isa': 'PBXFileReference', 'path': 'Lib/Lib.xcodeproj', 'sourceTree': '<group>'}, 'Z': {'isa': 'PBXReferenceProxy', 'remoteRef': 'Y', 'path': 'Lib.framework'},
+            'Y': {'isa': 'PBXContainerItemProxy', 'containerPortal': 'O', 'proxyType': '2', 'remoteGlobalIDString': 'LR'},
+            'V': {'isa': 'PBXContainerItemProxy', 'containerPortal': 'O', 'proxyType': '1', 'remoteGlobalIDString': 'LT', 'remoteInfo': 'Lib'}, 'D': {'isa': 'PBXTargetDependency', 'name': 'Lib', 'targetProxy': 'V'},
+            'X': {'isa': 'PBXFrameworksBuildPhase', 'files': ['B']}, 'B': {'isa': 'PBXBuildFile', 'fileRef': 'Z'}}, groups=['O'], target={'buildPhases': ['X'], 'dependencies': ['D']})
+        self.assertEqual(targets['App']['buildPhases'][0]['buildFiles'], [{'guid': 'B', 'targetReference': 'LT'}])
+        self.assertEqual(targets['App']['dependencies'], [{'guid': 'LT', 'name': 'Lib'}])
+
+    def test_packages(self):
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            one = project.Converter(str(self.project({
+                'X': {'isa': 'PBXFrameworksBuildPhase', 'files': ['B', 'B2']}, 'B': {'isa': 'PBXBuildFile', 'productRef': 'U'}, 'B2': {'isa': 'PBXBuildFile', 'productRef': 'U2'},
+                'U': {'isa': 'XCSwiftPackageProductDependency', 'productName': 'Tools'}, 'U2': {'isa': 'XCSwiftPackageProductDependency', 'productName': 'Nobody'}},
+                target={'buildPhases': ['X'], 'packageProductDependencies': ['U', 'U2']})))
+            app = one.objects(one.tree(), {'Tools': 'PACKAGE-Tools'})[1]['contents']
+        self.assertEqual(app['dependencies'], [{'guid': 'PACKAGE-Tools', 'name': 'Tools'}])
+        self.assertEqual(app['buildPhases'][0]['buildFiles'], [{'guid': 'B', 'targetReference': 'PACKAGE-Tools'}])
+        self.assertIn('uses the package product Nobody, which no package has', said.getvalue())
+
+    def test_an_aggregate_and_a_legacy_target(self):
+        _, targets, _ = self.converted({'P': {'targets': ['T', 'A', 'L']}, 'A': {'isa': 'PBXAggregateTarget', 'name': 'All', 'buildConfigurationList': 'TL', 'buildPhases': []},
+                                        'L': {'isa': 'PBXLegacyTarget', 'name': 'Make', 'buildConfigurationList': 'TL', 'buildToolPath': '/usr/bin/make', 'buildArgumentsString': 'all'}})
+        self.assertEqual([(name, one['type']) for name, one in targets.items()], [('App', 'standard'), ('All', 'aggregate'), ('Make', 'external')])
+        self.assertEqual((targets['Make']['toolPath'], targets['Make']['arguments']), ('/usr/bin/make', 'all'))
+
+    def test_the_applications_of_a_project(self):
+        path = self.project({'P': {'targets': ['T', 'K']}, 'K': {'isa': 'PBXNativeTarget', 'name': 'Kit', 'productType': FRAMEWORK, 'buildConfigurationList': 'TL'}})
+        self.assertEqual(project.applications(str(path)), ['App'])
+
+
+if __name__ == '__main__':
+    unittest.main()

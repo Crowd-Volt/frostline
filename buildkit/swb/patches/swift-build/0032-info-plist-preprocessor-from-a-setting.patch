@@ -1,0 +1,17 @@
+swift-build: the preprocessor for Info.plist comes from a setting (FL_CPP_EXEC).
+INFOPLIST_PREPROCESS = YES runs `cc` with Apple's -target. On Linux `cc` is GCC, which refuses it. A `cc` of our own on the search path would also stand in
+front of every script; a setting does not. Without the setting the command is `cc` as before.
+
+diff --git a/Sources/SWBUniversalPlatform/Specs/Cpp.xcspec b/Sources/SWBUniversalPlatform/Specs/Cpp.xcspec
+index 115d19f..38028fd 100644
+--- a/Sources/SWBUniversalPlatform/Specs/Cpp.xcspec
++++ b/Sources/SWBUniversalPlatform/Specs/Cpp.xcspec
+@@ -15,7 +15,7 @@
+         Type = Tool;
+         Name = "Cpp";
+         Description = "Standalone C Preprocessor";
+-        CommandLine = "cc -E -P -x c -Wno-trigraphs  [input] -F$(BUILT_PRODUCTS_DIR) [options] -o [output]";
++        CommandLine = "$(FL_CPP_EXEC:default=cc) -E -P -x c -Wno-trigraphs  [input] -F$(BUILT_PRODUCTS_DIR) [options] -o [output]";
+         RuleName = "Preprocess $(OutputPath) $(InputPath)";
+         ExecDescription = "Preprocess $(InputFileName)";
+         ProgressDescription = "Preprocessing $(CommandProgressByType) files";

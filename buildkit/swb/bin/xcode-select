@@ -1,0 +1,5 @@
+#!/bin/sh
+# xcode-select -p for tools that only want the path of a Developer folder
+[ "$1" = -p ] || [ "$1" = --print-path ] || { echo "xcode-select: error: only -p is known on Linux" >&2; exit 1; }
+[ -d "$FL_DEVELOPER_DIR" ] || { echo "xcode-select: error: there is no Developer folder outside of a build" >&2; exit 2; }
+printf '%s\n' "$FL_DEVELOPER_DIR"

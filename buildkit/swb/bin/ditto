@@ -1,0 +1,89 @@
+#!/usr/bin/env -S python3 -I -B
+"""ditto for the scripts of projects on Linux.
+
+  ditto [OPTION]... SOURCE... TARGET          a folder's content is laid into TARGET, a file is copied to it; a SOURCE that is a link is followed
+  ditto -c -k [--keepParent] SOURCE OUT.zip
+  ditto -x -k IN.zip FOLDER
+
+Options about Apple's file system (resource forks, quarantine, access lists) have no effect. A file that is there already with the same bytes stays, and one that
+changes gets the time of now, not of its source: swift-build knows a changed file by size and time."""
+import filecmp
+import os
+import shutil
+import sys
+import tempfile
+import zipfile
+
+NO_EFFECT = {'--rsrc', '--norsrc', '--extattr', '--noextattr', '--qtn', '--noqtn', '--acl', '--noacl', '--preserveHFSCompression', '--nopreserveHFSCompression',
+             '--nocache', '--cache', '-V', '-v'}
+
+
+def stop(text):
+    sys.exit('ditto: error: ' + text)
+
+
+def copy_file(source, out):
+    if os.path.islink(source):
+        if os.path.lexists(out):
+            os.unlink(out)
+        os.symlink(os.readlink(source), out)
+    elif not os.path.lexists(out):
+        shutil.copy2(source, out)
+    elif os.path.islink(out) or not filecmp.cmp(source, out, shallow=False):
+        os.unlink(out)
+        shutil.copy(source, out)
+
+
+def merge(source, out):
+    os.makedirs(out, exist_ok=True)
+    for name in sorted(os.listdir(source)):
+        one, there = os.path.join(source, name), os.path.join(out, name)
+        merge(one, there) if os.path.isdir(one) and not os.path.islink(one) else copy_file(one, there)
+
+
+def pack(source, out, keep_parent):
+    base = source if os.path.isdir(source) and not keep_parent else os.path.dirname(os.path.abspath(source))
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as made:
+        if os.path.isfile(source):
+            made.write(source, os.path.basename(source))
+        for root, folders, files in os.walk(source):
+            for name in sorted(files) + [name for name in folders if not os.listdir(os.path.join(root, name))]:
+                made.write(os.path.join(root, name), os.path.relpath(os.path.join(root, name), base))
+
+
+def unpack(source, out):
+    with tempfile.TemporaryDirectory(prefix='ditto-') as work, zipfile.ZipFile(source) as packed:
+        for one in packed.infolist():
+            made = packed.extract(one, work)                    # where Python put it: always inside the folder, whatever the name is
+            if one.external_attr >> 16 & 0o111 and not one.is_dir():
+                os.chmod(made, 0o755)
+        merge(work, out)
+
+
+def main(words):
+    flags = {word for word in words if word in ('-c', '-x', '-k', '--keepParent')}
+    unknown = [word for word in words if word.startswith('-') and word not in flags | NO_EFFECT]
+    paths = [word for word in words if not word.startswith('-')]
+    if unknown:
+        stop('%s is not supported on Linux' % unknown[0])
+    if len(paths) < 2:
+        stop('a source and a target are needed')
+    *sources, out = paths
+    if flags & {'-c', '-x'}:
+        if '-k' not in flags or len(sources) != 1:
+            stop('only zip archives (-k) of one source are supported on Linux')
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        return pack(sources[0], out, '--keepParent' in flags) if '-c' in flags else unpack(sources[0], out)
+    for source in sources:
+        if not os.path.exists(source):
+            stop('%s is not there' % source)
+        if os.path.isdir(source):
+            merge(os.path.realpath(source), out)
+        else:
+            place = os.path.join(out, os.path.basename(source)) if os.path.isdir(out) or len(sources) > 1 else out
+            os.makedirs(os.path.dirname(os.path.abspath(place)), exist_ok=True)
+            copy_file(os.path.realpath(source), place)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

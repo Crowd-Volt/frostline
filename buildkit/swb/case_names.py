@@ -1,0 +1,137 @@
+"""Headers that a project includes by a name in another case.
+
+A Mac's disk does not tell MyHeader.h from myheader.h, Linux does, and many projects have an #import that is not quite the file's name. Before a build all of
+them are looked up, and a name that fits exactly one header when case is ignored gets
+  - a small file of that name in a folder of ours, which includes the header by its full path. The compilers search the folder last, after the SDK
+    (-idirafter), so nothing in it can take the place of an SDK's header: a project's String.h leaves <string.h> alone.
+  - for a header that a framework of the project gives out, a link of that name among the framework's headers, since the framework's own module needs it there.
+
+Nothing is guessed. A name that some file has exactly as written gets nothing, two headers that differ only in case get nothing and a warning, and a name that the
+sources test with __has_include keeps meaning "is it there for this target"."""
+import os
+import re
+import stat
+import sys
+import unicodedata
+from pathlib import Path
+
+SKIP = {'.git', '.build', 'DerivedData', 'node_modules', 'xcuserdata'}
+HEADERS = ('.h', '.hh', '.hpp')
+SOURCES = (*HEADERS, '.m', '.mm', '.c', '.cc', '.cpp', '.cxx', '.pch')
+INCLUDE = re.compile(rb'#\s*(?:import|include)\s*(?:"([^"\n]+)"|<([^<>\n]+)>)')
+TESTED = re.compile(rb'__has_include(?:_next)?\s*\(\s*(?:"([^"\n]+)"|<([^<>\n]+)>)')
+ODD = re.compile(r'["\\$\x00-\x1f\x7f]')                    # an #include cannot name such a path
+LARGEST = 4 * 1024 * 1024
+# Names of modules that have their header in small letters in the SDK. Swift writes them into the headers that it makes (<Dispatch/Dispatch.h>).
+OF_THE_SDK = {'Dispatch/Dispatch.h': 'dispatch/dispatch.h', 'XPC/XPC.h': 'xpc/xpc.h'}
+
+
+def same(name):
+    """What a Mac's disk compares"""
+    return unicodedata.normalize('NFD', name).lower()
+
+
+def text_of(path):
+    try:
+        info = os.lstat(path)
+        return Path(path).read_bytes() if stat.S_ISREG(info.st_mode) and info.st_size <= LARGEST else b''
+    except OSError:
+        return b''
+
+
+def scan(roots):
+    """(paths of the headers in ROOTS, names that are included, names that are tested with __has_include)"""
+    headers, wanted, tested = {}, set(), set()
+    for top in roots:
+        for root, folders, files in os.walk(top):
+            folders[:] = sorted(name for name in folders if name not in SKIP)
+            for name in sorted(files):
+                path = os.path.join(root, name)
+                if name.endswith(HEADERS):
+                    headers[path] = None
+                if name.endswith(SOURCES):
+                    text = text_of(path)
+                    tested |= {(quoted or angled).decode(errors='replace') for quoted, angled in TESTED.findall(text)}
+                    wanted |= {(quoted or angled).decode(errors='replace') for quoted, angled in INCLUDE.findall(text)}
+    return list(headers), sorted(name for name in wanted if name.endswith(HEADERS) and not {'', '.', '..'} & set(name.split('/')) and not ODD.search(name)), tested
+
+
+def by_other_names(headers, wanted, tested):
+    """({name as it is included: path of the header}, [names that fit two headers])"""
+    known, found, unsure = {}, {}, []
+    for path in headers:
+        known.setdefault(same(os.path.basename(path)), []).append(path)
+    left_alone = {same(name) for name in tested}
+    for name in wanted:
+        near = known.get(same(os.path.basename(name)), [])
+        if same(name) in left_alone or any(path.endswith('/' + name) for path in near):
+            continue
+        fits = sorted({os.path.realpath(path) for path in near if same(path).endswith(same('/' + name))})
+        if len(fits) == 1 and not ODD.search(fits[0]):
+            found[name] = fits[0]
+        elif fits:
+            unsure.append(name)
+    return found, unsure
+
+
+def in_frameworks(objects, wanted):
+    """({(framework, name as it is included): the header's name}, [names that fit two headers]) for the frameworks among OBJECTS, swift-build's project"""
+    names, given_out, waiting = {}, {}, [one['contents'].get('groupTree') or {} for one in objects if one['type'] == 'project']
+    while waiting:
+        one = waiting.pop()
+        waiting += one.get('children', [])
+        if one.get('type') == 'file':
+            names[one['guid']] = os.path.basename(one.get('path', ''))
+    for one in (one['contents'] for one in objects if one['type'] == 'target' and one['contents'].get('productTypeIdentifier') == 'com.apple.product-type.framework'):
+        framework = os.path.splitext(one.get('productReference', {}).get('name', ''))[0]
+        given_out.setdefault(framework, set()).update(names.get(build.get('fileReference')) for phase in one.get('buildPhases', []) for build in phase.get('buildFiles', [])
+                                                      if build.get('headerVisibility') == 'public')
+    found, unsure = {}, []
+    for name in wanted:
+        framework, _, header = name.partition('/')
+        has = given_out.get(framework, set()) - {None}
+        fits = [one for one in has if same(one) == same(header)] if header not in has else []
+        if len(fits) == 1:
+            found[framework, header] = fits[0]
+        elif fits:
+            unsure.append(name)
+    return found, unsure
+
+
+def lay_out(folder, files):
+    """Make FOLDER hold exactly FILES, {name: text}. One that is there already keeps its time, by which swift-build knows it."""
+    if folder.is_symlink():
+        folder.unlink()
+    folder.mkdir(parents=True, exist_ok=True)
+    for root, folders, names in os.walk(folder, topdown=False):
+        for path in [Path(root, name) for name in names + folders]:
+            if path.is_symlink() or path.is_file() and str(path.relative_to(folder)) not in files:
+                path.unlink()
+        if Path(root) != folder and not os.listdir(root):
+            os.rmdir(root)
+    for name, text in files.items():
+        path = folder / name
+        if not path.is_file() or path.read_text() != text:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+
+def prepare(objects, sdk, folder, products):
+    """Make the files in FOLDER and the links in PRODUCTS, the folder that the frameworks of OBJECTS (swift-build's project) are built in."""
+    roots = sorted({one['contents']['projectDirectory'] for one in objects if one['type'] == 'project' and one['contents'].get('projectIsPackage') == 'false'})
+    include = Path(sdk) / 'usr/include'
+    headers, wanted, tested = scan(roots)
+    wanted = [name for name in wanted if not (include / name).is_file() and name.lower() != 'windows.h']       # that one stands behind #ifdef _WIN32
+    (found, unsure), (links, more) = by_other_names(headers, wanted, tested), in_frameworks(objects, wanted)
+    files = {name: '#include <%s>\n' % real for name, real in OF_THE_SDK.items() if (include / real).is_file() and not (include / name).exists()}
+    lay_out(Path(folder), {**files, **{name: '#include "%s"\n' % path for name, path in found.items()}})
+    for (framework, name), real in links.items():
+        link = Path(products) / (framework + '.framework') / 'Headers' / name
+        if not os.path.lexists(link):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(real)
+    said = sorted({*found, *('/'.join(one) for one in links)})
+    if said:
+        print('warning: headers that are included by a name in another case, which a Mac takes and Linux does not; they are found all the same: ' + ', '.join(said), file=sys.stderr)
+    if unsure or more:
+        print('warning: a header of this name fits only when case is ignored, and then two do: ' + ', '.join(sorted({*unsure, *more})), file=sys.stderr)

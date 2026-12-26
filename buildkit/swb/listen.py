@@ -1,0 +1,143 @@
+"""What the output of a compiler says to a person: run() starts one, keeps all it says in a file, and shows each warning and error once."""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+ELSEWHERE = 'For now, build this app for the arm64 simulator on a Mac or a macOS CI runner; `frostline up APP` starts that build here.'
+
+
+class Fail(Exception):
+    pass
+
+
+def say(text):
+    print('flb: ' + text, file=sys.stderr, flush=True)
+
+
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+MARK = re.compile(r'\b(error|warning): ')
+NOT_YET = re.compile(r'^(?:error: )?(.* cannot be built on Linux with this version of flb)$', re.M)  # swb/bin/not-yet
+# What the engine adds to a compiler's words: the command once more, and that no file with diagnostics was left.
+ECHO = re.compile(r'^Failed frontend command:\n.*\n?|^(?:warning: )?Could not read serialized diagnostics file: .*\n?', re.M)
+COLOURS = re.compile(r'\x1b\[[0-9;]*m')
+JAVA_PLACE = re.compile(r'\s+at [\w.$/<>@-]+\(.*\)$')  # a hundred of these stand below what a Java program says
+WENT_WRONG = re.compile(r'^\* What went wrong:\n(.+(?:\n(?!\* ).+)*)', re.M)  # Gradle's paragraph about a failure; three others follow
+OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated)")  # about how we call SwiftPM, not about the project
+
+
+def only_stopped(said):
+    """After the first failure the engine interrupts the steps that still run. A program in Python says a lot about that, and it is no failure of its own."""
+    return 'KeyboardInterrupt' in said and not MARK.search(re.sub(r'(?m)^Fatal Python error.*', '', said))
+
+
+def why(said):
+    """The lines of what a failed step SAID that a person needs: the last ones, with the errors that stand further above"""
+    gradle = WENT_WRONG.findall(said)
+    lines = gradle[-1].splitlines() if gradle else [line for line in said.splitlines() if line.strip() and not JAVA_PLACE.match(line)]
+    above = [line for line in lines[:-15] if re.search(r'\berror: ', line)][:3]
+    return [line if len(line) <= 600 else line[:600] + ' ...' for line in [*above, *['...'] * bool(above), *lines[-15:]]]
+
+
+class Listener:
+    """What a build's output says to a person. swift-build writes JSON events, the other compilers plain lines."""
+    def __init__(self):
+        self.names, self.above, self.outputs, self.told, self.silent, self.missing = {}, {}, {}, set(), [], False
+
+    def telling(self, step):
+        """An error of STEP was told. A step can be a part of another one, which fails with it and says the same."""
+        while step is not None and step not in self.told:
+            self.told.add(step)
+            step = self.above.get(step)
+
+    def name(self, step):
+        """What STEP does. One that compiles many files names them all."""
+        name = self.names.get(step, 'a step')
+        return name if len(name) <= 160 else name[:160].rpartition(', ')[0] + ' and others'
+
+    def hear(self, line):
+        """(whether it is an error, text), or None"""
+        if not line.startswith('{'):
+            if NOT_YET.search(line):
+                return self.not_yet(line, None)
+            found = MARK.search(line)
+            return (found[1] == 'error', line.rstrip()) if found and not OURS.match(line) else None
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return None
+        kind, task = event.get('kind'), event.get('taskID', event.get('id'))
+        if kind == 'taskStarted':
+            self.names[task], self.above[task] = event.get('executionDescription') or event.get('ruleInfo') or 'a step', event.get('parentID')
+            if str(event.get('ruleInfo')).endswith('/ld.lld -version_details'):  # asked of every linker, and lld refuses
+                self.telling(task)
+        elif kind == 'taskOutput':
+            self.outputs.setdefault(task, []).append(event.get('data', ''))
+        elif kind in ('error', 'warning'):
+            place = event.get('location') or {}
+            where = ':'.join(str(place[key]) for key in ('path', 'line', 'column') if place.get(key))
+            step, message = (event.get('locationContext') or {}).get('taskID'), event.get('message', '')
+            if ECHO.match(message):
+                return None
+            if NOT_YET.search(message):
+                return self.not_yet(message, step)
+            if kind == 'error':                 # a warning about a step does not say why it failed
+                self.telling(step)
+            # "The file doesn't exist." is all that some steps say; what they were about to do names the file.
+            name = '' if where or step not in self.names else self.name(step) + ': '
+            return kind == 'error', '%s%s: %s%s' % (where and where + ': ', kind, name, message.strip())
+        elif kind == 'taskComplete':
+            said = COLOURS.sub('', ECHO.sub('', ''.join(self.outputs.pop(task, []))))
+            if event.get('result') != 'failed' or task in self.told:
+                return None
+            if NOT_YET.search(said):
+                return self.not_yet(said, task)
+            if only_stopped(said) or not why(said):
+                self.silent.append(self.name(task))
+                return None
+            return True, 'error: %s failed:\n%s' % (self.name(task), '\n'.join('  ' + one for one in why(said)))
+        return None
+
+    def not_yet(self, said, step):
+        """The sentence of a tool that is missing here, and which step wanted it"""
+        self.telling(step)
+        self.missing = True
+        return True, 'error: ' + NOT_YET.search(said)[1] + (' (%s)' % self.name(step) if step in self.names else '')
+
+
+def run(command, log, env=None):
+    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each. Raises when it fails."""
+    listener, shown, errors, last = Listener(), set(), 0, []
+    child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True,
+                             errors='replace', start_new_session=True)
+    try:
+        with open(log, 'w') as kept:
+            for line in child.stdout:
+                kept.write(line)
+                last = last if line.startswith('{') or line.strip().isdigit() else [*last[-15:], line.rstrip()]  # not the engine's own records
+                said = listener.hear(line)
+                if said and said[1] not in shown:
+                    shown.add(said[1])
+                    errors += said[0]
+                    if errors <= 30:
+                        print(said[1], file=sys.stderr, flush=True)
+        code = child.wait()
+    except BaseException:
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        raise
+    if code:
+        if not errors:
+            print('\n'.join([*last, *('error: %s failed and did not say why' % one for one in listener.silent[:5])]), file=sys.stderr)
+        raise Fail('the build failed. %sAll it said: %s' % (ELSEWHERE + ' ' if listener.missing else '', log))

@@ -25,7 +25,8 @@
    "runtime/arm-keyboard-service",
    "runtime/indium-metal/census",
    "runtime/indium-metal/msl",
-   "runtime/ui-runtime-inputs"
+   "runtime/ui-runtime-inputs",
+   "buildkit"
   ],
   "flat": [
    "runtime/indium-metal/census",

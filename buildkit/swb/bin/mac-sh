@@ -1,0 +1,3 @@
+#!/bin/bash
+# /bin/sh of a Mac: bash that keeps to POSIX, whose echo understands \n. The sh of Ubuntu is another shell and stops at what many scripts of projects write.
+exec -a sh /bin/bash --posix -O xpg_echo "$@"

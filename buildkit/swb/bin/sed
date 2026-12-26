@@ -1,0 +1,8 @@
+#!/bin/bash
+# sed for the scripts of projects. On a Mac, `sed -i '' ...` edits a file in place without a copy; GNU sed takes the empty word for its script. It is left out.
+words=()
+while [ $# -gt 0 ]; do
+  case "$1" in -i|-I) words+=(-i); [ $# -lt 2 ] || [ -n "$2" ] || shift;; *) words+=("$1");; esac
+  shift
+done
+exec /usr/bin/sed "${words[@]}"

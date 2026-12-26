@@ -1,0 +1,379 @@
+swift-build: read Mach-O files on any host.
+The parser used the loader types of the Darwin module and was compiled on macOS only. MachOPortable.swift declares the same public file format in
+Swift, so the parser is the same code everywhere.
+
+diff --git a/Sources/SWBUtil/Architecture.swift b/Sources/SWBUtil/Architecture.swift
+index 9c7921b..386e30d 100644
+--- a/Sources/SWBUtil/Architecture.swift
++++ b/Sources/SWBUtil/Architecture.swift
+@@ -128,7 +128,19 @@ public struct Architecture: Sendable {
+         }
+         return nil
+         #else
+-        return nil
++        // Common slices only; the subtype's low byte selects the variant (capability bits masked off).
++        switch (cputype, cpusubtype & 0x00ff_ffff) {
++        case (CPU_TYPE_ARM64, 2): return "arm64e"
++        case (CPU_TYPE_ARM64, _): return "arm64"
++        case (CPU_TYPE_ARM64_32, _): return "arm64_32"
++        case (CPU_TYPE_X86_64, 8): return "x86_64h"
++        case (CPU_TYPE_X86_64, _): return "x86_64"
++        case (CPU_TYPE_X86, _): return "i386"
++        case (CPU_TYPE_ARM, 12): return "armv7k"
++        case (CPU_TYPE_ARM, 11): return "armv7s"
++        case (CPU_TYPE_ARM, 9): return "armv7"
++        default: return nil
++        }
+         #endif
+     }
+ }
+diff --git a/Sources/SWBUtil/MachO.swift b/Sources/SWBUtil/MachO.swift
+index f081e17..20bfc78 100644
+--- a/Sources/SWBUtil/MachO.swift
++++ b/Sources/SWBUtil/MachO.swift
+@@ -522,7 +522,7 @@ fileprivate func parseMachONullTerminatedString(_ ptr: UnsafeRawBufferPointer) t
+ extension UInt8: BinaryDataType{}
+ extension UInt32: BinaryDataType{}
+ 
+-#if canImport(Darwin)
++#if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+ 
+ extension fat_header: BinaryDataType{}
+ extension mach_header: BinaryDataType{}
+@@ -594,7 +594,7 @@ public protocol MachOFatHeader {
+     var structSize: Int { get }
+ }
+ 
+-#if canImport(Darwin)
++#if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+ 
+ extension fat_arch: MachOFatHeader {
+     public func offset(byteSwappedIfNeeded swap: Bool) -> UInt64 {
+@@ -644,7 +644,7 @@ public protocol MachOHeader {
+     var structSize: Int { get }
+ }
+ 
+-#if canImport(Darwin)
++#if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+ 
+ extension mach_header: MachOHeader {
+     /// Returns the size, in bytes, of the `mach_header` struct.
+@@ -687,7 +687,7 @@ public extension MachOSegmentLoadCommand {
+     }
+ }
+ 
+-#if canImport(Darwin)
++#if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+ 
+ extension segment_command: MachOSegmentLoadCommand {
+     public var vmaddr64: UInt64 { return UInt64(self.vmaddr) }
+@@ -737,7 +737,7 @@ extension MachOSection {
+     }
+ }
+ 
+-#if canImport(Darwin)
++#if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+ 
+ extension section: MachOSection {
+     public var addr64: UInt64 {
+@@ -901,7 +901,7 @@ public final class MachO {
+             init(reader: any BinaryReaderView) throws {
+                 let magic: UInt32 = try reader.peek()
+                 switch magic {
+-                #if canImport(Darwin)
++                #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+                 case MH_MAGIC, MH_CIGAM:
+                     self = try .mach_header(reader.peek())
+ 
+@@ -925,7 +925,7 @@ public final class MachO {
+                 }
+             }
+ 
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             case mach_header(mach_header)
+             case mach_header_64(mach_header_64)
+             #endif
+@@ -933,7 +933,7 @@ public final class MachO {
+ 
+ 
+         var headers: [(Slice, any MachOHeader)] {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             switch self.header {
+             case .mach_header(let x): return [(self, x)]
+             case .mach_header_64(let x): return [(self, x)]
+@@ -947,7 +947,7 @@ public final class MachO {
+         public var arch: String {
+             precondition(headers.count <= 1, "invalid to call arch when there are multiple headers")
+ 
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             if let (_, header) = headers.only {
+                 if let name = Architecture.stringValue(cputype: header.cputype, cpusubtype: header.cpusubtype) {
+                     return name
+@@ -968,7 +968,7 @@ public final class MachO {
+ 
+         /// Return the names and linkage types of all linked libraries.
+         public func linkedLibraries() throws -> [(pathStr: String, linkageType: LinkageType)] {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             return try loadCommands().compactMap { lc throws -> (String, LinkageType)? in
+                 let cmd: dylib_command
+                 let linkageType: LinkageType
+@@ -1021,7 +1021,7 @@ public final class MachO {
+         }
+ 
+         public func installName() throws -> String? {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             let installNames = try loadCommands().compactMap { (lc: LoadCommand) throws -> String? in
+                 switch lc.value {
+                 case let .idDylib(cmd):
+@@ -1054,7 +1054,7 @@ public final class MachO {
+         // A simple fix is to create FileTypes 'object' and other valid, and check when providing slice linkage information.
+         public var linkFileType: WrappedFileType {
+             switch (header) {
+-#if canImport(Darwin)
++#if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             case .mach_header(let header):
+                 return .macho(FileType(rawValue: header.filetype))
+             case .mach_header_64(let header):
+@@ -1064,7 +1064,7 @@ public final class MachO {
+         }
+ 
+         public func uuid() throws -> UUID? {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             let uuids = try loadCommands().compactMap { (lc: LoadCommand) throws -> UUID? in
+                 switch lc.value {
+                 case .uuid(let ulc): return UUID(uuid: ulc.uuid)
+@@ -1080,7 +1080,7 @@ public final class MachO {
+             #endif
+         }
+ 
+-        #if canImport(Darwin)
++        #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+         public struct LoadCommand {
+             let reader: BinaryReader
+             let swap: Bool
+@@ -1187,7 +1187,7 @@ public final class MachO {
+         #endif
+ 
+         public func rpaths() throws -> [String] {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             return try self.loadCommands().compactMap({ (lc: LoadCommand) -> String? in
+                 guard case let .rpath(rpath) = lc.value else {
+                     return nil
+@@ -1211,7 +1211,7 @@ public final class MachO {
+             #endif
+         }
+ 
+-        #if canImport(Darwin)
++        #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+         public struct Segment {
+             let loadCommand: LoadCommand
+             let value: ConcreteValue
+@@ -1284,7 +1284,7 @@ public final class MachO {
+         #endif
+ 
+         public func buildVersions() throws -> [BuildVersion] {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             return try loadCommands().compactMap { loadCommand in
+                 switch loadCommand.value {
+                 case .build_version(let cmd):
+@@ -1319,7 +1319,7 @@ public final class MachO {
+         }
+ 
+         public func containsAtomInfo() throws -> Bool {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             return try loadCommands().contains(where: { loadCommand in
+                 switch loadCommand.value {
+                 case .atom_info(_):
+@@ -1333,7 +1333,7 @@ public final class MachO {
+             #endif
+         }
+ 
+-        #if canImport(Darwin)
++        #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+         private func sectionsMatching(_ segmentSectionNames: [(segmentName: String, sectionName: String)]) throws -> [(Bool, MachO.Slice.Segment.Section)] {
+             let isObject = self.headers.allSatisfy { (slice, header) in return header.filetype == MH_OBJECT }
+             return try self.segments().filter { (segment: Segment) throws -> Bool in
+@@ -1354,7 +1354,7 @@ public final class MachO {
+         #endif
+ 
+         public func swiftABIVersion() throws -> SwiftABIVersion? {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             // The Swift ABI version is in the ObjC image info section, which might be in either the __DATA, __DATA_CONST, or the __OBJC segment.
+             let segmentSectionNames = [
+                 ("__DATA", "__objc_imageinfo"),
+@@ -1390,7 +1390,7 @@ public final class MachO {
+         }
+ 
+         public func simulatedEntitlements() throws -> PropertyListItem? {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             let sections = try sectionsMatching([("__TEXT", "__entitlements")])
+ 
+             // We expect a single section, otherwise we bail
+@@ -1409,7 +1409,7 @@ public final class MachO {
+         }
+ 
+         public func simulatedDEREntitlements() throws -> [UInt8]? {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             let sections = try sectionsMatching([("__TEXT", "__ents_der")])
+ 
+             // We expect a single section, otherwise we bail
+@@ -1428,7 +1428,7 @@ public final class MachO {
+         }
+ 
+         public func remarks() throws -> Data? {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             let sections = try sectionsMatching([("__LLVM", "__remarks")])
+ 
+             // We expect a single section, otherwise we bail
+@@ -1454,7 +1454,7 @@ extension MachO: Sendable { }
+ @available(*, unavailable)
+ extension MachO.Slice: Sendable { }
+ 
+-#if canImport(Darwin)
++#if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+ @available(*, unavailable)
+ extension MachO.Slice.LoadCommand: Sendable { }
+ 
+@@ -1630,7 +1630,7 @@ extension ar_hdr {
+ 
+ extension Array where Element == any MachOFatHeader {
+     init(reader: BinaryReader) throws {
+-        #if canImport(Darwin)
++        #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+         let fh: fat_header = try reader.read()
+         let swap = shouldSwap(magic: fh.magic)
+         let nfat_arch = fh.nfat_arch.byteSwappedIfNeeded(swap)
+@@ -1675,7 +1675,7 @@ extension MachO.Slice {
+     /// Returns `true` if this slice contains a `__swift5_entry` text section.
+     public var containsSwift5EntrySection: Bool {
+         get throws {
+-            #if canImport(Darwin)
++            #if true // was canImport(Darwin); MachOPortable.swift supplies the loader types elsewhere
+             for segment in try segments() {
+                 for section in try segment.sections() {
+                     let segname = try section.section.segname()
+diff --git a/Sources/SWBUtil/MachOPortable.swift b/Sources/SWBUtil/MachOPortable.swift
+new file mode 100644
+index 0000000..5b4ec93
+--- /dev/null
++++ b/Sources/SWBUtil/MachOPortable.swift
+@@ -0,0 +1,106 @@
++//===----------------------------------------------------------------------===//
++//
++// Mach-O loader types for hosts without <mach-o/loader.h> (Linux, Windows, ...).
++//
++// These mirror the on-disk layout of the public Mach-O file format so that MachO.swift can
++// parse Mach-O files on any host. Field names and types follow what Swift imports from the
++// Darwin MachO module, so the parsing code is shared verbatim.
++//
++//===----------------------------------------------------------------------===//
++
++#if !canImport(Darwin)
++
++@inline(__always) func _machOZeroed<T>(_: T.Type) -> T {
++    // Same as the zero-initializer Swift gives imported C structs.
++    let p = UnsafeMutableRawPointer.allocate(byteCount: MemoryLayout<T>.size, alignment: MemoryLayout<T>.alignment)
++    defer { p.deallocate() }
++    p.initializeMemory(as: UInt8.self, repeating: 0, count: MemoryLayout<T>.size)
++    return p.load(as: T.self)
++}
++
++public typealias CChar16Tuple = (CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar)
++
++public let CPU_ARCH_ABI64: Int32 = 0x0100_0000
++public let CPU_TYPE_X86: Int32 = 7
++public let CPU_TYPE_I386: Int32 = CPU_TYPE_X86
++public let CPU_TYPE_X86_64: Int32 = CPU_TYPE_X86 | CPU_ARCH_ABI64
++public let CPU_TYPE_ARM: Int32 = 12
++public let CPU_TYPE_ARM64: Int32 = CPU_TYPE_ARM | CPU_ARCH_ABI64
++public let CPU_TYPE_ARM64_32: Int32 = CPU_TYPE_ARM | 0x0200_0000
++
++public let LC_REQ_DYLD: UInt32 = 0x8000_0000
++public let LC_SEGMENT: Int32 = 0x1
++public let LC_LOAD_DYLIB: Int32 = 0xc
++public let LC_ID_DYLIB: Int32 = 0xd
++public let LC_SEGMENT_64: Int32 = 0x19
++public let LC_UUID: Int32 = 0x1b
++public let LC_LAZY_LOAD_DYLIB: Int32 = 0x20
++public let LC_VERSION_MIN_MACOSX: Int32 = 0x24
++public let LC_VERSION_MIN_IPHONEOS: Int32 = 0x25
++public let LC_VERSION_MIN_TVOS: Int32 = 0x2f
++public let LC_VERSION_MIN_WATCHOS: Int32 = 0x30
++public let LC_BUILD_VERSION: Int32 = 0x32
++public let LC_LOAD_WEAK_DYLIB: UInt32 = 0x18 | LC_REQ_DYLD
++public let LC_RPATH: UInt32 = 0x1c | LC_REQ_DYLD
++public let LC_REEXPORT_DYLIB: UInt32 = 0x1f | LC_REQ_DYLD
++public let LC_LOAD_UPWARD_DYLIB: UInt32 = 0x23 | LC_REQ_DYLD
++
++public struct fat_header: Sendable { public init() { self = _machOZeroed(fat_header.self) }; public var magic: UInt32; public var nfat_arch: UInt32 }
++public struct fat_arch: Sendable { public init() { self = _machOZeroed(fat_arch.self) };
++    public var cputype: cpu_type_t; public var cpusubtype: cpu_subtype_t
++    public var offset: UInt32; public var size: UInt32; public var align: UInt32
++}
++public struct fat_arch_64: Sendable { public init() { self = _machOZeroed(fat_arch_64.self) };
++    public var cputype: cpu_type_t; public var cpusubtype: cpu_subtype_t
++    public var offset: UInt64; public var size: UInt64; public var align: UInt32; public var reserved: UInt32
++}
++public struct mach_header: Sendable { public init() { self = _machOZeroed(mach_header.self) };
++    public var magic: UInt32; public var cputype: cpu_type_t; public var cpusubtype: cpu_subtype_t
++    public var filetype: UInt32; public var ncmds: UInt32; public var sizeofcmds: UInt32; public var flags: UInt32
++}
++public struct mach_header_64: Sendable { public init() { self = _machOZeroed(mach_header_64.self) };
++    public var magic: UInt32; public var cputype: cpu_type_t; public var cpusubtype: cpu_subtype_t
++    public var filetype: UInt32; public var ncmds: UInt32; public var sizeofcmds: UInt32; public var flags: UInt32
++    public var reserved: UInt32
++}
++public struct load_command: Sendable { public init() { self = _machOZeroed(load_command.self) }; public var cmd: UInt32; public var cmdsize: UInt32 }
++public struct lc_str: Sendable { public init() { self = _machOZeroed(lc_str.self) }; public var offset: UInt32 }
++public struct dylib: Sendable { public init() { self = _machOZeroed(dylib.self) };
++    public var name: lc_str; public var timestamp: UInt32
++    public var current_version: UInt32; public var compatibility_version: UInt32
++}
++public struct dylib_command: Sendable { public init() { self = _machOZeroed(dylib_command.self) }; public var cmd: UInt32; public var cmdsize: UInt32; public var dylib: dylib }
++public struct uuid_command: Sendable { public init() { self = _machOZeroed(uuid_command.self) };
++    public var cmd: UInt32; public var cmdsize: UInt32
++    public var uuid: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
++}
++public struct segment_command: Sendable { public init() { self = _machOZeroed(segment_command.self) };
++    public var cmd: UInt32; public var cmdsize: UInt32; public var segname: CChar16Tuple
++    public var vmaddr: UInt32; public var vmsize: UInt32; public var fileoff: UInt32; public var filesize: UInt32
++    public var maxprot: vm_prot_t; public var initprot: vm_prot_t; public var nsects: UInt32; public var flags: UInt32
++}
++public struct segment_command_64: Sendable { public init() { self = _machOZeroed(segment_command_64.self) };
++    public var cmd: UInt32; public var cmdsize: UInt32; public var segname: CChar16Tuple
++    public var vmaddr: UInt64; public var vmsize: UInt64; public var fileoff: UInt64; public var filesize: UInt64
++    public var maxprot: vm_prot_t; public var initprot: vm_prot_t; public var nsects: UInt32; public var flags: UInt32
++}
++public struct section: Sendable { public init() { self = _machOZeroed(section.self) };
++    public var sectname: CChar16Tuple; public var segname: CChar16Tuple
++    public var addr: UInt32; public var size: UInt32; public var offset: UInt32; public var align: UInt32
++    public var reloff: UInt32; public var nreloc: UInt32; public var flags: UInt32
++    public var reserved1: UInt32; public var reserved2: UInt32
++}
++public struct section_64: Sendable { public init() { self = _machOZeroed(section_64.self) };
++    public var sectname: CChar16Tuple; public var segname: CChar16Tuple
++    public var addr: UInt64; public var size: UInt64; public var offset: UInt32; public var align: UInt32
++    public var reloff: UInt32; public var nreloc: UInt32; public var flags: UInt32
++    public var reserved1: UInt32; public var reserved2: UInt32; public var reserved3: UInt32
++}
++public struct build_version_command: Sendable { public init() { self = _machOZeroed(build_version_command.self) };
++    public var cmd: UInt32; public var cmdsize: UInt32; public var platform: UInt32
++    public var minos: UInt32; public var sdk: UInt32; public var ntools: UInt32
++}
++public struct version_min_command: Sendable { public init() { self = _machOZeroed(version_min_command.self) }; public var cmd: UInt32; public var cmdsize: UInt32; public var version: UInt32; public var sdk: UInt32 }
++public struct rpath_command: Sendable { public init() { self = _machOZeroed(rpath_command.self) }; public var cmd: UInt32; public var cmdsize: UInt32; public var path: lc_str }
++
++#endif
