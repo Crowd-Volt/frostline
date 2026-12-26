@@ -220,6 +220,8 @@ func hostReadHelper(file, function string) bool {
 		"internal/keyfile/keyfile.go:create",                             // host: a core key in the core's own control directory, O_EXCL|O_NOFOLLOW, 0600
 		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only
+		"internal/lastwords/lastwords.go:Keep",                           // host: the core's own control directory, a temp file (O_EXCL, 0600) put in place by a rename
+		"internal/lastwords/lastwords.go:read",                           // host: the same file, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store
 		"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage",     // ruling 36 open: walks app data the guest writes, in the core (to move into the device)

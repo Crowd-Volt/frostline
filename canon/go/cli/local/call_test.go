@@ -105,7 +105,7 @@ func TestAnotherVersionSaysTheWayOn(t *testing.T) {
 		go func() { done <- refuseCall(listener, wire.CodeUsage, message) }()
 		var stderr bytes.Buffer
 		call := &wire.Call{V: wire.Version, ID: "test", Verb: "up", Cwd: "/", Args: json.RawMessage("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman}
-		reply, err := (local.Client{Socket: socket}).Call(t.Context(), call, nil, local.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil)
+		reply, err := (&local.Client{Socket: socket}).Call(t.Context(), call, nil, local.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil)
 		if serverErr := <-done; serverErr != nil || err != nil || reply.Code != 2 {
 			t.Fatalf("%+v %v %v", reply, err, serverErr)
 		}
@@ -132,7 +132,7 @@ func TestAnotherVersionOnlyForUsage(t *testing.T) {
 	go func() { done <- refuseCall(listener, wire.CodeDeviceFailure, message) }()
 	var stderr bytes.Buffer
 	call := &wire.Call{V: wire.Version, ID: "test", Verb: "up", Cwd: "/", Args: json.RawMessage("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman}
-	if _, err = (local.Client{Socket: socket}).Call(t.Context(), call, nil, local.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil); err != nil {
+	if _, err = (&local.Client{Socket: socket}).Call(t.Context(), call, nil, local.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if serverErr := <-done; serverErr != nil || stderr.String() != "frostline: "+message+"\n" {
@@ -368,7 +368,7 @@ func TestACallDoesNotReachTheCoreThatIsStopped(t *testing.T) {
 		done <- answerOnce(next)
 	}()
 	time.AfterFunc(700*time.Millisecond, func() { _ = old.Close() })
-	reply, err := local.Client{Socket: socket, Switch: lock}.Call(ctx, tapCall(), nil, local.Streams{Stderr: io.Discard}, nil, nil)
+	reply, err := (&local.Client{Socket: socket, Switch: lock}).Call(ctx, tapCall(), nil, local.Streams{Stderr: io.Discard}, nil, nil)
 	if serverErr := <-done; serverErr != nil {
 		t.Fatal(serverErr)
 	}
@@ -678,7 +678,7 @@ func TestACallThatFailsUnderAnUpdateSaysSo(t *testing.T) {
 				})
 			}()
 			var stderr bytes.Buffer
-			reply, err := local.Client{Socket: socket, Switch: lock, Account: c.account}.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
+			reply, err := (&local.Client{Socket: socket, Switch: lock, Account: c.account}).Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
 			if serverErr := <-served; serverErr != nil {
 				t.Fatal(serverErr)
 			}
