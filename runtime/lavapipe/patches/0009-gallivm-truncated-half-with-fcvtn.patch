@@ -1,0 +1,39 @@
+gallivm: a float becomes the half towards zero with NEON
+
+lp_build_float_to_half cuts off what does not fit, for 16-bit colours and for what a shader reads out of a 16-bit texture.
+The general way takes the number apart. FCVTN and one step back where it went away from zero give the same half for each of
+the 2^32 floats, but that a NaN keeps more of its bits.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_conv.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_conv.c
+@@ -201,6 +201,30 @@ lp_build_float_to_half(struct gallivm_state *gallivm,
+       result = LLVMBuildBitCast(builder, result, lp_build_vec_type(gallivm, lp_type_float_vec(16, 16 * length)), "");
+    }
+ 
++   else if (DETECT_ARCH_AARCH64) {
++      /*
++       * FCVTN rounds to the nearest number. Where that is farther from zero
++       * than the source, the number before it is the truncated one: the bits
++       * of a half-float count up with its magnitude, from the denorms to the
++       * largest number and on to infinity.
++       */
++      struct lp_type f32_type = lp_type_float_vec(32, 32 * length);
++      LLVMTypeRef half_vec_type =
++         lp_build_vec_type(gallivm, lp_type_float_vec(16, 16 * length));
++      LLVMTypeRef i16_vec_type = lp_build_vec_type(gallivm, i16_type);
++      struct lp_build_context f32_bld;
++      lp_build_context_init(&f32_bld, gallivm, f32_type);
++
++      LLVMValueRef nearest = LLVMBuildFPTrunc(builder, src, half_vec_type, "");
++      LLVMValueRef back = LLVMBuildFPExt(builder, nearest, f32_vec_type, "");
++      LLVMValueRef away = LLVMBuildFCmp(builder, LLVMRealOGT,
++                                        lp_build_abs(&f32_bld, back),
++                                        lp_build_abs(&f32_bld, src), "");
++      result = LLVMBuildAdd(builder,
++                            LLVMBuildBitCast(builder, nearest, i16_vec_type, ""),
++                            LLVMBuildSExt(builder, away, i16_vec_type, ""), "");
++   }
++
+    else {
+       result = lp_build_float_to_smallfloat(gallivm, i32_type, src, 10, 5, 0, true);
+       /* Convert int32 vector to int16 vector by trunc (might generate bad code) */

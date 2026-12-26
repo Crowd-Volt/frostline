@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
@@ -530,6 +531,14 @@ class TheLavapipeRoute(unittest.TestCase):
                 "0001-lavapipe-surface-extensions-with-headless-wsi.patch",
                 "0002-gallivm-no-load-through-an-address-nobody-has.patch",
                 "0003-llvmpipe-shaders-store-srgb-images.patch",
+                "0004-gallivm-pack-colours-with-neon.patch",
+                "0005-llvmpipe-resolve-copies-equal-samples.patch",
+                "0006-llvmpipe-no-depth-read-for-a-test-that-always-passes.patch",
+                "0007-gallivm-nearest-half-with-fcvtn.patch",
+                "0008-llvmpipe-triangle-masks-with-neon.patch",
+                "0009-gallivm-truncated-half-with-fcvtn.patch",
+                "0010-gallivm-exp2-of-halves-in-vectors.patch",
+                "0011-llvmpipe-colours-converted-once-for-all-samples.patch",
             ],
         )
         body = patches[0][1].decode()
@@ -596,9 +605,43 @@ class TheLavapipeRoute(unittest.TestCase):
         }:
             self.assertIn(f'"{word}"', program)
 
+    def test_the_patches_for_speed_name_their_proof_and_the_program_has_every_case(
+        self,
+    ) -> None:
+        body = BO.series_patches(REPO / BO.lavapipe_lock()["patches"])[3][1].decode()
+        self.assertIn(BO.COLOUR_TEST, body)
+        here = REPO / BO.COLOUR_TEST
+        program = (here / "colour_values_test.c").read_text()
+        self.assertEqual(
+            sorted(re.findall(r'^#include "(\S+)\.h"', program, re.M)),
+            sorted(made for made, _, _ in BO.COLOUR_SHADERS),
+        )
+        self.assertEqual(
+            {source for _, source, _ in BO.COLOUR_SHADERS},
+            {p.name for p in here.iterdir() if p.suffix != ".c"},
+        )
+        names = re.findall(
+            r'^\t(?:packed|blended|resolved|summed|say)\("([^"]+)"', program, re.M
+        )
+        # in the order in which they are printed: half_floats() stands above main() and runs last
+        self.assertEqual(names[2:] + names[:2], BO.COLOUR_CASES)
+        self.assertEqual(len(BO.COLOUR_CASES), 29)
+
     def test_a_driver_that_stores_srgb_wrong_is_refused(self) -> None:
+        self.a_wrong_driver_is_refused(
+            BO.prove_srgb, BO.SRGB_CASES, "does not store sRGB images"
+        )
+
+    def test_a_driver_that_gives_other_colours_is_refused(self) -> None:
+        self.a_wrong_driver_is_refused(
+            BO.prove_colours, BO.COLOUR_CASES, "gives other colours"
+        )
+
+    def a_wrong_driver_is_refused(
+        self, prover: Callable[..., list[str]], cases: list[str], fault: str
+    ) -> None:
         w, tc_bin = self.top / "w", self.top / "bin"
-        right = "\n".join(f"{case}: right" for case in BO.SRGB_CASES)
+        right = "\n".join(f"{case}: right" for case in cases)
 
         def prove(program: str) -> list[str]:
             (self.top / "logs").mkdir(exist_ok=True)
@@ -613,9 +656,7 @@ class TheLavapipeRoute(unittest.TestCase):
                 )
                 path.chmod(0o755)
             (self.top / "program").chmod(0o755)
-            return BO.prove_srgb(
-                self.top, w, tc_bin, Path("/d.so"), {"PATH": "/usr/bin:/bin"}
-            )
+            return prover(self.top, w, tc_bin, Path("/d.so"), {"PATH": "/usr/bin:/bin"})
 
         self.assertEqual(prove(f"echo '{right}'"), right.splitlines())
         for wrong in (
@@ -625,7 +666,7 @@ class TheLavapipeRoute(unittest.TestCase):
             f"echo '{right}' | sed '3s/right/wrong, 128 for 188/'",
             "kill -SEGV $$",
         ):
-            with self.assertRaisesRegex(BO.Refused, "does not store sRGB images"):
+            with self.assertRaisesRegex(BO.Refused, fault):
                 prove(wrong)
         with (
             mock.patch.object(BO, "DRIVER_SECONDS", 0.5),
@@ -730,8 +771,10 @@ class TheLavapipeRoute(unittest.TestCase):
             "search_path_tags(",
             "drawn = prove_driver(work, w, tc_bin, out, env)",
             "stored = prove_srgb(work, w, tc_bin, out, env)",
+            "coloured = prove_colours(work, w, tc_bin, out, env)",
             '"drawn": drawn,',
             '"stored": stored,',
+            '"coloured": coloured,',
             'stage="built"',
             "return out, ",
         ]

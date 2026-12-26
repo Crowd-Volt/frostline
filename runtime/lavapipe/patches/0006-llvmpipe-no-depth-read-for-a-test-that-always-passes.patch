@@ -1,0 +1,64 @@
+llvmpipe: a depth or stencil test without effect reads nothing
+
+An application often leaves the tests on with "always" and "keep". The driver then read depth and stencil of each sample,
+tested them and wrote the same values back. With 4 samples that is more memory than the colours.
+
+What has no effect is now taken out of the key of the shader's variant, so it also shares a variant with the draw that has
+no test. A shader that reads the depth buffer itself is left as it is: it needs the format in the key.
+
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -4414,6 +4414,43 @@ force_dst_alpha_one(enum pipe_blendfactor factor, bool clamped_zero)
+ }
+ 
+ 
++/**
++ * Take out of the key what has no effect: a stencil test that always passes
++ * and keeps the value, and a depth test that always passes and does not write.
++ * Without this the shader reads the depth/stencil buffer for nothing, and
++ * writes the values back that it has read.
++ */
++static void
++simplify_depth_stencil(struct lp_fragment_shader_variant_key *key)
++{
++   bool stencil_tests = false;
++
++   for (unsigned i = 0; i < ARRAY_SIZE(key->stencil); i++) {
++      struct pipe_stencil_state *stencil = &key->stencil[i];
++      if (!stencil->enabled)
++         continue;
++
++      const bool always = stencil->func == PIPE_FUNC_ALWAYS;
++      if (stencil->zpass_op == PIPE_STENCIL_OP_KEEP &&
++          stencil->zfail_op == PIPE_STENCIL_OP_KEEP &&
++          (always || stencil->fail_op == PIPE_STENCIL_OP_KEEP))
++         stencil->writemask = 0;
++
++      if (!always || stencil->writemask)
++         stencil_tests = true;
++   }
++   if (!stencil_tests)
++      memset(&key->stencil, 0, sizeof key->stencil);
++
++   if (key->depth.enabled && !key->depth.writemask &&
++       key->depth.func == PIPE_FUNC_ALWAYS)
++      memset(&key->depth, 0, sizeof key->depth);
++
++   if (!key->depth.enabled && !key->stencil[0].enabled)
++      key->zsbuf_format = PIPE_FORMAT_NONE;
++}
++
++
+ /**
+  * We need to generate several variants of the fragment pipeline to match
+  * all the combinations of the contributing state atoms.
+@@ -4450,6 +4487,9 @@ make_variant_key(struct llvmpipe_context *lp,
+          memcpy(&key->stencil, &lp->depth_stencil->stencil,
+                 sizeof key->stencil);
+       }
++      /* A shader that reads the buffer itself needs its format. */
++      if (!nir->info.fs.uses_fbfetch_output)
++         simplify_depth_stencil(key);
+       if (llvmpipe_resource_is_1d(lp->framebuffer.zsbuf.texture)) {
+          key->resource_1d = true;
+       }
