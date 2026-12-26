@@ -2,6 +2,7 @@
 # A stand-in for the frostline CLI, so bench.sh's output can be tested without a box. It answers the verbs the bench
 # uses with replies shaped like a real kit's. FAKE_FAIL_ABOVE=N makes flows fail once more than N devices are up;
 # FAKE_UP_FAIL=NAME makes the up of device NAME fail; FAKE_UP_DELAY=S makes each up take S seconds before the device is up;
+# FAKE_FIRST_FRAME=S is what each up says of its own launch (default: 6 s and more);
 # FAKE_UP_FULL=NAME makes the up of device NAME refused as a full box (the kit admits FAKE_FULL_AT devices, default 2);
 # FAKE_UP_FULL_MEM=NAME refuses it as a full box short of memory; FAKE_BG_BUSY=1 makes `wait --for background-idle` time
 # out on a load-order pass that never ends, FAKE_BG_BUSY_FROM=K from the K-th wait on.
@@ -49,7 +50,7 @@ case "$1 ${2:-}" in
     : >"$state/up/$dev"
     proc
     n=$(live)
-    ff=$(awk -v n="$n" 'BEGIN {srand(); printf "%.2f", 6 + n * 0.4 + rand()}')
+    ff=${FAKE_FIRST_FRAME:-$(awk -v n="$n" 'BEGIN {srand(); printf "%.2f", 6 + n * 0.4 + rand()}')}
     echo "{\"cmd\":\"up\",\"ok\":true,\"state\":\"ready\",\"device\":\"$dev\",\"up_s\":${ff%.*},\"ms\":${ff}0,\"boot\":{\"first_frame\":$ff,\"t0\":\"frostline up\"},\"phases\":{\"cache_admitted\":true}}" ;;
   down\ *) rm -f "$state/up/$dev"; proc; echo "{\"cmd\":\"down\",\"ok\":true,\"device\":\"$dev\"}" ;;
   "wait --for")

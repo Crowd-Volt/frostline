@@ -25,7 +25,8 @@ func deref(s *string) string {
 
 func flag(b *bool) bool { return b != nil && *b }
 
-// quote is json.dumps of a string: ASCII only, as the Python CLI writes the labels in its sentences.
+// quote is json.dumps of a string: ASCII only, as the Python CLI writes the labels in its sentences. Never for a word of a command:
+// that is observe.ShellQuote.
 func quote(s string) string {
 	var out bytes.Buffer
 	observe.WritePyString(&out, s)
@@ -284,7 +285,7 @@ func (w *waiter) alertExtra(ctx context.Context, nodes []observe.Node, deadline 
 	case len(alerts) != 0:
 		next = "frostline look   (read the alert)"
 		if buttons := alerts[len(alerts)-1].Buttons; len(buttons) != 0 {
-			next += ", then frostline tap " + quote(buttons[0]) + " to answer it"
+			next += ", then frostline tap " + observe.ShellQuote(buttons[0]) + " to answer it"
 		}
 		next += "; a longer wait cannot help while it is up"
 		return alerts, appeared, "an alert is on screen: " + observe.AlertLine(alerts), next
@@ -369,10 +370,10 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 
 // notNew is the failure of wait --new whose label is on the screen, when the screen before the last input was not read whole.
 func (w *waiter) notNew() *service.Failure {
-	label := quote(w.label) + containsFlag(w.contains)
+	asked := observe.ShellQuote(w.label) + containsFlag(w.contains)
 	return fail("expectation", fmt.Sprintf("cannot say that %s is new: of the screen before the last action, %s", observe.PyRepr(w.label), w.evidence.Unread)).
 		With("new_since", encode(w.evidence.Kind)).With("truncated", encode(true)).
-		With("next", encode(fmt.Sprintf("frostline wait %s   (it is on the screen now); frostline wait %s --new %s takes it for new", label, label, observe.AllowUnread)))
+		With("next", encode(fmt.Sprintf("frostline wait %s   (it is on the screen now); frostline wait %s --new %s takes it for new", asked, asked, observe.AllowUnread)))
 }
 
 // acceptedUnread is what an answer that a label is gone says when a part of the screen was not read and the caller accepted that.
@@ -415,11 +416,11 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 				suffix = "; " + cut.Unread() + suffix
 			}
 			if cut != nil && next == "" {
-				next = cut.GoneNext("frostline wait " + quote(w.label) + " --gone" + containsFlag(w.contains))
+				next = cut.GoneNext("frostline wait " + observe.ShellQuote(w.label) + " --gone" + containsFlag(w.contains))
 			}
 		}
 		if next == "" {
-			next = fmt.Sprintf("frostline wait %s --gone --timeout %d   (longer), or frostline look --out PATH to see why", quote(w.label), longer)
+			next = fmt.Sprintf("frostline wait %s --gone --timeout %d   (longer), or frostline look --out PATH to see why", observe.ShellQuote(w.label), longer)
 		}
 		out := fail("timeout", fmt.Sprintf("%s after %.1f s%s", what, timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		copyFields(out, more)
@@ -436,7 +437,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 		near, hintNext = observe.LabelHints(nodes, w.label, w.contains)
 	}
 	if next == "" && cut != nil {
-		next = cut.SearchNext(quote(w.label))
+		next = cut.SearchNext(observe.ShellQuote(w.label))
 	}
 	if next == "" {
 		next = hintNext
@@ -444,7 +445,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, 
 	if next == "" {
 		next = "frostline look"
 		if w.evidence == nil {
-			next = fmt.Sprintf("frostline wait %s --contains --timeout %d, or tap --text %s (OCR) if it is drawn but not in the tree", quote(w.label), longer, quote(w.label))
+			next = fmt.Sprintf("frostline wait %s --contains --timeout %d, or tap --text %s (OCR) if it is drawn but not in the tree", observe.ShellQuote(w.label), longer, observe.ShellQuote(w.label))
 		}
 	}
 	didYouMean := ""
@@ -496,7 +497,7 @@ func (w *waiter) stallReply(stall *stalled, line, next string) (string, string) 
 	}
 	switch stall.read.State {
 	case "queued", "walking":
-		next = fmt.Sprintf("frostline wait %s%s --timeout %d   (longer: %s); %s", quote(w.label), flags, int(math.Max(2*w.timeout, 10)), why, relaunchAdvice)
+		next = fmt.Sprintf("frostline wait %s%s --timeout %d   (longer: %s); %s", observe.ShellQuote(w.label), flags, int(math.Max(2*w.timeout, 10)), why, relaunchAdvice)
 	case "blocked":
 		next = "frostline relaunch (restarts the app, keeps its data); the app's main thread has not started two reads in a row"
 	}

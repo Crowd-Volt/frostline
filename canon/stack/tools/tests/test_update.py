@@ -8,6 +8,7 @@ FROSTLINE_HOME/STATE so the update helpers run without the iOS runtime or a live
 """
 
 from _scratch import scratch_dir
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -352,6 +353,39 @@ class DeviceUpRefusal(unittest.TestCase):
             FU.current_piece = orig
 
 
+class KilledCopies(unittest.TestCase):
+    def test_only_a_killed_updates_copy_goes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            made = {}
+            for name in (
+                "killed01",
+                "young001",
+                "running1",
+                "linked01",
+                "too-long-a-name",
+            ):
+                made[name] = Path(folder, "frostline-update-" + name)
+                if name == "linked01":
+                    Path(folder, "elsewhere").mkdir()
+                    made[name].symlink_to(Path(folder, "elsewhere"))
+                else:
+                    made[name].mkdir()
+                    (made[name] / "kit.tar").write_bytes(b"x")
+                if name != "young001":
+                    os.utime(made[name], (1, 1))
+            running = os.open(made["running1"], os.O_RDONLY)
+            self.addCleanup(os.close, running)
+            fcntl.flock(running, fcntl.LOCK_SH)
+            with unittest.mock.patch.object(FU.os, "geteuid", lambda: os.getuid() + 1):
+                FU.killed_copies_go(folder)
+            self.assertTrue(made["killed01"].is_dir())  # another account's
+            FU.killed_copies_go(folder)
+            left = [name for name, path in made.items() if path.exists()]
+            self.assertEqual(
+                left, ["young001", "running1", "linked01", "too-long-a-name"]
+            )
+
+
 class AtomicSwitch(unittest.TestCase):
     def test_first_switch_points_prev_at_the_old_home(self):
         kit, _ = make_kit("4.30")
@@ -663,6 +697,79 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         )
         # root's own copy of the kit archive is what installs
         self.assertTrue(self.handed[1][4].endswith("/kit.tar"))
+
+    def test_a_rollback_after_an_install_that_was_cut_off(self) -> None:
+        """MEASURED 12-23: an update was killed before the link moved, and --rollback went to the kit before the active one. A rollback that
+        was cut after its switch went the other way the second time."""
+        self.answer(0)
+        kits = Path(str(self.home) + "-kits")
+        active = os.path.basename(os.path.realpath(self.home))
+        before = os.path.basename(os.path.realpath(kits / "prev"))
+        gone, at_work = kits.parent / "gone", kits.parent / "at-work"
+        at_work.mkdir()
+        for start, to, by, runs, goes, words in (
+            # an update from the active kit that never switched: the active kit stays
+            (active, "other", "other", gone, active, "before it switched"),
+            # an update that switched: back to the kit it began with, as ever
+            (before, active, active, gone, before, ""),
+            # a rollback that switched already: the second one finishes it
+            (before, active, before, gone, active, "finished it"),
+            # a rollback that never switched
+            (active, before, active, gone, before, ""),
+            # the same kit once more
+            (active, active, active, gone, before, ""),
+            # an installer is at work: it refuses by its own lock
+            (active, "other", "other", at_work, before, ""),
+            # another kit is active since then
+            ("other", "another", "another", gone, before, ""),
+            # a rollback to a kit that is no longer here
+            (active, "vanished", active, gone, before, ""),
+            # nothing was cut off
+            (None, "", "", gone, before, ""),
+        ):
+            (kits / FU.UNFINISHED).unlink(missing_ok=True)
+            if start:
+                mark = {"from": start, "to": to, "by": by, "runs": str(runs)}
+                (kits / FU.UNFINISHED).write_text(json.dumps(mark))
+            self.handed.clear()
+            out = self.update(rollback=True)
+            handed = self.handed[0]
+            case = (start, to, by, str(runs))
+            self.assertEqual(
+                handed[handed.index("--kit") + 1], str(kits.resolve() / goes), case
+            )
+            self.assertIn(words, str(out["note"]), case)
+            self.assertEqual("broke off" in str(out["note"]), bool(words), case)
+            self.assertEqual("broke off" in FU.words(out)[0], bool(words), case)
+        # a mark that does not read says nothing
+        for body in ("", "{", "[]", json.dumps({"from": active, "to": "other"})):
+            (kits / FU.UNFINISHED).write_text(body)
+            self.handed.clear()
+            self.assertIsNone(self.update(rollback=True)["note"], body)
+            handed = self.handed[0]
+            self.assertIn(str(kits.resolve() / before), handed, body)
+
+    def test_an_update_tidies_first_and_holds_the_folder_of_its_own_copy(self) -> None:
+        """the next update removes what a killed one left, and tells one that runs from it by that hold"""
+        self.answer(0)
+        fetch, went = FU.fetch_tarball, []
+
+        def fetched(src: str, sha256: str | None, work: Path) -> tuple[Path, str]:
+            went.append("fetch")
+            fd = os.open(work, os.O_RDONLY)
+            self.addCleanup(os.close, fd)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fetch(src, sha256, work)
+
+        with (
+            unittest.mock.patch.object(
+                FU, "killed_copies_go", lambda: went.append("tidy")
+            ),
+            unittest.mock.patch.object(FU, "fetch_tarball", fetched),
+        ):
+            self.update(src=self.guardless_target())
+        self.assertEqual(went, ["tidy", "fetch"])
 
     def test_an_active_kit_older_than_the_check_falls_back_to_ending_free_standbys(
         self,

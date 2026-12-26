@@ -68,7 +68,7 @@ func forwardHint(what, device string) string {
 	if device == "" {
 		device = "NAME"
 	}
-	return fmt.Sprintf("%s (run it from a laptop or any Linux machine that holds the target; log in there once: %s): frostline --device %s net forward 8081",
+	return fmt.Sprintf("%s (run it on the machine that holds the target: this box, or a laptop or another Linux machine that is logged in once: %s): frostline --device %s net forward 8081",
 		what, forwardInstall, device)
 }
 

@@ -467,6 +467,13 @@ func TestPreparedNamesFitTheDeviceNameLimit(t *testing.T) {
 	}
 }
 
+func TestAPreparedDeviceOfAnotherLocalhostIsNotTheSameLaunch(t *testing.T) {
+	own, machine := launchKey{variant: "lean+ownlocalhost"}, launchKey{variant: "lean"}
+	if own.same(&machine) || machine.same(&own) {
+		t.Error("a flow's launchApp takes a prepared device with another localhost")
+	}
+}
+
 // A launch's key leaves aside what sets nothing (false, 0, "", [] and {}), the app's name and the minutes.
 func TestTheLaunchKeyComparesOnlyWhatALaunchSets(t *testing.T) {
 	key := func(words map[string]any) launchKey {
@@ -483,6 +490,9 @@ func TestTheLaunchKeyComparesOnlyWhatALaunchSets(t *testing.T) {
 	plainUp, forked := key(map[string]any{"minutes": 30, "target": "X", "dev": false, "env": []any{}, "n": 0, "s": ""}), key(map[string]any{"app": "X"})
 	if !plainUp.same(&forked) {
 		t.Fatal("a plain up differs from a fork's")
+	}
+	if own, machine := key(map[string]any{"own_localhost": true}), key(map[string]any{"machine_localhost": true}); !own.same(&forked) || !machine.same(&forked) {
+		t.Fatal("whose localhost an app has is told by the variant, whoever decided it, and by no word of the launch")
 	}
 	if withFlag := key(map[string]any{"dev": true}); withFlag.same(&forked) {
 		t.Fatal("a launch option that is set was left aside")

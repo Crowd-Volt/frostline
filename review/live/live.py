@@ -51,7 +51,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  and its own id as "grant".
                                  Each row: driven ("you" when a lease named in X-Frostline-Lease holds it, "other" for another
                                  person, "agent" for an agent's calls in the last AGENT_RECENT_S, else null), needs ({why,
-                                 since} while an agent's d.ask waits) and client ({name, version, project} of an agent's MCP client)
+                                 since} while an agent's d.ask waits), client ({name, version, project} of an agent's MCP client)
+                                 and test (true while it runs a test: it is then streamed only while somebody holds its lease)
   GET    /v1/apps                the installed apps (`frostline app list`)                                         host token only
   GET    /v1/stream?d=NAME:KIND[+KIND],...   one held response of records for every device it names (below)
   POST   /v1/d/NAME/lease        take or renew the device's input lease: {"lease": ID}; 409 while another browser holds it.
@@ -154,6 +155,7 @@ QUEUED_LIVE = 64 << 20    # of those, the part catch-ups never take, so frames a
 SCENE_SHORT_S = 2.0       # a scene that found no room for its catch-up is tried again this long after
 SCENE_LOG_BYTES = 32 << 20  # a scene's records since its last snapshot past this: the session starts again (the verb checkpoints
                             # far sooner: max(256 KiB, 2x the snapshot))
+TEST_LOOK_S = 4        # how often a watched device that runs a test is asked about again (Device.of_a_test)
 SCENE_RETRY_S = 2.0   # a scene session that ended starts again this long after, while it is still watched
 SCENE_HELD_BYTES = 64 << 20  # a scene's catch-up (its base, the images the base names, and every record since) past this:
                              # dropped and the session ended, so a guest app cannot grow this server through the images its
@@ -339,6 +341,19 @@ def read_record(out) -> tuple[dict, bytes] | None:
     return (rec, body) if len(body) == n else None
 
 
+def pour_away(p: subprocess.Popen):
+    """what session p still writes, once its reader has stopped, goes nowhere. Without a reader its write would wait on a full pipe: it would
+    never see the end of its stdin, and nobody would hear that it ended until it was killed 10 s later (Device._end)"""
+    def read():
+        try:
+            while p.stdout.read1(1 << 16):
+                pass
+        except (OSError, ValueError):
+            pass
+    if p.poll() is None:
+        threading.Thread(target=read, daemon=True).start()
+
+
 # the most a render time may be: seconds of CLOCK_MONOTONIC, below a century of uptime. The same bound stands in the
 # resident worker and the core (renderMediaMost) and the page (MEDIA_MOST); canon/ci/tests/test_render_media_bound.py pins
 # all four to one number.
@@ -511,6 +526,9 @@ class SceneSource(Source):
     def _sessions(self):
         hub = self.dev.hub
         while self.needed():
+            if self.dev.of_a_test() is not False and not self.dev.leased():
+                hub.stopped.wait(SCENE_RETRY_S)
+                continue
             p = subprocess.Popen([*hub.cli, *device_argv(self.dev.name), 'scene'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
             with hub.cond:
@@ -525,6 +543,7 @@ class SceneSource(Source):
                 if too_large and p.poll() is None:
                     p.kill()                      # it is mid-write, never reading its stdin: this server's own child, by its handle
                     p.wait(timeout=10)
+                pour_away(p)
                 self.dev._end(p)
                 why = (p.stderr.read() or b'').decode(errors='replace').strip()[-300:] if p.stderr else ''
                 with hub.cond:
@@ -538,7 +557,7 @@ class SceneSource(Source):
 
     def _idle(self, p: subprocess.Popen):
         while p.poll() is None:
-            if not self.needed():
+            if not self.needed() or self.dev.test_began() and not self.dev.leased():
                 self.dev._end(p)
                 return
             time.sleep(1.0)
@@ -688,9 +707,34 @@ class Device:
                 self.wanted = time.monotonic()
             return not self.hub.stopped.is_set() and time.monotonic() - self.wanted < IDLE_S
 
+    def leased(self) -> bool:
+        with self.hub.cond:
+            return self.lease_live()
+
+    def of_a_test(self) -> bool | None:
+        """whether the device runs a test, as `device list` says; None when the list gave no answer. Its pictures cost a fifth
+        more CPU than the test alone (MEASURED), so a page that is only open leaves it alone: whoever wants to see it takes its
+        controls, and the test's own answer then says that somebody used the phone. Asked before each live session; test_began
+        for a running one."""
+        ok, rows = self.hub.listed()
+        return any(r['name'] == self.name and r['test'] for r in rows) if ok else None
+
+    def test_began(self) -> bool:
+        """the same by the list as last read, which _watch_needs renews every NEEDS_POLL_S while a page is open: a live session that
+        began just before the test did would else show it to the end"""
+        with self.hub.cond:
+            return any(r['name'] == self.name and r['test'] for r in self.hub.listing[1])
+
     def _sessions(self):
         empty = 0                                 # how many sessions in a row showed nothing
         while self.needed():
+            test = self.of_a_test()
+            if test is not False and not self.leased():
+                with self.hub.cond:
+                    self.asked = False
+                if not self._rest(TEST_LOOK_S if test else 1):     # no answer: soon again, and nothing is shown before there is one
+                    return
+                continue
             p = subprocess.Popen([*self.hub.cli, *device_argv(self.name), 'live'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
             with self.hub.cond:
@@ -702,6 +746,7 @@ class Device:
             try:
                 self._read(p)
             finally:
+                pour_away(p)
                 self._end(p)
                 why = ((p.stderr.read() or b'').decode(errors='replace').strip()[-300:] if p.stderr else '') or self.last_words
                 if why not in ('', 'stdin ended'):     # this server did not end it
@@ -735,7 +780,7 @@ class Device:
 
     def _idle(self, p: subprocess.Popen):
         while p.poll() is None:
-            if not self.needed():
+            if not self.needed() or self.test_began() and not self.leased():
                 self._end(p)
                 return
             time.sleep(1.0)
@@ -1087,7 +1132,7 @@ class Stream:
         was_off = name in self.paused
         self.paused.discard(name)
         if slow:
-            self.slow.setdefault(name, 0.0)
+            self.slow.setdefault(name, float('-inf'))   # none has gone yet (0.0 is a time: the clock starts with the machine)
         elif self.slow.pop(name, None) is None and not was_off:
             return
         dev = self.hub.devices.get(name)
@@ -1656,12 +1701,14 @@ class Hub:
                 self.stills[name] = (*got, time.monotonic(), sessions.get(name))
         return got, ''
 
-    def list_devices(self, leases: frozenset[str] = frozenset()) -> list[dict]:
-        """the device rows; driven is "you" for a device one of leases (the asking page's own) holds"""
+    def listed(self) -> tuple[bool, list[dict]]:
+        """(answered, the rows of `device list`), at most 1.5 s old"""
         with self.cond:
             at, rows = self.listing
-        if time.monotonic() - at >= 1.5:
+        ok = time.monotonic() - at < 1.5
+        if not ok:
             rc, reply, _ = self.run(['device', 'list'], timeout=30)
+            ok = rc == 0 and reply is not None
             rows = []
             for d in (reply or {}).get('devices') or []:
                 if not isinstance(d, dict) or d.get('internal'):
@@ -1674,10 +1721,16 @@ class Hub:
                              'standby': bool(d.get('standby')) or str(d.get('session') or '').startswith('prewarm-'),
                              'session': str(d['session']) if d.get('session') else None, 'points': dt.get('points'),
                              'needs': needs if isinstance(needs, dict) else None,
-                             'client': client if isinstance(client, dict) else None, 'held': bool(d.get('held'))})
-            if rc == 0:
+                             'client': client if isinstance(client, dict) else None, 'held': bool(d.get('held')),
+                             'test': d.get('test') is True})
+            if ok:
                 with self.cond:
                     self.listing = (time.monotonic(), rows)
+        return ok, rows
+
+    def list_devices(self, leases: frozenset[str] = frozenset()) -> list[dict]:
+        """the device rows; driven is "you" for a device one of leases (the asking page's own) holds"""
+        _, rows = self.listed()
         out = []
         now = time.monotonic()
         with self.cond:

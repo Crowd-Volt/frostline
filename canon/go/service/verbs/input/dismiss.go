@@ -107,7 +107,7 @@ func unanswered(ctx context.Context, o *opened, err error) (Reply, error) {
 		case ports.ReadStalled, ports.ReadTimedOut:
 			out.kind, out.class, out.next = "timeout", service.ClassTimeout, "frostline look, then repeat"
 			out.message = "the app's observer did not answer in time (its main thread is busy)"
-		case ports.ReadNoSocket, ports.ReadFailed:
+		case ports.ReadNoSocket, ports.ReadFailed, ports.ReadNoTarget: // no key goes to the app under a UI test
 		}
 	}
 	return Reply{}, out

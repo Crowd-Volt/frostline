@@ -612,7 +612,7 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, sessi
 		x, _ := isCoord(p["x"])
 		y, _ := isCoord(p["y"])
 		hold, _ := isInt(p["hold_ms"], 0, ctrlMaxHoldMS)
-		if err := pointCheck(d.screenW, d.screenH, x, y); err != nil {
+		if err := pointCheck(d.screenW, d.screenH, x, y, d.appScale); err != nil {
 			return nil, err
 		}
 		// version 2: the request enters the log before its plan can be written; its plan is published at most once
@@ -1143,17 +1143,17 @@ func intOf(v any, def int64) (int64, bool) {
 	return 0, false
 }
 
-// pointCheck is frostline_core.point_check for a tap.
-func pointCheck(w, h, x, y float64) error {
+// pointCheck is frostline_core.point_check for a tap; scale is how many pixels a point has in the device's own pictures.
+func pointCheck(w, h, x, y float64, scale int) error {
 	if x >= 0 && x < w && y >= 0 && y < h {
 		return nil
 	}
 	msg := fmt.Sprintf("point %s,%s is outside the %dx%d screen (points, not pixels)", pyG(x), pyG(y), int(w), int(h))
 	screen := []int{int(w), int(h)}
-	if x/3 >= 0 && x/3 < w && y/3 >= 0 && y/3 < h {
-		fixed := fmt.Sprintf("%d %d", roundEven(x/3), roundEven(y/3))
-		return cfail("usage", msg+": these look like pixels of a 3x picture; in points they are "+fixed,
-			map[string]any{"next": "frostline tap " + fixed + "   (pixels / 3; look gives points)", "screen": screen})
+	if k := float64(scale); x/k >= 0 && x/k < w && y/k >= 0 && y/k < h {
+		fixed := fmt.Sprintf("%d %d", roundEven(x/k), roundEven(y/k))
+		return cfail("usage", fmt.Sprintf("%s: these look like pixels of a %dx picture; in points they are %s", msg, scale, fixed),
+			map[string]any{"next": fmt.Sprintf("frostline tap %s   (pixels / %d; look gives points)", fixed, scale), "screen": screen})
 	}
 	return cfail("usage", msg, map[string]any{"next": "frostline look   (the frames of what is on screen, in points)", "screen": screen})
 }

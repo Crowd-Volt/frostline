@@ -7,8 +7,9 @@ import (
 	"unicode/utf8"
 )
 
-// nextMax is the most code points of a hint a script reads (frostline_run.NEXT_MAX).
-const nextMax = 200
+// nextMax is the most code points of a hint a script reads; a longer one is dropped. Our longest, for a device that another agent session
+// started (service/custody.go), has 395 with the longest name; its test holds it under this number.
+const nextMax = 400
 
 // hostPathPattern is frostline_run._HOST_PATH with Python's Unicode \s and \w: a path that starts at the root, the home
 // folder or a relative step, or one of the box's well-known top folders.
@@ -20,8 +21,9 @@ var hostPathPattern = regexp.MustCompile( //nolint:gochecknoglobals // a compile
 var sudoPattern = regexp.MustCompile(`(?i)sudo`) //nolint:gochecknoglobals // a compiled constant
 
 // safeNext is frostline_run.safe_next: VALUE as a hint a script may read, or false. Control, format (BiDi) and line-separator
-// characters are removed, runs of space folded, the length capped; a hint naming a host path, or (for a member) an admin-only
-// option or sudo, is dropped whole: half a command is worse than none.
+// characters are removed, runs of space folded; a hint longer than nextMax, one naming a host path, or (for a member) an admin-only
+// option or sudo, in these letters or in wide ones, is dropped whole: half a command is worse than none. The rest stays as it was
+// written (Python gave the plain form, NFKC, and cut a long one): a label in a command is found, and is one word, only in its own letters.
 func safeNext(value any, member bool, adminFlags []string) (string, bool) {
 	raw, ok := value.(string)
 	if !ok {
@@ -37,16 +39,13 @@ func safeNext(value any, member bool, adminFlags []string) (string, bool) {
 			kept.WriteRune(r)
 		}
 	}
-	text := strings.Join(nextFields(nfkc(kept.String())), " ")
-	if text == "" || hostPathPattern.MatchString(text) {
+	text := strings.Join(nextFields(kept.String()), " ")
+	plain := nfkc(text) // to look at, never to give back
+	if text == "" || utf8.RuneCountInString(text) > nextMax || hostPathPattern.MatchString(plain) {
 		return "", false
 	}
-	if member && (namesSudo(text) || namesAdminFlag(text, adminFlags)) {
+	if member && (namesSudo(plain) || namesAdminFlag(plain, adminFlags)) {
 		return "", false
-	}
-	if utf8.RuneCountInString(text) > nextMax {
-		runes := []rune(text)
-		text = string(runes[:nextMax])
 	}
 	return text, true
 }

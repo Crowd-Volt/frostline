@@ -222,6 +222,7 @@ type hello struct {
 	Note            string `json:"note"`
 	Message         string `json:"message"`
 	Error           string `json:"error"`
+	Next            string `json:"next"`
 	Armed           bool   `json:"armed"`
 	LocalhostMapped bool   `json:"localhost_mapped"`
 	NameMapped      bool   `json:"name_mapped"`
@@ -294,7 +295,11 @@ func (d *Daemon) session(ctx context.Context, first bool) ending {
 		}
 	}
 	if frame.Type == FrameBye {
-		return d.startFailed(first, "no-forward", firstNonEmpty(hi.Message, hi.Error, "the box ended the forward before it started"), "")
+		kind := "no-forward"
+		if hi.Error == "permission" { // a private device without its key, a device that is up for another member
+			kind = notAllowed
+		}
+		return d.startFailed(first, kind, firstNonEmpty(hi.Message, hi.Error, "the box ended the forward before it started"), Clean(hi.Next))
 	}
 	d.mu.Lock()
 	changed := d.st.Session != "" && hi.Session != d.st.Session

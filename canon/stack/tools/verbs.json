@@ -155,7 +155,7 @@
      },
      {
       "name": "gc",
-      "help": "what Frostline keeps on disk that can go (old run and launch records, shared caches no installed kit uses), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
+      "help": "what Frostline keeps on disk that can go (old run and launch records, copies of apps that no phone needs, shared caches no installed kit uses), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
       "metavar": "gc"
      },
      {
@@ -232,6 +232,7 @@
   "FROSTLINE_UITARGET_*",
   "FROSTLINE_CHILD_ENV_*",
   "FROSTLINE_DEVICE",
+  "FROSTLINE_DEVICE_KEY",
   "FROSTLINE_DEVICE_SLOTS",
   "FROSTLINE_EXEC_SLOTS",
   "FROSTLINE_BOOTSTRAP_EVIDENCE_DIR",
@@ -347,7 +348,7 @@
     "interface FrostlineTeardown extends FrostlineLifecycle { teardown: \"complete\" | \"already-stopped\"; remaining_resources: FrostlineTeardownResource[] }",
     "interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: \"run\" | \"session\"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: \"first-screen\" | \"url\"; matches_parent: boolean; missing?: string[]; error?: string } }[] }",
     "interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }",
-    "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: \"app\" | \"services\" | \"device\"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: \"copy\" | \"replay\"; ms: number; copy?: string; fallback?: string; paused?: boolean; [key: string]: unknown } }",
+    "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; /** up on a device that was up already: the build it runs and the one that is filed now under the name you gave (signatures); same: false is another build on the screen. Absent when that cannot be told, as for Apple's own apps */ build?: { runs: string; filed: string; same: boolean }; /** with build.same false: how to start the one that is filed now (with state: reached.newer_build) */ newer_build?: string; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: \"app\" | \"services\" | \"device\"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: \"copy\" | \"replay\"; ms: number; copy?: string; paused?: boolean; other_build?: string; own_copy?: string; newer_build?: string; [key: string]: unknown } }",
     "interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }",
     "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }",
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
@@ -413,7 +414,8 @@
    "}",
    "type FrostlineLogSource = \"js\" | \"native\" | \"app-stdout\";",
    "interface FrostlineJsLog { message: string; kind?: string; level?: string }",
-   "type FrostlineLogs = FrostlineResult & { truncated: boolean } & ({ source: \"js\"; lines: FrostlineJsLog[] } | { source: \"native\" | \"app-stdout\"; lines: string[] });",
+   "interface FrostlineRefusedPort { port: number; protocol: string; message: string; next: string }",
+   "type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[] } & ({ source: \"js\"; lines: FrostlineJsLog[] } | { source: \"native\" | \"app-stdout\"; lines: string[] });",
    "interface FrostlineProbePhase { state: string; ms?: number }",
    "interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }",
    "interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }",
@@ -503,7 +505,7 @@
     }
    },
    "app": {
-    "description": "Add a simulator build from THIS machine (the machine you run the agent on, not the box): app({action: \"add\", path: \"build/MyApp.app\", name: \"MyApp\"}) uploads it and installs it as your app; then d.up(\"MyApp\") in a script launches it. path is a .app folder, or a .zip or .tar.gz holding one, inside the folder the agent was started in or a folder the person opened to it once at install (frostline mcp install --folder DIR, for example Xcode's DerivedData). Credential and version-control folders (.ssh, .git, .config and the like) are refused, in the path and inside the build, and so is a bundle with a link that leaves it or a special or hard-linked file. At most 4 adds per session; the token needs the install scope. Call this tool directly: scripts have no d.app.add, only d.app.list and d.app.remove.",
+    "description": "Add a simulator build from THIS machine (the machine you run the agent on, not the box): app({action: \"add\", path: \"build/MyApp.app\", name: \"MyApp\"}) uploads it and installs it as your app. To launch it in a script, on a device that is down: d.up(\"MyApp\"); on a device that is up, which keeps the build it runs: d.down(), then d.up(\"MyApp\"). path is a .app folder, or a .zip or .tar.gz holding one, inside the folder the agent was started in or a folder the person opened to it once at install (frostline mcp install --folder DIR, for example Xcode's DerivedData). Credential and version-control folders (.ssh, .git, .config and the like) are refused, in the path and inside the build, and so is a bundle with a link that leaves it or a special or hard-linked file. At most 4 adds per session; the token needs the install scope. Call this tool directly: scripts have no d.app.add, only d.app.list and d.app.remove.",
     "keywords": "add build upload install app simulator bundle xcode deriveddata derived data zip tar new version",
     "actions": ["add"],
     "properties": {
@@ -718,7 +720,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "the screen scale the app sees (default: 3 = @3x, e.g. 1206x2622 px on iPhone 17, as on Apple's simulator, and 1 for apps that draw their whole screen on the GPU: Flutter, Compose Multiplatform, games, SpriteKit/GLKit/OpenGLES; --scale 1 opts out); taps, ui-tree, screenshots and recordings stay in the device's points",
+     "help": "the screen scale the app sees (default: the device's own, 3 = @3x on an iPhone, e.g. 1206x2622 px on iPhone 17, 2 on an iPad, as on Apple's simulator, and 1 for apps that draw their whole screen on the GPU: Flutter, Compose Multiplatform, games, SpriteKit/GLKit/OpenGLES; --scale 1 opts out); taps, ui-tree, screenshots and recordings stay in the device's points",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -732,7 +734,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max), a model name (\"iPhone 16 Pro\"), or WxH (393x852); default: iphone-17 (402x874). List: frostline device types",
+     "help": "device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max, ipad-a16), a model name (\"iPhone 16 Pro\"), or WxH (393x852); default: iphone-17 (402x874). List: frostline device types",
      "metavar": "NAME",
      "const": null,
      "reach": "none"
@@ -959,7 +961,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent.",
+     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal, battery and the date in an iPad's bar are independent.",
      "metavar": "H:MM",
      "const": null,
      "reach": "none"
@@ -988,6 +990,34 @@
      "default": false,
      "required": false,
      "help": "the app's Logger and os_log lines, debug ones too, in frostline logs --native, and its print lines at once in logs --app-stdout, as Xcode's console shows them (default: only NSLog lines come at once; the system log is off in the app)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "own_localhost",
+     "flags": ["--own-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "give the app a localhost of its own, for an app you do not trust: it reaches no server of this machine (databases, dev servers, debug ports), only what frostline net forward PORT --localhost opens to it (this launch only; for every launch of your account, and the only way for frostline test: touch ~/.config/frostline/own-localhost; default: localhost is this machine, as in Apple's simulator)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "machine_localhost",
+     "flags": ["--machine-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "the app's localhost is this machine for this launch, where your account asks for a localhost of its own for every launch",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -1080,6 +1110,20 @@
      "reach": "none"
     },
     {
+     "name": "private",
+     "flags": ["--private"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a private device: only commands with the key in FILE reach it (your file, mode 0600; make one: (umask 077; head -c 32 /dev/urandom | base64 > FILE)). Later commands name the file in FROSTLINE_DEVICE_KEY. What its apps save stays private after down, until state clear --all --private. It keeps out other pages, scripts and mistakes, not a program that runs as your account",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "take_over_data",
      "flags": ["--take-over-data"],
      "action": "store",
@@ -1102,7 +1146,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "erase this app's saved data on this device first (a fresh install; it also forgets the services frostline learned for the app); by default an app finds the data it saved in its last session, as on the simulator",
+     "help": "erase this app's saved data on this device first (a fresh install); by default an app finds the data it saved in its last session, as on the simulator",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -1451,17 +1495,17 @@
        47,
        48,
        49,
-       50, 51, 52
+       50, 51, 52, 53, 54, 55
       ]
      }
     ],
-    "mutex": []
+    "mutex": [{"required": false, "members": [30, 31]}]
    },
    "agent": {
     "path": "up",
     "examples": ["d.up({app: \"settings\", appearance: \"dark\"})"],
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (for an app you do not trust: its localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
     "keywords": "launch start open app boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -1483,6 +1527,7 @@
      "statusBar941?": "boolean",
      "autoAllowAlerts?": "boolean",
      "appLogs?": "boolean",
+     "ownLocalhost?": "boolean",
      "instantNavigation?": "boolean",
      "posture?": ["\"closed\"", "\"half\"", "\"open\""],
      "profile?": ["\"warm\"", "\"lean\""],
@@ -1496,7 +1541,7 @@
     "reply": "FrostlineLifecycle",
     "direct": "up",
     "overloads": [
-     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
     ],
     "options": {
      "minutes": "minutes",
@@ -1517,6 +1562,7 @@
      "statusBar941": "status-bar-941",
      "autoAllowAlerts": "auto-allow-alerts",
      "appLogs": "app-logs",
+     "ownLocalhost": "own-localhost",
      "instantNavigation": "instant-navigation",
      "posture": "posture",
      "profile": "profile",
@@ -1528,14 +1574,16 @@
      "paused": "paused"
     },
     "cli_only_flags": {
-     "--app": "takes a .app build path on the host: add the build with the app tool, then d.up(NAME)",
-     "--dev": "the edit loop swaps in host builds with relaunch --app, a host path: add each new build with the app tool, then d.up(NAME)",
+     "--app": "takes a .app build path on the host: add the build with the app tool, then d.up(NAME); on a device that is up, d.down() first",
+     "--dev": "the edit loop swaps in host builds with relaunch --app, a host path: add each new build with the app tool, then d.down() and d.up(NAME)",
      "--secrets": "secret values must never pass through agent-written code or its run journal",
      "--secret-env": "secret values must never pass through agent-written code or its run journal",
      "--secret-arg": "secret values must never pass through agent-written code or its run journal",
      "--take-over-data": "ends another session to take its app data: the person decides that",
+     "--private": "a private device is the person's to start, with a key an agent's script never sees",
      "--cpus": "the host's CPU split is the person's call, not one script's",
      "--slots": "the host's CPU split is the person's call, not one script's",
+     "--machine-localhost": "a script does not undo what the person set for every launch of the account; anybody at a shell can",
      "--variant": "diagnostic launch variants for bisecting the runtime, not for checks (park: false sends the one token nopark)"
     }
    },
@@ -1560,6 +1608,7 @@
       "--status-bar-time": "W",
       "--auto-allow-alerts": "F",
       "--app-logs": "F",
+      "--own-localhost": "F",
       "--instant-navigation": "F",
       "--clear-state": "F",
       "--keychain": "F",
@@ -1585,7 +1634,7 @@
       "--profile": "W"
      },
      "writes": true,
-     "admin_flags": {"--from": "W", "--take-over-data": "F", "--variant": "W"}
+     "admin_flags": {"--from": "W", "--machine-localhost": "F", "--take-over-data": "F", "--variant": "W"}
     }
    },
    "guesses": [
@@ -2149,7 +2198,7 @@
     "direct": "relaunch",
     "overloads": ["options?: { clearState?: boolean; until?: \"first-ui\" | \"ready\"; timeout?: number }"],
     "options": {"clearState": "clear-state", "until": "until", "timeout": "timeout"},
-    "cli_only_flags": {"--app": "takes a .app build path on the host (with up --dev): add the new build with the app tool, then d.up(NAME)"}
+    "cli_only_flags": {"--app": "takes a .app build path on the host (with up --dev): add the new build with the app tool, then d.down() and d.up(NAME)"}
    },
    "routes": {
     "relaunch": {
@@ -4797,7 +4846,7 @@
      "nargs": "+",
      "default": null,
      "required": false,
-     "help": "a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due)",
+     "help": "a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due). first-ui and ready end at once, as up does (launch-failed, exit 8), when the app of that start has ended or drew nothing in its time",
      "metavar": "CONDITION",
      "const": null,
      "reach": "none"
@@ -5987,7 +6036,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "==SUPPRESS==",
+     "help": "the running app reaches it at its own localhost:PORT too",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -6026,6 +6075,7 @@
     "doc": "Carries a development server or backend on YOUR machine to the device. It runs where your agent runs, not in a script: call the MCP tool net({action: \"forward\", port: 8081}).",
     "keywords": "tunnel port localhost backend forward start end",
     "args": {"port": "integer", "to?": "string", "end?": "boolean"},
+    "cli_only_flags": {"--localhost": "a script starts no forward, and the net tool takes the port, to and end"},
     "reply": "FrostlineResult",
     "custom": "machine",
     "tool": "net",
@@ -6212,6 +6262,20 @@
      "reach": "none"
     },
     {
+     "name": "private",
+     "flags": ["--private"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "with --all: end a private device (up --private) and erase all it saved, with its key or without; no key opens the records of its runs any more",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -6236,7 +6300,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5]}
     ],
     "mutex": []
    },
@@ -6252,7 +6316,10 @@
     "positionals": ["app"],
     "overloads": ["app: string"],
     "options": {"keepKeychain": "keep-keychain"},
-    "cli_only_flags": {"--all": "clears every app's data on the device; a script names the app it clears"}
+    "cli_only_flags": {
+     "--all": "clears every app's data on the device; a script names the app it clears",
+     "--private": "ends a private device with --all: the person who started it decides that"
+    }
    },
    "routes": {
     "state-clear": {
@@ -9831,6 +9898,20 @@
      "reach": "none"
     },
     {
+     "name": "private",
+     "flags": ["--private"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "also the names, states and ages of private devices (up --private), which are only counted otherwise; their key shows the rest",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -9855,7 +9936,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3]}
     ],
     "mutex": []
    },
@@ -9868,7 +9949,8 @@
     "reply": "FrostlineDevices",
     "direct": "device_list",
     "overloads": ["options?: { all?: boolean }"],
-    "options": {"all": "all"}
+    "options": {"all": "all"},
+    "cli_only_flags": {"--private": "the names of private devices are for the person who started them; a script reads how many there are"}
    },
    "routes": {"device-list": {"cli": ["device", "list"], "scope": "drive", "pos": [], "flags": {"--all": "F"}}},
    "guesses": [
@@ -10097,7 +10179,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent.",
+     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal, battery and the date in an iPad's bar are independent.",
      "metavar": "H:MM",
      "const": null,
      "reach": "none"
@@ -10843,7 +10925,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent.",
+     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal, battery and the date in an iPad's bar are independent.",
      "metavar": "H:MM",
      "const": null,
      "reach": "none"
@@ -11425,7 +11507,7 @@
    "policy": ["app add", "plan"],
    "skill": true,
    "path_verb": true,
-   "cli_only": "a build is on your machine, not in the script's sandbox: call the app tool (app({action: \"add\", path})), then d.up(NAME)",
+   "cli_only": "a build is on your machine, not in the script's sandbox: call the app tool (app({action: \"add\", path})), then d.up(NAME); on a device that is up, d.down() first",
    "core_route": "public",
    "examples": [
     "frostline app add MyApp.app",
@@ -11488,6 +11570,20 @@
      "default": false,
      "required": false,
      "help": "skip the warm-up launch",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "own_localhost",
+     "flags": ["--own-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "for an app you do not trust: its first launch, and those that Frostline makes of it by itself, have a localhost of their own, as with frostline up --own-localhost",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -11615,7 +11711,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
     ],
     "mutex": []
    },
@@ -11624,7 +11720,7 @@
      "cli": ["app", "add"],
      "scope": "install",
      "pos": ["PI"],
-     "flags": {"--name": "W", "--no-warm": "F", "--replace": "F", "--keep": "W"},
+     "flags": {"--name": "W", "--no-warm": "F", "--own-localhost": "F", "--replace": "F", "--keep": "W"},
      "writes": true,
      "required_flags": ["--name"],
      "min_pos": 1,
@@ -13332,6 +13428,20 @@
      "metavar": null,
      "const": true,
      "reach": "none"
+    },
+    {
+     "name": "own_localhost",
+     "flags": ["--own-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": true,
+     "reach": "none"
     }
    ],
    "cli": {
@@ -13344,7 +13454,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5]}
     ],
     "mutex": []
    }

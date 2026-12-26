@@ -17,6 +17,11 @@ var ErrNoRoom = errors.New("no room to unpack the archive")
 type Refusal struct {
 	Cause      error
 	What, Next string
+	// Why is what can go from a disk that is too full. Judge does not know it: whoever asks the runtime sets it.
+	Why string
+	// Free and Want are the volume's free bytes and how many the call asks to find free, set only when the disk is what is short.
+	Free, Want uint64
+	Admin      bool // the room on the disk is an admin's to make (a box of several accounts)
 	Removes    bool // Next removes recordings: no advice for the stop of one
 }
 
@@ -54,9 +59,11 @@ func TreeReserve(size, entries, block uint64) Usage {
 	return Usage{Bytes: 2*size + entries*block, Inodes: entries}
 }
 
-// Limits are the floors the volume keeps free, and the most one caller (UID) and the box may hold.
+// Limits are the floors the volume keeps free, and the most one caller (UID) and the box may hold. Team is a box of several
+// accounts, whose records an admin removes.
 type Limits struct {
 	Floor, UID, Box Usage
+	Team            bool
 }
 
 // Use is what stands against a reservation. Apps, Saved (counted for a push only), Takes, Uploads and Held are the caller's,
@@ -90,14 +97,25 @@ const (
 
 const (
 	freeAppsNext = "frostline app list   (what is installed), then frostline app remove NAME"
-	// AdminDiskNext is the way out of a box short of disk.
-	AdminDiskNext = "ask an admin of the box: frostline gc   (what old run records would free), then frostline gc --yes"
+	gcNext       = "frostline gc   (lists what old run records would free; its last line is the command that deletes them)"
+	// AdminDiskNext is the way out of a team box short of disk.
+	AdminDiskNext = "ask an admin of the box: " + gcNext
 	// SmallerNext is the way out when the call itself is the biggest part.
 	SmallerNext = "send less in one call (a smaller folder, or fewer --same-path folders)"
 	savedList   = "frostline state list   (every app's saved data and its size), then frostline state clear APP --device NAME"
 	// savedShown is how many of the biggest saved-data stores a refusal names.
 	savedShown = 3
 )
+
+// freeTo is how many GB (of 10^9, as gc counts) make room for a call that asks to find WANT bytes free, with one or two to spare so
+// that the next call does not stand at the same line: the runtime's own way out (frostline_gc.way_out) counts to the same number.
+func freeTo(want uint64) uint64 { return want/1e9 + 2 }
+
+// DiskNext is the way out for whoever can make room on the disk themselves: what can go until a call that asks to find WANT bytes
+// free has its room. gc runs on the box alone, and the call may have come from another machine.
+func DiskNext(want uint64) string {
+	return fmt.Sprintf("frostline gc --free-to %d   (on the box itself: lists what can go and how much it frees; its last line is the command that deletes it)", freeTo(want))
+}
 
 func gib(n uint64) string { return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30)) }
 
@@ -174,11 +192,23 @@ func Judge(u *Use, l *Limits, saved func() []SavedStore, cause error) *Refusal {
 	case fits:
 		return nil
 	case disk:
-		return &Refusal{Cause: cause, Next: AdminDiskNext, What: fmt.Sprintf(
-			"the box is short of disk: %s is free, this call and the others in progress need their room and %s must stay free after them",
-			gib(u.Free.Bytes), gib(l.Floor.Bytes))}
+		peak := u.Peak.Plus(u.Incoming)
+		need := peak.Bytes + peak.Beside
+		want := need + l.Floor.Bytes
+		gb := func(n uint64) float64 { return float64(n) / 1e9 }
+		refused := &Refusal{Cause: cause, Next: AdminDiskNext, Free: u.Free.Bytes, Want: want, Admin: l.Team, What: fmt.Sprintf(
+			"the box is short of disk: %.1f GB is free, this call and the others in progress need %.1f GB and %.1f GB must stay free after them, so %.1f GB more has to be free",
+			gb(u.Free.Bytes), max(0.1, gb(need)), gb(l.Floor.Bytes), float64(freeTo(want))-gb(u.Free.Bytes))}
+		if !l.Team {
+			refused.Next = DiskNext(want)
+		}
+		return refused
 	case diskFiles:
-		return &Refusal{Cause: cause, Next: AdminDiskNext, What: fmt.Sprintf(
+		next := gcNext
+		if l.Team {
+			next = AdminDiskNext
+		}
+		return &Refusal{Cause: cause, Next: next, What: fmt.Sprintf(
 			"the box is short of inodes: %d are free, this call and the others in progress need theirs and %d must stay free after them",
 			u.Free.Inodes, l.Floor.Inodes)}
 	case share:

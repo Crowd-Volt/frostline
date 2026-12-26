@@ -134,7 +134,6 @@ func TestABookAnswersAsTheStoreFromOneReadOfEachFolder(t *testing.T) {
 }
 
 // A book of no store knows the a-IDs alone and answers unreadableID for every other device, as Store.owners of a nil store
-// 
 func TestABookOfNoStoreKnowsOnlyTheAIDs(t *testing.T) {
 	book := (*Store)(nil).Book()
 	if got := book.Owners("a-sessa"); !slices.Equal(got, []ID{"sessa"}) {

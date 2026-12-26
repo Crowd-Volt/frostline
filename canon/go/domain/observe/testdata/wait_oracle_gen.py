@@ -4,6 +4,7 @@ os.environ.setdefault('FROSTLINE_HOME', os.path.abspath('..'))
 os.environ.setdefault('FROSTLINE_STATE', '/tmp/gen-oracle-state')
 sys.argv = ['frostline']
 import frostline_core as F
+F.LOOP_HOLD_S = 1.0   # `wait --still` in Go holds one second (LoopHold), from the start of the watch; a waiting tap holds longer
 random.seed(7)
 words = ['General', 'Genera', 'Settings', 'Set', 'Sign in', 'Sign In', 'Done', 'Don', 'Continue to checkout', 'Wi-Fi', 'Wi‑Fi', 'Straße', 'Notifications', 'Privacy & Security', 'Battery', "Don't allow", 'Allow', 'OK', 'Cancel', 'café', 'x' * 220]
 close = []
@@ -30,6 +31,7 @@ for case in range(8):
     quiet = random.choice([0.25, 0.5])
     size = (402, 874)
     w = F.ScreenWatch(None, quiet, loops, watch, F.LOOP_SHARE, early, F.STATUS_ROWS, size=size)
+    w.first_move = 0.0
     cur = [1] * nt
     samples, want = [], []
     t = 0.0

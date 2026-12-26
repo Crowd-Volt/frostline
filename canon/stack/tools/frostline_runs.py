@@ -217,15 +217,82 @@ def is_internal(name):
     return name.startswith(INTERNAL)
 
 
-def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None):
-    """the run records under RUNS, newest first: [{run, path, started, internal}]"""
+PRIVATE_RUN = 'a run of a private device'
+DEVICE_RUN = re.compile(r'agent-\d{8}T\d{6}-\d+-(.+)')
+
+
+SHUT_RUN = 'is a private device\'s: only a call with its key reaches it, and none after its word has ended'
+
+
+def _key_sum() -> str:
+    """the sum of the key this command holds (FROSTLINE_DEVICE_KEY names its file, as canon/go/cli/callerio/device_key.go reads it), '' for
+    none: a file of ours that nobody else can read, with one line of 32 to 256 plain characters"""
+    try:
+        fd = os.open(os.path.expanduser(os.environ.get('FROSTLINE_DEVICE_KEY') or ''), os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return ''
+    with os.fdopen(fd, 'rb') as f:
+        at = os.fstat(fd)
+        if not stat.S_ISREG(at.st_mode) or at.st_uid != os.geteuid() or at.st_mode & 0o077:
+            return ''
+        key = f.read(4096).removesuffix(b'\n').removesuffix(b'\r')
+    if not re.fullmatch(rb'[!-~]{32,256}', key):
+        return ''
+    import hashlib  # here, not at the start: every command imports this module (test_cli_dispatch_budget)
+
+    return hashlib.sha256(key).hexdigest()
+
+
+def opens(state: 'str | os.PathLike[str]', device: str) -> bool:
+    """whether the key this command holds is that of the private DEVICE, for a command that the core did not see"""
+    word, key = _json(Path(state) / 'private' / 'devices' / f'{device}.json'), _key_sum()
+    return bool(key and isinstance(word, dict) and word.get('sum') == key)
+
+
+def hidden_runs(runs_dir: 'str | os.PathLike[str]', mine: str | None = None, *, keyed: bool = False) -> Callable[[str], bool]:
+    """whether a run, by its name, was made by a private device (`up --private`) other than MINE, the device this command was let through
+    to. The core alone decides who reaches one (service/custody.go); here a list, or a choice of the newest, leaves it out. The core keeps
+    the words and the marks in STATE/private (canon/go/private); one that cannot be read hides its run.
+    KEYED: the core did not see this command (`run` runs in the caller's own process), so nobody let it through to MINE: the key it
+    holds decides, for every device."""
+    book = Path(runs_dir).parent / 'private'
+    key = _key_sum() if keyed else ''
+
+    def names(folder: str) -> set[str]:
+        try:
+            return set(os.listdir(book / folder))
+        except FileNotFoundError:
+            return set()
+
+    words, marks = {n[:-5] for n in names('devices') if n.endswith('.json')}, names('runs')
+
+    def ours(device: object) -> dict[str, object] | None:
+        """the word of DEVICE when this command reaches it"""
+        if device not in words or not keyed and device != mine:
+            return None
+        word = _json(book / 'devices' / f'{device}.json')
+        return word if word and (not keyed or key and word.get('sum') == key) else None   # two sums, of a file of ours: no secret to time
+
+    def hidden(run: str) -> bool:
+        if run in marks:
+            mark = _json(book / 'runs' / run)
+            word = ours(mark.get('device')) if mark else None
+            return not (mark and word and mark.get('id') == word.get('id'))
+        made = DEVICE_RUN.fullmatch(run)
+        return bool(made) and made[1] in words and (ours(made[1]) is None if keyed else made[1] != mine)
+    return hidden
+
+
+def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None, mine: str | None = None, *, keyed: bool = False):
+    """the run records under RUNS, newest first: [{run, path, started, internal}], without those of a private device other than MINE"""
     out = []
+    hidden = hidden_runs(runs_dir, mine, keyed=keyed)
     try:
         dirs = [d for d in Path(runs_dir).iterdir() if d.is_dir() and not d.name.startswith('.')]
     except OSError:
         dirs = []
     for d in dirs:
-        if is_internal(d.name) and not internal:
+        if is_internal(d.name) and not internal or hidden(d.name):
             continue
         if owner is not None and read_owner is not None and read_owner(d) != owner:
             continue
@@ -238,15 +305,16 @@ def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None):
             for t, d in out[:limit]]
 
 
-def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
+def resolve(name, runs_dir, session=None, owner=None, read_owner=None, mine: str | None = None, *, keyed: bool = False):
     """the run directory NAME means: 'last' (or nothing) = this device's last session, else the newest record that is not
     one of the kit's own launches; a run name; or a path under RUNS. -> (Path or None, how)"""
     runs_dir = Path(runs_dir)
     if name in (None, '', 'last'):
         if session and session.get('run') and Path(session['run']).is_dir() and not is_internal(Path(session['run']).name) and \
+                not hidden_runs(runs_dir, mine, keyed=keyed)(Path(session['run']).name) and \
                 (owner is None or read_owner is None or read_owner(Path(session['run'])) == owner):   # never the kit's own launch
             return Path(session['run']), 'this device\'s last session'
-        rows = list_runs(runs_dir, 1, owner=owner, read_owner=read_owner)
+        rows = list_runs(runs_dir, 1, owner=owner, read_owner=read_owner, mine=mine, keyed=keyed)
         return (Path(rows[0]['path']), 'the newest run record') if rows else (None, 'no run records yet')
     p = Path(name)
     if not p.is_absolute():
@@ -255,6 +323,8 @@ def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
         ok = p.is_dir() and p.resolve().parent == runs_dir.resolve()
     except OSError:
         ok = False
+    if ok and keyed and hidden_runs(runs_dir, mine, keyed=True)(p.resolve().name):   # the core refuses it by itself (custody.go reachRun)
+        return None, f'the run {p.resolve().name} {SHUT_RUN}'
     return (p, 'named') if ok else (None, 'no run named %s' % name)
 
 
@@ -395,6 +465,14 @@ def server_death_line(d):
                                            ' into generation %s' % d['generation'] if d.get('generation') is not None else '')
 
 
+def phone_died(s: dict, app_run: object) -> tuple[str, str] | None:
+    """(kind, why) when the app is gone because its whole phone is: its darlingserver died, or the kernel ended the unit for memory.
+    None while only the app has ended."""
+    if death := server_death(app_run):
+        return 'server-died', server_death_line(death)
+    return ('out-of-memory', OOM_REASON) if unit_oom(s, lambda **_: None) else None
+
+
 # SEC-2578 S4: the launcher's lines about the app's processes, in the one grammar Go autopsy compiles too
 # (go/domain/autopsy/testdata/receipts/grammar.json, its rules and the forged.json cases both sides run)
 LAUNCHED = re.compile(rb'linux-display launched actual-child pid=([1-9][0-9]{0,9})(?: mono_us=[0-9]{1,20})?\r*$', re.M)
@@ -404,6 +482,10 @@ APP_ABORT = re.compile(rb'^frostline-abort pid=(\d+) ', re.M)   # the runtime's 
 # density-5: an app's last words before abort(), as autopsy reads them: libc++abi's or ObjC's uncaught exception, Swift, a JS runtime
 LAST_WORDS = re.compile(rb'^[^\n]{0,256}?(?:libc\+\+abi: terminating|Terminating app due to uncaught exception|Fatal error: '
                         rb'|Unhandled JS Exception: )[^\n]*$', re.M)
+# the core's lines about a crash (a Swift trap, a bad address): which process, where its program counter was and the calls above it
+FAULT = re.compile(rb'^darling: native-fault-addr tid=([1-9][0-9]{0,9}) pid=([1-9][0-9]{0,9}) signal=[0-9]{1,3} ', re.M)
+FAULT_AT = re.compile(rb'^darling: native-fault-symbol tid=([1-9][0-9]{0,9}) what=(pc|f[0-9]{1,2}) addr=0x[0-9A-Fa-f]{1,16} '
+                      rb'image=([^\s]{1,120}) offset=0x([0-9A-Fa-f]{1,16})(?: |$)', re.M)
 # dj-field B14: DisplayHost's provider image ended by a SIGKILL nobody outside sent (killed=0) = its own render watchdog
 # (display.c FIRST_FRAME_KERNEL_WATCHDOG); display.c logs the budget it armed when host pressure moved it.
 # lab 3 device A/B (2026-11-23): the launcher's mono_us= stamp follows killed=
@@ -411,6 +493,7 @@ STAGE_IMAGE_EXIT = re.compile(rb'linux-display bootstrap-stage image pid=([1-9][
                               rb' killed=([0-9]{1,10})(?: mono_us=[0-9]{1,20})?\r*$', re.M)
 WATCHDOG_BUDGET = re.compile(rb'^linux-display render-watchdog budget=(\d{1,10})s base=(\d{1,10})s stall=(\d{1,10})%$', re.M)
 WATCHDOG_BASE_S = 25
+CRASH_WORDS = 20   # how many lines before a crash can hold the app's words about it
 TAIL_BYTES = 128 << 10   # how much of the end of stderr.log app_exit reads
 
 
@@ -625,23 +708,53 @@ def app_exit(s, pid, scrub=None, reaped_before=False):
         reason = abort_reason(clean, pid)
         if reason:
             exit_['abort_reason'] = reason
+        if exit_.get('exit_signal') and (at := fault_at(clean, pid)):
+            exit_['fault_at'] = at
         lines = clean.decode('utf-8', 'replace').splitlines()
         exit_['log_tail'] = [line[:300] for line in lines if line.strip()][-4:]
     return exit_
 
 
 def abort_reason(clean: bytes, pid: int) -> str | None:
-    """density-5: the app's last words, the fatal line after pid's launch and before its abort, from an already scrubbed tail. The
-    guest wrote them: a control or format character (an escape, CR, a bidi override) shows as '?', then the line is cut to 240."""
-    aborts = [m for m in APP_ABORT.finditer(clean) if m[1] == str(pid).encode()]
-    if not aborts:
+    """density-5: the app's last words, the fatal line after pid's launch and before its abort, from an already scrubbed tail. Swift's
+    own errors end in a trap, not in abort(): before a crash only the last CRASH_WORDS lines count, as an app that goes on after such
+    a line (a caught JS exception) says nothing about a crash long after it. The guest wrote them: a control or format character (an escape, CR, a bidi
+    override) shows as '?', then the line is cut to 240."""
+    me = str(pid).encode()
+    aborts = [m for m in APP_ABORT.finditer(clean) if m[1] == me]
+    ends = aborts or [m for m in FAULT.finditer(clean) if m[2] == me]
+    if not ends:
         return None
-    end = aborts[-1].start()
+    end = ends[-1].start()
     launched = max((m.end() for m in LAUNCHED.finditer(clean, 0, end) if m[1] == str(pid).encode()), default=0)
-    words = list(LAST_WORDS.finditer(clean, launched, end))
+    said = clean[launched:end]
+    if not aborts:   # the core writes the frames of the crash before its address: they are no lines of the app
+        said = b'\n'.join([line for line in said.splitlines() if not line.startswith(b'darling: native-fault')][-CRASH_WORDS:])
+    words = list(LAST_WORDS.finditer(said))
     if not words:
         return None
     return guest_words(words[-1][0].decode('utf-8', 'replace'))
+
+
+def fault_at(clean: bytes, pid: int) -> str | None:
+    """where app process PID crashed, `at IMAGE+0xOFFSET`, from the core's lines in an already scrubbed tail; None when they are not
+    there. Swift's fatalError traps inside Apple's shared cache, a call through a bad pointer in no image at all: then the nearest
+    call above that has a name of its own."""
+    if not (faults := [m for m in FAULT.finditer(clean) if m[2] == str(pid).encode()]):
+        return None
+    calls = (m for m in FAULT_AT.finditer(clean, faults[-1].start()) if m[1] == faults[-1][1])
+    if not (own := next((m for m in calls if not m[3].startswith((b'dyld_sim_shared_cache', b'anon', b'unmapped'))), None)):
+        return None
+    how = 'at' if own[2] == b'pc' else 'in a call from'
+    return guest_words(f"{how} {program_name(own[3].decode('utf-8', 'replace'))}+0x{own[4].decode().lower()}")
+
+
+def program_name(name: str) -> str:
+    """a program's NAME as a crash shows it: up to 64 letters, digits and . _ + - as they are, anything else in quotes and cut at 64"""
+    if re.fullmatch(r'[A-Za-z0-9._+-]{1,64}', name):
+        return name
+    shown = (name[:64] + '...' * (len(name) > 64)).replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{shown}"'
 
 
 def guest_words(text: str) -> str | None:
@@ -679,6 +792,8 @@ def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') 
     how = exit_.get('exit_signal')
     if 'exit_status' in exit_:
         how = 'exit status %d' % exit_['exit_status']
+    elif how and exit_.get('fault_at'):
+        how = f"{how} {exit_['fault_at']}"
     detail = ' (%s)' % how if how else ''
     aborted = ': ' + aborted_text(exit_['abort_reason']) if exit_.get('abort_reason') else ''
     if exit_.get('killed_by') == 'render-watchdog':   # SEC-2571 N2: the watchdog's line is in the app's log too; keep its abort

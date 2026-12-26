@@ -98,7 +98,7 @@ class RunnerEntryPoints(unittest.TestCase):
                         resolved = launch.verified_runner(entry, home if installed else None)
                         self.assertEqual(resolved, (str(wrapper), digest(wrapper), str(source)))
                         self.assertEqual(wrapper.read_bytes(), (STACK / 'runner/entrypoint.py').read_bytes())
-                        self.assertIn('FROSTLINE_DYLD_CACHE', launch.runner_switches(resolved[2]))
+                        self.assertIn('FROSTLINE_DYLD_CACHE', launch.runner_switches())
                         result = subprocess.check_output([sys.executable, '-B', '-I', str(wrapper), '--help'],
                                                          env=env, text=True)
                         for flag in ('--lab-census', '--app-argument',

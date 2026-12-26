@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../arm-display/screen_geometry.h"   /* fl_screen_is_pad */
 
 static _Atomic int fsb_logs;
 #define FSB_LOG(...) do { if (atomic_fetch_add(&fsb_logs, 1) < 96) { fprintf(stderr, "frostline-status-bar " __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -57,8 +58,26 @@ static id fsb_string_entry(NSString *s) {
     return ((id (*)(id, SEL, id))objc_msgSend)(E, sel_registerName("entryWithStringValue:"), s);
 }
 
+/* An iPad's bar shows the date after the time; a phone's has no place for it, so it is only set on an iPad (screen_geometry.h). Without
+ * it the bar shows the sample text of staticDisplayData there (MEASURED: "8:55 AM 9:41 AM"). */
+static void fsb_set_date(id data) {
+    if (!fl_screen_is_pad() || !data) return;
+    if (!fsb_responds(data, "setDateEntry:")) {
+        static BOOL said;
+        if (!said) FSB_LOG("date: this runtime's bar takes none, Apple's sample date stays");
+        said = YES;
+        return;
+    }
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale currentLocale];
+    f.dateFormat = [[NSDateFormatter dateFormatFromTemplate:@"EEEMMMd" options:0 locale:f.locale] stringByReplacingOccurrencesOfString:@"," withString:@""];
+    id entry = fsb_string_entry([f stringFromDate:[NSDate date]]);
+    if (entry) ((void (*)(id, SEL, id))objc_msgSend)(data, sel_registerName("setDateEntry:"), entry);
+}
+
 /* The same formatting as +[_UIStatusBarData staticDisplayData]: long = short time style; short = AM/PM symbols empty. */
 static void fsb_set_time(id data) {
+    fsb_set_date(data);
     /* lab 2 glass phase K (P80): LINUX_UI_OBSERVER_STATUS_BAR_TIME=<text> (runner --status-bar-time) shows a fixed time,
      * as `simctl status_bar override --time 9:41` does on the Mac simulator (the comparison ground truth). */
     const char *fixed = getenv("LINUX_UI_OBSERVER_STATUS_BAR_TIME");
@@ -313,9 +332,10 @@ static void fsb_install_tap(UIWindow *w) {
 #define FSB_HOOKS 6
 static SEL fsb_hook_sel[FSB_HOOKS];
 static IMP fsb_hook_orig[FSB_HOOKS];
+static void fsb_fit(const char *why);
 static void fsb_after_update(void) {
     /* after UIKit's own update has run (it may finish it on a later turn of the run loop) */
-    dispatch_async(dispatch_get_main_queue(), ^{ fsb_sync_visibility("appearance-update"); });
+    dispatch_async(dispatch_get_main_queue(), ^{ fsb_sync_visibility("appearance-update"); fsb_fit("appearance-update"); });
 }
 /* Every hooked selector returns void and takes only object/integer arguments (x2-x4 on arm64), so one forwarding shape fits. */
 #define FSB_HOOK_FN(i) static void fsb_hook_##i(id self, SEL cmd, void *a, void *b, void *c) { \
@@ -350,6 +370,46 @@ static void fsb_hook_updates(void) {
     }
     if (!n) FSB_LOG("visibility hook none (minute tick only)");
 }
+
+/* An iPad's bar is as high as the provider UIKit chooses for the iPad's screen says: +intrinsicContentSizeForOrientation:. 0 = not an iPad, or
+ * the class does not answer. */
+static double fsb_pad_height(UIView *bar, NSInteger orientation) {
+    if (!fl_screen_is_pad() || !fsb_responds(bar, "visualProvider")) return 0;
+    id provider = ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider"));
+    SEL size = sel_registerName("intrinsicContentSizeForOrientation:");
+    Method m = provider ? class_getClassMethod([provider class], size) : NULL;
+    if (!m || strcmp(method_getTypeEncoding(m), "{CGSize=dd}24@0:8q16")) {
+        FSB_LOG("iPad provider=%s: no height (%s)", provider ? class_getName([provider class]) : "(none)", m ? method_getTypeEncoding(m) : "no method");
+        return 0;
+    }
+    double h = ((CGSize (*)(id, SEL, NSInteger))objc_msgSend)([provider class], size, orientation).height;
+    FSB_LOG("iPad provider=%s orientation=%ld height=%.1f", class_getName([provider class]), (long)orientation, h);
+    return h > 0 && h < 120 ? h : 0;
+}
+
+/* An iPad shows its status bar on its side too, across the longer edge: the bar follows the scene's width. A phone hides it there. */
+static void fsb_fit(const char *why) {
+    if (!fl_screen_is_pad() || !fsb_window || !fsb_bar || !fsb_window_scene) return;
+    CGFloat width = fsb_window_scene.coordinateSpace.bounds.size.width;
+    if (!(width > 0) || width == fsb_window.bounds.size.width) return;
+    NSInteger orientation = fsb_window_scene.interfaceOrientation;
+    double h = fsb_pad_height(fsb_bar, orientation);
+    CGRect frame = CGRectMake(0, 0, width, h > 0 ? h : fsb_window.bounds.size.height);
+    if (fsb_responds(fsb_bar, "setOrientation:")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(fsb_bar, sel_registerName("setOrientation:"), orientation);
+    fsb_window.frame = frame;
+    fsb_bar.frame = frame;
+    [fsb_bar setNeedsLayout]; [fsb_bar layoutIfNeeded];
+    FSB_LOG("fit width=%.1f height=%.1f orientation=%ld why=%s", width, frame.size.height, (long)orientation, why);
+}
+@interface FSBGeometry : NSObject
+@end
+@implementation FSBGeometry
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    (void)path; (void)object; (void)change; (void)context;
+    dispatch_async(dispatch_get_main_queue(), ^{ fsb_fit("geometry"); });
+}
+@end
+static FSBGeometry *fsb_geometry;
 
 static BOOL fsb_install(void) {
     UIWindowScene *ws = fsb_scene();
@@ -411,6 +471,7 @@ static BOOL fsb_install(void) {
     double h = 0;
     if (providerClass && [providerClass respondsToSelector:sel_registerName("height")])
         h = ((double (*)(id, SEL))objc_msgSend)(providerClass, sel_registerName("height"));
+    if (!(h > 0 && h < 120)) h = fsb_pad_height(bar, UIInterfaceOrientationPortrait);
     if (!(h > 0 && h < 120)) h = top > 0 ? top : 54;
     bar.frame = CGRectMake(0, 0, width, h);
 
@@ -436,6 +497,11 @@ static BOOL fsb_install(void) {
     [bar setNeedsLayout]; [bar layoutIfNeeded];
     id provider = fsb_responds(bar, "visualProvider") ? ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider")) : nil;
     fsb_window = w; fsb_bar = bar;
+    if (fl_screen_is_pad()) {   /* UIWindowScene.effectiveGeometry is observable: it changes with every turn */
+        fsb_geometry = [FSBGeometry new];
+        [ws addObserver:fsb_geometry forKeyPath:@"effectiveGeometry" options:0 context:NULL];
+        fsb_fit("install");
+    }
     fsb_arm_clock();
     fsb_hook_updates();   /* lab 3 v49 L3-0276 */
     fsb_cur_style = style;   /* lab 2 t137 */

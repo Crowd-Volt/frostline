@@ -1,6 +1,7 @@
 package hostfacts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,8 +43,18 @@ func (d *urlDevice) Close() {}
 
 func (d *urlDevice) Session() ports.URLSession {
 	schemes, _ := d.session.URLRoutes(context.Background())
-	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, Schemes: schemes, Lineage: lineage(d.session.session.Lineage),
+	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, WebPages: launchLoadsPages(&d.session.session, d.logs.UID), Schemes: schemes, Lineage: lineage(d.session.session.Lineage),
 		DeviceType: sessionDeviceType(d.session.session.Variant, d.session.session.DeviceType)}
+}
+
+// webPagesLine is the launcher's word, on its stdout, that a launch has what WebKit needs to load a page (launch.py: by what the app
+// links, or by the variant webkit).
+const webPagesLine = "canon3 webkit bridge on"
+
+// launchLoadsPages reads that word by LaunchWebGL's rules: a line forged in the device leaves a link with a Safari that cannot show it.
+func launchLoadsPages(session *ControlSession, uid uint32) bool {
+	said, err := readLaunchRecord(context.Background(), session, uid)
+	return err == nil && (bytes.HasPrefix(said, []byte(webPagesLine)) || bytes.Contains(said, []byte("\n"+webPagesLine)))
 }
 
 // sessionDeviceType is the launch's device profile as the host's session record names it: the variant's devicetype.<id> token
@@ -62,18 +73,15 @@ func validDeviceTypeID(id string) bool {
 	return len(id) >= 2 && len(id) <= 41 && id[0] != '-' && strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
 }
 
-// Ask is the observer's: the URL device and the input verbs send their commands through the same mailbox.
+// Ask is the observer's: the URL device and the input verbs send their commands through the same mailbox. Under a UI test the
+// commands for what an app feels go to the app under test.
 func (o observer) Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error) {
 	mailbox, closeMailbox, err := o.session.openMailbox(ctx)
 	if err != nil {
 		return nil, ClassifyRead(err)
 	}
 	defer closeMailbox()
-	reply, err := mailbox.Exchange(ctx, verb, argument, wait, forget)
-	if err != nil {
-		return nil, stalled(err)
-	}
-	return reply, nil
+	return askApp(ctx, mailbox, o.session.session.UnderTest, verb, argument, wait, forget)
 }
 
 func (d *urlDevice) Presented(ctx context.Context) (ports.Presented, bool) {

@@ -176,7 +176,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   raise it: pressure alone (your devices' demand under the knee) makes an `up` wait at most 60 s, then it starts with a
   one-line warning naming the pressure; it never refuses. It counts only while at least 80 % of the CPUs are in use (in a
   container with a CPU limit: of that limit), or while your devices themselves wait for CPU as much: a build held back by its own
-  CPU limit beside idle CPUs holds no device. If the core does not answer, `up` waits and asks again, then
+  CPU limit beside idle CPUs holds no device. The CPUs it counts with are those your devices may use: the machine's, the set they
+  may run on, or a CPU limit above them (a container's `--cpus`, a `CPUQuota`), whichever is the least; the `load` row of
+  `frostline doctor` names the number and the limit behind it. If the core does not answer, `up` waits and asks again, then
   falls back to the box's own memory check. Earlier kits count devices instead (1.5 per CPU; 4.38.35 and earlier, 1).
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).
@@ -293,8 +295,9 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
   4.38.12 never removed them.
-- If an update from 4.38.38 or older stops and leaves `/etc/frostline/core-switch.lock`, rerun the installer;
-  starting the socket alone won't bring the core back. Newer installers say so themselves.
+- If an installer of 0.2.0 or older is killed or loses the power, it leaves the plain file `/etc/frostline/core-switch.lock`, and no
+  device starts until the installer has run again; starting the socket alone won't bring the core back. A newer installer's lock is a
+  link that goes with it: the next command works again by itself.
 
 ## What runs in Go, and what is still Python
 

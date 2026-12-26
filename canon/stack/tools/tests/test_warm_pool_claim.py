@@ -60,20 +60,19 @@ class Refusal(unittest.TestCase):
     PROF = {'services': None, 'bridge': None, 'tcc': None, 'scale': 3, 'metal': False}
 
     def test_same_decisions_claim(self):
-        self.assertIsNone(NS['_standby_refusal'](self.PROF, dict(self.PROF), None))
+        self.assertIsNone(NS['_standby_refusal'](self.PROF, dict(self.PROF)))
 
     def test_a_need_the_standby_lacks_is_refused(self):
         for key, value in (('bridge', 'x.dylib'), ('services', 'fileprovider'), ('tcc', ['camera'])):
-            why = NS['_standby_refusal'](self.PROF, dict(self.PROF, **{key: value}), None)
+            why = NS['_standby_refusal'](self.PROF, dict(self.PROF, **{key: value}))
             self.assertIn('started without it', why)
-        self.assertIn('Metal', NS['_standby_refusal'](self.PROF, dict(self.PROF, metal=True), None))
-        self.assertIn('scale', NS['_standby_refusal'](self.PROF, dict(self.PROF, scale=1), None))
-        self.assertIn('could not be read', NS['_standby_refusal'](self.PROF, dict(self.PROF, metal=None), None))
-        self.assertIn('learned', NS['_standby_refusal'](self.PROF, dict(self.PROF), {'state': 'on'}))
+        self.assertIn('Metal', NS['_standby_refusal'](self.PROF, dict(self.PROF, metal=True)))
+        self.assertIn('scale', NS['_standby_refusal'](self.PROF, dict(self.PROF, scale=1)))
+        self.assertIn('could not be read', NS['_standby_refusal'](self.PROF, dict(self.PROF, metal=None)))
 
     def test_a_need_only_the_standby_has_is_fine(self):
         full = dict(self.PROF, bridge='y.dylib', metal=True)
-        self.assertIsNone(NS['_standby_refusal'](full, dict(self.PROF), None))
+        self.assertIsNone(NS['_standby_refusal'](full, dict(self.PROF)))
 
 
 class PollVerdict(unittest.TestCase):

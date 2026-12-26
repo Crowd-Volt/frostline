@@ -20,7 +20,7 @@ import (
 // The stop's teardown, done in the core (frostline_commands.lifecycle.down_step "reap" and "finish", _down_finish and
 // _teardown_result; frostline_core.reap_leftovers, reap_dead_session, release_dead_mounts, shutdown_resources, the deleted
 // _drop_launch_secrets, and _sweep_launch_secrets; the prefix wait over the core's own process query). What follows the teardown
-// (learned services, the tracer's abort, the order kick, the pool's refill) is the runtime's Tail, after a finish only.
+// (the tracer's abort, the order kick, the pool's refill) is the runtime's Tail, after a finish only.
 
 const (
 	// secretsMaxAge is how old a launch's secret payload is when every down sweeps it (LAUNCH_SECRETS_MAX_AGE_S).
@@ -208,7 +208,7 @@ func (s *Stopper) finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, 
 	if len(in.Audio) > 0 && string(in.Audio) != "null" && truthy(decodeAny(in.Audio)) {
 		out["audio"] = in.Audio
 	}
-	s.tail(ctx, as, w, rec, tailIn{OK: out["ok"] == true, AliveAtDown: in.AliveAtDown, Again: in.Again, PoolEpoch: in.PoolEpoch}, out)
+	s.tail(ctx, as, w, rec, tailIn{OK: out["ok"] == true, PoolEpoch: in.PoolEpoch}, out)
 	return out, nil
 }
 

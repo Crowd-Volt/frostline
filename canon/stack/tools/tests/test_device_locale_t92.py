@@ -61,7 +61,7 @@ class LaunchTokens(unittest.TestCase):
         start = src.index('    # lab 4 t92: lang.<language>')
         end = src.index("    tokens -= set(langs) | set(locs_fmt)\n") + len("    tokens -= set(langs) | set(locs_fmt)\n")
         code = 'def f(args, tokens):\n' + src[start:end] + '    return device_language, device_locale, device_locale_force, tokens\n'
-        ns = {'re': re}
+        ns = {'re': re, **dict(re.findall(r"^(\w+_TOKEN) = r'(.*)'$", src, re.M))}
         exec(code, ns)
         return ns['f'](argparse.Namespace(variant=v), set(v.split('+')) if v else set())
 

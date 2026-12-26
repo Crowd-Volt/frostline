@@ -29,7 +29,7 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 	want := strings.TrimSpace(*a.Runtime)
 	if a.Standby != nil && *a.Standby { // a standby boots the default runtime, and no claim could take it to another
 		return cliFail("usage", "The warm pool boots the kit's default runtime only; drop --runtime from up --standby.", map[string]any{
-			"next": "frostline up APP --runtime " + want + " (a normal up)"})
+			"next": "frostline up APP --runtime " + lifecycle.ShellQuote(want) + " (a normal up)"})
 	}
 	if r.Runtimes == nil {
 		return cliFail("unsupported", "This core reads no iOS runtimes, so it cannot launch on --runtime "+want+".", nil)

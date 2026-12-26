@@ -30,6 +30,7 @@ func screensFile(t *testing.T) []byte {
 		}
 		var p struct {
 			ID     string `json:"id"`
+			Idiom  string `json:"idiom"`
 			Screen struct {
 				Points [2]int `json:"points"`
 				Scale  int    `json:"scale"`
@@ -44,8 +45,8 @@ func screensFile(t *testing.T) []byte {
 		if readErr = json.Unmarshal(data, &p); readErr != nil {
 			t.Fatalf("%s: %v", file, readErr)
 		}
-		fmt.Fprintf(&out, "{ID: %q, Width: %d, Height: %d, Scale: %d, StatusBar: %d, HomeIndicator: %d, HomeIndicatorSide: %d, Default: %t},\n",
-			p.ID, p.Screen.Points[0], p.Screen.Points[1], p.Screen.Scale, p.Chrome.StatusBar, p.Chrome.Upright.Bottom, p.Chrome.Side.Bottom, p.Default)
+		fmt.Fprintf(&out, "{ID: %q, Width: %d, Height: %d, Scale: %d, StatusBar: %d, HomeIndicator: %d, HomeIndicatorSide: %d, %sDefault: %t},\n",
+			p.ID, p.Screen.Points[0], p.Screen.Points[1], p.Screen.Scale, p.Chrome.StatusBar, p.Chrome.Upright.Bottom, p.Chrome.Side.Bottom, map[string]string{"pad": "Pad: true, "}[p.Idiom], p.Default)
 	}
 	out.WriteString("}\n")
 	text, err := format.Source(out.Bytes())

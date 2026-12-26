@@ -332,7 +332,7 @@ func TestWaitForStopsForAnErrorAlertInsteadOfWaiting(t *testing.T) {
 	t.Parallel()
 	alert := on(5, "Something went wrong", 201, 400)
 	alert.Class, alert.Parent = "_UIAlertControllerView", -1
-	button := on(6, "OK", 201, 450)
+	button := on(6, "Don't Allow", 201, 450)
 	button.Class, button.Button, button.Parent = "_UIAlertControllerActionView", true, 5
 	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300)), screenOf(on(1, "General", 200, 300), alert, button)}}
 	got := serve(t, o, "wait-for", `{"label":"Done","timeout":180}`)
@@ -342,7 +342,7 @@ func TestWaitForStopsForAnErrorAlertInsteadOfWaiting(t *testing.T) {
 	if !strings.Contains(got.str("message"), "an alert is on screen") || !strings.Contains(got.str("message"), "Something went wrong") {
 		t.Errorf("message %q", got.str("message"))
 	}
-	if !strings.Contains(got.str("next"), `tap "OK"`) {
+	if !strings.Contains(got.str("next"), `frostline tap 'Don'"'"'t Allow' to answer it`) {
 		t.Errorf("next %q", got.str("next"))
 	}
 	if waited := o.clock.now.Sub(time.Unix(1000, 0)); waited > 5*time.Second {
@@ -549,10 +549,10 @@ func TestALabelThatIsNotFoundInAPartOfTheScreen(t *testing.T) {
 	}
 	part := &observe.TreeCut{Slow: true}
 	for _, tc := range []struct{ verb, args, message, next string }{
-		{"wait-for", `{"label":"Done","timeout":3}`, "no visible node labelled 'Done' after 3.0 s" + slow, `frostline wait "Done" --timeout 40`},
-		{"wait-for", `{"label":"Done","timeout":0}`, "no visible node labelled 'Done'" + slow, `frostline wait "Done" --timeout 40`},
+		{"wait-for", `{"label":"Done","timeout":3}`, "no visible node labelled 'Done' after 3.0 s" + slow, `frostline wait Done --timeout 40`},
+		{"wait-for", `{"label":"Done","timeout":0}`, "no visible node labelled 'Done'" + slow, `frostline wait Done --timeout 40`},
 		{"expect", `{"visible":["9:41","Done"],"timeout":1}`,
-			"visible 'Done' (not found, and part of the app was not read: it answered too slowly)", `frostline wait "Done" --timeout 40`},
+			"visible 'Done' (not found, and part of the app was not read: it answered too slowly)", `frostline wait Done --timeout 40`},
 	} {
 		got := serve(t, screen(part), tc.verb, tc.args)
 		if got.flag("ok") || !strings.Contains(got.str("message"), tc.message) || !strings.HasPrefix(got.str("next"), tc.next) || !got.flag("truncated") {
@@ -587,8 +587,8 @@ func TestGoneNeedsTheWholeScreen(t *testing.T) {
 		verb, args, message, next string
 		screen                    ports.Screen
 	}{
-		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone "Load \"x\"" --timeout 40   (the slow part is read again in 30 s`, part},
-		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait "Loading" --gone --timeout 40   (the slow part`, part},
+		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone 'Load "x"' --timeout 40   (the slow part is read again in 30 s`, part},
+		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait Loading --gone --timeout 40   (the slow part`, part},
 		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "gone 'Loading' (not proven: " + big + ")", "take a look --out PATH", long},
 		{"wait-for", `{"label":"Loading","gone":true,"contains":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + big, "take a look --out PATH", long},
 	} {

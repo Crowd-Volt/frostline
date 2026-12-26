@@ -25,6 +25,7 @@ import (
 	"frostline/cli/lforward"
 	"frostline/cli/remote"
 	"frostline/codemode"
+	"frostline/domain/observe"
 	agentsession "frostline/session"
 )
 
@@ -259,7 +260,7 @@ func (r *Runner) run(ctx context.Context, device string, argv []string) *codemod
 		return record
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return failure("timeout", argv[0]+" did not finish in "+timeout.String(), "frostline "+strings.Join(argv, " ")+"   (run it yourself to watch it)")
+		return failure("timeout", argv[0]+" did not finish in "+timeout.String(), "frostline "+observe.ShellWords(argv)+"   (run it yourself to watch it)")
 	}
 	if ctx.Err() != nil {
 		return failure("cli", "the session ended before "+argv[0]+" finished", "")

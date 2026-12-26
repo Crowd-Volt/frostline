@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"frostline/domain/observe"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -55,7 +56,7 @@ func (m *Machine) Skill(args []string) error {
 		updated, kept := m.Refresh()
 		return m.reportRefresh(SkillReport{Copies: updated, Kept: kept})
 	case dir != "" && !install:
-		return &Refusal{Kind: render.ClientUsage, Message: "--dir goes with --install", Next: "frostline mcp skill --install --dir " + dir}
+		return &Refusal{Kind: render.ClientUsage, Message: "--dir goes with --install", Next: "frostline mcp skill --install --dir " + observe.ShellQuote(dir)}
 	case !install:
 		return m.report("")
 	}

@@ -137,7 +137,7 @@ class MetalRefusedTest(unittest.TestCase):
                      'detail': ['libLLVM.so.19.1']}
         fake = SimpleNamespace(metal_refusal=launch['metal_refusal'], expand=lambda r: r,
                                flutter_metal_auto=lambda d, r, app=None: self.rule)
-        self.ns.update(RECIPE=self.d / 'core.json', Fail=self.Fail, _launch_module=lambda: fake)
+        self.ns.update(RECIPE=self.d / 'core.json', Fail=self.Fail, _launch_module=lambda: fake, ERR=__import__('frostline_errors'))
 
     def test_refused_with_fix(self) -> None:
         with self.assertRaises(self.Fail) as e:

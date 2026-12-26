@@ -372,6 +372,11 @@ func (h *refusingHost) Open(context.Context, model.GuestPath, string) (ports.Log
 
 func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (service.Reply, map[string]json.RawMessage) {
 	t.Helper()
+	return servedLogsOf(t, host, w, args, func(*Verbs) {})
+}
+
+func servedLogsOf(t *testing.T, host ports.LogHost, w *oracleWorld, args string, with func(*Verbs)) (service.Reply, map[string]json.RawMessage) {
+	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
@@ -392,7 +397,9 @@ func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (
 		Output: wire.OutputJSON,
 		Commit: func() error { return nil },
 	}
-	reply, _ := (&Verbs{Logs: host, Clock: clock}).handler("logs")(t.Context(), call)
+	verbs := &Verbs{Logs: host, Clock: clock}
+	with(verbs)
+	reply, _ := verbs.handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body); err != nil {
 		t.Fatalf("answer %q: %v", out.String(), err)

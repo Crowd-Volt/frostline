@@ -438,7 +438,7 @@ static long daemon_spawn(int idx) {
         if(tg&&denv_set(&e,"FROSTLINE_GLASS_UITEST_TARGET","1")){goto env_fail;} }
       /* lab 2 C105: launchd's UserName. A job listed in LINUX_DISPLAY_JOB_USERS=<tag>=<uid>,... (run.py: plist UserName other
        * than root) sees that uid/gid from getuid/geteuid/getgid/getegid (FrostlineJobIdentity.dylib, FROSTLINE_JOB_UID). */
-      const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[16]={0};
+      const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[64]={0};   /* <uid>, or <uid>:<account name> (job_identity.c) */
         for(const char *q=ju;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(uidv)){ memcpy(uidv,eq+1,n-tl-1); uidv[n-tl-1]=0; }
           q=qe?qe+1:NULL; }
@@ -501,7 +501,7 @@ static long daemon_spawn(int idx) {
       /* lab 2 t176: DisplayHost itself maps the cache (LINUX_DISPLAYHOST_DYLD_CACHE=1, run.py's pin self-check passed), so the
        * snapshot carries its two dyld variables; a daemon still maps the cache only with LINUX_DAEMON_DYLD_CACHE=1. */
       if(!add_cache){ const char *dh=denv_get(&e,"LINUX_DISPLAYHOST_DYLD_CACHE");
-        if(dh&&!strcmp(dh,"1")){ denv_unset(&e,"DYLD_SHARED_CACHE_DIR"); denv_unset(&e,"DYLD_SHARED_REGION"); } }
+        if(dh&&!strcmp(dh,"1")){ denv_unset(&e,"DYLD_SHARED_CACHE_DIR"); denv_unset(&e,"DYLD_SHARED_REGION"); } }   /* never for "required" */
       denv_unset(&e,"LINUX_DISPLAYHOST_DYLD_CACHE");
       denv_unset(&e,"LINUX_DISPLAYHOST_ISLANDS");   /* fix-1215: DisplayHost's own island reservations, never a daemon's */
       /* lab 2 C153: the open request's arguments (XCUIApplication.launchArguments) after the job's own program arguments */
@@ -1651,11 +1651,13 @@ int main(int argc,char **argv) {
   * self-check passed and gave the island reservations it proved). Before any hook, the reservations must be usable in this
   * process (dh_islands_ready: host loaded and cached, past its __TEXT on its last page, no loaded segment over it, zero, an
   * RWX/RX probe of the page). If not, this image runs again uncached (the cache variables removed, so no loop): a reservation
-  * that fails at run time costs one exec, never a refused hook or a failed start after the runner recorded the cache. */
- { const char *dh=getenv("LINUX_DISPLAYHOST_DYLD_CACHE");
-   if(dh&&!strcmp(dh,"1")){
+  * that fails at run time costs one exec, never a refused hook or a failed start after the runner recorded the cache.
+ * "required": the runtime's libraries are in this cache only, so there is nothing to run again without: the start ends here. */
+ { const char *dh=getenv("LINUX_DISPLAYHOST_DYLD_CACHE"); int required=dh&&!strcmp(dh,"required");
+   if(dh&&(required||!strcmp(dh,"1"))){
     char why[200]="";
     if(!dh_islands_ready(why,sizeof(why)))fprintf(stderr,"frostline-dhcache islands ready pid=%d\n",getpid());
+    else if(required){fprintf(stderr,"frostline-dhcache refused pid=%d: %s\n",getpid(),why);return 7;}
     else{
      fprintf(stderr,"frostline-dhcache uncached retry pid=%d: %s\n",getpid(),why);
      if(unsetenv("DYLD_SHARED_CACHE_DIR")||unsetenv("DYLD_SHARED_REGION")||unsetenv("LINUX_DISPLAYHOST_DYLD_CACHE")||

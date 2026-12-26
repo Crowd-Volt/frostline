@@ -514,6 +514,14 @@ func TestTheSessionRecordCarriesTheAppExitAndTheRunner(t *testing.T) {
 	if err != nil || session.RunShPID != 0 || session.AppExit != "" || session.Lineage != "" {
 		t.Fatalf("%+v, %v", session, err)
 	}
+	// The app under a UI test, beside the runner that the session was started with.
+	session, err = decodeControlSession(t.TempDir(), 1000, record(`,"app":{"app_name":"Suite-Runner.app","under_test":{"app_name":"Target.app","executable":"Target"}}`))
+	if err != nil || session.AppName != "Suite-Runner.app" || session.UnderTest != "Target.app/Target" {
+		t.Fatalf("%+v, %v", session, err)
+	}
+	if session, err = decodeControlSession(t.TempDir(), 1000, record(`,"app":{"app_name":"Mine.app"}`)); err != nil || session.UnderTest != "" {
+		t.Fatalf("%+v, %v", session, err)
+	}
 	// The launches it took the place of (open-url's switch to Safari carries them on).
 	session, err = decodeControlSession(t.TempDir(), 1000, record(`,"continues_sessions":["fc-check","s0"]`))
 	if err != nil || session.Lineage != "fc-check,s0" || !slices.Equal(lineage(session.Lineage), []string{"fc-check", "s0"}) || lineage("") != nil {

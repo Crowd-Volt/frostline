@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"frostline/domain/observe"
 )
 
 // configTenant is the tenant a --remote-config file names: the adapter serves one account, so it has one tenant.
@@ -249,7 +251,8 @@ func runStandalone(ctx context.Context, o *Options, base, secret string, served 
 	}
 	defer func() { _ = os.Remove(path) }()
 	say("serving device %q at %s", o.Device, base)
-	say("use it with: agent-device open APP --platform ios --remote-config %s (then any command with --remote-config %s)", path, path)
+	say("use it with: agent-device open APP --platform ios --remote-config %s (then any command with --remote-config %s)",
+		observe.ShellQuote(path), observe.ShellQuote(path))
 	say("warning: standalone mode: once this adapter stops, another process can take port %s; prefer frostline agent-device -- CMD",
 		strings.TrimPrefix(base, "http://127.0.0.1:"))
 	signals := make(chan os.Signal, 2)
