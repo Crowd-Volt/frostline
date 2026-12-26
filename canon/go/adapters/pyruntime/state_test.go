@@ -13,7 +13,7 @@ func TestAStateQuestionIsOneTypedRequest(t *testing.T) {
 	cli := &recorder{answers: []string{`{"app_pid":77}`, `{"app_pid":null}`, `{"done":false,"seen":{"run":"r1","state":"ready","cause":null,"up_s":12.0}}`,
 		`{"stop":{"message":"no record","why":"no-session-record"},"run":"r1"}`,
 		`{"background":{"job":null,"running":false,"queued":false},"shared_cache":{"background":"done"},"ready":true,"devices_up":2,"standbys":1}`,
-		`{"ok":true,"cmd":"_runtime","ms":3,"seconds":2.5,"processes":[]}`}}
+		`{"ok":true,"cmd":"_runtime","ms":3,"seconds":2.5,"processes":[]}`, `{"why":"Can go: 3.1 GB","next":"frostline gc"}`}}
 	r := Runtime{CLI: cli}
 	as := ports.RunAs{Device: "a1", RunOwnerOnly: true}
 	if pid, err := r.AppPID(t.Context(), as); err != nil || pid != 77 {
@@ -37,7 +37,10 @@ func TestAStateQuestionIsOneTypedRequest(t *testing.T) {
 	if doc, err := r.Stats(t.Context(), as, 2.5); err != nil || string(doc["seconds"]) != "2.5" || string(doc["ok"]) != "true" || doc["cmd"] != nil || doc["ms"] != nil { // ok is the answer's own
 		t.Fatalf("%v %v", doc, err)
 	}
-	want := []string{"state.app-pid", "state.app-pid", "state.run-done", "state.run-done", "state.background", "state.stats"}
+	if out, err := r.WayOut(t.Context(), as, 8_600_000_000, 12_000_000_000); err != nil || out != (ports.WayOut{Why: "Can go: 3.1 GB", Next: "frostline gc"}) {
+		t.Fatalf("%+v %v", out, err)
+	}
+	want := []string{"state.app-pid", "state.app-pid", "state.run-done", "state.run-done", "state.background", "state.stats", "state.way-out"}
 	for i, m := range want {
 		method, spec := request(t, cli.stdin[i])
 		if method != m || cli.argv[i][len(cli.argv[i])-1] != "state" || cli.argv[i][0] != "--run-owner-only" {
@@ -49,6 +52,9 @@ func TestAStateQuestionIsOneTypedRequest(t *testing.T) {
 	}
 	if _, spec := request(t, cli.stdin[5]); string(spec["seconds"]) != "2.5" {
 		t.Errorf("the window: %v", spec)
+	}
+	if _, spec := request(t, cli.stdin[6]); string(spec["free_gb"]) != "8.6" || string(spec["want_gb"]) != "12" {
+		t.Errorf("the disk: %v", spec)
 	}
 }
 

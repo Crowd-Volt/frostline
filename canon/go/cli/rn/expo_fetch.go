@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/domain/observe"
 	"frostline/internal/lockwait"
 )
 
@@ -198,7 +199,7 @@ func (e *Env) line(words ...string) string {
 func (e *Env) upLine(o *Options, port int) string {
 	words := []string{"rn", "up"}
 	if o.App != "" && !o.picked {
-		words = append(words, o.App)
+		words = append(words, observe.ShellQuote(o.App))
 	}
 	if port != 8081 {
 		words = append(words, "--port", fmt.Sprint(port))
@@ -207,23 +208,13 @@ func (e *Env) upLine(o *Options, port int) string {
 		words = append(words, "--forward", fmt.Sprint(forward))
 	}
 	if o.WaitFor != "" {
-		words = append(words, "--wait-for", shellWord(o.WaitFor))
+		words = append(words, "--wait-for", observe.ShellQuote(o.WaitFor))
 	}
 	if o.Minutes != 0 && o.Minutes != 60 {
 		words = append(words, "--minutes", fmt.Sprint(o.Minutes))
 	}
 	return e.line(words...)
 }
-
-// shellWord is a value as a shell reads it back.
-func shellWord(value string) string {
-	if plainWordRx.MatchString(value) {
-		return value
-	}
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
-var plainWordRx = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=-]+$`)
 
 // adviceRx is a frostline line in an advice that does not name its device; bareRx is what follows one that ends with its verb.
 var (

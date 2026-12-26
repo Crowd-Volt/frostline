@@ -16,10 +16,11 @@ A state is one screen of the app: its accessibility tree, its picture, its name 
 named it) and the inputs that reached it. Its **key** is the first 16 hex digits of the SHA-256 of its *normalised* tree
 (`states.py`):
 
-- **Left out:** the status bar (rows whose centre is above 59 pt), the radio and battery rows, and a list's scroll
-  indicator (`Vertical scroll bar, 2 pages`: in the tree for a second or two after any scroll). The system keyboard's
-  keys become one row, `keyboard "shown"`: whether a keyboard is up counts, but its keys vary by machine (one runner shows
-  a Dictate key, another does not).
+- **Left out:** the status bar, the radio and battery rows, and a list's scroll indicator (`Vertical scroll bar, 2 pages`: in
+  the tree for a second or two after any scroll). The status bar is the rows whose centre is above 59 pt on an upright phone
+  and above 29 pt on an iPad, upright or on its side. A phone on its side shows none. The tree's own `w` and `h` say which
+  it is. The system keyboard's keys become one row, `keyboard "shown"`: whether a keyboard is up counts, but its keys vary by
+  machine (one runner shows a Dictate key, another does not).
 - **Replaced by a token:** clock times (`4:29 PM`), dates (`2026-12-21`, `Dec 3, 2026`, `3/12/26`), weekdays, ISO
   timestamps, relative times (`5 min ago`, `yesterday`, and a feed's `22s`, `3m`, `1h` or `now` when it is the whole
   label or a whole piece between dots), UUIDs and hex ids of 12 or more digits, and what each `--ignore`
@@ -86,6 +87,8 @@ state's `not_counted`: `{"rows": 2, "kinds": ["an age", "a time"], "texts": [{"b
 A row that also moved or changed otherwise is in the tree diff, with its token, and not in this line.
 
 ## `diff.json` (`frostline.preview-diff/1`)
+
+`normalise.status_bar_pt` is a list when the screens do not all have the same one (an app that turns on its side).
 
 ```json
 {"format": "frostline.preview-diff/1", "verdict": "changed", "sentence": "Changes 1 screen. 2 unchanged.",

@@ -64,8 +64,8 @@ class PrewarmKits(unittest.TestCase):
 
     asked: dict[str, Any] = {'state': 'building'}   # what becomes of the request for the shared cache
 
-    def first_start(self, *answers: dict[str, Any], load: float = 0.0, meanwhile: str = '') -> tuple[dict[str, Any], str]:
-        """setup's first start with these ANSWERS from `frostline prewarm`, all of them asked for, each after it wrote MEANWHILE on its
+    def first_start(self, *answers: dict[str, Any] | None, load: float = 0.0, meanwhile: str = '') -> tuple[dict[str, Any], str]:
+        """setup's first start with these ANSWERS from `frostline prewarm` (None: it printed none), all of them asked for, each after it wrote MEANWHILE on its
         error output -> (the marker after it, what the person reads)"""
         layer = Path(self.tmp.name, 'layer')
         app = layer / 'RuntimeRoot/Applications' / FS.PROBES[0]
@@ -77,7 +77,7 @@ class PrewarmKits(unittest.TestCase):
 
         def prewarm(_argv: list[str], *, stderr: int, **_how: object) -> subprocess.CompletedProcess[str]:
             os.write(stderr, meanwhile.encode())
-            return subprocess.CompletedProcess([], 0, json.dumps(next(done)) + '\n')
+            return subprocess.CompletedProcess([], 0, json.dumps(answer) + '\n' if (answer := next(done)) else '')
 
         with (mock.patch.object(FS.subprocess, 'run', side_effect=prewarm) as run, mock.patch.object(FS, 'kick_shared_cache', return_value=self.asked) as self.kick,
               mock.patch.object(FS.os, 'getloadavg', return_value=(0.0, load, 0.0)), mock.patch.object(FS.os, 'cpu_count', return_value=8)):
@@ -149,6 +149,10 @@ class PrewarmKits(unittest.TestCase):
             self.assertEqual(heard['state'], 'unknown')
             self.assertIn(words + '; it is not known whether the build started', heard['note'])   # not a Python error
 
+    def test_a_first_start_without_an_answer_is_told_in_its_own_words(self) -> None:
+        self.marker.write_text('{}')
+        self.assertIn('the disk is gone', self.first_start(None, meanwhile='Traceback: the disk is gone\n')[1])
+
     def test_a_persons_phone_that_was_first_checks_the_kit(self) -> None:
         """An `up` that waited for the update gets in before setup's own first start: the update ended without a word on the new kit"""
         self.kitfiles.write_text(json.dumps({'content_sha256': 'r7'}))
@@ -183,10 +187,10 @@ class PrewarmKits(unittest.TestCase):
                                    (False, 0.6, 'iOS had not begun after 420 s, twice; the machine was calm (load 0.6 on 8 CPUs)')):
             slow = {'ok': False, 'apps': [{'ok': False, 'error': 'timeout', 'message': 'home not ready within 420 s', 'limit_s': 420.0, 'began': began}]}
             self.marker.write_text(json.dumps({'kits': ['r5']}))
-            after, said = self.first_start(slow, {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 9.0}]}, load=load)
+            after, said = self.first_start(slow, {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 9.0, 'waited_s': 14.0, 'seconds': 40.0}]}, load=load)
             self.assertEqual((after['kits'], after.get('failed')), (['r7', 'r5'], None))
             self.assertIn(f"say('  {words.replace(', twice', '')}. Starting it once more')", said)
-            self.assertIn('first screen in 9 s, on the second try', said)
+            self.assertIn('first screen in 14 s, on the second try', said)
             self.marker.write_text(json.dumps({'kits': ['r5']}))
             after, said = self.first_start(slow, slow, load=load)
             self.assertEqual(after, {'kits': ['r5'], 'failed': {'kit': 'r7', 'why': words, 'slow': True}})

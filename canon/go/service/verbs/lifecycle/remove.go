@@ -88,7 +88,7 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		saved = id
 	}
 	res := map[string]any{"ok": true, "removed": name, "path": removed.Path,
-		"note": fmt.Sprintf("its saved data stays on each device (frostline state clear %s)", saved)}
+		"note": fmt.Sprintf("its saved data stays on each device (frostline state clear %s)", observe.ShellQuote(saved))}
 	return h.reply(c, "app remove", started, res, func(m status.Marks) []string {
 		return []string{fmt.Sprintf("%s remove · removed %s, path %s, note %s", m.OK, name, removed.Path, res["note"])}
 	})

@@ -34,13 +34,13 @@ def tiles(**changed):
 
 
 class Watch(unittest.TestCase):
-    def run_watch(self, frames, quiet=0.25, base=None, loops=True, step=0.05, early_regions=False):
-        """frames: a function of app time -> tiles; returns (result, time)"""
+    def run_watch(self, frames, quiet=0.25, base=None, loops=True, step=0.05, early_regions=False, no_change: float = 0.0):
+        """frames: a function of app time -> tiles; returns (result, time). An unchanged screen is an answer only after no_change"""
         w = F.ScreenWatch(base, quiet, loops, early_regions=early_regions, size=(402, 874))
         t = 0.0
         while t < 20:
             r = w.feed(t, frames(t))
-            if r:
+            if r and (w.changed or t >= no_change):
                 return r, t, w
             t += step
         return None, t, w
@@ -70,10 +70,18 @@ class Watch(unittest.TestCase):
         r, t, w = self.run_watch(frames, base=tiles())
         self.assertIsNotNone(r)
         self.assertEqual(len(r['animating']), 4)
-        self.assertGreater(t, 1.4)   # the transition's end + the hold
-        self.assertLess(t, 2.2)
+        self.assertGreater(t, 0.4 + F.LOOP_HOLD_S)   # the transition's end + the hold
+        self.assertLess(t, 1.2 + F.LOOP_HOLD_S)
         x, y, wd, ht = r['animating']
         self.assertEqual(ht, (F.SCREEN_H - F.STATUS_ROWS) // F.TILE_ROWS)   # tiles 40 and 41: one row, two columns
+
+    def test_a_control_that_moves_once_is_a_change_and_not_a_loop(self) -> None:
+        # the glass of a tab bar or a switch: up to 1.5 s in one tile, then still, at once or in an app that answers late
+        for begins in (0.0, 0.6):
+            r, t, w = self.run_watch(lambda t: tiles(t40=int(max(0.0, min(t - begins, 1.5)) * 100)), base=tiles(), no_change=0.7)  # noqa: B023 - called in this round only
+            self.assertEqual((r['still'], r['animating'], w.changed), (True, None, True), begins)
+            self.assertGreater(t, begins + 1.5)
+            self.assertLess(t, begins + 2.0)
 
     def test_whole_frame_mode_never_settles_on_a_spinner(self):
         r, t, w = self.run_watch(lambda t: tiles(t40=int(t * 100)), loops=False)
@@ -91,7 +99,7 @@ class Watch(unittest.TestCase):
         self.assertTrue(r['still'])
         self.assertGreater(r['moving']['pct'], 50)
         self.assertIsNotNone(r['loop_ms'])
-        self.assertLess(t, 1.2)
+        self.assertLess(t, 0.2 + F.LOOP_HOLD_S)
         self.assertIsNone(self.run_watch(frames, quiet=3, loops=False, early_regions=True)[0])
 
     def test_slow_caret_loop_returns_before_a_long_stability_window(self):
@@ -174,6 +182,33 @@ class VerifiedSettle(unittest.TestCase):
                 mock.patch.object(F, 'frame_bytes', side_effect=AssertionError('the settle read pixels')), \
                 mock.patch.object(F, 'animation_pending', side_effect=lambda s: pending(elapsed[0])):
             return cast(Callable[..., dict[str, Any]], F.watch_screen)({}, quiet, limit, verify=True, poll=0.05, **kw)
+
+    def beside_a_stepping_page(self, missing: float | None) -> dict[str, Any]:
+        """a spinner beside a page that steps every 0.8 s until 4 s; the picture at app time missing does not come"""
+        now = [0.0]
+
+        def page(t: float) -> list[int]:
+            return [int(t * 20) if i == 40 else int(min(t, 4.0) / 0.8) if i < 30 else 0 for i in range(NT)]
+
+        def advance(dt: float) -> None:
+            now[0] = round(now[0] + max(dt, 0.01), 6)
+
+        def read(s: object) -> list[int] | None:
+            return None if missing is not None and 0 <= now[0] - missing < 0.05 else page(now[0])
+        with mock.patch.object(F.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(F, 'session_time_scale', return_value=1), \
+                mock.patch.object(F, 'settle_pixels_on', return_value=True), \
+                mock.patch.object(F, 'tile_hashes', side_effect=lambda raw, **kw: raw), \
+                mock.patch.object(F, '_answers_before', return_value=None), \
+                mock.patch.object(F, '_answers_since', return_value={}), \
+                mock.patch.object(F, 'animation_pending', return_value=False):
+            return cast(Callable[..., dict[str, Any]], F.watch_screen)(
+                {}, 0.25, 5.0, base=page(0.0), verify=True, read_frame=read, wait=advance)
+
+    def test_a_missing_picture_starts_the_hold_again(self) -> None:
+        for missing in (None, 2.5, 3.3):
+            report = self.beside_a_stepping_page(missing)
+            self.assertFalse(report['settled'], (missing, report['app_ms']))
 
     def test_pending_animation_defers_but_never_proves_quiet(self) -> None:
         report = self.watch(lambda t: ('still', CONTENT), lambda t: t < 0.35, 1.0)
