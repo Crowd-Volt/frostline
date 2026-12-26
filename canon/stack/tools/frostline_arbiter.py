@@ -31,15 +31,16 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from types import ModuleType
 from typing import Any, Protocol
 
+import frostline_cgroup
 import frostline_nsproto as proto
 
 REGISTRY = "/etc/frostline/team.json"
-NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
+DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 MAX_REGISTRY = 64 << 10
 OWNER = 0  # who must own the registry (root; the unit tests name themselves)
 FIRST_PORT, LAST_PORT = 7401, 7499
@@ -62,8 +63,11 @@ TEAM_LOCK = os.path.join(proto.RUN_DIR, "team.lock")
 # A member whose sync waits for its own jobs to end ({uid: when it began to wait}), and the lock a sync and the tick that finishes
 # a waiting one hold: a core restart ended a member's shared-cache build (lab 7, 12-14: users-check found no cache)
 TEAM_SYNC_DUE = os.path.join(proto.RUN_DIR, "team-sync.json")
+TEAM_SYNC_KIT = os.path.join(proto.RUN_DIR, "team-sync.kit")  # whose sync wrote it
 TEAM_SYNC_LOCK = os.path.join(proto.RUN_DIR, "team-sync.lock")
+SWITCH_LOCK = "/etc/frostline/core-switch.lock"  # install.sh CORE_HOLD_SH: no core starts under it
 TEAM_SYNC_WAIT_S = 1800  # the longest a member's restart waits for its jobs (a build's lease lasts at most 30 minutes)
+SILENT_S = 5  # how long a sync waits for each member's systemd (a reload takes 0.1 s: MEASURED 12-23, 4 CPUs under load)
 BOOST_DIR = os.path.join(
     proto.RUN_DIR, "boost"
 )  # the launch-boost tokens' locks (op_boost_lease)
@@ -347,6 +351,8 @@ def _entries_read(dirpath: str | None = None) -> list[dict[str, Any]]:
         except OSError:
             continue
         for n in names:
+            if n.endswith(".new"):  # a slot being written (_write_slot)
+                continue
             try:
                 with open(os.path.join(dirpath, u, n)) as f:
                     e = json.load(f)
@@ -361,7 +367,8 @@ def _entries_read(dirpath: str | None = None) -> list[dict[str, Any]]:
 
 
 def _entries(dirpath: str | None = None) -> list[dict[str, Any]]:
-    """Every live slot (a slot whose worker and supervisor are both gone is removed on the way)."""
+    """Every live slot (a slot whose worker and supervisor are both gone is removed on the way). A slot being written (_write_slot)
+    belongs to its writer while that process lives."""
     out: list[dict[str, Any]] = []
     dirpath = dirpath or SLOTS_DIR
     try:
@@ -376,6 +383,12 @@ def _entries(dirpath: str | None = None) -> list[dict[str, Any]]:
             continue
         for n in names:
             path = os.path.join(d, n)
+            if n.endswith(".new"):
+                pid, _, start = n.removesuffix(".new").partition(".")
+                if not pid.isdigit() or str(N.start_time(int(pid))) != start:
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                continue
             try:
                 with open(path) as f:
                     e = json.load(f)
@@ -727,7 +740,7 @@ def _record_slot(
     d = os.path.join(dirpath, str(peer.uid))
     os.makedirs(d, mode=0o700, exist_ok=True)
     path = os.path.join(d, str(os.getpid()))
-    _write_entry(
+    _write_slot(
         path,
         {
             "uid": peer.uid,
@@ -1077,11 +1090,17 @@ def _unit_of(cgroup: str) -> str:
     return last if last.startswith("ios-linux-app-") else ""
 
 
-def _write_entry(path: str, entry: dict[str, Any]) -> None:
-    tmp = path + ".new"
+def _write_entry(path: str, entry: dict[str, Any], half: str = "") -> None:
+    tmp = half or path + ".new"
     with open(tmp, "w") as f:
         json.dump(entry, f)
     os.replace(tmp, path)
+
+
+def _write_slot(path: str, entry: dict[str, Any]) -> None:
+    """(by the worker whose slot it is) The half carries the writer's start time beside its pid: when a writer ended in the middle, its
+    pid may be another process's by the time the half is found (_entries)"""
+    _write_entry(path, entry, f"{path}.{N.start_time(os.getpid())}.new")
 
 
 def slot_child(path: str | None, pid: int) -> None:
@@ -1091,7 +1110,7 @@ def slot_child(path: str | None, pid: int) -> None:
         with open(path) as f:
             e = json.load(f)
         e["child"], e["child_start"] = pid, N.start_time(pid)
-        _write_entry(path, e)
+        _write_slot(path, e)
     except (OSError, ValueError):
         pass
 
@@ -3196,32 +3215,60 @@ def hide_processes() -> str:
 def op_team_sync(
     conn: socket.socket | None, peer: PeerLike, req: dict[str, Any], fds: list[int]
 ) -> dict[str, Any]:
-    """After a kit switch (root, the installer): every member's own units pick up the new kit. A member whose devices are up keeps its
-    running units until its next update; a unit that is not running is not started, except the cleanup timer, which members
-    who joined before MEMBER_UNITS had it lack. A member whose own jobs run (internal_work) is "deferred": the service's tick
-    restarts it when they end (team_sync_waiting)."""
+    """After a kit switch (root, the installer): every member's own units pick up the new kit. A unit that is not running is not
+    started, except the cleanup timer, which members who joined before MEMBER_UNITS had it lack. A core of another kit waits for
+    its devices only; one of this kit waits for its own jobs (internal_work), and keeps its units while a device is up. Who waits
+    is "deferred": the service's tick restarts it then (team_sync_waiting). "silent" is a member whose manager did not answer: the
+    tick tries it again, and the installer names it. Without a team: the ACCOUNTS the installer names, each with its own Frostline here."""
     team = load_team()
-    out: dict[str, list[str]] = {"restarted": [], "skipped": [], "deferred": []}
-    if team is None:
-        return {"ok": True, **out}
+    out: dict[str, list[str]] = {
+        k: [] for k in ("restarted", "skipped", "deferred", "silent")
+    }
+    named = req.get("accounts") or []
+    if team is None and not (
+        isinstance(named, list) and all(isinstance(n, str) for n in named)
+    ):
+        raise refused("accounts is a list of account names", "bad-request")
     with locked(TEAM_SYNC_LOCK):
         due = _sync_due()
-        for name in sorted(team["members"]):
-            uid = team["members"][name]["uid"]
-            out[sync_member(name, uid, time.time(), due.get(uid))].append(name)
+        for name in sorted(team["members"] if team else set(named)):
+            uid = _uid_here(name, team)
+            if uid is None:
+                out["skipped"].append(name)
+                continue
+            limit = (
+                SILENT_S if len(out["silent"]) < 3 else 1.0
+            )  # twenty that hang: half a minute
+            result = sync_member(name, uid, time.time(), due.get(uid), limit)
+            out[result].append(name)
+    if team is None:
+        return {"ok": True, **out}
     return {"ok": True, **out, "processes": hide_processes()}
+
+
+def _uid_here(name: str, team: dict[str, Any] | None) -> int | None:
+    """Whose core a sync may restart: a member's uid; without a team, the uid of an account that has a view of the shared store
+    (STORE.a/UID.name, root's, names it), which each account's own install made."""
+    if team is not None:
+        return (team["members"].get(name) or {}).get("uid")
+    root = N.store_root()
+    try:
+        uid = pwd.getpwnam(name).pw_uid
+        with open(f"{root}.a/{uid}.name") as f:
+            return uid if root and f.read(256).strip() == name else None
+    except (KeyError, OSError):
+        return None
 
 
 def team_sync_waiting(now: float | None = None) -> list[str]:
     """The service's tick: each member whose sync waits (TEAM_SYNC_DUE) is synced again, so its core restarts once its own jobs end,
-    or when it has waited TEAM_SYNC_WAIT_S. Nothing while a sync runs: that sync does it. Returns the members restarted."""
+    or when it has waited TEAM_SYNC_WAIT_S. Nothing while a sync runs: that sync does it. Nor while a kit goes in: a core stopped
+    under the installer's lock does not start again, and its socket fails (MEASURED 12-23: a second update found a member waiting from
+    the first, who then had no core); and once the lock is gone, a list written for another kit is left to the
+    installer's own sync, which comes after the self-test. Returns the members restarted."""
     with locked(TEAM_SYNC_LOCK, wait=False) as free:
-        due = _sync_due() if free else {}
-        names = (
-            {e["uid"]: n for n, e in ((load_team() or {}).get("members") or {}).items()}
-            if due
-            else {}
-        )
+        due = _sync_due() if free and not _kit_goes_in() else {}
+        names = _names_of(due) if due else {}
         return [
             names[uid]
             for uid, since in sorted(due.items())
@@ -3230,6 +3277,27 @@ def team_sync_waiting(now: float | None = None) -> list[str]:
             )
             == "restarted"
         ]
+
+
+def _kit_goes_in() -> bool:
+    try:
+        with open(TEAM_SYNC_KIT) as f:
+            ours = f.read() == N.KIT
+    except OSError:
+        ours = False  # none: a kit from before this file wrote the list
+    return not ours or os.path.lexists(SWITCH_LOCK)
+
+
+def _names_of(uids: Iterable[int]) -> dict[int, str]:
+    """{uid: name} of the members; without a team, of those of UIDS that are accounts"""
+    team = load_team()
+    if team is not None:
+        return {e["uid"]: n for n, e in team["members"].items()}
+    names = {}
+    for uid in uids:
+        with contextlib.suppress(KeyError):
+            names[uid] = pwd.getpwuid(uid).pw_name
+    return names
 
 
 def _sync_due() -> dict[int, float]:
@@ -3263,16 +3331,25 @@ def _say(what: str) -> None:
     print(f"frostline-nsd: team sync: {what}", file=sys.stderr, flush=True)
 
 
-def sync_member(name: str, uid: int, now: float, since: float | None) -> str:
-    """One member's part of a team sync (held: TEAM_SYNC_LOCK): "restarted", "skipped" or "deferred". A deferred member is recorded
-    with SINCE, when it began to wait (now, the first time); any other answer ends its wait."""
-    result = _sync_member(name, uid, now, since) if name else "skipped"
+def sync_member(
+    name: str, uid: int, now: float, since: float | None, limit: float = 1.0
+) -> str:
+    """One member's part of a team sync (held: TEAM_SYNC_LOCK): "restarted", "skipped", "deferred" or "silent". A deferred member is
+    recorded with SINCE, when it began to wait (now, the first time), a silent one too, for TEAM_SYNC_WAIT_S at most (from the end of
+    its devices, if an old core waited for them); any other answer ends its wait. LIMIT: how many seconds its manager has for each of the first questions."""
+    result = _sync_member(name, uid, now, since, limit) if name else "skipped"
     due = _sync_due()
-    if result == "deferred":
-        due[uid] = now if since is None else since
+    if result == "deferred" or (
+        result == "silent"
+        and now - (now if since is None else since) < TEAM_SYNC_WAIT_S
+    ):
+        phones = result == "deferred" and _of_another_kit(uid)
+        due[uid] = now if since is None or phones else since
     else:
         due.pop(uid, None)
     if due:  # root's alone, as the build lease is: who was building at an update is no member's to read
+        with open(TEAM_SYNC_KIT, "w") as f:
+            f.write(N.KIT)
         tmp = f"{TEAM_SYNC_DUE}.new"
         fd = os.open(
             tmp,
@@ -3289,6 +3366,13 @@ def sync_member(name: str, uid: int, now: float, since: float | None) -> str:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(TEAM_SYNC_DUE)
     return result
+
+
+def _of_another_kit(uid: int) -> bool:
+    """The account's core still runs in a namespace of the kit before. Until it restarts, this kit's `frostline` starts no phone on it
+    (MEASURED 12-23: `unknown up argument "app_logs"`), and the shared cache it may be building is for that kit."""
+    record = N.read_record(uid)
+    return bool(record) and record.get("kit") != N.KIT
 
 
 def _waits(name: str, uid: int, now: float, since: float | None) -> bool:
@@ -3310,22 +3394,25 @@ def _waits(name: str, uid: int, now: float, since: float | None) -> bool:
     return True
 
 
-def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
+def _sync_member(
+    name: str, uid: int, now: float, since: float | None, limit: float
+) -> str:
     try:
         pw = pwd.getpwuid(uid)
     except KeyError:
         return "skipped"
     if pw.pw_name != name:
         return "skipped"
-    if since is not None and _waits(name, uid, now, since):
-        return "deferred"  # the tick reads the member's own jobs first: no root attach while they run
+    old = _of_another_kit(uid)
+    if since is not None and (counts(uid)[0] if old else _waits(name, uid, now, since)):
+        return "deferred"  # the tick reads what the member waits for first: no root attach meanwhile
     # the member's view of the shared store: made again when the store was (the installer rebuilds it after a teardown, and a view of
     # an older store is not mounted); idempotent while it is there. Membership is read again and the view made under the lock
     # `team remove` holds while it takes the entry out: a remove that came after this sync began never has its view mounted again
     # after its teardown (it waits for this one attach, then detaches)
     with locked(TEAM_LOCK):
         team = load_team()
-        if team is None or (team["members"].get(name) or {}).get("uid") != uid:
+        if _uid_here(name, team) != uid:
             return "skipped"
         try:
             attached = root_run(
@@ -3351,20 +3438,39 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
         pass  # a systemctl that hangs is logged by root_run; the next sync tries again
     if not os.path.exists(f"/run/user/{pw.pw_uid}/bus"):
         return "skipped"  # no manager running: its units start with its next login (its view is made already)
+    # Whatever is decided below. The manager still knows the unit of the kit before: a core that ends on its own, or that the person
+    # restarts, would start from that kit, which the namespace service refuses, and after five tries no core is left. And a command
+    # typed while the installer held its lock woke a core that may not start: systemd gives the socket up. The next `frostline` typed on
+    # this machine starts it again, a laptop's call does not (all MEASURED 12-23, but the laptop)
+    try:
+        systemctl_user(pw, "daemon-reload", timeout=limit)
+        core = ("frostline-core.service", "frostline-core.socket")
+        failed = systemctl_user(pw, "is-failed", "--quiet", core[1], timeout=limit)
+        if (
+            failed.returncode == 0
+        ):  # one the member stopped while it was well, or masked, stays
+            _say(f"{name}'s core socket had failed: it listens again")
+            systemctl_user(pw, "reset-failed", *core, timeout=limit)
+            systemctl_user(pw, "start", core[1], timeout=limit)
+    except N.Refused:
+        _say(f"{name}'s systemd does not answer")
+        return "silent"  # that member's, not the install's, to fix
     if counts(uid)[0]:
+        if old:  # it started while the installer worked; left alone, this core would refuse every later `up`
+            _say(f"{name}'s core runs another kit: it restarts when its devices end")
+            return "deferred"
         if since is not None:
             _say(
                 f"{name} (uid {uid}) started a device while its restart waited: it keeps its units until its next update"
             )
         return "skipped"
-    if since is None and _waits(
-        name, uid, now, since
+    if (
+        since is None and not old and _waits(name, uid, now, since)
     ):  # the tick asked before the attach
         return "deferred"
     if since is not None:
         _say(f"{name}'s core restarts after {now - since:.0f} s")
     try:
-        systemctl_user(pw, "daemon-reload", timeout=30)
         systemctl_user(pw, "enable", "--now", CLEANUP_TIMER, timeout=60)
         systemctl_user(
             pw,
@@ -3375,9 +3481,10 @@ def _sync_member(name: str, uid: int, now: float, since: float | None) -> str:
             "frostline-forward-broker.service",
             timeout=60,
         )
-        start_first_setup(
-            pw
-        )  # the new kit's views and shared cache, built by the member's own account in the background
+        if team is not None:
+            # the new kit's views and shared cache, built by the member's own account in the background. Without a team nothing makes
+            # the builds take turns (the build lease is a team's), so an account's cache is built after its own next phone
+            start_first_setup(pw)
     except N.Refused:
         return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
     return "restarted"
@@ -3462,11 +3569,7 @@ def gone(peer: PeerLike, conn: socket.socket, seconds: float) -> bool:
 
 def boost_tokens() -> int:
     """the box's launch-boost tokens: one per 8 CPUs this service may use, at least one"""
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except OSError:
-        cpus = os.cpu_count() or 1
-    return max(1, cpus // 8)
+    return max(1, int(frostline_cgroup.cpus_allowed()[0]) // 8)
 
 
 def _lock_now(path: str) -> int | None:

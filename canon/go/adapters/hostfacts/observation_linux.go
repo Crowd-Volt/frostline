@@ -96,13 +96,14 @@ func (s *ObservationSession) checkHost(ctx context.Context) error {
 	}
 	// The supervisor writes how an app ended when it has found out, and that can be after `relaunch` has put the next app in its
 	// place and said ready (MEASURED 2026-12-23: in the same second, and the tap that was reading the screen ended with
-	// "the device session changed"). Only the exit of the app on the screen changes what is read here.
+	// "the device session changed"). Only the exit of the app on the screen changes what is read here; when nobody can say which app
+	// that is, the read does not go on either.
 	rest := current
 	rest.AppExit = s.session.AppExit
 	if rest != s.session {
 		return ctrl.ErrStale
 	}
-	if _, gone := ReadAppExit(ctx, &current); gone {
+	if _, app := readAppExit(ctx, &current); app != appRuns {
 		return ctrl.ErrStale
 	}
 	return nil

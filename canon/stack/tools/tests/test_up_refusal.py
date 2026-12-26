@@ -122,7 +122,7 @@ class UpRefusal(unittest.TestCase):
         for key, value in values.items():
             stack.enter_context(patch.object(F, key, value))
         stop_path = str(root / '.trace-1-bb.stop')
-        rc = dict(bundle_id='test.inert', executable='Inert', app_name='Inert.app', version=None, embedded_js_bundle=False)
+        rc = dict(bundle_id='test.inert', executable='Inert', app_name='Inert.app', version=None, embedded_js_bundle=False, entries=[])
         for name, result in (('_ls_prep_wait', None), ('readahead_start', stop_path), ('read_session', None), ('live_sessions', []),
                              ('preflight', 60), ('capacity_check', None), ('_launch_secrets', (None, None)),
                              ('stage_app', (root / 'staged', 'digest', rc)), ('metal_refused', None), ('prune_staged', []), ('_bg_processes', []),

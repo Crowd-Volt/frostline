@@ -99,6 +99,15 @@
     "mode": "required",
     "note": "the runtime's libraries exist only in the cache it brings; every launch maps it, none starts without it.",
     "uuid": "c54ad6fa9ff23edb9c8a53a82682d342",
+    "images": {
+      "/System/Library/Frameworks/QuartzCore.framework/QuartzCore": "67ded336d4103abe88226985e6c5d9cd",
+      "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices": "367a7d00b32c341d96807bb12cb2aa5f",
+      "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard": "184af5d2a99a32faad43793215d92717",
+      "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices": "857fd6b7ffac38c7af26b23564da6bf1",
+      "/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices": "62a4fa66c3e3337f8788dcc2c3f1cfb0",
+      "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore": "dcd2fe69e81131f4a724f7f1a047154c",
+      "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices": "37cfe7d9125e38ed80eed51d90587dad"
+    },
     "root_relative": "System/Library/Caches/com.apple.dyld",
     "builder": "update_dyld_sim_shared_cache",
     "builder_sim": "update_dyld_sim_shared_cache.sim",
@@ -366,6 +375,186 @@
       }
     },
     {
+      "id": "quartzcore.swcontext.scanline-function-cases",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1916,
+      "symbol_offset_hex": "0x77c",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329860,
+      "offset_hint_hex": "0x144ac4",
+      "pattern_hex": "b0000e8a 9123a94a 100000eb 78697948",
+      "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr). One function more than 26.5's: 30..52 share the no-draw case, and so do the backdrop capture's downsample functions 27 and 29 (sw_minify.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_minify.h",
+        "name": "cvmin_cases",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-unit1-test",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1456,
+      "symbol_offset_hex": "0x5b0",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329400,
+      "offset_hint_hex": "0x1448f8",
+      "pattern_hex": "d101f3a8 b8500108 36080528 39405128 7100111f 540004c0 39404929 7100a93f",
+      "note": "scanline samples texture unit 1 only when bit 1 of the unit word (frame -0x17c) is set and the unit's coordinate function (ScanState +0x14) is not 4 (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_unit1",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-unit1-buffer",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1496,
+      "symbol_offset_hex": "0x5d8",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329440,
+      "offset_hint_hex": "0x144920",
+      "pattern_hex": "d10243a9 f8500129 f90007e9 b90007f3 390003e8 d10103a8 f8500100 d10263a8",
+      "note": "unit 1's span buffer (frame -0x190) and length (w19) handed to sample_texture, with the SWContext slot (frame -0x140) (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_buffer",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-function-load",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1892,
+      "symbol_offset_hex": "0x764",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329836,
+      "offset_hint_hex": "0x144aac",
+      "pattern_hex": "d10143a8 f8500108 39404108 51000509",
+      "note": "the texture function scanline switches on: ScanState (frame -0x150) +0x10 (sw_vibrant.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_load",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-case-branch",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 1932,
+      "symbol_offset_hex": "0x78c",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1329876,
+      "offset_hint_hex": "0x144ad4",
+      "pattern_hex": "8b08096b f0000e68 f0000e69 b0000e8a d61f0160",
+      "note": "the indirect branch to the function's case (br x11 at +0x10); sw_vibrant.h sends functions 0x34, 0x35 and 0x0e to cases of its own through an island there.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_branch",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-plain-vibrant-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 8428,
+      "symbol_offset_hex": "0x20ec",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1336372,
+      "offset_hint_hex": "0x146434",
+      "pattern_hex": "f8500115 9102c2a4 aa1703e0 d10183a8 f8500101 d101e3a8 f8500102 aa1303e3",
+      "note": "function 0x35's case: tex_vibrant_color_matrix(span x23, destination (frame -0x160), unit 0 (frame -0x178), length x19, SWContext +0xb0); 0x34's case (sw_vibrant.h) reads the same slots with unit 1 for the destination.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+        "name": "cvvb_case",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-inverted-alpha-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 4948,
+      "symbol_offset_hex": "0x1354",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1332892,
+      "offset_hint_hex": "0x14569c",
+      "pattern_hex": "d101b3a8 b8500108 34005348 aa1703e8 d10223a9 f8500129 aa1303ea d101e3ab",
+      "note": "function 0x0c's case: the colour times 256 minus unit 0's alpha, over 256. It names the slots of the colour (frame -0x16c: a word for each pixel or one for all; -0x188: the words) and of unit 0's span (-0x178) that the cut-out shadow's case reads (sw_cut_shadow.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_cut_shadow.h",
+        "name": "cvcs_case",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-late-functions",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 2824,
+      "symbol_offset_hex": "0xb08",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1330768,
+      "offset_hint_hex": "0x144e50",
+      "pattern_hex": "7101611f 54008320 7101691f 54ffe821",
+      "note": "where scanline sends every texture function above 0x3b: 0x58 and 0x5a have a case behind these four words, all others go on to the no-draw case (the last word's target). w8 holds the function. The first word becomes a branch to the island that adds 0x63 (sw_opacity_pair.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_late",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-plain-amount-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 4892,
+      "symbol_offset_hex": "0x131c",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1332836,
+      "offset_hint_hex": "0x145664",
+      "pattern_hex": "d10143a8 f8500108 bd401900 52a87008 1e270101 1e2c1002 1f010800 1e390003",
+      "note": "function 8's case reads its amount from ScanState (frame -0x150) + 0x18, the first float of the graphics state's colour, where render_opacity_pair_filter puts its own (sw_opacity_pair.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_amount",
+        "const": true
+      }
+    },
+    {
       "id": "quartzcore.swcontext.sampler-table",
       "library": "QuartzCore.framework/QuartzCore",
       "symbol": "SWContext span sampler table (29 formats x 16 variants)",
@@ -396,6 +585,54 @@
         "name": "cvia_table",
         "const": true
       }
+    },
+    {
+      "id": "libxpc.copy-listener-port-4sim",
+      "library": "/usr/lib/system/libxpc.dylib",
+      "symbol": "xpc_endpoint_copy_listener_port_4sim",
+      "kind": "image_sha256_symbol_pattern",
+      "offset_hint": 158416,
+      "offset_hint_hex": "0x26ad0",
+      "pattern_hex": "b9401800 17fffe72 17ff7e8c f9400c08 f9400c29 eb09011f 1a9f17e0 d65f03c0",
+      "uuid": "451bc6232979353a835b43e57806e2ab",
+      "note": "By hand: the scan carries the default's words, and the first two differ. READ in both builds: the port at +0x18 of the endpoint, retained, or MACH_PORT_DEAD. Here the load stands before the branch, on the default behind it.",
+      "c": {
+        "file": "runtime/arm-display/display.c",
+        "name": "uis_listener_port",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.virtual-display.table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "vtable for CA::WindowServer::VirtualDisplay",
+      "symbol_mangled": "__ZTVN2CA12WindowServer14VirtualDisplayE",
+      "kind": "symbol_offset",
+      "site_type": "data",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1590720424,
+      "offset_hint_hex": "0x5ed077a8",
+      "note": "Slot 121 holds Display::preferred_ui_scale, once (READ from the cache file; SimDisplay's table has its own function in the same slot).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/display_scale.h",
+        "name": "cvds_table"
+      }
+    },
+    {
+      "id": "quartzcore.display.preferred-ui-scale",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::WindowServer::Display::preferred_ui_scale",
+      "symbol_mangled": "__ZN2CA12WindowServer7Display18preferred_ui_scaleEv",
+      "kind": "symbol_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 160340,
+      "offset_hint_hex": "0x27254",
+      "note": "Returns 0: an app on our virtual display would take 1. The default runtime needs no row: there an app asks the device for the scale.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/display_scale.h",
+        "name": "cvds_function"
+      },
+      "pattern_hex": "52800000 d65f03c0"
     }
   ],
   "audit": {

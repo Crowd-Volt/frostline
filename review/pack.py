@@ -248,10 +248,13 @@ def flow_plan(text: str) -> list[dict] | None:
 
 
 def checkpoint_id(name: str, n, taken: list[str]) -> str:
-    """the id of the state a takeScreenshot step names: its file name as a slug, with the step number when the flow named it twice"""
-    cid = slug(Path(name).name)
-    if cid in taken:
-        cid = '%s-%s' % (cid[:40], n)
+    """the id of the state a takeScreenshot step names: its file name as a slug, with the step number when the flow named it twice (and a
+    number more when that is another state's name): an id has one state, or a page shows one of them and not the other"""
+    first = cid = slug(Path(name).name)
+    more = 1
+    while cid in taken:
+        cid = '%s-%s' % (first[:40], n) + ('-%d' % more if more > 1 else '')
+        more += 1
     return cid
 
 
@@ -353,6 +356,7 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
     (work / 'cp').mkdir(parents=True)
     run: dict = {'format': BS.FORMAT, 'created': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     checkpoints, actions, transitions, missing = [], [], [], []
+    given: list[str] = []       # every state's id, also of one that lost its picture: the flow's declared ids count it too
     pending: list[int] = []
     proven: list[str] = []      # labels the flow's own assertVisible steps found since the previous state
     prev_labels: set = set()
@@ -374,7 +378,8 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         name = shot_name(row.get('arg'))
         if not name:
             continue
-        cid = checkpoint_id(name, n, [c['id'] for c in checkpoints])
+        cid = checkpoint_id(name, n, given)
+        given.append(cid)
         png = flow_out / (Path(name).name if name.endswith('.png') else Path(name).name + '.png')
         if not png.is_file():
             missing.append({'what': 'image', 'checkpoint': cid, 'why': 'no %s in the flow output' % png.name})
@@ -445,7 +450,8 @@ def build(cap: Path, work: Path, meta: dict) -> dict:
         title=meta.get('title') or report.get('name'),
         app={'name': meta['app_name'], 'bundle_id': meta.get('bundle_id') or report.get('appId'), 'digest': meta.get('app_digest'),
              'launch': meta.get('launch') or meta['app_name']},
-        source={'repo': meta.get('repo'), 'revision': meta.get('revision'), 'label': meta.get('label'), **base_of(meta.get('base'))},
+        source={'repo': meta.get('repo'), 'revision': meta.get('revision'), 'label': meta.get('label'), **({'run': meta['run']} if meta.get('run') else {}),
+                **base_of(meta.get('base'))},
         fixture={'name': meta.get('fixture_name') or report.get('name'), 'version': meta.get('fixture_version')},
         viewport={**(viewport or {}), 'device': device_name(status) or meta.get('device')},
         kit={'version': meta.get('kit') or (m.group(1) if m else None), 'about': version[:200]},
@@ -469,6 +475,7 @@ def main(argv=None) -> int:
     ap.add_argument('--revision', required=True)
     ap.add_argument('--repo')
     ap.add_argument('--label')
+    ap.add_argument('--run', help='the number of the workflow run that recorded it (FORMAT.md source.run)')
     ap.add_argument('--base', help='REVISION[@RUN]: the base this run is compared with (FORMAT.md source.base)')
     ap.add_argument('--fixture', help='NAME:VERSION')
     ap.add_argument('--device')
@@ -476,7 +483,7 @@ def main(argv=None) -> int:
     ap.add_argument('--host')
     ap.add_argument('--title')
     a = ap.parse_args(argv)
-    meta = {'app_name': a.app_name, 'bundle_id': a.bundle_id, 'revision': a.revision, 'repo': a.repo, 'label': a.label,
+    meta = {'app_name': a.app_name, 'bundle_id': a.bundle_id, 'revision': a.revision, 'repo': a.repo, 'label': a.label, 'run': a.run,
             'device': a.device, 'kit': a.kit, 'host': a.host, 'title': a.title,
             'base': a.base, 'app_digest': a.app_digest or (tree_digest(a.app) if a.app else None), 'launch': a.launch_name}
     if a.fixture:

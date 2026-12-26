@@ -227,7 +227,9 @@ func Analyze(src *Source, opt Options) *Obj {
 			if e == ".ips" {
 				ipsFiles = append(ipsFiles, namedRoot{r, rel})
 			}
-			if hasSuffixAny(low, skipBuildSuffixes) || binaryExts[e] {
+			// bootstrap-<n>.msg are the raw requests of the phone's processes to its bootstrap server, up to 512 a phone: bytes, no
+			// lines. They filled the list of a phone in use, so its autopsy never said "ok", only that something was not read.
+			if hasSuffixAny(low, skipBuildSuffixes) || binaryExts[e] || e == ".msg" && strings.HasPrefix(low, "bootstrap-") {
 				return true
 			}
 			found = append(found, discovered{root: r, rel: rel, priority: filePriority(rel)})
@@ -591,7 +593,7 @@ func mapRunState(kind string, sess *Obj) string {
 		return "hung"
 	case "daemon-crash-loop":
 		return "failed"
-	case "exit-nonzero":
+	case "exit-nonzero", "exit-early":
 		return "exited"
 	}
 	if truthy(sess.Get("state")) {

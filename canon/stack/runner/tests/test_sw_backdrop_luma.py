@@ -48,7 +48,10 @@ void _Block_release(const void *b) { (void)b; }
 
 static float told = -1;
 static void tell(void *block, float luma) { (void)block; told = luma; }
-static struct { void *isa; int flags, reserved; void (*invoke)(void *, float); } block = {0, 0, 0, tell};
+/* the whole block of update_backdrop_luma: 0x48 bytes, the layer at +0x20 and its client at +0x40 */
+static struct { uint64_t zero, size; } about = {0, 0x48};
+static struct { void *isa; int flags, reserved; void (*invoke)(void *, float); void *about; uint64_t layer, rest[3]; uint32_t client, pid; } block = {.invoke = tell, .about = &about, .layer = 1, .client = 1};
+_Static_assert(sizeof block == 0x48, "a whole block");
 enum { W = 8, H = 4, ROW = 48 };
 static unsigned char pixels[ROW * H], surface[0x100];
 static unsigned shift_of_test;
@@ -105,6 +108,8 @@ int main(int argc, char **argv) {
     int32_t all[4] = {0, 0, W, H}, right[4] = {W / 2, 0, W, H};
     int a = cvbl_calculate(0, s, all, &block); float half = told;
     int b = cvbl_calculate(0, s, right, &block); float full = told; void *mark = s;
+    int32_t left[4] = {0, 0, W / 2, H}; (void)cvbl_calculate(0, s, left, &block);   /* the place turned black */
+    printf("black %.3f kept %d\n", told, (int)cvbl_kept);
     memcpy(s + shift_of_test + 0x48, &mark, 8);
     printf("luma %d %.3f %d %.3f protected %d\n", a, half, b, full, cvbl_calculate(0, s, all, &block));
     return 0;
@@ -170,6 +175,13 @@ class SwBackdropLuma(unittest.TestCase):
                 self.assertEqual(
                     out["luma"], ["1", "0.500", "1", "1.000", "protected", "0"]
                 )
+
+    def test_only_a_build_whose_block_was_read_waits_with_black(self) -> None:
+        for build, want in (
+            ("ios-26.5-23F77", ["1.000", "kept", "1"]),
+            ("ios-27.2-24B8117", ["0.000", "kept", "0"]),
+        ):
+            self.assertEqual(self.run_build(build, "match")["black"], want, build)
 
     def test_26_5_gets_the_words_it_always_got(self) -> None:
         out = self.run_build("ios-26.5-23F77", "match")

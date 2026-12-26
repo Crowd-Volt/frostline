@@ -8,6 +8,7 @@ claimed app's store (F4); an unclaimed standby expires under the claim lock and 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -156,6 +157,7 @@ class Box:
                     "app_name": "IceCubes.app",
                     "executable": "IceCubes",
                     "embedded_js_bundle": False,
+                    "entries": [],
                 },
             )
 
@@ -183,7 +185,6 @@ class Box:
             metal_refused=lambda d, variant, target: None,
             _launch_module=lambda: None,
             _standby_decisions=decisions,
-            _learned_all=lambda: {},
             _webgl_saved=lambda bid: "",
             app_data_store=lambda bid: box.root / "appdata/dev" / bid,
             app_data_holder=lambda *x: None,
@@ -430,6 +431,7 @@ class Claim(unittest.TestCase):
         self.assertLess(boot["first_frame"], 5.0)  # the claim's, not the standby's age
         self.assertGreaterEqual(boot["first_frame"], 0.4)
         self.assertEqual(boot["first_frame"], out["claim"]["first_frame_s"])
+        self.assertTrue(boot["t0"].startswith("the claim's own start"))
         self.assertIsNone(boot["launch_start"])  # happened at the standby's boot
         self.assertIsNone(boot["app_proc"])
         self.assertIsNone(boot["milestones"]["main-runloop"])
@@ -545,6 +547,7 @@ class Claim(unittest.TestCase):
 
         def write_then_fail(fd: int, name: str, body: Record) -> None:
             real_write(fd, name, body)
+            os.rename(box.ctl / name, box.ctl / "frostline-claim.taken")
             box.session.update(state="failed", runner_error="the app exited")
 
         ns["control_write"] = write_then_fail
@@ -552,6 +555,57 @@ class Claim(unittest.TestCase):
             ns["_up_warm"](warm_args())
         self.assertEqual(e.exception.kind, "launch-failed")
         self.assertIn("the app exited", str(e.exception))
+
+    def test_a_standby_that_ended_before_it_took_the_claim_says_so(self) -> None:
+        # its request still lies there, so nothing of the app ran: _pool_up starts it plain. One that took it, one that somebody
+        # stopped and one that is only slow stay this up's own answer
+        for name, ended, kind in (
+            ("failed", {"state": "failed", "runner_error": "no store"}, "no-session"),
+            ("ended", {"state": "ended", "reason": "bound"}, "no-session"),
+            ("dead", {"dead": True}, "no-session"),
+            ("taken", {"state": "failed", "taken": True}, "launch-failed"),
+            ("gone", {"state": "failed", "gone": True}, "launch-failed"),
+            ("stopped", {"state": "ended", "stop_by": {"pid": 1}}, "launch-failed"),
+            ("slow", {}, "timeout"),
+        ):
+            with self.subTest(name):
+                box = Box(self)
+                alive = [True]
+                ns = box.ns(
+                    supervisor_alive=lambda s, alive=alive: alive[0],
+                    stop_by_brief=lambda by: by,
+                )
+                real_write = ns["control_write"]
+
+                def write(
+                    fd: int,
+                    name: str,
+                    body: Record,
+                    box: Box = box,
+                    how: Record = ended,
+                    alive: list[bool] = alive,
+                    real: Any = real_write,  # noqa: ANN401 - the CLI's own function
+                ) -> None:
+                    real(fd, name, body)
+                    if how.get("taken"):
+                        os.rename(box.ctl / name, box.ctl / "frostline-claim.taken")
+                    if how.get("gone"):
+                        os.rename(box.ctl, box.root / "aside")
+                    alive[0] = not how.get("dead")
+                    box.session.update(
+                        {
+                            k: v
+                            for k, v in how.items()
+                            if k not in ("taken", "gone", "dead")
+                        }
+                    )
+
+                ns["control_write"] = write
+                with self.assertRaises(Fail) as e:
+                    ns["_up_warm"](warm_args(timeout=0.3))
+                self.assertEqual(e.exception.kind, kind)
+                if name == "failed":
+                    self.assertIn("no store", str(e.exception))
 
     def test_a_standby_whose_launch_ended_is_refused_at_once(self) -> None:
         # a request to a runner that has exited would be answered only by the timeout
@@ -840,6 +894,10 @@ class ClaimWhileBooting(unittest.TestCase):
         self.assertIn("claimed_at", box.writes[0][1])
         body = json.loads((box.ctl / "frostline-claim.req").read_text())
         self.assertEqual(body["receipt_sha256"], "sha")
+        self.assertEqual(
+            box.session["app"]["signature"],
+            hashlib.sha256(b"").hexdigest(),  # its receipt names no file
+        )
         with self.assertRaises(Fail):  # one claim only
             box.session.update(state="launching")
             ns["_up_warm"](warm_args())

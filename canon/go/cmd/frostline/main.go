@@ -60,6 +60,7 @@ type frontend struct {
 	compareInvoke compare.Invoker
 	client        local.Client
 	executable    string
+	boxFront      string // tests name another than installedWrapper
 	updater       string
 	admin         servebox.Admin // the admin's files (tests name others)
 	arbiter       team.Asker     // the team arbiter (tests set it)
@@ -279,8 +280,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return app.rnCommand(ctx, tokens, nil, device, jsonMode)
 	}
 	if !dispatchOnly && app.remote == nil && command == "net" && len(tokens) > 1 && tokens[1] == "forward" && !helpRequested(tokens[2:]) {
-		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientUsage,
-			"net forward runs on the machine that holds the backend, through a login to the box", "frostline help team", 2)
+		return app.forwardOnBox(ctx, tokens, device, jsonMode)
 	}
 	if !dispatchOnly && app.remote == nil && command == "rn" {
 		_, words, extDevice, extJSON := extensionCommand(raw)
@@ -499,6 +499,9 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 				}
 			}
 			return app.remoteFailure(verb, parsed.JSON, err)
+		}
+		if ended := local.Refusal(verb, err); ended != nil && ended.Write(app.stdout, app.stderr, parsed.JSON) == nil {
+			return ended.Exit
 		}
 		return writeFailure(app.stderr, err)
 	}

@@ -25,6 +25,7 @@
 #endif
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
+#include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -90,6 +91,8 @@ static BOOL signatureUncached(id obj, SEL sel, const char *types) {
     return YES;
 }
 static int hashFile(NSString *path, NSString *expected) {
+    const struct fl_cached_image *cached=fl_cached_path(path.fileSystemRepresentation);   /* no file: known by its UUID */
+    if(cached)return fl_cached_is(cached,expected.UTF8String) ? 0 : EACCES;
     int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if (fd<0) return errno;
     struct stat st;
@@ -352,11 +355,12 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
         if(!cls || cls!=objc_getClass(imageClasses[i]) ||
             !dladdr((__bridge const void *)cls,&info) || !info.dli_fname){e=EPROTO;break;}
         NSString *mapped=@(info.dli_fname);
-        if(access(mapped.fileSystemRepresentation,R_OK) && [mapped hasPrefix:@"/"])
+        const struct fl_cached_image *cached=fl_cached_image_at(info.dli_fbase);   /* no file: known by its UUID */
+        if(!cached && access(mapped.fileSystemRepresentation,R_OK) && [mapped hasPrefix:@"/"])
             mapped=[@"/Volumes/SystemRoot" stringByAppendingString:mapped];
-        e=hashFile(mapped,imageHashes[i]);
+        e=cached ? (fl_cached_is(cached,imageHashes[i].UTF8String) ? 0 : EACCES) : hashFile(mapped,imageHashes[i]);
         if(!e)[self record:@{@"event":@"closure-image-authenticated",@"class":@(imageClasses[i]),
-            @"mapped_path":mapped,@"sha256":imageHashes[i]}];
+            @"mapped_path":mapped,cached ? @"library_cache_build" : @"sha256":cached ? @(cached->build) : imageHashes[i]}];
         /* display.c refuses a provider's self-lookup; do not relabel it as the
          * future app or continue after a detected self-initialization failure. */
         if(!e)e=inputs.read_resource(inputs.owner,&resource);

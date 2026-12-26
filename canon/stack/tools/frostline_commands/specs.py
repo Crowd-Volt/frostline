@@ -306,7 +306,7 @@ class WaitArgs:
         dest="cond",
         nargs="+",
         metavar="CONDITION",
-        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due)",
+        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH (background-idle: no background pass is working now. A load-order recording may still be due once no device was used for 5 minutes: the answer names it and its time in seen.recording_due). first-ui and ready end at once, as up does (launch-failed, exit 8), when the app of that start has ended or drew nothing in its time",
     )
     timeout: float | str | None = flag(
         None,
@@ -772,7 +772,7 @@ GC = Command[GcArgs, Host, Result](
     args_type=GcArgs,
     handler=LazyHandler("host_reads", "gc"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="what Frostline keeps on disk that can go (old run and launch records, shared caches no installed kit uses), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
+    summary="what Frostline keeps on disk that can go (old run and launch records, copies of apps that no phone needs, shared caches no installed kit uses), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
     examples=(
         "frostline gc --dry-run",
         "frostline gc --dry-run --older-than 24 --keep 5",
@@ -2123,7 +2123,7 @@ class UpArgs:
         False,
         "--clear-state",
         action="store_true",
-        help="erase this app's saved data on this device first (a fresh install; it also forgets the services frostline learned for the app); by default an app finds the data it saved in its last session, as on the simulator",
+        help="erase this app's saved data on this device first (a fresh install); by default an app finds the data it saved in its last session, as on the simulator",
     )
     exec_host: bool = flag(
         False,
