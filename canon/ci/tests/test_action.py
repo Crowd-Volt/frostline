@@ -448,7 +448,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             app = self.root / side / 'My App.app'
             app.mkdir(parents=True)
             with open(app / 'Info.plist', 'wb') as f:
-                plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f, fmt=plistlib.FMT_BINARY)
+                plistlib.dump({'CFBundleIdentifier': 'com.example.app', 'CFBundleDisplayName': '--My <%s>\n App' % side}, f, fmt=plistlib.FMT_BINARY)
             apps.append(app)
         # the fake device runs no flow: each side is a bundle of a run that broke before its first state, and the diff says so
         result = self.preview(FL_BASE_APP=str(apps[0]), FL_HEAD_APP=str(apps[1]))
@@ -468,6 +468,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(out['verdict'], 'broken')
         for f in ('index.html', 'diff.json', 'summary.md'):
             self.assertTrue((Path(out['page']) / f).is_file(), f)
+        self.assertIn('<h1>--My &lt;head&gt; App</h1>', (Path(out['page']) / 'index.html').read_text())   # the app's own name, not ours for it
         self.assertTrue((Path(out['bundles']) / 'head/bundle.json').is_file())
         self.assertIn('"preview_s"', (self.root / 'preview/timings.json').read_text())
 

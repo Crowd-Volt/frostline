@@ -29,7 +29,7 @@ class AStrangersWords(unittest.TestCase):
             for n in range(devices):
                 for side, extra in (('base', 'gone'), ('head', 'more')):
                     rows = {k: [CLOCK, row(word + k, 120), row('9 min ago' if side == 'base' else '5 min ago', 300)] for k in ('same', extra)}
-                    rows['home'] = [row(word + side, 120), row(word + 'kept', 300)]
+                    rows['home'] = [row(word + side + str(n), 120), row(word + 'kept', 300)]   # (a change of its own on each device: then the head names them)
                     at = {k: word + k for k in ('step', 'cmd', 'target', 'error')} if broke and side == 'head' else None
                     b = bundle(root / f'{side}{n}', rows, rev=word, device=word + 'device%d' % n, broke=at, declared=['same', 'home', 'more'])
                     doc = json.loads((b / 'bundle.json').read_text())

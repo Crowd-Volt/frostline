@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -303,7 +304,8 @@ class Devices(unittest.TestCase):
         self.assertEqual([(s['device'], s['label'], s['class']) for s in d['states']],
                          [('iPhone 17', 'Login', 'unchanged'), ('iPhone 17', 'Welcome', 'unchanged'), ('iPad (A16)', 'Login', 'unchanged'), ('iPad (A16)', 'Welcome', 'changed')])
         self.assertEqual((d['summary']['changed'], d['summary']['unchanged']), (1, 3))
-        self.assertIn('| Welcome | nothing | − “Your app\\, almost ready for launch\\!”; + “Your iPad app is ready\\!” |', md)
+        self.assertIn('| Welcome | nothing | “Your app\\, almost ready for launch\\!” is now “Your iPad app is ready\\!” |', md)
+        self.assertIn('<li><b>Welcome</b> on iPad (A16): “Your app, almost ready for launch!” is now “Your iPad app is ready!”</li>', page)
         self.assertIn('- **iPhone 17:** ✅ No change in 2 states\\.', md)
         # Welcome: one picture of the iPhone, two of the iPad, each as wide as its screen is; Login: with the unchanged ones, both devices
         self.assertIn('grid-template-columns:minmax(0,402fr) minmax(0,820fr) minmax(0,820fr);max-width:%dpx' % round(2042 * D.SCALE_MOST + 32), page)
@@ -320,12 +322,12 @@ class Devices(unittest.TestCase):
         _, _, page = self.run_diff(*self.pair('iPhone 17', {'about': one}, {'about': two}), *self.pair('iPad', {'about': one}, {'about': two}),
                                    *self.pair('iPhone Air', {'about': one}, {'about': wide}))
         self.assertEqual(page.count('Version 59”</p>'), 1)
-        self.assertIn('<p class="into">iPhone 17 and iPad: − “Version 58” + “Version 59”</p>', page)
-        self.assertIn('<p class="into">iPhone Air: − “Version 58” + “Version 60”</p>', page)
-        self.assertEqual(page.count('accessibility tree diff'), 3)   # each device has a tree of its own
+        self.assertIn('<p class="into">iPhone 17 and iPad: “Version 58” is now “Version 59”</p>', page)
+        self.assertIn('<p class="into">iPhone Air: “Version 58” is now “Version 60”</p>', page)
+        self.assertIn('<li><b>About</b> on iPhone 17 and iPad: “Version 58” is now “Version 59”</li><li><b>About</b> on iPhone Air: “Version', page)
+        self.assertEqual(page.count('what changed in the screen’s text'), 3)   # each device has a tree of its own
 
     def test_each_picture_on_the_page_is_a_file_beside_it(self) -> None:
-        import re
         _, _, page = self.run_diff(*self.pair('iPhone 17', {'a': LOGIN, 'b': WELCOME}, {'a': LOGIN, 'b': FEED}), *self.pair('iPad', {'a': LOGIN}, {'a': LOGIN, 'b': FEED}))
         named = re.findall('src="([^"]+)"', page)
         self.assertEqual(len(named), len(set(named)))
@@ -369,7 +371,6 @@ class Devices(unittest.TestCase):
         self.assertIn('are not counted; the page names them', md)
 
     def test_devices_that_do_not_fit_beside_each_other_go_on_in_a_new_row(self) -> None:
-        import re
         two = [self.pair(name, {'a': LOGIN}, {'a': FEED}) for name in ('iPhone 17', 'iPhone Air', 'iPad')]
         _, _, page = self.run_diff(*two[0], *two[2])
         self.assertEqual(page.count('<div class="devices"'), 1)          # an iPhone and an iPad, before and after: one row
@@ -440,6 +441,58 @@ def png(lines: list) -> bytes:
     raw = b''.join(b'\0' + bytes(v for v in line for _ in range(3)) for line in lines)
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b''))
+
+
+class HeadOfThePage(unittest.TestCase):
+    """what changed, a line for each screen, at most TOP_MOST of them, and no line for one that did not"""
+
+    def test_it_names_the_changed_screens_and_how_many_more_there_are(self) -> None:
+        old = {'s%d' % i: [CLOCK, row('Old %d' % i, 300)] for i in range(D.TOP_MOST + 1)}
+        new = {'s%d' % i: [CLOCK, row('New %d' % i, 300)] for i in range(D.TOP_MOST + 1)}
+        with tempfile.TemporaryDirectory() as tmp:
+            sides = [str(bundle(Path(tmp) / side, {'login': LOGIN, **states})) for side, states in (('b', old), ('h', new))]
+            self.assertEqual(D.main(['--base', sides[0], '--head', sides[1], '--out', tmp + '/out']), 0)   # one device
+            page = (Path(tmp) / 'out/index.html').read_text()
+        lines = re.findall('<li>(.*?)</li>', re.findall('<ul class="what">(.*?)</ul>', page)[0])
+        self.assertEqual(lines, ['<b>S%d</b>: “Old %d” is now “New %d”' % (i, i, i) for i in range(D.TOP_MOST)] + ['and 1 more, below'])
+
+
+class InWords(unittest.TestCase):
+    """what became of a screen, as the head of the page says it"""
+
+    def said(self, before: list, after: list) -> tuple[list[str], ...]:
+        return D.reworded(S.norm_rows(before), S.norm_rows(after))
+
+    def line(self, before: list, after: list) -> str:
+        sides = [S.StateSet('bundle', Path(), [S.State(key, 'a', 'A', 0, S.norm_rows(rows))], None, None) for key, rows in (('k1', before), ('k2', after))]
+        return D.in_words(D.diff(*sides)['entries'][0])
+
+    def test_a_text_that_took_anothers_place(self) -> None:
+        page = [row('App Info', 656), row('Client Version', 708, x=84), row('58.0.9', 708, x=352), row('Supported SDK', 760, x=92), row('58.0.0', 760, x=352)]
+        newer = [*page[:2], row('59.0.2', 708, x=352), page[3], row('59.0.0', 760, x=352)]
+        self.assertEqual(self.said(page, newer), (['“58.0.9” is now “59.0.2”', '“58.0.0” is now “59.0.0”'], [], []))
+        # two of one line: each follows the nearer one, whichever way round the tree has them
+        self.assertEqual(self.said([row('A', 300, x=40), row('B', 300, x=300)], [row('D', 300, x=304), row('C', 300, x=44)]), (['“A” is now “C”', '“B” is now “D”'], [], []))
+
+    def test_what_came_and_what_went(self) -> None:
+        self.assertEqual(self.said([row('Home', 100), row('Help', 200, 'button')], [row('Home', 100), row('Copy', 400, 'button')]), ([], ['“Help”'], ['“Copy”']))
+        # not a successor: a button does not become a line of text
+        self.assertEqual(self.said([row('Help', 200, 'button')], [row('Copied', 200)]), ([], ['“Help”'], ['“Copied”']))
+
+    def test_a_switch_says_its_value(self) -> None:
+        on, off = {**row('Wi-Fi', 300, 'switch'), 'value': '1'}, {**row('Wi-Fi', 300, 'switch'), 'value': '0'}
+        self.assertEqual(self.said([on], [off]), (['“Wi-Fi”: “1” is now “0”'], [], []))
+        self.assertEqual(self.said([row('Name', 300, 'field')], [{**row('Name', 300, 'field'), 'value': 'Ada'}]), (['“Name”: empty is now “Ada”'], [], []))
+
+    def test_a_text_both_screens_have_is_neither_gone_nor_new(self) -> None:
+        self.assertEqual(self.said([row('Home', 100), row('Learn', 200)], [row('Learn', 240), row('Home', 100)]), ([], [], []))
+        self.assertEqual(self.said([row('Home', 100)], [row('Home', 180, 'button')]), ([], [], []))   # a button now, elsewhere: the tree diff's
+        self.assertEqual(self.line([row('Home', 100)], [row('Home', 180)]), 'the same text, laid out differently (2 lines)')
+
+    def test_a_long_change_is_cut_to_a_line(self) -> None:
+        self.assertEqual(self.line([row('Row %d' % i, 100 + 40 * i) for i in range(9)], [row('x' * 90, 100)]),
+                         '“Row 0” is now “%s…”; gone: “Row 1”, “Row 2” and 6 more' % ('x' * 39))
+        self.assertEqual(self.line([row('A', 100)], [row('A', 100), row('B', 200, 'button'), row('C', 300)]), 'new: “B”, “C”')
 
 
 class Cover(unittest.TestCase):

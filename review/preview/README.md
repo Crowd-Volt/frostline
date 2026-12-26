@@ -68,7 +68,7 @@ States pair up, in this order:
 | class | when |
 |---|---|
 | `unchanged` | a pair with one key |
-| `changed` | a pair with two keys: the page shows both pictures and the diff of the normalised trees |
+| `changed` | a pair with two keys: the page says in words what became of its texts, and shows both pictures and the diff of the normalised trees |
 | `added` | only the head has it |
 | `removed` | only the base has it, and the head's flow no longer declares it |
 | `not-reached` | the base has it, the head's flow declares it, and the head's run broke first |
