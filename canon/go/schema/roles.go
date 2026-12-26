@@ -13,7 +13,7 @@ type VerbRole struct {
 	// ReadsOpen, ReadsDevice and ReadsResolved are the read sets (authz.reads): a verb that reads no one device's session, one that
 	// reads the device it names, one whose device is resolved by the core. A verb in none of them is not a read: it fails closed.
 	ReadsOpen, ReadsDevice, ReadsResolved bool
-	// Diagnostic verbs say what the box is doing (`doctor`, `_ps`) and get call slots of their own.
+	// Diagnostic verbs say what the box is doing (`doctor`, `device list`, `_ps`) and get call slots of their own.
 	Diagnostic bool
 	// CarriesPrevious verbs reply with what the last input did; StopsSettle verbs end a device's settle watch.
 	CarriesPrevious, StopsSettle bool

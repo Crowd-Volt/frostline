@@ -382,6 +382,23 @@ func TestAnAgentsDeviceListUsageIsItsOwn(t *testing.T) {
 	}
 }
 
+// `device list` takes no place of the account's calls, so none may be open while it runs: `used` is said then too, as a number.
+func TestDeviceListSaysThatNoCallIsOpen(t *testing.T) {
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{}`)
+	c.SetShare(func() service.Limit { return service.Limit{Name: "calls", Scope: "account", Value: 8} })
+	c.Principal.UID = 1000
+	reads := psReads(t, nil)
+	reads.BgFrozen, reads.HostCPUs = func() *lifecycle.BgPause { return nil }, func() []int { return []int{0} }
+	if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	if want := `"limits":[{"name":"calls","scope":"account","value":8,"used":0}]`; !strings.Contains(buf.String(), want) {
+		t.Fatalf("no %s in %s", want, buf.String())
+	}
+}
+
 // Eight agents with one device each: an agent's list shows its own row and says how many devices the account has up, as a number
 // only (what the account's run limit is set by, coderun.DevicesUp). Ended, orphaned and background devices do not count, and a
 // person's list, which has every row, does not carry the number.

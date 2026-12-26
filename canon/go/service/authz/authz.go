@@ -24,9 +24,9 @@ func resolvedReads(v string) bool { return schema.Declared(v).ReadsResolved }
 // changes state (service.NewNatives).
 func IsRead(v string) bool { return readOnly(v) || deviceReads(v) || resolvedReads(v) }
 
-// Diagnostic reports the verbs that say what the box is doing (`doctor`, `_ps`): they get call slots of their own (the server's
-// MaxDiagCalls), so an account that holds its whole share of calls can still run them. `device list` is also what the runtime steps of a
-// running call ask for the account's processes: refused for those calls' own share, the call that made it failed.
+// Diagnostic reports the verbs that say what the box is doing (`doctor`, `device list`, `_ps`): they get call slots of their own (the
+// server's MaxDiagCalls), so an account that holds its whole share of calls can still run them. `_ps`, which the runtime steps of a running
+// call ask for the account's processes, is a store call besides (StoreVerb) and takes its slot there.
 func Diagnostic(v string) bool { return schema.Declared(v).Diagnostic }
 
 // StoreVerb reports the internal verbs that read and write the core's own database (the session and ownership stores).

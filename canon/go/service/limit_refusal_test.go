@@ -21,7 +21,7 @@ func TestCallShareRefusalNamesTheLimit(t *testing.T) {
 		{"share", "calls", "each device you have up adds 2 calls", "already has 10 Frostline calls open", 10, false, false},
 		{"share at its top", "calls", "none: 64 is the most", "already has 64 Frostline calls open", MaxCallShare, false, false},
 		{"store lane", "store-calls", "", "store calls open", MaxStoreConns, true, false},
-		{"diagnostic lane", "diagnostic-calls", "", "doctor and ps calls open", MaxDiagCalls, false, true},
+		{"diagnostic lane", "diagnostic-calls", "", "doctor and device list calls open", MaxDiagCalls, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := callShareRefusal(tc.limit, tc.store, tc.diag, 0)

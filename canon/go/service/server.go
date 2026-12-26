@@ -35,7 +35,7 @@ const (
 	MaxPerUID     = 8            // calls one uid with up to 4 devices up may hold at once (root is exempt; CallShare)
 	MaxCallShare  = 64           // the most calls one uid's share grows to, two for each device up: 32 devices, the most a box was tried with
 	MaxStoreConns = 32           // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
-	MaxDiagCalls  = MaxCallShare // `doctor` and `ps` calls one uid may hold besides its share: one for each call that may need one
+	MaxDiagCalls  = MaxCallShare // `doctor` and `device list` calls one uid may hold besides its share (the runtime's `_ps` is a store call)
 	// MaxConnsPerUID is the connections one uid may hold: each lane's ceiling of calls held and waiting (sharewait.go laneCeiling),
 	// so calls waiting in one lane never take the connections another lane was promised (REVIEW-2131 F1).
 	MaxConnsPerUID = 2*MaxCallShare + MaxStoreConns + MaxDiagCalls
@@ -604,9 +604,8 @@ func (s *Server) takeSlot(uid uint32) bool {
 // flight, this one among them when it is an `up`: sixteen at once from no device up are not half refused, 12-04), and
 // besides them MaxStoreConns store calls,
 // which the tools of a running call make (a call never fails to read its own session because the account runs other calls),
-// and MaxDiagCalls diagnostic calls (`doctor` is what a user runs to learn why the box is busy, and `ps` is what the tools of a
-// running call ask: neither is refused because the account's own calls fill their share. 12-01 canary check 5, `doctor --host`
-// with four devices running; 12-02, the 8-device typing proof: a step's `ps` refused while its own 8 calls held the share).
+// and MaxDiagCalls diagnostic calls (`doctor` and `device list` are what a user runs to learn why the box is busy: neither is refused
+// because the account's own calls fill their share. 12-01 canary check 5, `doctor --host` with four devices running).
 // A call over its share waits in line for up to wait (sharewait.go) and is refused with the limit only after that; nothing is
 // sent anywhere before it holds its share.
 func (s *Server) takeCall(uid uint32, starts, store, diag bool, wait time.Duration) (func(), *Failure) {
