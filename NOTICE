@@ -103,6 +103,11 @@ The Bluetooth LE radio apps see (runtime/linux-bluetooth/bluetooth_sim.m)
 is ported from x86sim's host/bluetoothsim/bluetoothsim.m at commit
 629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).
 
+How an app is given the location without its question (CVPrivacyLocation in
+runtime/arm-frontboard-provider/host_scene.m) follows locationAccess in
+x86sim's host/simbridge/settings.m at commit 02a0b917 (GPL-3.0-or-later,
+Copyright (C) 2025-2026 the x86Sim authors).
+
 The accessibility audit (canon/go/cli/lookaudit/contrast.go) has its
 contrast measure and its test for labels that are no words from x86sim's
 tools/launcher/core/src/axaudit.rs at commit

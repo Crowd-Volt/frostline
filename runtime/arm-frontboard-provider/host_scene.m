@@ -1998,6 +1998,13 @@ static const char *CVSendFetch(NSDictionary *payload,unsigned long long seq) {
  *     this binary's own __TEXT,__entitlements names (cvDisplayHostEntitlements below). A failed call with no TCC service
  *     registered at all is "no-tcc". Without the option tccd keeps a version-1 answer, and Photos asks with version 2, which
  *     tccd does not upgrade for photos: a grant read as "not determined" even after a relaunch (MEASURED 4.38.36 lab 7).
+ *   - location and location-always: locationd, through CoreLocation's +setAuthorizationStatusByType:forBundleIdentifier:, the call
+ *     behind Settings and `simctl privacy` (4 while the app is used, 3 always, 2 denied, 0 not determined). locationd takes it from a
+ *     caller whose entitlements name com.apple.locationd.authorizeapplications, tells the app at once and keeps it in the device
+ *     home for the next start. The set gives no answer and +authorizationStatusForBundleIdentifier: read 0 here for every app, so
+ *     "done" says that a running locationd was told (MEASURED: the app then has 4, 3, 2, 0, and at its next start). A device
+ *     without locationd (run.py hosts it only for an app that declares its use of the place) is "no-locationd", and "all" leaves it
+ *     out there. "all" is the app's own question, location: location-always stays a word of its own.
  * Any process in the device can write the request, so it is carried out only for an app this device runs (runningboard's
  * application peers); the core sends only the app that is up. A file already there when the watch starts is not carried out.
  * The request is not authenticated (DisplayHost and the apps share one uid and one set of write rights, so nothing could be): an
@@ -2008,6 +2015,7 @@ static const char *CVSendFetch(NSDictionary *payload,unsigned long long seq) {
 #define CV_PRIVACY_MAX 512
 static const struct { const char *name, *tcc; } cvPrivacyServices[] = {
     {"calendar","kTCCServiceCalendar"}, {"camera","kTCCServiceCamera"}, {"contacts","kTCCServiceAddressBook"},
+    {"location",NULL}, {"location-always",NULL},
     {"media-library","kTCCServiceMediaLibrary"}, {"microphone","kTCCServiceMicrophone"}, {"motion","kTCCServiceMotion"},
     {"notifications",NULL}, {"photos","kTCCServicePhotos"}, {"photos-add","kTCCServicePhotosAdd"},
     {"reminders","kTCCServiceReminders"}, {"siri","kTCCServiceSiri"}, {"speech","kTCCServiceSpeechRecognition"},
@@ -2042,7 +2050,8 @@ static int CVReadPrivacy(int fd,unsigned long long *seq,int *value,char *bundle,
 /* tccd lets a caller change only the TCC services its own __TEXT,__entitlements section names (MEASURED lab: DisplayHost without
  * one failed every TCC service; an app with tcc.manager.access.modify for the camera set its own camera answer; a reset needs
  * access.delete). DisplayHost's section is this array (no trailing NUL), so the link stays the recorded one: for both, exactly
- * the TCC names of cvPrivacyServices (test_privacy_request.py checks the lists agree). */
+ * the TCC names of cvPrivacyServices (test_privacy_request.py checks the lists agree). The one of locationd is Settings' own for
+ * the same page: it sets an app's right to the place. */
 #define CV_DH_ENTITLEMENTS "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" " \
     "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>com.apple.private.tcc.manager.access.delete</key><array>" \
     "<string>kTCCServiceAddressBook</string><string>kTCCServiceCalendar</string><string>kTCCServiceCamera</string>" \
@@ -2054,7 +2063,7 @@ static int CVReadPrivacy(int fd,unsigned long long *seq,int *value,char *bundle,
     "<string>kTCCServiceMediaLibrary</string><string>kTCCServiceMicrophone</string><string>kTCCServiceMotion</string>" \
     "<string>kTCCServicePhotos</string><string>kTCCServicePhotosAdd</string><string>kTCCServiceReminders</string>" \
     "<string>kTCCServiceSiri</string><string>kTCCServiceSpeechRecognition</string><string>kTCCServiceUserTracking</string>" \
-    "</array></dict></plist>\n"
+    "</array><key>com.apple.locationd.authorizeapplications</key><true/></dict></plist>\n"
 __attribute__((used,aligned(1),section("__TEXT,__entitlements")))
 static const char cvDisplayHostEntitlements[sizeof(CV_DH_ENTITLEMENTS)-1]=CV_DH_ENTITLEMENTS;
 typedef NSArray *(*cv_app_bundles_fn)(void);
@@ -2084,8 +2093,23 @@ static const char *CVPrivacyTCC(const char *bundle,const char *tcc,int value) {
     mach_port_deallocate(mach_task_self(),port);
     return "failed";
 }
+/* The place, through locationd: "done" once it was told, else "no-locationd", "unsupported" (no such call) or "failed" (the call raised). */
+static const char *CVPrivacyLocation(const char *bundle,int value,int always) {
+    mach_port_t port=MACH_PORT_NULL;
+    if (bootstrap_look_up(bootstrap_port,"com.apple.locationd.registration",&port)!=KERN_SUCCESS) return "no-locationd";
+    mach_port_deallocate(mach_task_self(),port);
+    dlopen("/System/Library/Frameworks/CoreLocation.framework/CoreLocation",RTLD_NOW);
+    Class manager=NSClassFromString(@"CLLocationManager");
+    SEL set=sel_registerName("setAuthorizationStatusByType:forBundleIdentifier:");
+    if (![manager respondsToSelector:set]) return "unsupported";
+    @try { @autoreleasepool {
+        ((void (*)(Class,SEL,int,NSString *))objc_msgSend)(manager,set,value<0 ? 0 : value==0 ? 2 : always ? 3 : 4,[NSString stringWithUTF8String:bundle]);   /* CLAuthorizationStatus */
+    } } @catch(NSException *exception) { fprintf(stderr,"frostline-privacy location %s\n",(exception.name ?: @"NSException").UTF8String); return "failed"; }
+    return "done";
+}
 /* One service of bundle: "done" or why not. */
 static const char *CVPrivacyOne(const char *bundle,const char *name,const char *tcc,int value) {
+    if (!strncmp(name,"location",8)) return CVPrivacyLocation(bundle,value,name[8]!=0);
     if (!tcc) {
         cv_notification_privacy_fn set=(cv_notification_privacy_fn)dlsym(RTLD_DEFAULT,"cv_notification_privacy");
         int rc=set ? set(bundle,value) : ENOTSUP;
@@ -2120,9 +2144,12 @@ static const char *CVPrivacyOne(const char *bundle,const char *name,const char *
                 else {
                     outcome="done";
                     for (size_t i=0; i<sizeof cvPrivacyServices/sizeof cvPrivacyServices[0]; i++) {
-                        if (strcmp(service,"all") && strcmp(service,cvPrivacyServices[i].name)) continue;
+                        if (!strcmp(service,"all") ? !strcmp(cvPrivacyServices[i].name,"location-always") : strcmp(service,cvPrivacyServices[i].name)) continue;
                         const char *one=CVPrivacyOne(bundle,cvPrivacyServices[i].name,cvPrivacyServices[i].tcc,value);
                         fprintf(stderr,"frostline-privacy seq=%llu bundle=%s service=%s value=%d outcome=%s\n",seq,bundle,cvPrivacyServices[i].name,value,one);
+                        /* "all" without a location service: run.py hosts one only for an app that declares its use of the place, and no other app can
+                         * have that right. The rest is set, and "done" names the one that was left out. */
+                        if (!strcmp(service,"all") && !strcmp(one,"no-locationd")) { if (!strcmp(outcome,"done")) failed=cvPrivacyServices[i].name; continue; }
                         if (strcmp(one,"done") && !strcmp(outcome,"done")) { outcome=one; failed=cvPrivacyServices[i].name; }   /* the first; the rest still go */
                     }
                 }

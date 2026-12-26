@@ -17,9 +17,10 @@ import (
 // `device privacy grant|revoke|reset BUNDLE SERVICE`: one privacy permission of the app that is up, as `xcrun simctl privacy` sets
 // one on a simulator. The display host makes the change where the device keeps that answer: the TCC service for the TCC
 // permissions (the device's tccd, or the display host's own TCC service when that one runs), the notification settings for
-// notifications. grant is allowed, revoke is denied, reset is not determined (the app's next request prompts again).
+// notifications, locationd for the place: location is "while using the app", location-always "always". grant is allowed, revoke is
+// denied, reset is not determined (the app's next request prompts again). "all" sets location, never location-always.
 
-// privacyWait is how long the display host may take to set every service of one request ("all" is fourteen).
+// privacyWait is how long the display host may take to set every service of one request ("all" is fourteen, and the first question for the place may have to start locationd).
 const privacyWait = 10 * time.Second
 
 // privacyActions are `device privacy`'s changes (verbs.json's PrivacyAction).
@@ -27,8 +28,8 @@ func privacyActions() []string { return []string{"grant", "revoke", "reset"} }
 
 // privacyServices are the services `device privacy` sets, "all" first (verbs.json's PrivacyService).
 func privacyServices() []string {
-	return []string{"all", "calendar", "camera", "contacts", "media-library", "microphone", "motion", "notifications", "photos",
-		"photos-add", "reminders", "siri", "speech", "tracking"}
+	return []string{"all", "calendar", "camera", "contacts", "location", "location-always", "media-library", "microphone", "motion",
+		"notifications", "photos", "photos-add", "reminders", "siri", "speech", "tracking"}
 }
 
 // privacy sets one privacy permission of the app that is up.
@@ -73,20 +74,26 @@ func (v *Verbs) privacy(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	services := []string{*args.Service}
 	if *args.Service == "all" {
-		services = privacyServices()[1:]
+		services = slices.DeleteFunc(privacyServices()[1:], func(name string) bool { return name == "location-always" })
 	}
 	others := "" // for "all", what a failure leaves: the host tries every service
 	if len(services) > 1 {
 		others = " The host tried each of the others too and names only the first that failed: check them before relying on them."
 	}
 	switch state.Outcome {
-	case "done":
+	case "done": // "all" names what it left out: the location, for an app that declares no use of it
+		services = slices.DeleteFunc(services, func(name string) bool { return len(services) > 1 && name == state.Service })
 	case "no-tcc":
 		return r.failed(fail("unsupported", "No TCC service runs on this device, so "+privacyServiceName(state.Service)+
 			" cannot be set."+others).WithStep(startAgain.Hint("a plain launch, without --variant, hosts TCC"))), nil
 	case "not-running": // the display host's own check: no app of that bundle runs on the device (yet)
 		return r.failed(fail("device-failed", "The display host does not run "+strconv.Quote(*args.Bundle)+" yet, so it set "+
 			"nothing.").WithStep(nextstep.Frostline("look").Hint("set it again once the app is up"))), nil
+	case "no-locationd":
+		return r.failed(fail("unsupported", "No location service runs on this device, so "+privacyServiceName(state.Service)+
+			" cannot be set. A device hosts one for an app whose Info.plist declares its use of the location "+
+			"(NSLocationWhenInUseUsageDescription); iOS gives it to no other app."+others).
+			WithStep(startAgain.Hint("a plain launch of an app that declares it, without --variant"))), nil
 	case "no-engine":
 		return r.failed(fail("unsupported", "This device's display host does not host the notification settings, so "+
 			"notifications cannot be set."+others)), nil

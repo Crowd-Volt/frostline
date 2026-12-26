@@ -9852,14 +9852,17 @@ def main(config=DEFAULT_CONFIG):
             except Exception:
                 app_info0 = {}
             loc_keys = sorted(k for k in app_info0 if k.startswith('NSLocation') and k.endswith('UsageDescription'))
-            if not loc_keys and args.prebuilt_record is None:   # canon4.14 P200: a record launch keeps them (their steps get recorded)
+            # canon4.14 P200: a record launch keeps them (their steps get recorded). So does a warm phone (up --standby): it starts with Settings,
+            # and the app that claims it later may be one that declares its use; nothing starts them before somebody asks
+            hosted = bool(loc_keys) or args.prebuilt_record is not None or bool(args.standby_claim)
+            if not hosted:
                 # lab 2 C82: wcd's boot waits on nanoregistryd's paired-device registry, so a hosted wcd keeps that one (a demand job)
                 keep = {'com.apple.nanoregistryd'} if 'com.apple.wcd' in args.launchd_demand_job else set()
                 dropped = [j for j in args.launchd_demand_job if j in loc_jobs and j not in keep]
                 args.launchd_demand_job = [j for j in args.launchd_demand_job if j not in dropped]
                 args.launchd_job = [j for j in args.launchd_job if j not in dropped]
-            record['location_services'] = {'hosted': bool(loc_keys) or args.prebuilt_record is not None, 'usage_keys': loc_keys,
-                                           'rule': 'hosted only for an app that declares NSLocation*UsageDescription'}
+            record['location_services'] = {'hosted': hosted, 'usage_keys': loc_keys,
+                                           'rule': 'hosted only for an app that declares NSLocation*UsageDescription, and on a warm phone'}
         relaunch_tags = jobs_started_again(args.standby_claim, args.trustd_daemon)
         demand_tags = []   # lab 2 C16
         job_sockets = []   # lab 2 C104

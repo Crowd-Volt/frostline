@@ -136,7 +136,7 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Services: []string{"com.apple.assetsd"}},
 	{Name: "privacy-prompts", Title: "Privacy permission prompts (TCC)", Status: Supported, Services: []string{"com.apple.tccd"},
 		Detail: "frostline up APP --auto-allow-alerts accepts them; frostline device privacy grant|revoke|reset APP SERVICE sets one " +
-			"without a prompt (location is not one yet)"},
+			"without a prompt, the location too"},
 	{Name: "push", Title: "Remote push notifications (APNs)", Status: Partial,
 		Detail: "frostline device push delivers a simulated payload to the app that is up (willPresent, the banner, a tap's " +
 			"didReceive, a content-available push's background fetch); nothing contacts APNs (apsd is not hosted), and a " +

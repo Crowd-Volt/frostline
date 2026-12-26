@@ -29,9 +29,28 @@ func TestPrivacyHandsTheHostTheCheckedWords(t *testing.T) {
 	all := privacyDevice("done", "")
 	got = newRig(all).serve(t, "device privacy", `{"change":"reset","bundle":"org.example.toy","service":"all"}`)
 	if !got.flag("ok") || all.privacies[0] != "reset org.example.toy all" ||
-		string(got.body["services"]) != `["calendar","camera","contacts","media-library","microphone","motion","notifications",`+
+		string(got.body["services"]) != `["calendar","camera","contacts","location","media-library","microphone","motion","notifications",`+
 			`"photos","photos-add","reminders","siri","speech","tracking"]` {
 		t.Fatalf("all: %s", got.stdout)
+	}
+	for _, service := range []string{"location", "location-always"} { // the place: while the app is used, and at any time
+		place := privacyDevice("done", "")
+		got = newRig(place).serve(t, "device privacy", `{"change":"grant","bundle":"org.example.toy","service":"`+service+`"}`)
+		if !got.flag("ok") || len(place.privacies) != 1 || place.privacies[0] != "grant org.example.toy "+service ||
+			string(got.body["services"]) != `["`+service+`"]` {
+			t.Fatalf("%s: %s (asked %q)", service, got.stdout, place.privacies)
+		}
+	}
+	silent := privacyDevice("done", "location") // an app that declares no use of the location: "all" sets the rest and says so
+	got = newRig(silent).serve(t, "device privacy", `{"change":"grant","bundle":"org.example.toy","service":"all"}`)
+	if !got.flag("ok") || string(got.body["services"]) != `["calendar","camera","contacts","media-library","microphone","motion",`+
+		`"notifications","photos","photos-add","reminders","siri","speech","tracking"]` {
+		t.Fatalf("all without a location service: %s", got.stdout)
+	}
+	nowhere := privacyDevice("no-locationd", "location")
+	if got = newRig(nowhere).serve(t, "device privacy", `{"change":"grant","bundle":"org.example.toy","service":"location"}`); got.flag("ok") ||
+		got.str("error") != "unsupported" || !strings.Contains(got.str("message"), "NSLocationWhenInUseUsageDescription") {
+		t.Fatalf("a device without locationd: %s", got.stdout)
 	}
 	revoked := privacyDevice("done", "")
 	if got = newRig(revoked).serve(t, "device privacy", `{"change":"revoke","bundle":"org.example.toy","service":"microphone"}`); !got.flag("ok") ||
@@ -52,7 +71,7 @@ func TestPrivacyRefusesBadWordsBeforeSendingAnything(t *testing.T) {
 		{"a bundle too long", `{"change":"grant","bundle":"` + strings.Repeat("a", 156) + `","service":"camera"}`},
 		{"no service", `{"change":"grant","bundle":"org.example.toy"}`},
 		{"an unknown service", `{"change":"grant","bundle":"org.example.toy","service":"kTCCServiceCamera"}`},
-		{"location (not one yet)", `{"change":"grant","bundle":"org.example.toy","service":"location"}`},
+		{"a location that is no word", `{"change":"grant","bundle":"org.example.toy","service":"location-inuse"}`},
 		{"a service with a space", `{"change":"grant","bundle":"org.example.toy","service":"camera all"}`},
 	} {
 		device := privacyDevice("done", "")
