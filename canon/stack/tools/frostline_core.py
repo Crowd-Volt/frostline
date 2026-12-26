@@ -4989,6 +4989,11 @@ def supervisor_merge(sid, s, kw, expect=None):
     return wrote
 
 
+def no_picture_why(s: dict[str, Any]) -> dict[str, Any]:
+    """tooling r8: what the record of a start without a picture says of the reason: dyld's own words when the app is gone, the kit's while it runs"""
+    return _no_picture(s, early_exit_loader_line(s) if s.get('app_exited_before_ui') else early_exit_loader_line(s, ERR.kit_row_line))
+
+
 def early_exit_loader_line(s, said=ERR.loader_line):
     """tooling r8: (dyld's complaint, what to do) from the stderr of the app this session launched, or (None, None). The
     Bitwarden case: `up` said only "app exited before first UI"; "code signature invalid" was in logs --native.
@@ -5575,8 +5580,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         boost.end()
         s = read_session() or s
         boot = boot_breakdown(s, None)
-        loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else early_exit_loader_line(s, ERR.kit_row_line)   # tooling r8: dyld's own words
-        update(state='ready', ui=False, ready_at=time.time(), boot=boot, **_no_picture(s, loader), **_control_due(s),
+        update(state='ready', ui=False, ready_at=time.time(), boot=boot, **no_picture_why(s), **_control_due(s),
                bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
         SS.boot_write(run.name, boot)
         ra = readahead_dir() if overlay_source is None else None   # lab 4 L4-0051: stock pages touched up to first UI

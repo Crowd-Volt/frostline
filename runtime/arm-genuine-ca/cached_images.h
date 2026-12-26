@@ -219,6 +219,10 @@ FL_CACHED int fl_cached_at(const void *header, uintptr_t offset, const void *liv
     const struct fl_cached_image *image = fl_cached_image_at(header);
     return image ? fl_cached_refuse(image, fl_cached_site_at(image, offset), offset, at) : 0;
 }
+/* the same without a word, for a method that the phone draws without: `up` ends its wait at fl_cached_refuse's line */
+FL_CACHED int fl_cached_there(const void *header, uintptr_t offset, const void *live) {
+    return (uintptr_t)live - (uintptr_t)header == fl_cached_offset(header, offset);
+}
 /* 1: the 32 bytes at LIVE are the ones this kit knows for the method that the default runtime has at OFFSET */
 FL_CACHED int fl_cached_code_same(const void *header, uintptr_t offset, const void *live) {
     const struct fl_cached_image *image = fl_cached_image_at(header);

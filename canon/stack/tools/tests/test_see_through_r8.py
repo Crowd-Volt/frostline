@@ -4,6 +4,7 @@ code signature says; (c) `gc` scans every launch-record folder, says what each h
 (d) a launch that failed in a helper daemon names the daemon's own stderr line; (e) the session limit is said in help and
 first-hour, and refused at `up`, for as long as the kit's DNS daemon has it.
 Run: cd canon/stack/tools/tests; python3 -m unittest test_see_through_r8"""
+import argparse
 import inspect
 import json
 import os
@@ -16,6 +17,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 from _run_gc import run_gc
@@ -34,6 +36,7 @@ import frostline_gc as GC  # noqa: E402
 import frostline_human as H  # noqa: E402
 from _names import STATE_RUN_DIR
 from _scratch import run_folder_tmp  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
 
 run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
@@ -105,6 +108,26 @@ class KitRow(unittest.TestCase):
             self.assertIn('marker:kit-row', F.timeline(Path(d)))
             Path(d, 'stderr.log').write_text(BITWARDEN + ERR.KIT_ROW + 'iOS build T1\n')
             self.assertIn('iOS build T1', F.early_exit_loader_line({'app_run': d}, ERR.kit_row_line)[0])
+
+    def test_the_kits_line_goes_from_the_log_to_the_answer_of_up(self) -> None:
+        self.assertIn('ui=False, ready_at=time.time(), boot=boot, **no_picture_why(s),', inspect.getsource(F.cmd_supervise))
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'stderr.log').write_text(BITWARDEN + ERR.KIT_ROW + 'iOS build T1\n')
+            Path(d, 'result.json').write_text('{}')
+            for gone, why, words in ((None, 'kit', 'iOS build T1'), (1, 'loader', 'code signature invalid')):
+                s = {'id': 's1', 'state': 'ready', 'ui': False, 'ui_timeout': 300, 'app_run': d, 'app_exited_before_ui': gone}
+                s.update(F.no_picture_why(s))
+                self.assertIn(words, str(s['reason_ui']))
+                host = mock.Mock(Fail=F.Fail, ERR=ERR, DEVICE='d1', HUMAN=False, RUNS=Path(d))
+                host.read_session.return_value, host.own_app_run.return_value = s, d
+                carry: dict[str, Any] = dict(session='s1', run=d, budget=300, app_seconds=600, lifetime={}, free_gb=10, cache_warning=None, recipe_app=None, given={},
+                             replayed={}, t_start=100)
+                with self.assertRaises(F.Fail) as said:
+                    up_effects.finish_launch(argparse.Namespace(no_wait=False), host, carry, running=True, transient={})
+                self.assertEqual((said.exception.extra['why'], words in said.exception.message), (why, True))
+                self.assertTrue(said.exception.extra['next'].startswith(s['loader_next']))
+            Path(d, 'stderr.log').write_text('')
+            self.assertEqual(F.no_picture_why({'app_run': d, 'ui_timeout': 300}), {'reason_ui': 'no first UI within 300 s'})
 
 
 class HelperLine(unittest.TestCase):

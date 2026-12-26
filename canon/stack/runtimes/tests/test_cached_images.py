@@ -67,6 +67,7 @@ int main(int argc, char **argv) {
     while (scanf("%15s", word) == 1) {
         if (!strcmp(word, "offset") && scanf("%lx %lx", &image, &a) == 2) printf("0x%lx\n", (unsigned long)fl_cached_offset(cache + image, a));
         else if (!strcmp(word, "at") && scanf("%lx %lx %lx", &image, &a, &b) == 3) printf("%d\n", fl_cached_at(cache + image, a, cache + image + b));
+        else if (!strcmp(word, "there") && scanf("%lx %lx %lx", &image, &a, &b) == 3) printf("%d\n", fl_cached_there(cache + image, a, cache + image + b));
         else if (!strcmp(word, "code") && scanf("%lx %lx %lx", &image, &a, &b) == 3) printf("%d\n", fl_cached_code_same(cache + image, a, cache + image + b));
         else if (!strcmp(word, "is") && scanf("%lx %199s", &image, path) == 2) printf("%d\n", fl_cached_is(fl_cached_image_at(cache + image), path));
         else if (!strcmp(word, "path") && scanf("%199s", path) == 1) { const struct fl_cached_image *i = fl_cached_path(path); printf("%s\n", i ? i->build : "file"); }
@@ -169,6 +170,10 @@ class TheHeader(unittest.TestCase):
         self.assertEqual(self.ask(*['at %x 100 244' % BB] * 3, 'at %x 180 304' % BB, 'at %x 104 104' % BB, 'at %x 108 0' % BB, said=(
             '-[A one] lies at 0x244, its row says 0x240\n-[A two] lies at 0x304, its row says 0x300\nno row for the method at 0x104 of the default runtime\n')),
             ['0'] * 5 + ['1'])
+
+    def test_a_check_the_phone_draws_without_answers_the_same_and_says_nothing(self):
+        asked = ['%x 100 240' % BB, '%x 180 300' % BB, '%x 100 100' % OTHER, '%x 100 104' % OTHER, '%x 100 244' % BB, '%x 104 104' % BB]
+        self.assertEqual(self.ask(*['there ' + q for q in asked]), ['1', '1', '1', '0', '0', '0'])
 
     def test_a_method_without_a_row_is_nowhere(self):
         self.assertEqual(self.ask('offset %x 104' % BB, 'offset %x 240' % BB, 'offset %x 100' % QC), ['0x0', '0x0', '0x0'])
@@ -301,6 +306,16 @@ class TheSources(unittest.TestCase):
                 self.assertNotIn('fl_cached_offset(', text, 'fl_cached_at says why it refuses')
                 raw = [line for line in text.split('\n') if re.search(r'(base|delta)\s*[!=]=\s*offset\b', line)]
                 self.assertEqual(raw, ['        (uintptr_t)implementation - (uintptr_t)binding.dli_fbase != offset ||'] if source == C.LISTENER else [])
+
+    def test_only_what_the_phone_draws_without_is_asked_in_silence(self):
+        """The pacing's five: each switches its own part off. `up` ends its wait at a refusal's line, and with a wrong row there the phone would draw."""
+        text = (REPO / 'runtime' / C.OUTPUT).read_text()
+        self.assertEqual(re.findall(r'atOptional\(\(const void \*\)(\w+)', text), ['_pcById', '_pcChanged', '_pcCommit', '_pcRelease', 'addObs'])
+        self.assertEqual(text.count('fl_cached_there('), 1)
+        checked = r'_pcReady=(?:atOptional\(\(const void \*\)_pc\w+,_base,0x\w+\)(?: &&\s+|;)){4}'   # on by the four checks alone, and its refusal is in the log
+        self.assertRegex(text, checked + r'\n\s*if\(!_pcReady\)fprintf\(stderr,"frostline-pacing refused: ')
+        for source in (C.SCENE, C.CLIENT, *C.LOADS, C.LISTENER, C.BRIDGE):
+            self.assertNotIn('fl_cached_there(', (REPO / 'runtime' / source).read_text(), source)
 
     def test_a_patch_that_asks_for_no_uuid_is_not_tried_on_a_quartzcore_with_rows(self):
         """Every install into QuartzCore either finds its place by the image's UUID (an anchor row) or stands behind byPlace."""

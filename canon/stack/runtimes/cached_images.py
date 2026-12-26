@@ -107,7 +107,7 @@ def wanted(repo: Path = REPO) -> dict[str, dict[int, tuple[str, bool]]]:
                  + re.findall(r'(\w+)=\(\w+\)dlsym\(_image,"(\w+)"\)', s))
     for symbol, off in re.findall(r'LOAD\(\w+,"(\w+)",%s\)' % HEX, s) + re.findall(r'at\(&(\w+),_base,%s\)' % HEX, s):
         add(OUTPUT, '_' + symbol, off)
-    for name, off in re.findall(r'at\(\(const void \*\)(\w+),_base,%s\)' % HEX, s):
+    for name, off in re.findall(r'at(?:Optional)?\(\(const void \*\)(\w+),_base,%s\)' % HEX, s):
         if name not in field:
             raise RowError('%s: no dlsym for %s' % (OUTPUT, name))
         add(OUTPUT, '_' + field[name], off)
