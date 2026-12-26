@@ -327,8 +327,12 @@ def validate_descriptor(d: dict) -> list[str]:
             _need(p, 'dyld_cache.cache_stem', dyld.get('cache_stem'))
             if not isinstance(dyld.get('uuid'), str) or not re.fullmatch(r'[0-9a-f]{32}', dyld['uuid']):
                 p.append('dyld_cache.uuid: expected 32 lowercase hex chars (a runtime that brings its own cache pins it)')
-        elif 'uuid' in dyld:
-            p.append('dyld_cache.uuid: only a runtime that brings its own cache pins one (mode required)')
+            images = dyld.get('images')
+            if not isinstance(images, dict) or not images or not all(
+                    isinstance(k, str) and k.startswith('/') and isinstance(v, str) and re.fullmatch(r'[0-9a-f]{32}', v) for k, v in images.items()):
+                p.append('dyld_cache.images: expected {install path: UUID} of the libraries a launch identifies in the cache')
+        else:
+            p.extend('dyld_cache.%s: only a runtime that brings its own cache pins one (mode required)' % f for f in ('uuid', 'images') if f in dyld)
         caps = d.get('capabilities') if isinstance(d.get('capabilities'), dict) else {}
         cached_only = caps.get('libdyld_in_prebuilt_cache_only')
         cached_only = bool(cached_only.get('value')) if isinstance(cached_only, dict) else False
@@ -690,14 +694,14 @@ def setup_row(d: dict) -> dict:
     return row
 
 
-def own_cache(d: dict) -> dict[str, str] | None:
+def own_cache(d: dict) -> dict | None:
     """The library cache this runtime brings itself, or None. Its libraries exist nowhere else (``dyld_cache.mode`` required), so every
     process of a launch maps this cache, and a launch without it is refused. ``directory`` is below RuntimeRoot; ``uuid`` is the one
-    in the header of ``directory/stem``."""
+    in the header of ``directory/stem``; ``images`` names the libraries a launch identifies in it, by their UUIDs."""
     dyld = d['dyld_cache']
     if dyld['mode'] != 'required':
         return None
-    return {'directory': dyld['root_relative'], 'stem': dyld['cache_stem'], 'uuid': dyld['uuid']}
+    return {'directory': dyld['root_relative'], 'stem': dyld['cache_stem'], 'uuid': dyld['uuid'], 'images': dict(dyld['images'])}
 
 
 def layer_path(d: dict) -> str:
@@ -761,6 +765,11 @@ def base_layer_inventories() -> dict[str, tuple[str, str, str]]:
         if bl.get('inventory_sha256'):
             out[bl['inventory_sha256']] = (d['runtime']['build'], d['runtime']['version'], bl['full_manifest_sha256'])
     return out
+
+
+def own_caches() -> dict[str, dict]:
+    """runtime build -> own_cache() of the runtimes that bring one (the default runtime does not)."""
+    return {d['runtime']['build']: row for d in all_descriptors() if (row := own_cache(d))}
 
 
 def additions_pins() -> dict[str, dict]:

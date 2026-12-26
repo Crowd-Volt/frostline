@@ -58,6 +58,32 @@ func TestForegroundLiveCountsAnyLiveDeviceButTheBackgroundOne(t *testing.T) {
 	}
 }
 
+// The clean-up of old records waits while a phone starts: before its first picture, whoever started it, but not for the background one.
+func TestStartingIsAPhoneBeforeItsFirstPicture(t *testing.T) {
+	rec := func(state string) string {
+		return `{"id":"s1","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5,"state":"` + state + `"}`
+	}
+	for name, c := range map[string]struct {
+		docs map[string]string
+		want bool
+	}{
+		"none":                     {nil, false},
+		"booting":                  {map[string]string{"d1": rec("booting")}, true},
+		"launching beside a ready": {map[string]string{"d0": rec("ready"), "d1": rec("launching")}, true},
+		"relaunching":              {map[string]string{"d1": rec("relaunching")}, true},
+		"its first picture came":   {map[string]string{"d1": rec("first-ui")}, false},
+		"ready":                    {map[string]string{"d1": rec("ready")}, false},
+		"the background's own":     {map[string]string{bgDevice: rec("booting")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := gdtL1Reads(t, c.docs)
+			if got, err := r.Starting(t.Context()); err != nil || got != c.want {
+				t.Fatalf("Starting = %v, %v; want %v", got, err, c.want)
+			}
+		})
+	}
+}
+
 // A recording waits for a machine without a device that is up. The warm pool's standby does not count until somebody takes it.
 func TestDeviceUpLeavesOutTheStandbysNobodyTook(t *testing.T) {
 	rec := func(rest string) string {

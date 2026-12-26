@@ -1280,6 +1280,29 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.assertEqual(self.step_after(1, half, True), back)
         self.assertEqual(self.step_after(1, half, False), "look")
 
+    def test_the_way_back_is_named_when_only_the_active_kit_changed(self) -> None:
+        """an update from a clone's kit: the kit before stays the same, the active one is another. And nothing switched: no way back"""
+        prev = Path(self.home.parent, "before")
+        nsd = prev / "stack/tools/frostline_nsd.py"
+        nsd.parent.mkdir(parents=True)
+        nsd.touch()
+        (prev / "stack/KIT-FILES.json").write_text("{}")
+        half = ["  \u2717 step", "    Next: look"]
+        for active, step in (("new", "frostline update --rollback"), ("old", "look")):
+            with (
+                self.subTest(active),
+                unittest.mock.patch.object(FU, "first_setup_again", lambda *_: None),
+                unittest.mock.patch.object(
+                    FU,
+                    "_kit_label",
+                    lambda p, now=active: "before" if p == prev else now,
+                ),
+            ):
+                failed = FU.installer_failed(
+                    self.home, prev, "old", "before", False, 1, half
+                )
+                self.assertEqual(failed.next, step)
+
     def test_a_hand_off_that_works_leaves_them_to_its_installer(self) -> None:
         self.answer(0)
         self.update(rollback=True)

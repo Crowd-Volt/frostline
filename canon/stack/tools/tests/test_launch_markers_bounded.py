@@ -1,9 +1,8 @@
 """SEC-2668 leftover readers: the services and Metal markers launch.py prints to RUN/run/launch.stdout.
 
 The run folder is the device's to write. These readers used Path.read_text: no size cap, a link followed, and a FIFO in place of
-the file blocked `down` (services learning), `relaunch --app` (the Metal check) or `up`'s answer on that read for good. Now each
-reads by frostline_runs._own_file's rules: a regular file this uid owns, no link, no FIFO waited on, at most 1 MiB. Services learning
-at `down` is the Go stop's tail (hostfacts learnServices), which reads launch.stdout through readDeviceFile."""
+the file blocked `relaunch --app` (the Metal check) or `up`'s answer on that read for good. Now each reads by
+frostline_runs._own_file's rules: a regular file this uid owns, no link, no FIFO waited on, at most 1 MiB."""
 
 import inspect
 import os

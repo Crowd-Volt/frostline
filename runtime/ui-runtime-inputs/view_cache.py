@@ -196,11 +196,13 @@ def _kinds(root):
     return out
 
 
-def _lineage(new_root, donor, donor_links, new_links, key_doc):
+def _lineage(new_root, donor, donor_links, new_links, key_doc, folders):
     """the delta between a view built with a donor and that donor, by what the dyld cache's alias walk depends on: the tree's
     shape (directories, links and their text), the files shared with the runtime (device, inode), and where single-link copies
-    are (their bytes are checked per cached image by the carry's digest test)."""
-    a, b = _kinds(new_root), _kinds(donor / 'runtime-resources')
+    are (their bytes are checked per cached image by the carry's digest test). Links are compared by their whole text
+    (resource_view.whole_texts), so the folder links (`folders`) are no part of it."""
+    a, b = ({rel: kind for rel, kind in _kinds(top).items() if rel.partition('/')[0] != folders}
+            for top in (new_root, donor / 'runtime-resources'))
     for rel, kind in a.items():
         if kind[0] == 'l':
             a[rel] = ('l', new_links.get(rel))
@@ -356,7 +358,8 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
                     for rel, kind in _kinds(build_prefix / 'runtime-resources').items():
                         if kind[0] == 'l' and rel not in new_links:
                             new_links[rel] = os.readlink(build_prefix / 'runtime-resources' / rel)
-                    lineage = _lineage(build_prefix / 'runtime-resources', donor, d['links'], new_links, key_doc)
+                    lineage = _lineage(build_prefix / 'runtime-resources', donor, resource_view.whole_texts(d['links']), new_links, key_doc,
+                                       resource_view.FOLDERS)
                     info['reuse'].update(lineage_s=round(time.monotonic() - t_lin, 2), structure=lineage['structure'], hard=lineage['hard'],
                                          files=lineage['files_n'])
                 except (OSError, ValueError) as error:

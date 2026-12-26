@@ -413,6 +413,18 @@ class SelfCheck(unittest.TestCase):
             self.assertEqual(pins.reservation(cache, FAR, pins.occupied(cache)), (FAR_AT + 0xf00, FAR_AT + 0x1000))
         self.assertFalse(v['reservations'])
 
+    def test_a_cache_the_runtime_brings_gives_each_patched_image_room_on_its_own_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = build(tmp)[0]
+            self.assertEqual(pins.own_islands(cache_dir, (INSTALL, FAR)), '%s>%s@0x3f00+0x100;%s>%s@0xf00+0x100' % (INSTALL, INSTALL, FAR, FAR))
+            with self.assertRaisesRegex(pins.Refuse, 'is in the cache 0 times'):
+                pins.own_islands(cache_dir)   # the images DisplayHost patches are not in this synthetic cache
+
+        def no_room(p):
+            p['after'] = lambda c: c.__setitem__(0x4000 + 0x3f00 + 8, 1)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(pins.Refuse, 'is not all zero'):
+            pins.own_islands(build(tmp, no_room)[0], (INSTALL,))
+
     def test_the_cache_header_tables_are_occupied(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache = pins.Cache(build(tmp)[0])

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -26,6 +27,7 @@ import frostline_config as FC  # noqa: E402
 import frostline_gc as GC  # noqa: E402
 import frostline_store as S  # noqa: E402
 import frostline_update as U  # noqa: E402
+import frostline_views as V  # noqa: E402
 
 INSTALL = (TOOLS.parent / "kit/install.sh").read_text()
 GB = 10**9
@@ -75,8 +77,17 @@ class Room(unittest.TestCase):
         new: str = "10.0",
         copies: int = 0,
         kit: str = "",
+        view: str = "",
     ) -> dict[str, Any]:
-        numbers = ["300000000", said, was, new, str(BB.CACHE_BYTES), str(copies)]
+        numbers = [
+            "300000000",
+            said,
+            was,
+            new,
+            str(BB.CACHE_BUILD_BYTES),
+            str(copies),
+            view,
+        ]
         done = subprocess.run(
             [
                 sys.executable,
@@ -97,7 +108,7 @@ class Room(unittest.TestCase):
         r = self.ask()
         self.assertEqual(r["launch_bytes"], 10 * GB + 500_000_000)
         self.assertEqual(
-            r["need_bytes"], r["launch_bytes"] + 300_000_000 + BB.CACHE_BYTES
+            r["need_bytes"], r["launch_bytes"] + 300_000_000 + BB.CACHE_BUILD_BYTES
         )
         self.assertEqual(r["ok"], r["free_bytes"] >= r["need_bytes"])
 
@@ -107,7 +118,7 @@ class Room(unittest.TestCase):
         self.assertAlmostEqual(
             float(three["need"]) - float(one["need"]), 0.9, delta=0.11
         )
-        self.assertEqual((one["want"], three["want"]), (15, 15))
+        self.assertEqual((one["want"], three["want"]), (17, 18))
 
     def test_the_accounts_own_floor_counts(self) -> None:
         def floor(said: str, was: str = "", new: str = "10.0") -> float:
@@ -130,8 +141,90 @@ class Room(unittest.TestCase):
         )
         full = self.ask()["need_bytes"]  # recorded, and gone
         (self.dyld / key).mkdir()
-        self.assertEqual(self.ask()["need_bytes"], full - BB.CACHE_BYTES)
+        self.assertEqual(self.ask()["need_bytes"], full - BB.CACHE_BUILD_BYTES)
         self.assertEqual(self.ask(kit="d" * 64)["need_bytes"], full)
+
+    def test_the_view_that_the_first_start_builds_is_asked_for(self) -> None:
+        """MEASURED 12-23: an update from 0.2.0 with 15.0 GB free went in and left 12.4, too little for the shared cache"""
+        plain, asked = self.ask(), self.ask(view=str(V.VIEW_BYTES))
+        self.assertEqual(asked["need_bytes"], plain["need_bytes"] + V.VIEW_BYTES)
+        self.assertEqual((asked["need"], asked["want"]), ("18.6", 19))
+        key = "a" * 64  # this kit's cache is here, so its view is too
+        (self.dyld / key).mkdir()
+        (self.dyld / S.KITS_FILE).write_text(
+            json.dumps({"manifest:" + self.kit: {"key": key}})
+        )
+        self.assertEqual(
+            self.ask(view=str(V.VIEW_BYTES))["need_bytes"],
+            plain["need_bytes"] - BB.CACHE_BUILD_BYTES,
+        )
+
+    def test_what_lies_on_another_disk_is_not_asked_of_this_one(self) -> None:
+        """canon/docs/DEV-BOX.md, "A container": protected/views and protected/dyld on a tmpfs, the rest of the state on the disk"""
+        both = self.ask(view=str(V.VIEW_BYTES))["need_bytes"]
+        (self.state / "protected/views").symlink_to("/proc")  # another file system
+        self.assertEqual(
+            self.ask(view=str(V.VIEW_BYTES))["need_bytes"], both - V.VIEW_BYTES
+        )
+        self.dyld.rmdir()
+        self.dyld.symlink_to("/proc")
+        self.assertEqual(
+            self.ask(view=str(V.VIEW_BYTES))["need_bytes"],
+            both - V.VIEW_BYTES - BB.CACHE_BUILD_BYTES,
+        )
+
+    def test_a_view_of_another_kit_here_serves_when_the_same_files_make_it(
+        self,
+    ) -> None:
+        maker = "/frostline/runtime/ui-runtime-inputs/resource_view.py\n"
+        library = "/derive/additions/files/resources/usr/lib/libA.dylib\n"
+        kits = {
+            "new": "1  ./bin/a\n2  ." + maker + "5  ." + library,
+            "same": "9  ./bin/a\n2  ." + maker + "5  ." + library,
+            "other": "1  ./bin/a\n3  ." + maker + "5  ." + library,
+            "library": "1  ./bin/a\n2  ." + maker + "6  ." + library,
+            "old": "1  ./bin/a\n",  # a kit from before such files
+        }
+        with tempfile.TemporaryDirectory() as d:
+
+            def view(*here: str, new: str = "new") -> int:
+                shutil.rmtree(Path(d, "p-kits"), ignore_errors=True)
+                for name in {*here, new}:
+                    home = Path(d, "p-kits" if name in here else "archive", name)
+                    (home / "stack/tools").mkdir(parents=True, exist_ok=True)
+                    (home / "KIT-MANIFEST.sha256").write_text(kits[name])
+                    for tool in ("config", "bgbuild", "views"):
+                        shutil.copy(
+                            TOOLS / f"frostline_{tool}.py", home / "stack/tools"
+                        )
+                at = Path(d, "p-kits" if new in here else "archive", new)
+                with tarfile.open(Path(d, "new.tar"), "w") as t:
+                    t.add(at, arcname=".")
+                script = (
+                    f'KIT_COPY_DIR= FLOOR_SAID=10.0 PREFIX={d}/p KITS={d}/p-kits STATE={self.state}; as_owner(){{ "$@"; }}\n'
+                    + f"ROOM_PY='\n{snippet('ROOM_PY')}'\n"
+                    + "".join(map(function, ("kit_number", "view_here", "kit_room")))
+                )
+                asked = []
+                for kit in (f"{d}/new.tar", at):
+                    done = bash(f"set -euo pipefail\n{script}kit_room {kit}\n")
+                    size = Path(kit).stat().st_size if str(kit).endswith("tar") else 0
+                    asked.append(
+                        json.loads(done.stdout)["need_bytes"]
+                        - 10 * GB
+                        - 500_000_000
+                        - BB.CACHE_BUILD_BYTES
+                        - size
+                    )
+                self.assertEqual(asked[0], asked[1], "the archive and its folder")
+                return asked[0]
+
+            self.assertEqual(view(), V.VIEW_BYTES, "no kit here")
+            self.assertEqual(view("other", "library", "old"), V.VIEW_BYTES)
+            self.assertEqual(view("other", "same"), 0)
+            # its own folder, put there by an install that was cut off before the first start
+            self.assertEqual(view("new", "other"), V.VIEW_BYTES)
+            self.assertEqual(view("same", new="old"), V.VIEW_BYTES)
 
     def test_a_record_that_means_nothing_is_no_cache(self) -> None:
         full = self.ask()["need_bytes"]
@@ -159,21 +252,28 @@ class Room(unittest.TestCase):
             with tarfile.open(Path(d, "kit.tar"), "w") as t:
                 t.add(Path(d, "kit"), arcname=".")
             script = (
-                f'KIT_COPY_DIR= FLOOR_SAID=10.0 PREFIX=/none STATE={self.state}; as_owner(){{ "$@"; }}\n'
+                f'KIT_COPY_DIR= FLOOR_SAID=10.0 PREFIX=/none KITS=/none STATE={self.state}; as_owner(){{ "$@"; }}\n'
                 + f"ROOM_PY='\n{snippet('ROOM_PY')}'\n"
                 + function("kit_number")
+                + function("view_here")
                 + function("kit_room")
             )
             for kit in ("kit.tar", "kit"):
                 done = bash(
-                    f"{script}kit_room {d}/{kit}\nkit_number {d}/{kit} frostline_bgbuild.py CACHE_BYTES\n"
+                    f"{script}kit_room {d}/{kit}\nkit_number {d}/{kit} frostline_bgbuild.py CACHE_BUILD_BYTES\n"
                 )
                 answer, cache = done.stdout.splitlines()
-                self.assertEqual(int(cache), BB.CACHE_BYTES, done.stderr)
+                self.assertEqual(int(cache), BB.CACHE_BUILD_BYTES, done.stderr)
                 self.assertEqual(
                     json.loads(answer)["launch_bytes"], 10 * GB + 500_000_000
                 )
             self.assertFalse(Path(d, "ran").exists())
+            # a kit up to 0.3.0 knows only what a finished cache takes: that is asked for, not nothing
+            (tools / "frostline_bgbuild.py").write_text("CACHE_BYTES = 3_300_000_000\n")
+            done = bash(f"{script}kit_room {d}/kit\n")
+            self.assertEqual(
+                json.loads(done.stdout)["need_bytes"], 10 * GB + 3_800_000_000
+            )
 
 
 class WantFree(unittest.TestCase):
@@ -219,9 +319,11 @@ class Installer(unittest.TestCase):
         mode: str = "install",
         fail: int = 0,
         late: bool = False,
+        gc: dict[str, Any] | None = None,
     ) -> str:
         """update_room against a disk whose answers change with each prune; prev: what the previous kit's cache would bring; fail: another
-        check has refused already; late: the answers change with each question after a prune that removed something"""
+        check has refused already; late: the answers change with each question after a prune that removed something; gc: its answer, in place
+        of RECORDS and CACHES"""
         with tempfile.TemporaryDirectory() as d:
             for n, answer in enumerate(answers):
                 Path(d, str(n)).write_text(json.dumps(answer) if answer else "")
@@ -230,7 +332,7 @@ class Installer(unittest.TestCase):
                 "would_free_gb": records + caches,
                 "shared_caches": {"gb": caches},
             }
-            Path(d, "gc").write_text(json.dumps(can) + "\n")
+            Path(d, "gc").write_text(json.dumps(gc or can) + "\n")
             script = (
                 f"cd {d}; MODE={mode} FAIL={fail} KIT_ID=new KIT=/kit.tar STATE=/s WRAP=w free_gb=13 D= N= GONE= FLOOR_BAD= LATE={int(late)}\n"
                 'sleep(){ echo "waits" >> asked; echo $(($(cat next) + 1)) > next; }; ask_floor(){ :; }\n'
@@ -282,7 +384,7 @@ class Installer(unittest.TestCase):
             "bad disk This update needs about 15.0 GB free and there are 13.0. Nothing was changed.",
             said,
         )
-        self.assertIn("next: frostline gc --yes --free-to 15,", said)
+        self.assertIn("next: frostline gc --free-to 15,", said)
         self.assertIn(
             "can: Can go: 3.3 GB old shared caches, 1.1 GB 3 records of ended sessions.\n",
             said,
@@ -297,6 +399,28 @@ class Installer(unittest.TestCase):
             "next: free 2.0 GB on the disk that holds /s, then this update", said
         )
         self.assertNotIn("gc --yes", said)
+
+    def test_a_gc_that_refuses_is_not_a_gc_with_nothing_to_free(self) -> None:
+        """what it says is the account's own word, and root's terminal repeats none of it"""
+        refusal = {"ok": False, "error": "error", "message": "MINE", "next": "MINE"}
+        for more, words in (
+            ({}, ""),
+            ({"unreadable": "MINE"}, ""),
+            (
+                {"unreadable": "gc-pins.json"},
+                ": /s/gc-pins.json, which names the runs to keep, cannot be read",
+            ),
+        ):
+            said = self.room([self.disk(13), self.disk(13)], gc={**refusal, **more})
+            self.assertIn(
+                f"can: What of Frostline can go could not be listed{words}.\n", said
+            )
+            self.assertIn(
+                "next: frostline gc --dry-run (it says why), then this update again\n",
+                said,
+            )
+            self.assertNotIn("MINE", said)
+            self.assertNotIn("nothing there", said)
 
     def test_the_kits_before_the_previous_one_make_room_first(self) -> None:
         said = self.room([self.disk(13), self.disk(16)])
@@ -687,14 +811,34 @@ class CacheRoom(unittest.TestCase):
             with mock.patch.object(BB.os, "statvfs", return_value=blocks):
                 return BB.no_room(Path("/x"), 10)
 
-        self.assertIsNone(why(13.4))
-        said = why(13.2)
+        self.assertIsNone(why(15.7))
+        said = why(14.3)  # MEASURED 12-23: the finished cache fits, its build does not
         assert said is not None
         self.assertTrue(said.startswith(BB.NO_ROOM))
-        self.assertIn("13.2 GB are free", said)
-        self.assertIn("frostline gc --free-to 14 ", BB.make_room(10))
+        self.assertIn("its build takes 5.6 GB, 14.3 GB are free", said)
+        self.assertIn("frostline gc --free-to 16 ", BB.make_room(10))
         runtime = TOOLS.parents[2] / "runtime/ui-runtime-inputs/dyld_store_carry.py"
         self.assertIn(f"NO_ROOM = '{BB.NO_ROOM}'", runtime.read_text())
+
+
+class CacheRoomElsewhere(unittest.TestCase):
+    def test_the_disk_that_the_cache_lies_on_is_asked(self) -> None:
+        """canon/docs/DEV-BOX.md, "A container": protected/dyld on a tmpfs, the rest of the state on the disk"""
+        with tempfile.TemporaryDirectory() as d:
+            protected = Path(d)
+            free = {protected: 14.5, protected / "dyld": 16.2}
+
+            def statvfs(path: Path) -> os.statvfs_result:
+                return os.statvfs_result(
+                    (1, 1, 0, 0, int(free[Path(path)] * GB), 0, 0, 0, 0, 0)
+                )
+
+            with mock.patch.object(BB.os, "statvfs", side_effect=statvfs):
+                self.assertIn("14.5 GB are free", BB.no_room(protected, 10) or "")
+                (protected / "dyld").mkdir()
+                self.assertIsNone(BB.no_room(protected, 10))
+                free[protected], free[protected / "dyld"] = 100, 12
+                self.assertIn("12.0 GB are free", BB.no_room(protected, 10) or "")
 
 
 class WayOut(unittest.TestCase):
@@ -719,7 +863,7 @@ class WayOut(unittest.TestCase):
             why,
             "Can go: 5.0 GB 1 run and launch records of ended sessions, 3.3 GB the shared cache of the kit before this one.",
         )
-        self.assertTrue(way.startswith("frostline gc --yes --free-to 12 "), way)
+        self.assertTrue(way.startswith("frostline gc --free-to 12 "), way)
 
     def test_the_kit_befores_cache_is_named_only_when_the_unused_ones_do_not_do(
         self,

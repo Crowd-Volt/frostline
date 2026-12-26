@@ -10,6 +10,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -30,6 +31,11 @@ def launch_args(*words: str) -> argparse.Namespace:
 
 
 class TypedWords(unittest.TestCase):
+    def setUp(self) -> None:
+        typed = mock.patch.object(F, "TYPED_UP", [])
+        typed.start()
+        self.addCleanup(typed.stop)
+
     def test_a_minutes_the_caller_typed_beats_the_recipe(self) -> None:
         ua = launch_args("helloswiftui", "--minutes", "3")
         given, replayed = F.H.up_recipe(ua, dict(RECIPE))
@@ -59,6 +65,31 @@ class TypedWords(unittest.TestCase):
         self.assertEqual(
             F._same_up_on_device(["my app"], "d2"), "frostline --device d2 up 'my app'"
         )
+
+    def busy_step(self) -> str:
+        """what a solo up for the core advises while a device is up: this process was started as `_runtime up`"""
+        x = {"id": "s1", "state": "ready", "app": {"name": "Demo"}, "device": "d1"}
+        with (
+            mock.patch.object(sys, "argv", ["frostline", "_runtime", "up"]),
+            mock.patch.object(F, "live_sessions", lambda: [(Path("d1"), x)]),
+            mock.patch.object(F, "_session_device", lambda _p: "d1"),
+            self.assertRaises(F.Fail) as refused,
+        ):
+            F.busy_if_devices()
+        return str(refused.exception.extra["next"])
+
+    def test_the_box_busy_with_devices_names_her_own_words(self) -> None:
+        launch_args("my app", "--runtime", "27.2")
+        self.assertEqual(
+            self.busy_step(), "frostline --device auto up 'my app' --runtime 27.2"
+        )
+
+    def test_an_argument_for_the_app_is_not_repeated(self) -> None:
+        for words in (["--app-arg", "token=a1"], ["--app-arg=token=a1"]):
+            launch_args("Demo", *words)
+            self.assertEqual(
+                self.busy_step(), "type the same line again with --device auto"
+            )
 
 
 if __name__ == "__main__":

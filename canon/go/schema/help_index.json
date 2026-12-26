@@ -200,7 +200,7 @@
     "wait --or-after": "with --still: give up after S seconds without failing",
     "wait --region": "with --still: watch only this rectangle (repeatable)",
     "wait --ignore": "with --still: ignore this rectangle (repeatable)",
-    "wait --for": "a host condition: ready, device-gone, quiet, file PATH...",
+    "wait --for": "a host condition: ready (exit 8: that start failed), device-gone, quiet, file PATH...",
     "wait --timeout": "seconds to wait (default 10; --still 15; --for 300)",
     "wait --hold": "with --for quiet: stay quiet this many seconds",
     "expect --pixel": "a colour check, X,Y=RRGGBB (repeatable)",

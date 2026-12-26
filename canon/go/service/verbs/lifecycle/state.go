@@ -22,6 +22,11 @@ import (
 // saved data's own (ports.SavedData).
 type State struct {
 	Saved ports.SavedData
+	// Forget takes the record of a private device's last session away as its word ends (nil in a handler's test: none is kept).
+	Forget func(ctx context.Context, key string) error
+	// Stop is the core's `down`, and DecodeDown makes its words: it ends what the last session of a private device left before its data goes.
+	Stop       service.Handler
+	DecodeDown service.ArgsDecoder
 	Reads
 }
 
@@ -54,7 +59,7 @@ func (h *State) list(ctx context.Context, c *service.Request) (service.Reply, er
 	mine := appdata.VisibleTo(stores, "", true)
 	rows := make([]any, 0, len(mine))
 	for i := range mine {
-		if c.Device != "" && mine[i].Key != dataKey(string(c.Device)) {
+		if c.Device != "" && mine[i].Key != dataKey(string(c.Device)) || !c.Reaches(mine[i].Key) {
 			continue
 		}
 		rows = append(rows, storeRow(&mine[i]))
@@ -109,6 +114,12 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	if isSet(args.Private) {
+		if !isSet(args.All) {
+			return h.refuseUsage(c, "state clear", started, "--private goes with --all: it ends a private device and all it saved", "frostline state clear --help"), nil
+		}
+		return h.endPrivate(ctx, c, started, isSet(args.KeepKeychain))
 	}
 	key := dataKey(string(c.Device))
 	stores, err := h.Saved.Stores(ctx)

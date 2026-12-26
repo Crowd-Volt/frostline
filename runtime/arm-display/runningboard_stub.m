@@ -1181,6 +1181,49 @@ int cv_runningboard_stub_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t)
 }
 
 
+/* Which apps this one may take data from: the one question of ManagedConfiguration's service (profiled,
+ * com.apple.managedconfiguration.profiled.public) an app cannot do without. When an extension has answered, ExtensionFoundation
+ * hands its items to the app only if the extension is among allowedImportFromAppBundleIDs (_EXConcreteExtensionFilterItemsWithMCProfile;
+ * READ). No profiled runs here, so nobody was on the list and every item was dropped: the app heard that its extension
+ * was done, and got nothing (MEASURED).
+ * A device without a management profile, as every one here is, allows all of them: the answer is the list that was asked about.
+ * Any other message of that service stays what it was, a call that fails at once: it is not in this protocol. */
+@protocol FrostlineOpenInAnswers
+- (void)allowedImportFromAppBundleIDs:(NSArray<NSString *> *)ids importingAppBundleID:(NSString *)app importingIsManaged:(BOOL)managed completion:(void (^)(NSArray<NSString *> *, NSError *))reply;
+@end
+@interface FrostlineOpenIn : NSObject <NSXPCListenerDelegate, FrostlineOpenInAnswers>
+@end
+static FrostlineOpenIn *oi_host;
+static NSXPCListener *oi_listener;
+@implementation FrostlineOpenIn
+- (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)c {
+    (void)listener;
+    c.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(FrostlineOpenInAnswers)]; c.exportedObject = self; [c resume];
+    return YES;
+}
+- (void)allowedImportFromAppBundleIDs:(NSArray<NSString *> *)ids importingAppBundleID:(NSString *)app importingIsManaged:(BOOL)managed completion:(void (^)(NSArray<NSString *> *, NSError *))reply {
+    (void)managed; RB_LOG("open-in import into=%s from=%lu all allowed\n", app.UTF8String ?: "-", (unsigned long)ids.count);
+    if (reply) reply(ids, nil);
+}
+@end
+__attribute__((visibility("default"))) int cv_open_in_service_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
+    if (!copy_listener_port || !port) return EINVAL;
+    @autoreleasepool {
+        oi_host = [FrostlineOpenIn new];
+        oi_listener = [NSXPCListener anonymousListener]; oi_listener.delegate = oi_host; [oi_listener resume];
+        NSXPCListenerEndpoint *endpoint = oi_listener.endpoint;
+        SEL getter = NSSelectorFromString(@"_endpoint");
+        if (!endpoint || ![endpoint respondsToSelector:getter]) return ENOTSUP;
+        xpc_endpoint_t xpc = ((xpc_endpoint_t (*)(id, SEL))objc_msgSend)(endpoint, getter);
+        mach_port_t right = xpc ? copy_listener_port(xpc) : MACH_PORT_NULL;
+        if (!MACH_PORT_VALID(right)) return EIO;
+        *port = right;
+        RB_LOG("open-in listening port=%u service=com.apple.managedconfiguration.profiled.public\n", right);
+    }
+    return 0;
+}
+
+
 /* lab 2 C61: LaunchServices' device identifier service (lsd's com.apple.lsd.advertisingidentifiers, NSXPC interface
  * +[_LSDDeviceIdentifierService XPCInterface], protocol _LSDDeviceIdentifierProtocol) in DisplayHost.
  * -[UIDevice identifierForVendor] asks it; without lsd the lookup answered 124 and the property was nil (MEASURED lab 2 t22ksN,
@@ -1258,6 +1301,44 @@ __attribute__((visibility("default"))) int cv_device_identifier_service_start(ma
         if (!MACH_PORT_VALID(right)) return EIO;
         *port = right;
         RB_LOG("device-identifier listening port=%u service=com.apple.lsd.advertisingidentifiers\n", right);
+    }
+    return 0;
+}
+
+/* A service that is there and does nothing: for a name whose absence harms its client. Safari's tab groups (WebBookmarks'
+ * WBTabGroupSyncAgentProxy) ask com.apple.SafariBookmarksSyncAgent on one thread while the end of a refused connection takes that
+ * very connection away on another, without a lock between the two (READ); when they meet, Safari ends with signal 11 as it starts
+ * (MEASURED). iOS has the service, so there the connection stays.
+ * The service syncs bookmarks, tabs and tab groups with iCloud. No phone here has an account, so there is nothing to sync: the
+ * connection is taken and kept, what comes is let go unread, and whoever waits for an answer gets an error at once (libxpc
+ * sends it when a request is let go), as from the refused connection before. */
+static xpc_connection_t quiet_listener;
+static NSMutableArray *quiet_peers;
+__attribute__((visibility("default"))) int cv_quiet_service_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
+    if (!copy_listener_port || !port) return EINVAL;
+    @autoreleasepool {
+        dispatch_queue_t queue = dispatch_queue_create("dev.frostline.display.quiet", DISPATCH_QUEUE_SERIAL);
+        quiet_peers = [NSMutableArray array];
+        quiet_listener = xpc_connection_create(NULL, queue);
+        if (!quiet_listener) return ENOMEM;
+        xpc_connection_set_event_handler(quiet_listener, ^(xpc_object_t event) {
+            if (xpc_get_type(event) != XPC_TYPE_CONNECTION) return;
+            xpc_connection_t peer = (xpc_connection_t)event;
+            static unsigned long peers;
+            [quiet_peers addObject:peer]; peers++;
+            xpc_connection_set_target_queue(peer, queue);
+            xpc_connection_set_event_handler(peer, ^(xpc_object_t message) {
+                if (message == XPC_ERROR_CONNECTION_INVALID) [quiet_peers removeObjectIdenticalTo:peer];
+            });
+            if (rb_should_log(peers)) RB_LOG("quiet peer n=%lu pid=%d open=%lu\n", peers, rb_peer_pid(peer), (unsigned long)quiet_peers.count);
+            xpc_connection_resume(peer);
+        });
+        xpc_connection_resume(quiet_listener);
+        xpc_endpoint_t endpoint = xpc_endpoint_create(quiet_listener);
+        mach_port_t right = endpoint ? copy_listener_port(endpoint) : MACH_PORT_NULL;
+        if (!MACH_PORT_VALID(right)) return EIO;
+        *port = right;
+        RB_LOG("quiet listening port=%u service=com.apple.SafariBookmarksSyncAgent\n", right);
     }
     return 0;
 }

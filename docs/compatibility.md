@@ -26,12 +26,26 @@ Choose a device with `frostline up MyApp --device-type iphone-air`. A similar mo
 | iPhone Air | `iphone-air` | 420 x 912 | |
 | iPhone 16 | `iphone-16` | 393 x 852 | iPhone 15, iPhone 15 Pro |
 | iPhone 16 Plus | `iphone-16-plus` | 430 x 932 | iPhone 15 Plus, iPhone 15 Pro Max |
+| iPad (A16) | `ipad-a16` | 820 x 1180 | iPad (10th generation), iPad Air (4th generation), iPad Air (5th generation), iPad Air 11-inch (M2), iPad Air 11-inch (M3) |
 
-There is no iPad. The list on your box also names the iPhone Duo (`iphone-duo`, `iphone-duo-closed`), but it does not start: it
+The list on your box also names the iPhone Duo (`iphone-duo`, `iphone-duo-closed`), but it does not start: it
 needs iOS 27.1 or later.
 
 **iOS 26.5 (build 23F77) is the only version apps run on.** Other versions, iOS 27 included, do not work yet.
 [Where does iOS come from?](install.md#where-does-ios-come-from)
+
+### iPad
+
+`ipad-a16` is one iPad: the screen of the iPad (A16), 820 x 1180 points at 2x. Apps see an iPad (`UIUserInterfaceIdiom.pad`), so split
+views, popovers and the iPad's own layouts appear, and `frostline device rotate` turns it to all four sides.
+
+What is missing:
+
+- Two apps side by side, Slide Over, Stage Manager and windows of any other size. One app fills the screen.
+- Apps made for iPhone only. An iPad shows them in a window of an iPhone's size; `up` refuses them here and says so.
+- The Pencil, a trackpad and a hardware keyboard's shortcuts bar.
+- Other iPad sizes: the iPad mini, the 13-inch iPads and the iPad Pro.
+- Comparison with Apple's Simulator. The figures on this page are from iPhones.
 
 ## App kinds
 

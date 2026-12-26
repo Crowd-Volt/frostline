@@ -54,7 +54,7 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 			return rel, found
 		},
 		Busy: func(isApp func(string) bool) *ports.AppError {
-			busy, err := h.running(ctx, isApp, path.Base(rel))
+			busy, err := h.running(ctx, c.Reaches, isApp, path.Base(rel))
 			sessionErr = err
 			if err != nil {
 				return &ports.AppError{Class: "device-failed", What: "the session records could not be read"}
@@ -115,8 +115,8 @@ func (h *Remove) pick(listed []lifecycle.App, target string, picked *lifecycle.A
 }
 
 // running refuses while a live session runs the app: a session record that is not ended or failed, whose supervisor is alive
-// and whose app source is the app being removed.
-func (h *Remove) running(ctx context.Context, isApp func(string) bool, stem string) (busy *ports.AppError, err error) {
+// and whose app source is the app being removed. A device the call does not reach (a private one) is not named.
+func (h *Remove) running(ctx context.Context, reaches func(device string) bool, isApp func(string) bool, stem string) (busy *ports.AppError, err error) {
 	sessions, err := h.load(ctx)
 	if err != nil {
 		return nil, err
@@ -138,6 +138,9 @@ func (h *Remove) running(ctx context.Context, isApp func(string) bool, stem stri
 		where, next := "the solo session", "frostline down"
 		if device != "" {
 			where, next = device, "frostline down --device "+device
+		}
+		if !reaches(device) {
+			where, next = aPrivateDevice, "frostline device list --private"
 		}
 		return &ports.AppError{Class: "busy", What: fmt.Sprintf("%s is running on %s; stop it first", stem, where), Next: next}, nil
 	}

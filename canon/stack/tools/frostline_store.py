@@ -201,8 +201,22 @@ def build(args: argparse.Namespace) -> int:
     if rc:
         die(f"setup failed (rc {rc})", rc)
     normalize(store)
+    refresh_live_namespaces()
     print(json.dumps({"ok": True, "store": str(store)}))
     return 0
+
+
+def refresh_live_namespaces() -> None:
+    """The derive wrote machine.json anew. Every live namespace still binds the file before it, which no device can start from, so
+    each gets the new one: not only that of the account the installer runs for (MEASURED 12-23: a second account's install stopped the
+    first one's phones). One of another kit is left as it is; its core starts again on this one (the arbiter's team.sync)."""
+    import frostline_nsproto
+
+    with contextlib.suppress(OSError):  # no service on this machine yet: no namespace
+        for uid in sorted(
+            int(n) for n in os.listdir(frostline_nsproto.RUN_DIR) if n.isdigit()
+        ):
+            refresh_namespace(uid)
 
 
 def normalize(store: Path) -> None:

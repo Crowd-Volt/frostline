@@ -232,6 +232,11 @@ func TestDeviceToolsMapTheObserversRefusals(t *testing.T) {
 			t.Errorf("%s %s answered %s: %s", tc.verb, tc.answer, tc.class, got.stdout)
 		}
 	}
+	between := toolDevice(nil)
+	between.askErr = &ports.ReadError{Kind: ports.ReadNoTarget}
+	if got := newRig(between).serve(t, "device shake", `{}`); got.str("error") != "gone" || !strings.Contains(got.str("message"), "app under test is not running") {
+		t.Fatalf("no app under test: %s", got.stdout)
+	}
 	gone := toolDevice(nil)
 	gone.exited = true
 	if got := newRig(gone).serve(t, "device shake", `{}`); got.str("error") != "gone" || len(gone.asked) != 0 {

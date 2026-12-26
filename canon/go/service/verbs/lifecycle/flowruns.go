@@ -37,7 +37,10 @@ type flowRun struct {
 	// By is the agent session that ran it ("" for a call made outside one): another agent session's call never reaches it.
 	By string `json:"by,omitempty"`
 	// Device is the device it ran on: a call through a token pinned to a device replays only that device's runs.
-	Device  string           `json:"device,omitempty"`
+	Device string `json:"device,omitempty"`
+	// Build is the build the run ended on, as its device's record named it (none: a run kept by an older core). No tree is kept
+	// for it: its copy goes with the others.
+	Build   ownBuild         `json:"build,omitzero"`
 	States  []flowplan.State `json:"states"`
 	Steps   int              `json:"steps"`
 	Created float64          `json:"created"`

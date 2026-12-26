@@ -259,13 +259,13 @@ func TestTheAddAnswerKeepsOnlyTheApp(t *testing.T) {
 	got := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app")))
 	want := `{"ok":true,"name":"MyApp","display":"My App","bundle_id":"com.example.my","version":"1.2",` +
 		`"older_copies":{"bundle_id":"com.example.my","removed":["MyApp-old"],"kept":[],"running":[],"launched_recently":[],"not_removed":[]},` +
-		`"next":"d.up(\"MyApp\")"}`
+		`"next":"d.up(\"MyApp\")  // on a device that is up, which keeps the build it runs: d.down(); d.up(\"MyApp\")"}`
 	if text := got.JSON(codemode.JSONStyle{Compact: true}); text != want {
 		t.Fatalf("%s\nwant %s", text, want)
 	}
 	kept, _ := addFront(t, `{"name":"My \"App\"","path":"/state/x.app","ok":true,"unchanged":true}`)
 	session = newSession(kept, p.folders())
-	if text := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true}); text != `{"ok":true,"name":"My \"App\"","unchanged":true,"next":"d.up(\"My \\\"App\\\"\")"}` {
+	if text := session.Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true}); text != `{"ok":true,"name":"My \"App\"","unchanged":true,"next":"d.up(\"My \\\"App\\\"\")  // on a device that is up, which keeps the build it runs: d.down(); d.up(\"My \\\"App\\\"\")"}` {
 		t.Fatalf("%s", text)
 	}
 	failed, _ := addFront(t, `{"ok":false,"error":"permission","message":"this token has no install scope","next":"ask for a token with install","path":"/state/x"}`)

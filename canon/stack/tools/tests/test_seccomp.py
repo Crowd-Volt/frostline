@@ -8,6 +8,7 @@ import errno
 import os
 import platform
 import struct
+import subprocess
 import sys
 import threading
 import unittest
@@ -26,15 +27,25 @@ PERM, NOSYS = S.RET_ERRNO | errno.EPERM, S.RET_ERRNO | errno.ENOSYS
 CLONE_NEWUSER, CLONE_NEWNET, CLONE_NEWNS, SIGCHLD = 0x10000000, 0x40000000, 0x20000, 17
 
 
+TARGETED = (  # change the process that a number names
+    "prlimit64",
+    "sched_setaffinity",
+    "sched_setscheduler",
+    "setpriority",
+    "ioprio_set",
+)
+
+
 def run_bpf(
     prog: bytes,
     nr: int,
     arch: int = S.AUDIT_ARCH_AARCH64,
     arg0: int = 0,
     arg1: int = 0,
+    arg2: int = 0,
 ) -> int:
     """the classic BPF a seccomp filter may use: absolute word loads, the three conditional jumps, ja, and k, ret k"""
-    data = struct.pack("<IIQ6Q", nr & 0xFFFFFFFF, arch, 0, arg0, arg1, 0, 0, 0, 0)
+    data = struct.pack("<IIQ6Q", nr & 0xFFFFFFFF, arch, 0, arg0, arg1, arg2, 0, 0, 0)
     ins = [struct.unpack("=HBBI", prog[i : i + 8]) for i in range(0, len(prog), 8)]
     pc, acc = 0, 0
     for _ in range(
@@ -65,7 +76,7 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(S.ALLOWED & S.DENIED)
         self.assertLessEqual(S.ALLOWED | S.DENIED | {"clone", "clone3"}, set(S.NR))
         self.assertEqual(len(set(S.NR.values())), len(S.NR))
-        for call in ("clone", "clone3", "socket", "socketpair"):
+        for call in ("clone", "clone3", "socket", "socketpair", *TARGETED):
             self.assertNotIn(call, S.ALLOWED | S.DENIED)
 
     def test_the_numbers_are_aarch64s(self) -> None:
@@ -125,6 +136,9 @@ class PolicyTest(unittest.TestCase):
                 S.CLONE: ALLOW,
                 S.SOCKET: S.RET_ERRNO | S.EAFNOSUPPORT,
                 S.SOCKETPAIR: S.RET_ERRNO | S.EAFNOSUPPORT,
+                S.ITSELF: ALLOW,
+                S.PRIORITY: ALLOW,
+                S.IOPRIO: PERM,  # kind 0 is none of its kinds
             }.get(table.get(nr, S.NOSYS), NOSYS)
             self.assertEqual(run_bpf(prog, nr), want, by_nr.get(nr, nr))
 
@@ -169,6 +183,42 @@ class PolicyTest(unittest.TestCase):
             self.assertEqual(
                 run_bpf(prog, nr, arg0=fam), S.RET_ERRNO | S.EAFNOSUPPORT, fam
             )
+
+    def test_a_process_changes_only_itself(self) -> None:
+        prog, high = S.program(), 0xFFFFFFFF << 32
+        for call in ("prlimit64", "sched_setaffinity", "sched_setscheduler"):
+            for number in (0, high):  # the kernel reads an int
+                self.assertEqual(run_bpf(prog, S.NR[call], arg0=number), ALLOW, call)
+            for number in (1, 2, 4321, 1 << 31, 0xFFFFFFFF, high | 7):
+                got = run_bpf(prog, S.NR[call], arg0=number)
+                self.assertEqual(got, PERM, (call, hex(number)))
+
+    def test_a_priority_is_for_the_caller_or_its_group(self) -> None:
+        prog, high = S.program(), 0xFFFFFFFF << 32
+        # linux/resource.h: PRIO_PROCESS 0, PRIO_PGRP 1, PRIO_USER 2; linux/ioprio.h: the same three from 1
+        for call, first in (("setpriority", 0), ("ioprio_set", 1)):
+            nr = S.NR[call]
+            for kind in (first, first + 1, high | first):
+                self.assertEqual(run_bpf(prog, nr, arg0=kind), ALLOW, (call, kind))
+                for number in (1, 4321, 0xFFFFFFFF, high | 7):
+                    got = run_bpf(prog, nr, arg0=kind, arg1=number)
+                    self.assertEqual(got, PERM, (call, kind, hex(number)))
+            for kind in (first - 1, first + 2, 9, 1 << 31):  # a user's, or no kind
+                for number in (0, 1000):
+                    got = run_bpf(prog, nr, arg0=kind & 0xFFFFFFFFFFFFFFFF, arg1=number)
+                    self.assertEqual(got, PERM, (call, kind, number))
+
+    def test_netlink_takes_the_routing_protocol_only(self) -> None:
+        prog, nr = S.program(), S.NR["socket"]
+        self.assertEqual(run_bpf(prog, nr, arg0=16, arg1=3, arg2=0), ALLOW)
+        for protocol in (4, 9, 15, 16, 21, 0xFFFFFFFF):  # sock_diag, audit, uevent ...
+            self.assertEqual(
+                run_bpf(prog, nr, arg0=16, arg1=3, arg2=protocol),
+                S.RET_ERRNO | S.EPROTONOSUPPORT,
+                protocol,
+            )
+        for fam in (1, 2, 10):  # the others' protocols are not looked at
+            self.assertEqual(run_bpf(prog, nr, arg0=fam, arg1=1, arg2=6), ALLOW, fam)
 
     def test_inet_may_not_be_a_packet_socket(self) -> None:
         # the kernel makes socket(AF_INET, SOCK_PACKET) an AF_PACKET socket (af_packet's module and create path)
@@ -268,7 +318,8 @@ class LiveFilterTest(unittest.TestCase):
     """the real filter in a forked child, as nsd installs it (no_new_privs, then the filter), against a control child without it:
     every call checked here answers differently without the filter, so a filter that did not install fails the test"""
 
-    def child(self, filtered: bool) -> dict[str, object]:
+    def child(self, filtered: bool, other: int = 0) -> dict[str, object]:
+        """what each call answers in the child; OTHER: a process of this test, which the calls that take a number are aimed at"""
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -310,6 +361,33 @@ class LiveFilterTest(unittest.TestCase):
                 out["unlisted"] = call(
                     236, 0, 0, 0, 0, 0
                 )  # get_mempolicy, named nowhere in the policy: the kernel says 0
+                one = (ctypes.c_ulong * 16)(1)  # a CPU mask that names CPU 0
+                size, zero = ctypes.sizeof(one), ctypes.addressof((ctypes.c_int * 1)())
+                least = (ctypes.c_ulong * 2)()  # an rlimit
+                low = (3 << 13) | 7  # the idle disk class
+                batch, core = 3, 4  # SCHED_BATCH, RLIMIT_CORE
+                for who, number in (("own", 0), ("other", other)):
+                    out[f"affinity_{who}"] = call(
+                        S.NR["sched_getaffinity"], 0, size, ctypes.addressof(one)
+                    ) or call(
+                        S.NR["sched_setaffinity"], number, size, ctypes.addressof(one)
+                    )
+                    out[f"scheduler_{who}"] = call(
+                        S.NR["sched_setscheduler"], number, batch, zero
+                    )
+                    out[f"limit_{who}"] = call(
+                        S.NR["prlimit64"], number, core, ctypes.addressof(least), 0
+                    )
+                    out[f"priority_{who}"] = call(S.NR["setpriority"], 0, number, 19)
+                    out[f"disk_{who}"] = call(S.NR["ioprio_set"], 1, number, low)
+                # a thread that names itself by its number is refused as well: the filter cannot tell whose the number is. The Metal
+                # driver's shader cache thread asks so for the batch scheduler, takes the no and writes its cache all the same
+                me = libc.syscall(S.NR["gettid"])
+                out["scheduler_by_number"] = call(
+                    S.NR["sched_setscheduler"], me, batch, zero
+                )
+                out["audit"] = call(S.NR["socket"], 16, 3, 9)
+                out["routes"] = call(S.NR["socket"], 16, 3, 0)
                 t = threading.Thread(target=lambda: out.__setitem__("thread", True))
                 t.start()  # glibc's pthread_create tries clone3, takes ENOSYS and uses clone
                 t.join()
@@ -342,7 +420,22 @@ class LiveFilterTest(unittest.TestCase):
             "thread": True,
             "fork_exec": 0,
         }
-        on, off = self.child(True), self.child(False)
+        ways = ("affinity", "scheduler", "limit", "priority", "disk")
+        want.update({f"{way}_own": 0 for way in ways})
+        want.update({f"{way}_other": errno.EPERM for way in ways})
+        want.update(audit=errno.EPROTONOSUPPORT, routes=0)
+        want.update(scheduler_by_number=errno.EPERM)
+        answers = []
+        for filtered in (True, False):
+            other = subprocess.Popen(["/bin/sleep", "60"])
+            try:
+                answers.append(self.child(filtered, other.pid))
+                changed = os.sched_getscheduler(other.pid) != os.SCHED_OTHER
+                self.assertEqual(changed, not filtered, "the other process")
+            finally:
+                other.kill()
+                other.wait()
+        on, off = answers
         self.assertEqual(on, want)
         self.assertNotIn("error", off)
         self.assertEqual(off["socketpair_unix"], 0)
@@ -355,6 +448,9 @@ class LiveFilterTest(unittest.TestCase):
             "socketpair_inet",
             "socket_inet_packet",
             "unlisted",
+            "audit",
+            "scheduler_by_number",
+            *(f"{way}_other" for way in ways),
         ):
             self.assertNotEqual(
                 off[call],

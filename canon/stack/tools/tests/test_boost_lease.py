@@ -316,13 +316,12 @@ class BoostLease(unittest.TestCase):
     def test_the_op_is_a_member_operation(self) -> None:
         self.assertIn("boost.lease", N.OPS)
 
-    def test_the_box_has_one_token_per_eight_cpus(self) -> None:
-        with mock.patch.object(
-            ARB.os, "sched_getaffinity", return_value=set(range(16))
-        ):
-            self.assertEqual(ARB.boost_tokens(), 2)
-        with mock.patch.object(ARB.os, "sched_getaffinity", return_value=set(range(4))):
-            self.assertEqual(ARB.boost_tokens(), 1)
+    def test_one_token_per_eight_cpus_the_service_may_use(self) -> None:
+        for may, want in ((16.0, 2), (4.0, 1), (0.5, 1), (15.9, 1), (32.0, 4)):
+            with mock.patch.object(
+                ARB.frostline_cgroup, "cpus_allowed", return_value=(may, 32)
+            ):
+                self.assertEqual(ARB.boost_tokens(), want)
 
 
 class Row(unittest.TestCase):

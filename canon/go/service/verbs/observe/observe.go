@@ -46,6 +46,8 @@ func RealClock() Clock {
 type Verbs struct {
 	// Logs is what `logs` reads: the box's records and logs.
 	Logs ports.LogHost
+	// Refused is the machine's ports that the device of a launch unit was refused (nil, or no answer: none), which `logs` tells.
+	Refused func(ctx context.Context, unit string) []ports.RefusedPort
 	// Report is what `report` reads beyond the logs: the kit and host facts.
 	Report ports.ReportHost
 	// Autopsy reads a retained run and says what killed it (nil: this box has no autopsy tool).
@@ -458,6 +460,8 @@ func readFailure(err error) *service.Failure {
 		return stallFailure(read)
 	case ports.ReadTimedOut:
 		return fail("timeout", "the observation timed out").With("next", encode("frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"))
+	case ports.ReadNoTarget:
+		return fail("gone", "the app under test is not running: the UI test starts it and ends it").With("next", encode("frostline wait LABEL   (a text of the app: it runs then), then repeat"))
 	case ports.ReadFailed:
 	}
 	return fail("device-failed", "the resident could not observe the device").With("next", encode("frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"))

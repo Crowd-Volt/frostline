@@ -232,11 +232,11 @@ class Diagnostics(unittest.TestCase):
         return a
 
     def test_a_launch_with_a_probe_keeps_only_its_settings(self) -> None:
-        self.up(variant="lean+frameprobe+uisdark", minutes=60)
+        self.up(variant="lean+pacediag+uisdark", minutes=60)
         self.assertEqual(self.stored()["variant"], "lean+uisdark")
         self.assertEqual(self.up().variant, "lean+uisdark")
         SSF.put_app("DJ", launch={})
-        self.up(variant="frameprobe+pbrec", minutes=60)
+        self.up(variant="pacediag+pbrec", minutes=60)
         self.assertNotIn("variant", self.stored())
         self.assertIsNone(self.up().variant)
 
@@ -245,7 +245,7 @@ class Diagnostics(unittest.TestCase):
     ) -> None:
         SSF.put_app(
             "DJ",
-            launch={"recipe": {"variant": "lean+frameprobe", "minutes": 60, "at": 1}},
+            launch={"recipe": {"variant": "lean+pacediag", "minutes": 60, "at": 1}},
         )
         self.assertEqual(
             H.launch_settings(self.app, self.cfg)["recipe"],
@@ -255,14 +255,14 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(self.stored(), {"variant": "lean", "minutes": 60, "at": 1})
         SSF.put_app(
             "DJ",
-            launch={"metro_url": "x", "recipe": {"variant": "frameprobe", "at": 1}},
+            launch={"metro_url": "x", "recipe": {"variant": "pacediag", "at": 1}},
         )
         self.assertIsNone(self.up().variant)
         self.assertEqual(SSF.STORE.apps["DJ"]["launch"], {"metro_url": "x"})
 
     def test_an_explicit_probe_still_runs_for_that_launch(self) -> None:
         SSF.put_app("DJ", launch={"recipe": {"variant": "lean", "at": 1}})
-        self.assertEqual(self.up(variant="lean+frameprobe").variant, "lean+frameprobe")
+        self.assertEqual(self.up(variant="lean+pacediag").variant, "lean+pacediag")
         self.assertEqual(self.stored()["variant"], "lean")
 
     def test_park_off_runs_beside_the_recipe_and_is_never_kept(self) -> None:
@@ -282,7 +282,7 @@ class Diagnostics(unittest.TestCase):
         SSF.put_app(
             "DJ", launch={"recipe": {"variant": "lean", "minutes": 60, "at": 1}}
         )
-        self.up(variant="frameprobe+logs.lsd", minutes=30)
+        self.up(variant="pacediag+logs.lsd", minutes=30)
         self.assertEqual(self.stored()["variant"], "lean")
         self.assertEqual(self.stored()["minutes"], 30)
         self.up(variant="lean+debuglogs.tccd+pacediag")
@@ -383,15 +383,15 @@ class Diagnostics(unittest.TestCase):
 RECIPE_SETTINGS = frozenset(
     """alertallow appgroup assistant axlazy axrt demand device dhcache dszc extkit framestep guestroot hostedtree indiummetal
     keepserver ksm lean location lsd noappgroup noaxlazy noaxserver nodevice nodhcache nodyldcache noframestep
-    nohostedtree noindiummetal nokbhost noksm nol3v25 nol3v27 nolc noliveact nonetstate nopace noprewarmui nopwkbd
-    nopwloc nopwnet norbstub norelaunch nortbase nosecd noshadercache nosysd notccd notccprompt notestmanagerd
+    nohostedtree noindiummetal nokbhost noksm nol3v27 nolc noliveact nonetstate nopace noprewarmui nopwkbd
+    nopwloc nopwnet norbstub norelaunch nosecd noshadercache nosysd notccd notccprompt notestmanagerd
     notestparity notifyd nouisysd nowebgl nowebkit pace120 pace30 pace60 pasted pwkbd pwloc pwpicker pwsharingd rtbase
     sbdemo sdfmemo sharesheet sharingd speechxpc standby swkbd swpool tccdjob testparity timescalelive viewsvc webgl
     webkit""".split()
 )
 # launch.py SERVICE_TOKENS: hosted service on/off choices, all settings (reviewed 12-07, #2265)
 SERVICE_SETTINGS = frozenset(
-    """services noservices noautoservices nolsd nopaste noshare nokbd""".split()
+    """services noservices noautoservices nopaste noshare nokbd""".split()
 )
 SETTING_PREFIXES = {
     "arg.",

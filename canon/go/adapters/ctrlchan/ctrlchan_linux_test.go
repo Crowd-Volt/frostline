@@ -60,7 +60,22 @@ func TestADialReachesOnlyTheSupervisorThatServes(t *testing.T) {
 	if _, err := r.Dial(context.Background(), id); !errors.Is(err, ErrNotServing) {
 		t.Fatalf("dial before the server runs: %v", err)
 	}
+	var none *Registry
+	if r.Serving(ID{PID: 1, Ino: 1}) != nil || none.Serving(id) != nil {
+		t.Fatal("a supervisor with no channel is known to serve or not")
+	}
+	serving := r.Serving(id)
+	select {
+	case <-serving:
+		t.Fatal("it serves before it said so")
+	default:
+	}
 	_, _ = syscall.Write(sup, []byte{servingByte})
+	select {
+	case <-serving: // whoever waited is woken
+	case <-time.After(3 * time.Second):
+		t.Fatal("nobody was told that it serves")
+	}
 	eventually(t, "serving", func() bool {
 		r.mu.Lock()
 		c := r.byID[id]
@@ -96,6 +111,11 @@ func TestADialReachesOnlyTheSupervisorThatServes(t *testing.T) {
 		_, err := r.Dial(context.Background(), id)
 		return errors.Is(err, ErrNotServing)
 	})
+	select {
+	case <-r.Serving(id):
+		t.Fatal("a server that stopped is known to serve")
+	default:
+	}
 }
 
 func TestTheSupervisorEndingDropsItsChannel(t *testing.T) {
@@ -218,6 +238,11 @@ func TestChannelsLiveInTheFdStoreAndAreAdopted(t *testing.T) {
 	}
 	if n, readErr := syscall.Read(otherPeer, make([]byte, 1)); n != 0 || readErr != nil {
 		t.Fatalf("a refused stored descriptor stayed open: %d %v", n, readErr)
+	}
+	select {
+	case <-r2.Serving(id):
+	default:
+		t.Fatal("an adopted supervisor does not count as serving")
 	}
 	conn, err := r2.Dial(context.Background(), id)
 	if err != nil {

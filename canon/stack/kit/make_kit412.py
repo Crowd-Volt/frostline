@@ -638,6 +638,7 @@ for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')]:
 if _missing:
     raise SystemExit('make_kit: the kit misses canon tools that shipped code loads: ' + ', '.join(sorted(_missing)))
 put('stack/runner/launch.py', S / 'runner/launch.py')
+put('stack/runner/switches.json', S / 'runner/switches.json')
 put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
 runner_entries = put_runner_entrypoints()
 # device-sizes step 1: the device profiles launch.py resolves `devicetype.<id>` to (run.py --device-profile)

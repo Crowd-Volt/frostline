@@ -59,11 +59,14 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 /* quartzcore.swcontext.create-surface: CA::OGL::SWContext::create_surface_with_properties in QuartzCore.framework/QuartzCore */
 static const fl_anchor_row fl_anchor_cvsc_create_surface[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x103d3c, 0, {0}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x14905c, 0, {0}, 0, {0}},
 };
 /* quartzcore.swcontext.vtable: vtable for CA::OGL::SWContext in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvsc_vtable_23F77 = 0x343ba0 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvsc_vtable_24B8117 = 0x5ed0e678 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvsc_vtable[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x343ba0, 0, {0}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x5ed0e678, 0, {0}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
@@ -72,12 +75,17 @@ DH_CACHE_SCAN("sw-surface-clear.create-surface-slot", "/System/Library/Framework
 /* Surface fields (create_surface_with_properties): height +0x2c, row bytes +0x98, pixels +0xa0, capacity in bytes +0xb0 */
 typedef void *(*cvsc_fn)(void *ctx, int type, const void *bounds, unsigned flags, const void *props, const void *name);
 static cvsc_fn cvsc_orig;
+/* iOS 27's Surface holds one pointer more in front of its size: every field from +0x28 on is 8 bytes further (READ in
+ * create_surface_with_properties of 27.2 and 27.3: size +0x30, bounds +0x38, row bytes +0xa0, pixels +0xa8, capacity +0xb8). */
+static unsigned cvsc_field_shift(const char *runtime){return dh_row_27(runtime)?8:0;}
+static unsigned cvsc_shift;
 static _Atomic unsigned long cvsc_surfaces, cvsc_bytes;
 static void *cvsc_create(void *ctx, int type, const void *bounds, unsigned flags, const void *props, const void *name){
     unsigned char *s=cvsc_orig(ctx,type,bounds,flags,props,name);
     if(!s)return s;
     int h;size_t st,cap;void *px;
-    memcpy(&h,s+0x2c,sizeof h);memcpy(&st,s+0x98,sizeof st);memcpy(&px,s+0xa0,sizeof px);memcpy(&cap,s+0xb0,sizeof cap);
+    const unsigned char *f=s+cvsc_shift;
+    memcpy(&h,f+0x2c,sizeof h);memcpy(&st,f+0x98,sizeof st);memcpy(&px,f+0xa0,sizeof px);memcpy(&cap,f+0xb0,sizeof cap);
     if(!px||h<=0||!st||st>cap/(size_t)h)return s;
     memset(px,0,st*(size_t)h);
     unsigned long n=++cvsc_surfaces,t=n;cvsc_bytes+=st*(size_t)h;
@@ -87,9 +95,10 @@ static void *cvsc_create(void *ctx, int type, const void *bounds, unsigned flags
 }
 static int cvsc_install(const void *qcBase){
     const char *e=getenv("FROSTLINE_SW_SURFACE_CLEAR");if(e && !strcmp(e,"0")){fprintf(stderr,"frostline-sw-surface-clear off (FROSTLINE_SW_SURFACE_CLEAR=0)\n");return 0;}
-    struct dh_img qc;if(dh_img_for(&qc,qcBase)){fprintf(stderr,"frostline-sw-surface-clear refused: %s\n",qc.why);return EPROTO;}
     const fl_anchor_row *at_vt=FL_ANCHOR(cvsc_vtable,qcBase),*at_fn=FL_ANCHOR(cvsc_create_surface,qcBase);
     if(!at_vt||!at_fn){fprintf(stderr,"frostline-sw-surface-clear refused: no SWContext anchors for this QuartzCore LC_UUID\n");return EPROTO;}
+    struct dh_img qc;if(dh_img_row(&qc,qcBase,at_vt->runtime)){fprintf(stderr,"frostline-sw-surface-clear refused: %s\n",qc.why);return EPROTO;}
+    cvsc_shift=cvsc_field_shift(at_vt->runtime);
     enum{CVSC_SLOTS=128};   /* the vtable's slots scanned for the function (slot 91 on 23F77) */
     uintptr_t b=(uintptr_t)qcBase,*vt=(uintptr_t *)dh_img_addr(&qc,at_vt->offset,CVSC_SLOTS*sizeof(uintptr_t));
     if(!vt){fprintf(stderr,"frostline-sw-surface-clear refused: vtable +0x%x not in a loaded segment\n",at_vt->offset);return EPROTO;}

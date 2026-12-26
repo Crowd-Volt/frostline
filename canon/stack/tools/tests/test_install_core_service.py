@@ -473,6 +473,42 @@ class CoreService(unittest.TestCase):
             self.assertTrue(lock.is_file() and not lock.is_symlink())
             self.assertTrue(mark.is_file())
 
+    def test_a_machine_without_frostline_gets_the_folder_of_the_mark_first(
+        self,
+    ) -> None:
+        """MEASURED 12-25 on a machine that never had it: "cannot create /opt/frostline-kits/.unfinished.new", and no install at all"""
+        with tempfile.TemporaryDirectory() as d:
+            kits = Path(d, "frostline-kits")
+            script = (
+                f"KITS={kits} KIT_ID=b old_kit= LEGACY=0 SELF_KIT=/tmp/copy PREFIX=/p ACCOUNT_UID=1 ROOT_UID={os.getuid()} MARK_BEFORE=\n"
+                "CORE_HOLD_SH='echo x > \"$4/.unfinished.new\"'\n"
+                f"BEGAN_PY='{code_of('BEGAN_PY')}'\nKIT_SWITCH_PY='{code_of('KIT_SWITCH_PY')}'\n"
+                "user_ctl() { :; }; core_jobs_settle() { :; }\n"
+                + shell_function("hold_core")
+                + "hold_core\n"
+            )
+            for again in (False, True):
+                done = subprocess.run(
+                    [*BASH, "-euo", "pipefail", "-c", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual((done.returncode, done.stderr), (0, ""), again)
+                self.assertEqual(kits.stat().st_mode & 0o777, 0o755)
+                self.assertTrue((kits / ".unfinished.new").is_file())
+            # one that others can write to is refused, as before, and the hold does not begin
+            kits.chmod(0o777)
+            (kits / ".unfinished.new").unlink()
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(done.returncode, 1)
+            self.assertFalse((kits / ".unfinished.new").exists())
+
     def test_an_install_that_goes_on_keeps_where_it_began(self) -> None:
         """cut off after the switch the new kit is the active one: the same command again must not say that it began there, or
         `update --rollback` would not know the way back when that one is cut off too"""
@@ -486,7 +522,7 @@ class CoreService(unittest.TestCase):
         ) -> str:
             script = (
                 f"KITS=/k KIT_ID={to} old_kit=/k/{active} {legacy} SELF_KIT={self_kit} PREFIX=/p ACCOUNT_UID=1 MARK_BEFORE='{before}'\n"
-                "CORE_HOLD_SH='echo \"$5 $6 $7\"'\n"
+                "CORE_HOLD_SH='echo \"$5 $6 $7\"' KIT_SWITCH_PY= ROOT_UID=0\n"
                 f"BEGAN_PY='{code_of('BEGAN_PY')}'\n"
                 "user_ctl() { :; }; core_jobs_settle() { :; }\n"
                 + shell_function("hold_core")
@@ -758,6 +794,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         team: dict[str, list[dict[str, object]] | str] | None = None,
         units_up: bool = False,
         registry: str | None = None,
+        alone: dict[str, list[dict[str, object]] | str] | None = None,
         setup_stuck: bool = False,
         record: str = "",
     ) -> tuple[int, list[str], str]:
@@ -765,7 +802,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
         empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr). TEAM: the
         team registry's other members, each one's `device list` answering its rows (then nothing); their calls are logged
-        "MEMBER: argv". REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
+        "MEMBER: argv". ALONE: the same for accounts with their own Frostline on a machine without a team.
+        REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
         has no account on the box. RECORD: the first setups an earlier guard ended (FIRST_SETUP_STOPPED); whether a record is
         left after the call is in self.record_left. The kit's own directory is "KIT" in the calls."""
 
@@ -799,14 +837,17 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             registry_file = Path(d, "team.json")
             if team is not None:
                 registry_file.write_text(json.dumps({"members": ["me", *team]}))
-                for member, member_rows in team.items():
-                    Path(d, member).mkdir()
-                    Path(d, member, "list0").write_text(
-                        member_rows
-                        if isinstance(member_rows, str)
-                        else json.dumps({"devices": member_rows})
-                    )
-                    Path(d, member, "list1").write_text("")
+            Path(d, "others").write_text(
+                "".join(f"{n}\t2000\t{d}/home-{n}/s\n" for n in alone or ())
+            )
+            for member, member_rows in {**(team or {}), **(alone or {})}.items():
+                Path(d, member).mkdir()
+                Path(d, member, "list0").write_text(
+                    member_rows
+                    if isinstance(member_rows, str)
+                    else json.dumps({"devices": member_rows})
+                )
+                Path(d, member, "list1").write_text("")
             if registry is not None:
                 registry_file.write_text(registry)
             if docs is not None:
@@ -844,7 +885,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
                 'doit() { shift; "$@" || exit 1; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
-                "STANDBY_SETTLE_S=0\n"
+                "STANDBY_SETTLE_S=0 STORE_VIEWS=/views\n"
+                'others_here() { cat "$DIR/others"; }\n'
                 + shell_function("guard_accounts")
                 + shell_function("device_rows")
                 + shell_function("first_setup_stopped")
@@ -1514,12 +1556,28 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(calls[-1], "HOLD")
 
+    def test_without_a_team_the_other_accounts_devices_refuse_it_too(self) -> None:
+        """12-23, release 0.2.0: a second account's install did not see the first one's phone, and took its store file away under it"""
+        up: list[dict[str, object]] = [
+            {"device": "d1", "session": "s1", "standby": False}
+        ]
+        rc, calls, err = self.stop([], alone={"ana": up})
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "1 device is up (device/session ana:d1/s1): as ana run frostline down --all, then this installer again",
+            err,
+        )
+        self.assertFalse([c for c in calls if "HOLD" in c or " down " in c], calls)
+        rc, calls, _ = self.stop([], alone={"ana": []})
+        self.assertEqual(rc, 0)
+        self.assertTrue([c for c in calls if c.startswith("ana: ")], calls)
+
     def test_an_unreadable_registry_refuses(self) -> None:
         for text in ("{", json.dumps({"members": ["me", "m 2;x"]})):
             rc, calls, err = self.stop([], registry=text)
             self.assertEqual(rc, 1, text)
             self.assertNotIn("HOLD", calls)
-            self.assertIn("the members' devices could not be counted", err)
+            self.assertIn("their devices could not be counted", err)
 
     def test_the_devices_check_runs_before_anything_is_changed(self) -> None:
         """`frostline update` runs the active kit's installer with --devices-check (as root) before it hands off: that mode is
@@ -1706,6 +1764,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
                     "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $3"',
+                    **{"KIT_SWITCH_PY": "", "ROOT_UID": "0"},
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
                     # what the mark of the install says (test_an_install_that_goes_on_keeps_where_it_began)
                     **{"KITS": "/k", "old_kit": "/k/old", "LEGACY": "0"},

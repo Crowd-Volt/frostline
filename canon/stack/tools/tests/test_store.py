@@ -1371,6 +1371,26 @@ class RootWaitsOnNothingInAView(unittest.TestCase):
         self.assertEqual(len(envs), 2)
         return envs
 
+    def test_the_build_refreshes_every_live_namespace(self) -> None:
+        """its derive replaced machine.json: an account whose namespace keeps the old one starts no phone (0.2.0, a second account's install)"""
+        import frostline_nsproto
+
+        run_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("1002", "1001", "slots", "team.lock"):
+            (run_dir / name).mkdir()
+        with (
+            mock.patch.object(frostline_nsproto, "RUN_DIR", str(run_dir)),
+            mock.patch.object(S, "refresh_namespace") as refresh,
+        ):
+            self.build()
+            self.assertEqual(refresh.mock_calls, [mock.call(1001), mock.call(1002)])
+        with (
+            mock.patch.object(frostline_nsproto, "RUN_DIR", str(run_dir / "none")),
+            mock.patch.object(S, "refresh_namespace") as refresh,
+        ):
+            self.build()  # a first install: no service, no namespace
+        refresh.assert_not_called()
+
     def assert_outside_every_view(self, path: Path) -> None:
         for source in (self.store, S.own_dir(self.store, os.getuid())):
             self.assertFalse(path.is_relative_to(source), f"{path} is in {source}")

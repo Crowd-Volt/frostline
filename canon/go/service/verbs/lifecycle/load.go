@@ -5,13 +5,14 @@ import (
 	"fmt"
 
 	"frostline/domain/load"
+	"frostline/service"
 )
 
 // addLoad adds the box's load readout (DESIGN-density-6-admission PR 1): the account's live launch units sampled over a
 // second, counted active / idle / paused / background, the demand against the knee, the live guards and the memory floor.
 // It decides nothing and never warns: a busy box is no fault. A core without a load reader, or a reading that fails, adds a
 // row that says so and no `load`.
-func (h *Doctor) addLoad(ctx context.Context, res map[string]any) {
+func (h *Doctor) addLoad(ctx context.Context, c *service.Request, res map[string]any) {
 	if h.Load == nil || h.Sessions == nil || h.Judge == nil {
 		return
 	}
@@ -25,6 +26,7 @@ func (h *Doctor) addLoad(ctx context.Context, res map[string]any) {
 		row["saw"] = "not read (" + err.Error() + ")"
 	} else {
 		r := load.Assess(&s)
+		hideLoad(c, &r)
 		row["saw"] = loadLine(&r)
 		res["load"] = r
 	}
@@ -50,9 +52,12 @@ func (r *Reads) loadUnits(ctx context.Context, all []*stored) []load.Unit {
 
 // loadLine is the readout as doctor's row says it.
 func loadLine(r *load.Readout) string {
-	line := fmt.Sprintf("%d active, %d idle, %d paused, %d background; demand %.2f of %.2f cores at the knee; psi cpu some %.0f (knee %.0f); busy %.2f; %.1f GiB available, %.1f GiB headroom over the reserve",
-		r.ActiveN, r.IdleN, r.PausedN, r.BackgroundN, r.DemandCores, r.KneeCores, r.Host.CPUSome, load.KneePSISome, r.Host.Busy,
+	line := fmt.Sprintf("%d active, %d idle, %d paused, %d background; demand %.2f of %.2f cores at the knee of %.4g CPUs; psi cpu some %.0f (knee %.0f); busy %.2f; %.1f GiB available, %.1f GiB headroom over the reserve",
+		r.ActiveN, r.IdleN, r.PausedN, r.BackgroundN, r.DemandCores, r.KneeCores, r.Host.Usable(), r.Host.CPUSome, load.KneePSISome, r.Host.Busy,
 		gibOf(r.Host.MemAvailable), gibOf(r.MemHeadroom))
+	if r.Host.CPUsWhy != "" {
+		line += "; " + r.Host.CPUsWhy
+	}
 	if r.ActiveN > 0 {
 		line += fmt.Sprintf("; %d of %d active devices priced from their app's own figures, the rest from the prior", r.ModelledN, r.ActiveN)
 	}

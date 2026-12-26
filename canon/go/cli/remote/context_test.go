@@ -233,12 +233,12 @@ func TestBoxNameAndDisplayName(t *testing.T) {
 	}
 	for in, want := range map[string]string{
 		"https://100.64.7.51:7401": "team-box",
-		"https://100.64.0.9:7401":    "100.64.0.9",
-		"https://100.64.0.10:7401":   "studio-box", // REV-2429 nit 2: the store on a Mac is case-insensitive
-		"https://10.9.8.7:7401":      "10.9.8.7",
-		"https://127.0.0.1:7401":     "127.0.0.1",
-		"https://box.example:7401":   "box.example",
-		"https://[fd7a::1]:7401":     "",
+		"https://100.64.0.9:7401":  "100.64.0.9",
+		"https://100.64.0.10:7401": "studio-box", // REV-2429 nit 2: the store on a Mac is case-insensitive
+		"https://10.9.8.7:7401":    "10.9.8.7",
+		"https://127.0.0.1:7401":   "127.0.0.1",
+		"https://box.example:7401": "box.example",
+		"https://[fd7a::1]:7401":   "",
 	} {
 		if got := BoxName(t.Context(), in); got != want {
 			t.Errorf("BoxName(%q) = %q, want %q", in, got, want)
