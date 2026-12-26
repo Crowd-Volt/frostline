@@ -54,6 +54,19 @@ func Unknown() model.CommandError {
 		"delivery could not be established")
 }
 
+// answer is what the caller of a request is told when the store fails it: nobody knows whether it was delivered. A record that is
+// damaged is named, with what the caller can do; every new call has an id of its own, so running the command again works.
+func answer(err error) model.CommandError {
+	var damaged *ports.DamagedRecord
+	if !errors.As(err, &damaged) {
+		return Unknown()
+	}
+	return model.Fail(model.CodeOutcomeUnknown, model.StagePlan, model.EffectUnknown, fmt.Sprintf(
+		"the record of request %s (device %s, launch %d) is damaged: whether it was sent before is unknown, and nothing was sent now; "+
+			"look at the screen, then run the command again",
+		damaged.Key.RequestID, damaged.Key.Session.DeviceID, damaged.Key.Session.Generation))
+}
+
 // Stale is the refusal for a generation that changed before injection.
 func Stale() model.CommandError {
 	return model.Fail(model.CodeStaleSession, model.StagePlan, model.EffectNone, "session is stale")
@@ -99,7 +112,7 @@ func (j *Journal) RunSettled(ctx context.Context, m *Mutation) (request.State, e
 	case errors.Is(err, ports.ErrStaleGeneration):
 		return nil, Stale()
 	case err != nil:
-		return nil, Unknown()
+		return nil, answer(err)
 	case !recorded:
 		return j.replay(ctx, m)
 	}
@@ -161,7 +174,10 @@ func (j *Journal) replay(ctx context.Context, m *Mutation) (request.State, error
 		return nil, model.Fail(model.CodeOutcomeUnknown, model.StagePlan, model.EffectUnknown,
 			"the receipt for this request id expired; it will not be sent again")
 	}
-	if err != nil || !found {
+	if err != nil {
+		return nil, answer(err)
+	}
+	if !found {
 		return nil, Unknown()
 	}
 	if request.OperationOf(prior).Plan != m.Op.Plan {
@@ -223,6 +239,9 @@ func (j *Journal) LookupID(ctx context.Context, owner model.Owner, id model.Requ
 		return nil, false, &model.InvalidValue{Field: "receipt lookup identity"}
 	}
 	state, found, err := j.store.FindOperation(ctx, owner, id, device)
+	if damaged := (*ports.DamagedRecord)(nil); errors.As(err, &damaged) {
+		return nil, false, answer(err)
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("receipt lookup: %w", err)
 	}

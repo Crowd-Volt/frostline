@@ -51,16 +51,43 @@ SESSION_DEVICE_PREFIX, SESSION_DATA_IDLE_H = 'a-', 3.0   # frostline_session.DEV
 PROOF_DEVICE = re.compile(r'proof-[0-9a-f]{10}')   # canon/proofs/runner.py names each proof's devices once (canary lab, 12-05: 533 of them left 42 GiB)
 
 
-def pins(state_dir, env=None):
-    env = os.environ if env is None else env
-    out = set(ALWAYS_PINNED)
-    out.update(x.strip() for x in (env.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())
+class PinsUnreadable(Exception):
+    """gc-pins.json is there and does not say what it pins: whoever reads it removes nothing"""
+
+    def __init__(self, path: Path, why: str) -> None:
+        super().__init__(f'{path} names the runs to keep and cannot be read ({why}), so nothing is removed')
+        self.next = f'write {path} as a list of run names, ["RUN", "RUN"], or delete it when no run is to be kept, then retry'
+
+
+def _run_name(said: str) -> str:
+    """the name of the run that a pin says, by its name or by its folder"""
+    return Path(said.strip()).name
+
+
+def pins(state_dir: str | os.PathLike, env: Mapping[str, str] | None = None) -> set[str]:
+    """the names of the runs to keep. A gc-pins.json that is not there names none; one that cannot be read raises PinsUnreadable, as
+    it may name the run that would go."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    out = {*ALWAYS_PINNED, *(_run_name(x) for x in (source.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())}
+    path = Path(state_dir) / 'gc-pins.json'
     try:
-        obj = json.loads((Path(state_dir) / 'gc-pins.json').read_text())
-        out.update(str(x) for x in (obj if isinstance(obj, list) else obj.get('pins') or []))
-    except (OSError, ValueError, AttributeError):
-        pass
-    return out
+        if path.exists() and not (path.is_file() or path.is_dir()):   # a pipe would hold up whoever reads it
+            raise PinsUnreadable(path, 'it is no plain file')
+        obj = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError) as e:
+        if isinstance(e, FileNotFoundError) and not path.is_symlink():
+            return out
+        raise PinsUnreadable(path, getattr(e, 'strerror', None) or str(e)) from e
+    if isinstance(obj, dict):
+        if obj and 'pins' not in obj:
+            raise PinsUnreadable(path, 'it has no list under "pins"')
+        obj = obj.get('pins') or []   # {} and an empty "pins" name nothing, as they always did
+    if not isinstance(obj, list):
+        raise PinsUnreadable(path, 'it is no list of run names')
+    for x in obj:
+        if isinstance(x, bool) or not isinstance(x, (str, int)):
+            raise PinsUnreadable(path, f'{json.dumps(x)[:80]} is no run name')
+    return out | {_run_name(str(x)) for x in obj}
 
 
 def is_pinned(path, names):
@@ -139,6 +166,11 @@ def _force_remove(path):
     for _, _, _, fd in os.fwalk(path, follow_symlinks=False):
         os.fchmod(fd, 0o700)
     shutil.rmtree(path)
+
+
+# what every advice to clean up says beside the command. No line of ours names `gc --yes` to somebody who has not seen the list: that deletes
+# at once, and the listing ends with the `--yes` command for exactly what it listed
+LISTS_FIRST = 'lists what can go; its last line is the command that deletes it'
 
 
 def snapshots(root, older_than_days=SNAPSHOT_STALE_DAYS, now=None, remove_stages=False, remove_stale=False, cap=20):
@@ -363,6 +395,16 @@ def read_copies(tmp, older_than_s=3600, remove=False, now=None):
             rec['removed'] = not p.exists()
         out.append(rec)
     return out
+
+
+def going(records: list, caches: dict, snaps: dict, old_saves: bool, orphans: dict, copies: list) -> str:
+    """what `gc --yes` is about to remove, by kind and count, '' for nothing: said before the first is gone, so a wrong command is at least seen"""
+    kinds = [x['kind'] for x in records]
+    each = ', '.join(f'{kinds.count(k)} {k}' for k in sorted(set(kinds)))
+    rows = ((f'records ({each})', len(records)), ('shared caches', caches.get('count')),
+            ('old snapshots of saved data', old_saves and snaps['stale_count']), ('half-made snapshots of saved data', len(snaps['stages'])),
+            ('raw frames whose recorder was killed', orphans['count']), ('private copies of folders whose call is gone', len(copies)))
+    return ', '.join(f'{what}: {n}' for what, n in rows if n)
 
 
 def remove(items, runs_dir, launch_r, pin_names, protected):
@@ -829,9 +871,14 @@ def _stamp(state_dir: Path) -> tuple[float, bool]:
     """(when the last pass ran, whether it left work)"""
     try:
         stamp = json.loads((state_dir / AUTO_STAMP).read_text())
-        return float(stamp.get('t') or 0), bool(stamp.get('more'))
+        return 0.0 if stamp.get('put_off') else float(stamp.get('t') or 0), bool(stamp.get('more'))
     except (OSError, ValueError, AttributeError, TypeError):
         return 0.0, False
+
+
+def put_off(state_dir: str | os.PathLike, why: str) -> None:
+    """a pass that cannot be made: the core starts none at each launch (retentionDue), but after the usual wait. It holds up no pass that can"""
+    _write_json(Path(state_dir) / AUTO_STAMP, {'t': time.time(), 'more': False, 'put_off': True, 'last': {'ran': False, 'error': why[:300]}})
 
 
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
@@ -945,7 +992,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
 
 def expire(state_dir: str | os.PathLike, older_than_h: float, now: float | None = None) -> dict:
     """the account's daily cleanup: the run and launch records not written for OLDER_THAN_H hours that no pin holds go
-    -> {removed_count, refused}"""
+    -> {removed_count, refused}. PinsUnreadable when it cannot be told what is pinned"""
     runs, launch, names = Path(state_dir) / 'runs', launch_roots(state_dir), pins(state_dir)
     items = plan(runs, launch, [], names, older_than_h, keep=0, now=now, sizes=False)['remove']
     done, refused = remove(items, runs, launch, names, [])
@@ -1047,7 +1094,7 @@ def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.Pat
     said = f"Can go: {', '.join(can)}."
     if short > 0:
         said += f' That is {short:.1f} GB less than a launch wants: the rest of the disk is yours to free.'
-    return said, f'frostline gc --yes --free-to {to}   (--dry-run in place of --yes lists it first), then retry'
+    return said, f'frostline gc --free-to {to}   ({LISTS_FIRST}), then retry'
 
 
 def floor_check(free_gb, floor_gb, margin_gb=5.0):
@@ -1057,7 +1104,7 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
     saw = f'{free} GB free; launches refuse below {floor_gb:.0f} GB'
     if free_gb < floor_gb:
         to = f'--free-to {int(floor_gb) + 2}'
-        return 'fail', saw, f'frostline gc --dry-run {to}   (what can go and how much it frees), then frostline gc --yes {to}'
+        return 'fail', saw, f'frostline gc {to}   ({LISTS_FIRST})'
     if free_gb < floor_gb + margin_gb:
         return 'warn', saw + ' (%.1f GB of room: one recording or install can cross it)' % (free_gb - floor_gb), \
             'frostline gc --dry-run   (what can go and how much it frees)'
@@ -1065,6 +1112,9 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
 
 
 if __name__ == '__main__':   # the daily cleanup unit (make_kit412.py): frostline_gc.py STATE HOURS
-    result = expire(sys.argv[1], float(sys.argv[2]))
+    try:
+        result = expire(sys.argv[1], float(sys.argv[2]))
+    except PinsUnreadable as unread:
+        sys.exit(f'{unread}: {unread.next}')
     print(json.dumps(result))
     sys.exit(bool(result['refused']))

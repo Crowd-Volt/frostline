@@ -325,6 +325,7 @@ static NSArray *tree_last_webviews;       /* L4-0109: the latest tree read's vis
 static BOOL tree_extended(void) { return ax_runtime && [ax_runtime[@"enabled"] boolValue]; }
 
 #include "ax_saved_switch.h"
+#include "ax_drawn_notes.h"
 static void ax_runtime_switch_on(void);
 
 /* Off for this app process whatever the device saved, where run.py writes it off (FROSTLINE_AX_START_OFF=1, accessibility_seed): a UI
@@ -437,6 +438,7 @@ static BOOL ax_runtime_lazy_tree(NSString *argument) {
             @try { initialize(); } @catch (NSException *exception) { ax_runtime[@"lazy_initialize_exception"] = exception.name ?: @"?"; }
         }
     }
+    ax_drawn_notes_install();
     ax_runtime[@"lazy_ms"] = @(round(ms_since(t0) * 10.0) / 10.0);
     ax_runtime[@"lazy_trigger"] = [argument isEqualToString:@"after-first-frame"] ? @"after-first-frame" : @"tree-read";
     fprintf(stderr, "frostline-ax runtime lazy bundles=%d ms=%.1f trigger=%s\n", [ax_runtime[@"lazy_bundles"] boolValue], ms_since(t0),
@@ -1432,17 +1434,20 @@ static BOOL hit_layered_host(UIView *v) {
 /* Whether UIKit drops a touch at a view that stands still, and no code of the app hears of it. It does so for the whole scene while an
  * alert, a sheet or a page comes or goes (MEASURED: an alert's buttons are in place at once, and count after 0.41 s), for the whole app
  * between beginIgnoringInteractionEvents and its end, and for a view while UIView.animate changes anything of it, or of a view above it,
- * without .allowUserInteraction: a button that fades in. */
+ * without .allowUserInteraction: a button that fades in. v is the view that takes the touch; the views above it that take none are
+ * passed by, whatever is animated on them, as UIKit does on its way down. */
 static BOOL hit_touches_off(UIView *v) {
     SEL on = NSSelectorFromString(@"_isUserInteractionEnabled"), allows = NSSelectorFromString(@"_allowsUserInteraction");
     UIScene *scene = v.window.windowScene;
     if ([scene respondsToSelector:on] && !((BOOL (*)(id, SEL))objc_msgSend)(scene, on)) return YES;
     if (((BOOL (*)(id, SEL))objc_msgSend)(UIApplication.sharedApplication, NSSelectorFromString(@"isIgnoringInteractionEvents"))) return YES;
-    for (UIView *x = v; x; x = x.superview)
+    for (UIView *x = v; x; x = x.superview) {
+        if (!x.userInteractionEnabled) continue;
         for (NSString *key in x.layer.animationKeys) {
             id by = [x.layer animationForKey:key].delegate;
             if ([by respondsToSelector:allows] && !((BOOL (*)(id, SEL))objc_msgSend)(by, allows)) return YES;
         }
+    }
     return NO;
 }
 /* 1 at rest, 0 moving, -1 cannot be told */
@@ -1518,7 +1523,7 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             uint64_t places = 0;
             int rest = hit_at_rest(o, v, node, &places);
             BOOL off = NO;
-            @try { off = rest == 1 && hit_touches_off(v); } @catch (NSException *x) { (void)x; }
+            @try { off = rest == 1 && hit_touches_off(h && [h isDescendantOfView:v] ? h : v); } @catch (NSException *x) { (void)x; }
             if (off) { rest = 0; node[@"off"] = @YES; } else [node removeObjectForKey:@"off"];
             if (rest >= 0) node[@"rest"] = rest == 1 ? @YES : @NO;   /* a JSON boolean: the core refuses a number */
             NSNumber *was = node[@"rest_places"], *since = node[@"rest_since"];
@@ -4046,10 +4051,9 @@ static void pasteboard_write(NSMutableDictionary *result, NSString *argument) {
  * own motion event: subtype shake, shake state 1 then 0, each sent with -sendEvent: (motionBegan, then motionEnded, down the
  * responder chain to the key window, where RN's dev menu and shake-to-report SDKs listen). MEASURED lab 7: with text typed in a
  * field it raised UIKit's own "Undo Typing" alert. */
-#if !FROSTLINE_HOSTED_TREE
-/* device motion (linux-ui-observer/motion_sim.m, linked into the same observer): the host's sensor sample, rest or status */
+#include "../linux-ui-observer/fl_app_name.h"
+/* device motion (linux-ui-observer/motion_sim.m, linked into the same library): the host's sensor sample, rest or status */
 void fl_motion_command(NSString *argument, NSMutableDictionary *result);
-#endif
 
 static void shake(NSMutableDictionary *result) {
     UIApplication *app = UIApplication.sharedApplication;
@@ -4257,7 +4261,6 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
             write_result(n, result);
             return;
         }
-#if !FROSTLINE_HOSTED_TREE
         if ([verb isEqualToString:@"sensor-motion"]) {   /* steal-shims: frostline device motion */
             fl_motion_command(argument, result);
             result[@"run_ms"] = @(ms_since(start));
@@ -4268,8 +4271,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
         if ([verb isEqualToString:@"sensor-camera"]) {   /* steal-shims: frostline device camera (runtime/linux-camera, dlopened at the first) */
             static void (*camera)(NSString *, NSMutableDictionary *);
             static BOOL tried;
-            const char *bundle = getenv("LINUX_UI_OBSERVER_BUNDLE");
-            if (!bundle || !*bundle || !strncmp(bundle, "com.apple.", 10)) {   /* Apple's apps keep their own: the library is not loaded */
+            if (!fl_app_is_theirs()) {   /* Apple's apps keep their own: the library is not loaded */
                 result[@"status"] = @"ok";
                 result[@"off"] = @"apple-app";
             } else if (!tried) {
@@ -4288,6 +4290,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
             write_result(n, result);
             return;
         }
+#if !FROSTLINE_HOSTED_TREE
         if ([verb isEqualToString:@"motion"]) {   /* lab 4 L4-0196: the per-frame layer export (motion_into) */
             motion_into(result, argument);
             result[@"run_ms"] = @(ms_since(start));
@@ -4315,6 +4318,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
         }
         if ([verb isEqualToString:@"tree"]) {
             ax_runtime_lazy_tree(argument);   /* lab 4 L4-0130: the first agent read switches the AX runtime on */
+            ax_drawn_notes_install();   /* where UIKit loaded its bundles in the launch (axrt) */
             /* lab 4 L4-0175: "hash=<key>" (type's check only): secure inputs also report a keyed hash of their text */
             NSRange hk = [argument rangeOfString:@"hash="];
             NSString *key = nil;

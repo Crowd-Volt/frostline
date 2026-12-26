@@ -46,7 +46,7 @@ static int model_dprintf(int fd, const char* fmt, ...)
 
 typedef int dtape_memory_flags_t;
 typedef struct {
-    uint64_t virtual_size, resident_size, page_size, region_count;
+    uint64_t virtual_size, resident_size, page_size, region_count, resident_size_peak, internal_size, external_size, swapped_size;
 } dtape_memory_info_t;
 enum { dtape_memory_flag_fixed = 1, dtape_memory_flag_overwrite = 2, dtape_memory_flag_private = 4 };
 
@@ -61,7 +61,7 @@ struct Process {
         }
     }
     struct MemoryInfo {
-        uint64_t virtualSize, residentSize, pageSize, regionCount;
+        uint64_t virtualSize, residentSize, pageSize, regionCount, residentSizePeak, internalSize, externalSize, swappedSize;
     };
     MemoryInfo memoryInfo() const
     {
@@ -89,7 +89,7 @@ struct RealProcess {
     bool dead;
     bool isDead() const { return dead; }
     struct MemoryInfo {
-        uint64_t virtualSize, residentSize, pageSize, regionCount;
+        uint64_t virtualSize, residentSize, pageSize, regionCount, residentSizePeak, internalSize, externalSize, swappedSize;
     };
     MemoryInfo memoryInfo() const;
 };

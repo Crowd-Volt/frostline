@@ -26,6 +26,14 @@ func addGrammar(t *testing.T) *schema.Grammar {
 	return grammar
 }
 
+// `frostline app list` prints the path of an added app: the refusal names the launch, with the app's name as one word of a shell.
+func TestAnAddOfAnAddedAppNamesItsLaunch(t *testing.T) {
+	err := refuseMissing(addArgs(t, map[string]any{"source": namespaceApps + "mia/My $(id) App.app"}))
+	if err == nil || !strings.Contains(err.Error(), "`frostline up 'My $(id) App'`") {
+		t.Fatalf("refusal %v", err)
+	}
+}
+
 func addArgs(t *testing.T, fields map[string]any) schema.RawArgs {
 	t.Helper()
 	args := schema.RawArgs{}
