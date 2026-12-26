@@ -1322,7 +1322,8 @@ def as_member(
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """One fixed command, run as the member with no capability, its own groups, a clean environment; output truncated. It leads its own
-    process group, and a timeout kills the whole group (a member that stops its own manager or `systemctl` cannot stall root's call)."""
+    process group, and a timeout kills the whole group and waits for nothing else (a member that stops its own manager or `systemctl`
+    cannot stall root's call)."""
     try:
         proc = subprocess.Popen(
             argv,
@@ -1345,7 +1346,12 @@ def as_member(
     except subprocess.TimeoutExpired as e:
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.communicate(timeout=1)
+        for pipe in (proc.stdout, proc.stderr):  # whoever still holds the other end
+            if pipe is not None:
+                pipe.close()
+        proc.wait()
         raise refused(
             f"{argv[0]} for {pw.pw_name} took more than {timeout:.0f} s", "timeout"
         ) from e
@@ -1381,7 +1387,7 @@ def in_user_manager(
 
 def wait_manager(pw: pwd.struct_passwd, seconds: float = 30) -> None:
     """The member's systemd --user manager (lingering starts it): its bus socket exists."""
-    bus = f"/run/user/{pw.pw_uid}/bus"
+    bus = os.path.join(RUN_USER, str(pw.pw_uid), "bus")
     end = time.monotonic() + seconds
     while not os.path.exists(bus):
         if time.monotonic() > end:
@@ -1390,6 +1396,19 @@ def wait_manager(pw: pwd.struct_passwd, seconds: float = 30) -> None:
                 "manager",
             )
         time.sleep(0.2)
+
+
+def start_manager(pw: pwd.struct_passwd, seconds: float = 30) -> None:
+    """Lingering on, which starts the member's manager. For 10 s after a manager has ended (UserStopDelaySec: `team remove` ends it) logind
+    keeps the account's record as closing, and starts nothing when lingering goes on: it is asked again until the manager runs."""
+    end = time.monotonic() + seconds
+    while True:
+        root_run(["/usr/bin/loginctl", "enable-linger", pw.pw_name], 30)
+        try:
+            return wait_manager(pw, min(2, seconds))
+        except N.Refused:
+            if time.monotonic() > end:
+                raise
 
 
 def systemctl_user(
@@ -1463,6 +1482,7 @@ def op_team_add(
             )
         members = team["members"]
         entry = members.get(pw.pw_name)
+        joined = entry is None
         if entry is not None and entry["uid"] != pw.pw_uid:
             raise refused(
                 f"{pw.pw_name} is on the team with another uid ({entry['uid']}): remove it first",
@@ -1498,7 +1518,9 @@ def op_team_add(
     pin = prepare_member(pw)
     return {
         "ok": True,
-        "member": describe(pw.pw_name, entry) | {"pin": pin, "serve": serve_state(pw)},
+        "member": describe(pw.pw_name, entry)
+        | {"pin": pin, "serve": serve_state(pw)}
+        | ({"joined": True} if joined else {}),
     }
 
 
@@ -2632,8 +2654,7 @@ def prepare_member(pw: pwd.struct_passwd) -> str:
         raise refused(
             f"attaching {pw.pw_name}'s view of the store failed: {_last(done)}", "store"
         )
-    root_run(["/usr/bin/loginctl", "enable-linger", pw.pw_name], 30)
-    wait_manager(pw)
+    start_manager(pw)
     cap_runtime_dir(pw.pw_uid)
     protect_manager(pw.pw_uid)
     state = os.path.join(pw.pw_dir, ".local", "state", "frostline")
@@ -2713,13 +2734,31 @@ def op_team_remove(
             )
         del team["members"][name]
         save_team(team)
+    withdrawn = withdraw_invites(entry["uid"])  # the core that keeps them ends next
     problems = end_member(entry["uid"], name)
     return {
         "ok": True,
         "removed": name,
         "ended": {"devices": held},
+        "invites": "withdrawn" if withdrawn else "kept",
         "problems": problems,
     }
+
+
+def withdraw_invites(uid: int) -> bool:
+    """The account's unused invites, withdrawn by its own core, which keeps them, while that still runs. Never a reason to end less of the
+    account, nor a problem of the removal: `team add` withdraws them too when the account joins again. -> whether the core said it did"""
+    try:
+        pw = pwd.getpwuid(uid)
+        runs = systemctl_user(
+            pw, "is-active", "--quiet", "frostline-core.service", timeout=5
+        )
+        if runs.returncode:
+            return False
+        done = in_user_manager(pw, [front(), "_team-enroll", "revoke", "all"], 5)
+        return done.returncode == 0
+    except (N.Refused, OSError, subprocess.SubprocessError, KeyError):
+        return False
 
 
 def kill_pid(pid: object, start: object) -> bool:
@@ -3204,12 +3243,116 @@ def hide_processes() -> str:
         text = f.read()
     new = fstab_hiding(text, group.gr_gid)
     if new != text:
-        tmp = FSTAB + ".frostline.tmp"
-        with open(tmp, "w") as f:
-            f.write(new)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, FSTAB)
+        _write_fstab(new)
     return "already" if already else "hidden"
+
+
+def _write_fstab(text: str) -> None:
+    tmp = FSTAB + ".frostline.tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, FSTAB)
+
+
+def fstab_shown(text: str, gid: int) -> str:
+    """fstab_hiding undone: a /proc line that names the group loses hidepid= and gid=, and goes when only "defaults" is left on it. Every
+    other line stays as it is, a /proc line that somebody wrote among them"""
+    out = []
+    for ln in text.splitlines(keepends=True):
+        fields = ln.split()
+        options = fields[3].split(",") if len(fields) > 3 else []
+        ours = fields[1:3] == ["/proc", "proc"] and f"gid={gid}" in options
+        if ours and not fields[0].startswith("#"):
+            own = [o for o in options if not o.startswith(("hidepid=", "gid="))]
+            if own in ([], ["defaults"]):
+                continue
+            ln = " ".join([*fields[:3], ",".join(own), *fields[4:]]) + "\n"
+        out.append(ln)
+    return "".join(out)
+
+
+def show_processes() -> None:
+    """hide_processes undone, as far as it is ours: only what names the group's gid. The mount first, then fstab, then the group."""
+    try:
+        gid = grp.getgrnam(PROC_GROUP).gr_gid
+    except KeyError:
+        return
+    with open(MOUNTINFO) as f:
+        hidden = proc_hidden(proc_options(f.read()), gid)
+    if hidden:  # the live mount's own options (nosuid...), not the hidden fstab line that a plain remount would merge in
+        options = ["--options-source=mtab", "-o", "remount,hidepid=off,gid=0"]
+        done = root_run(["/usr/bin/mount", *options, "/proc"], 60)
+        if done.returncode:
+            raise refused(f"could not remount /proc: {_last(done)}", "proc")
+    with open(FSTAB) as f:
+        text = f.read()
+    if (new := fstab_shown(text, gid)) != text:
+        _write_fstab(new)
+    done = root_run(["/usr/sbin/groupdel", PROC_GROUP], 60)
+    if done.returncode:
+        raise refused(f"the group {PROC_GROUP} stays: {_last(done)}", "proc")
+
+
+# what install.sh writes for a team box (team_tmpfs) and apply_users_slice for all accounts together
+TEAM_TMPFS_FILES = (
+    "/etc/systemd/system/frostline-team-tmpfs.service",
+    "/etc/sysctl.d/60-frostline-team.conf",
+    "/etc/systemd/logind.conf.d/60-frostline-team.conf",
+)
+USERS_SLICE_FILES = ("50-MemoryMax.conf", "50-MemoryLow.conf")
+
+
+def _team_left() -> bool:
+    """whether something that only a team box gets is on this machine: a team-off that did not get through left it"""
+    with contextlib.suppress(KeyError):
+        return bool(grp.getgrnam(PROC_GROUP))
+    return any(os.path.lexists(path) for path in TEAM_TMPFS_FILES)
+
+
+def team_off() -> list[str]:
+    """A team box with no member left is a one-person box again (docs/install.md, Uninstall): the registry goes, then what the team changed
+    outside Frostline's own folders. Only files and values that Frostline wrote: a machine without a mark of a team is left as it is
+    (a limit on user.slice there is the administrator's). -> what could not be taken back"""
+    problems: list[str] = []
+    with locked(TEAM_LOCK):
+        team = load_team()
+        if team and team["members"]:
+            raise refused(
+                f"on the team: {', '.join(sorted(team['members']))} (first, for each: sudo frostline team remove NAME)",
+                "members",
+            )
+        if team is None and not _team_left():
+            return problems
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(REGISTRY)
+
+    def step(what: str, fn: Callable[[], object]) -> None:
+        try:
+            fn()
+        except (N.Refused, OSError) as e:
+            problems.append(f"{what}: {e}")
+
+    def drop_files() -> None:
+        unit = os.path.basename(TEAM_TMPFS_FILES[0])
+        root_run(["/usr/bin/systemctl", "disable", unit], 60)
+        users = os.path.join(SYSTEMD_CONTROL, "user.slice.d")
+        for path in (
+            *TEAM_TMPFS_FILES,
+            *(os.path.join(users, name) for name in USERS_SLICE_FILES),
+        ):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+        for folder in (os.path.dirname(TEAM_TMPFS_FILES[2]), users, SYSTEMD_CONTROL):
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)  # only when empty
+        root_run(["/usr/bin/systemctl", "daemon-reload"], 60)
+
+    with locked(SLICES_LOCK):
+        step("the accounts' limits", lambda: apply_users_slice(None))
+        step("the files for shared memory and limits", drop_files)
+    step("/proc", show_processes)
+    return problems
 
 
 def op_team_sync(

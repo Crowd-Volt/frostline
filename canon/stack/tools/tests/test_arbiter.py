@@ -10,6 +10,7 @@ import os
 import pwd
 import select
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -2302,6 +2303,48 @@ class Add(unittest.TestCase):
                 ARB.op_team_add(None, peer(uid=0), {"name": MYNAME}, [])
             self.assertEqual(e.exception.code, "no-team")
 
+    def test_add_says_whether_the_account_joined_now(self) -> None:
+        """an account that was not on the team starts with no unused invites, a member keeps its own: `team add` tells them apart by this"""
+        with (
+            box({"v": 1, "box_slots": 4, "members": {}}),
+            mock.patch.object(ARB, "account", return_value=pwd.getpwuid(ME)),
+            mock.patch.object(ARB, "prepare_member", return_value="a" * 64),
+            mock.patch.object(ARB, "serve_state", return_value="active"),
+        ):
+            for joined in (True, None):
+                r = ARB.op_team_add(None, peer(uid=0), {"name": MYNAME}, [])
+                self.assertEqual(r["member"].get("joined"), joined)
+
+    def asked_of_logind(self, closing: int) -> list[str]:
+        """start_manager where logind starts the manager only after CLOSING calls; -> the commands"""
+        pw, asked, clock = pwd.getpwuid(ME), list[str](), iter(range(10**6))
+
+        def logind(argv: list[str], timeout: float = 0) -> mock.Mock:
+            asked.append(" ".join(argv))
+            if len(asked) > closing:
+                bus = Path(ARB.RUN_USER) / str(ME) / "bus"
+                bus.parent.mkdir(parents=True, exist_ok=True)
+                bus.touch()
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with (
+            box(None),
+            mock.patch.object(ARB, "root_run", logind),
+            mock.patch.object(ARB.time, "monotonic", lambda: next(clock)),
+            mock.patch.object(ARB.time, "sleep"),
+        ):
+            ARB.start_manager(pw)
+        return asked
+
+    def test_the_manager_starts_right_after_a_removal_too(self) -> None:
+        """logind keeps the account's record for 10 s after the removal ended its manager, and starts none in that time: `team add` ended
+        with 1 after 30 s ("user manager did not start") when it came right after a `team remove` of somebody who had a phone up"""
+        linger = f"/usr/bin/loginctl enable-linger {MYNAME}"
+        self.assertEqual(self.asked_of_logind(0), [linger])
+        self.assertEqual(self.asked_of_logind(3), [linger] * 4)
+        with self.assertRaisesRegex(N.Refused, "did not start"):
+            self.asked_of_logind(99)
+
     def test_init_makes_the_team_with_its_first_admin(self) -> None:
         with (
             box(None),
@@ -3750,7 +3793,10 @@ class Add(unittest.TestCase):
                 )  # the entry is gone BEFORE anything is ended
                 return []
 
-            with mock.patch.object(ARB, "end_member", ended):
+            with (
+                mock.patch.object(ARB, "end_member", ended),
+                mock.patch.object(ARB, "withdraw_invites", return_value=False),
+            ):
                 self.assertEqual(
                     ARB.op_team_remove(
                         None, peer(uid=0), {"name": MYNAME, "force": True}, []
@@ -3759,6 +3805,57 @@ class Add(unittest.TestCase):
                 )
             self.assertEqual(seen, [{}])
             self.assertEqual(team_members(), {})
+
+    def test_unused_invites_of_a_person_are_withdrawn_when_they_leave_the_team(
+        self,
+    ) -> None:
+        done = subprocess.CompletedProcess
+        late = N.Refused("too slow", "timeout")
+        for core, answer, want in (
+            (0, done([], 0, '{"revoked":2}', ""), "withdrawn"),
+            (0, done([], 1, "", "no"), "kept"),
+            (0, late, "kept"),
+            (3, None, "kept"),  # its core does not run: it is not started for this
+            (late, None, "kept"),
+        ):
+            said = mock.Mock()
+            ran = core if isinstance(core, Exception) else done([], core, "", "")
+            said.core.side_effect, said.front.side_effect = [ran], [answer]
+            said.end.return_value = []
+            with (
+                self.subTest(core=core, want=want),
+                box(doc({MYNAME: member()})),
+                mock.patch.object(ARB, "systemctl_user", said.core),
+                mock.patch.object(ARB, "in_user_manager", said.front),
+                mock.patch.object(ARB, "end_member", said.end),
+            ):
+                out = ARB.op_team_remove(None, peer(uid=0), {"name": MYNAME}, [])
+                self.assertEqual((out["invites"], out["problems"]), (want, []))
+                self.assertEqual(said.core.call_args.args[1], "is-active")
+                for asked in said.front.call_args_list:
+                    self.assertEqual(
+                        asked.args[1][1:], ["_team-enroll", "revoke", "all"]
+                    )
+                order = [call[0] for call in said.mock_calls]
+                self.assertEqual(order, ["core", *["front"] * (core == 0), "end"])
+                self.assertEqual(team_members(), {})
+
+    def test_a_command_for_a_member_ends_at_its_limit(self) -> None:
+        """also when something that it started keeps its output open"""
+        start, root_only = subprocess.Popen, ("user", "group", "extra_groups")
+        as_this_account = mock.Mock(
+            side_effect=lambda argv, **how: start(
+                argv, **{k: v for k, v in how.items() if k not in root_only}
+            )
+        )
+        begun = time.monotonic()
+        with (
+            mock.patch.object(ARB.subprocess, "Popen", as_this_account),
+            self.assertRaisesRegex(N.Refused, "took more than 1 s"),
+        ):
+            words = ["/bin/sh", "-c", "setsid sleep 20 & exec sleep 20"]
+            ARB.as_member(pwd.getpwuid(os.getuid()), words, 1)
+        self.assertLess(time.monotonic() - begun, 10)
 
     def test_enroll_takes_only_mint_or_revoke_and_a_plain_word(self) -> None:
         with box(doc({MYNAME: member()})):
@@ -4338,6 +4435,140 @@ class HideProcesses(unittest.TestCase):
         said, ran, tab = self.hide(hidden, self.FSTAB)
         self.assertEqual((said, ran), ("already", ["/usr/sbin/groupadd (fstab plain)"]))
         self.assertIn("hidepid=invisible,gid=997", tab)
+
+
+class TeamOff(unittest.TestCase):
+    """docs/install.md, Uninstall: what a team changed outside Frostline's folders is taken back, and nothing that somebody else wrote"""
+
+    ROOT = "UUID=x / ext4 defaults 0 1\n"
+
+    def test_fstab_is_as_it_was_before_the_team(self) -> None:
+        own = "proc /proc proc nosuid,nodev,noexec 0 0\n"
+        for before in (self.ROOT, self.ROOT + own, "# /proc below\n" + self.ROOT + own):
+            hidden = ARB.fstab_hiding(before, 997)
+            self.assertIn("hidepid=invisible,gid=997", hidden)
+            self.assertEqual(ARB.fstab_shown(hidden, 997), before)
+
+    def test_a_proc_line_that_somebody_wrote_stays(self) -> None:
+        for line in (
+            "proc /proc proc defaults,hidepid=2 0 0\n",
+            "proc /proc proc defaults,hidepid=invisible,gid=4 0 0\n",
+            "proc   /proc\tproc defaults 0 0\n",
+            "#proc /proc proc defaults,hidepid=invisible,gid=997 0 0\n",
+            "proc /srv/jail/proc proc hidepid=invisible,gid=997 0 0",  # nor its missing newline
+        ):
+            self.assertEqual(ARB.fstab_shown(self.ROOT + line, 997), self.ROOT + line)
+
+    def off(self, members: dict[str, Any]) -> tuple[Path, list[str], list[str]]:
+        """team_off on a machine with the files of a team, and beside each a file of somebody else; -> (its folder, problems, commands)"""
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        control = d / "control" / "user.slice.d"
+        for name in ("50-MemoryMax.conf", "50-MemoryLow.conf", "50-CPUWeight.conf"):
+            control.mkdir(parents=True, exist_ok=True)
+            (control / name).touch()
+        team = [d / "team.service", d / "60-frostline-team.conf", d / "logind" / "60"]
+        for path in (*team, d / "logind" / "50-somebody.conf"):
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        (d / "fstab").write_text(ARB.fstab_hiding(self.ROOT, 997))
+        (d / "mountinfo").write_text(
+            "90 22 0:21 / /proc rw,relatime shared:12 - proc proc rw,gid=997,hidepid=invisible\n"
+        )
+        ran: list[str] = []
+
+        def root_run(argv: list[str], timeout: float = 600) -> mock.Mock:
+            ran.append(" ".join([os.path.basename(argv[0]), *argv[1:]]))
+            if argv[0].endswith("systemctl"):  # the limits' own lock is held by then
+                with ARB.locked(ARB.SLICES_LOCK, wait=False) as free:
+                    self.assertFalse(free, ran[-1])
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with (
+            box({"v": 1, "box_slots": 4, "members": members}),
+            mock.patch.object(ARB, "root_run", root_run),
+            mock.patch.object(ARB, "SYSTEMD_CONTROL", str(d / "control")),
+            mock.patch.object(ARB, "TEAM_TMPFS_FILES", tuple(map(str, team))),
+            mock.patch.object(ARB, "FSTAB", str(d / "fstab")),
+            mock.patch.object(ARB, "MOUNTINFO", str(d / "mountinfo")),
+            mock.patch.object(
+                ARB.grp, "getgrnam", return_value=mock.Mock(gr_gid=997, gr_mem=[])
+            ),
+        ):
+            problems = ARB.team_off()
+            self.assertFalse(os.path.exists(ARB.REGISTRY))
+        return d, problems, ran
+
+    def test_only_what_the_team_wrote_goes(self) -> None:
+        d, problems, ran = self.off({})
+        self.assertEqual(problems, [])
+        left = sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
+        somebody = ["control/user.slice.d/50-CPUWeight.conf", "logind/50-somebody.conf"]
+        self.assertEqual(left, [somebody[0], "fstab", somebody[1], "mountinfo"])
+        self.assertEqual((d / "fstab").read_text(), self.ROOT)
+        self.assertEqual(
+            ran,
+            [
+                "systemctl set-property user.slice MemoryMax=infinity MemoryLow=0",
+                "systemctl disable team.service",
+                "systemctl daemon-reload",
+                "mount --options-source=mtab -o remount,hidepid=off,gid=0 /proc",
+                "groupdel frostline-proc",
+            ],
+        )
+
+    def test_a_machine_without_a_team_keeps_the_administrators_limits(self) -> None:
+        """`systemctl set-property user.slice MemoryMax=...` writes the file that a team box has too"""
+        with (
+            box(None),
+            mock.patch.object(ARB, "root_run") as root_run,
+            mock.patch.object(ARB, "TEAM_TMPFS_FILES", ()),
+            mock.patch.object(ARB.grp, "getgrnam", side_effect=KeyError),
+        ):
+            limit = Path(ARB.SYSTEMD_CONTROL, "user.slice.d", "50-MemoryMax.conf")
+            limit.parent.mkdir(parents=True)
+            limit.touch()
+            self.assertEqual(ARB.team_off(), [])
+            self.assertTrue(limit.exists())
+            root_run.assert_not_called()
+
+    def test_a_proc_that_the_team_did_not_hide_stays_as_it_is(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            info, fstab = Path(d, "mountinfo"), Path(d, "fstab")
+            info.write_text(
+                "90 22 0:21 / /proc rw shared:12 - proc proc rw,gid=4,hidepid=invisible\n"
+            )
+            fstab.write_text(self.ROOT)
+            with (
+                mock.patch.object(ARB, "root_run") as root_run,
+                mock.patch.object(ARB, "FSTAB", str(fstab)),
+                mock.patch.object(ARB, "MOUNTINFO", str(info)),
+                mock.patch.object(
+                    ARB.grp, "getgrnam", return_value=mock.Mock(gr_gid=997)
+                ),
+            ):
+                root_run.return_value.returncode = 0
+                ARB.show_processes()
+            root_run.assert_called_once_with(
+                ["/usr/sbin/groupdel", "frostline-proc"], 60
+            )
+
+    def test_the_command_says_what_it_could_not_take_back(self) -> None:
+        for uid, left, code in ((0, [], 0), (0, ["/proc: busy"], 1), (ME or 1, [], 2)):
+            err = io.StringIO()
+            with (
+                self.subTest(uid=uid, left=left),
+                mock.patch.object(N.os, "geteuid", return_value=uid),
+                mock.patch.object(ARB, "team_off", return_value=left) as off,
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(N.main(["team-off"]), code)
+                self.assertEqual(off.called, uid == 0)
+                self.assertEqual("/proc: busy" in err.getvalue(), bool(left))
+
+    def test_a_team_with_members_is_left_alone(self) -> None:
+        entry = {"uid": 1001, "port": 7401, "net": 0, "slots": 4, "admin": True}
+        with self.assertRaisesRegex(N.Refused, "on the team: ana .*team remove NAME"):
+            self.off({"ana": entry})
 
 
 class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):

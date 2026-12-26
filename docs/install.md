@@ -353,7 +353,21 @@ Open a GitHub issue with the steps you ran and the scrubbed `frostline report` a
 
 ## 7. Uninstall
 
-On a one-person box, from the account Frostline was installed for:
+On a team box, take the team apart first. Each removal ends what that person runs here; homes and saved data stay. Yours comes last and
+ends your own login on this machine too, `ssh` and `tmux` with it: log in again for what follows. The last line takes
+back what the team changed on the machine (`/proc` hidden between accounts and its line in `/etc/fstab`, limits on memory for the accounts
+together, bounds on shared memory, which hold until the next boot), and leaves every line that somebody else wrote. One thing it cannot
+give back: when your own `/proc` line had a `hidepid=` or `gid=` before the machine became a team box, the team's took their place. Write
+them again after it:
+
+```sh
+sudo frostline team ls                           # who is on it; the next two lines for each of them, yourself last (then log in again)
+sudo bash /opt/frostline/install/install.sh --uninstall --user NAME
+sudo frostline team remove NAME --force
+sudo python3 -I -B /opt/frostline/stack/tools/frostline_nsd.py team-off      # once, when nobody is left
+```
+
+Then, and on a one-person box, from the account Frostline was installed for:
 
 ```sh
 sudo bash /opt/frostline/install/install.sh --uninstall   # stops your devices, removes your Frostline user units
@@ -380,7 +394,7 @@ sudo busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus
 sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1024 >/dev/null   # a box set up by a kit before 0.1 opened ports 80-1023; deleting its file alone keeps them open until a reboot
 sudo rm -f /etc/sysctl.d/*frostline*.conf && sudo sysctl --system >/dev/null   # after it: your own setting, if any, wins
 sudo rm -rf /etc/frostline /opt/frostline /opt/frostline-kits /opt/frostline-toolchain /var/lib/frostline /var/lib/frostline-store \
-  /var/lib/frostline-store.a /var/lib/frostline-store.d /var/lib/frostline-store.roots /var/log/frostline-install.log* /usr/local/bin/frostline \
+  /var/lib/frostline-store.a /var/lib/frostline-store.d /var/lib/frostline-store.locks /var/lib/frostline-store.roots /var/log/frostline-install.log* /usr/local/bin/frostline \
   /run/frostline-nsd /run/frostline-install.d /run/frostline-install.lock
 sudo rm -rf ~/.local/state/frostline           # parts of it are read-only, so even your own state needs sudo
 sudo userdel frostline-extract
@@ -391,5 +405,4 @@ sudo loginctl disable-linger "$USER"             # skip this if you used lingeri
 `--toolchain` keeps the copy already there; to change it, install again with `--toolchain DIR`.
 
 The Ubuntu packages the installer added (`binutils`, `python3-pil`, `python3-numpy`, `clang-19`, `llvm-19`, `ffmpeg`,
-`build-essential`, `libllvm19`, `libdrm2`) stay; remove them with `apt` if nothing else uses them. A team box has more
-(the arbiter, every member's units and state); this recipe does not cover it yet.
+`build-essential`, `libllvm19`, `libdrm2`) stay; remove them with `apt` if nothing else uses them.

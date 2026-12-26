@@ -131,7 +131,7 @@ func Run(ctx context.Context, env *Env, args []string, jsonMode bool) int {
 		return r.Fail(render.ClientUsage, problem, teamHelp(), 2)
 	}
 	if call.mutates() && r.Euid != 0 {
-		return r.Fail(render.ClientPermission, "team changes need root: "+rootCommand(&call), r.again(), 2)
+		return r.Fail(render.ClientPermission, "team changes need root: "+rootCommand(&call), r.asRoot(&call), 2)
 	}
 	switch call.verb {
 	case "ls":
@@ -267,6 +267,22 @@ func (r *run) again() nextstep.Step {
 		return nextstep.Frostline(words...)
 	}
 	return nextstep.Program("sudo", append([]string{"frostline"}, words...)...)
+}
+
+// asRoot is the call for sudo, as it works on this box: an invite that needs --host here has it.
+func (r *run) asRoot(call *teamCall) nextstep.Step {
+	if call.host == "" && (call.verb == "add" || call.verb == "invite") {
+		if _, err := r.inviteHost(r.Interfaces); errors.Is(err, errLoopback) {
+			return r.overSSH()
+		}
+	}
+	return r.again()
+}
+
+// overSSH is the invite of this call with the address that a laptop uses through an ssh tunnel.
+func (r *run) overSSH() nextstep.Step {
+	return nextstep.Program("sudo", append(append([]string{"frostline", "team"}, r.words...), "--host", tunnelHost)...).
+		Hint("the laptop then comes over ssh; for a laptop on your network put this box's address there into " + servebox.ListenPath + " first")
 }
 
 // next is what to do after the arbiter refused with code.
@@ -416,8 +432,12 @@ func (r *run) remove(ctx context.Context, call *teamCall) int {
 		_ = json.NewEncoder(r.Out).Encode(removed)
 		return code
 	}
-	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended and with them all that it ran (%d processes), off the team (its home and state stay; tokens stay unusable until it is added again)\n",
-		call.name, removed.Ended.Devices, running)
+	invites := map[string]string{arbiter.InvitesWithdrawn: "; its unused invites are withdrawn"}[removed.Invites]
+	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended and with them all that it ran (%d processes), off the team (its home and state stay; tokens stay unusable until it is added again%s)\n",
+		call.name, removed.Ended.Devices, running, invites)
+	if removed.Invites == arbiter.InvitesKept { // nothing went wrong: the exit stays 0
+		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: its core did not withdraw its unused invites (it does not run, or it did not answer), so they are withdrawn when it is added again\n", call.name)
+	}
 	for _, problem := range removed.Problems {
 		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: left behind: %s\n", call.name, problem)
 	}
@@ -459,7 +479,11 @@ func (r *run) box(ctx context.Context, call *teamCall) int {
 		return 0
 	}
 	if call.first != "" {
-		_, _ = fmt.Fprintf(r.Out, "team box: %d slots, %s is its first administrator; add members with: sudo frostline team add NAME\n", slots, call.first)
+		add := "sudo frostline team add NAME"
+		if _, err = r.inviteHost(r.Interfaces); errors.Is(err, errLoopback) {
+			add += " --host " + tunnelHost
+		}
+		_, _ = fmt.Fprintf(r.Out, "team box: %d slots, %s is its first administrator; add members with: %s\n", slots, call.first, add)
 		return 0
 	}
 	_, _ = fmt.Fprintf(r.Out, "team box: %d slots\n", slots)
@@ -474,7 +498,11 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 	if host == "" { // before anything changes: a box that cannot name itself makes no member
 		var err error
 		if host, err = r.inviteHost(r.Interfaces); err != nil {
-			return r.Fail(render.ClientUsage, err.Error(), withHost(), 2)
+			next := withHost()
+			if errors.Is(err, errLoopback) {
+				next = r.overSSH()
+			}
+			return r.Fail(render.ClientUsage, err.Error(), next, 2)
 		}
 	}
 	if warning := r.serveWarning(); warning != "" { // the address the invite's laptop reaches is the one the admin chose
@@ -492,9 +520,19 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 	if err != nil || len(raw) != len(https.Pin{}) {
 		return r.Fail(render.ClientPermission, "the arbiter reported a damaged pin", nextstep.Step{}, 1)
 	}
+	if member.Joined { // it starts with no unused invites: those of an earlier time on the team took the places of the new ones
+		if _, err = asker.TeamEnroll(ctx, name, arbiter.EnrollRevoke, arbiter.EveryInvite); err != nil {
+			return r.failed(err)
+		}
+	}
 	minted, err := mintedInvite(ctx, asker, name)
 	if err != nil {
-		return r.Fail(render.ClientPermission, err.Error(), r.again(), 1)
+		next := r.again()
+		if strings.Contains(err.Error(), "too many unredeemed invites") { // sqlite.ErrEnrollLimit, as the member's core says it
+			next = nextstep.Program("sudo", "frostline", "team", "invite", "--revoke", arbiter.EveryInvite, name).
+				Hint("it withdraws the invites of " + name + " that nobody used; then the same line again")
+		}
+		return r.Fail(render.ClientPermission, err.Error(), next, 1)
 	}
 	inv := remote.Invite{Host: host, Port: member.Port, Code: minted.Code, Core: minted.Core, PinSet: minted.PinSet, Seq: minted.Seq}
 	copy(inv.Pin[:], raw)
@@ -515,7 +553,7 @@ func (r *run) print(o *teamOutcome, uid int) int {
 	if o.Serve != arbiter.ServeActive {
 		_, _ = fmt.Fprintf(r.Out, "  the serve is not running; see: journalctl _SYSTEMD_USER_UNIT=frostline-serve.service _UID=%d\n", uid)
 	}
-	_, _ = fmt.Fprintf(r.Out, "on %s's laptop (one use, valid 24 h, shown only now; withdraw with: frostline team invite --revoke %s %s):\n  %s\n  %s\n",
+	_, _ = fmt.Fprintf(r.Out, "on %s's laptop (one use, valid 24 h, shown only now; withdraw with: sudo frostline team invite --revoke %s %s):\n  %s\n  %s\n",
 		o.Name, o.ID, o.Name, o.Install, PinWarning)
 	return 0
 }
@@ -560,10 +598,19 @@ func (r *run) revoke(ctx context.Context, call *teamCall) int {
 		_, _ = r.Out.Write(raw)
 		_, _ = io.WriteString(r.Out, "\n")
 	} else {
-		_, _ = fmt.Fprintf(r.Out, "invite %s withdrawn if it was still unused\n", call.id)
+		what := "invite " + call.id
+		if call.id == arbiter.EveryInvite {
+			what = "every invite of " + call.name
+		}
+		_, _ = fmt.Fprintf(r.Out, "%s withdrawn if it was still unused\n", what)
 	}
 	return 0
 }
+
+// tunnelHost is the address a laptop uses for a box whose serves listen on loopback only: its own end of an ssh tunnel.
+const tunnelHost = "127.0.0.1"
+
+var errLoopback = errors.New("this box's serves listen on loopback only (no tailnet address, and no LAN address in " + servebox.ListenPath + "); pass --host: the address the laptop will use (" + tunnelHost + " through an ssh tunnel)")
 
 // inviteHost is the address the box's serves listen on, which an invite names when --host does not: the admin's serve-listen
 // address, else the tailnet address. Loopback reaches no laptop as it stands, so it needs --host.
@@ -573,7 +620,7 @@ func (r *run) inviteHost(interfaces func() (map[string][]netip.Addr, error)) (st
 		return "", err
 	}
 	if a := listen.Addr.Addr(); a.IsLoopback() || a == (netip.Addr{}) {
-		return "", errors.New("this box's serves listen on loopback only (no tailnet address, and no LAN address in " + servebox.ListenPath + "); pass --host: the address the laptop will use (127.0.0.1 through an ssh tunnel)")
+		return "", errLoopback
 	}
 	return listen.Addr.Addr().String(), nil
 }

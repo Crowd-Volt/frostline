@@ -36,6 +36,7 @@ type fakeArbiter struct {
 	processes string // what a box change says of /proc hiding
 	calls     []string
 	left      []string // what a removal could not end
+	invites   string   // what became of a removed account's unused invites
 	devices   []arbiter.Device
 	listing   arbiter.Listing
 	member    arbiter.Member
@@ -76,7 +77,7 @@ func (f *fakeArbiter) TeamRemove(_ context.Context, name string, force, wait boo
 		return arbiter.Removed{}, &arbiter.Refusal{Code: arbiter.CodeTeamBusy, Message: "a team sync holds the team lock"}
 	}
 	var r arbiter.Removed
-	r.Removed, r.Ended.Devices, r.Problems = name, 2, f.left
+	r.Removed, r.Ended.Devices, r.Problems, r.Invites = name, 2, f.left, f.invites
 	return r, f.note("remove %s force=%t", name, force)
 }
 
@@ -208,7 +209,7 @@ func TestTeamInviteRunsTheIdempotentAdd(t *testing.T) {
 	if fake.calls[0] != "add alice" {
 		t.Fatalf("invite did not run the idempotent add: %v", fake.calls)
 	}
-	if !strings.Contains(out.String(), "https://10.1.2.3:7401/i/K7Q2-9XPM"+lineTail) || !strings.Contains(out.String(), "--revoke 0123456789ab alice") ||
+	if !strings.Contains(out.String(), "https://10.1.2.3:7401/i/K7Q2-9XPM"+lineTail) || !strings.Contains(out.String(), "sudo frostline team invite --revoke 0123456789ab alice") ||
 		!strings.Contains(out.String(), PinWarning) || strings.Contains(out.String(), "flinv") ||
 		!strings.Contains(out.String(), "alice: serve on port 7401 (active)") || strings.Contains(out.String(), "journalctl") {
 		t.Fatalf("human output %q", out)
@@ -231,6 +232,15 @@ func TestTeamInviteWithoutAHostAsksBeforeChangingAnything(t *testing.T) {
 	if code := runTeam(env, false, "add", "alice"); code != 2 || len(fake.calls) != 0 || !strings.Contains(errs.String(), "--host") {
 		t.Fatalf("code %d calls %v err %q", code, fake.calls, errs)
 	}
+	// what to type instead is the whole command, and it works as it stands
+	typed := "sudo frostline team add alice --host 127.0.0.1"
+	if !strings.Contains(errs.String(), typed) {
+		t.Fatalf("the next step is not %q:\n%s", typed, errs)
+	}
+	if code := runTeam(env, false, strings.Fields(typed)[3:]...); code != 0 || !strings.Contains(out.String(), "https://127.0.0.1:7401/i/") {
+		t.Fatalf("%s: code %d: %s", typed, code, out)
+	}
+	out.Reset()
 	env.Admin.ListenFile = adminTempFile(t, "10.1.2.3")
 	if code := runTeam(env, false, "add", "alice"); code != 0 || !strings.Contains(out.String(), "https://10.1.2.3:7401/i/") {
 		t.Fatalf("serve-listen address: code %d: %s", code, out.String())
@@ -272,6 +282,11 @@ func TestTeamChangesNeedRoot(t *testing.T) {
 		if code := runTeam(env, false, argv...); code != 2 || len(fake.calls) != 0 || !strings.Contains(errs.String(), "need root") || !strings.Contains(errs.String(), "sudo frostline team") {
 			t.Errorf("%v: code %d calls %v err %q", argv, code, fake.calls, errs)
 		}
+	}
+	// without sudo and without the address that this box needs: one line that puts both right
+	env, _, _, errs := newEnv(t, 1000)
+	if code := runTeam(env, false, "add", "alice"); code != 2 || !strings.Contains(errs.String(), "sudo frostline team add alice --host 127.0.0.1") {
+		t.Errorf("code %d err %q", code, errs)
 	}
 	env, fake, out, _ := newEnv(t, 1000)
 	if code := runTeam(env, false, "ls"); code != 0 || len(fake.calls) != 1 || !strings.Contains(out.String(), "alice") {
@@ -383,6 +398,75 @@ func TestTeamRevokeRemoveSetAndBox(t *testing.T) {
 	out.Reset()
 	if code := runTeam(env, true, "box", "--slots", "8", "--admin", "alice"); code != 0 || !strings.Contains(out.String(), `"box_slots":8`) || !strings.Contains(out.String(), `"admin":"alice"`) {
 		t.Fatalf("json box: code %d out %q", code, out)
+	}
+}
+
+// The line that adds the members is one that works on this box: without --host it ends with 2 where the serves listen on loopback only.
+func TestTeamBoxNamesTheAddThatWorksHere(t *testing.T) {
+	env, _, out, _ := newEnv(t, 0)
+	if code := runTeam(env, false, "box", "--slots", "8", "--admin", "alice"); code != 0 || !strings.HasSuffix(out.String(), "sudo frostline team add NAME --host 127.0.0.1\n") {
+		t.Fatalf("loopback only: code %d out %q", code, out)
+	}
+	out.Reset()
+	env.Interfaces = func() (map[string][]netip.Addr, error) {
+		return map[string][]netip.Addr{"tailscale0": {netip.MustParseAddr("100.101.102.103")}}, nil
+	}
+	if code := runTeam(env, false, "box", "--slots", "8", "--admin", "alice"); code != 0 || !strings.HasSuffix(out.String(), "sudo frostline team add NAME\n") {
+		t.Fatalf("a tailnet: code %d out %q", code, out)
+	}
+}
+
+// An account that leaves the team and comes back starts with no unused invites: each took one of its eight places, and the ninth `team add`
+// ended with 1. A member keeps what it has.
+func TestTeamAddOfAnAccountThatComesBackWithdrawsItsOldInvites(t *testing.T) {
+	env, fake, _, errs := newEnv(t, 0)
+	fake.member.Joined = true
+	if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 0 || strings.Join(fake.calls, "|") != "add alice|enroll alice revoke all|enroll alice mint alice" {
+		t.Fatalf("code %d calls %v: %s", code, fake.calls, errs)
+	}
+	fake.member.Joined, fake.calls = false, nil
+	if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 0 || strings.Join(fake.calls, "|") != "add alice|enroll alice mint alice" {
+		t.Fatalf("a member: code %d calls %v: %s", code, fake.calls, errs)
+	}
+}
+
+func TestUnusedInvitesOfAPersonAreWithdrawnWhenTheyLeaveTheTeam(t *testing.T) {
+	for invites, want := range map[string][2]string{
+		arbiter.InvitesWithdrawn: {"added again; its unused invites are withdrawn)\n", ""},
+		arbiter.InvitesKept:      {"added again)\n", "its core did not withdraw its unused invites (it does not run, or it did not answer), so they are withdrawn when it is added again\n"},
+		"":                       {"added again)\n", ""}, // a namespace service of a kit before this one
+	} {
+		env, fake, out, errs := newEnv(t, 0)
+		env.Processes, fake.invites = func(string) int { return 0 }, invites
+		if code := runTeam(env, false, "remove", "alice"); code != 0 || !strings.HasSuffix(out.String(), want[0]) || !strings.HasSuffix(errs.String(), want[1]) || want[1] == "" && errs.Len() != 0 {
+			t.Errorf("%q: code %d out %q err %q", invites, code, out, errs)
+		}
+		out.Reset()
+		if code := runTeam(env, true, "remove", "alice"); code != 0 || strings.Contains(out.String(), `"invites":"`+invites+`"`) != (invites != "") {
+			t.Errorf("%q: code %d out %q", invites, code, out)
+		}
+	}
+}
+
+// crowded is a member's core that holds as many unused invites as it may.
+type crowded struct{ *fakeArbiter }
+
+func (c crowded) TeamEnroll(ctx context.Context, name, action, value string) (json.RawMessage, error) {
+	if action == arbiter.EnrollMint {
+		return nil, errors.New("alice's core refused: frostline: sqlite: too many unredeemed invites for this account")
+	}
+	return c.fakeArbiter.TeamEnroll(ctx, name, action, value)
+}
+
+func TestTeamInviteWithNoPlaceLeftSaysHowToMakeOne(t *testing.T) {
+	env, fake, out, errs := newEnv(t, 0)
+	env.Asker = crowded{fake}
+	typed := "sudo frostline team invite --revoke all alice"
+	if code := runTeam(env, false, "invite", "alice", "--host", "h.example"); code != 1 || !strings.Contains(errs.String(), typed) {
+		t.Fatalf("code %d, not %q:\n%s", code, typed, errs)
+	}
+	if code := runTeam(env, false, strings.Fields(typed)[3:]...); code != 0 || !strings.Contains(out.String(), "every invite of alice withdrawn") {
+		t.Fatalf("%s: code %d: %s", typed, code, out)
 	}
 }
 

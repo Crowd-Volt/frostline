@@ -60,7 +60,7 @@ A box with no tailnet needs `--host` on `team add` and `team invite`:
 | Task | On the box |
 |---|---|
 | A new invite, for another laptop or when a login ends after 30 days | `sudo frostline team invite NAME` |
-| Withdraw an invite that was not used | `sudo frostline team invite --revoke ID NAME` |
+| Withdraw an invite that was not used | `sudo frostline team invite --revoke ID NAME`, or `--revoke all` for every one of NAME's |
 | List the people, or who runs which device | `sudo frostline team ls`, `sudo frostline team ls --devices` |
 | Let somebody see those lists | `sudo frostline team set NAME --admin` |
 
@@ -83,7 +83,7 @@ sudo frostline team remove ana           # add --force if ana's devices are runn
 ```
 
 This ends everything that Ana runs on the box, not only the devices (it says how many processes that is before it does it), ends
-Ana's access to devices, and stops Ana's logins from working. Ana's Linux account, home folder,
+Ana's access to devices, withdraws the invites that Ana has not used, and stops Ana's logins from working. Ana's Linux account, home folder,
 apps and data stay, until you delete the account. If you add Ana to the team again, logins that have not expired work again, and the device
 limit is back at 6.
 

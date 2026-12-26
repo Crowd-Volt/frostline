@@ -31,6 +31,8 @@ const ServeActive = "active"
 const (
 	EnrollMint   = "mint"
 	EnrollRevoke = "revoke"
+	// EveryInvite is the id that withdraws every unused invite of the member.
+	EveryInvite = "all"
 )
 
 // Refusal is the service saying no: Code is its class, Message its one line for people, Kind the sub-reason of a `forward`
@@ -111,6 +113,8 @@ type Member struct {
 	Slots int    `json:"slots"`
 	Held  int    `json:"held,omitempty"`
 	Admin bool   `json:"admin"`
+	// Joined: this `team add` put the account on the team (it was not on it).
+	Joined bool `json:"joined,omitempty"`
 }
 
 // TeamShow is the answer to `team.show`: whether the box is a team box, and for a member who it is and what the box holds.
@@ -246,6 +250,8 @@ func (c *Client) TeamAdd(ctx context.Context, name string) (Member, error) {
 // Removed is the answer to `team.remove`.
 type Removed struct {
 	Removed string `json:"removed"`
+	// Invites is what became of the account's unused invites: InvitesWithdrawn, or InvitesKept when its core did not run or did not answer.
+	Invites string `json:"invites,omitempty"`
 	// Problems are what could not be ended (a store view that stays mounted): the account is off the team all the same.
 	Problems []string `json:"problems,omitempty"`
 	Ended    struct {
@@ -254,6 +260,12 @@ type Removed struct {
 		Processes int `json:"processes"`
 	} `json:"ended"`
 }
+
+// What became of the unused invites of an account that was taken off the team.
+const (
+	InvitesWithdrawn = "withdrawn"
+	InvitesKept      = "kept"
+)
 
 // TeamRemove takes name off the team (root). It is refused with CodeMemberBusy while a device is up, unless force. Without wait it is
 // refused with CodeTeamBusy while another team change holds the team lock (a team sync attaching store views); with wait it waits.
