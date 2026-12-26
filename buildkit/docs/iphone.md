@@ -27,4 +27,4 @@ things of Xcode's for older versions of iOS are not there: the mends of Swift's 
 before iOS 26; `flb` warns about the second.
 
 `examples/faults` is a project with nineteen small apps. Each has one mistake that a simulator does not show, or not as an iPhone does, and a second
-configuration without it.
+configuration without it. [Its page](../examples/faults/README.md) says which mistake shows at the build, which on a simulated phone, and which only on an iPhone's own software.

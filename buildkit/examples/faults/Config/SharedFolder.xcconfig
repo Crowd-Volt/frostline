@@ -1,0 +1,3 @@
+// The fault: no right to the shared folder
+#include "App.xcconfig"
+CODE_SIGN_ENTITLEMENTS[config=Mended] = Apps/$(TARGET_NAME)/Claims.entitlements

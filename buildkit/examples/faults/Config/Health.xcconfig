@@ -1,0 +1,4 @@
+// The fault: no right to Health
+#include "App.xcconfig"
+CODE_SIGN_ENTITLEMENTS[config=Mended] = Apps/$(TARGET_NAME)/Claims.entitlements
+INFOPLIST_KEY_NSHealthShareUsageDescription = Shows your steps

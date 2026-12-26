@@ -1,0 +1,2 @@
+// The fault: a crash in the code that only the iPhone build has
+#include "App.xcconfig"

@@ -1,0 +1,2 @@
+// The fault: takes 4 GB of memory
+#include "App.xcconfig"

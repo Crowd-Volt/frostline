@@ -1,0 +1,3 @@
+// The fault: claims a right that nobody gave it
+#include "App.xcconfig"
+CODE_SIGN_ENTITLEMENTS[config=Release] = Apps/$(TARGET_NAME)/Claims.entitlements

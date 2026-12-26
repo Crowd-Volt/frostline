@@ -1,0 +1,6 @@
+// The fault: a ready-made library for the simulator only
+#include "App.xcconfig"
+READY_TARGET = arm64-apple-ios17.0
+READY_TARGET[sdk=iphonesimulator*] = arm64-apple-ios17.0-simulator
+READY_IDENTIFIER = dev.example.ready
+READY_TARGET[sdk=iphoneos*][config=Release] = arm64-apple-ios17.0-simulator
