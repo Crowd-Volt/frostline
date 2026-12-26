@@ -719,12 +719,12 @@
   },
   "runtime/arm-genuine-ca/sw_opacity_pair.h": {
    "offset": {
-    "count": 10,
-    "digest": "e2325c1121273ce8056ba42373aa1460089355cd6ffa5bba8c22182b343c9955"
+    "count": 17,
+    "digest": "c39957a56f48bcc5d50a22923f38b36874978cf5c1d627973b465689e9b35e2b"
    },
    "version": {
-    "count": 1,
-    "digest": "0a476f5c5e36eb3370c7af2791fd03c3018aa474a4ccba52a905e2fb925e077b"
+    "count": 2,
+    "digest": "4554c4afb3eb706eaf267b242c284e26e2505e81a45412cb3905756860252778"
    }
   },
   "runtime/arm-genuine-ca/sw_raster_pool.h": {

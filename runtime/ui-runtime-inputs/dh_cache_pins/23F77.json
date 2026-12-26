@@ -1204,53 +1204,34 @@
    "source": "arm-genuine-ca/sw_cut_shadow.h"
   },
   {
-   "id": "sw-opacity-pair.draw",
+   "id": "sw-opacity-pair.late-functions",
    "kind": "text",
    "image": "QuartzCore",
-   "offset": "0xd209c",
-   "bytes": "e103803db36a0494680a40f9a90a805209410039680a40f9e003c03d0004044e",
+   "offset": "0x106a1c",
+   "bytes": "1f290171408100541f310171e1e8ff54",
    "words": [
-    "3d8003e1",
-    "94046ab3",
-    "f9400a68",
-    "52800aa9",
-    "39004109",
-    "f9400a68",
-    "3dc003e0",
-    "4e040400"
+    "7101291f",
+    "54008140",
+    "7101311f",
+    "54ffe8e1"
    ],
    "source": "arm-genuine-ca/sw_opacity_pair.h"
   },
   {
-   "id": "sw-opacity-pair.quads",
+   "id": "sw-opacity-pair.amount",
    "kind": "text",
    "image": "QuartzCore",
-   "offset": "0xd20bc",
-   "bytes": "0081813ce00313aae10314aa001da84e426b0494",
+   "offset": "0x107224",
+   "bytes": "a82301d1080150f8001940bd0870a8520101271e02102c1e0008011f0300391e",
    "words": [
-    "3c818100",
-    "aa1303e0",
-    "aa1403e1",
-    "4ea81d00",
-    "94046b42"
-   ],
-   "source": "arm-genuine-ca/sw_opacity_pair.h"
-  },
-  {
-   "id": "sw-opacity-pair.quads-with-colour",
-   "kind": "text",
-   "image": "QuartzCore",
-   "offset": "0x1ecc30",
-   "bytes": "ff0303d1e923066dfa6707a9f85f08a9f65709a9f44f0aa9fd7b0ba9fdc30291",
-   "words": [
-    "d10303ff",
-    "6d0623e9",
-    "a90767fa",
-    "a9085ff8",
-    "a90957f6",
-    "a90a4ff4",
-    "a90b7bfd",
-    "9102c3fd"
+    "d10123a8",
+    "f8500108",
+    "bd401900",
+    "52a87008",
+    "1e270101",
+    "1e2c1002",
+    "1f010800",
+    "1e390003"
    ],
    "source": "arm-genuine-ca/sw_opacity_pair.h"
   },
@@ -1370,7 +1351,8 @@
     "0xe7ed8",
     "0x239ac0",
     "0x1066c8",
-    "0x28cc4c"
+    "0x28cc4c",
+    "0x106a1c"
    ],
    "sizes": [
     16,
@@ -1380,7 +1362,8 @@
     48,
     16,
     112,
-    16
+    16,
+    64
    ],
    "hosts": [
     "QuartzCore"
@@ -1393,7 +1376,8 @@
     "sw_hidden_skip.h",
     "genuine_ca_output.m cvDemandInstall",
     "sw_vibrant.h",
-    "genuine_ca_output.m cvcard_install"
+    "genuine_ca_output.m cvcard_install",
+    "sw_opacity_pair.h"
    ]
   },
   {
