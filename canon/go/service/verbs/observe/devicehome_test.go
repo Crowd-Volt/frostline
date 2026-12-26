@@ -3,6 +3,7 @@ package observeverbs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/ports"
+	"frostline/schema"
 	"frostline/service"
 )
 
@@ -129,6 +131,53 @@ func TestSceneRefusalsSayWhy(t *testing.T) {
 		got := newRig(device).serve(t, "device home", `{}`)
 		if got.flag("ok") || got.str("error") != c.code || !strings.Contains(got.str("message"), c.says) {
 			t.Errorf("%s: %s, want %s naming %q", name, got.stdout, c.code, c.says)
+		}
+	}
+}
+
+// A device that was put away after its app had ended: every command that acts on the device says so, in the words of a tap.
+func TestDeviceCommandsSayWhyNothingRuns(t *testing.T) {
+	t.Parallel()
+	w := olderWorld()
+	w.Sessions["put away"] = json.RawMessage(`{"id": "s1", "state": "ended", "reason": "app exited", "ended": 1798182415.4, "run": "/r/s1", "app": {"display": "Hello"},
+		"app_exit": {"pid": 7, "observed_at": "2026-12-25T07:05:48Z", "exit_signal": "SIGTRAP"}}`)
+	for verb, args := range map[string]string{"device home": `{}`, "device open-url": `{"url":"hello://there"}`, "device lock": `{}`, "net": `{"action":"probe","url":"https://api.example.test"}`} {
+		rig := newRig(nil)
+		rig.down = &worldHost{w: w, session: "put away"}
+		got := rig.serve(t, verb, args)
+		if got.code != 3 || got.str("error") != "no-session" || got.str("why") != "app-ended" || got.str("next") != "frostline --device d1 autopsy" ||
+			got.str("message") != "no app is running: Hello ended at 07:05:48 UTC (SIGTRAP); nobody started it again, and its device was put away 67 s later" {
+			t.Errorf("%s: %d %s", verb, got.code, got.stdout)
+		}
+	}
+}
+
+// So do a wait and an expectation, which look at its screen.
+func TestAWaitAndAnExpectationSayWhyNothingRuns(t *testing.T) {
+	t.Parallel()
+	w := olderWorld()
+	w.Sessions["put away"] = json.RawMessage(`{"id": "s1", "state": "ended", "reason": "app exited", "app": {"display": "Hello"}, "app_exit": {"pid": 7, "exit_signal": "SIGTRAP"}}`)
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for verb, c := range map[string][2]string{"wait-for": {"wait", `{"label":"Done","timeout":5}`}, "wait-stable": {"wait", `{"still":true,"timeout":5}`},
+		"expect": {"expect", `{"visible":["Done"],"timeout":5}`}} {
+		args, err := service.SchemaDecoder(&cat, c[0])([]byte(c[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		verbs := &Verbs{Logs: &worldHost{w: w, session: "put away"}, Clock: (&fakeClock{now: time.Unix(1000, 0)}).Clock(),
+			Open: func(context.Context, model.DeviceID) (ports.Observer, error) {
+				return nil, &ports.ReadError{Kind: ports.ReadNoSession}
+			}}
+		var out bytes.Buffer
+		reply, _ := verbs.handler(verb)(t.Context(), &service.Request{Verb: wire.VerbName(verb), Args: args, Stdout: &out, Stderr: &bytes.Buffer{},
+			Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }, Device: "d1"})
+		var said map[string]any
+		if json.Unmarshal(out.Bytes(), &said) != nil || reply.Code != 3 || said["error"] != "no-session" || said["why"] != "app-ended" ||
+			said["message"] != "no app is running: Hello ended (SIGTRAP); nobody started it again, and its device was put away" {
+			t.Errorf("%s: %d %s", verb, reply.Code, out.String())
 		}
 	}
 }

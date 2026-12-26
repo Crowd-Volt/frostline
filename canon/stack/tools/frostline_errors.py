@@ -288,7 +288,7 @@ def _up_again(s: Mapping[str, Any], minutes: int | None = None, hint: str = '') 
 
 
 def no_session(s, alive, device=None, limit=None):
-    """why no session answers: never started, stopped by down, ended by --minutes, failed, its supervisor died, or not ready yet"""
+    """why no session answers: never started, stopped by down, ended by --minutes or after its app, failed, its supervisor died, or not ready yet"""
     if not s:
         return ('no app is running: nothing has been started on %s' % ('device %s' % device if device else 'this box'),
                 {'why': 'never-started', 'next': Step('app', 'list', hint='up starts one of these names')})
@@ -301,10 +301,20 @@ def no_session(s, alive, device=None, limit=None):
     if state == 'ended' and reason == 'down':
         return ('no app is running: %s was stopped (down)%s' % (app, when),
                 dict(extra, why='down', next=_up_again(s)))
+    spare = bool(s.get('standby')) and not s['standby'].get('claimed_at')   # the pool's, and no app of the caller's ran on it
+    if spare and (not alive or state in ('ended', 'failed')):
+        return 'no app is running: the spare phone that was kept here for the next up has ended', dict(
+            extra, why='standby', next=Step('app', 'list', hint='up starts one of these names'))
     if state == 'ended' and reason == 'app bound reached':
         return ('no app is running: the session of %s ended%s because its --minutes%s ran out'
                 % (app, when, ' (%d)' % mins if mins else ''),
                 dict(extra, why='minutes', next=_up_again(s, _longer(mins, limit), 'a longer session')))
+    if state == 'ended' and reason == 'app exited' and s.get('app_exit'):
+        import frostline_runs as FRU
+        exit_ = s['app_exit']
+        at = f" at {str(exit_['observed_at'])[11:19]} UTC" if FRU.seen_at(exit_) is not None else ''
+        return (f'no app is running: {app} ended{at}{FRU.exit_words(exit_)}; {FRU.put_away_text(s)}',
+                dict(extra, why='app-ended', app_exit=exit_, next=Step('autopsy', hint='it says why the app ended', ways=[_up_again(s)])))
     if state == 'failed':
         return ('no app is running: the launch of %s failed%s' % (app, ': ' + reason if reason else ''),
                 dict(extra, why='launch-failed', next=Step('autopsy', hint='it explains the failure from the run record; then start the app again', ways=[_up_again(s)])))
@@ -315,6 +325,9 @@ def no_session(s, alive, device=None, limit=None):
         return ('no app is running: the session of %s (state %s) lost its supervisor, so the launch crashed or was killed; '
                 'its run record is %s' % (app, state, s.get('run')),
                 dict(extra, why='supervisor-gone', next=_up_again(s, hint='the new start cleans up what is left of this one')))
+    if spare:
+        return 'no app is running: the phone here is a spare that the next up takes', dict(
+            extra, why='standby', next=Step('app', 'list', hint='up starts one of these names'))
     if state == 'relaunching' and s.get('relaunch_abandoned'):
         return 'the device relaunch was abandoned; nothing is finishing it', dict(
             extra, why='relaunch-abandoned', next=Step('relaunch', hint='or take the device down if you started it'))

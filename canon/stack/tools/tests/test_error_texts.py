@@ -47,6 +47,16 @@ class NoSession(unittest.TestCase):
         self.assertIn('nothing has been started', msg)
         self.assertEqual(x['why'], 'never-started')
         self.assertEqual(x['next'], 'frostline app list')
+        for pool, why in (({}, 'starting'), ({'pool': True}, 'standby'), ({'pool': True, 'claimed_at': 5.5}, 'starting')):   # a spare no `up` took is no start of an app
+            with self.subTest(pool):
+                msg, x = said(ERR.no_session({'state': 'launching', 'standby': pool}, True))
+                self.assertEqual((x['why'], msg.startswith('no app is running: ')), (why, why == 'standby'))
+        # and one that has ended is no session of the app it was started with
+        for state, reason, pool, why in (('ended', 'standby idle expiry', {'pool': True}, 'standby'), ('failed', 'the standby launch ended', {'pool': True}, 'standby'),
+                                         ('standby', None, {'pool': True}, 'standby'), ('ended', 'app bound reached', {'pool': True, 'claimed_at': 5.5}, 'minutes')):
+            with self.subTest(state=state, reason=reason):
+                msg, x = said(ERR.no_session({'state': state, 'reason': reason, 'standby': pool, 'app': {'display': 'Hello'}}, False))
+                self.assertEqual((x['why'], 'Hello' in msg), (why, why != 'standby'))
 
     def test_down(self):
         t = time.mktime(time.strptime('2026-11-17 21:05', '%Y-%m-%d %H:%M')) - time.timezone

@@ -81,7 +81,7 @@ func TestWaitForReadyRestsWhileTheAppIsStartedAgain(t *testing.T) {
 	c := through(&rig.h.Reads, false, &service.Request{Args: decoded(t, "wait", `{"cond":["ready"]}`), Output: wire.OutputJSON})
 	seen := rig.clock.Add(-time.Minute)
 	run := &waitRun{h: rig.h, c: c, cond: "ready", restartS: waitGraceS, endSeen: &seen}
-	if rep := run.probe(t.Context(), rig.clock); rep.done || rep.stop != nil || run.untilRestart() != waitSafety {
+	if rep := run.probe(t.Context()); rep.done || rep.stop != nil || run.untilRestart() != waitSafety {
 		t.Errorf("it looks again in %v: %+v", run.untilRestart(), rep)
 	}
 }

@@ -626,7 +626,7 @@ func sessionWords(why string) string {
 	case "down":
 		return "it was taken down (frostline down)"
 	case "app exited":
-		return "the app exited and took the session with it"
+		return "the app had ended, and nobody started it again"
 	}
 	return why
 }

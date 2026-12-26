@@ -17,6 +17,7 @@ type appProc struct {
 	file         string
 	endFile      string
 	pid          int64
+	endStamp     int64 // the stamp of the line of its end (stampOf), 0 when that has none
 	line         int
 	endLine      int
 	wordsLine    int
@@ -65,6 +66,9 @@ func (e *evidence) appEnded(p *appProc, end string, ws *waitStatus, file string,
 		return
 	}
 	p.end, p.endFile, p.endLine = end, file, line
+	if e.stamp != 0 {
+		p.endStamp = e.stamp
+	}
 	switch {
 	case end == "abort":
 		p.signal = "SIGABRT"
@@ -198,6 +202,7 @@ func (e *evidence) appAbort(st *scanState, pid int64, procHint, file string, lin
 // finishProcesses lets the native faults that name an app pid end their process.
 func (e *evidence) finishProcesses() {
 	e.dropUnlaunchedReceipts()
+	e.stamp = 0 // no line is read any more: an end keeps the stamp its receipt gave it
 	for _, nf := range e.nativeFaults {
 		if !nf.hasPID {
 			continue

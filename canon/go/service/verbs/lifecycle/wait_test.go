@@ -21,7 +21,9 @@ import (
 
 // waitRig is a wait on a fake clock: each sleep moves it, so a wait of minutes takes no time.
 type waitRig struct {
-	h     *Wait
+	h *Wait
+	// under answers whether an `up` is under way (service.Request.UpUnderWay); nil: a call the server did not make.
+	under func(device wire.DeviceID) bool
 	clock time.Time
 	asked []string
 }
@@ -61,6 +63,9 @@ func (r *waitRig) run(t *testing.T, args string) (service.Reply, map[string]any,
 		Caller: service.Caller{Principal: principal.Principal{}},
 		Args:   decoded(t, "wait", args),
 		Output: wire.OutputJSON,
+	}
+	if r.under != nil {
+		c.Device, c.UpUnderWay = "d2", r.under
 	}
 	var out, errOut statusOut
 	c.Stdout, c.Stderr = &out, &errOut
@@ -196,6 +201,74 @@ func TestTheFirstPictureIsATimeInTheRecord(t *testing.T) {
 	}
 	if o, _, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["ready"],"timeout":2}`); o.Code != 5 || !strings.Contains(text, "first_ui=True") {
 		t.Errorf("%+v %q", o, text)
+	}
+}
+
+// A device that was put away after its app had ended: the wait said "ended because its --minutes (240) ran out", which they had not.
+func TestWaitForReadySaysThatTheAppHadEnded(t *testing.T) {
+	t.Parallel()
+	r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "d2", "state": "ended", "reason": "app exited", "supervisor_pid": 7,
+		"t_up": 900.0, "ended": 1798182415.4, "app_seconds": 14400, "boot_id": "b", "app": map[string]any{"display": "Hello"},
+		"app_exit": map[string]any{"pid": 9, "observed_at": "2026-12-25T07:05:48Z", "exit_signal": "SIGTRAP"}}, nil, nil)
+	o, obj, text := r.run(t, `{"cond":["ready"],"timeout":60}`)
+	want := "no app is running: Hello ended at 07:05:48 UTC (SIGTRAP); nobody started it again, and its device was put away 67 s later"
+	if o.Code != 3 || obj["error"] != "no-session" || obj["why"] != "app-ended" || obj["message"] != want {
+		t.Fatalf("%+v %q", o, text)
+	}
+}
+
+// The pool's next phone under the name of a device that was taken down is nobody's start: the wait gave it its whole time.
+func TestWaitForReadyDoesNotWaitForASpareNobodyTook(t *testing.T) {
+	t.Parallel()
+	for _, cond := range []string{"ready", "first-ui"} {
+		for _, state := range []string{"launching", "standby"} {
+			r := newWaitRig(t, map[string]any{"id": "s2", "run": "/state/runs/s2", "device": "d2", "state": state, "supervisor_pid": 7, "t_up": 900.0, "boot_id": "b",
+				"first_ui": 901.0, "standby": map[string]any{"pool": true}}, nil, nil)
+			o, obj, text := r.run(t, `{"cond":["`+cond+`"],"timeout":60}`)
+			waited, _ := obj["waited_s"].(float64)
+			if o.Code != 3 || obj["error"] != "no-session" || obj["why"] != "standby" || waited < waitGraceS || waited > waitGraceS+1 {
+				t.Errorf("%s, %s: %+v %q", cond, state, o, text)
+			}
+		}
+	}
+}
+
+// `up BIGAPP &` and then the wait: the app is staged for longer than the grace, and until then the device has its last session, a spare or
+// nothing. The wait goes on for as long as that `up` is under way, and the grace begins when it is not.
+func TestWaitGoesOnWhileAnUpIsUnderWay(t *testing.T) {
+	t.Parallel()
+	const staged = 40.0
+	ready := map[string]any{"id": "s2", "run": "/state/runs/s2", "device": "d2", "state": "ready", "supervisor_pid": 7, "t_up": 1030.0, "boot_id": "b", "first_ui": 1035.0}
+	for name, before := range map[string]map[string]any{
+		"nothing yet":      nil,
+		"the last session": {"id": "s1", "run": "/state/runs/s1", "device": "d2", "state": "ended", "reason": "down", "supervisor_pid": 7, "boot_id": "b"},
+		"a spare":          {"id": "s1", "run": "/state/runs/s1", "device": "d2", "state": "standby", "supervisor_pid": 7, "boot_id": "b", "standby": map[string]any{"pool": true}},
+	} {
+		for _, comes := range []bool{true, false} { // the app comes up, or the `up` ends without one
+			r := newWaitRig(t, nil, nil, nil)
+			began := r.clock
+			after := func() float64 { return r.clock.Sub(began).Seconds() }
+			host, _ := r.h.StatusHost.(fakeHost) //nolint:errcheck // the rig's own
+			host.session = func(context.Context, string) (ports.StatusSession, error) {
+				switch {
+				case comes && after() >= staged:
+					return statusSession(t, ready), nil
+				case before == nil:
+					return ports.StatusSession{}, os.ErrNotExist
+				}
+				return statusSession(t, before), nil
+			}
+			r.h.StatusHost = host
+			r.under = func(device wire.DeviceID) bool { return device == "d2" && after() < staged }
+			o, obj, text := r.run(t, `{"cond":["ready"],"timeout":60}`)
+			waited, _ := obj["waited_s"].(float64)
+			if comes && (o.Err != nil || obj["ok"] != true || waited < staged || waited > staged+1) {
+				t.Errorf("%s, then its app: %+v %q", name, o, text)
+			}
+			if !comes && (o.Code != 3 || obj["error"] != "no-session" || waited < staged+waitGraceS-1 || waited > staged+waitGraceS+1) {
+				t.Errorf("%s, and no app: %+v %q", name, o, text)
+			}
+		}
 	}
 }
 

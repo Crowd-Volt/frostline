@@ -84,7 +84,9 @@ func deliberate() map[string]string {
 	// every line of its head and tail windows and the process lines of its middle; Python lost the line across the head's edge and
 	// read only the head of a log over 4 MiB
 	const long = "a long log's tail, the line across its head's edge and its middle's process lines are read"
-	const procs = "the logs launched the app more than once: processes lists how each launch ended (the verdict is the recorded one)"
+	const procs = "the logs launched the app more than once: processes lists how each launch ended"
+	// 12-25: a second crash that wrote nothing was told with the place of the first
+	const last = "the verdict is about the last of several deaths, and says so; Python told the first"
 	const reason = "the abort's reason is the app's own fatal line just before it"
 	// SEC-2592 S4-2: a NUL the app wrote first hid every launcher line after it, its crash receipt too
 	const nul = "a log the app writes into is read whatever its bytes; Python skipped one with a NUL in its first 512 bytes"
@@ -126,6 +128,9 @@ func deliberate() map[string]string {
 	for _, c := range []string{"rand-004", "rand-005", "rand-011", "rand-013", "rand-018", "rand-049", "rand-054", "rand-067", "rand-074",
 		"rand-086", "rand-122", "rand-127", "rand-144", "rand-145", "rand-151"} {
 		out[c] = procs
+	}
+	for _, c := range []string{"rand-074", "rand-086"} {
+		out[c] += "; " + last
 	}
 	for _, c := range []string{"rand-002", "rand-052", "rand-053", "rand-060", "rand-074", "rand-080", "rand-088", "rand-099", "rand-100", "rand-103",
 		"rand-112", "rand-137", "rand-138", "rand-144", "exit-stage-image-only", "real-displayhost-sigkill-ish", "real-lab3-xpc-trap",

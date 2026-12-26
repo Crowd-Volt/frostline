@@ -692,6 +692,71 @@ def dead_app_pid(s):
     return pid if state in (['Z'], ['X']) and (walled(s) or below_session(s, pid)) else None
 
 
+APP_EXITED = 'app exited'
+BOUND_REACHED = 'app bound reached'
+ENDED_EARLY = 'the launch ended before its --minutes ran out, and nothing recorded why (run show has what is known)'
+BOUND_SLACK_S = 60   # the runner starts nothing again in its last seconds: a launch that ends this close to its bound ran out
+RELAUNCH_LEFT = 'a relaunch brought no app up, and nobody ran another'
+SERVER_DIED = "the device's darlingserver died, and its app with it: run show says how"
+GRACE_S = 180   # an app that ended is waited for 60 s (runtime/app-runner/run.py), then the launch is taken down
+
+
+def started_again(s: dict, exit_: dict) -> bool:
+    """whether an app was started in session S after the end that EXIT_ (its app_exit) tells of. A relaunch of an app that had ended by itself
+    names no process it came from (from_pid is null, for none was there any more): then the times say it."""
+    pid, relaunches = exit_.get('pid'), s.get('relaunches') or []
+    last = relaunches[-1] if relaunches and relaunches[-1].get('pid') != pid else {}
+    if last and any(r.get('from_pid') == pid for r in relaunches):
+        return True
+    seen, left = seen_at(exit_), s.get('relaunch_abandoned') or {}
+    return seen is not None and max(last.get('t0') or 0, left.get('t0') or 0) > seen
+
+
+def end_reason(s: dict, now: float) -> str:
+    """why a session is over whose launch ended by itself, when nothing has said it yet: its app had ended and nobody started it
+    again, or its --minutes ran out. The receipt of the app's pid can be gone by now (the launch took its frames away), so the
+    record of the exit decides, unless a relaunch came after it."""
+    exit_ = s.get('app_exit') or {}
+    pid = exit_.get('pid')
+    bound = s.get('bound_end') or (s['t_up'] + s['app_seconds'] if s.get('t_up') and s.get('app_seconds') else None)
+    early = bound is not None and now < bound - BOUND_SLACK_S
+    if early and server_death(s.get('app_run')):   # it takes the app with it: that is no end of the app's own
+        return SERVER_DIED
+    if pid and not started_again(s, exit_):
+        seen = seen_at(exit_)
+        # at the bound a record alone is no proof: the runner itself starts an app that died at its start once more
+        if early or dead_app_pid(s) == pid or seen is not None and now - seen < GRACE_S:
+            return APP_EXITED
+    if not early:
+        return BOUND_REACHED
+    return RELAUNCH_LEFT if s.get('relaunch_abandoned') else ENDED_EARLY
+
+
+def seen_at(exit_: dict) -> float | None:
+    """when the supervisor saw the app of EXIT_ (app_exit) gone, in seconds since 1970"""
+    import calendar  # here: it brings datetime, and a tap starts without either (tests/test_cli_dispatch_budget.py)
+
+    try:
+        return float(calendar.timegm(time.strptime(exit_['observed_at'], '%Y-%m-%dT%H:%M:%SZ')))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def put_away_s(s: dict) -> int | None:
+    """how many seconds after its app ended the session was over, or None when the record does not say"""
+    seen = seen_at(s.get('app_exit') or {})
+    ended = s.get('ended')
+    if seen is None or isinstance(ended, bool) or not isinstance(ended, (int, float)) or ended < seen:
+        return None
+    return round(ended - seen)
+
+
+def put_away_text(s: dict) -> str:
+    """what became of a session after its app had ended: nobody started it again"""
+    after = put_away_s(s)
+    return 'nobody started it again, and its device was put away' + ('' if after is None else f' {after} s later')
+
+
 def pid_reaped(pid: int, s: dict | None = None) -> bool:
     """whether PID, as session S's device calls it, is gone from the kernel: reaped by its parent (a zombie still has /proc/PID)"""
     if s and walled(s):
@@ -813,32 +878,37 @@ def app_gone(s, alive=None, scrub=None):
     if death:
         return {'why': 'server-died', 'what': server_death_line(death),
                 'next': ERR.Step('run', 'show', hint='what died and its last lines. Then take the device down if you started it, and start the app again')}
-    if s.get('state') == 'ended' and s.get('reason') == 'app exited' and s.get('app_exit'):
-        exit_ = s['app_exit']
-        pid = exit_['pid']
-    elif s.get('state') == 'ready' and alive is not False and (pid := dead_app_pid(s)) is not None:
+    if s.get('state') == 'ended' and s.get('reason') == APP_EXITED and s.get('app_exit'):
+        gone = app_ended(s['app_exit']['pid'], s['app_exit'])
+        return dict(gone, what=f"{gone['what']}; {put_away_text(s)}") if put_away_s(s) is not None else gone
+    if s.get('state') == 'ready' and alive is not False and (pid := dead_app_pid(s)) is not None:
         exit_ = app_exit(s, pid, scrub)
     else:
         return None
     return app_ended(pid, exit_)
 
 
-def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') -> dict:
-    """how app process PID ended, from its evidence EXIT_ (app_exit): {why, what, next, pid, app_exit}. One wording for status, run show,
-    doctor and a relaunch whose app ended at its start (WHEN)."""
+def exit_words(exit_: dict) -> str:
+    """how an app ended, from its evidence EXIT_ (app_exit), as it stands behind "exited" or "ended": ' (SIGTRAP)', then why when known"""
     how = exit_.get('exit_signal')
     if 'exit_status' in exit_:
         how = 'exit status %d' % exit_['exit_status']
     elif how and exit_.get('fault_at'):
         how = f"{how} {exit_['fault_at']}"
     detail = ' (%s)' % how if how else ''
-    aborted = ': ' + aborted_text(exit_['abort_reason']) if exit_.get('abort_reason') else ''
+    reason = exit_.get('abort_reason')
     if exit_.get('killed_by') == 'render-watchdog':   # SEC-2571 N2: the watchdog's line is in the app's log too; keep its abort
-        also = '; ' + aborted_text(exit_['abort_reason'], also=True) if aborted else ''
-        return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_,
-                'what': f"the app (pid {pid}) exited {when}{detail}: {watchdog_text(exit_['watchdog'])}{also}",
-                'next': WATCHDOG_NEXT}
-    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited %s%s%s' % (pid, when, detail, aborted),
+        return f"{detail}: {watchdog_text(exit_['watchdog'])}{'; ' + aborted_text(reason, also=True) if reason else ''}"
+    return detail + (': ' + aborted_text(reason) if reason else '')
+
+
+def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') -> dict:
+    """how app process PID ended, from its evidence EXIT_ (app_exit): {why, what, next, pid, app_exit}. One wording for status, run show,
+    doctor and a relaunch whose app ended at its start (WHEN)."""
+    what = f'the app (pid {pid}) exited {when}{exit_words(exit_)}'
+    if exit_.get('killed_by') == 'render-watchdog':
+        return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_, 'what': what, 'next': WATCHDOG_NEXT}
+    return {'why': 'app-exited', 'pid': pid, 'what': what,
             'app_exit': exit_,
             'next': ERR.app_exited_next()}
 
@@ -923,6 +993,8 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
             out['app_exit'] = gone['app_exit']
             out['times']['remaining_s'] = None
             out['next'] = gone['next']
+    elif state == 'ended' and not death and (gone := app_gone(s, alive, scrub)):   # its device was put away after it: how it ended, and when it was put away
+        out['end'] = {**(out['end'] or {}), 'cause': gone['what'], 'why': gone['why'], 'session_up': False}
     if any(e['hit'] for e in limits):
         out['next'] = ERR.Step('logs', '--run', run_dir.name, '--native', '--grep', 'frostline-limit-hit', hint=LIMIT_HINT, ways=[out['next']])
     if death:

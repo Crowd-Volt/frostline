@@ -389,6 +389,18 @@ func (s *Server) stopAgents(device string) {
 	}
 }
 
+// upUnderWay says whether one of the calls being answered now is an `up` for device, one that waits in line for the machine too.
+func (s *Server) upUnderWay(device wire.DeviceID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.inflight {
+		if r.call.Verb == "up" && r.call.Device == device {
+			return true
+		}
+	}
+	return false
+}
+
 // tookOver is the answer of an agent's input a take stopped. One that had finished anyway keeps its own answer.
 func tookOver(out Reply) Reply { //nolint:gocritic // a reply is a value
 	if out.Err == nil && out.Code == 0 {

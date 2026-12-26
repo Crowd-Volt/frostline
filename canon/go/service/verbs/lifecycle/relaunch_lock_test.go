@@ -189,7 +189,8 @@ func TestASecondRelaunchFailsBeforeItsDeadlineNamingTheFirst(t *testing.T) {
 	}
 	message, _ := answer["message"].(string)
 	if answer["error"] != "timeout" || !strings.HasPrefix(message, "the relaunch of d1 is held by relaunch call FIRST (for ") ||
-		!strings.HasSuffix(message, "; nothing was stopped or started") || len(box.steps) != 0 {
+		!strings.HasSuffix(message, "; nothing was stopped or started") || len(box.steps) != 0 ||
+		answer["next"] != "frostline --device d1 status" {
 		t.Fatalf("%v, steps %v", answer, box.steps)
 	}
 }

@@ -6266,6 +6266,14 @@ def _record_dead_app(s, update, known_pid=None):
     return pid
 
 
+def _as_recorded(s: dict) -> dict:
+    """session S as its record stands: a supervisor's own copy is from its last write, and a relaunch writes into the record alone"""
+    with contextlib.suppress(SS.SessionStoreError):
+        if (cur := read_session_raw() or {}).get('id') == s.get('id'):
+            return {**s, **cur}
+    return s
+
+
 def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', require_clean=False, wait_timeout=240):
     """The supervisor's end of life after its loop (run.sh exited, or the stop path ran): wait for run.sh, end whatever the
     launch left, record state=ended."""
@@ -6284,9 +6292,7 @@ def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', requir
     if not s.get('reason') and not stop_file.exists():   # REV-SEC-2513 F4: run.sh may exit before the loop saw the unit's memory kill
         FRU.unit_oom(s, update)
     update(state=terminal_state, ended=time.time(), runsh_exit=proc.poll(), leftover=left, reaped=reaped, frame_logs=_frame_logs_finish(),
-           reason=s.get('reason') or ('down' if stop_file.exists() else
-                                      'app exited' if s.get('app_exit') and FRU.dead_app_pid(s) == s['app_exit']['pid']
-                                      else 'app bound reached'))
+           reason=s.get('reason') or ('down' if stop_file.exists() else FRU.end_reason(_as_recorded(s), time.time())))
     try:
         stop_file.unlink()
     except OSError:
@@ -7993,7 +7999,7 @@ def _launch_time_scale(s: "LegacySession") -> "tuple[int, int | None] | None":
 
 
 SESSION_END_WORDS = {'app bound reached': 'its --minutes limit ran out', 'bound': 'its --minutes limit ran out',
-                     'down': 'it was taken down (frostline down)', 'app exited': 'the app exited and took the session with it'}
+                     'down': 'it was taken down (frostline down)', 'app exited': 'the app had ended, and nobody started it again'}
 
 
 def record_frame_mb(s, a, frames_dir):

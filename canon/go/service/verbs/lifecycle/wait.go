@@ -24,7 +24,7 @@ import (
 )
 
 // The words and the clock of `wait` (frostline_wait.py): a poll every quarter second, every second after forty polls, and the
-// seconds a `wait` beside an `up` gives the launch to publish its session.
+// seconds a `wait` gives an `up` that comes after it, or beside it, to publish its session (r.unstarted).
 // maxWaitS bounds --timeout: a day is longer than any wait means and keeps the poll interval arithmetic in range.
 const maxWaitS = 86400.0
 
@@ -295,10 +295,12 @@ type waitRun struct {
 	progr   progress
 	started time.Time
 	began   time.Time // the first look, on the wait's own clock
-	quiet   quietHold
-	arg     string
-	cond    string
-	device  string
+	// unstarted is since when nobody starts anything on the device, as far as this wait has seen.
+	unstarted time.Time
+	quiet     quietHold
+	arg       string
+	cond      string
+	device    string
 	// readFail is when the device runtime's reads began to fail in a row; nil while the last one answered.
 	readFail *time.Time
 	// endSeen is when this wait first saw that the device's app has ended (appGone); nil while it runs.
@@ -362,7 +364,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 	}
 	run.device = h.deviceOf(c)
 	loopStart := h.clock()
-	run.began = loopStart
+	run.began, run.unstarted = loopStart, loopStart
 	polls := 0
 	var seen seenRow
 	for {
@@ -372,7 +374,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 			changed = h.Changed(storeKey(run.device))
 		}
 		run.pids, run.serving = run.pids[:0], nil
-		rep := run.probe(ctx, loopStart)
+		rep := run.probe(ctx)
 		if rep.refusal != nil {
 			return h.refuseLaunch(c, "wait", started, rep.refusal), nil //nolint:nilerr // the refusal is the answer
 		}
@@ -514,7 +516,7 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, error) {
 }
 
 // probe is one look at the condition (conditions.wait's probe).
-func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
+func (r *waitRun) probe(ctx context.Context) *waitReport {
 	h := r.h
 	rep := &waitReport{}
 	switch r.cond {
@@ -563,12 +565,18 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	if !stands {
 		r.endSeen = nil // somebody starts it again or it is down: the next look is the record's to ask for, not the restart's time
 	}
-	if s == nil || terminal(s.state) || !s.alive { // first-ui / ready on a device with nothing starting
+	if s == nil || terminal(s.state) || !s.alive || unclaimedStandby(s.doc, s.alive) { // first-ui / ready on a device with nothing starting
 		last := "none"
 		if s != nil && s.state != "" {
 			last = s.state
 		}
-		if h.clock().Sub(loopStart).Seconds() < waitGraceS { // `up &` then `wait` saw the previous, ended session
+		// `up &` and then `wait` sees the last session, or a spare, for as long as the `up` stages its app or waits in line
+		if r.c != nil && r.c.UpUnderWay != nil && r.c.UpUnderWay(r.c.Device) {
+			r.unstarted = h.clock()
+			rep.seen.set("state", "an up is under way, no live session yet (last: "+last+")")
+			return rep
+		}
+		if h.clock().Sub(r.unstarted).Seconds() < waitGraceS { // it may be about to ask, or has just ended
 			rep.seen.set("state", "no live session yet (last: "+last+")")
 			return rep
 		}
@@ -1019,7 +1027,7 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 	why, _ := stop.extra["why"].(string)
 	class := "error"
 	switch why {
-	case "never-started", "down", "minutes", "launch-failed", "ended", "supervisor-gone", "relaunch-abandoned":
+	case "never-started", "down", "minutes", "app-ended", "launch-failed", "ended", "standby", "supervisor-gone", "relaunch-abandoned":
 		class = "no-session"
 	case "app-exited", "no-ui", "kit":
 		class = "launch-failed" // as `up` answers it

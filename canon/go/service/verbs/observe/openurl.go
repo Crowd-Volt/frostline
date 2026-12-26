@@ -67,6 +67,9 @@ func (v *Verbs) openedURL(ctx context.Context, c *service.Request, r *run, verb 
 	}
 	device, err := v.URL(ctx, model.DeviceID(c.Device))
 	if err != nil || device == nil {
+		if f := v.noneOpen(ctx, c, err); f != nil {
+			return nil, r.failed(f), false
+		}
 		return nil, r.failed(readFailure(err)), false
 	}
 	r.scale = device.TimeScale()

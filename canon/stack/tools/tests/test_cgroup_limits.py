@@ -517,7 +517,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         env: dict[str, Any] = {
             'contextlib': __import__('contextlib'), 'subprocess': subprocess, 'time': time, 'reap_leftovers': lambda s: ([], []),
             'release_dead_mounts': lambda s: None, '_forward_dir': lambda: None, '_frame_logs_finish': lambda: None,
-            'own_app_run': lambda s: None, 'auto_gc': lambda: None, 'R': None}
+            'own_app_run': lambda s: None, 'auto_gc': lambda: None, 'R': None, '_as_recorded': lambda s: s}
         proc = mock.Mock()
         proc.poll.return_value = 0
         with mock.patch.dict(sys.modules, {'frostline_runs': FRU, 'frostline_forward': types.SimpleNamespace(listing=lambda d: None)}):
