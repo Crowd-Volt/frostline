@@ -1604,7 +1604,11 @@ caches = float((d.get("shared_caches") or {}).get("gb") or 0)
 records = float(d.get("would_free_gb") or 0) - caches
 rows = [(records, "%d records of ended sessions" % int(d.get("count") or 0)), (caches, "old shared caches")]
 rows = [r for r in sorted(rows, reverse=True) if r[0] >= 0.05]
-if not rows:
+if d.get("ok") is False:   # no list is no empty list. The account wrote the answer, so none of its words are repeated here
+    pins = d.get("unreadable") == "gc-pins.json"
+    print("What of Frostline can go could not be listed" + (": %s/gc-pins.json, which names the runs to keep, cannot be read." % sys.argv[4] if pins else "."))
+    print("frostline gc --dry-run (it says why), then this update again")
+elif not rows:
     print("Frostline has nothing there that can go without a loss: the rest of the disk is yours.")
     print("free %.1f GB on the disk that holds %s, then this update again" % (need - free, sys.argv[4]))
 else:

@@ -2704,6 +2704,8 @@ def _way_out(free_gb: float, need: float) -> tuple[str, str]:
     import frostline_gc as GC
     try:
         return GC.way_out(INSTALLED, free_gb, need, RUNS, GC.launch_roots(R), GC.held_records(stored_sessions()), GC.pins(R))
+    except GC.PinsUnreadable as e:
+        return f'{e}.', e.next
     except Exception:   # noqa: BLE001 - the refusal itself never fails
         return 'Launches need free space for their working copy.', NEXT_BY_KIND['disk']
 
