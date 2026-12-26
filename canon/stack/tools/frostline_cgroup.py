@@ -195,6 +195,37 @@ def read_self(proc_cgroup='/proc/self/cgroup', cgroup_root=None, mountinfo_path=
     return None
 
 
+def cpus_allowed(proc_cgroup: str = '/proc/self/cgroup', mountinfo_path: str = '/proc/self/mountinfo') -> tuple[float, int]:
+    """(how many CPUs this process may use, how many it may run on). They differ under a CPU limit: a container that was given two of
+    32 CPUs by `cpu.max` still runs on all 32, and /proc and nproc show them. The least limit of its own group and of every group
+    above it counts. Go: adapters/hostfacts/load_linux.go mayUse."""
+    try:
+        runs_on = len(os.sched_getaffinity(0))
+    except OSError:
+        runs_on = os.cpu_count() or 1
+    may = float(runs_on)
+    try:
+        with open(proc_cgroup) as stream:
+            rel = next((x[3:].strip() for x in stream if x.startswith('0::')), '/')
+    except (OSError, ValueError):
+        rel = '/'
+    if '..' in rel.split('/'):   # a group outside what this namespace shows
+        rel = '/'
+    mounts = cgroup2_mounts(mountinfo_path)
+    for top in _candidate_unit_dirs(rel.rstrip('/') or '/', mounts) or [mounts[0][1]]:
+        here, last = Path(top), {Path(point) for _, point in mounts}
+        while True:
+            try:
+                quota, period = (here / 'cpu.max').read_text().split()
+                may = min(may, float(quota) / float(period)) if quota != 'max' and float(quota) > 0 else may
+            except (OSError, ValueError, ZeroDivisionError):   # the top group has none
+                pass
+            if here in last or here == here.parent:
+                break
+            here = here.parent
+    return may, runs_on
+
+
 def _clean_token(value):
     text = str(value or '').strip()
     return text if _TOKEN_RE.fullmatch(text) else None

@@ -148,7 +148,7 @@ static int install(const char *mode) {
     put(image, &fl_anchor_cvvb_branch[0]); put(image, &fl_anchor_cvvb_case[0]); put(image, &fl_anchor_cvcs_case[0]);
     uint16_t *t = (uint16_t *)(image + 0x2c1226);
     memcpy(t, real_cases, sizeof real_cases);
-    if (!strcmp(mode, "downsampled")) { t[27] = t[28] = 0; }   /* cvmin_cases_install ran first */
+    if (!strcmp(mode, "downsampled")) { t[26] = t[27] = t[28] = t[43] = 0; }   /* cvmin_cases_install ran first */
     if (!strcmp(mode, "word")) image[fl_anchor_cvvb_case[0].offset + 9] ^= 1;
     if (!strcmp(mode, "branch")) image[fl_anchor_cvvb_branch[0].offset + 16] ^= 1;
     if (!strcmp(mode, "uuid")) image[40] ^= 1;

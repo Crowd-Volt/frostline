@@ -7,6 +7,7 @@ spans that are not minified to the genuine function, tap only through clamped sa
 swap the table only when every pinned entry matches.
 """
 from pathlib import Path
+import os
 import platform
 import re
 import shutil
@@ -126,7 +127,7 @@ static int install(const char *mode, const char *build) {
 }
 
 /* cases MODE: a fake QuartzCore image holding 23F77's scanline adrp/add (+0x1066a8) and the case table it addresses
- * (+0x2c1226); prints rc, cases 1 / 28 / 29 after the install, and whether every other case is unchanged */
+ * (+0x2c1226); prints rc, cases 1 / 27 / 28 / 29 / 44 after the install, and whether every other case is unchanged */
 static const uint16_t real_cases[59] = {0x0000,0x039b,0x03e2,0x0449,0x041b,0x0310,0x03e9,0x02d6,0x0340,0x0278,0x0404,0x02e4,0x001e,0x001e,0x02fd,0x04be,0x03c8,0x001e,0x001e,0x001e,0x04d6,0x001e,0x001e,0x001e,0x036d,0x0299,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x001e,0x047b,0x03d8,0x03fa,0x01d4,0x0485,0x018a,0x001e,0x0236};
 static int cases(const char *mode) {
     size_t len = 0x2c2000;
@@ -138,11 +139,14 @@ static int cases(const char *mode) {
     uint16_t *t = (uint16_t *)(image + 0x2c1226);
     memcpy(t, real_cases, sizeof real_cases);
     if (!strcmp(mode, "word")) image[fl_anchor_cvmin_cases[0].offset + 4] ^= 1;
+    if (!strcmp(mode, "drawn27")) t[26] = 0x047b;   /* 27 has a case of its own: not the pinned table */
     if (!strcmp(mode, "table")) t[40] += 1;   /* a no-draw function that now draws: the table is not the pinned one */
+    if (!strcmp(mode, "bent")) t[43] = 0;   /* 44 already runs the texture's case */
+    if (!strcmp(mode, "bent-other")) t[43] = 0x047b;   /* 44 has a case of its own */
     uint16_t was[59]; memcpy(was, t, sizeof was);
     int rc = cvmin_cases_install(image), same = 1;
-    for (int i = 0; i < 59; i++) if (i != 27 && i != 28 && t[i] != was[i]) same = 0;
-    printf("%d %u %u %u %d\n", rc, t[0], t[27], t[28], same);
+    for (int i = 0; i < 59; i++) if ((i < 26 || i > 28) && i != 43 && t[i] != was[i]) same = 0;
+    printf("%d %u %u %u %u %u %d\n", rc, t[0], t[26], t[27], t[28], t[43], same);
     return 0;
 }
 
@@ -292,19 +296,49 @@ class SwMinifyTest(unittest.TestCase):
         self.assertEqual(builds, re.findall(r'\{"(ios-[^"]+)"', samplers))
         self.assertGreater(len(builds), 1)
 
+    def cases(self, mode, **env):
+        """[rc, cases 1 / 27 / 28 / 29 / 44, whether every other case is unchanged], and what the install said"""
+        clean = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_SW_BENT'}
+        run = subprocess.run([str(self.exe), 'cases', mode], env={**clean, **env}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return [int(v) for v in run.stdout.split()], run.stderr
+
     def test_downsample_functions_take_the_texture_case(self):
-        """glass 12-16 (MEASURED, gdb): the backdrop capture draws with functions 28/29 below scale 0.5; scanline's case table
-        sent both to its no-draw case, so a 1/16 luma capture stayed all zero. They take function 1's case, only when the
-        pinned adrp/add and the table's no-draw cases are what 23F77 holds."""
-        def cases(mode):
-            run = subprocess.run([str(self.exe), 'cases', mode], capture_output=True, text=True, timeout=60)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            return [int(v) for v in run.stdout.split()]
-        self.assertEqual(cases('match'), [0, 0, 0, 0, 1])
-        for mode in ('word', 'table'):
-            rc, one, c28, c29, same = cases(mode)
+        """MEASURED: the backdrop capture draws with function 27 below scale 0.5 and with 29 below 0.25; scanline's case table sent
+        both to its no-draw case, so a 1/16 luma capture stayed all zero and a backdrop at 0.35 showed nothing. They and 28 take
+        function 1's case, only when the pinned adrp/add and the table's no-draw cases are what 23F77 holds."""
+        (rc, one, c27, c28, c29, _, same), _ = self.cases('match')
+        self.assertEqual((rc, one, c27, c28, c29, same), (0, 0, 0, 0, 0, 1))
+        for mode in ('word', 'table', 'drawn27'):
+            (rc, *after), _ = self.cases(mode)
             self.assertNotEqual(rc, 0, mode)
-            self.assertEqual((one, c28, c29, same), (0, 0x1e, 0x1e, 1), mode)
+            self.assertEqual(after, [0, 0x47b if mode == 'drawn27' else 0x1e, 0x1e, 0x1e, 0x1e, 1], mode)
+
+    def test_bent_content_takes_the_texture_case(self):
+        """a glass tab bar's chosen icon is drawn with function 44 (displacementMap) while the drop moves; scanline's case table
+        sent it to the no-draw case, so the drop was empty. It takes function 1's case, straight."""
+        (rc, *after), said = self.cases('match')
+        self.assertEqual((rc, after), (0, [0, 0, 0, 0, 0, 1]))
+        self.assertIn('MEASURED frostline-sw-bent installed', said)
+
+    def test_bent_content_is_left_alone_when_44_is_not_the_no_draw_case(self):
+        (rc, *after), said = self.cases('bent')   # written by someone else: 27 to 29 still go in, 44 is not touched
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(after, [0, 0, 0, 0, 0, 1])
+        self.assertIn('frostline-sw-bent refused', said)
+        self.assertNotIn('frostline-sw-bent installed', said)
+        (rc, *after), said = self.cases('bent-other')   # a table that is not the pinned one: nothing is written
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(after, [0, 0x1e, 0x1e, 0x1e, 0x047b, 1])
+        self.assertNotIn('installed', said)
+
+    def test_the_switch_leaves_bent_content_as_it_was(self):
+        (rc, *after), said = self.cases('match', FROSTLINE_SW_BENT='0')
+        self.assertEqual((rc, after), (0, [0, 0, 0, 0, 0x1e, 1]))   # 27 to 29 are not its business
+        self.assertIn('frostline-sw-bent off', said)
+        self.assertNotIn('frostline-sw-bent installed', said)
+        (rc, *after), _ = self.cases('match', FROSTLINE_SW_BENT='1')   # only 0 turns it off
+        self.assertEqual((rc, after), (0, [0, 0, 0, 0, 0, 1]))
 
 
 @unittest.skipUnless(platform.system() == 'Linux' and CC, 'requires Linux and a C compiler')

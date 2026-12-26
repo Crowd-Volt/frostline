@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preview'))
 import cover as C    # noqa: E402
@@ -29,11 +30,11 @@ WELCOME = [CLOCK, WIFI, row('Your app, almost ready for launch!', 377), row("Let
 FEED = [CLOCK, row('Feed', 120), row('Updated 5 min ago', 200), row('Posted Dec 3, 2026 at 10:41 AM', 260)]
 
 
-def bundle(root: Path, states: dict, declared=None, broke=None, rev='r') -> Path:
+def bundle(root: Path, states: dict, declared=None, broke=None, rev='r', size=(402, 874)) -> Path:
     (root / 'cp').mkdir(parents=True)
     cps = []
     for i, (cid, rows) in enumerate(states.items()):
-        (root / 'cp' / (cid + '.tree.json')).write_text(json.dumps({'w': 402, 'h': 874, 'rows': rows}))
+        (root / 'cp' / (cid + '.tree.json')).write_text(json.dumps({'w': size[0], 'h': size[1], 'rows': rows}))
         (root / 'cp' / (cid + '.jpg')).write_bytes(PNG)
         cps.append({'id': cid, 'label': cid.capitalize(), 'step': str(i + 1), 'tree': 'cp/%s.tree.json' % cid,
                     'view': 'cp/%s.jpg' % cid})
@@ -197,6 +198,14 @@ class Diff(unittest.TestCase):
         self.assertIn('\\<img', md)   # a backslash-escaped < is shown, never parsed as a tag
         self.assertIn('@&#8203;someone', md)
 
+    def test_the_markdown_follows_the_actions_one_rule(self):
+        import subprocess
+        rule = Path(__file__).resolve().parents[2] / 'canon/ci/action/md.sh'
+        for typed in ('Order #1', 'GH-1 gh-x', 'from $5 to $6', '$$x$$', '\\$x$ \\#2', '@a <b> [x](y) | `c`', 'a\tb'):
+            with self.subTest(typed):
+                said = subprocess.run(['bash', '-c', '. "$1"; md_text "$2"', 'md', str(rule), typed], text=True, capture_output=True, check=True).stdout
+                self.assertEqual(D.md(typed), said)
+
     def test_a_crawled_map_is_a_state_set_too(self):
         # the seam: a map folder of nodes keyed by tree hash and edges of recorded inputs, against a flow bundle
         m = self.root / 'map'
@@ -215,6 +224,38 @@ class Diff(unittest.TestCase):
         self.assertEqual(mapped.states[1].into, ['tap Tap to log in!'])
         d = self.run_diff(bundle(self.root / 'b', {'login': LOGIN, 'welcome': WELCOME}), m)
         self.assertEqual(sorted(s['class'] for s in d['states']), ['changed', 'unchanged'])
+
+    def test_the_status_bar_is_as_high_as_the_screens_own(self):
+        for size, bar in (((402, 874), 59), ((669, 951), 59), ((874, 402), 0), ((951, 669), 0), ((820, 1180), 29), ((1180, 820), 29),
+                          ((744, 1133), 29), ((1133, 744), 29), ((1032, 1376), 29), ((None, 874), 59), ((0, 874), 59), (('402', 874), 59)):
+            with self.subTest(size):
+                self.assertEqual(S.status_bar({'w': size[0], 'h': size[1]}), bar)
+        self.assertEqual(S.status_bar(None), 59)
+
+    def test_a_change_in_an_ipads_navigation_bar_is_a_change(self):
+        """An iPad's navigation bar begins at 24 pt. Read with a phone's 59 pt its title and buttons were taken for the status bar."""
+        clock = [{'role': 'text', 'label': '12:36 PM', 'c': [42.5, 11.8]}, {'role': 'text', 'label': '3 of 3 Wi-Fi bars', 'c': [760.0, 11.8]}]
+        later = [{**clock[0], 'label': '12:51 PM'}, {**clock[1], 'label': '2 of 3 Wi-Fi bars'}]
+        for i, size in enumerate(((820, 1180), (1180, 820))):
+            with self.subTest(size):
+                was = bundle(self.root / f'a{i}', {'home': [*clock, row('Home', 42), row('Text', 300)]}, size=size)
+                now = bundle(self.root / f'b{i}', {'home': [*later, row('House', 42), row('Text', 300)]}, size=size)
+                d = self.run_diff(was, now)
+                self.assertEqual([s['class'] for s in d['states']], ['changed'])
+                self.assertEqual(d['states'][0]['text'], {'added': ['House'], 'removed': ['Home']})
+                self.assertEqual(d['normalise']['status_bar_pt'], 29)
+                same = bundle(self.root / f'c{i}', {'home': [*later, row('Home', 42), row('Text', 300)]}, size=size)
+                self.assertEqual([s['class'] for s in self.run_diff(was, same)['states']], ['unchanged'])   # its own clock is no change
+                old = bundle(self.root / f'd{i}', {'home': [*clock, row('5 min ago', 42), row('Text', 300)]}, size=size)
+                new = bundle(self.root / f'e{i}', {'home': [*later, row('9 min ago', 42), row('Text', 300)]}, size=size)
+                self.assertEqual([t['after'] for t in self.run_diff(old, new)['states'][0]['not_counted']['texts']], ['9 min ago'])
+
+    def test_the_first_row_of_a_phone_on_its_side_is_the_apps(self):
+        was = bundle(self.root / 'a', {'home': [row('Home', 22), row('Text', 300)]}, size=(874, 402))
+        now = bundle(self.root / 'b', {'home': [row('House', 22), row('Text', 300)]}, size=(874, 402))
+        self.assertEqual([s['class'] for s in self.run_diff(was, now)['states']], ['changed'])
+        up = bundle(self.root / 'c', {'home': [row('Home', 22), row('Text', 300)]})
+        self.assertEqual(self.run_diff(up, now)['normalise']['status_bar_pt'], [0, 59])
 
     def test_bad_input_exits_2(self):
         self.assertEqual(D.main(['--base', str(self.root), '--head', str(self.root), '--out', str(self.root / 'o')]), 2)
@@ -315,6 +356,20 @@ class Cover(unittest.TestCase):
         self.assertNotIn('under', sheet)
         whole = self.compare(self.side('wb', HOME), self.side('wh', self.moved))   # the same trees, the sheet over all of it
         self.assertEqual(whole[0]['compose'], 'unchanged')
+
+    def test_a_strip_in_sight_right_under_the_screens_own_status_bar_counts(self) -> None:
+        under = draw([row('The title of the screen below', 42), *HOME[1:]])
+        top = under[:56] + draw(SHEET)[56:]   # the sheet leaves the lower screen's first row in sight
+        self.assertEqual(C.look(under, top, S.PAD_STATUS_BAR_PT), 'shows')
+        self.assertEqual(C.look(under, top, S.STATUS_BAR_PT), 'covered')   # on a phone that strip is the status bar's
+
+    def test_each_pair_of_pictures_is_read_below_that_screens_own_status_bar(self) -> None:
+        def state(order: int, bar: int) -> S.State:
+            rows = S.norm_rows([row('Home', 200)])
+            return S.State(key=str(order), name=str(order), label=str(order), order=order, rows=rows, bar=bar)
+        with mock.patch.object(C, 'look', return_value=None) as look:
+            C.under(state(1, S.PAD_STATUS_BAR_PT), state(1, 0), [(state(0, S.PAD_STATUS_BAR_PT), state(0, 0))])
+        self.assertEqual([c.args[2] for c in look.call_args_list], [S.PAD_STATUS_BAR_PT, 0])
 
     def test_a_sheet_that_turned_see_through_shows_up_with_equal_trees(self):
         got, sheet = self.compare(self.side('b', HOME), self.side('h', HOME, lambda under, top: mix(under, top, 0.05)))
