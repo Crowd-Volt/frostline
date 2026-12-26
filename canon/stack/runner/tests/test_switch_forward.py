@@ -62,7 +62,8 @@ class RunnerSwitches(unittest.TestCase):
 # lab 3 v176: every rollback switch reaches every consumer.
 # The images a consumer name stands for, as the sources run.py compiles into them (the step names are checked below).
 PIECES = tuple('linux-ui-observer/%s.m' % x for x in   # test_app_code_pieces.py: where each is linked
-               ('log_objects', 'runloop_fairness', 'symbol_names', 'gradient_space', 'rb_shadow_guard'))
+               ('log_objects', 'runloop_fairness', 'symbol_names', 'gradient_space', 'rb_shadow_guard',
+                'ci_context', 'gl_texture_limit', 'gl_clip_edge'))
 CONSUMER_SOURCES = {
     'DisplayHost': ('arm-iohid-transport/iohid_touch_injector.m', 'arm-frontboard-provider/host_scene.m',
                     'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-genuine-ca/sw_minify.h',
@@ -219,10 +220,10 @@ class RollbackSwitches(unittest.TestCase):
         rows = {name: set(consumers) for name, _, consumers in self.table}
         without = set()
         for piece in lists['APP_CODE_PIECES'] | lists['APP_SCREEN_PIECES']:
-            switch = re.search(r'getenv\("(\w+)"\)', (self.runtime / 'linux-ui-observer' / piece).read_text())
-            if switch:
+            switches = set(re.findall(r'getenv\("(\w+)"\)', (self.runtime / 'linux-ui-observer' / piece).read_text()))
+            if switches:   # one of them turns the piece off; the others are for looking into it
                 places = {'app', 'hosted'} | ({'service'} if piece in lists['APP_CODE_PIECES'] else set())
-                self.assertEqual(rows.get(switch[1]), places, (piece, switch[1]))
+                self.assertEqual([rows[s] for s in switches if s in rows], [places], (piece, switches))
             else:
                 without.add(piece)
         self.assertEqual(without, {'swift_deadline.m'})   # nobody wants pauses that return at once
