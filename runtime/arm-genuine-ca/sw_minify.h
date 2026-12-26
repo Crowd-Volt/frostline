@@ -18,18 +18,28 @@
  * A sampler sees only its own row's step, so the taps down a pixel assume the same scale on both axes: contents stretched
  * unevenly are filtered by their horizontal step.
  * The table is pinned entry by entry; any mismatch leaves QuartzCore unchanged (one log line).
- * Downsample functions. MEASURED (gdb on DisplayHost, Backyard Birds tab bar pocket): the backdrop capture picks its
- * function from the capture scale, 1 (texture) at 0.5 and up, 28 under 0.5 and 29 under 0.25 (tap offsets for the GPU's
- * few-tap box filter), without asking SWContext::function_supported, which has neither. CA::OGL::SW::scanline switches on
- * the function through a per-function case table, and 28 and 29 take the case of every function it does not draw: the
- * sampled span is dropped and the capture stays all zero (the 1/16 luma pocket, 26x10, had no coverage; luma never measured).
- * Here 28 and 29 take function 1's case: the span sampler above already filters the step's footprint, which is what
+ * Downsample functions. MEASURED (the numbers draw_elements gets on a phone; capture_backdrop stores them, +0x201c and +0x20c8):
+ * the backdrop capture picks its function from the capture scale, 1 (texture) at 0.5 and up, 27 under 0.5 and 29 under 0.25 (tap
+ * offsets for the GPU's few-tap box filter), without asking SWContext::function_supported, which has neither. CA::OGL::SW::scanline
+ * switches on the function through a per-function case table, and 27 to 29 take the case of every function it does not draw: the
+ * sampled span is dropped and the capture stays all zero (the 1/16 luma pocket, 26x10, had no coverage; a backdrop captured at 0.35
+ * showed nothing at all). 28 is the six-tap one of the same family (DownsampleState::downsample6); no capture asks for it.
+ * Here 27, 28 and 29 take function 1's case: the span sampler above already filters the step's footprint, which is what
  * those taps approximate. The case table is found through scanline's own adrp/add (pinned) and checked before the write:
- * 1 holds 0 (its case is the adr target) and 28 and 29 hold the no-draw case of functions 30..51. */
+ * 1 holds 0 (its case is the adr target) and 27 to 29 hold the no-draw case of functions 30..51.
+ *
+ * Bent content. Function 44 is Apple's displacementMap filter (CA::OGL::DisplacementMapFilter::texture_function returns it): a layer's
+ * content on unit 0, moved about by a map on unit 1. scanline has no case for it either. MEASURED (iOS 26.5, a glass tab bar): while the
+ * drop moves from tab to tab, the chosen icon and its word are a portal inside _UILiquidLensView, in a layer with this filter, and the
+ * plain ones are cut away under the drop (destOut). All 29 draws of a tab change came to nothing, so the drop was empty until it rested,
+ * 0.77 s after the tap. At rest the content is drawn as any other.
+ * Here 44 takes function 1's case too: the content is drawn STRAIGHT. The map is not read, so it is not bent at the drop's rim, as Apple's
+ * GPU renderer bends it. Off with FROSTLINE_SW_BENT=0. */
 #ifndef FROSTLINE_SW_MINIFY_H
 #define FROSTLINE_SW_MINIFY_H
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -154,8 +164,10 @@ static const fl_anchor_row fl_anchor_cvmin_cases[] __attribute__((unused)) = {
 };
 /* quartzcore.swcontext.sampler-table: SWContext span sampler table (29 formats x 16 variants) in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvmin_table_23F77 = 0x336170 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvmin_table_24B8117 = 0x5ed0d7f0 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvmin_table[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x336170, 0, {0}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x5ed0d7f0, 0, {0}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*), one row of 16 samplers per 8-bit format */
@@ -172,17 +184,32 @@ DH_CACHE_POINTERS("sw-minify.lx8", "/System/Library/Frameworks/QuartzCore.framew
 DH_CACHE_TEXT("sw-minify.scanline-function-cases", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvmin_cases_23F77, 0x1066a8, 16);
 enum { CVMIN_ROWS = 10, CVMIN_FORMATS = 29 };
 static const uint8_t cvmin_format[CVMIN_ROWS] = {1,3,9,10,11,12,15,16,18,19};   /* ARGB8_Host XRGB8_Host A8 L8 RGBA8 RGBX8 ABGR8 XBGR8 LA8 LX8 */
-static const uint32_t cvmin_target[CVMIN_ROWS][16] = {   /* 23F77 image offsets, checked before the swap */
-    {0x10ff74,0x10ffb0,0x10fff4,0x110050,0x1100b0,0x1100b0,0x1100b0,0x1100b0,0x110300,0x1103ac,0x11045c,0x11055c,0x110670,0x110670,0x110670,0x110670},
-    {0x111084,0x1110c4,0x11110c,0x11116c,0x1111d0,0x1111d0,0x1111d0,0x1111d0,0x111424,0x1114d8,0x111590,0x111698,0x1117b4,0x1117b4,0x1117b4,0x1117b4},
-    {0x114d58,0x114d98,0x114de0,0x114e40,0x114ea4,0x114ea4,0x114ea4,0x114ea4,0x1150f8,0x1151c8,0x11529c,0x1153bc,0x1154f0,0x1154f0,0x1154f0,0x1154f0},
-    {0x115828,0x115870,0x1158c0,0x115928,0x115994,0x115994,0x115994,0x115994,0x115bf8,0x115ccc,0x115da4,0x115ec8,0x116000,0x116000,0x116000,0x116000},
-    {0x116344,0x116388,0x1163d4,0x116438,0x1164a0,0x1164a0,0x1164a0,0x1164a0,0x1166f8,0x1167cc,0x1168a4,0x1169cc,0x116b08,0x116b08,0x116b08,0x116b08},
-    {0x116e40,0x116e88,0x116ed8,0x116f40,0x116fac,0x116fac,0x116fac,0x116fac,0x117208,0x1172cc,0x117394,0x1174ac,0x1175d8,0x1175d8,0x1175d8,0x1175d8},
-    {0x118a78,0x118ab8,0x118b00,0x118b60,0x118bc4,0x118bc4,0x118bc4,0x118bc4,0x118e18,0x118edc,0x118fa4,0x1190bc,0x1191e8,0x1191e8,0x1191e8,0x1191e8},
-    {0x119510,0x119554,0x1195a0,0x119604,0x11966c,0x11966c,0x11966c,0x11966c,0x1198c4,0x119980,0x119a40,0x119b50,0x119c74,0x119c74,0x119c74,0x119c74},
-    {0x11a850,0x11a850,0x11a850,0x11a850,0x11a8c8,0x11a8c8,0x11a8c8,0x11a8c8,0x11ab30,0x11ab30,0x11ab30,0x11ab30,0x11acc8,0x11acc8,0x11acc8,0x11acc8},
-    {0x11b074,0x11b074,0x11b074,0x11b074,0x11b0e4,0x11b0e4,0x11b0e4,0x11b0e4,0x11b34c,0x11b34c,0x11b34c,0x11b34c,0x11b490,0x11b490,0x11b490,0x11b490},
+/* each build's image offsets, checked before the swap; the functions have the same names in every build */
+static const struct { const char *runtime; uint32_t at[CVMIN_ROWS][16]; } cvmin_targets[] = {
+    {"ios-26.5-23F77", {
+     {0x10ff74,0x10ffb0,0x10fff4,0x110050,0x1100b0,0x1100b0,0x1100b0,0x1100b0,0x110300,0x1103ac,0x11045c,0x11055c,0x110670,0x110670,0x110670,0x110670},
+     {0x111084,0x1110c4,0x11110c,0x11116c,0x1111d0,0x1111d0,0x1111d0,0x1111d0,0x111424,0x1114d8,0x111590,0x111698,0x1117b4,0x1117b4,0x1117b4,0x1117b4},
+     {0x114d58,0x114d98,0x114de0,0x114e40,0x114ea4,0x114ea4,0x114ea4,0x114ea4,0x1150f8,0x1151c8,0x11529c,0x1153bc,0x1154f0,0x1154f0,0x1154f0,0x1154f0},
+     {0x115828,0x115870,0x1158c0,0x115928,0x115994,0x115994,0x115994,0x115994,0x115bf8,0x115ccc,0x115da4,0x115ec8,0x116000,0x116000,0x116000,0x116000},
+     {0x116344,0x116388,0x1163d4,0x116438,0x1164a0,0x1164a0,0x1164a0,0x1164a0,0x1166f8,0x1167cc,0x1168a4,0x1169cc,0x116b08,0x116b08,0x116b08,0x116b08},
+     {0x116e40,0x116e88,0x116ed8,0x116f40,0x116fac,0x116fac,0x116fac,0x116fac,0x117208,0x1172cc,0x117394,0x1174ac,0x1175d8,0x1175d8,0x1175d8,0x1175d8},
+     {0x118a78,0x118ab8,0x118b00,0x118b60,0x118bc4,0x118bc4,0x118bc4,0x118bc4,0x118e18,0x118edc,0x118fa4,0x1190bc,0x1191e8,0x1191e8,0x1191e8,0x1191e8},
+     {0x119510,0x119554,0x1195a0,0x119604,0x11966c,0x11966c,0x11966c,0x11966c,0x1198c4,0x119980,0x119a40,0x119b50,0x119c74,0x119c74,0x119c74,0x119c74},
+     {0x11a850,0x11a850,0x11a850,0x11a850,0x11a8c8,0x11a8c8,0x11a8c8,0x11a8c8,0x11ab30,0x11ab30,0x11ab30,0x11ab30,0x11acc8,0x11acc8,0x11acc8,0x11acc8},
+     {0x11b074,0x11b074,0x11b074,0x11b074,0x11b0e4,0x11b0e4,0x11b0e4,0x11b0e4,0x11b34c,0x11b34c,0x11b34c,0x11b34c,0x11b490,0x11b490,0x11b490,0x11b490},
+    }},
+    {"ios-27.2-24B8117", {
+     {0x12bdac,0x12bde8,0x12be2c,0x12be88,0x12bee8,0x12bee8,0x12bee8,0x12bee8,0x12c134,0x12c1e0,0x12c290,0x12c390,0x12c4a4,0x12c4a4,0x12c4a4,0x12c4a4},
+     {0x12ceac,0x12ceec,0x12cf34,0x12cf94,0x12cff8,0x12cff8,0x12cff8,0x12cff8,0x12d248,0x12d2fc,0x12d3b4,0x12d4bc,0x12d5d8,0x12d5d8,0x12d5d8,0x12d5d8},
+     {0x130b48,0x130b88,0x130bd0,0x130c30,0x130c94,0x130c94,0x130c94,0x130c94,0x130ee4,0x130fb4,0x131088,0x1311a8,0x1312dc,0x1312dc,0x1312dc,0x1312dc},
+     {0x131610,0x131658,0x1316a8,0x131710,0x13177c,0x13177c,0x13177c,0x13177c,0x1319dc,0x131ab0,0x131b88,0x131cac,0x131de4,0x131de4,0x131de4,0x131de4},
+     {0x132124,0x132168,0x1321b4,0x132218,0x132280,0x132280,0x132280,0x132280,0x1324d4,0x1325a8,0x132680,0x1327a8,0x1328e4,0x1328e4,0x1328e4,0x1328e4},
+     {0x132c18,0x132c60,0x132cb0,0x132d18,0x132d84,0x132d84,0x132d84,0x132d84,0x132fdc,0x1330a0,0x133168,0x133280,0x1333ac,0x1333ac,0x1333ac,0x1333ac},
+     {0x134830,0x134870,0x1348b8,0x134918,0x13497c,0x13497c,0x13497c,0x13497c,0x134bcc,0x134c90,0x134d58,0x134e70,0x134f9c,0x134f9c,0x134f9c,0x134f9c},
+     {0x1352c0,0x135304,0x135350,0x1353b4,0x13541c,0x13541c,0x13541c,0x13541c,0x135670,0x13572c,0x1357ec,0x1358fc,0x135a20,0x135a20,0x135a20,0x135a20},
+     {0x1365ec,0x1365ec,0x1365ec,0x1365ec,0x136664,0x136664,0x136664,0x136664,0x1368c8,0x1368c8,0x1368c8,0x1368c8,0x136a3c,0x136a3c,0x136a3c,0x136a3c},
+     {0x136db8,0x136db8,0x136db8,0x136db8,0x136e28,0x136e28,0x136e28,0x136e28,0x13708c,0x13708c,0x13708c,0x13708c,0x1371d0,0x1371d0,0x1371d0,0x1371d0},
+    }},
 };
 static cvmin_fn cvmin_orig[CVMIN_ROWS][16];
 #define CVMIN_F(r, i) static void cvmin_##r##_##i(void *d, uint32_t n, uint32_t *o, uint32_t x) { cvmin_span(cvmin_orig[r], i, d, n, o, x); }
@@ -190,13 +217,13 @@ static cvmin_fn cvmin_orig[CVMIN_ROWS][16];
 #define CVMIN_PTRS(r) {cvmin_##r##_0, cvmin_##r##_1, cvmin_##r##_2, cvmin_##r##_3, cvmin_##r##_4, cvmin_##r##_5, cvmin_##r##_6, cvmin_##r##_7, cvmin_##r##_8, cvmin_##r##_9, cvmin_##r##_10, cvmin_##r##_11, cvmin_##r##_12, cvmin_##r##_13, cvmin_##r##_14, cvmin_##r##_15}
 CVMIN_ROW(0) CVMIN_ROW(1) CVMIN_ROW(2) CVMIN_ROW(3) CVMIN_ROW(4) CVMIN_ROW(5) CVMIN_ROW(6) CVMIN_ROW(7) CVMIN_ROW(8) CVMIN_ROW(9)
 static const cvmin_fn cvmin_wrap[CVMIN_ROWS][16] = {CVMIN_PTRS(0), CVMIN_PTRS(1), CVMIN_PTRS(2), CVMIN_PTRS(3), CVMIN_PTRS(4), CVMIN_PTRS(5), CVMIN_PTRS(6), CVMIN_PTRS(7), CVMIN_PTRS(8), CVMIN_PTRS(9)};
-/* scanline's function cases: 28 and 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
- * installs it beside the table swap) */
+enum { CVMIN_SHRINK_FIRST = 27, CVMIN_SHRINK_LAST = 29 };   /* the downsample functions, which take function 1's case */
 enum { CVMIN_NOOP_FIRST = 30, CVMIN_NOOP_LAST = 51 };   /* functions whose case draws nothing (their spans are dropped) */
+enum { CVMIN_BENT = 44 };   /* displacementMap, one of these: drawn straight by cvmin_bent_install */
 /* scanline's case table (halfword word offsets) and the address they count from (the adr), through the pinned adrp/add/adr;
- * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 28 and 29 hold it too, or 1's
- * once cvmin_cases_install has run. 51 (0x33) keeps the no-draw entry: sw_vibrant.h sends 0x33 to its own case before the
- * table is read. */
+ * checked: 1 holds 0 (its case is the adr target), 30..51 share one non-zero no-draw case and 27 to 29 hold it too; 27 to 29 and
+ * 44 may hold 1's instead, once cvmin_cases_install has run (sw_vibrant.h reads the table after it). 51 (0x33) keeps the no-draw
+ * entry: sw_vibrant.h sends 0x33 to its own case before the table is read. */
 static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t *base_out) {
     const fl_anchor_row *at = FL_ANCHOR(cvmin_cases, qcBase);
     if (!at) { fprintf(stderr, "frostline-sw-minify cases refused: no scanline anchor for this QuartzCore LC_UUID\n"); return EPROTO; }
@@ -208,38 +235,58 @@ static int cvmin_case_table(const void *qcBase, uint16_t **cases_out, uintptr_t 
     uint16_t *cases = (uint16_t *)((((uintptr_t)w) & ~(uintptr_t)0xfff) + page + ((w[1] >> 10) & 0xfff));
     int64_t adr = (int64_t)((uint64_t)((((w[2] >> 5) & 0x7ffff) << 2) | ((w[2] >> 29) & 3)) << 43) >> 43;
     uint16_t noop = cases[CVMIN_NOOP_FIRST - 1];
-    int ok = cases[0] == 0 && noop != 0 && (cases[27] == noop || cases[27] == cases[0]) && (cases[28] == noop || cases[28] == cases[0]);
-    for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop;
-    if (!ok || ((uintptr_t)&cases[27] & 3)) {
-        fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 28=%u 29=%u)\n", cases[0], cases[27], cases[28]);
+    int ok = cases[0] == 0 && noop != 0;
+    for (int f = CVMIN_SHRINK_FIRST; ok && f <= CVMIN_SHRINK_LAST; f++) ok = cases[f - 1] == noop || cases[f - 1] == cases[0];
+    for (int f = CVMIN_NOOP_FIRST; ok && f <= CVMIN_NOOP_LAST; f++) ok = cases[f - 1] == noop || (f == CVMIN_BENT && cases[f - 1] == cases[0]);
+    if (!ok) {
+        fprintf(stderr, "frostline-sw-minify cases refused: case table differs (1=%u 27=%u 28=%u 29=%u)\n", cases[0], cases[26], cases[27], cases[28]);
         return EPROTO;
     }
     *cases_out = cases;
     *base_out = (uintptr_t)&w[2] + (uintptr_t)adr;
     return 0;
 }
-/* scanline's function cases: 28 and 29 (downsample) run function 1's (texture) instead of drawing nothing (genuine_ca_output.m
- * installs it beside the table swap) */
+/* 44 (displacementMap) runs function 1's case: its content straight instead of nothing. cases: the table cvmin_case_table has
+ * checked; 44 must still hold the no-draw case, or nothing is written. Its own answer: 27 to 29 stay installed without it. */
+static int cvmin_bent_install(uint16_t *cases) {
+    const char *off = getenv("FROSTLINE_SW_BENT");   /* the runner forwards it (run.py ROLLBACK_SWITCHES) */
+    if (off && !strcmp(off, "0")) { fprintf(stderr, "frostline-sw-bent off (FROSTLINE_SW_BENT=0)\n"); return 0; }
+    if (cases[0] != 0 || cases[CVMIN_BENT - 1] != cases[CVMIN_NOOP_FIRST - 1]) {
+        fprintf(stderr, "frostline-sw-bent refused: function 44 has a case (1=%u 44=%u)\n", cases[0], cases[CVMIN_BENT - 1]);
+        return EPROTO;
+    }
+    int e = dh_code_write((uintptr_t)&cases[CVMIN_BENT - 1], &cases[0], sizeof cases[0]);
+    if (e) { fprintf(stderr, "frostline-sw-bent: write failed (%d)\n", e); return e; }
+    fprintf(stderr, "MEASURED frostline-sw-bent installed (SW draws displacementMap's content, function 44, unbent)\n");
+    return 0;
+}
+/* scanline's function cases: 27 to 29 (downsample) run function 1's (texture) instead of drawing nothing, and 44 as said above
+ * (genuine_ca_output.m installs it beside the table swap). The table is data, one halfword a function: no write needs word alignment. */
 static int cvmin_cases_install(const void *qcBase) {
     uint16_t *cases; uintptr_t base;
     if (cvmin_case_table(qcBase, &cases, &base)) return EPROTO;
-    const uint16_t texture[2] = {cases[0], cases[0]};
-    int e = dh_code_write((uintptr_t)&cases[27], texture, sizeof texture);
+    const uint16_t texture[] = {cases[0], cases[0], cases[0]};
+    _Static_assert(sizeof texture / sizeof *texture == CVMIN_SHRINK_LAST - CVMIN_SHRINK_FIRST + 1, "one entry for each downsample function");
+    int e = dh_code_write((uintptr_t)&cases[CVMIN_SHRINK_FIRST - 1], texture, sizeof texture);
     if (e) { fprintf(stderr, "frostline-sw-minify cases: write failed (%d)\n", e); return e; }
-    fprintf(stderr, "MEASURED frostline-sw-minify cases installed (SW draws downsample functions 28/29 as texture)\n");
-    return 0;
+    fprintf(stderr, "MEASURED frostline-sw-minify cases installed (SW draws downsample functions 27 to 29 as texture)\n");
+    return cvmin_bent_install(cases);
 }
 static int cvmin_install(const void *qcBase) {
-    struct dh_img qc;
-    if (dh_img_for(&qc, qcBase)) { fprintf(stderr, "frostline-sw-minify refused: %s\n", qc.why); return EPROTO; }
     const fl_anchor_row *at = FL_ANCHOR(cvmin_table, qcBase);
     if (!at) { fprintf(stderr, "frostline-sw-minify refused: no sampler table anchor for this QuartzCore LC_UUID\n"); return EPROTO; }
+    const uint32_t (*target)[16] = 0;
+    for (unsigned k = 0; k < sizeof cvmin_targets / sizeof cvmin_targets[0]; k++)
+        if (!strcmp(cvmin_targets[k].runtime, at->runtime)) target = cvmin_targets[k].at;
+    if (!target) { fprintf(stderr, "frostline-sw-minify refused: no samplers for %s\n", at->runtime); return EPROTO; }
+    struct dh_img qc;
+    if (dh_img_row(&qc, qcBase, at->runtime)) { fprintf(stderr, "frostline-sw-minify refused: %s\n", qc.why); return EPROTO; }
     uintptr_t b = (uintptr_t)qcBase, *t = (uintptr_t *)dh_img_addr(&qc, at->offset, CVMIN_FORMATS * 16 * sizeof(uintptr_t));
     if (!t) { fprintf(stderr, "frostline-sw-minify refused: table +0x%x not in a loaded segment\n", at->offset); return EPROTO; }
     for (int r = 0; r < CVMIN_ROWS; r++)
         for (int i = 0; i < 16; i++) {
             uintptr_t got = t[cvmin_format[r] * 16 + i];
-            if (got != b + cvmin_target[r][i]) {
+            if (got != b + target[r][i]) {
                 fprintf(stderr, "frostline-sw-minify refused: format %u variant %d holds %lx\n", cvmin_format[r], i, (unsigned long)(got - b));
                 return EPROTO;
             }

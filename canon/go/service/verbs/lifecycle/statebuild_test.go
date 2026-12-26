@@ -1,6 +1,7 @@
 package lifecycleverbs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -30,6 +31,14 @@ func filedAs(bundle string, at int64) *fakeStore {
 			Release: func() { s.let = append(s.let, "filed-now") }}}
 	}
 	return s
+}
+
+func (s *fakeStore) CopyRuns(dir, _, runtime, start string) *ports.AppError {
+	refusal := s.CheckRuns(dir, runtime)
+	if refusal != nil {
+		refusal.Next = start + " --runtime " + s.needs[dir]
+	}
+	return refusal
 }
 
 // buildWorld is a stateWorld whose run ran on mine, with the signature sigThen, and a registry.
@@ -115,6 +124,33 @@ func TestUpStateRefusesAnotherAppUnderTheRunsName(t *testing.T) {
 		_, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"}`, func(c *service.Request) { c.Stdout = &out })
 		if reply.Err == nil || reply.Err.Message != want || strings.Contains(out.String(), `"filed_now":"dev.test.other"`) != (filed != "") {
 			t.Fatalf("%+v %s", reply.Err, out.String())
+		}
+	}
+}
+
+// The run was on a later iOS, and another app has its name by now: its own copy is asked which iOS it needs before anything starts.
+func TestUpStateAsksWhichIOSTheRunsCopyNeeds(t *testing.T) {
+	for words, boots := range map[string]bool{"": false, `,"runtime":"26.5"`: false, `,"runtime":"99.0"`: true} {
+		store := filedAs("dev.test.other", 1)
+		store.copies, store.needs = map[string]string{mine.Copy: mine.Receipt}, map[string]string{mine.Copy: later}
+		w, h := buildWorld(t, store)
+		w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		h.Runtimes, h.Types = kitRuntimes, kitTypes
+		booted := false
+		h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
+			if booted = true; deref(spec.Runtime) != later {
+				t.Errorf("started on %q", deref(spec.Runtime))
+			}
+			w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3", "app": appOf(mine.Bundle, sigThen)}))
+		}}
+		var out bytes.Buffer
+		_, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"`+words+`}`, func(c *service.Request) { c.Stdout = io.MultiWriter(c.Stdout, &out) })
+		if booted != boots || (reply.Err == nil) != boots || !slices.Contains(store.let, mine.Copy) {
+			t.Fatalf("%s: started %v, let go %v, %+v", words, booted, store.let, reply.Err)
+		}
+		if next := `"frostline --device mia-3 up --state 0123456789ab:success --runtime ` + later + `"`; !boots &&
+			(reply.Err.Message != mine.Copy+" needs "+later || !strings.Contains(out.String(), next)) {
+			t.Fatalf("%s: %s", words, out.String())
 		}
 	}
 }

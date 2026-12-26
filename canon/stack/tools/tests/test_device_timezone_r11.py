@@ -78,7 +78,7 @@ class LaunchTokens(unittest.TestCase):
         src = LAUNCH.read_text()
         start = src.index("    tzs = [t for t in tokens if t.startswith('tz.')]")
         end = src.index("    tokens -= set(tzs)\n") + len("    tokens -= set(tzs)\n")
-        ns = {'re': re}
+        ns = {'re': re, **dict(re.findall(r"^(\w+_TOKEN) = r'(.*)'$", src, re.M))}
         exec('def f(args, tokens):\n' + src[start:end] + '    return device_timezone, tokens\n', ns)
         return ns['f'](argparse.Namespace(variant=v), set(v.split('+')) if v else set())
 

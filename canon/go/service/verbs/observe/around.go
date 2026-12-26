@@ -95,6 +95,10 @@ func (j *judging) Check(ctx context.Context, done *service.InputDone) service.Ex
 	if done.Effect != nil {
 		f.Set("effect", encode(done.Effect))
 	}
+	if done.TouchesOff != "" {
+		f.Set("touches_off", encode(done.TouchesOff))
+		f.Message += "; " + done.TouchesOff
+	}
 	out := r.failed(f)
 	out.Started = true // the input was sent, whatever its conditions found
 	if out.Err != nil {
