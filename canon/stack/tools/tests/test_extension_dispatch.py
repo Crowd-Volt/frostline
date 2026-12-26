@@ -203,6 +203,7 @@ class ExtensionDispatch(unittest.TestCase):
             self.assertNotIn('\x1b', json.dumps(rows))
             host = Host({
                 'read_session': lambda: None, 'CFG': object(), 'visible_session': lambda _: None,
+                '_views_left_aside': lambda: None,
                 '_doctor_shared_cache': lambda: {'check_status': 'fail', 'note': 'cache failed', 'next': 'retry cache'},
                 'native_raw_orphans': lambda: {'count': 0}, 'selftest_checks': lambda: ({}, []), 'HUMAN': False, 'AGENT_ROOT': self.prefix / 'frostline-agent',
             })
