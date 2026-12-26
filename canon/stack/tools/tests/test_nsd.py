@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -2255,6 +2256,176 @@ class TreePlaces(unittest.TestCase):
                 "wrote": errno.EROFS,
             },
         )
+
+    def test_new_dns_servers_of_the_machine_reach_a_device_that_is_up(self) -> None:
+        """The machine puts a new file in place of the old one; the device, in a mount namespace of its own, reads the new one by the same
+        name, sees nothing else and cannot write it."""
+
+        def body() -> dict[str, object]:
+            N.mount("machine", "/run", "tmpfs", 0)
+            N.mount("none", "/run", None, N.MS_SHARED)
+            os.makedirs("/run/systemd/resolve")
+            stub = Path("/run/systemd/resolve/stub-resolv.conf")
+            stub.write_text("one")
+            with tempfile.TemporaryDirectory() as etc:
+                link = os.path.join(etc, "resolv.conf")
+                os.symlink("/run/systemd/resolve/stub-resolv.conf", link)
+                with mock.patch.object(N, "RESOLVER", link):
+                    N.follow_resolver()  # a tick before the first device: nothing to follow
+                    due = [os.path.exists(N.RESOLVER_COPY), N.resolver_moved()]
+                    N.follow_resolver(starting=True)
+                    (r, w), (asked, ask) = os.pipe(), os.pipe()
+                    pid = os.fork()
+                    if pid == 0:
+                        try:
+                            os.unshare(os.CLONE_NEWNS)
+                            N.mount("none", "/", None, N.MS_REC | N.MS_SLAVE)
+                            N.show_tree_places(1234)
+                            reads = [Path(link).read_text()]
+                            os.write(w, b".")
+                            os.read(asked, 1)
+                            reads.append(Path(link).read_text())
+                            try:
+                                Path(link).write_text("x")
+                                wrote: object = True
+                            except OSError as e:
+                                wrote = e.errno
+                            seen = {
+                                "run": _names("/run"),
+                                "reads": reads,
+                                "wrote": wrote,
+                            }
+                            os.write(w, json.dumps(seen).encode())
+                        finally:
+                            os._exit(0)
+                    os.close(w)
+                    os.read(r, 1)
+                    due.append(N.resolver_moved())
+                    new = Path("/run/systemd/resolve/new")
+                    new.write_text("two")
+                    new.replace(stub)
+                    due.append(N.resolver_moved())
+                    N.follow_resolver()
+                    due.append(N.resolver_moved())
+                    os.write(ask, b".")
+                    with os.fdopen(r) as f:
+                        device = json.loads(f.read() or "null")
+                    os.waitpid(pid, 0)
+                    kept = os.stat(N.RESOLVER_COPY).st_ino
+                    N.follow_resolver()  # nothing new
+                    stub.unlink()  # gone for a moment
+                    N.follow_resolver()
+                    copy = os.stat(N.RESOLVER_COPY)
+                    return {
+                        "device": device,
+                        "due": due,
+                        "kept": copy.st_ino == kept,
+                        "mode": copy.st_mode & 0o777,
+                        "folder": os.listdir(os.path.dirname(N.RESOLVER_COPY)),
+                    }
+
+        self.assertEqual(
+            _in_own_namespace(body),
+            {
+                "device": {
+                    "run": [
+                        "frostline-resolver/",
+                        "frostline-resolver/resolv.conf",
+                        "systemd/",
+                        "systemd/resolve/",
+                        "systemd/resolve/stub-resolv.conf -> ../../frostline-resolver/resolv.conf",
+                        "user/",
+                        "user/1234/",
+                    ],
+                    "reads": ["one", "two"],
+                    "wrote": errno.EROFS,
+                },
+                "due": [False, False, False, True, False],
+                "kept": True,
+                "mode": 0o644,
+                "folder": ["resolv.conf"],
+            },
+        )
+
+    def resolver(self, text: str) -> Path:
+        """the machine's resolver file and the copy, in a folder of the test's"""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for name, path in (("RESOLVER", "machine"), ("RESOLVER_COPY", "copy/conf")):
+            patch = mock.patch.object(N, name, os.path.join(d, path))
+            patch.start()
+            self.addCleanup(patch.stop)
+        Path(N.RESOLVER).write_text(text)
+        return Path(N.RESOLVER_COPY)
+
+    def test_a_resolver_file_that_is_being_written_is_not_taken(self) -> None:
+        copy = self.resolver("nameserver 192.0.2.1\n")
+        N.follow_resolver(starting=True)
+        for half in ("", "nameserver 198.51.100.7"):
+            with self.subTest(half):
+                Path(N.RESOLVER).write_text(half)
+
+                def go_on(seconds: float) -> None:
+                    Path(N.RESOLVER).write_text("nameserver 198.51.100.77\n")
+
+                with mock.patch.object(N.time, "sleep", side_effect=go_on):
+                    N.follow_resolver()
+                    self.assertEqual(copy.read_text(), "nameserver 192.0.2.1\n")
+                    self.assertTrue(N.resolver_moved(), "the next tick takes it")
+        Path(N.RESOLVER).write_text("")
+        with mock.patch.object(N.time, "sleep", side_effect=go_on):
+            N.follow_resolver(starting=True)  # a start looks again
+        self.assertEqual(copy.read_text(), "nameserver 198.51.100.77\n")
+        Path(N.RESOLVER).write_text("# no servers\n")  # a machine that went offline
+        N.follow_resolver()
+        self.assertEqual(copy.read_text(), "# no servers\n")
+
+    def test_a_tick_is_due_for_the_resolver_file_alone(self) -> None:
+        """A machine without nftables, with nothing else to look after: new DNS servers reach its devices too."""
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(N, "forwards_guarded", return_value=False),
+            mock.patch.object(N.ARB, "limits_due", return_value=False),
+            mock.patch.object(N.ARB, "pressure_due", return_value=False),
+            mock.patch.object(N.ARB, "BUILD_LEASE", os.path.join(d, "lease")),
+            mock.patch.object(N.ARB, "TEAM_SYNC_DUE", os.path.join(d, "sync")),
+        ):
+            self.resolver("nameserver 192.0.2.1\n")
+            N.follow_resolver(starting=True)
+            self.assertFalse(N.tick_due())
+            Path(N.RESOLVER).write_text("nameserver 192.0.2.2\n")
+            self.assertTrue(N.tick_due())
+
+    def test_a_copy_that_cannot_be_renewed_stays_and_leaves_nothing(self) -> None:
+        copy = self.resolver("one")
+        N.follow_resolver(starting=True)
+        Path(N.RESOLVER).write_text("two")
+        for name in ("replace", "fchmod"):
+            with (
+                mock.patch.object(N.os, name, side_effect=OSError(errno.ENOSPC, "x")),
+                self.assertRaises(OSError),
+            ):
+                N.follow_resolver()
+            self.assertEqual(copy.read_text(), "one")
+            self.assertEqual(os.listdir(copy.parent), ["conf"])
+
+    def test_the_resolver_file_is_followed_at_each_start_and_on_every_tick(
+        self,
+    ) -> None:
+        source = Path(N.__file__).read_text()
+        spawn = source[source.index("def op_spawn(") :]
+        self.assertLess(
+            spawn.index("            follow_resolver(starting=True)"),
+            spawn.index("pid = os.fork()"),
+        )
+        with (
+            mock.patch.object(N, "guard_forwards"),
+            mock.patch.object(N, "follow_resolver") as follow,
+            mock.patch.object(N.ARB, "reconcile"),
+            mock.patch.object(N.ARB, "pressure_due", return_value=False),
+        ):
+            N.tick_work()
+        follow.assert_called_once_with()
 
     def test_a_daemons_folder_under_var_is_hidden_by_its_name(self) -> None:
         self.assertEqual(
