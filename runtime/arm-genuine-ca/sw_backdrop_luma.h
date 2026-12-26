@@ -18,7 +18,8 @@
  * capture surface (premultiplied BGRA8, over black). CA keeps its own scheduling, update rates, subrects, quantization,
  * protected-content handling and Mach delivery; the block runs on a serial queue, off the render thread, as Metal completes it.
  * A request whose bounds hold no coverage at all (alpha 0 everywhere: a capture CA never drew) is declined, so the app keeps its
- * last state instead of being told the backdrop is black. Each word is checked before it is written; any mismatch leaves
+ * last state instead of being told the backdrop is black; but the status bar's window lies over every page, and where it finds nothing
+ * there is the display itself, which is black (cvbl_bar). Each word is checked before it is written; any mismatch leaves
  * QuartzCore unchanged (one log line). Uses sw_surface_clear.h's SWContext vtable
  * anchor (same translation unit). */
 /* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
@@ -108,11 +109,12 @@ static _Atomic int cvbl_hold;
  * Only a place that its app last heard to be bright waits. A new one is told at once. The place is the layer and its client, as QuartzCore's block names
  * them (update_backdrop_luma +0x2661a0: 64 bits at +0x20, 32 at +0x40, the block 0x48 long; of another length: nobody waits). */
 enum { CVBL_BLACK_NS = 310000000, CVBL_LOOK_NS = 50000000, CVBL_PLACES = 32 };
-typedef struct { void *block; float luma; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
+typedef struct { void *block; float luma; int empty; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
 static struct { uint64_t layer; uint32_t client; int bright, looked; uint64_t since, until, seen; cvbl_done *kept; } cvbl_place[CVBL_PLACES];
 static pthread_mutex_t cvbl_lock = PTHREAD_MUTEX_INITIALIZER;   /* the render asks, the pacing clock sends */
 static _Atomic int cvbl_kept;   /* how many answers wait: the clock does not rest meanwhile */
 static int cvbl_waits;   /* this build's block is the one above: else every answer goes out at once */
+static int (*cvbl_bar)(uint32_t context);   /* whether that CA context is the status bar's window (genuine_ca_output.m); nobody can say: no */
 static uint64_t cvbl_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static void cvbl_complete(void *arg) {
     cvbl_done *d = arg;
@@ -124,14 +126,19 @@ static void cvbl_complete(void *arg) {
 }
 /* Every block that was accepted is called once: it holds its client's context. Below 0 it sends nothing and only lets that go. */
 static void cvbl_answer(cvbl_done *d, float luma) { d->luma = luma; dispatch_async_f(cvbl_queue, d, cvbl_complete); }
-/* the answer D of a place, or with SHARP the word that a sharp picture asked for it (that uses up QuartzCore's turn: the wait begins anew) */
-static void cvbl_tell(const void *block, cvbl_done *d, uint64_t now, int sharp) {
-    uint64_t layer = 0, size = 0; uint32_t client = 0; const void *about;
+/* whose place it is that BLOCK answers: its layer and its client, a CA context id (READ: update_backdrop_luma +0x265f80 looks it up). 0: another block */
+static int cvbl_who(const void *block, uint64_t *layer, uint32_t *client) {
+    uint64_t size = 0; const void *about;
     memcpy(&about, (const char *)block + 0x18, sizeof about);
     if (about) memcpy(&size, (const char *)about + 8, sizeof size);
-    if (cvbl_waits && size == 0x48) { memcpy(&layer, (const char *)block + 0x20, sizeof layer); memcpy(&client, (const char *)block + 0x40, sizeof client); }
-    else if (sharp) return;
-    else { cvbl_answer(d, d->luma); return; }
+    if (!cvbl_waits || size != 0x48) return 0;
+    memcpy(layer, (const char *)block + 0x20, sizeof *layer); memcpy(client, (const char *)block + 0x40, sizeof *client);
+    return 1;
+}
+/* the answer D of a place, or with SHARP the word that a sharp picture asked for it (that uses up QuartzCore's turn: the wait begins anew) */
+static void cvbl_tell(const void *block, cvbl_done *d, uint64_t now, int sharp) {
+    uint64_t layer = 0; uint32_t client = 0;
+    if (!cvbl_who(block, &layer, &client)) { if (!sharp) cvbl_answer(d, d->luma); return; }
     cvbl_done *old = NULL, *out = d;
     int black = !sharp && d->luma <= 0, at = 0;
     pthread_mutex_lock(&cvbl_lock);
@@ -147,7 +154,7 @@ static void cvbl_tell(const void *block, cvbl_done *d, uint64_t now, int sharp) 
         return;
     }
     old = p->kept; p->kept = NULL;
-    if (!same) { p->layer = layer; p->client = client; p->bright = 0; }
+    if (!same) { p->layer = layer; p->client = client; p->bright = d->empty; }   /* an app that has drawn nothing yet: a new place waits with that */
     p->seen = now;
     if (black && p->bright) {
         if (!old) { p->since = now; p->until = now + CVBL_BLACK_NS; p->looked = 0; }
@@ -173,6 +180,50 @@ static int cvbl_look_again(uint64_t now) {
     pthread_mutex_unlock(&cvbl_lock);
     return owed;
 }
+/* A tick that nobody looks at is prepared and not drawn (genuine_ca_output.m, cvDemandRaster), and what is not drawn is not measured. So the app heard
+ * nothing of a page that turned while nobody looked, and whoever looked next saw the bar of the page before (MEASURED iOS 26.5, a page that turns black
+ * and white by a timer, one `look` after each turn: the writing of the status bar white on white or black on black in 4 of 6). iOS tells the app
+ * whether or not somebody looks, four times a second at most (update_backdrop_luma +0x265d04 rounds its times to 0.25 s). So a change behind a place that
+ * is measured is owed one drawn picture CVBL_OWED_NS after the last one, and nothing else is drawn for it: a page at rest costs nothing. While QuartzCore
+ * runs an animation of its own it does not say where, nor does a build whose layout nobody read: those are owed one a second. */
+enum { CVBL_OWED_NS = 250000000, CVBL_OWED_ANYWHERE_NS = 1000000000 };
+static _Atomic uint64_t cvbl_drawn, cvbl_owed;   /* the last drawn picture, and when the next one is due (0: nothing is owed). The lane writes, the clock reads */
+static struct { int n; int32_t at[CVBL_PLACES][4]; } cvbl_seen;   /* the places of the last prepared update, x y w h in pixels of the display; n < 0: not known */
+/* The places UPDATE measures. READ (update_backdrop_luma +0x265ba8 to +0x265c24, Update::invalidate_backdrops +0xe998c to +0xe99b0): the list at +0x230 of
+ * the update, next and layer node in each entry; the node's layer +0x20, whose subclass data +0x88 holds the backdrop, flags +0xc: 0x403 of 0x4ff is one
+ * that tracks luma; the node's backdrop state +0x100, its bounds +0x50. */
+static void cvbl_look_at(const void *update) {
+    cvbl_seen.n = -1;
+    if (!cvbl_waits || !update) return;
+    int n = 0;
+    const char *e, *node, *layer, *state; const char *const *data; uint32_t flags;
+    for (memcpy(&e, (const char *)update + 0x230, sizeof e); e; memcpy(&e, e, sizeof e)) {
+        memcpy(&node, e + 8, sizeof node);
+        if (!node) continue;
+        memcpy(&layer, node + 0x20, sizeof layer); memcpy(&state, node + 0x100, sizeof state);
+        if (!layer || !state) continue;
+        memcpy(&data, layer + 0x88, sizeof data);
+        if (!data || !*data) continue;
+        memcpy(&flags, *data + 0xc, sizeof flags);
+        if ((flags & 0x4ff) != 0x403) continue;
+        if (n == CVBL_PLACES) return;
+        memcpy(cvbl_seen.at[n++], state + 0x50, sizeof cvbl_seen.at[0]);
+    }
+    cvbl_seen.n = n;
+}
+/* A tick was prepared and not drawn. BOX is what it changed (empty: nothing); SOMEWHERE: an animation runs, or nobody can say what changed */
+static void cvbl_undrawn(const int32_t box[4], int somewhere) {
+    int behind = 0;
+    if (box[2] > 0 && box[3] > 0) for (int i = 0; i < cvbl_seen.n && !behind; i++) {
+        const int32_t *p = cvbl_seen.at[i];
+        behind = p[0] < box[0] + box[2] && p[0] + p[2] > box[0] && p[1] < box[1] + box[3] && p[1] + p[3] > box[1];
+    }
+    if (cvbl_seen.n < 0 && box[2] > 0 && box[3] > 0) somewhere = 1;
+    if (!behind && !(somewhere && cvbl_seen.n)) return;   /* no place is measured on this page: nobody waits for an answer */
+    uint64_t due = cvbl_drawn + (behind ? CVBL_OWED_NS : CVBL_OWED_ANYWHERE_NS), owed = cvbl_owed;
+    if (!owed || due < owed) cvbl_owed = due;
+}
+static int cvbl_due(uint64_t now) { uint64_t owed = cvbl_owed; return owed && now >= owed; }
 /* The mean luma of [x0,x1)x[y0,y1) in a premultiplied BGRA8 surface; *cov = the summed alpha (0: nothing drawn there). */
 static float cvbl_mean(const uint8_t *px, size_t st, int x0, int y0, int x1, int y1, uint64_t *cov) {
     uint64_t r = 0, g = 0, b = 0, a = 0;
@@ -205,11 +256,15 @@ static int cvbl_calculate(void *ctx, void *surface, const int32_t *bounds, void 
     if (n <= 24)   /* the first requests, always: which captures CA measures and what they hold */
         fprintf(stderr, "frostline-sw-backdrop-luma ask=%lu surface=%dx%d@%d,%d bounds=%d,%d,%dx%d Y=%.4f cov=%llu ns=%llu\n", n, sz[0], sz[1],
                 o[0], o[1], bounds[0], bounds[1], bounds[2], bounds[3], luma, (unsigned long long)cov, (unsigned long long)(mach_absolute_time() - t));
-    if (!cov) { cvbl_empty++; return 0; }
+    if (!cov) {
+        uint64_t layer; uint32_t client;
+        cvbl_empty++;
+        if (!cvbl_bar || !cvbl_who(block, &layer, &client) || !cvbl_bar(client)) return 0;
+    }
     cvbl_done *d = malloc(sizeof *d);
     if (!d) return 0;
     d->block = _Block_copy(block);
-    d->luma = luma;
+    d->luma = luma; d->empty = !cov;
     if (!d->block) { free(d); return 0; }
     cvbl_tell(block, d, cvbl_now(), 0);
     unsigned long k = ++cvbl_sent, m = k;

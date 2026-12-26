@@ -420,7 +420,7 @@ static int cvDemandOwed(void) {return cvDemand.st.seen!=cvDemand.st.served;}   /
 static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
                           uint32_t flags, uint32_t options) {
     if(cvDemand.armed && (!atomic_load(&cvdmg.hooked) || atomic_load(&cvdmg.own)==update)) {   /* only our own frame may go undrawn */
-        cvDemand.skipped=1;
+        cvDemand.skipped=1;cvbl_look_at(update);   /* the places the app wants to hear of: does a change behind one go undrawn */
         return 1;  /* let QuartzCore finish and destroy its prepared update */
     }
     typedef int (*Raster)(void *,void *,void *,void *,uint32_t,uint32_t);
@@ -1347,6 +1347,7 @@ double cv_gca_pacing_next_delay_q(_Atomic int *quiet) {
             uint64_t beat=cvPace.lastRenderStartNS+(cvPace.beatNS?cvPace.beatNS:1000000000ull);   /* lab 3 v175: the rest beat too */
             double d=beat>now?(double)(beat-now)/1e9:0;
             if(cvclk.on && cvclk.next<1e300){double a=cvclk.next-cvclk.mediaTime();if(a<d)d=a;}
+            {uint64_t o=cvbl_owed;if(o){double a=o>now?(double)(o-now)/1e9:0;if(a<d)d=a;}}   /* a picture is owed to the app (sw_backdrop_luma.h) */
             if(d<(double)P/1e9)d=(double)P/1e9;   /* never sooner than the every-period clock */
             atomic_fetch_add(&cvQuietEnters,1);
             return d;}
@@ -1471,6 +1472,7 @@ static int cvNativeRecording(void) {
         ok=NO;fail(error,errno,@"Flag removal failed; terminate provider before child creation.");}}
     return ok?self:nil;
 }
+static int cvIsStatusBar(uint32_t context);
 - (BOOL)initializeImage:(NSString *)path width:(uint32_t)w height:(uint32_t)h error:(NSError **)error {
     _width=w;_height=h;
     _image=dlopen(path.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
@@ -1540,7 +1542,7 @@ static int cvNativeRecording(void) {
     if(byPlace)(void)cvsec_install(_base);   /* lab 2 C94: same policy */
     (void)cvia_install(_base);   /* lab 2 t146: same policy */
     (void)cvsc_install(_base);   /* np1 r4: same policy */
-    (void)cvbl_install(_base);   /* glass 12-16: same policy */
+    (void)cvbl_install(_base);cvbl_bar=cvIsStatusBar;   /* glass 12-16: same policy */
     (void)cvmin_install(_base);   /* sharp-1x: same policy (point sampled again) */
     (void)cvmin_cases_install(_base);   /* glass 12-16: same policy (downsampled captures drawn again) */
     (void)cvvb_install(_base);   /* glass-2 12-16: same policy (backdrop-aware vibrant layers drawn) */
@@ -1682,14 +1684,10 @@ static void cvLogComposition(const char *lane,const uint32_t *ids,const double *
  * The weak default (no alert module linked) adds nothing. */
 __attribute__((weak)) CALayer *cv_system_overlay_layer(void) {return nil;}
 static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overlay_layer();if(overlay)[root addSublayer:overlay];}
-/* lab 2 t126: on a device SpringBoard's status bar is drawn above a system alert's dim; Frostline's status bar is a window at
- * UIWindowLevelStatusBar in the app (LinuxUIObserver status_bar.m, MEASURED: its own CA context at level 1000; app 0, keyboard
- * 1e7). Those contexts are composed after the overlay; every other context stays below it (the keyboard is dimmed, as on a
- * device). FROSTLINE_ALERT_STATUS_BAR_ABOVE=0 restores the overlay-on-top order. */
-static BOOL cvAboveOverlay(double level) {
-    static int on=-1;if(on<0){const char *e=getenv("FROSTLINE_ALERT_STATUS_BAR_ABOVE");on=!(e&&!strcmp(e,"0"));}
-    return on && level==1000.0;
-}
+/* The overlay lies over every scene layer, the status bar's (level 1000, LinuxUIObserver status_bar.m) and the keyboard's (1e7)
+ * too: under a permission alert Apple's simulator dims the bar with the page (MEASURED on its pictures, iOS 26.5 23F77: white
+ * writing 255 is 204 while the alert is up, as the page beside it, in two apps; under an app's own dim it stays 255). The squares
+ * of the bar's page brightness see what lies below them only, so they measure the page and not the alert's dim. */
 /* The keyboard window's context (UIWindowLevel 1e7, see above) is a window of the keyboard's own scene: UIKit turns its content to
  * the interface orientation inside the window (its own layer carries the quarter turn), and SpringBoard hosts it on the UNROTATED
  * panel. Inside the rotated scene layer it was turned twice: a landscape keyboard drew upside down at the panel's top edge
@@ -1747,6 +1745,14 @@ uint32_t cv_gca_input_window(uint32_t asked,long pid) {
     if(!cvWindowOwners(ids,pids,n))return asked;
     return fl_input_window(asked,pid,ids,pids,levels,(unsigned)n);
 }
+/* Whether CONTEXT is a window on the status bar's level in the bound tree (sw_backdrop_luma.h cvbl_bar) */
+static int cvIsStatusBar(uint32_t context) {
+    int is=0;
+    pthread_mutex_lock(&cvPanelLock);
+    for(NSUInteger k=0;k<cvHostedBoundN&&!is;k++)is=cvHostedBound[k]==context&&cvHostedBoundLevel[k]==FL_STATUS_BAR_LEVEL;
+    pthread_mutex_unlock(&cvPanelLock);
+    return is;
+}
 static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     int rc=ENOENT;*orientation=1;
     pthread_mutex_lock(&cvPanelLock);
@@ -1768,15 +1774,12 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     @try {
         [CATransaction setDisableActions:YES];
         root.frame=bounds;root.contentsScale=scale;
-        for(int pass=0;pass<2;pass++) {
-            if(pass==1) cvAddSystemOverlay(root);   /* lab 2 C47; t126: below the status bar */
-            for(NSUInteger k=0;k<count;k++) {
-                if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
-                CALayer *host=references[order[k]][@"layer"];
-                host.frame=root.bounds;host.contentsScale=scale;
-                [root addSublayer:host];
-            }
+        for(NSUInteger k=0;k<count;k++) {
+            CALayer *host=references[order[k]][@"layer"];
+            host.frame=root.bounds;host.contentsScale=scale;
+            [root addSublayer:host];
         }
+        cvAddSystemOverlay(root);   /* lab 2 C47 */
     } @finally {[CATransaction commit];}
     cvLogComposition("first",ids,levels,order,count);
     return root;
@@ -2063,25 +2066,13 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             if(logged!=geometry.interface_orientation){logged=geometry.interface_orientation;
                 fprintf(stderr,"frostline-scene-rotate orientation=%lld angle=%g bounds=%gx%g\n",(long long)logged,angle,bounds.size.width,bounds.size.height);}
         }
-        CALayer *upper=nil;   /* t126: the status-bar contexts, above the overlay (a twin of a rotated scene layer) */
         cvPanelBuiltN=0;cvHostedBuiltN=0;cvHostedBuiltOrient=container!=root?(int)geometry.interface_orientation:1;   /* #2606 */
-        for(int pass=0;pass<2;pass++)
         for(NSUInteger k=0;k<count;k++) {
-            if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
             cvHostedBuiltLevel[cvHostedBuiltN]=levels[order[k]];
             CALayer *dest=container;cvHostedBuilt[cvHostedBuiltN++]=ids[order[k]];
-            if(fl_host_on_unrotated_panel(container!=root,pass==1,levels[order[k]])) {
+            if(fl_host_on_unrotated_panel(container!=root,levels[order[k]])) {
                 dest=root;cvPanelBuilt[cvPanelBuiltN++]=ids[order[k]];}
             if(dest==root && container!=root){static double seen;if(seen!=levels[order[k]]){seen=levels[order[k]];fprintf(stderr,"frostline-keyboard-panel level=%.17g hosted on the unrotated root\n",seen);}}
-            if(pass==1) {
-                if(!upper) {
-                    cvAddSystemOverlay(root);
-                    if(container==root) upper=root;
-                    else {upper=[CALayer layer];upper.bounds=container.bounds;upper.position=container.position;upper.transform=container.transform;
-                        upper.contentsScale=container.contentsScale;upper.opaque=NO;upper.opacity=1;upper.masksToBounds=YES;[root addSublayer:upper];}
-                }
-                dest=upper;
-            }
             CVGCANumericHost *host=references[order[k]][@"layer"];
             host.frame=dest.bounds;host.contentsScale=geometry.scale;
             host.transform=CATransform3DIdentity;host.sublayerTransform=CATransform3DIdentity;
@@ -2091,7 +2082,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
                 fail(error,EPROTO,@"Genuine host did not retain explicit v1 flags.");return nil;}
             [dest addSublayer:host]; /* lab 2 C42: level order (sublayer index), zPosition stays 0 */
         }
-        if(!upper) cvAddSystemOverlay(root);   /* lab 2 C47 */
+        cvAddSystemOverlay(root);   /* lab 2 C47 */
     } @finally {[CATransaction commit];}
     cvLogComposition("owned",ids,levels,order,count);
     return root;
@@ -2259,7 +2250,8 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     syncNS=nowNS();renderStartNS=syncNS;
     if(cvNativeWanted && cvNativeRequested()){[self renderNativeShot:root];if(cvdmg.fallback<1)cvdmg.fallback=1;}   /* lab 3 v126 */
     int demandQuiet=cvDemandSuppressed();   /* every tick, the first included: it opens the page and reads the requests this frame will answer */
-    BOOL suppress=_previous && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet;
+    int owed=cvbl_due(nowNS());if(owed)cvbl_owed=0;   /* nobody looks, but the page changed behind a place the app wants to hear of: this one is drawn (sw_backdrop_luma.h) */
+    BOOL suppress=_previous && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet && !owed;
     int noSignal=cvActNoSignal;cvActNoSignal=0;   /* r7: this tick only the heartbeat or a pixel request drove (pacingWantsFrame) */
     if(cvDemand.installed && !suppress && cvDemand.suppressed && (cvdmg.undrawnOff || !cvdmg.mode))cvDemand.refresh=1;   /* density-budget: else undrawn holds what changed */
     cvDemand.suppressed=suppress;
@@ -2371,6 +2363,8 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     cvDemand.armed=0;
     if(cvDemand.skipped) {
         dmgSettled=1;
+        {int32_t ch[4];memcpy(ch,dmgBox,sizeof(ch));if(cvdmg.preValid)cvdmg_rect_union(ch,cvdmg.prePB);
+         if(!(noSignal && dmgOk && !cvdmg.lastAnim))cvbl_undrawn(ch,!dmgOk || cvdmg.preAnim || cvdmg.lastAnim);}
         /* density-budget: the next drawn frame was full after any unobserved tick (refresh), so every pixel request in a flow's
          * settle, which follows a tick nobody watched, rasterized the whole screen (MEASURED lab 7, 4.38.39: 99 of 99 requests
          * rastered, ~33 a ParityLab flow). Such a tick's damage is the query's box plus what its own update consumed (prePB),
@@ -2392,7 +2386,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         fail(error,EAGAIN,@"Unobserved compositor update prepared without rasterization.");
         return nil;
     }
-    renderEndNS=nowNS();
+    renderEndNS=nowNS();cvbl_drawn=renderEndNS;cvbl_owed=0;
     if(tapArm && _pcReady)[self sceneTapAfterRender:deadline];   /* what moved while it drew, stamped with its media */
     timingClip=clip;
     if(clip)memcpy(timingBox,cvdmg.box,sizeof(timingBox));
@@ -2912,6 +2906,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
     if(cvdmg.mode && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
     if(cvdmg.mode && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
     if(cvbl_look_again(now)){cvdmg.settleFull=1;want=YES;}   /* a page that turned black: is it black still (sw_backdrop_luma.h) */
+    if(cvbl_due(now))want=YES;   /* a page that changed while nobody looked: the app hears of it all the same */
     if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
     {int wasRecording=cvNRecOn;if(cvNRecGateWants(wasRecording,cvNativeRecording(),cvNRecFrames,cvNRecFailed))want=YES;}   /* lab 3 v176/v177: a take's first frame */
     if(cvdmg.mode && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */

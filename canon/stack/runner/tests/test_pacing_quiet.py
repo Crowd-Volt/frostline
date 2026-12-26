@@ -32,6 +32,7 @@ static uint64_t tickNS = 1050000000ull;
 static uint64_t nowNS(void) { return tickNS; }
 static uint64_t cvInputUntilNS; static volatile uint64_t cvBoostUntilNS;
 static struct { int on; double next; double (*mediaTime)(void); } cvclk;
+static _Atomic uint64_t cvbl_owed;   /* sw_backdrop_luma.h */
 '''
 
 DRIVER = r'''
@@ -70,6 +71,14 @@ int main(int argc, char **argv) {
         double d = cv_gca_pacing_next_delay_q(&fg);
         printf("d=%.4f kicks=%u chains=%d\n", d, kicks, atomic_load(&cvQuietChains));
         return !(d < 0.02 && kicks == 0 && atomic_load(&fg) == 0 && atomic_load(&cvQuietChains) == 0);
+    }
+    if (!strcmp(c, "owed-picture")) {   /* the page changed while nobody looked: the sleep ends when the app's picture is due */
+        cvbl_owed = tickNS + 200000000ull;
+        double d = cv_gca_pacing_next_delay_q(&fg);
+        cvbl_owed = tickNS - 1; cvPace.calm = 1;
+        double late = cv_gca_pacing_next_delay_q(&fg);
+        printf("d=%.3f late=%.4f\n", d, late);
+        return !(d > 0.19 && d < 0.21 && late < 0.02);
     }
     if (!strcmp(c, "unarmed")) {
         atomic_store(&armedFlag, 0);
@@ -197,7 +206,7 @@ class PacingQuiet(unittest.TestCase):
         return p.returncode, p.stdout.strip()
 
     def test_cases(self):
-        for name in ('two-chains', 'fg-only-then-bg-awake', 'pre-arm', 'unarmed', 'file-wake', 'record-first', 'rest-break', 'glass-redraw', 'anim-clock'):
+        for name in ('two-chains', 'fg-only-then-bg-awake', 'pre-arm', 'owed-picture', 'unarmed', 'file-wake', 'record-first', 'rest-break', 'glass-redraw', 'anim-clock'):
             rc, out = self.case(name)
             self.assertEqual(rc, 0, '%s: %s' % (name, out))
 
