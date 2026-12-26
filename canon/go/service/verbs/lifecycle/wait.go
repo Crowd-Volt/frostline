@@ -548,6 +548,10 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 		rep.stop = &waitStop{message: message, extra: extra}
 		return rep
 	}
+	if stop := startFailed(s); stop != nil {
+		rep.stop = stop
+		return rep
+	}
 	firstUI, _ := s.doc["first_ui"].(bool)
 	var upFor any
 	if t, ok := s.doc["t_up"].(float64); ok && t != 0 {
@@ -565,6 +569,35 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 		}
 	}
 	return rep
+}
+
+// startFailed is why the start of a session that is kept has failed, nil for any other: its app ended before the start was finished, or
+// drew nothing in the time it had (it still runs then, and may draw later: the answer says how to look). `up` answers both the same
+// way; after `up --no-wait` this wait is who says it. A session with a relaunch on its record was made ready by that one.
+func startFailed(s *waitSession) *waitStop {
+	relaunches, _ := s.doc["relaunches"].([]any)
+	if ui, known := s.doc["ui"].(bool); s.state != "ready" || !known || ui || len(relaunches) > 0 {
+		return nil
+	}
+	if next := str(s.doc, "loader_next"); next != "" && !truthy(s.doc["app_exited_before_ui"]) { // the kit's own check refused this iOS: no picture will come
+		return &waitStop{message: str(s.doc, "reason_ui"), extra: map[string]any{"why": "kit", "next": next}}
+	}
+	stop := &waitStop{message: "no first screen in the time it had", extra: map[string]any{"why": "no-ui"}}
+	if reason, _ := s.doc["reason_ui"].(string); reason != "" {
+		stop.message = reason
+	}
+	if exited, _ := s.doc["app_exited_before_ui"].(float64); exited != 0 {
+		stop.extra["why"], stop.extra["next"] = "app-exited", "frostline autopsy"
+	} else {
+		stop.message += "; the app still runs"
+		stop.extra["next"] = "frostline look   (what it shows now); frostline autopsy   (why it was late)"
+	}
+	for _, field := range []string{"app_exit", "last_picture"} {
+		if v, ok := s.doc[field]; ok && v != nil {
+			stop.extra[field] = v
+		}
+	}
+	return stop
 }
 
 func stepRefusal(err error) *service.Failure {
@@ -891,6 +924,8 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 	switch why {
 	case "never-started", "down", "minutes", "launch-failed", "ended", "supervisor-gone":
 		class = "no-session"
+	case "app-exited", "no-ui", "kit":
+		class = "launch-failed" // as `up` answers it
 	case "stalled":
 		class = "stalled"
 	case unansweredWhy:
