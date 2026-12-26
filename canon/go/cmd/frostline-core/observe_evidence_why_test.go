@@ -17,7 +17,7 @@ import (
 func TestEvidenceUnavailableNamesTheStepThatFailed(t *testing.T) {
 	t.Parallel()
 	failed := fmt.Errorf("read resident tree: %w", fmt.Errorf("validate resident tree: %w", errors.New("tree too large")))
-	out := captureFailure(failed)
+	out := captureFailure("", failed)
 	if out.Err == nil || out.Err.Code != wire.CodeEvidenceUnavailable || out.Code != 21 {
 		t.Fatalf("got %+v, want evidence-unavailable exit 21", out)
 	}
@@ -52,7 +52,7 @@ func TestEvidenceWhyIsPrintableAndShort(t *testing.T) {
 
 func TestEvidenceUnavailableReplyCarriesWhy(t *testing.T) {
 	t.Parallel()
-	out := captureFailure(fmt.Errorf("pin host state: %w", errors.New("permission denied")))
+	out := captureFailure("", fmt.Errorf("pin host state: %w", errors.New("permission denied")))
 	for _, mode := range []struct {
 		name   string
 		output wire.OutputMode

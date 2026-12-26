@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"frostline/domain/nextstep"
 )
 
 // The catalog is sorted (find is a binary search), its names are lowercase words joined by '-', and every entry says what is
@@ -61,7 +63,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
-	box := Box{FactXCTest: {Known: true, OK: true}, FactShaderTools: {Known: true, Saw: "clang-19 is not installed", Fix: "sudo apt install clang-19"}}
+	box := Box{FactXCTest: {Known: true, OK: true}, FactShaderTools: {Known: true, Saw: "clang-19 is not installed", Step: nextstep.Program("sudo", "apt", "install", "clang-19")}}
 	rep := Check([]string{"keychain", "metal", "storekit", "metal-runtime-shaders", "xctest"}, Launch{}, box)
 	want := map[string]Status{"keychain": Supported, "metal": Partial, "storekit": Unsupported, "metal-runtime-shaders": Unsupported, "xctest": Supported}
 	for _, r := range rep.Results {
@@ -82,7 +84,7 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("a variant token switches its capability off, and only it: %+v", off)
 	}
 	replayed := Check([]string{"webkit"}, Launch{Recipe: []string{"nowebkit"}}, nil)
-	if r := replayed.Results[0]; r.Status != Unsupported || !strings.Contains(r.Detail, "saved variant") || !strings.Contains(r.Next, "--no-recipe") {
+	if r := replayed.Results[0]; r.Status != Unsupported || !strings.Contains(r.Detail, "saved variant") || !strings.Contains(r.Hint, "--no-recipe") {
 		t.Fatalf("a token the saved recipe replays switches it off too, and says how to launch without it: %+v", r)
 	}
 
@@ -121,5 +123,26 @@ func TestCheckAnswersAnUnknownNameUnsupported(t *testing.T) {
 	rep := Check([]string{"hologram"}, Launch{}, nil)
 	if rep.OK || rep.Results[0].Status != Unsupported || !slices.Equal(rep.Unsupported, []string{"hologram"}) {
 		t.Fatalf("%+v", rep)
+	}
+}
+
+// `doctor --requires` on a named phone answers with commands for that phone.
+func TestACapabilitysNextStepNamesThePhoneOfTheCall(t *testing.T) {
+	t.Parallel()
+	named := 0
+	names := []string{}
+	for _, one := range Catalog() {
+		names = append(names, one.Name)
+	}
+	for _, result := range Check(names, Launch{Device: "d1"}, Box{}).Results {
+		if words := strings.Fields(result.Next); len(words) > 1 && words[0] == "frostline" && !nextstep.AboutNoPhone(words[1:]) {
+			named++
+			if !strings.HasPrefix(result.Next, "frostline --device d1 ") {
+				t.Errorf("%s: %+v", result.Name, result.Said)
+			}
+		}
+	}
+	if named == 0 {
+		t.Fatal("no capability has a step about a phone")
 	}
 }

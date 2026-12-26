@@ -56,10 +56,10 @@ index 37b19a5..df0970f 100644
  			ResultID encodeGLSLOp(GLSLOpcode opcode, ResultID resultTypeID, const std::vector<ResultID>& operands);
  
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index fb5eb3c..0acc69d 100644
+index d40b88f..a568314 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
-@@ -1878,10 +1878,19 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+@@ -1891,10 +1891,19 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
  				if (space != 1 && space != 2) continue;
  				// both sides are loaded whichever is chosen, so neither may be a pointer the shader treats as possibly null
  				// (select(p == null, global, gep(p)) is RealityKit's pattern: loading gep(null) would read near address 0)
@@ -80,7 +80,7 @@ index fb5eb3c..0acc69d 100644
  					for (auto use = DynamicLLVM::LLVMGetFirstUse(v); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
  						auto user = DynamicLLVM::LLVMGetUser(use);
  						if (DynamicLLVM::LLVMIsAInstruction(user) && DynamicLLVM::LLVMGetInstructionOpcode(user) == LLVMICmp) return true;
-@@ -2786,7 +2795,7 @@ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& bui
+@@ -2799,7 +2808,7 @@ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& bui
  				// every function using a global variable lists it in its entry point interface
  				builder.referenceGlobalVariable(maybe);
  			}
@@ -89,7 +89,7 @@ index fb5eb3c..0acc69d 100644
  		}
  	}
  
-@@ -6962,12 +6971,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -6975,12 +6984,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  	// A PHI's value can be used across a back edge, before the PHI itself is emitted, so give every PHI
  	// its result ID up front.
  	// lab 3 v79 (indium 0036): a phi of device or constant pointers (RealityKit's fsRealityPbr chooses between two constant
@@ -106,7 +106,7 @@ index fb5eb3c..0acc69d 100644
  	auto isPointerPhi = [&](LLVMValueRef phi) {
  		auto t = DynamicLLVM::LLVMTypeOf(phi);
  		if (DynamicLLVM::LLVMGetTypeKind(t) != LLVMPointerTypeKind) return false;
-@@ -6984,11 +6995,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -6997,11 +7008,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  			if (text.size() > 120) text.resize(120);
  			throw ImpossibleResultID("pointer phi over a pointer that is not a buffer address (" + text + ")");
  		}
@@ -120,7 +120,7 @@ index fb5eb3c..0acc69d 100644
  		pointerPhiCasts[value] = cast;
  		// Indium 0095: a phi emitted before this definition (its input over a back edge) takes the cast by this key
  		builder.associateExistingResultID(cast, pointerPhiCastKey(value));
-@@ -7044,11 +7052,17 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -7057,11 +7065,17 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  						bytePointerType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, i8, 8));
  					}
  					builder.setResultType(id, bytePointerType);
@@ -141,7 +141,7 @@ index fb5eb3c..0acc69d 100644
  						if (DynamicLLVM::LLVMIsAInstruction(v) && DynamicLLVM::LLVMGetInstructionOpcode(v) == LLVMPHI) continue;
  						pointerPhiInputs.insert(v);
  					}
-@@ -7066,13 +7080,16 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -7079,13 +7093,16 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  		builder.setResultType(loaded, type->targetType);
  		pointerPhiCasts[v] = loaded;
  	}
@@ -165,7 +165,7 @@ index fb5eb3c..0acc69d 100644
  			continue;
  		}
  		if (DynamicLLVM::LLVMGetValueKind(v) == LLVMArgumentValueKind) {
-@@ -7099,11 +7116,19 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -7112,11 +7129,19 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  
  		// set once an instruction ends the SPIR-V block (OpKill); the rest of the AIR block is dead
  		bool blockTerminated = false;
@@ -185,7 +185,7 @@ index fb5eb3c..0acc69d 100644
  			switch (opcode) {
  				case LLVMZExt: {
  					auto source = DynamicLLVM::LLVMGetOperand(inst, 0);
-@@ -7987,7 +8012,13 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -8000,7 +8025,13 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  							ids[k] = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, ptype, { builder.declareConstantScalar<uint64_t>(0) });
  							builder.setResultType(ids[k], ptype);
  						}
@@ -200,7 +200,7 @@ index fb5eb3c..0acc69d 100644
  						builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
  						builder.setResultType(resID, ptype);
  						break;
-@@ -8271,7 +8302,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -8284,7 +8315,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  					bool samplerPhi = samplerPhis.count(inst) != 0;   // lab 3 v79
  					bool pointerPhi = samplerPhi || isPointerPhi(inst);
  					auto type = samplerPhi ? builder.lookupResultType(builder.lookupResultID(reinterpret_cast<uintptr_t>(inst))) :
@@ -209,7 +209,7 @@ index fb5eb3c..0acc69d 100644
  
  					std::vector<std::pair<SPIRV::ResultID, SPIRV::ResultID>> variablesAndBlocks;
  					std::vector<uintptr_t> forwardValues;
-@@ -8319,6 +8350,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+@@ -8332,6 +8363,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
  						forwardValues.push_back(forward ? reinterpret_cast<uintptr_t>(variable) : 0);
  					}
  

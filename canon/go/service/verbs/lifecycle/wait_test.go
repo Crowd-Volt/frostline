@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -94,14 +97,105 @@ func TestWaitForReadyAnswersWhatItSaw(t *testing.T) {
 	}
 }
 
+// says is whether an answer of a call without a device holds the step, in its three fields.
+func says(obj map[string]any, step nextstep.Step) bool {
+	return reflect.DeepEqual(saidNext(obj), step.Said(""))
+}
+
+func TestWaitForAFileNamesItAsOneWord(t *testing.T) {
+	t.Parallel()
+	r := newWaitRig(t, nil, os.ErrNotExist, nil)
+	if o, obj, text := r.run(t, `{"cond":["file","/a folder/x"],"timeout":1}`); o.Code != 5 || obj["next"] != "ls -la '/a folder/x'" || obj["hint"] != "is it there, and who writes it?" {
+		t.Fatalf("%+v %q", o, text)
+	}
+}
+
 func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) {
 	t.Parallel()
 	r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "launching", "supervisor_pid": 7,
 		"t_up": 900.0, "boot_id": "b"}, nil, nil)
 	o, obj, text := r.run(t, `{"cond":["ready"],"timeout":2}`)
-	if o.Code != 5 || obj["error"] != "timeout" || obj["timeout_s"] != 2.0 || obj["for"] != "ready" || obj["next"] != waitNext["ready"] ||
+	if o.Code != 5 || obj["error"] != "timeout" || obj["timeout_s"] != 2.0 || obj["for"] != "ready" || !says(obj, waitLate("ready", "")) ||
 		obj["message"] != "ready did not happen within 2 s (wall time); last seen: state=launching, first_ui=False, up_for_s=102.0" {
 		t.Fatalf("%+v %q", o, text)
+	}
+}
+
+// The kit's own check can refuse an iOS before anything is drawn: said as `up` says it (frostline_errors.loader_says), with the way out of the
+// record. A loader's refusal ends the app, and is told as an app that ended.
+func TestWaitSaysThatTheKitRefusedTheStart(t *testing.T) {
+	t.Parallel()
+	for why, more := range map[string]map[string]any{"kit": {}, "app-exited": {"app_exited_before_ui": 950.5}} {
+		record := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7, "t_up": 900.0, "boot_id": "b",
+			"ui": false, "reason_ui": "no first UI: a wrong entry", "loader_line": "a wrong entry", "loader_next": "give the same command without --runtime"}
+		maps.Copy(record, more)
+		o, obj, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["ready"]}`)
+		if o.Code != 8 || obj["error"] != "launch-failed" || obj["why"] != why || obj["message"] != "no first UI: a wrong entry" ||
+			(obj["next"] == nil && obj["hint"] == "give the same command without --runtime") != (why == "kit") {
+			t.Errorf("%s: %+v %q", why, o, text)
+		}
+	}
+}
+
+// After `up --no-wait` this wait is who says that the app ended at its start: the kept session is no app that is ready.
+func TestWaitForReadySaysThatTheAppEndedAtItsStart(t *testing.T) {
+	t.Parallel()
+	record := func() map[string]any {
+		return map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7, "t_up": 900.0,
+			"boot_id": "b", "ui": false, "app_exited_before_ui": 950.5, "reason_ui": "the app (pid 41) exited right after its first picture (SIGTRAP)",
+			"app_exit": map[string]any{"pid": 41, "exit_signal": "SIGTRAP"}, "last_picture": "/state/runs/s1/last-picture.png"}
+	}
+	for _, cond := range []string{"ready", "first-ui"} {
+		o, obj, text := newWaitRig(t, record(), nil, nil).run(t, `{"cond":["`+cond+`"],"timeout":60}`)
+		exit, _ := obj["app_exit"].(map[string]any)
+		if o.Code != 8 || obj["error"] != "launch-failed" || obj["why"] != "app-exited" || exit["exit_signal"] != "SIGTRAP" || obj["for"] != cond ||
+			obj["message"] != "the app (pid 41) exited right after its first picture (SIGTRAP)" || obj["next"] != "frostline autopsy" ||
+			obj["last_picture"] != "/state/runs/s1/last-picture.png" {
+			t.Errorf("%s: %+v %q", cond, o, text)
+		}
+	}
+	nothing := record()
+	delete(nothing, "app_exited_before_ui")
+	delete(nothing, "app_exit")
+	nothing["reason_ui"] = "no first UI within 300 s"
+	if o, obj, text := newWaitRig(t, nothing, nil, nil).run(t, `{"cond":["ready"]}`); o.Code != 8 || obj["why"] != "no-ui" ||
+		obj["message"] != "no first UI within 300 s; the app still runs" || !strings.HasPrefix(obj["next"].(string), "frostline look") { //nolint:forcetypeassert // a test reads the JSON it asked for
+		t.Errorf("%+v %q", o, text)
+	}
+	for how, said := range map[string]map[string]any{"SIGSEGV": {"pid": 41, "exit_signal": "SIGSEGV"}, "exit status 0": {"pid": 41, "exit_status": 0}} {
+		nothing["app_exit"] = said // it ended after the time it had for its first picture
+		if o, obj, text := newWaitRig(t, nothing, nil, nil).run(t, `{"cond":["ready"]}`); o.Code != 8 || obj["why"] != "app-exited" ||
+			obj["message"] != "no first UI within 300 s; the app has ended since ("+how+")" || obj["next"] != "frostline autopsy" {
+			t.Errorf("%s: %+v %q", how, o, text)
+		}
+	}
+	during := record() // a relaunch is under way after the failed start: it is waited for
+	during["state"] = "relaunching"
+	if o, obj, text := newWaitRig(t, during, nil, nil).run(t, `{"cond":["ready"],"timeout":2}`); o.Code != 5 || obj["error"] != "timeout" {
+		t.Errorf("during a relaunch: %+v %q", o, text)
+	}
+	during["relaunch_abandoned"] = map[string]any{"t0": 951.0, "at": 960.0} // its command is gone: nothing will make the device ready
+	if o, obj, text := newWaitRig(t, during, nil, nil).run(t, `{"cond":["ready"],"timeout":2}`); o.Code != 3 || obj["error"] != "no-session" ||
+		obj["why"] != "relaunch-abandoned" || obj["next"] != "frostline relaunch" {
+		t.Errorf("after a relaunch that nobody finishes: %+v %q", o, text)
+	}
+	again := record()
+	again["relaunches"] = []any{map[string]any{"from_pid": 41, "pid": 42}}
+	if o, obj, text := newWaitRig(t, again, nil, nil).run(t, `{"cond":["ready"]}`); o.Err != nil || obj["ok"] != true {
+		t.Errorf("after a relaunch: %+v %q", o, text)
+	}
+}
+
+// The record holds the time of the first picture, not a yes: the wait for it ends there, and a wait for more says that it was seen.
+func TestTheFirstPictureIsATimeInTheRecord(t *testing.T) {
+	t.Parallel()
+	record := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "first-ui", "first_ui": 950.5, "supervisor_pid": 7,
+		"t_up": 900.0, "boot_id": "b"}
+	if o, obj, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["first-ui"],"timeout":2}`); o.Err != nil || obj["ok"] != true {
+		t.Errorf("%+v %q", o, text)
+	}
+	if o, _, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["ready"],"timeout":2}`); o.Code != 5 || !strings.Contains(text, "first_ui=True") {
+		t.Errorf("%+v %q", o, text)
 	}
 }
 
@@ -295,14 +389,14 @@ func TestWaitForCacheReadyRefusesAFailedBuildOverAnAdmittedKey(t *testing.T) {
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
 	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
 	msg, _ := obj["message"].(string)
-	if o.Code != 1 || obj["why"] != "cache-failed" || obj["next"] != "frostline setup   (retry)" ||
+	if o.Code != 1 || obj["why"] != "cache-failed" || obj["next"] != "frostline setup" || obj["hint"] != "retry" ||
 		!strings.Contains(msg, "the warm-up did not reach ready") || !strings.Contains(msg, "failed") {
 		t.Fatalf("%+v %q", o, text)
 	}
 	// no next from the runtime: the retry is named
 	setBackground(steps, "shared_cache", json.RawMessage(`{"background":"failed","admitted_key":"k1"}`))
 	r = newWaitRig(t, nil, os.ErrNotExist, steps)
-	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":60}`); o.Code != 1 || obj["why"] != "cache-failed" || obj["next"] != cacheRetry {
+	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":60}`); o.Code != 1 || obj["why"] != "cache-failed" || !says(obj, cacheRetry()) {
 		t.Fatalf("%+v %q", o, text)
 	}
 	// a retry is running: the wait waits for it
@@ -321,7 +415,7 @@ func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 		"ready":        json.RawMessage(`false`), "devices_up": json.RawMessage(`0`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
 	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
-	if o.Code != 1 || obj["why"] != "no-build" || obj["message"] != "no shared-cache build is running or queued" || obj["next"] != cacheRetry { //nolint:forcetypeassert // a test reads the JSON it asked for
+	if o.Code != 1 || obj["why"] != "no-build" || obj["message"] != "no shared-cache build is running or queued" || !says(obj, cacheRetry()) { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
 	}
 }
@@ -340,7 +434,7 @@ func TestWaitForCacheReadyDoesNotTakeARefusedCacheForOne(t *testing.T) {
 	r.h.Jobs = jobs
 	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
 	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "the last launch could not take it: left the view" ||
-		obj["next"] != cacheReport || len(jobs.jobs) != 1 {
+		!says(obj, cacheReport()) || len(jobs.jobs) != 1 {
 		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
 	}
 	// two builds helped no launch: no third one, and the runtime's own next
@@ -351,7 +445,7 @@ func TestWaitForCacheReadyDoesNotTakeARefusedCacheForOne(t *testing.T) {
 	r.h.Jobs = jobs
 	o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
 	if o.Code != 1 || obj["why"] != "cache-refused" || obj["message"] != "two builds did not help" ||
-		obj["next"] != "put both on one file system" || len(jobs.jobs) != 0 {
+		obj["next"] != nil || obj["hint"] != "put both on one file system" || len(jobs.jobs) != 0 {
 		t.Fatalf("%+v %q jobs %v", o, text, jobs.jobs)
 	}
 }

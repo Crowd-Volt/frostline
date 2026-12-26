@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 )
 
@@ -191,7 +192,7 @@ func (s *session) projectMetro(ctx context.Context, o *Options) (stop func(), er
 	if conn, derr := dialTimeout(ctx, "tcp", net.JoinHostPort("::1", strconv.Itoa(o.Port)), time.Second); derr == nil {
 		_ = conn.Close()
 		return nil, &nextError{msg: fmt.Sprintf("something listens on [::1]:%d only, where a device cannot reach it: a Metro started without %s", o.Port, metroSettings),
-			next: "stop it, then frostline rn up (it starts Metro itself), or start your own with: " + metroLine("--go", o.Port)}
+			next: anew().Hint("stop it first: this command starts Metro itself. Or start your own with: " + metroLine("--go", o.Port))}
 	}
 	if o.RunningMetro {
 		return nil, startsPrograms(o.Project)
@@ -200,14 +201,14 @@ func (s *session) projectMetro(ctx context.Context, o *Options) (stop func(), er
 }
 
 func (s *session) portServes(ctx context.Context, o *Options, what string) error {
-	return &nextError{kind: "busy", msg: fmt.Sprintf("port %d of this machine already serves %s", o.Port, what), next: s.env.upLine(o, freePortAfter(ctx, o))}
+	return &nextError{kind: "busy", msg: fmt.Sprintf("port %d of this machine already serves %s", o.Port, what), next: nextstep.Frostline(upWords(o, freePortAfter(ctx, o))...)}
 }
 
 // startsPrograms is the answer to a caller that may open a project but not run its programs: an agent's rn tool. The agent may have
 // no shell, and Expo's tools run the project's own files, which such an agent can write: starting them for it would be one.
 func startsPrograms(project string) error {
 	return &nextError{kind: "unsupported", msg: "this tool opens an Expo project only when its Metro runs and its Expo Go is here: it starts none of the project's programs",
-		next: "run `frostline rn up` in the project's shell (" + project + ")"}
+		next: anew().Hint("in a shell in the project, " + project)}
 }
 
 // freePortAfter is the next port of this machine that nothing listens on and this call does not forward.
@@ -311,7 +312,7 @@ func (s *session) startMetro(ctx context.Context, o *Options, seat *metroSeat) (
 	case ctx.Err() != nil:
 		why = "interrupted while Metro started"
 	}
-	return nil, &nextError{msg: why + ": " + firstTrouble(s.metroLog), next: "read " + s.metroLog + ", mend what it says, then frostline rn up"}
+	return nil, &nextError{msg: why + ": " + firstTrouble(s.metroLog), next: anew().Hint("read " + s.metroLog + " and mend what it says first")}
 }
 
 var (
@@ -361,25 +362,30 @@ func notShown(app map[string]any) string {
 
 // trouble says why nothing of the project shows, or no edit will, though the app is up: nil when nothing is wrong. The session is
 // kept, so what is there can be looked at. app is what the app asked Metro for; metroLog is "" for a Metro of the caller's own. An app
-// of the caller's own may have a first screen that is not React Native's, so only Expo Go must have asked.
-func (e *Env) trouble(ctx context.Context, o *Options, project, metroLog string, app map[string]any) map[string]any {
+// of the caller's own may have a first screen that is not React Native's, so only Expo Go must have asked. ours says that this call started the
+// session: one that ran before it may be somebody's work, and is looked at first.
+func (e *Env) trouble(ctx context.Context, o *Options, project, metroLog string, app map[string]any, ours bool) map[string]any {
 	gone := ""
 	if o.Host == loopbackHost {
 		gone = metroGone(ctx, o.Port, project)
 	}
-	again := "frostline rn down, then frostline rn up"
+	over, then := nextstep.Frostline("rn", "down"), "then run this again"
+	if !ours {
+		over, then = nextstep.Frostline("rn", "status"), "when that session is yours, end it with rn down and run this again"
+	}
 	switch {
 	case gone != "" && metroLog != "":
-		return map[string]any{"error": "no-metro", "message": gone, "next": again + ". Why it ended: " + metroLog}
+		return e.withNext(map[string]any{"error": "no-metro", "message": gone}, o, over.Hint(then+"; why Metro ended is in "+metroLog))
 	case gone != "":
-		return map[string]any{"error": "no-metro", "message": gone,
-			"next": "start your packager again on port " + strconv.Itoa(o.Port) + "; the app connects to it by itself (or frostline rn reload)"}
+		return e.withNext(map[string]any{"error": "no-metro", "message": gone}, o,
+			nextstep.Frostline("rn", "reload").Hint("start your packager again on port "+strconv.Itoa(o.Port)+" first; the app mostly connects to it by itself"))
 	}
 	if why := notShown(app); project != "" && why != "" {
+		hint := "look says what the phone shows instead; to start over, end the session with rn down, if it is yours, and run this again"
 		if metroLog != "" {
-			again = "Metro's output is in " + metroLog + ". To start over: " + again
+			hint += "; Metro's output is in " + metroLog
 		}
-		return map[string]any{"error": "not-ready", "message": why, "next": "frostline look says what the phone shows instead. " + again}
+		return e.withNext(map[string]any{"error": "not-ready", "message": why}, o, nextstep.Frostline("look").Or(over).Hint(hint))
 	}
 	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"frostline/codemode"
+	"frostline/domain/nextstep"
 	agentsession "frostline/session"
 )
 
@@ -203,7 +204,7 @@ func (s *Server) execute(ctx context.Context, args map[string]any) (toolResult, 
 			record.SetBool("ok", false)
 			record.SetString("error", "permission")
 			record.SetString("message", "device "+device+" belongs to another agent session: an agent acts only on its own session's devices")
-			record.SetString("next", "use your own device, or a device no other agent session owns")
+			codemode.SetStep(record, nextstep.Words("use your own device, or a device no other agent session owns"))
 			record.SetString("refused_by", "custody")
 			return resultOf(record, nil, false), nil
 		}
@@ -260,7 +261,7 @@ func (s *Server) resolveFile(args map[string]any) (map[string]any, *codemode.Rec
 	}
 	if s.ClientFiles {
 		return nil, codemode.FileFailure("file-not-resolved", "this Frostline machine does not open paths on your machine, and the client "+
-			"that started it did not send the file", "update Frostline on your machine, then call again"), nil
+			"that started it did not send the file", nextstep.Words("update Frostline on your machine, then call again")), nil
 	}
 	resolved := map[string]any{}
 	for key, value := range args {

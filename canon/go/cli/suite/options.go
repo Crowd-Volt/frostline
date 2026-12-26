@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"frostline/domain/nextstep"
 )
 
 // MaxDevices is how many devices one suite brings up. Eight because an 8-vCPU, 32 GB box ran a full suite on 8 devices:
@@ -37,12 +39,13 @@ type Options struct {
 
 // Error is a suite call that cannot start, with its exit code (2: usage).
 type Error struct {
-	Kind, Message, Next string
-	Code                int
+	Kind, Message string
+	Next          nextstep.Step
+	Code          int
 }
 
 func usage(format string, a ...any) *Error {
-	return &Error{Kind: "usage", Message: fmt.Sprintf(format, a...), Next: "frostline help test flow", Code: 2}
+	return &Error{Kind: "usage", Message: fmt.Sprintf(format, a...), Next: nextstep.Help("test flow"), Code: 2}
 }
 
 // The flags of `test flow` (canon/stack/tools/verbs.json): which take a value, and which a suite passes to every flow.

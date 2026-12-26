@@ -65,6 +65,12 @@ func callBudget(req *ctrlRequest) time.Duration {
 	return ctrlCallBudget + time.Duration(await)*time.Millisecond
 }
 
+// notTaken is what a plan's sender is told for the injector's words for "nothing was sent" (iohid_touch_injector.m).
+var notTaken = map[string]string{ //nolint:gochecknoglobals // a fixed table
+	"no-window":   "nothing took the input: the window it was for is not on the screen (frostline look shows what is there)",
+	"finger-down": "nothing took the input: a UI test holds its finger on the screen, and a phone has one finger here (try again)",
+}
+
 // logged publishes steps for the request ID of p, at most once: the ID enters the log before its plan can be written. With
 // awaitFor 0 it returns as soon as the plan is published ("queued": a frame-step take holds the device clock and runs it at
 // its next step); otherwise it waits for the injector's "done".
@@ -111,6 +117,8 @@ func (d *ctrlDevice) logged(cur map[string]any, fr string, gen int, p map[string
 		return nil, outcomeUnknown(err, n, status)
 	case err != nil:
 		return nil, err
+	case notTaken[status] != "": // the device's word, so still no proof that nothing was sent (H3)
+		return nil, cfail("outcome-unknown", notTaken[status], map[string]any{"plan": n, "guest_status": status, "not_taken": true})
 	case status != "done":
 		return nil, outcomeUnknown(cfail("device-failed", "the injector did not report the plan done", nil), n, status)
 	}

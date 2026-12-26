@@ -18,6 +18,7 @@ import (
 	"frostline/cli/local"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
+	"frostline/domain/nextstep"
 	"frostline/render"
 	"frostline/schema"
 	"frostline/session"
@@ -33,7 +34,6 @@ const contextsRefused = "contexts are for your own account: root never uses them
 const contextsRestricted = "logins and the current context change only from a direct shell as your Unix account"
 
 const (
-	loginUsage   = "frostline login INVITE|- [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
 	contextUsage = "frostline context ls | use NAME | rm NAME"
 	maxTokenRead = 4097
 )
@@ -94,14 +94,12 @@ func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMod
 	if len(tokens) == 0 || (tokens[0] != "login" && tokens[0] != "context" && !connectVerb(tokens[0])) || helpRequested(tokens[1:]) {
 		return 0, false // help: cli/frontdocs writes the page
 	}
-	usage := loginUsage
-	if tokens[0] == "context" {
-		usage = contextUsage
-	} else if connectVerb(tokens[0]) {
-		usage = remote.SSHUsage
+	usage := nextstep.Help(tokens[0])
+	if connectVerb(tokens[0]) {
+		usage = nextstep.Help("connect")
 	}
-	fail := func(kind render.ClientErrorKind, message, next string) (int, bool) {
-		return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, 2), true
+	fail := func(kind render.ClientErrorKind, message string, next nextstep.Step) (int, bool) {
+		return app.refuse(tokens[0], jsonMode, kind, message, next, 2), true
 	}
 	if !app.contextsAllowed() {
 		return fail(render.ClientPermission, contextsRefused, usage)
@@ -118,7 +116,7 @@ func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMod
 	return app.contextVerb(ctx, tokens[1:], jsonMode, fail)
 }
 
-type failFn = func(render.ClientErrorKind, string, string) (int, bool)
+type failFn = func(render.ClientErrorKind, string, nextstep.Step) (int, bool)
 
 type loginOptions struct {
 	url, pin, name, device, tokenFile, core string
@@ -175,7 +173,7 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 	if len(args) > 0 && args[0] == "-" { // the installer's: the invite on stdin, never in argv
 		text, err := remote.ReadInvite(app.stdin)
 		if err != nil {
-			return fail(render.ClientUsage, err.Error(), loginUsage)
+			return fail(render.ClientUsage, err.Error(), nextstep.Help("login"))
 		}
 		args = append([]string{text}, args[1:]...)
 	}
@@ -185,24 +183,24 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 	}
 	opts, problem := parseLogin(args)
 	if problem != "" {
-		return fail(render.ClientUsage, problem, loginUsage)
+		return fail(render.ClientUsage, problem, nextstep.Help("login"))
 	}
 	token, err := app.readToken(ctx, opts.tokenFile)
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), loginUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("login"))
 	}
 	build, err := app.build()
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), loginUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("login"))
 	}
 	store, err := app.openStore(true)
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), loginUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("login"))
 	}
 	defer store.Close()
 	if opts.name == "" {
 		if opts.name = store.DefaultName(ctx, opts.url); opts.name == "" {
-			return fail(render.ClientUsage, "name this context with --name", loginUsage)
+			return fail(render.ClientUsage, "name this context with --name", nextstep.Help("login"))
 		}
 	}
 	c := &remote.Context{Name: opts.name, URL: opts.url, Pin: opts.pin, Device: opts.device, Core: opts.core}
@@ -227,7 +225,7 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
 	inv, err := remote.ParseInvite(args[0])
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), loginUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("login"))
 	}
 	const only = "an invite takes only --address, --name, --default-device and --set-origin"
 	setOrigin := false
@@ -242,33 +240,33 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 			}
 			var ok bool
 			if inv.Host, inv.Port, ok = parseAddress(value); !ok {
-				return fail(render.ClientUsage, "--address is HOST:PORT, where this machine reaches the box (127.0.0.1:7401, [::1]:7401)", loginUsage)
+				return fail(render.ClientUsage, "--address is HOST:PORT, where this machine reaches the box (127.0.0.1:7401, [::1]:7401)", nextstep.Help("login"))
 			}
 			continue
 		case a == "--set-origin":
 			setOrigin = true
 			continue
 		case flag == "--pin" || flag == "--token-file" || flag == "--core-key" || flag == "--set-origin":
-			return fail(render.ClientUsage, only, loginUsage)
+			return fail(render.ClientUsage, only, nextstep.Help("login"))
 		}
 		rest = append(rest, a)
 	}
 	opts, problem := parseLogin(append([]string{inv.URL(), "--pin", inv.PinString()}, rest...))
 	if problem != "" {
-		return fail(render.ClientUsage, only, loginUsage)
+		return fail(render.ClientUsage, only, nextstep.Help("login"))
 	}
 	build, err := app.build()
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), loginUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("login"))
 	}
 	store, err := app.openStore(true)
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), loginUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("login"))
 	}
 	defer store.Close()
 	if opts.name == "" {
 		if opts.name = store.DefaultName(ctx, inv.URL()); opts.name == "" {
-			return fail(render.ClientUsage, "name this context with --name", loginUsage)
+			return fail(render.ClientUsage, "name this context with --name", nextstep.Help("login"))
 		}
 	}
 	c := &remote.Context{Name: opts.name, Device: opts.device}
@@ -279,8 +277,8 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 		}
 	}
 	if errors.Is(err, https.ErrAuth) && !errors.Is(err, remote.ErrInviteSpent) {
-		return writeCommandError(app.stdout, app.stderr, "login", jsonMode, render.ClientPermission,
-			"the box did not accept this invite (it may be used, expired or for another account)", "ask the box's admin for a new invite", 2), true
+		return app.refuse("login", jsonMode, render.ClientPermission,
+			"the box did not accept this invite (it may be used, expired or for another account)", nextstep.Words("ask the box's admin for a new invite"), 2), true
 	}
 	if err != nil {
 		return app.remoteFailure("login", jsonMode, err), true
@@ -369,15 +367,15 @@ type contextRow struct {
 
 func (app *frontend) contextVerb(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
 	if len(args) == 0 || (args[0] != "ls" && len(args) != 2) || (args[0] == "ls" && len(args) != 1) {
-		return fail(render.ClientUsage, "usage: "+contextUsage, contextUsage)
+		return fail(render.ClientUsage, "usage: "+contextUsage, nextstep.Help("context"))
 	}
 	store, err := app.openStore(false)
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), contextUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("context"))
 	}
 	defer store.Close()
 	if store.Empty() && args[0] != "ls" {
-		return fail(render.ClientUsage, "no context "+args[1], "frostline login URL --pin PIN")
+		return fail(render.ClientUsage, "no context "+args[1], nextstep.Frostline("context", "ls").Hint("the list has the boxes this machine knows; login with an invite adds one"))
 	}
 	switch args[0] {
 	case "ls":
@@ -386,7 +384,7 @@ func (app *frontend) contextVerb(ctx context.Context, args []string, jsonMode bo
 		if !store.Empty() {
 			list, cur, lerr := store.List()
 			if lerr != nil {
-				return fail(render.ClientUsage, lerr.Error(), contextUsage)
+				return fail(render.ClientUsage, lerr.Error(), nextstep.Help("context"))
 			}
 			current = cur
 			for _, c := range list {
@@ -412,7 +410,7 @@ func (app *frontend) contextVerb(ctx context.Context, args []string, jsonMode bo
 		}{"context ls", current, rows, true}, strings.TrimRight(human.String(), "\n")), true
 	case "use":
 		if err = store.Use(args[1]); err != nil {
-			return fail(render.ClientUsage, err.Error(), "frostline context ls")
+			return fail(render.ClientUsage, err.Error(), nextstep.Frostline("context", "ls"))
 		}
 		return app.printResult(jsonMode, struct {
 			Command string `json:"cmd"`
@@ -422,12 +420,12 @@ func (app *frontend) contextVerb(ctx context.Context, args []string, jsonMode bo
 	case "rm":
 		forgot, rerr := store.Forget(ctx, args[1])
 		if rerr != nil {
-			return fail(render.ClientUsage, rerr.Error(), "frostline context ls")
+			return fail(render.ClientUsage, rerr.Error(), nextstep.Frostline("context", "ls"))
 		}
 		answer, said := forgot.Answer(args[1])
 		return app.printResult(jsonMode, answer, said), true
 	}
-	return fail(render.ClientUsage, "usage: "+contextUsage, contextUsage)
+	return fail(render.ClientUsage, "usage: "+contextUsage, nextstep.Help("context"))
 }
 
 // remoteFailure reports a failed remote step with the typed kind the box gave, and the next step it implies.
@@ -436,7 +434,7 @@ func (app *frontend) remoteFailure(verb string, jsonMode bool, err error) int {
 	if said.Code == 0 {
 		return writeFailure(app.stderr, err)
 	}
-	return writeCommandError(app.stdout, app.stderr, verb, jsonMode, said.Kind, said.Message, said.Next, said.Code)
+	return app.refuse(verb, jsonMode, said.Kind, said.Message, said.Next, said.Code)
 }
 
 // underServe reports a front that serve runs on the box, or that such a front started: a pipe's tool calls included.
@@ -509,17 +507,4 @@ func boxOnlyReason(command string) string {
 		return "it prepares the box's own host"
 	}
 	return "the box's service does not answer it through a context in this release"
-}
-
-// sshNext is the command that does on the box what a context cannot.
-func sshNext(rc *remote.Resolved, tokens []string) string {
-	host := remote.HostName(rc.URL)
-	if host == "" {
-		host = "BOX"
-	}
-	command := "COMMAND"
-	if len(tokens) > 0 && extensionName(tokens[0]) {
-		command = tokens[0]
-	}
-	return "ssh YOU@" + host + " frostline " + command
 }

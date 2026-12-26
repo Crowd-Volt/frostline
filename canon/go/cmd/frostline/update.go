@@ -12,6 +12,7 @@ import (
 	"frostline/api/https"
 	"frostline/cli/frontdocs"
 	"frostline/cli/remote"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -34,11 +35,11 @@ func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextNa
 	if len(tokens) == 0 || tokens[0] != "update" {
 		return 0, false
 	}
-	fail := func(kind render.ClientErrorKind, message, next string) (int, bool) {
-		return writeCommandError(app.stdout, app.stderr, "update", jsonMode, kind, message, next, 2), true
+	fail := func(kind render.ClientErrorKind, message string, next nextstep.Step) (int, bool) {
+		return app.refuse("update", jsonMode, kind, message, next, 2), true
 	}
 	if restrictedOrigin(app.originLookup) {
-		return fail(render.ClientPermission, "an update needs a direct shell as your Unix account", "run frostline update from your own shell")
+		return fail(render.ClientPermission, "an update needs a direct shell as your Unix account", nextstep.Words("run update from your own shell"))
 	}
 	if app.updater != "" {
 		if _, err := os.Stat(app.updater); err == nil && !app.contextChosen(contextName) {
@@ -50,20 +51,20 @@ func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextNa
 		return 0, true
 	}
 	if !app.contextsAllowed() {
-		return fail(render.ClientPermission, contextsRefused, "run frostline from your own account")
+		return fail(render.ClientPermission, contextsRefused, nextstep.Words("run Frostline from your own account"))
 	}
 	rollback := len(tokens) == 2 && tokens[1] == "--rollback"
 	if len(tokens) > 1 && !rollback {
-		return fail(render.ClientUsage, "usage: "+updateUsage, updateUsage)
+		return fail(render.ClientUsage, "usage: "+updateUsage, nextstep.Help("update"))
 	}
 	exe, err := app.exePath()
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), updateUsage)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("update"))
 	}
 	if rollback {
 		res, rerr := remote.Rollback(exe)
 		if rerr != nil {
-			return fail(render.ClientUsage, rerr.Error(), updateUsage)
+			return fail(render.ClientUsage, rerr.Error(), nextstep.Help("update"))
 		}
 		pinned := app.pinOrigin()
 		code := app.printUpdate(jsonMode, "rollback", "", &res)

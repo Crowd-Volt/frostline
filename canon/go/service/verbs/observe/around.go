@@ -9,6 +9,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/service"
@@ -39,7 +40,7 @@ func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *s
 	for _, text := range want.Pixel {
 		spec, err := observe.ParsePixel(text, e.width, e.height)
 		if err != nil {
-			return nil, r.failed(fail("usage", err.Error()).With("next", encode("frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2"))), false
+			return nil, r.failed(fail("usage", err.Error()).WithStep(nextstep.Help("expect").Hint("for example --pixel 200,300=ff3b30, or --pixel 0,400,402,200=ff3b30~40@2 for a share of an area"))), false
 		}
 		e.pixels = append(e.pixels, spec)
 	}

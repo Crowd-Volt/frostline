@@ -7,6 +7,7 @@ import (
 
 	"frostline/cli/local"
 	"frostline/cli/view"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -16,21 +17,21 @@ func (app *frontend) routeView(ctx context.Context, tokens []string, jsonMode bo
 	if len(tokens) == 0 || tokens[0] != "view" {
 		return 0, false
 	}
-	refuse := func(kind render.ClientErrorKind, message, next string) (int, bool) {
-		return writeCommandError(app.stdout, app.stderr, "view", jsonMode, kind, message, next, 2), true
+	refuse := func(kind render.ClientErrorKind, message string, next nextstep.Step) (int, bool) {
+		return app.refuse("view", jsonMode, kind, message, next, 2), true
 	}
 	options, problem := view.ParseArgs(tokens[1:])
 	switch {
 	case problem != "":
-		return refuse(render.ClientUsage, problem, "frostline help view")
+		return refuse(render.ClientUsage, problem, nextstep.Help("view"))
 	case contextName != "" || app.getenv("FROSTLINE_CONTEXT") != "":
 		return refuse(render.ClientUsage, "frostline view runs on the box, not through a context",
-			"ssh you@BOX frostline view, then ssh -N -L PORT:127.0.0.1:PORT you@BOX")
+			nextstep.Words("run view in a shell on the box; ssh -N -L with the port of its link then carries it to this machine"))
 	case app.uid != nil && app.uid() == 0:
-		return refuse(render.ClientPermission, "run frostline view as your own account, not as root", "frostline view")
+		return refuse(render.ClientPermission, "run frostline view as your own account, not as root", nextstep.Words("run it as your own account"))
 	case restrictedOrigin(app.lookupEnv):
 		return refuse(render.ClientPermission, "frostline view needs a direct shell as your Unix account: its link holds your token",
-			"run frostline view in your own terminal")
+			nextstep.Words("run view in your own terminal"))
 	}
 	env := view.Env{Kit: configuredKit(), CLI: viewCLI(), State: local.StateDir(), Home: app.getenv("HOME"), Units: view.UserUnits()}
 	if env.Home == "" {

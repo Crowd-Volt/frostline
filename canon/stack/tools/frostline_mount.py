@@ -106,6 +106,22 @@ def appdata_entry(name: str) -> tuple[str, str, str | None] | None:
     return (parts[0], parts[1], lock[1]) if lock else None
 
 
+# The caches a phone's own daemons read and write in the app's saved data on disk, not in the phone's memory (`hold`): the folder
+# below STATE/appdata/<device>/<app>/geo-cache, where it lies in the phone's home, and the folder of it that stays the phone's own.
+HELD_CACHES: dict[str, tuple[str, str, str | None]] = {
+    'trustd': ('trustd', 'private/var/protected/trustd', 'private'),   # Apple's list of revoked certificates; private: the roots the user trusts
+    'maps': ('GeoServices/Resources', 'Library/Caches/GeoServices/Resources', None),
+}
+HOME = 'Users/runner'   # the app's home in a phone's folder STATE/dn-<8 hex>/p
+
+
+def is_held(p: Path, state: Path) -> bool:
+    """STATE/dn-<8 hex>/p/Users/runner/<the home folder of one of HELD_CACHES>"""
+    parts = p.relative_to(state).parts if p.is_relative_to(state) else ()
+    return (len(parts) > 2 and bool(HEX8.fullmatch(parts[0])) and parts[1] == 'p'
+            and '/'.join(parts[2:]) in [f'{HOME}/{rel}' for _, rel, _ in HELD_CACHES.values()])
+
+
 def is_shown(p: Path, state: Path) -> bool:
     """STATE/dn-<8 hex>/v/apps/<name> or STATE/dn-<8 hex>/v/appdata/<device>/<entry>: where the host shows one entry of a shared
     container to one device"""
@@ -160,6 +176,70 @@ def show(kind: str, name: str, device: str, state: Path, uid: int) -> int:
         if store:
             return show_file(device, name, pfd, sfd, fd, store)
         return show_dir(kind, name, device, sfd, fd, leaf, stack)
+
+
+def hold(cache: str, name: str, device: str, state: Path, uid: int) -> int:
+    """`hold CACHE DEVICE/APP dn-XXXXXXXX` (HELD_CACHES): the app's own cache folder on disk, STATE/appdata/DEVICE/APP/geo-cache/...,
+    becomes the folder its daemon uses in the phone's home, STATE/dn-XXXXXXXX/p/Users/runner/..., writable, nosuid and nodev. Both are
+    made by the launch before; nothing is made or emptied here. The target must be an empty folder of the phone's own tmpfs. What of the
+    folder stays the phone's own (`private`) is bound over it again; if that fails the first bind is taken off, so a phone has the whole
+    of it or its plain folder. Only the account itself, as `show`; every folder is opened once, no link followed, and bound by its
+    descriptor."""
+    if os.geteuid() != uid:
+        refuse('hold runs as the account only')
+    entry = appdata_entry(name)
+    if cache not in HELD_CACHES or not HEX8.fullmatch(device) or entry is None or not SHOWN_NAME.fullmatch(entry[1]):
+        refuse(f'hold {cache!r} {name!r} {device!r}: not {" or ".join(HELD_CACHES)}, DEVICE/APP, dn-<8 hex>')
+    kept, rel, own = HELD_CACHES[cache]
+    with contextlib.ExitStack() as stack:
+        sfd = open_walk(state, state / SHOWN['appdata'] / name / 'geo-cache' / kept, uid)
+        stack.callback(os.close, sfd)
+        pfd = open_walk(state, state / device / 'p', uid)
+        stack.callback(os.close, pfd)
+        tfd = open_walk(state, state / device / 'p' / HOME / rel, uid)
+        stack.callback(os.close, tfd)
+        if not fd_is_mount_root(pfd) or mnt_id(tfd) != mnt_id(pfd):
+            refuse(f'{device}/p is not a memory file system of its own, or {rel} holds another mount')
+        if os.fstat(sfd).st_mode & 0o022:
+            refuse(f'{name}/geo-cache/{kept} may be written by others')
+        if set(os.listdir(tfd)) - {own}:
+            refuse(f'{device}/p/{HOME}/{rel} is not empty')
+        ofd = None
+        if own is not None:
+            ofd = open_own(tfd, own, uid)
+            stack.callback(os.close, ofd)
+            os.close(open_own(sfd, own, uid))   # there to bind on, and a real folder: refused before anything is attached
+        rc = bind_flags_fd(sfd, tfd, MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV)
+        if rc is None:
+            refuse('this kernel has no mount_setattr (Linux 5.12 or newer is needed)')
+        if rc or own is None:
+            return rc or attached(tfd)
+        top = open_walk(state, state / device / 'p' / HOME / rel, uid)   # the root of the new mount
+        stack.callback(os.close, top)
+        why = 1
+        try:
+            if same_file(top, sfd) and ofd is not None:
+                over = open_own(top, own, uid)
+                stack.callback(os.close, over)
+                why = bind_fd(ofd, over, note=False)
+        finally:
+            if why:
+                umount_fd(top)
+        return why or attached(top)
+
+
+def open_own(dfd: int, name: str, uid: int) -> int:
+    """the folder NAME of the folder on DFD (made empty here if it is missing), no link followed, owned by uid"""
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(name, 0o700, dir_fd=dfd)
+    try:
+        fd = os.open(name, DIRF, dir_fd=dfd)
+    except OSError as e:
+        refuse(f'{name}: {e.strerror} (a link or not a directory)')
+    if os.fstat(fd).st_uid != uid:
+        os.close(fd)
+        refuse(f'{name} is not a directory owned by uid {uid}')
+    return fd
 
 
 def same_file(a: int, b: int) -> bool:
@@ -232,12 +312,12 @@ def show_file(device: str, name: str, pfd: int, sfd: int, vfd: int, store: str) 
         os.close(fd)
 
 
-def bind_fd(sfd: int, tfd: int) -> int:
-    """a plain (writable) bind of what sfd is open on onto what tfd is open on, both through /proc/self/fd"""
+def bind_fd(sfd: int, tfd: int, note: bool = True) -> int:
+    """a plain (writable) bind of what sfd is open on onto what tfd is open on, both through /proc/self/fd; NOTE: in MADE"""
     if libc().mount(f'/proc/self/fd/{sfd}'.encode(), f'/proc/self/fd/{tfd}'.encode(), None, MS_BIND, None) != 0:
-        print(f'frostline_mount: show: {os.strerror(ctypes.get_errno())}', file=sys.stderr)
+        print(f'frostline_mount: bind: {os.strerror(ctypes.get_errno())}', file=sys.stderr)
         return 32
-    return attached(tfd)
+    return attached(tfd) if note else 0
 
 
 def umount_file(state: Path, path: Path, uid: int) -> int:
@@ -351,9 +431,16 @@ class _MountAttr(ctypes.Structure):
 
 def bind_ro_fd(vfd, tfd):
     """lab 4 L4-0243 (review #4 F6): a non-recursive bind of the directory on vfd onto the directory on tfd that is read-only,
-    nosuid and nodev BEFORE it is attached: open_tree(OPEN_TREE_CLONE) makes a detached copy, mount_setattr sets the flags on
-    it, move_mount attaches it. No window with a writable bind, and nothing to undo when a check fails. Returns 0, or None
-    when the kernel lacks the new mount API (ENOSYS: refused; the old bind + remount left a window with a writable bind)."""
+    nosuid and nodev BEFORE it is attached (bind_flags_fd)"""
+    rc = bind_flags_fd(vfd, tfd, MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV)
+    return rc or attached(tfd) if rc is not None else None
+
+
+def bind_flags_fd(vfd: int, tfd: int, flags: int) -> int | None:
+    """a non-recursive bind of the directory on vfd onto the directory on tfd that has FLAGS before it is attached:
+    open_tree(OPEN_TREE_CLONE) makes a detached copy, mount_setattr sets the flags on it, move_mount attaches it. No window
+    without them, and nothing to undo when a check fails. Returns 0, or None when the kernel lacks the new mount API (ENOSYS:
+    refused; the old bind + remount left a window with a writable bind). The caller notes the mount (attached)."""
     L = libc()
     tree = L.syscall(ctypes.c_long(SYS_OPEN_TREE), ctypes.c_int(vfd), ctypes.c_char_p(b''),
                      ctypes.c_uint(OPEN_TREE_CLONE | os.O_CLOEXEC | AT_EMPTY_PATH))
@@ -364,7 +451,7 @@ def bind_ro_fd(vfd, tfd):
         print('frostline_mount: open_tree: %s' % os.strerror(e), file=sys.stderr)
         return 32
     try:
-        attr = _MountAttr(MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, 0, 0, 0)
+        attr = _MountAttr(flags, 0, 0, 0)
         if L.syscall(ctypes.c_long(SYS_MOUNT_SETATTR), ctypes.c_int(tree), ctypes.c_char_p(b''), ctypes.c_uint(AT_EMPTY_PATH),
                      ctypes.byref(attr), ctypes.c_size_t(ctypes.sizeof(attr))) < 0:
             e = ctypes.get_errno()
@@ -376,7 +463,7 @@ def bind_ro_fd(vfd, tfd):
                      ctypes.c_uint(MOVE_F_EMPTY | MOVE_T_EMPTY)) < 0:
             print('frostline_mount: move_mount: %s' % os.strerror(ctypes.get_errno()), file=sys.stderr)
             return 32
-        return attached(tfd)
+        return 0
     finally:
         os.close(tree)
 
@@ -692,9 +779,10 @@ def mount_tmpfs_fd(pfd: int, size: int, uid: int, gid: int) -> int:
 
 
 def mount_verb(argv: list[str], state: Path, uid: int, gid: int) -> int:
-    """The three mount verbs, for the account uid/gid and the state root: `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`,
-    `umount [-l] PATH`. The root helper (main, through sudo) and the launch supervisor (frostline_tree.py host, in the account's own
-    namespace with CAP_SYS_ADMIN, no sudo) run exactly this code. A refusal is SystemExit(2), as before."""
+    """The mount verbs, for the account uid/gid and the state root: `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`,
+    `show KIND NAME DEVICE`, `hold CACHE STORE DEVICE`, `umount [-l] PATH`. The root helper (main, through sudo) and the launch
+    supervisor (frostline_tree.py host, in the account's own namespace with CAP_SYS_ADMIN, no sudo) run exactly this code. A refusal is
+    SystemExit(2), as before."""
     if argv[:4] == ['mount', '--bind', '-o', 'ro'] and len(argv) == 6:
         view, target = canonical(argv[4]), canonical(argv[5])
         views = state / 'protected' / 'views'
@@ -746,9 +834,11 @@ def mount_verb(argv: list[str], state: Path, uid: int, gid: int) -> int:
             os.close(pfd)
     elif argv[:1] == ['show'] and len(argv) == 4:
         return show(argv[1], argv[2], argv[3], state, uid)
+    elif argv[:1] == ['hold'] and len(argv) == 4:
+        return hold(argv[1], argv[2], argv[3], state, uid)
     elif argv[:1] == ['umount'] and (len(argv) == 2 or (len(argv) == 3 and argv[1] == '-l')):
         path = canonical(argv[-1])
-        if not (is_prefix(path, state) or is_view_target(path, state) or is_shown(path, state)):
+        if not (is_prefix(path, state) or is_view_target(path, state) or is_shown(path, state) or is_held(path, state)):
             refuse('%s is not a frostline prefix or view mount point' % path)
         if os.path.isfile(path) and is_shown(path, state):
             return umount_file(state, path, uid)   # a store's lock file shown to a device

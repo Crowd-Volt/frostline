@@ -11,9 +11,9 @@ from pathlib import Path
 INSTALL = Path(__file__).resolve().parents[2] / "kit/install.sh"
 
 # what a setup prints on stdout in human mode: its result, or frostline_human.failure's lines
-DONE = r"""printf '%s\n' '' '✓ iOS 26.5 is ready  (2m)' '' '  Next:  frostline up ./MyApp.app         install it' \
-  '         frostline up settings        no app handy?' '{"ok": true, "store": "/var/lib/frostline-store"}'"""
-FAILED = r"""printf '%s\n' '✗ Not enough free disk for the runtime.' '  Next:  free 9 GB under /var/lib, then: frostline setup'; exit 3"""
+DONE = r"""printf '%s\n' '' '✓ iOS 26.5 is ready  (2m)' '' '  Next:  frostline up settings' \
+  '  Hint:  for your own simulator build give its path' '{"ok": true, "store": "/var/lib/frostline-store"}'"""
+FAILED = r"""printf '%s\n' '✗ Not enough free disk for the runtime.' '  Next:  frostline setup' '  Hint:  free 9 GB under /var/lib first'; exit 3"""
 
 
 def functions() -> str:
@@ -50,11 +50,12 @@ class NextOnce(unittest.TestCase):
         self.assertIn("✓ iOS 26.5 is ready", out)
         self.assertNotIn("Next:", out)
         self.assertNotIn("frostline up settings", out)
+        self.assertNotIn("Hint:", out)
         self.assertNotIn('{"ok"', out)
         self.assertTrue(
             log.startswith("earlier line\n"), "the log is appended to, never truncated"
         )
-        self.assertIn("  Next:  frostline up ./MyApp.app", log)
+        self.assertIn("  Next:  frostline up settings\n  Hint:  for your own", log)
         self.assertIn('{"ok": true, "store"', log)
 
     def test_a_failing_step_still_shows_its_own_next_before_the_installers(
@@ -62,7 +63,7 @@ class NextOnce(unittest.TestCase):
     ) -> None:
         out, log, rc = self.step(FAILED)
         self.assertEqual(rc, 1, out)
-        own = out.find("  Next:  free 9 GB under /var/lib, then: frostline setup")
+        own = out.find("  Next:  frostline setup\n  Hint:  free 9 GB under /var/lib")
         self.assertGreaterEqual(own, 0, out)
         self.assertGreater(out.find("Next: fix the problem above"), own)
         self.assertIn("free 9 GB", log)

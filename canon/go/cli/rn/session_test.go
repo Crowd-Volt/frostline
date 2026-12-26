@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -636,7 +637,7 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 	if code == 0 || ok(result) || result["session_kept"] != true || result["error"] != "not-ready" || result["keeper_pid"] == nil {
 		t.Fatalf("missed label: %v (%d)", result, code)
 	}
-	if next := text(result, "next"); !strings.Contains(next, "frostline --device d1 rn up MyApp --wait-for") {
+	if next := text(result, "next"); next != "frostline --device d1 rn up MyApp --port "+port+" --wait-for 'Welcome to Expo'" {
 		t.Fatalf("next: %q", next)
 	}
 	keeper, _ := result["keeper_pid"].(float64)
@@ -661,7 +662,7 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 		t.Fatalf("the app was launched again: %q", launches)
 	}
 	other, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.backTCP))
-	if code == 0 || other["error"] != "busy" || !strings.Contains(text(other, "next"), "rn down") {
+	if code == 0 || other["error"] != "busy" || text(other, "next") != "frostline --device d1 rn status" || !strings.Contains(text(other, "hint"), "rn down") {
 		t.Fatalf("another port: %v (%d)", other, code)
 	}
 	if down, code := box.run(t, "down"); code != 0 || down["rn_session"] != "ended" {
@@ -698,8 +699,8 @@ func TestAReleaseBuildIsNotReadyForEdits(t *testing.T) {
 			if code == 0 || ok(result) || result["error"] != "unsupported" || result["keeper_pid"] != nil {
 				t.Fatalf("a release build was called ready: %v (%d)", result, code)
 			}
-			if next := text(result, "next"); !strings.Contains(next, "frostline rn push MyApp") || !strings.Contains(next, "frostline --device d1 rn down") {
-				t.Fatalf("next: %q", next)
+			if said := nextIn(result); said.Next != "frostline --device d1 rn down" || !slices.Equal(said.Or, []string{"frostline --device d1 rn push MyApp"}) {
+				t.Fatalf("next: %+v", said)
 			}
 		})
 	}
@@ -716,8 +717,8 @@ func TestALaunchRefusedForUDP5353NamesExposBonjour(t *testing.T) {
 	if code == 0 || ok(result) || !strings.Contains(text(result, "message"), held5353) {
 		t.Fatalf("a launch the box refused: %v (%d)", result, code)
 	}
-	if next := text(result, "next"); !strings.Contains(next, "EXPO_UNSTABLE_BONJOUR=0") {
-		t.Fatalf("next: %q", next)
+	if said := nextIn(result); !strings.Contains(said.Hint, "EXPO_UNSTABLE_BONJOUR=0") || !strings.HasPrefix(said.Next, "frostline --device d1 rn up MyApp") {
+		t.Fatalf("next: %+v", said)
 	}
 	if down, code := box.run(t, "down"); code != 0 {
 		t.Fatalf("down %v", down)
@@ -823,8 +824,8 @@ func TestReloadExpectWithTheLabelAlreadyOnScreen(t *testing.T) {
 				!strings.Contains(text(result, "message"), "no new bundle") || !strings.Contains(text(result, "message"), "already on screen")) {
 				t.Fatalf("message: %q", text(result, "message"))
 			}
-			if !tc.ok && tc.error == "" && !strings.Contains(text(result, "next"), "unset CI") {
-				t.Fatalf("next: %q", text(result, "next"))
+			if !tc.ok && tc.error == "" && (!strings.Contains(text(result, "hint"), "unset CI") || text(result, "next") != "frostline --device d1 rn reload") {
+				t.Fatalf("next: %+v", nextIn(result))
 			}
 		})
 	}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -35,7 +36,7 @@ const heldExpect = "--expect reads the screen, and a frame-step take holds the d
 // arm checks the conditions and keeps what the screen is before the input. A non-nil outcome ends the call with nothing sent.
 func (v *Verbs) arm(ctx context.Context, request Request, want *service.Conditions, device *Device) (*service.Reply, error) {
 	if device.Held != nil {
-		return nil, refusal(`frostline frame resume`, "%s", heldExpect)
+		return nil, refusal(nextstep.Frostline("frame", "resume"), "%s", heldExpect)
 	}
 	if v.judge == nil {
 		return nil, errors.New("this service cannot judge --expect-*")

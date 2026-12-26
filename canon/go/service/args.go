@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -246,7 +247,8 @@ func frontRefusal(path string, named []*schema.Argument) *Failure {
 	f.Why = "Only the frostline command acts on " + flags + ", on the caller's side."
 	f.SetText("why", f.Why)
 	// a current frostline command never sends these here (its own code runs them); MCP, Code Mode, a raw call or an older one does
-	f.Next = "call " + path + " without " + flags + ", or run frostline " + path + " with " + flags + " in a shell (if you just did, update frostline: an older one sends it to the service)"
+	f.Step = nextstep.Help(path).Hint("call " + path + " without " + flags + ", or run it with " + flags +
+		" in a shell; if you just did, update this machine's Frostline: an older one sends it to the service")
 	return f
 }
 

@@ -481,7 +481,7 @@ def _runtime_base(runtime, fingerprint):
            'entries': layer['entries'], 'files': layer['files'], 'symlinks': layer['symlinks'], 'directories': layer.get('directories'),
            'bytes': layer['bytes'], 'complete': layer['complete'], 'manifest_sha256': layer['source_full_manifest_sha256'],
            'inventory_sha256': layer['inventory_sha256'], 'stat_digest': layer['stat_digest'],
-           'use': 'default (VARIANT nortbase = off): --runtime-base-layer; the resource view serves layer entries the composed '
+           'use': 'default: --runtime-base-layer; the resource view serves layer entries the composed '
                   'runtime lacks; composed runtime and additions keep precedence (the DemoApp closure is a subset)'}
     setup = path.with_name(path.name + '.setup.json')
     if setup.is_file():

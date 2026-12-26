@@ -19,6 +19,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/typing"
 	"frostline/ports"
@@ -237,7 +238,7 @@ func (t *typed) text(ctx context.Context) (*fields, error) {
 			return nil, err
 		}
 		if !found.focused() {
-			return nil, notTyped("no-effect", service.ClassNoEffect, nextLook, "%s", noFocusMessage)
+			return nil, notTyped("no-effect", service.ClassNoEffect, nextstep.Frostline("look"), "%s", noFocusMessage)
 		}
 		held, fieldSecure = found, t.classify(ctx, &found)
 	}
@@ -362,7 +363,7 @@ func (t *typed) insert(ctx context.Context) (*fields, error) {
 		body.set("focus_wait_s", number(round2(t.now().Sub(began).Seconds())))
 	}
 	if held.Status == "no-first-responder" || held.Status == "responder-not-key-input" {
-		return nil, notTyped("no-effect", service.ClassNoEffect, nextLook, "%s", noFocusMessage)
+		return nil, notTyped("no-effect", service.ClassNoEffect, nextstep.Frostline("look"), "%s", noFocusMessage)
 	}
 	body.set("observer", held.Status)
 	body.set("ok", held.Status == "ok")
@@ -655,7 +656,7 @@ func (t *typed) keys(ctx context.Context, steps []gesture.Step, secret bool) (in
 		return injected{}, errNoInput
 	}
 	if len(steps) > gesture.MaxSteps {
-		return injected{}, refusal("", "the text needs %d injector steps, and a plan takes 1..%d; split it", len(steps), gesture.MaxSteps)
+		return injected{}, refusal(nextstep.Step{}, "the text needs %d injector steps, and a plan takes 1..%d; split it", len(steps), gesture.MaxSteps)
 	}
 	var salt []byte
 	if secret {

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/internal/lockwait"
 	"frostline/internal/sampler"
 )
@@ -182,7 +183,7 @@ func (e *Env) refuse(w io.Writer, o *Options, err error) int {
 	answer := map[string]any{"ok": false, "error": "rn", "message": err.Error()}
 	var hinted *nextError
 	if errors.As(err, &hinted) {
-		answer["next"] = e.typed(o, hinted.next)
+		sayNext(answer, hinted.in(e, o))
 		if hinted.kind != "" {
 			answer["error"] = hinted.kind
 		}
@@ -323,8 +324,8 @@ const held5353 = "UDP/5353 still held by this user"
 // on a lab VM, Expo SDK 58: rn up failed with this message and the box's own next step (frostline report).
 func bonjourNext(result map[string]any, opt string, port int) {
 	if msg, _ := result["message"].(string); !ok(result) && strings.Contains(msg, held5353) {
-		result["next"] = "your packager holds UDP 5353 for Bonjour (Expo's Metro does by default): stop it, start it with: " +
-			metroLine(opt, port) + "   then run frostline rn up"
+		sayNext(result, nextstep.Said{})
+		result["next"] = anew().Hint("your packager holds UDP 5353 for Bonjour (Expo's Metro does by default): stop it first, and start it with: " + metroLine(opt, port))
 	}
 }
 
@@ -337,7 +338,8 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil { // #nosec G115 -- a descriptor number
 		return file, nil
 	}
-	busy := &nextError{msg: "an RN session is already active for this device", next: "frostline rn down ends it (frostline rn status describes it)"}
+	busy := &nextError{msg: "an RN session is already active for this device",
+		next: nextstep.Frostline("rn", "status").Hint("it describes that session; when it is yours, rn down ends it")}
 	if status, serr := s.env.CLI.JSON(ctx, []string{"status"}, 30*time.Second); serr == nil {
 		if inUse(status) {
 			_ = file.Close()
@@ -351,29 +353,47 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 	return file, nil
 }
 
-// nextError is a failure with its own hint for the next step: the box's, for a forward it did not start, or ours.
-type nextError struct{ msg, next, kind string } // kind is the answer's error word, "rn" when it has none
+// nextError is a failure with its own next step: ours, or the box's (said), for a forward it did not start.
+type nextError struct {
+	msg  string
+	kind string // the answer's error word, "rn" when it has none
+	said nextstep.Said
+	next nextstep.Step
+}
 
 func (e *nextError) Error() string { return e.msg }
+
+// in is the next step in the answer to a call; o is nil for one that was no rn up.
+func (e *nextError) in(env *Env, o *Options) nextstep.Said {
+	if !e.said.IsZero() {
+		return e.said
+	}
+	return env.said(o, e.next)
+}
 
 // fail ends a launch with one answer that says how far it got and where its logs are. The run folder stays: it is what a
 // failed launch leaves for the person (or agent) who reads it afterwards.
 func (s *session) fail(err error) int {
 	result := map[string]any{"ok": false, "error": "rn", "message": err.Error(), "device_started": s.started,
 		"forward_log": filepath.Join(s.run, "forward.log")}
-	next := "the logs of this launch are in " + s.run
+	said := nextstep.Said{Hint: "the logs of this launch are in " + s.run}
 	var hinted *nextError
-	if errors.As(err, &hinted) && hinted.next != "" {
-		next = hinted.next // the answer's "run" names the folder with the logs
-		if hinted.kind != "" {
-			result["error"] = hinted.kind
+	if errors.As(err, &hinted) {
+		if own := hinted.in(s.env, s.opts); !own.IsZero() {
+			said = own // the answer's "run" names the folder with the logs
+			if hinted.kind != "" {
+				result["error"] = hinted.kind
+			}
 		}
 	}
-	if s.started {
-		next = "the device is still up: frostline down, then frostline rn up. " + next
+	if s.started { // by this launch
+		down := s.env.said(nil, nextstep.Frostline("down").Hint("the device of this launch is still up: end it, then run this again. "+said.Hint))
+		if said.Next != "" {
+			down.Or = append([]string{said.Next}, said.Or...)
+		}
+		said = down
 	}
-	result["next"] = next
-	s.answer(result, false)
+	s.answer(sayNext(result, said), false)
 	return 1
 }
 
@@ -399,11 +419,7 @@ func awaitArmed(ctx context.Context, fwd *Forward, port int, backend bool, publi
 		if message == "" {
 			message = "the device forward refused the launch"
 		}
-		next := text(hello, "next")
-		if next == "" {
-			next = "read forward_log in this answer, fix what it says, then frostline rn up"
-		}
-		return &nextError{msg: where + message, next: next}
+		return &nextError{msg: where + message, said: nextIn(hello), next: anew().Hint("read forward_log in this answer and mend what it says first")}
 	}
 	if armed, _ := hello["armed"].(bool); !armed {
 		return &nextError{msg: where + errDeviceUp.msg, next: errDeviceUp.next}
@@ -434,9 +450,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 			warn(result, "this Metro was started with CI set: it does not watch your files, so a saved edit does not show. Stop it and start it with: "+
 				metroLine(opt, o.Port))
 		}
-		if next := text(result, "next"); next != "" {
-			result["next"] = e.typed(o, next)
-		}
+		e.settle(result, o)
 		writeResult(run, result)
 		inner(result, ready)
 	}
@@ -464,7 +478,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 		}
 		answer(map[string]any{
 			"ok": false, "error": "preflight", "message": strings.Join(parts, ". "),
-			"next":     "Start these servers on this machine (Frostline never starts them), or drop the port from --forward or .frostline.yaml. The device was not touched.",
+			"next":     nextstep.Words("Start these servers on this machine (Frostline never starts them), or drop the port from --forward or .frostline.yaml. The device was not touched."),
 			"failures": failures,
 		}, false)
 		return 1
@@ -503,7 +517,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 			message = "Metro did not finish prewarming"
 		}
 		answer(map[string]any{"ok": false, "error": "cold-bundle", "message": message, "prewarm": prewarm,
-			"next": "check the packager's output. When Metro can serve the bundle: frostline rn up", "front_log": filepath.Join(run, "front.log")}, false)
+			"next": anew().Hint("check the packager's output first: Metro must be able to serve the bundle"), "front_log": filepath.Join(run, "front.log")}, false)
 		return 1
 	}
 	forwardLog, err := os.OpenFile(filepath.Join(run, "forward.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private run folder
@@ -524,7 +538,8 @@ func inUse(status map[string]any) bool {
 
 func startsNow(status map[string]any) bool { return text(status, "state") == "orphaned" }
 
-var errDeviceUp = &nextError{msg: "the selected device is already up", next: "frostline down, then frostline rn up"}
+var errDeviceUp = &nextError{msg: "the selected device is already up",
+	next: nextstep.Frostline("status").Hint("what runs on it? When it is yours, end it with down and run this again; or give --device another name")}
 
 // startsNowWait is how long such a launch has to say whether it is a spare. Its supervisor comes within a second. A variable so a
 // test can lower it.
@@ -626,19 +641,20 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		return s.fail(err)
 	}
 	missed := false            // the app is up but what was asked for never showed: the session keeps the device and its forwards
+	var ready map[string]any   // what the wait for it answered
 	var trouble map[string]any // the app is up, and nothing of the project shows, or no edit will
 	if ok(result) {
-		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.appAsked(ctx, o))
+		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.appAsked(ctx, o), true)
 	}
 	if ok(result) && trouble == nil && o.WaitFor != "" {
-		ready, rerr := e.CLI.JSON(ctx, []string{"wait", o.WaitFor, "--timeout", "60"}, 90*time.Second)
-		if rerr != nil {
+		var rerr error
+		if ready, rerr = e.CLI.JSON(ctx, []string{"wait", o.WaitFor, "--timeout", "60"}, 90*time.Second); rerr != nil {
 			ready = map[string]any{"ok": false, "message": rerr.Error()}
 		}
 		result["app_ready"] = ready
 		result["ok"] = ok(ready)
 		missed = !ok(ready)
-		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.appAsked(ctx, o)) // Metro may have ended meanwhile
+		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.appAsked(ctx, o), true) // Metro may have ended meanwhile
 	}
 	baked := trouble == nil && ok(result) && s.bakedJS(ctx, result) // it shows its own JavaScript, so "ready" would promise edits that never come
 	s.mu.Lock()
@@ -660,8 +676,9 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	if baked && len(ended) == 0 {
 		result["ok"], result["error"], result["device_started"] = false, "unsupported", true
 		result["message"] = o.App + " is a release build: it carries its own JavaScript and asked Metro for none, so no edit would show"
-		result["next"] = "frostline rn down, then either: frostline rn push " + o.App + " (puts this project's JavaScript into it; run it " +
-			"again after each edit), or add a development build (Debug, arm64 simulator) and use rn up with that"
+		sayNext(result, nextstep.Said{})
+		result["next"] = nextstep.Frostline("rn", "down").Or(nextstep.Frostline("rn", "push", o.App)).Hint("end this session; then the other command puts this " +
+			"project's JavaScript into the app, again after each edit. Or add a development build (Debug, arm64 simulator) and use rn up with that")
 	}
 	result["front_log"] = filepath.Join(h.run, "front.log")
 	if s.metroLog != "" {
@@ -692,8 +709,8 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		// of being refused for a device this session left up without its forwards (EAS simulator build, 12-18).
 		result["error"], result["session_kept"] = "not-ready", true
 		result["message"] = fmt.Sprintf("the app is up, but %q did not show within 60 s", o.WaitFor)
-		result["next"] = "the device and its forwards stay up. Copy the label from app_ready.near_matches, then run frostline rn up " +
-			o.App + " --wait-for LABEL again (it uses this session, no relaunch), or frostline wait LABEL. frostline rn down ends the session."
+		sayNext(result, nextstep.Said{})
+		result["next"] = otherLabel(o, ready)
 	}
 	answer(result, ok(result))
 	if !ok(result) && !missed {

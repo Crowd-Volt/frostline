@@ -173,7 +173,7 @@ class OffReasons(Control):
         # the broker's safe_next passes each whole: codemode/runverbs TestBkEveryFrameStepOffHintReachesAMember
         for code, hint in FRAME.OFF_NEXT.items():
             with self.subTest(code=code):
-                self.assertNotIn("--variant", hint)
+                self.assertNotIn("--variant", str(hint.said()))
 
     def test_displayhost_failing_its_part_has_its_own_reason(self) -> None:
         why, _ = FRAME.frame_step_off(self.ctl)

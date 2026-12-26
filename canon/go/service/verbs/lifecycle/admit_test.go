@@ -9,6 +9,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/load"
+	"frostline/private"
 )
 
 const admitBuild = "d055f0ad976117e6e12d02a8034c7f756b778bba85fc17eb1509fa0f949e1d1d"
@@ -349,6 +350,18 @@ func TestAStuckStartNoLongerHoldsTheLine(t *testing.T) {
 	why, _ := obj["why"].(string)
 	if obj["admit"] != false || obj["reason"] != "starting" || !strings.Contains(why, "frostline down hung") {
 		t.Fatalf("2 starting for 3 min on a pace of 2, 1 stuck: want a wait for starting naming the stuck one, got %v", obj)
+	}
+	// the up that waits is somebody else's: a private device that hangs is counted, and not named
+	book := private.Open(t.TempDir())
+	if _, err := book.Give("hung", testKey, now); err != nil {
+		t.Fatal(err)
+	}
+	var out statusOut
+	if _, err := h.Handle(t.Context(), privateCall(t, book, "_admit", `{"for_device":"n1"}`, "", "", &out)); err != nil {
+		t.Fatal(err)
+	}
+	if said := out.String(); strings.Contains(said, "hung") || !strings.Contains(said, "(if stuck: frostline device list --private): a private device") {
+		t.Fatalf("a wait for a private device that hangs says %s", said)
 	}
 	// SEC-3049 G1: a relaunch and a warm claim keep their old t_up; their start is the relaunch_t0 or claimed_at, so they
 	// count, and neither is ever named as stuck.

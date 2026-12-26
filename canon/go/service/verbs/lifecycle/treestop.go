@@ -63,6 +63,7 @@ func (h *Down) treeStop(ctx context.Context, caller principal.Principal, runs, s
 // treeFailure is a refusal as the tree's stop prints it: the CLI's object of the class, its words and fields.
 func treeFailure(f *service.Failure) map[string]any {
 	out := map[string]any{}
+	sayNext(out, f.For("").Said())
 	for k, v := range f.Fields {
 		var x any
 		if json.Unmarshal(v, &x) == nil {
@@ -70,9 +71,6 @@ func treeFailure(f *service.Failure) map[string]any {
 		}
 	}
 	out["ok"], out["error"], out["message"] = false, string(f.Class), f.Message
-	if f.Next != "" {
-		out["next"] = f.Next
-	}
 	return out
 }
 

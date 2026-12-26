@@ -42,10 +42,10 @@ func callShareRefusal(limit int, store, diag bool, waited time.Duration) *Failur
 	switch {
 	case store:
 		return limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline store calls open%s; retry when one ends", limit, after),
-			Limit{Name: "store-calls", Scope: "account", Value: limit, Used: limit, WaitedMS: waitedMS}, "retry when one of your calls ends", "")
+			Limit{Name: "store-calls", Scope: "account", Value: limit, Used: limit, WaitedMS: waitedMS}, whenOneEnds(), "")
 	case diag:
 		return limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline doctor and ps calls open%s; retry when one ends", limit, after),
-			Limit{Name: "diagnostic-calls", Scope: "account", Value: limit, Used: limit, WaitedMS: waitedMS}, "retry when one of your calls ends", "")
+			Limit{Name: "diagnostic-calls", Scope: "account", Value: limit, Used: limit, WaitedMS: waitedMS}, whenOneEnds(), "")
 	}
 	raise := fmt.Sprintf("each device you have up adds 2 calls, from %d up to %d", MaxPerUID, MaxCallShare)
 	if limit >= MaxCallShare {
@@ -54,7 +54,7 @@ func callShareRefusal(limit int, store, diag bool, waited time.Duration) *Failur
 	return limitRefusal("connections",
 		fmt.Sprintf("this account already has %d Frostline calls open (2 for each device up, %d to %d)%s; retry when one ends", limit, MaxPerUID, MaxCallShare, after),
 		Limit{Name: "calls", Scope: "account", Value: limit, Used: limit, WaitedMS: waitedMS},
-		"retry when one of your calls ends, or send fewer at once (d.all runs 4 member calls at a time)", raise)
+		whenOneEnds().Hint("or send fewer at once (d.all runs 4 member calls at a time)"), raise)
 }
 
 // devicesUp is how many devices count toward the account's share now. They are counted only when the account already holds

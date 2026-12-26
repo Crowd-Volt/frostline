@@ -117,7 +117,7 @@ func TestCodeModeCustodyEveryVerb(t *testing.T) {
 				if !custodyRefused(r) {
 					t.Errorf("%s: a Code Mode call on %s was not refused for custody: exit %+v out %q", native.Name, refused.why, r.exit, r.out+r.errText)
 				}
-				if free := "ask the person to run, in a shell, frostline --device " + refused.device + " up APP"; refused.device == deviceOfK &&
+				if free := "ask the person to start an app on device " + refused.device + " in a shell"; refused.device == deviceOfK &&
 					strings.Contains(r.out+r.errText, custodyRefusal) && !strings.Contains(r.out+r.errText, free) {
 					t.Errorf("%s: the refusal on %s does not say how a person frees it: %q", native.Name, refused.why, r.out+r.errText)
 				}

@@ -4,11 +4,52 @@ package main
 // into serve.py --resume-fd for its own finally block (kill, post-checks, result.json).
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
 )
+
+const (
+	// resolverEvery is how soon a device's DNS daemon takes the machine's new DNS servers, after the namespace service has shown them to
+	// the device (30 s at most).
+	resolverEvery = 10 * time.Second
+	// resolverSettles is the time between the two reads that must say the same.
+	resolverSettles = 50 * time.Millisecond
+)
+
+// followResolver sends the daemon a SIGHUP each time the resolver file says something new: mDNSResponder reads it at its start and then
+// only when told to. last is the SHA-256 of what serve.py found there just before it started the daemon ("" for no file), so a change since
+// is told too. A file that is gone for a moment changes nothing yet.
+func followResolver(child int, path, last string, every time.Duration) {
+	sum := func() string {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return last
+		}
+		s := sha256.Sum256(text)
+		return hex.EncodeToString(s[:])
+	}
+	for ; ; time.Sleep(every) {
+		if now, settled := newText(sum, last); settled {
+			last = now
+			_ = syscall.Kill(child, syscall.SIGHUP)
+		}
+	}
+}
+
+// newText looks whether the file says something else than last. A file that a program is writing anew in its place (two looks differ) does
+// not say it yet.
+func newText(sum func() string, last string) (string, bool) {
+	now := sum()
+	if now == last {
+		return last, false
+	}
+	time.Sleep(resolverSettles)
+	return now, now == sum()
+}
 
 func dnssdMain(args []string) int {
 	var resume []string
@@ -63,6 +104,8 @@ func dnssdMain(args []string) int {
 	if remaining < 0.1 {
 		remaining = 0.1
 	}
+	before, _ := rec["before"].(map[string]any) // serve.py's dns_input
+	go followResolver(child, "/etc/resolv.conf", rStr(before, "sha256"), resolverEvery)
 	waited := make(chan string, 1)
 	go func() {
 		event := "deadline"

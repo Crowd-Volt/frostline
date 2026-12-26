@@ -1,6 +1,5 @@
 """App-data snapshot security, consistency and clone-mode coverage."""
 
-import argparse
 import concurrent.futures
 import errno
 import json
@@ -20,13 +19,7 @@ from unittest import mock
 from test_app_data_fork import BUNDLE, F, appdata, seed
 import frostline_cow as cow
 import frostline_gc as GC
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
+from _run_gc import run_gc
 
 # The check of record runs under the labs' umask (002). These tests never force one: a test that needs a mask sets its own.
 
@@ -420,6 +413,57 @@ class CloneTest(unittest.TestCase):
             self.assertEqual((target / self.login).read_bytes(), expected)
 
 
+class CachesTravel(unittest.TestCase):
+    """A copy of an app's data has its map and trust caches in their place in the new store (appdata._carry_caches), whichever kit saved it"""
+
+    LIST, MAPS = 'private/var/protected/trustd', 'Library/Caches/GeoServices/Resources'
+
+    def setUp(self) -> None:
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        self.src, self.dst = self.d / 'appdata/a/com.x', self.d / 'appdata/b/com.x'
+        self.put('home/Documents/note', 'n')
+
+    def put(self, rel: str, text: str) -> None:
+        path = self.src / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def files(self) -> dict[str, str]:
+        return {str(p.relative_to(self.dst)): p.read_text() for p in self.dst.rglob('*') if p.is_file() and p.name != 'meta.json'}
+
+    def test_from_the_store_and_the_users_own_roots_from_the_home(self) -> None:
+        self.put('geo-cache/trustd/valid.sqlite3', 'list')
+        self.put('geo-cache/GeoServices/Resources/tiles', 'map')
+        self.put(f'home/{self.LIST}/private/TrustStore', 'roots')
+        out = appdata.fork(self.src, self.dst)
+        self.assertEqual(self.files(), {'home/Documents/note': 'n', f'home/{self.LIST}/private/TrustStore': 'roots',
+                                        'geo-cache/trustd/valid.sqlite3': 'list', 'geo-cache/GeoServices/Resources/tiles': 'map'})
+        self.assertEqual((out['files'], out['bytes']), (4, 13))
+        (self.dst / 'geo-cache/trustd/valid.sqlite3').write_text('its own')   # no file is shared
+        self.assertEqual((self.src / 'geo-cache/trustd/valid.sqlite3').read_text(), 'list')
+
+    def test_from_a_home_that_still_has_them(self) -> None:
+        self.put(f'home/{self.LIST}/valid.sqlite3', 'old list')
+        self.put(f'home/{self.LIST}/private/TrustStore', 'roots')
+        self.put(f'home/{self.MAPS}/tiles', 'map')
+        self.put('geo-cache/trustd/valid.sqlite3', 'the store has one too')
+        appdata.fork(self.src, self.dst)
+        self.assertEqual(self.files(), {'home/Documents/note': 'n', f'home/{self.LIST}/private/TrustStore': 'roots',
+                                        'geo-cache/trustd/valid.sqlite3': 'old list', 'geo-cache/GeoServices/Resources/tiles': 'map'})
+        self.assertEqual((self.src / f'home/{self.LIST}/valid.sqlite3').read_text(), 'old list')
+
+    def test_what_cannot_be_copied_ends_no_copy(self) -> None:
+        self.put('geo-cache/GeoServices/Resources/tiles', 'map')
+        (self.src / 'geo-cache/trustd').mkdir()
+        (self.src / 'geo-cache/trustd/valid.sqlite3').symlink_to('/etc/passwd')
+        appdata.fork(self.src, self.dst)
+        self.assertEqual(self.files(), {'home/Documents/note': 'n', 'geo-cache/GeoServices/Resources/tiles': 'map'})
+        shutil.rmtree(self.dst)
+        appdata.fork(self.src, self.dst, 2)   # the maps would pass the limit
+        self.assertEqual(self.files(), {'home/Documents/note': 'n'})
+
+
 class NotedCopy(unittest.TestCase):
     """A copy into the saved data is written down for the core's start (Go: saveddata/copies_linux.go reads STATE/appdata/.copies)."""
 
@@ -580,7 +624,8 @@ class SnapshotCommand(unittest.TestCase):
               mock.patch.object(F, 'stored_sessions', lambda *_: {})):
             dry = run_gc(F.parser().parse_args(['gc', '--dry-run']))
             self.assertEqual([r['name'] for r in dry['snapshots']['stale']], ['old-login'])
-            self.assertIn('--snapshots', dry['snapshots']['next'])
+            self.assertNotIn('next', dry['snapshots'])   # members' logins: no command that removes them is offered to be typed
+            self.assertIn('--snapshots', dry['snapshots']['hint'])
             run_gc(F.parser().parse_args(['gc', '--yes']))
             self.assertTrue((member / 'old-login').exists())   # a member's saved login needs the explicit flag
             run_gc(F.parser().parse_args(['gc', '--yes', '--snapshots']))

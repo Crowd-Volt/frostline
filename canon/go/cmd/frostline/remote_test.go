@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -549,7 +550,7 @@ func TestARemoteContextRefusesWhatDoesNotRunThroughIt(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
 	for _, argv := range [][]string{{"serve"}, {"setup"}, {"xyzzy"}} {
-		if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "is box-only") || !strings.Contains(r.stdout.String(), "ssh YOU@box.example frostline "+argv[0]) {
+		if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "is box-only") || !strings.Contains(r.stdout.String(), `"hint":"run the same command in a shell on box.example"`) {
 			t.Errorf("%v: status %d, stdout %s", argv, code, r.stdout)
 		}
 	}
@@ -1018,6 +1019,57 @@ func TestBoxUpdateNeedsADirectShell(t *testing.T) {
 	for i, argv := range forms {
 		if code := r.run(t, argv...); code != 98 || *r.local != i+1 {
 			t.Errorf("direct shell %v: %d ran %d %s%s", argv, code, *r.local, r.stdout, r.stderr)
+		}
+	}
+}
+
+// saying is a box whose core answers a call with these words, or whose line drops.
+type saying struct {
+	err            error
+	stdout, stderr string
+	exit           int
+}
+
+func (b saying) Call(_ context.Context, _ *wire.Call, _ *callerio.Transfer, streams local.Streams, _ <-chan os.Signal, _ local.ArtifactSink) (wire.Exit, error) {
+	_, _ = io.WriteString(streams.Stdout, b.stdout)
+	_, _ = io.WriteString(streams.Stderr, b.stderr)
+	return wire.Exit{Code: b.exit}, b.err
+}
+
+// A call that names its context is answered with commands that name it too: typed as they stand they would go to the context that is current,
+// where a phone of that name may be somebody else's. A call that names none stays as it is.
+func TestTheNextStepOfACallThroughAContextNamesIt(t *testing.T) {
+	dropped := &url.Error{Op: "Post", URL: "https://box.example:7401/v2/call", Err: io.ErrUnexpectedEOF}
+	const answer = `{"ok":false,"error":"not-found","next":"frostline --device d1 look","or":["frostline --device d1 wait 'Log in'"]}` + "\n"
+	for name, tc := range map[string]struct {
+		box  saying
+		env  string
+		want string
+		argv []string
+	}{
+		"the line dropped":       {saying{err: dropped}, "", `"next":"frostline --context two --device d1 status"`, []string{"--context", "two", "--device", "d1", "tap", "1", "2", "--json"}},
+		"the box's own answer":   {saying{stdout: answer, exit: 7}, "", `"next":"frostline --context two --device d1 look"`, []string{"--context", "two", "--device", "d1", "tap", "1", "2", "--json"}},
+		"its other ways":         {saying{stdout: answer, exit: 7}, "", `"or":["frostline --context two --device d1 wait 'Log in'"]`, []string{"--context=two", "--device", "d1", "tap", "1", "2", "--json"}},
+		"in words":               {saying{stderr: "x No.\n  Next:  frostline --device d1 look\n", exit: 7}, "", "  Next:  frostline --context two --device d1 look\n", []string{"--context", "two", "--device", "d1", "tap", "1", "2"}},
+		"named in the shell":     {saying{err: dropped}, "two", `"next":"frostline --context two --device d1 status"`, []string{"--device", "d1", "tap", "1", "2", "--json"}},
+		"the front's own words":  {saying{}, "", "  Next:  frostline --context two net forward --help\n", []string{"--context", "two", "svc", "ls"}},
+		"no context was named":   {saying{stdout: answer, exit: 7}, "", answer, []string{"--device", "d1", "tap", "1", "2", "--json"}},
+		"a context that is gone": {saying{}, "", `"next":"frostline context ls"`, []string{"--context", "gone", "tap", "1", "2", "--json"}},
+	} {
+		r := newRig(t, "")
+		r.save(t, "one", "")
+		r.save(t, "two", "")
+		r.app.dial = func(remote.Resolved) (remoteCaller, error) { return tc.box, nil }
+		getenv := r.app.getenv
+		r.app.getenv = func(key string) string {
+			if key == "FROSTLINE_CONTEXT" {
+				return tc.env
+			}
+			return getenv(key)
+		}
+		r.run(t, tc.argv...)
+		if said := r.stdout.String() + r.stderr.String(); !strings.Contains(said, tc.want) {
+			t.Errorf("%s: %s\nwant %s", name, said, tc.want)
 		}
 	}
 }

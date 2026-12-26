@@ -14,6 +14,7 @@ import (
 	"frostline/domain/gesture"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/request"
 	"frostline/internal/sampler"
@@ -66,15 +67,16 @@ const (
 	edgeSwipe = "edge-swipe"
 )
 
-const (
-	notNavigatedNext = "frostline look   (where you are), then tap the screen's own close/back control (tap NAME)"
-	nothingBackNext  = "frostline look   (what is on this screen)"
-	backBlankNext    = "frostline look --out PATH   (a picture: see which page it is before you go back again)"
-	backTimeoutNext  = "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
-	backCoveredNext  = "frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down"
-	// backForceNext is the CLI's way past a false "occluded"; Code Mode's d.key has no such option, so its callers never see it.
-	backForceNext = "; key back --allow-occluded if nothing covers it"
-)
+// backTimeoutNext is the way on when nobody can say which screen the app shows.
+func backTimeoutNext() nextstep.Step {
+	return nextstep.Frostline("look").Hint("see which screen it is before you go back again; when it is only late, wait until it stands still").
+		Or(nextstep.Frostline("wait", "--still", "--timeout", "20"))
+}
+
+// backForceNext is the CLI's way past a false "occluded"; Code Mode's d.key has no such option, so its callers never see it.
+func backForceNext() nextstep.Step {
+	return nextstep.Frostline("key", "back", "--allow-occluded").Hint("--allow-occluded is for a control that you see uncovered")
+}
 
 type backTap struct { //nolint:govet // wire key order
 	Tap   [2]json.Number `json:"tap"`
@@ -112,7 +114,8 @@ type backReply struct { //nolint:govet // wire key order
 type backFailure struct { //nolint:govet // read order
 	reply                      *backReply
 	extra                      map[string]any
-	kind, message, next        string
+	kind, message              string
+	next                       nextstep.Step
 	class                      service.Class
 	sent, screenChanged, known bool
 }
@@ -138,15 +141,13 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 	}
 	fields["ok"], fields["cmd"], fields["error"], fields["message"] = false, string(call.Verb), e.kind, e.message
 	fields["ms"] = tenth(float64(time.Since(start)) / float64(time.Millisecond))
-	if e.next != "" {
-		fields["next"] = e.next
-	}
+	sayNext(func(key string, value any) { fields[key] = value }, e.next.Said(string(call.Device)))
 	raw, err := json.Marshal(fields)
 	if err != nil {
 		return writeTapFailure(call, start, err)
 	}
 	f := service.Fail(e.class, e.message)
-	f.Name, f.Next, f.Code, f.Started = e.kind, e.next, codeOf(e.kind), e.sent
+	f.Name, f.Step, f.Code, f.Started = e.kind, e.next, codeOf(e.kind), e.sent
 	if e.sent {
 		f.Effect = wire.EffectApplied
 	}
@@ -156,21 +157,25 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 // unreadBack is a screen read back could not do without.
 func unreadBack(err error, sent bool) *backFailure {
 	out := &backFailure{kind: "device-failed", class: service.ClassDeviceFailed, sent: sent, message: "the screen could not be read: " + err.Error(),
-		next: "frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"}
+		next: nextstep.OfKind("device-failed", "")}
 	var read *ports.ReadError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		out.kind, out.class, out.next = "timeout", service.ClassTimeout, backTimeoutNext
+		out.kind, out.class, out.next = "timeout", service.ClassTimeout, backTimeoutNext()
 		out.message = "the call's deadline passed while back read the screen"
 	case !errors.As(err, &read):
-	case read.Kind == ports.ReadNoSession, read.Kind == ports.ReadRelaunching:
+	case read.Kind == ports.ReadRelaunching:
+		out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchingText, observe.RelaunchingStep()
+	case read.Kind == ports.ReadRelaunchLeft:
+		out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchLeftText, observe.RelaunchLeftStep()
+	case read.Kind == ports.ReadNoSession:
 		out.kind, out.class, out.message = "no-session", service.ClassNoSession, "no current device session"
-		out.next = "frostline up NAME   (frostline app list lists the names; frostline status says what is running)"
+		out.next = nextstep.OfKind("no-session", "")
 	case read.Kind == ports.ReadStale:
 		out.kind, out.class, out.message = "stale-session", service.ClassStaleSession, "the device session changed while back read the screen"
-		out.next = "frostline status   (the session changed), then repeat"
+		out.next = nextstep.OfKind("session", "")
 	case read.Kind == ports.ReadStalled, read.Kind == ports.ReadTimedOut:
-		out.kind, out.class, out.message, out.next = "timeout", service.ClassTimeout, "the observation timed out", backTimeoutNext
+		out.kind, out.class, out.message, out.next = "timeout", service.ClassTimeout, "the observation timed out", backTimeoutNext()
 	}
 	if sent {
 		out.message += " (the back input had been sent: check the screen before you repeat it)"
@@ -268,9 +273,9 @@ func coveredBack(screen *ports.Screen, cover *backCover, cli bool) *backFailure 
 	node := &screen.Locator[cover.choice.Index]
 	name := nodeLabel(node)
 	by := coverName(cover.by)
-	next := backCoveredNext
+	next := nextstep.Frostline("look").Hint("see what covers it, then tap that sheet's own close or back control, or swipe it down")
 	if cli {
-		next += backForceNext
+		next = next.Or(backForceNext())
 	}
 	return &backFailure{kind: "occluded", class: service.ClassFailed, next: next,
 		message: fmt.Sprintf("the back control %s is covered by %s, so a tap there would not reach it; nothing was sent", observe.PyRepr(name), by),
@@ -482,7 +487,7 @@ func readFailed(ctx context.Context, o *opened, err error, sent bool) (Reply, er
 func (h *Back) run(ctx context.Context, o *opened, force bool) (Reply, error) {
 	call := o.request.Call
 	if o.device.Held != nil {
-		return Reply{}, refusal(`frostline frame resume`,
+		return Reply{}, refusal(nextstep.Frostline("frame", "resume"),
 			"back reads the screen until it has navigated, and frame step holds the device clock: tap the back control, or resume the clock first")
 	}
 	mark := time.Now()
@@ -620,24 +625,24 @@ func didNotNavigate(reply *backReply, share float64, how string, cut *observe.Tr
 	out := &backFailure{reply: reply, sent: true, known: true, kind: "not-navigated", class: service.ClassNotNavigated}
 	switch {
 	case cut != nil:
-		out.kind, out.class, out.next, out.screenChanged = "timeout", service.ClassTimeout, backTimeoutNext, share >= backChangeShare
+		out.kind, out.class, out.next, out.screenChanged = "timeout", service.ClassTimeout, backTimeoutNext(), share >= backChangeShare
 		out.message = "cannot say whether the app went back: " + cut.Unread() +
 			"; the back input had been sent: check the screen before you repeat it"
 		out.extra = map[string]any{"navigated": nil, "truncated": true}
 	case blank && share >= backChangeShare:
-		out.kind, out.class, out.next, out.screenChanged = "timeout", service.ClassTimeout, backBlankNext, true
+		out.kind, out.class, out.next, out.screenChanged = "timeout", service.ClassTimeout, observe.SeeScreen().Hint("a picture: see which page it is before you go back again"), true
 		out.message = "cannot say whether the app went back: the screen changed, but it had no title, label or list to read, before or after" +
 			"; the back input had been sent: check the screen before you repeat it"
 		out.extra = map[string]any{"navigated": nil}
 	case share >= backChangeShare:
-		out.screenChanged, out.next = true, notNavigatedNext
+		out.screenChanged, out.next = true, nextstep.OfKind("not-navigated", "")
 		out.message = "the screen changed but did not navigate back (its back controls, title and labels are the same)"
 	case how == edgeSwipe:
 		// An app's only screen: no back control and the edge swipe changed nothing. There is nothing to go back to.
 		out.message = "nothing to go back to: this screen has no back control and one edge swipe did not change it"
-		out.next = nothingBackNext
+		out.next = nextstep.Frostline("look").Hint("what is on this screen")
 	default:
-		out.kind, out.class, out.next = "timeout", service.ClassTimeout, backTimeoutNext
+		out.kind, out.class, out.next = "timeout", service.ClassTimeout, backTimeoutNext()
 		control := "the back control"
 		if reply.backTap != nil && reply.Label != nil {
 			control = observe.PyRepr(*reply.Label)

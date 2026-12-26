@@ -1,0 +1,16 @@
+--- a/mDNSPosix/mDNSPosix.c
++++ b/mDNSPosix/mDNSPosix.c
+@@ -935,9 +935,12 @@
+ mDNSexport mDNSBool mDNSPlatformSetDNSConfig(mDNSBool setservers, mDNSBool setsearch, domainname *const fqdn, DNameListElem **RegDomains,
+     DNameListElem **BrowseDomains, mDNSBool ackConfig)
+ {
+-    (void) setservers;
++    extern mDNS mDNSStorage;
+     (void) setsearch;
+     (void) ackConfig;
++
++    // The caller has marked every server it has: one that the file still names is kept, the others go
++    if (setservers) ParseDNSServers(&mDNSStorage, uDNS_SERVERS_FILE);
+ 
+     if (fqdn         ) fqdn->c[0]      = 0;
+     if (RegDomains   ) *RegDomains     = NULL;

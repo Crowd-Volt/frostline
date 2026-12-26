@@ -288,10 +288,7 @@ func (f *Forward) closedBeforeStartup() map[string]any {
 		out["message"] = fmt.Sprintf("the device forward closed before startup: %s", reason)
 		out["reason"] = reason
 	}
-	if next != "" {
-		out["next"] = next
-	}
-	return out
+	return sayNext(out, next)
 }
 
 func decodeObject(data []byte) map[string]any {

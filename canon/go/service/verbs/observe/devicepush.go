@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -43,18 +44,24 @@ var pushBundle = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$`)
 
 // shownBundle is the session's bundle id as a next command may carry it: the id comes from the app's own Info.plist, so one
 // that is not a bundle id's shape (a space, a ;, a $) becomes the placeholder instead of words a pasted line would run.
-func shownBundle(session *ports.URLSession, placeholder string) string {
-	if pushBundle.MatchString(session.BundleID) {
-		return session.BundleID
+func shownBundle(session *ports.URLSession) (string, bool) {
+	return session.BundleID, pushBundle.MatchString(session.BundleID)
+}
+
+// forShownApp is the same call again, for the app that is up.
+func forShownApp(session *ports.URLSession, again func(bundle string) nextstep.Step) nextstep.Step {
+	bundle, known := shownBundle(session)
+	if !known {
+		return nextstep.Frostline("status").Hint("it names the app that is up")
 	}
-	return placeholder
+	return again(bundle).Hint("or start the app you mean first")
 }
 
 // pushPayload reads the payload the call names (a file the front opened, stdin for "-", or --payload-text) and returns it re-encoded
 // from its parse, or why it is refused. Nothing is sent before it passes.
 func pushPayload(args *schema.DevicePushArgs, c *service.Request) ([]byte, *service.Failure) {
 	usage := func(message string) *service.Failure {
-		return fail("usage", message).With("next", encode("frostline help device push"))
+		return fail("usage", message).WithStep(nextstep.Help("device push"))
 	}
 	var source io.Reader
 	switch {
@@ -176,6 +183,14 @@ func payloadShape(raw []byte) string {
 	}
 }
 
+// pushAgain is the push of the same payload to another app. It never repeats a payload that was given as text.
+func pushAgain(args *schema.DevicePushArgs, bundle string) nextstep.Step {
+	if args.Payload == nil || *args.Payload == "-" || !nextstep.IsName(*args.Payload) {
+		return nextstep.Help("device push").Hint("push the same payload to " + bundle)
+	}
+	return nextstep.Frostline("device", "push", bundle, *args.Payload)
+}
+
 // push delivers one simulated remote notification to the app that is up.
 func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := v.begin(c, "device push")
@@ -185,7 +200,7 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	if args.Bundle == nil || !pushBundle.MatchString(*args.Bundle) {
 		return r.failed(fail("usage", "device push takes the app's bundle id (letters, digits, '.' and '-'): device push "+
-			"org.example.app payload.json").With("next", encode("frostline help device push"))), nil
+			"org.example.app payload.json").WithStep(nextstep.Help("device push"))), nil
 	}
 	payload, f := pushPayload(args, c)
 	if f != nil {
@@ -206,7 +221,7 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	if session.BundleID != *args.Bundle {
 		return r.failed(fail("usage", "device push goes to the app that is up, "+strconv.Quote(session.BundleID)+", not "+
-			strconv.Quote(*args.Bundle)).With("next", encode("frostline device push "+shownBundle(&session, "BUNDLE")+" payload.json"))), nil
+			strconv.Quote(*args.Bundle)).WithStep(forShownApp(&session, func(bundle string) nextstep.Step { return pushAgain(args, bundle) }))), nil
 	}
 	state, err := device.Push(ctx, *args.Bundle, payload, pushWait, time.Duration(waitFor*float64(time.Second)))
 	if err != nil {
@@ -223,8 +238,8 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 	case "offered", "banner":
 		out.set("delivered", true)
 	case "not-authorized":
-		out.set("delivered", false).set("next", "the app has no notification permission: let it ask (tap Allow), or relaunch with "+
-			"up --auto-allow-alerts")
+		r.way(out.set("delivered", false), nextstep.Words("the app has no notification permission: let it ask (tap Allow), or start it again "+
+			"with --auto-allow-alerts"))
 	case "silent":
 		if f := silentFetch(state.Fetch); f != nil {
 			return r.failed(f), nil
@@ -233,21 +248,21 @@ func (v *Verbs) push(ctx context.Context, c *service.Request) (service.Reply, er
 		switch {
 		case fetched:
 		case state.Fetch == "": // a display host from before background fetch
-			out.set("next", "this kit's display host shows no push without an alert title, subtitle or body and wakes no app "+
-				"for content-available: add aps.alert, or update the kit")
+			r.way(out, nextstep.Words("this kit's display host shows no push without an alert title, subtitle or body and wakes no app "+
+				"for content-available: add aps.alert, or update the kit"))
 		default:
-			out.set("next", "a push with no alert title, subtitle or body and no aps.content-available: 1 reaches nothing: add "+
-				"aps.alert, or content-available: 1 to wake the app")
+			r.way(out, nextstep.Words("a push with no alert title, subtitle or body and no aps.content-available: 1 reaches nothing: add "+
+				"aps.alert, or content-available: 1 to wake the app"))
 		}
 	case "no-engine", "unsupported":
 		return r.failed(fail("unsupported", "This device's display host has no notification engine for device push (outcome "+
-			state.Outcome+").").With("next", encode(oldKitNext))), nil
+			state.Outcome+").").WithStep(oldKitNext)), nil
 	case "not-running": // the display host's own check: no app of that bundle runs on the device (yet)
 		return r.failed(fail("device-failed", "The display host does not run "+strconv.Quote(*args.Bundle)+" yet, so it did not "+
-			"deliver the push.").With("next", encode("frostline look   (then push again once the app is up)"))), nil
+			"deliver the push.").WithStep(nextstep.Frostline("look").Hint("push again once the app is up"))), nil
 	case "engine-busy": // the engine's queue kept the request past DisplayHost's 5 s: it may yet deliver it
 		return r.failed(fail("device-failed", "The display host's notification engine did not answer in time; the push may still "+
-			"arrive.").With("next", encode("frostline look   (before pushing again)"))), nil
+			"arrive.").WithStep(nextstep.Frostline("look").Hint("see whether it came before you push again"))), nil
 	default: // rejected, malformed, failed, or a word this core does not know
 		return r.failed(fail("device-failed", "The display host did not deliver the push (outcome "+strconv.Quote(state.Outcome)+").")), nil
 	}
@@ -292,10 +307,10 @@ func silentFetch(fetch string) *service.Failure {
 	switch fetch {
 	case "not-running":
 		return fail("device-failed", "The display host has no scene of the app to wake for the content-available push.").
-			With("next", encode("frostline look   (then push again once the app is up)"))
+			WithStep(nextstep.Frostline("look").Hint("push again once the app is up"))
 	case "unsupported":
 		return fail("unsupported", "This device's runtime has no remote-notification action to wake the app with.").
-			With("next", encode(oldKitNext))
+			WithStep(oldKitNext)
 	case "failed":
 		return fail("device-failed", "The display host did not send the content-available push to the app.")
 	}
@@ -307,11 +322,11 @@ func silentFetch(fetch string) *service.Failure {
 func pushFailure(ctx context.Context, err error) *service.Failure {
 	if ctx.Err() != nil {
 		return fail("timeout", "The push was cut off before the display host answered; the app may already have it.").
-			With("next", encode("frostline look   (before pushing again)"))
+			WithStep(nextstep.Frostline("look").Hint("see whether it came before you push again"))
 	}
 	var read *ports.ReadError
 	if errors.As(err, &read) && read.Kind == ports.ReadTimedOut {
-		return fail("unsupported", "The device's display host did not answer the push.").With("next", encode(oldKitNext))
+		return fail("unsupported", "The device's display host did not answer the push.").WithStep(oldKitNext)
 	}
-	return readFailure(err).With("next", encode("frostline look   (the push may be out)"))
+	return readFailure(err).WithStep(nextstep.Frostline("look").Hint("the push may be out"))
 }

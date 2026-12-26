@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/logs"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/redact"
 	"frostline/domain/status"
 	"frostline/schema"
@@ -105,14 +106,14 @@ func logsLimits(a *schema.LogsArgs) *service.Failure {
 		name string
 	}{{a.Tail, "--tail"}, {a.Head, "--head"}} {
 		if limit.n != nil && (*limit.n < 0 || *limit.n > lineLimit) {
-			return fail("usage", fmt.Sprintf("%s is a number of lines from 1 to %d (0 for none)", limit.name, lineLimit)).With("next", encode("frostline logs --help"))
+			return fail("usage", fmt.Sprintf("%s is a number of lines from 1 to %d (0 for none)", limit.name, lineLimit)).WithStep(nextstep.Help("logs"))
 		}
 	}
 	if a.Cursor != nil && *a.Cursor < 0 {
-		return fail("usage", "--cursor is a byte offset, 0 or more").With("next", encode("frostline logs --help"))
+		return fail("usage", "--cursor is a byte offset, 0 or more").WithStep(nextstep.Help("logs"))
 	}
 	if len(deref(a.Grep)) > patternLimit {
-		return fail("usage", fmt.Sprintf("--grep is longer than %d characters", patternLimit)).With("next", encode("frostline logs --help"))
+		return fail("usage", fmt.Sprintf("--grep is longer than %d characters", patternLimit)).WithStep(nextstep.Help("logs"))
 	}
 	return nil
 }
@@ -120,7 +121,7 @@ func logsLimits(a *schema.LogsArgs) *service.Failure {
 // denial is a permission refusal, in the CLI's words.
 func denial(d *authz.Denial) *service.Failure {
 	f := service.DenialFailure(d)
-	f.Next = ""
+	f.Next, f.Step = "", nextstep.Step{}
 	return f
 }
 
@@ -132,6 +133,7 @@ type record struct {
 	Run    string
 	State  string
 	Device string
+	Unit   string
 	boot   string
 	raw    []byte
 	PID    int
@@ -148,7 +150,7 @@ func parseRecord(raw []byte) *record {
 		_ = json.Unmarshal(fields[key], &s)
 		return s
 	}
-	rec := &record{ID: text("id"), Run: text("run"), State: text("state"), Device: text("device"), Frames: model.NewGuestPath(text("frames")),
+	rec := &record{ID: text("id"), Run: text("run"), State: text("state"), Device: text("device"), Unit: text("unit"), Frames: model.NewGuestPath(text("frames")),
 		AppRun: model.NewGuestPath(text("app_run")), boot: text("boot_id"), raw: raw}
 	_ = json.Unmarshal(fields["supervisor_pid"], &rec.PID)
 	return rec
@@ -184,6 +186,9 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 	if rec == nil || perr != nil {
 		return nil, false, fail("device-failed", "the device's session record is malformed; nothing was done")
 	}
+	if !l.c.ReachesRun(rec.ID) || !l.c.ReachesRun(rec.Run) { // a private device's last session, whose word has ended: there is none to this call
+		return nil, false, nil
+	}
 	now := float64(l.Clock.Now().UnixNano()) / 1e9
 	liveness := l.Logs.Liveness(parsed.PID, parsed.Ino)
 	alive = status.SupervisorAlive(parsed, liveness)
@@ -191,14 +196,34 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 	return rec, alive, nil
 }
 
+// NoSession is why the device of a call has no session that answers it, from its record, in the words of every verb that says so: a message and
+// the fields beside it. The message is empty when there is no record, or none that can be read.
+func (v *Verbs) NoSession(ctx context.Context, c *service.Request) (message string, fields []logs.Field) {
+	if v.Logs == nil {
+		return "", nil
+	}
+	l := v.runCall(c, nil)
+	rec, alive, f := l.currentSession(ctx)
+	if f != nil || rec == nil {
+		return "", nil
+	}
+	return l.whyNone(rec, alive)
+}
+
+func (l *logsCall) whyNone(rec *record, alive bool) (message string, fields []logs.Field) {
+	if rec == nil {
+		return logs.NoSession(nil, "", alive, l.cmdDevice())
+	}
+	return logs.NoSession(rec.raw, rec.State, alive, l.cmdDevice())
+}
+
 // noSession is live_session's refusal.
 func (l *logsCall) noSession(rec *record, alive bool) *service.Failure {
-	var raw []byte
-	state := ""
-	if rec != nil {
-		raw, state = rec.raw, rec.State
-	}
-	message, fields := logs.NoSession(raw, state, alive, l.cmdDevice())
+	return withFields(l.whyNone(rec, alive))
+}
+
+// withFields is the refusal in the words of logs.NoSession.
+func withFields(message string, fields []logs.Field) *service.Failure {
 	f := fail("no-session", message)
 	have := map[string]bool{}
 	for _, field := range fields {
@@ -244,7 +269,11 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 		}
 	}
 	if a.BrokerWindow != nil {
-		return l.broker(ctx, rec, dir, name, native, stdout)
+		out, f := l.broker(ctx, rec, dir, name, native, stdout)
+		if f != nil {
+			return nil, f
+		}
+		return l.withRefused(ctx, rec, out), nil
 	}
 	source := "js"
 	switch {
@@ -255,8 +284,8 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 	}
 	file, err := l.Logs.Open(ctx, dir, name)
 	if errors.Is(err, os.ErrNotExist) {
-		return newObject().set("ok", true).set("source", l.Logs.Where(dir, name)).set("lines", []string{}).set("cursor", 0).
-			set("read_source", logSource(rec.Run, rec.ID)), nil
+		return l.withRefused(ctx, rec, newObject().set("ok", true).set("source", l.Logs.Where(dir, name)).set("lines", []string{}).set("cursor", 0).
+			set("read_source", logSource(rec.Run, rec.ID))), nil
 	}
 	if err != nil {
 		return nil, fail("permission", "could not safely open device log")
@@ -303,7 +332,7 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 			out.set("runtime_lines_hidden", total).set("note", logs.HiddenNote(total, got.Lookups))
 		}
 	}
-	return out, nil
+	return l.withRefused(ctx, rec, out), nil
 }
 
 const literalBarNote = `no line matched. This pattern has \| in it, which here means a literal "|": for "a or b" write a|b`
@@ -312,7 +341,7 @@ const literalBarNote = `no line matched. This pattern has \| in it, which here m
 func patternFailure(err error) *service.Failure {
 	var pe *logs.PatternError
 	if errors.As(err, &pe) {
-		return fail("usage", pe.Message).With("next", encode(pe.Next))
+		return fail("usage", pe.Message).WithStep(pe.Step)
 	}
 	return fail("usage", err.Error())
 }
@@ -410,7 +439,7 @@ func logsHuman(reply *object) string {
 	if json.Unmarshal(reply.values["note"], &note) == nil && note != "" && !slices.Contains(keys, "note") {
 		text += "\n  " + shownLine(note)
 	}
-	return text
+	return text + refusedHuman(reply)
 }
 
 // shownLine is a log line as a terminal may print it: every control character but a tab as its Go escape.

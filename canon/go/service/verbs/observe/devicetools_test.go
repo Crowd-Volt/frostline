@@ -172,7 +172,7 @@ func TestLateClipboardCommandSaysItExpired(t *testing.T) {
 	read := toolDevice(map[string]string{"pasteboard-read": `{"n":1,"status":"expired","ran":false}`})
 	got := newRig(read).serve(t, "device clipboard", `{}`)
 	if got.flag("ok") || got.str("error") != "timeout" || !strings.Contains(got.str("message"), "nothing was done") ||
-		got.body["text"] != nil || !strings.Contains(got.str("next"), "try again") {
+		got.body["text"] != nil || got.str("next") != "frostline --device d1 wait --still" || !strings.Contains(got.str("hint"), "try again") {
 		t.Fatalf("an expired read: %s", got.stdout)
 	}
 	set := toolDevice(map[string]string{"pasteboard-write": `{"n":1,"status":"expired","ran":true}`})
@@ -231,6 +231,11 @@ func TestDeviceToolsMapTheObserversRefusals(t *testing.T) {
 		if got.flag("ok") || got.str("error") != tc.class {
 			t.Errorf("%s %s answered %s: %s", tc.verb, tc.answer, tc.class, got.stdout)
 		}
+	}
+	between := toolDevice(nil)
+	between.askErr = &ports.ReadError{Kind: ports.ReadNoTarget}
+	if got := newRig(between).serve(t, "device shake", `{}`); got.str("error") != "gone" || !strings.Contains(got.str("message"), "app under test is not running") {
+		t.Fatalf("no app under test: %s", got.stdout)
 	}
 	gone := toolDevice(nil)
 	gone.exited = true

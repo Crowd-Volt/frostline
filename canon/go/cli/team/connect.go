@@ -16,6 +16,7 @@ import (
 	"frostline/cli/remote"
 	"frostline/cli/serve"
 	"frostline/cli/servebox"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -35,17 +36,17 @@ func Connect(ctx context.Context, env *Env, words []string) int {
 	fail := env.Fail
 	switch {
 	case env.Origin != wire.OriginCLI:
-		return fail(render.ClientPermission, "connect requires a direct shell as your Unix account (an ssh login with a plain key)", ConnectUsage, 2)
+		return fail(render.ClientPermission, "connect requires a direct shell as your Unix account (an ssh login with a plain key)", connectHelp(), 2)
 	case env.Euid == 0:
-		return fail(render.ClientPermission, "serve runs as your own account, not as root", "ssh as your own account, not root", 2)
+		return fail(render.ClientPermission, "serve runs as your own account, not as root", nextstep.Words("ssh as your own account, not root"), 2)
 	case len(words) == 2 && words[0] == "client":
 		return connectClient(env, words[1])
 	case len(words) != 1 || (words[0] != "where" && words[0] != "grant"):
-		return fail(render.ClientUsage, "unexpected words", ConnectUsage, 2)
+		return fail(render.ClientUsage, "unexpected words", connectHelp(), 2)
 	}
 	account, err := env.accountName()
 	if err != nil {
-		return fail(render.ClientPermission, "cannot name this account: "+err.Error(), ConnectUsage, 1)
+		return fail(render.ClientPermission, "cannot name this account: "+err.Error(), connectHelp(), 1)
 	}
 	if problem, next, code := teamBox(env, account); problem != "" {
 		return fail(render.ClientPermission, problem, next, code)
@@ -59,31 +60,38 @@ func Connect(ctx context.Context, env *Env, words []string) int {
 	if words[0] == "grant" {
 		got, merr := mintedInvite(ctx, owner, account)
 		if merr != nil {
-			return fail(render.ClientPermission, merr.Error(), "frostline doctor", 1)
+			return fail(render.ClientPermission, merr.Error(), nextstep.Frostline("doctor"), 1)
 		}
 		inv := remote.Invite{Host: listen.Addr().String(), Port: int(listen.Port()), Pin: pin, Code: got.Code, Core: got.Core, PinSet: got.PinSet, Seq: got.Seq}
 		if back, perr := remote.ParseInvite(inv.String()); perr != nil || back != inv {
-			return fail(render.ClientPermission, "the core answered an invite that cannot be written", "frostline doctor", 1)
+			return fail(render.ClientPermission, "the core answered an invite that cannot be written", nextstep.Frostline("doctor"), 1)
 		}
 		answer.Invite = inv.String()
 	}
 	line, err := json.Marshal(answer)
 	if err != nil {
-		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	_, _ = fmt.Fprintf(env.Out, "%s%s\n", remote.ConnectMarker, line)
 	return 0
 }
 
 // teamBox is the refusal for a team box, or "".
-func teamBox(env *Env, account string) (problem, next string, code int) {
+func teamBox(env *Env, account string) (problem string, next nextstep.Step, code int) {
 	switch _, err := servebox.ReadTeam(env.Admin.TeamPath(), env.Admin.Owner); {
 	case err == nil:
-		return "this is a team box: an administrator makes the invites", "sudo frostline team invite " + account + "   (an admin, on the box)", 2
+		return "this is a team box: an administrator makes the invites", nextstep.Words("ask an administrator of the box for an invite for " + account), 2
 	case !errors.Is(err, fs.ErrNotExist):
-		return err.Error(), "ask an administrator to look at " + env.Admin.TeamPath(), 1
+		return err.Error(), nextstep.Words("ask an administrator to look at " + env.Admin.TeamPath()), 1
 	}
-	return "", "", 0
+	return "", nextstep.Step{}, 0
+}
+
+// connectHelp is the next step of a call of the box's side that its laptop did not make: a person types connect.
+func connectHelp() nextstep.Step { return nextstep.Help("connect") }
+
+func readJournal() nextstep.Step {
+	return nextstep.Program("journalctl", "--user", "-u", "frostline-serve", "-n", "30")
 }
 
 // serveUp switches the account's serve and brokers on, and returns where it answers with its key. A serve that does not answer
@@ -92,11 +100,11 @@ func serveUp(ctx context.Context, env *Env, owner *Owner) (netip.AddrPort, https
 	fail := env.Fail
 	_, spec, err := env.Admin.ForAccount(env.Euid, "")
 	if err != nil {
-		return netip.AddrPort{}, https.Pin{}, fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return netip.AddrPort{}, https.Pin{}, fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	listen, err := servebox.ResolveListen(servebox.ListenInput{Interfaces: env.Interfaces, Spec: spec})
 	if err != nil {
-		return netip.AddrPort{}, https.Pin{}, fail(render.ClientPermission, "find the address this box's serve listens on: "+err.Error(), "frostline doctor", 1)
+		return netip.AddrPort{}, https.Pin{}, fail(render.ClientPermission, "find the address this box's serve listens on: "+err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	addr := listen.Addr
 	if addr.Addr().IsUnspecified() { // every address: the box's own loopback reaches it
@@ -108,14 +116,14 @@ func serveUp(ctx context.Context, env *Env, owner *Owner) (netip.AddrPort, https
 	}
 	if !owner.Units.Enabled(ctx, coreSocket) {
 		return addr, https.Pin{}, fail(render.ClientPermission, "this account has no Frostline of its own: the box was installed for another account",
-			"ssh to the box as the account Frostline was installed for", 2)
+			nextstep.Words("ssh to the box as the account Frostline was installed for"), 2)
 	}
 	pin, err := owner.Identity(ctx) // before the serve first starts, so the serve finds this identity and no other
 	if err != nil {
-		return addr, pin, fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return addr, pin, fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	if err = owner.Units.Start(ctx, serveUnit, forwardUnit, mcpUnit); err != nil {
-		return addr, pin, fail(render.ClientPermission, "could not switch on your serve: "+err.Error(), serveJournal, 1)
+		return addr, pin, fail(render.ClientPermission, "could not switch on your serve: "+err.Error(), readJournal(), 1)
 	}
 	err = owner.Answers(ctx, addr, pin)
 	if err != nil && !errors.Is(err, https.ErrPin) {
@@ -128,7 +136,7 @@ func serveUp(ctx context.Context, env *Env, owner *Owner) (netip.AddrPort, https
 		if errors.Is(err, https.ErrPin) {
 			message = fmt.Sprintf("another program holds %s (it does not show your serve's key)", addr)
 		}
-		return addr, pin, fail(render.ClientPermission, message, serveJournal, 1)
+		return addr, pin, fail(render.ClientPermission, message, readJournal(), 1)
 	}
 	return addr, pin, 0
 }
@@ -138,18 +146,18 @@ func connectClient(env *Env, target string) int {
 	fail := env.Fail
 	builds, err := serve.LoadBuilds(env.Kit)
 	if err != nil {
-		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	if _, ok := builds[https.Target(target)]; !ok {
-		return fail(render.ClientUsage, fmt.Sprintf("this box's kit has no client build for %q", clipWord(target)), ConnectUsage, 2)
+		return fail(render.ClientUsage, fmt.Sprintf("this box's kit has no client build for %q", clipWord(target)), connectHelp(), 2)
 	}
 	kit, err := serve.LoadKit(env.Kit)
 	if err != nil {
-		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	f, err := kit.Open(https.Target(target))
 	if err != nil {
-		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	defer func() { _ = f.Close() }()
 	if _, err = io.Copy(env.Out, f); err != nil {
@@ -169,20 +177,20 @@ func ConnectScript(env *Env, args []string) int {
 	fail := env.Fail
 	link, rest, err := remote.ParseSSH(args)
 	if err != nil {
-		return fail(render.ClientUsage, err.Error(), remote.SSHUsage, 2)
+		return fail(render.ClientUsage, err.Error(), nextstep.Help("connect"), 2)
 	}
 	for i := 0; i+1 < len(rest); i += 2 {
 		if !remote.ValidName(rest[i+1]) {
-			return fail(render.ClientUsage, rest[i]+" takes letters, digits and . _ -", remote.SSHUsage, 2)
+			return fail(render.ClientUsage, rest[i]+" takes letters, digits and . _ -", nextstep.Help("connect"), 2)
 		}
 	}
 	builds, err := serve.LoadBuilds(env.Kit)
 	if err != nil {
-		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	kit, err := serve.LoadKit(env.Kit)
 	if err != nil {
-		return fail(render.ClientPermission, err.Error(), "frostline doctor", 1)
+		return fail(render.ClientPermission, err.Error(), nextstep.Frostline("doctor"), 1)
 	}
 	var table strings.Builder
 	for _, t := range installerTargets {
@@ -192,7 +200,7 @@ func ConnectScript(env *Env, args []string) int {
 		}
 		size, serr := buildSize(kit, https.Target(t))
 		if serr != nil {
-			return fail(render.ClientPermission, serr.Error(), "frostline doctor", 1)
+			return fail(render.ClientPermission, serr.Error(), nextstep.Frostline("doctor"), 1)
 		}
 		fmt.Fprintf(&table, "%s %s %d\n", t, d, size)
 	}
@@ -201,7 +209,7 @@ func ConnectScript(env *Env, args []string) int {
 	for _, w := range words {
 		q, ok := shellQuote(w)
 		if !ok {
-			return fail(render.ClientUsage, "a word cannot be written into the installer", remote.SSHUsage, 2)
+			return fail(render.ClientUsage, "a word cannot be written into the installer", nextstep.Help("connect"), 2)
 		}
 		quoted = append(quoted, q)
 	}

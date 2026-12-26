@@ -107,7 +107,8 @@ def runner_ns(*names):
     block = RUN[start:RUN.index('class TimePage:', start)]
     import json, subprocess as sp, sys   # noqa: E401 (run.py's own names)
     import time
-    ns = {'Path': Path, 'os': os, 'json': json, 'subprocess': sp, 'sys': sys, 'time': time, 'shutil': shutil, 'TIME_PAGE': {}}
+    ns = {'Path': Path, 'os': os, 'json': json, 'subprocess': sp, 'sys': sys, 'time': time, 'shutil': shutil, 'TIME_PAGE': {},
+          '_resident_module': lambda: None}   # no Go helper: the warden's own tests are in test_resident_worker
     reset = re.search(r'^def reset_device_time_env\(.*\n(?:(?:    .*|)\n)+', RUN, re.M)
     exec(block + reset.group(0), ns)
     return ns
@@ -342,7 +343,7 @@ class FallsBackToAPlainDevice(unittest.TestCase):
                     raise error
                 self.ctl_path = 'ctl'
 
-            def start_warden(self, note_dir=None):
+            def start_warden(self, note_dir=None, helper=None):
                 if fail_at == 'warden':
                     raise error
                 self.warden = 'w'
@@ -403,7 +404,7 @@ class FallsBackToAPlainDevice(unittest.TestCase):
         import fcntl
         import time
         TimePage = time_page_class()
-        TimePage.start_warden = lambda self, note_dir=None: (_ for _ in ()).throw(OSError(11, 'no'))
+        TimePage.start_warden = lambda self, note_dir=None, helper=None: (_ for _ in ()).throw(OSError(11, 'no'))
         path = self.t / 'protected/p.page'
         make = lambda: TimePage(path, 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
         page, _, _ = self.prepare(make)

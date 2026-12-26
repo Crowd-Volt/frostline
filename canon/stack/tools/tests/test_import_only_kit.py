@@ -199,7 +199,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
             S._fetch(row("a" * 64))
         what, _why, nxt = S.explain(S.IMPORT_ONLY, "/c")
         self.assertIn("your own copy", what)
-        self.assertIn("--import-from", nxt)
+        self.assertIn("--import-from", nxt["hint"])
 
     def test_an_installed_runtime_is_kept_without_a_route(self) -> None:
         """the fresh-VM proof: the installer's own `frostline setup` (no --import-from) on a box whose runtime is set up"""
@@ -218,6 +218,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                     {"frostline_ui": mock.Mock(UI=mock.Mock(return_value=ui))},
                 ),
                 mock.patch.object(S, "select", return_value=(key, row("a" * 64))),
+                mock.patch.object(S, "DEFAULT_KEY", key),
                 mock.patch.object(S, "require_available"),
                 mock.patch.object(S, "image_layer"),
                 mock.patch.object(
@@ -246,14 +247,16 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                 kick.return_value = {
                     "state": "unavailable",
                     "note": "two file systems",
-                    "next": "put both on one",
+                    "next": "frostline wait --for cache-ready",
+                    "hint": "first put both on one",
                 }
                 self.assertEqual(S.main(["--cache-dir", t, "--json", "--quiet"]), 0)
             said = "\n".join(map(str, ui.result.call_args.args[1]))
             self.assertNotIn("Nothing to do", said)
             self.assertIn("about four times the memory", said)
             self.assertIn(
-                "Why: two file systems\n  To change it, put both on one", said
+                "Why: two file systems\n  To change it: first put both on one\n    frostline wait --for cache-ready",
+                said,
             )
 
     def test_the_state_and_image_routes_say_they_need_the_download_kit(self) -> None:
@@ -715,6 +718,15 @@ class TheVariant(unittest.TestCase):
                 "stack/runtimes/ios-27.2-24B8117.json: pins no fingerprint, so no import can use it (kit_variant drops it)"
             ],
         )
+
+    def test_a_descriptor_ships_exactly_the_hashes_its_row_allows(self) -> None:
+        """a font pinned for 27.2 without its row: only the check of a packed kit said so, after the whole pack"""
+        allow, _ = KV.allowances(KV.ALLOW)
+        recorded = KV.recorded_pins()
+        for p in sorted((self.stage / "stack/runtimes").glob("ios-*.json")):
+            with self.subTest(p.name):
+                held = {h.lower() for h in KV.HEX64.findall(p.read_bytes())} & recorded
+                self.assertEqual(held, allow.get("stack/runtimes/" + p.name, set()))
 
     def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
         self.assertEqual(list(self.stage.rglob("__pycache__")), [])

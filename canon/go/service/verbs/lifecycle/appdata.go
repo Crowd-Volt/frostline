@@ -2,13 +2,13 @@ package lifecycleverbs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -34,12 +34,8 @@ func (r *Reads) answer(ctx context.Context, c *service.Request, started time.Tim
 }
 
 // refuseUsage answers a call whose words the verb cannot take.
-func (r *Reads) refuseUsage(c *service.Request, cmd string, started time.Time, message, next string) service.Reply {
-	fields := map[string]json.RawMessage{}
-	if next != "" {
-		fields["next"], _ = json.Marshal(next) //nolint:errchkjson // a string
-	}
-	return r.refuseLaunch(c, cmd, started, failWithRaw("usage", message, fields))
+func (r *Reads) refuseUsage(c *service.Request, cmd string, started time.Time, message string, next nextstep.Step) service.Reply {
+	return r.refuseLaunch(c, cmd, started, cliFail("usage", message, map[string]any{"next": next}))
 }
 
 // pathish is frostline_core._pathish without the look at the caller's folder: an APP argument that names a path, not an added
@@ -115,12 +111,12 @@ func listLines(o map[string]any) []string {
 	}
 	snaps, _ := o["snapshots"].([]any)
 	if len(snaps) == 0 {
-		return append(lines, "No snapshots yet.", "  Next  "+strField(o, "next"))
+		return append(append(lines, "No snapshots yet."), saidNext(o).Lines()...)
 	}
 	lines = append(lines, "Snapshots:")
 	for _, row := range snaps {
 		r, _ := row.(map[string]any)
 		lines = append(lines, fmt.Sprintf("%-24s %-32s %7.1f MB  %s", strField(r, "name"), strField(r, "bundle_id"), num(r, "bytes")/1e6, strField(r, "saved_at")))
 	}
-	return append(lines, "  Next  "+strField(o, "next"))
+	return append(lines, saidNext(o).Lines()...)
 }

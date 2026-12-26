@@ -60,7 +60,7 @@ func TestAnInputsGoneNeedsTheWholeScreen(t *testing.T) {
 		t.Fatal(refused)
 	}
 	if found := expecting.Check(t.Context(), &service.InputDone{}); found.Met != nil || !strings.Contains(a.stdout.String(), "gone 'Beta' (not proven: part of the app was not read: Shop.List answered too slowly)") ||
-		!strings.Contains(a.stdout.String(), `frostline expect --gone \"Beta\" --timeout 40`) {
+		!strings.Contains(a.stdout.String(), `frostline expect --gone Beta --timeout 40`) {
 		t.Fatalf("%+v %s", found, a.stdout.String())
 	}
 }
@@ -123,7 +123,7 @@ func TestAnUnreadPartIsNotAnotherScreen(t *testing.T) {
 		case tc.says == "same" && strings.Contains(printed, "not proven"), tc.unread != strings.Contains(string(found.Met), "so it may be the same screen"):
 			t.Errorf("%s: %s %s", tc.name, printed, found.Met)
 		case (tc.says == "now" || tc.says == "before") && (!strings.Contains(printed, fmt.Sprintf(unread, tc.says)) ||
-			!strings.Contains(printed, `"truncated":true`) || !strings.Contains(printed, "frostline expect --visible")):
+			!strings.Contains(printed, `"truncated":true`) || !strings.Contains(printed, "`expect --visible`")):
 			t.Errorf("%s: %s", tc.name, printed)
 		}
 	}

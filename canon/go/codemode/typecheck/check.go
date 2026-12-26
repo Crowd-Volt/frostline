@@ -27,7 +27,7 @@ const Wall = 2 * time.Second
 const (
 	maxRefusals = 20
 	maxWarnings = 10
-	skipHint    = "fix these lines; // @ts-nocheck as the first line skips the check"
+	fixHint     = "fix these lines; // @ts-nocheck as the first line skips the check"
 )
 
 var skip = regexp.MustCompile("^\ufeff?[ \t]*//[ \t]*@ts-nocheck\\b")
@@ -208,7 +208,7 @@ func head(values []Diagnostic, n int) []Diagnostic {
 type refusal struct {
 	Error       string       `json:"error"`
 	Message     string       `json:"message"`
-	Next        string       `json:"next"`
+	Hint        string       `json:"hint"`               // no command mends a script
 	Accepted    string       `json:"accepted,omitempty"` // the signature the first refused line meant
 	Typecheck   Verdict      `json:"typecheck"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
@@ -247,7 +247,7 @@ func (r *Report) Broker(lang string) ([]byte, error) {
 				message = strings.TrimSuffix(message, ".") + ". It was removed from Code Mode: run `" + first.DidYouMean + "` in a shell"
 			}
 		}
-		answer.Refused = &refusal{Error: "type", Message: message, Next: skipHint, Accepted: accepted, Typecheck: Refused,
+		answer.Refused = &refusal{Error: "type", Message: message, Hint: fixHint, Accepted: accepted, Typecheck: Refused,
 			Diagnostics: r.Diagnostics, Warnings: r.Warnings}
 	case Passed:
 		answer.Reply = &annotation{Warnings: r.Warnings}

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+import frostline_errors as ERR
 import frostline_project as P
 
 Record = dict[str, Any]
@@ -110,8 +111,8 @@ def deliver(
             else "The observer did not acknowledge the URL.",
             delivered=False if refused else None,
             url_schemes=schemes,
-            next="Use a kit built with typed URL delivery."
-            if not refused
-            else "frostline status",
+            next=ERR.Step("status")
+            if refused
+            else ERR.Step(hint="use a kit built with typed URL delivery"),
         )
     return scheme

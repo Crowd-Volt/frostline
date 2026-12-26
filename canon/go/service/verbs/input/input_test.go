@@ -392,7 +392,7 @@ func TestASwipeThatStartsOffTheScreenIsRefusedWithThePointsItProbablyMeant(t *te
 	b := newBox(t)
 	got := b.run("s", "swipe", "600", "2100", "600", "900")
 	has(t, got, `point 600,2100 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 200 700 200 300`)
-	has(t, got, `"next":"frostline swipe 200 700 200 300   (pixels / 3; look gives points)"`)
+	has(t, got, `"next":"frostline swipe 200 700 200 300","hint":"the pixels divided by 3; look gives points"`)
 	if got.outcome.Code != 2 || len(b.sent) != 0 {
 		t.Fatalf("outcome %+v, %d plans", got.outcome, len(b.sent))
 	}

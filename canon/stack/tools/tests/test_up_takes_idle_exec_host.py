@@ -105,7 +105,11 @@ class TakeOver(unittest.TestCase):
         with self.assertRaises(F.Fail) as e:
             F.app_data_holder(self.store, "new", "com.apple.Preferences")
         self.assertIn("in use by another session", str(e.exception))
-        self.assertIn("frostline --device flbtest2-3 down", e.exception.extra["next"])
+        # whose session that is, is not known here: no command ends it
+        self.assertEqual(e.exception.extra["next"], "frostline device list")
+        self.assertIn(
+            "end flbtest2-3 first if you started it", e.exception.extra["hint"]
+        )
         self.assertEqual(self.downs, [])
 
     def test_saved_data_busy_names_holder_and_requires_exact_owned_session(self):
@@ -133,7 +137,7 @@ class TakeOver(unittest.TestCase):
             self.assertAlmostEqual(
                 e.exception.extra["holder"]["last_input_age_s"], 20, delta=1
             )
-            self.assertIn("--take-over-data helper", e.exception.extra["next"])
+            self.assertIn("--take-over-data helper", e.exception.extra["hint"])
             stop.assert_not_called()
             result = F.app_data_holder(
                 self.store, "new", "com.apple.Preferences", "helper"

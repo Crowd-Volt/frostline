@@ -42,7 +42,9 @@ class Texts(unittest.TestCase):
                 self.assertFalse(BARE.search(msg), msg)
                 self.assertIn("wait-stable", msg)
                 self.assertIn("Frostline fault", msg)
-                self.assertIn("frostline report", extra["next"])
+                self.assertEqual(
+                    extra["next"].said()["next"], "frostline report --out /tmp"
+                )
         msg, _ = ERR.unexpected(KeyError("still_region"), "wait-stable")
         self.assertIn("a value was missing: still_region", msg)
 

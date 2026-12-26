@@ -11,6 +11,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, Literal, overload
 
+import frostline_errors as ERR
+
 CORE_UNSUPPORTED = "the pinned core does not declare live-time-page (D251)"
 
 # live frame step: unless the box says off, run.py starts every device it can with the frame-step pieces (idle until a take),
@@ -19,15 +21,21 @@ CORE_UNSUPPORTED = "the pinned core does not declare live-time-page (D251)"
 # FRAMES/display.step is one whose DisplayHost did not.
 FRAME_STEP_OFF = "frostline-frame-step.off.json"
 FRAME_STEP_ON = "frostline-frame-step.on.json"
-RELAUNCH = "frostline down; frostline up APP"
+RELAUNCH = ERR.start_again()
 # every hint is one a member may follow: no admin-only option and no host path (frostline_run.safe_next drops those whole)
 OFF_NEXT = {
-    "box-off": "ask your box admin to turn frame stepping on, then frostline down; frostline up APP",
-    "xct": "frostline up APP (frame stepping does not run inside frostline test)",
+    "box-off": ERR.Step(
+        hint="ask your box admin to turn frame stepping on; the app needs a new start after that"
+    ),
+    "xct": ERR.Step(
+        "app",
+        "list",
+        hint="start one of these with up: frame stepping does not run inside a test",
+    ),
     "time-scale": RELAUNCH,
-    "no-guard": "frostline doctor",
-    "path": "ask your box admin to give Frostline a shorter output path",
-    "core-lacks-d251": "frostline update",
+    "no-guard": ERR.Step("doctor"),
+    "path": ERR.Step(hint="ask your box admin to give Frostline a shorter output path"),
+    "core-lacks-d251": ERR.update_step(),
     "setup": RELAUNCH,
 }
 
@@ -69,7 +77,7 @@ def frame_ctl(
             raise cli.Fail(
                 "no-session",
                 "this session's launch run is not known (no app run directory)",
-                next="frostline status",
+                next=ERR.Step("status"),
             )
         fd, ctl = cli.control_dir(run)
     except cli.Fail:
@@ -80,7 +88,7 @@ def frame_ctl(
     return ctl
 
 
-def frame_step_off(ctl: Path | None) -> tuple[str, str]:
+def frame_step_off(ctl: Path | None) -> tuple[str, ERR.Step]:
     """(why, next) for a device with no FRAMES/display.step: run.py's own reason when it started without the frame-step pieces;
     DisplayHost's failure when the runner set them up; else a launch from an older kit or one started without frame stepping"""
     try:

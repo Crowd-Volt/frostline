@@ -90,7 +90,6 @@ func TestTheCheckWakesWhenAMeantRecordEnds(t *testing.T) {
 }
 
 // The watch on a record is taken before the read: a record that ends right after the read copied it still wakes the wait
-// 
 func TestTheCheckWakesOnARecordThatEndsRightAfterItsRead(t *testing.T) {
 	h := newDown(t, map[string]string{"d1": liveDoc})
 	var subs []chan struct{}

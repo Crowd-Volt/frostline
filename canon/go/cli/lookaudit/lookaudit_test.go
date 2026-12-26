@@ -14,6 +14,7 @@ import (
 	"frostline/cli/frontargs"
 	"frostline/cli/lookaudit"
 	"frostline/cli/lookdiff"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -133,7 +134,7 @@ func run(t *testing.T, a *app, truncated string, jsonMode bool, argv ...string) 
 	var stdout, stderr bytes.Buffer
 	got := &outcome{}
 	got.code = command(t.Context(), parsed.Args, &frontargs.Front{
-		JSON: jsonMode, Stdout: &stdout, Stderr: &stderr, Home: t.TempDir(),
+		JSON: jsonMode, Stdout: &stdout, Stderr: &stderr, Home: t.TempDir(), Device: "d1",
 		Look: func(_ context.Context, args schema.RawArgs, out, _ io.Writer) int {
 			plain := map[string]any{}
 			data, _ := json.Marshal(args)
@@ -163,8 +164,8 @@ func run(t *testing.T, a *app, truncated string, jsonMode bool, argv ...string) 
 			}
 			return 0
 		},
-		Refuse: func(kind, message, next string, code int) int {
-			line, _ := json.Marshal(map[string]any{"ok": false, "cmd": "look", "error": kind, "message": message, "next": next, "exit": code})
+		Refuse: func(kind, message string, next nextstep.Said, code int) int {
+			line, _ := json.Marshal(map[string]any{"ok": false, "cmd": "look", "error": kind, "message": message, "next": next.Next, "hint": next.Hint, "or": next.Or, "exit": code})
 			stdout.Write(append(line, '\n'))
 			return code
 		},
@@ -205,7 +206,7 @@ func TestAButtonWithNoNameIsAnError(t *testing.T) {
 	a := newApp()
 	a.add(0, "UIButton", [4]float64{20, 100, 44, 44}, view{"button": true})
 	got := want(t, a, "error missing-label")
-	if got.code != 1 || got.reply.OK || got.reply.Error != "expectation" || got.reply.Exit != 1 || got.reply.Next == "" || got.reply.Cmd != "look" {
+	if got.code != 1 || got.reply.OK || got.reply.Error != "expectation" || got.reply.Exit != 1 || got.reply.Next != "frostline --device d1 look --audit" || got.reply.Cmd != "look" {
 		t.Fatalf("exit %d: %s", got.code, got.stdout)
 	}
 	if f := got.reply.Audit.Findings[0]; f.Role != "button" || f.Frame != [4]float64{20, 100, 44, 44} || f.Fix == "" || !strings.Contains(f.Message, `VoiceOver says only "button"`) {
@@ -525,7 +526,7 @@ func TestAnAuditOfAPartOfTheScreenDoesNotPass(t *testing.T) {
 		if slow.labelsCut = sign == "only the first look"; !slow.labelsCut {
 			slow.leftOut = sign
 		}
-		if got := audit(t, slow); got.code != 1 || !strings.Contains(got.reply.Message, "was not read") || !strings.Contains(got.reply.Next, "again") {
+		if got := audit(t, slow); got.code != 1 || !strings.Contains(got.reply.Message, "was not read") || got.reply.Next != "frostline --device d1 look --audit" {
 			t.Errorf("%s: exit %d: %s", sign, got.code, got.stdout)
 		}
 		if got := run(t, slow, "0", false, "--audit"); got.code != 1 || !strings.HasPrefix(got.stdout, "✗ nothing found") || !strings.Contains(got.stdout, "Not all was checked: ") {

@@ -222,6 +222,21 @@ static void wkb_rebind_sandbox(void) {
     WKB_LOG("sandbox extension calls rebound in WebKit: slots=%d", total);
 }
 
+/* A page process closes the connection it was started over as soon as it is set up (WebProcess::platformInitializeWebProcess), and
+ * the app sends the address of the network process over that same connection, for which the page's main thread waits up to five
+ * seconds (LaunchServicesDatabaseManager::waitForDatabaseUpdate). Sent just before the close, the message was lost with the
+ * connection; sent after it, it came over a second one, which only the waiting main thread could take. Both gave a page that began
+ * five seconds late. Here that one connection stays open until the process ends. */
+static xpc_connection_t wkb_launch_peer;   /* the first one the listener takes: set on the main thread, where the page closes it */
+static void wkb_xpc_connection_cancel(xpc_connection_t c) {
+    if (c && c == wkb_launch_peer) { WKB_LOG("helper keeps the connection it was started over %p", (__bridge void *)c); return; }
+    xpc_connection_cancel(c);
+}
+static void wkb_rebind_cancel(void) {
+    int n = wkb_rebind("/WebKit.framework/WebKit", (const void *)dlsym(RTLD_DEFAULT, "xpc_connection_cancel"), (const void *)&wkb_xpc_connection_cancel);
+    WKB_LOG("helper rebound WebKit xpc_connection_cancel slots=%d", n);
+}
+
 /* Type lookups without lsd (stage 2): CFNetwork derives a response's MIME type through
  * UTTypeCreatePreferredIdentifierForTag + UTTypeCopyPreferredTagWithClass and WebKit/WebCore use UTType tag lookups; both
  * need LaunchServices (no lsd here: MEASURED l4-s2-r4 page.html -> application/octet-stream, WebKitErrorDomain 102).
@@ -476,6 +491,7 @@ static int wkb_helper_serve(const char *service, const char *via) {
     xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
         if (xpc_get_type(peer) == XPC_TYPE_CONNECTION) {
             WKB_LOG("helper peer connection %p from pid %d", (__bridge void *)peer, wkb_xpc_connection_get_pid(peer));
+            if (!wkb_launch_peer) wkb_launch_peer = (xpc_connection_t)peer;
             handler(peer);
         } else {
             char *d = xpc_copy_description(peer);
@@ -1505,6 +1521,7 @@ __attribute__((constructor)) static void wkb_init(void) {
         int n = wkb_rebind(NULL, (const void *)dlsym(RTLD_DEFAULT, "NSExtensionMain"), (const void *)&wkb_NSExtensionMain);
         int m = wkb_rebind_named(NULL, "19ExtensionFoundation", "4mainyyKFZ", (const void *)&wkb_AppExtension_main);
         wkb_rebind_sandbox();
+        wkb_rebind_cancel();
         wkb_rebind_types();
         int32_t mi = wkb_main_index();
         WKB_LOG("helper role loaded into %s; NSExtensionMain slots rebound=%d AppExtension.main slots=%d", mi >= 0 ? _dyld_get_image_name((uint32_t)mi) : "?", n, m);

@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +34,7 @@ type restarted struct {
 	lineage  []string // the launches the up takes the place of, as its context says
 	upSince  float64  // when the launch the up continues began, as its context says
 	upFails  bool
+	standsIn bool
 }
 
 // restartBox is a box whose app has WebGL saved on and whose running launch lacks it.
@@ -56,6 +58,7 @@ func restartBox(t *testing.T, record string) *restarted {
 			box.steps = append(box.steps, "up")
 			box.upSince, box.lineage = service.ContinuedOf(ctx).Since, service.ContinuedOf(ctx).Sessions
 			box.up, _ = typedArgs[schema.UpArgs](c.Args)
+			box.standsIn = c.StandsIn
 			if box.upFails {
 				return answer(`{"ok":false,"error":"launch-failed","message":"no frame"}`), nil
 			}
@@ -83,6 +86,17 @@ func TestRelaunchStartsTheDeviceAgainForAWebGLSettingSavedSinceUp(t *testing.T) 
 	}
 	if answer["restarted"] != true || answer["session"] != "s2" || gl["on"] != true || !strings.Contains(out, "took longer") {
 		t.Fatalf("answered %s", out)
+	}
+}
+
+// The device may have its localhost from the account's file or from an earlier launch, and not from the words of its up.
+func TestADeviceThatIsStartedAgainHasTheSameLocalhost(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+ownlocalhost": "own", "lean+machinelocalhost": "machine", "lean": ""} {
+		box := restartBox(t, strings.Replace(restartable, `{"id":"s1",`, `{"id":"s1","variant":"`+variant+`",`, 1))
+		if out, _ := relaunched(t, box.relaunch); box.up == nil || localhostOf(box.up) != want || !box.standsIn {
+			t.Errorf("%s: %+v %s", variant, box.up, out)
+		}
 	}
 }
 
@@ -132,11 +146,11 @@ func (ownedBy) AllStarted() map[agentsession.ID][]agentsession.Started { return 
 
 func TestARestartWhoseUpFailsSaysTheDeviceIsDown(t *testing.T) {
 	t.Parallel()
-	box := restartBox(t, restartable)
+	box := restartBox(t, strings.Replace(restartable, `"target":"Demo"`, `"target":"My Demo"`, 1))
 	box.upFails = true
 	out, answer := relaunchedOn(t, box.relaunch, "phone2")
 	next, _ := answer["next"].(string)
-	if answer["ok"] != false || !strings.Contains(out, "the device is down") || !strings.Contains(next, "frostline --device phone2 up Demo") {
+	if answer["ok"] != false || !strings.Contains(out, "the device is down") || !strings.Contains(next, "frostline --device phone2 up 'My Demo'") {
 		t.Fatalf("answered %s", out)
 	}
 }
@@ -212,6 +226,7 @@ func TestUpKeepsItsWordsForARelaunchAndNeverASecret(t *testing.T) {
 	}{
 		"words": {`{"target":"Demo","name":"n1","from_device":"x","clear_state":true,"minutes":9,"app_arg":["--a"]}`,
 			`"words":{"app_arg":["--a"],"minutes":9,"target":"Demo"}`, "from_device"},
+		"a private device":   {`{"target":"Demo","private":"/home/mia/key"}`, `"words":{"target":"Demo"}`, "/home/mia/key"}, // it is private by then
 		"instant navigation": {`{"target":"Demo","instant_navigation":true}`, `"words":{"instant_navigation":true,"target":"Demo"}`, "name"},
 		"a secret":           {`{"target":"Demo","app_arg":[{"secret":"TOKEN"}]}`, `{"up_words":{"webgl":"on"`, `"words":`},
 	} {
@@ -446,7 +461,7 @@ func TestARestartWhoseDownDoesNotFinishSaysHowToRecover(t *testing.T) {
 	out, answer := relaunchedOn(t, box.relaunch, "phone2")
 	next, _ := answer["next"].(string)
 	if strings.Join(box.steps, " ") != "down" || !strings.Contains(out, "goes on by itself") ||
-		!strings.Contains(next, "frostline --device phone2 status") || !strings.Contains(next, "frostline --device phone2 up Demo") {
+		next != "frostline --device phone2 status" || fmt.Sprint(answer["or"]) != "[frostline --device phone2 up Demo]" {
 		t.Fatalf("steps %v: %s", box.steps, out)
 	}
 }
@@ -608,7 +623,7 @@ func TestARelaunchSaysWhatItReplaced(t *testing.T) {
 			" Relaunched the app and the device's services  (2 s)\n  Info.plist or a translation of it changed"},
 		{map[string]any{"relaunch_s": 9.0, "replaced": "device", "restarted": true, "why": "WebGL"}, " Restarted the device  (9 s)"},
 		{map[string]any{"relaunch_s": 5.0, "replaced": "app", "app_ended": "the app (pid 7) exited at its start (SIGTRAP); it runs again"},
-			" Relaunched the app  (5 s)\n  the app (pid 7) exited at its start (SIGTRAP); it runs again\n  frostline logs --native   (what the first one said)"},
+			" Relaunched the app  (5 s)\n  the app (pid 7) exited at its start (SIGTRAP); it runs again\n  Next:  frostline logs --native\n  Hint:  what the first one said"},
 	} {
 		if got := strings.Join(relaunchLines(status.Marks{}, c.answer), "\n"); got != c.want {
 			t.Errorf("got %q, want %q", got, c.want)

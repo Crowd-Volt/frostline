@@ -16,6 +16,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/domain/logs"
+	"frostline/domain/nextstep"
 	"frostline/domain/room"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -113,10 +114,10 @@ func recordChoice(args *schema.RecordArgs, remote bool) (recordAction, *service.
 		}
 	}
 	if chosen > 1 {
-		return action, usageFailure("choose one of --background, --stop or --status", "", nil)
+		return action, usageFailure("choose one of --background, --stop or --status")
 	}
 	if args.Out == nil || *args.Out == "" {
-		return action, usageFailure("record needs the folder the take is written in", "", nil)
+		return action, usageFailure("record needs the folder the take is written in")
 	}
 	if remote {
 		if f := checkRemote(args); f != nil {
@@ -212,6 +213,10 @@ func (r *recordCall) load(ctx context.Context) error {
 		if json.Unmarshal(raw, &r.session) != nil || r.session == nil {
 			return errRecordMalformed
 		}
+		if !openSession(r.c, string(r.c.Device), r.session) { // a private device's last session, whose word has ended: there is none to this call
+			r.session = nil
+			return nil
+		}
 		r.raw = raw
 		if n, ok := r.session["time_scale"].(float64); ok && n >= 1 {
 			r.scale = n
@@ -279,21 +284,23 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	var kept *TakeKeptError
 	switch {
 	case errors.As(err, &host): // the box's setup, in words that name only the cause and the administrator's fix
-		return r.refuse(cliFail("publication", host.Message, map[string]any{"next": hostNext}))
+		return r.refuse(cliFail("publication", host.Message, map[string]any{"next": nextstep.Words(hostHint)}))
 	case errors.Is(err, ErrTakeNone):
 		return r.refuseNoTake()
 	case errors.As(err, &kept):
 		// another folder first: the held recording may be another machine's, and two recordings in one folder mix their frames
 		return r.refuse(cliFail("ownership", "nothing was recorded: the box still has a recording into "+r.out()+", made "+kept.Made.UTC().Format("2006-01-02 15:04:05 UTC")+
 			", and nothing said that it arrived. It may come from another machine that uses your account",
-			map[string]any{"next": "record into another folder. If the recording on the box is yours, " + stopCommand(r.out(), kept.Device) + " returns it"}))
+			map[string]any{"next": takeStatus(r.out(), kept.Device).
+				Hint("record into another folder. If the recording on the box is yours, the same call with --stop in place of --status returns it")}))
 	case errors.Is(err, ErrTakeBusy):
 		return r.refuse(cliFail("busy", "the recording into "+r.out()+" is still ending, or another call is using it: nothing was changed",
-			map[string]any{"next": "try again in a few seconds"}))
+			map[string]any{"next": takeStatus(r.out(), "").Hint("try again in a few seconds: the status says how far it is")}))
 	case errors.Is(err, ErrTakeExists):
 		return r.refuse(cliFail("ownership", "recording evidence already exists; use a new output directory", nil))
 	case errors.Is(err, ErrTakeSpace):
-		return r.refuse(takeSpaceFailure(err, "there is no room for another recording of yours", "a take that holds less: --seconds N or --max-mb MB"))
+		return r.refuse(takeSpaceFailure(err, "there is no room for another recording of yours",
+			nextstep.Words("record a take that holds less, with --seconds or --max-mb")))
 	case errors.Is(err, ErrTakeSession):
 		return r.refuse(cliFail("session", "the recording's source session changed or is not running", nil))
 	}
@@ -311,13 +318,13 @@ const recordRoomWhy = "A recording holds the room its folder may reach while it 
 // takeSpaceFailure is a take refused room (ErrTakeSpace), in the words of the budget's refusal: which limit, what holds the room
 // (the recordings among it) and this call's ask. smaller is what to do when this call asks for the most. Error `disk` is the CLI's
 // kind for it.
-func takeSpaceFailure(err error, message, smaller string) *service.Failure {
-	next := "frostline gc --dry-run   (what old run records would free)"
+func takeSpaceFailure(err error, message string, smaller nextstep.Step) *service.Failure {
+	next := nextstep.Frostline("doctor").Hint("it lists what Frostline keeps on the disk")
 	var refused *room.Refusal
 	if errors.As(err, &refused) {
 		message += ": " + refused.What
-		next = refused.Next
-		if next == room.SmallerNext { // the words of an upload: a take holds less by its length or its stop
+		next = refused.Step
+		if next.Said("").Hint == room.Smaller().Said("").Hint { // the words of an upload: a take holds less by its length or its stop
 			next = smaller
 		}
 	}
@@ -329,23 +336,30 @@ func takeSpaceFailure(err error, message, smaller string) *service.Failure {
 func (r *recordCall) refuseNoTake() service.Reply {
 	f := service.Fail(service.ClassUsage, "no recording at "+r.out()+" (no running take of yours, no finished one)").WithInt("exit", 2)
 	f.Name, f.Cmd, f.Started = string(service.ClassNotFound), "record", true
-	f.Next = "frostline record DIR --background ..., then frostline record --stop DIR"
+	f.Step = nextstep.Help("record").Hint("a take starts with --background and a folder; the same folder with --stop ends it")
 	return f.Reply(r.c, r.marks(r.c))
 }
 
 // unmask puts the caller's name for the folder where the step wrote the take's private one, in every text of the answer.
-func unmask(v any, private, public string) any {
+func unmask(answer map[string]any, private, public string) { unmaskUnder("", answer, private, public) }
+
+// unmaskUnder is unmask for what stands under key. A command there gets the name in its words, each quoted anew: the caller's folder may have a
+// space or a quote in its name, and the private one had none.
+func unmaskUnder(key string, v any, private, public string) any {
 	switch x := v.(type) {
 	case string:
+		if key == "next" || key == "or" || key == "next_options" {
+			return nextstep.Renamed(x, private, public)
+		}
 		return strings.ReplaceAll(x, private, public)
 	case map[string]any:
 		for k, item := range x {
-			x[k] = unmask(item, private, public)
+			x[k] = unmaskUnder(k, item, private, public)
 		}
 		return x
 	case []any:
 		for i, item := range x {
-			x[i] = unmask(item, private, public)
+			x[i] = unmaskUnder(key, item, private, public)
 		}
 		return x
 	}
@@ -403,7 +417,7 @@ func number(v any) float64 {
 func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 	if err := r.load(ctx); err != nil {
 		f := failure(wire.CodeDeviceFailure, service.Cause("record", err, err.Error()))
-		f.Next = service.InCoreLog
+		f.Step = nextstep.Words(service.InCoreLog)
 		return service.Reply{}, f
 	}
 	if f := checkRecord(r.args, r.echo); f != nil {
@@ -472,9 +486,9 @@ func (r *recordCall) finished(take Take) bool { return r.Folders.Complete(output
 // unmasked is a step's refusal with the caller's name for the take's folder in its words.
 func (r *recordCall) unmasked(f *service.Failure, take Take) *service.Failure {
 	private := output(take)
-	f.Message = strings.ReplaceAll(f.Message, private, r.out())
-	for k, v := range f.Fields {
-		f.Set(k, json.RawMessage(bytes.ReplaceAll(v, []byte(private), []byte(r.out()))))
+	f.Message, f.Next = strings.ReplaceAll(f.Message, private, r.out()), nextstep.Renamed(f.Next, private, r.out())
+	for k, v := range plainNumbers(f.Fields) {
+		f.Set(k, mustRaw(unmaskUnder(k, v, private, r.out())))
 	}
 	f.Set("out", mustRaw(r.out()))
 	return f
@@ -506,28 +520,40 @@ func (r *recordCall) received(ctx context.Context) (service.Reply, error) {
 	return r.answer(map[string]any{"ok": true, "received": true})
 }
 
-// stopCommand is the command that returns the take recorded into out on device.
-func stopCommand(out, device string) string {
-	command := "frostline record --stop " + lifecycle.ShellQuote(out)
-	if device != "" {
-		command += " --device " + device
+// stopTake returns the take recorded into out on device ("" for the call's own).
+func stopTake(out, device string) nextstep.Step {
+	if noName(device) {
+		return nextstep.Frostline("record", "--stop", out)
 	}
-	return command
+	return nextstep.Frostline("--device", device, "record", "--stop", out)
+}
+
+// takeStatus says how far the take recorded into out on device is.
+func takeStatus(out, device string) nextstep.Step {
+	if noName(device) {
+		return nextstep.Frostline("record", "--status", out)
+	}
+	return nextstep.Frostline("--device", device, "record", "--status", out)
+}
+
+// noName is whether a record's device is the one that has no name.
+func noName(device string) bool {
+	return device == "" || device == soloKey || device == ports.SoloDevice
 }
 
 // deliver hands a finished take to the caller as the call's artifact. The take stays: a background take until its device's next start, one
 // a call waited for until its caller says that it has the files (received). nil when it was sent; else the reply that says it was not.
 func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
-	again := stopCommand(r.out(), string(r.c.Device))
+	again := stopTake(r.out(), string(r.c.Device))
 	if err := take.Send(ctx, r.c); err != nil {
 		if errors.Is(err, ErrTakeSpace) { // the take is kept as it was: a stop after room is freed packs it
 			var refused *room.Refusal
 			if errors.As(err, &refused) && refused.Removes { // it could remove this very recording
-				refused.Next = room.SmallerNext
+				refused.Step = room.Smaller()
 			}
 			f := takeSpaceFailure(err, "there is no room to pack the stopped recording for you (it is kept: free room, then collect it)",
-				"frostline app remove NAME   (frostline app list names them; a new start of another device frees room too: it removes the "+
-					"recordings of that device's last session), then "+again)
+				nextstep.Frostline("app", "list").Or(again).Hint("`app remove` with a name of the list frees room, and so does a new start of another device: it removes "+
+					"the recordings of that device's last session. Then collect this one"))
 			reply := r.refuse(f)
 			return &reply
 		}
@@ -536,8 +562,8 @@ func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
 		if ctx.Err() != nil {
 			cause = "the call was interrupted"
 		}
-		f := service.CallerIO(r.c.Stderr, true, errors.New(cause+"; the recording is kept on the box: "+again+" returns it"))
-		f.Next = again
+		f := service.CallerIO(r.c.Stderr, true, errors.New(cause+"; the recording is kept on the box: "+again.Said("").Next+" returns it"))
+		f.Step = again
 		reply := f.Outcome()
 		return &reply
 	}
@@ -572,17 +598,17 @@ func (r *recordCall) status(ctx context.Context) (service.Reply, error) {
 	liveDoc, session, err := r.Folders.Live(output(take))
 	if err != nil {
 		return r.refuse(cliFail("not-found", "no recording status at "+r.out()+" (live.json): not a recording directory, or the take has not started",
-			map[string]any{"next": "frostline record DIR --background ..., then frostline record --status DIR"})), nil
+			map[string]any{"next": nextstep.Help("record").Hint("a take starts with --background and a folder; the same folder with --status says how far it is")})), nil
 	}
 	live := plainNumbers(liveDoc)
 	if state, _ := live["state"].(string); state == "recording" || state == "waiting-for-motion" {
 		// the worker says so while it can; this says it when it cannot
 		if gone := r.sessionEnded(ctx, session); gone != nil {
 			live["state"], live["session_ended"] = "session-ended", gone
-			live["note"] = fmt.Sprintf("the device session is over (%s): the take ends with the frames it has; frostline record --stop %s returns them", gone["reason"], r.out())
+			live["note"] = fmt.Sprintf("the device session is over (%s): the take ends with the frames it has; frostline record --stop %s returns them", gone["reason"], lifecycle.ShellQuote(r.out()))
 		} else if alive, known := r.Folders.Alive(output(take)); known && !alive {
 			live["state"] = "recorder-gone"
-			live["note"] = "the recorder process is no longer running and wrote no summary: frostline record --stop " + r.out() + " returns what is on disk"
+			live["note"] = "the recorder process is no longer running and wrote no summary: frostline record --stop " + lifecycle.ShellQuote(r.out()) + " returns what is on disk"
 		}
 	}
 	live["ok"] = true
@@ -682,13 +708,11 @@ func (r *recordCall) stop(ctx context.Context) (service.Reply, error) {
 func (r *recordCall) verdict(summary map[string]any) map[string]any {
 	if failed, ok := summary["failure"].(map[string]any); ok {
 		kind := str(failed, "kind")
-		next := str(failed, "next")
-		if next == "" {
-			next = launchNext[kind]
-		}
 		summary["ok"], summary["error"], summary["message"] = false, kind, str(failed, "message")
-		if next != "" {
-			summary["next"] = next
+		if said := saidNext(failed); !said.IsZero() {
+			sayNext(summary, said)
+		} else {
+			summary["next"] = nextstep.OfKind(kind, "record")
 		}
 		return summary
 	}
@@ -758,9 +782,7 @@ func recordLines(m status.Marks, o map[string]any) []string {
 			why = w
 		}
 		lines = append(lines, fmt.Sprintf("%s No video: %s", m.Warn, why))
-		if next, ok := o["next"].(string); ok && next != "" {
-			lines = append(lines, "  Next:  "+next)
-		}
+		lines = append(lines, saidNext(o).Lines()...)
 	}
 	return lines
 }

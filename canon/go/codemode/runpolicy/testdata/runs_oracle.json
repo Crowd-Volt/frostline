@@ -13,7 +13,7 @@
     "cmd": "run",
     "error": "permission",
     "refused_by": "custody",
-    "next": "run frostline run NAME from a shell",
+    "hint": "run it by its name from a shell",
     "message": "an agent session's call cannot use run NAME: it names a run, which may be another agent session's"
    },
    "calls": []
@@ -157,7 +157,7 @@
      }
     ],
     "count": 1,
-    "next": "frostline run show"
+    "next": "frostline --device d2 run show"
    },
    "calls": [
     [
@@ -196,7 +196,7 @@
     "cmd": "run",
     "runs": [],
     "count": 0,
-    "next": "frostline run show"
+    "next": "frostline --device d2 run show"
    },
    "calls": [
     [
@@ -299,7 +299,7 @@
      }
     ],
     "count": 2,
-    "next": "frostline run show"
+    "next": "frostline --device d2 run show"
    },
    "calls": [
     [
@@ -598,8 +598,7 @@
       "n": 2
      }
     ],
-    "count": 2,
-    "next": "frostline run show NAME"
+    "count": 2
    },
    "first": "line one"
   },
@@ -643,8 +642,7 @@
       "path": "/runs/e"
      }
     ],
-    "count": 2,
-    "next": "frostline run show NAME"
+    "count": 2
    },
    "first": "line one"
   },
@@ -663,6 +661,7 @@
    "reply": {
     "runs": [
      {
+      "run": "c",
       "path": "/runs/c"
      }
     ]
@@ -673,11 +672,12 @@
     "ok": true,
     "runs": [
      {
+      "run": "c",
       "path": "/runs/c"
      }
     ],
     "count": 1,
-    "next": "frostline run show NAME"
+    "next": "frostline run show c"
    },
    "first": "line one"
   },

@@ -74,7 +74,7 @@ class AppLogs(unittest.TestCase):
         )
 
     def host(self, variant: str) -> mock.Mock:
-        host = mock.Mock(DEVICE="d1", _DEV_ARG="d1", Fail=Fail)
+        host = mock.Mock(DEVICE="d1", _DEV_ARG="d1", Fail=Fail, ERR=F.ERR)
         host.read_session.return_value = {
             "id": "s1",
             "state": "ready",
@@ -85,7 +85,8 @@ class AppLogs(unittest.TestCase):
         host._holder.return_value = {"app": "Demo", "device": "d1"}
         host._resolve_caller_app.return_value = None
         host._down_cmd, host._next_down = F._down_cmd, F._next_down
-        host._same_up_on_device = F._same_up_on_device
+        self.enterContext(mock.patch.object(F, "DEVICE", "d1"))
+        host.busy_next = F.busy_next
         host.H.norm = str.lower
         return host
 
@@ -99,10 +100,43 @@ class AppLogs(unittest.TestCase):
         self.assertTrue(self.already("lean+applogs", True)["already"])
         self.assertTrue(self.already("lean+applogs", False)["already"])
         self.assertTrue(self.already("lean", False)["already"])
-        with self.assertRaisesRegex(
-            Fail, "without its log lines: frostline down first"
-        ):
+        with self.assertRaisesRegex(Fail, "without its log lines") as no:
             self.already("lean", True)
+        said = F.ERR.settled(no.exception.fields, "d1")
+        self.assertEqual(said["next"], "frostline --device d1 status")
+        self.assertIn("take the device down if you started it", said["hint"])
+
+    def test_whose_localhost_is_refused_the_same_way(self) -> None:
+        for name, has, lacks, without in (
+            ("own_localhost", "lean+ownlocalhost", "lean", "a localhost of its own"),
+            (
+                "machine_localhost",
+                "lean",
+                "lean+ownlocalhost",
+                "this machine's localhost",
+            ),
+        ):
+            with self.subTest(name):
+                a = argparse.Namespace(target="Demo", **{name: True})
+                self.assertTrue(up_effects.running_app_reply(a, self.host(has)))
+                with self.assertRaisesRegex(Fail, f"is up without {without}\\.") as no:
+                    up_effects.running_app_reply(a, self.host(lacks))
+                flag = "--" + name.replace("_", "-")
+                said = F.ERR.settled(no.exception.fields, "d1")
+                self.assertEqual(said["next"], "frostline --device d1 status")
+                self.assertTrue(
+                    said["hint"].endswith(f"start the app again with {flag}")
+                )
+        no = self.refused("lean", "com.example.demo", "Demo", "--own-localhost")
+        self.assertEqual(
+            no.message,
+            "Demo is up on device d1 without a localhost of its own, and only a launch gives it one.",
+        )
+        said = F.ERR.settled(no.fields, "d1")
+        self.assertEqual(said["next"], "frostline --device d1 status")
+        self.assertTrue(
+            said["hint"].endswith("start the app again with --own-localhost")
+        )
 
     def refused(self, variant: str, bundle_id: str, *typed: str) -> Fail:
         """what `frostline --device d1 up TYPED` answers while com.example.demo is up; the core hands the app over as a path"""
@@ -117,6 +151,7 @@ class AppLogs(unittest.TestCase):
             target=None,
             app=str(app),
             app_logs="--app-logs" in typed,
+            own_localhost="--own-localhost" in typed,
             no_wait=False,
             _typed_argv=list(typed),
         )
@@ -135,21 +170,26 @@ class AppLogs(unittest.TestCase):
         )
         self.assertEqual(
             no.message,
-            "Demo is up on device d1 without its log lines, and only a launch turns them on. End it and start it with --app-logs.",
+            "Demo is up on device d1 without its log lines, and only a launch turns them on.",
         )
-        self.assertEqual(
-            no.fields["next"],
-            "frostline --device d1 down && frostline --device d1 up 'My Demo' --minutes 9 --app-logs",
+        said = F.ERR.settled(no.fields, "d1")
+        self.assertEqual(said["next"], "frostline --device d1 status")
+        self.assertIn(
+            "take the device down if you started it, then start the app again with --app-logs",
+            said["hint"],
         )
-        for variant, bundle_id, typed in (
-            ("lean", "com.example.demo", ("Demo",)),  # no log lines were asked for
-            ("lean+applogs", "com.example.demo", ("Demo", "--app-logs")),  # it has them
-            ("lean", "com.example.other", ("Other", "--app-logs")),  # another app's
+        for variant, bundle_id, typed, way in (
+            ("lean", "com.example.demo", ("Demo",), "look"),  # none were asked for
+            ("lean+applogs", "com.example.demo", ("Demo", "--app-logs"), "look"),
+            ("lean", "com.example.other", ("Other", "--app-logs"), "status"),
         ):
             with self.subTest(variant=variant, typed=typed):
                 no = self.refused(variant, bundle_id, *typed)
                 self.assertNotIn("log lines", no.message)
-                self.assertEqual(no.fields["next"], "frostline --device d1 down")
+                self.assertEqual(
+                    F.ERR.settled(no.fields, "d1")["next"],
+                    f"frostline --device d1 {way}",
+                )  # the phone of the call, and no other one
 
 
 if __name__ == "__main__":

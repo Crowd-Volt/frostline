@@ -367,7 +367,7 @@ func TestScopes(t *testing.T) {
 	}
 	r := refusal(t, RequireVerbScope(obj(t, `{"scopes": ["install", "drive"]}`), "frobnicate"))
 	if r.Message != "frobnicate requires admin permission. This token holds drive, install." ||
-		r.Next != "mint a token with the admin scope yourself on the box, outside this token: frostline token create --name NAME --scope drive,install,admin" {
+		r.Step.Said("").Next != "frostline token create --help" || !strings.HasSuffix(r.Step.Said("").Hint, "--scope drive,install,admin") {
 		t.Errorf("%+v", r)
 	}
 	r = refusal(t, RequireVerbScope(obj(t, `{"scopes": []}`), "app add"))

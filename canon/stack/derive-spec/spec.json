@@ -10,14 +10,14 @@
   "additions/layout.json"
  ],
  "files": {
-  "additions-car/files/receipt.json": "c77db783b5362c021b84a251b2e23daff19e4df5f81b9ef7beb5a9d481d6c435",
-  "additions-car/layout.json": "890d52b10883cc1a881f3dcf2bc8cdd4d35ed7d842f4a94a9751e9c396c06b4e",
-  "additions-glass/files/receipt.json": "5928e2ecaeddd0ebf22935dd745e8d427e21d6eed2eea92445e352f2ae4b9e2f",
-  "additions-glass/layout.json": "7e0dd877cd633f8638114a53538a6dd95a871932752cf868bf93a6130292fca4",
-  "additions-xct/files/receipt.json": "e97f860ccad13b4f5150de9355a0caa783f18629bab2cf762198a36122499670",
-  "additions-xct/layout.json": "feb1859a699e30adbbc1c6b1aa4db30f4f2436008c2ebfd7e83c85644a900cc8",
-  "additions/files/receipt.json": "8c7b2cfaf388ac903504b560152e5bf0248ab969373d664a47147acd764653ab",
-  "additions/layout.json": "54b78d26e4c84986022a9fa1e7d71cdb99103681c3dcd494500f123fd7f6e5a7",
+  "additions-car/files/receipt.json": "4714a04ed9897acd654befe2b0832cea03eed0572210574b73ec08af9cacec10",
+  "additions-car/layout.json": "05972f1728b56a33a1cfcd846232df409ec7f6b0a8ed896a99e43ec188fb15ee",
+  "additions-glass/files/receipt.json": "b184a2a7238b35326bd6968422de5dfd5ab64b5ea3c88e45ddeaf4eb9963f3e0",
+  "additions-glass/layout.json": "4d5c65ea5d66242ac0df8794278af729dee26b1f8988816de424d4e5707180da",
+  "additions-xct/files/receipt.json": "234c01189dc64691c4d6f4efd096ec98deb614e2326cf3f24be3c0ad6f0f95b9",
+  "additions-xct/layout.json": "d23ece6fa36c8afd9127fc2b2215e2a4f934f3b6ec1c957a0a3491f33347ee8d",
+  "additions/files/receipt.json": "ad2abbacc8ece294568af883ca55bd00dd46b0dff43d00ee9ce7a4d5320f2e9c",
+  "additions/layout.json": "d833c3f81a42c0d3aa02e815ca381f7f7a0bd2a89db90542fffe916169fa1e38",
   "coreglyphs/files/receipt.json": "ec54b153abcb88f853559b28d716d829b255044bcdef9d9aee2e64c752dd00c0",
   "coreglyphs/layout.json": "6d5717ee8c76f9275a03080ef76bb16c0453a9503c3d6059c25f4c5df63cdaae",
   "extra-fonts/files/receipt.json": "987546236d8566cc20ad3b2141e0657cd28020cb35d1dbf43329ae97a75c3ab4",
@@ -59,7 +59,7 @@
   },
   "resources/usr/lib/libFrostlineIndiumMetal.dylib": {
    "build": "libFrostlineIndiumMetal.dylib",
-   "sha256": "872f16471a324b92a911327fb43cdb0c75f872b4d20f540c4c6d5cd8e34fe20f"
+   "sha256": "9271b2b3805c6b81bb18ab6d660f069a9325fb7577c0f4b6ddeab8096d5e29a6"
   },
   "resources/usr/lib/libFrostlineNoMetalMap.dylib": {
    "build": "libFrostlineNoMetalMap.dylib",

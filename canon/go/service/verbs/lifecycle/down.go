@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -99,7 +101,7 @@ func (o downOpts) words(ask lifecycle.DownAsk) ports.StopSpec {
 // next is the step a refusal tells its caller to take: normal, or for the lab route's stop (TreeStop) the tree's own
 // lab_down.sh with twice the time, because `frostline down` and `frostline wait` are served by the account's core, which never
 // sees a tree's launch (the reason lab_down exists).
-func (o downOpts) next(normal string) string {
+func (o downOpts) next(normal nextstep.Step) nextstep.Step {
 	if !o.tree {
 		return normal
 	}
@@ -107,7 +109,7 @@ func (o downOpts) next(normal string) string {
 	if o.timeout > 60 { // twice the time, never past the lab stop's own bound (a NaN or smaller one asks for the least)
 		again = min(2*o.timeout, MaxStopTimeout)
 	}
-	return fmt.Sprintf("stack/tools/lab_down.sh --timeout %d   (again; it returns when the tree's launch is down)", int(again))
+	return nextstep.Program("stack/tools/lab_down.sh", "--timeout", strconv.Itoa(int(again))).Hint("it returns when the tree's launch is down")
 }
 
 func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
@@ -116,6 +118,10 @@ func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
 func cliFail(class, message string, fields map[string]any) *service.Failure {
 	f := service.StepFailure(class, message)
 	for k, v := range fields {
+		if step, ok := v.(nextstep.Step); ok && k == "next" { // the answer puts the call's device in
+			f.Step = step
+			continue
+		}
 		f.Set(k, mustRaw(v))
 	}
 	if next := f.Text("next"); next != "" {
@@ -171,17 +177,6 @@ func failureOf(err error) *service.Failure {
 		return stepFailureOf(step)
 	}
 	return cliFail("internal", err.Error(), nil)
-}
-
-// defaultNext is frostline_core.NEXT_BY_KIND for the classes `down` answers with: the next step of an error that names none.
-var defaultNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"usage":          "frostline down --help",
-	"busy":           "frostline device list",
-	"no-session":     "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
-	"timeout":        "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
-	"cleanup-failed": "ask the administrator to check cleanup helper permissions and retry down",
-	"error":          "frostline autopsy",
-	"internal":       "frostline report --out /tmp   (a bundle to attach)",
 }
 
 // downRec is a stored session as `down` judges it.
@@ -281,8 +276,9 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return h.refuse(c, started, cliFail("usage", fmt.Sprintf("--started-before takes a time in seconds since 1970 (got %v)", *ask.StartedBefore), nil)), nil
 	}
 	// No standby takes the place of an agent's device, nor of a device an agent session holds: a standby is a newer run, which
-	// would end the session's claim and hand its saved data to the next `up` (REVIEW-2180 F1).
-	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device))
+	// would end the session's claim and hand its saved data to the next `up` (REVIEW-2180 F1). A private device has none either:
+	// a standby is nobody's, and it would run on a private name.
+	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device)) || c.Private(string(c.Device))
 	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
 	// also after a refusal: a device already over may have left some. What --timeout has left bounds the wait
 	left := h.Prepared.Retire(ctx, c, string(c.Device), time.Duration(opts.timeout*float64(time.Second))-h.now().Sub(started))
@@ -292,6 +288,7 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if len(left) > 0 {
 		res["prepared_left"] = left
 	}
+	hideStop(c, res, ask.Session)
 	return h.answer(c, started, res)
 }
 
@@ -342,7 +339,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	launched, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second)))
 	if !over {
 		return nil, cliFail("timeout", fmt.Sprintf("an up on this device was still starting after %d s; it is asked to stop", int(o.timeout)),
-			map[string]any{"stopping": true, "teardown": "partial", "next": o.next("frostline " + deviceWords(device) + "down   (again)")})
+			map[string]any{"stopping": true, "teardown": "partial", "next": o.next(nextstep.Frostline("down"))})
 	}
 	begun, err := h.Stopper.Begin(ctx, tgt, words)
 	if err != nil {
@@ -370,7 +367,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		if err = claimErr; err != nil {
 			if errors.Is(err, ports.ErrClaimBusy) {
 				return nil, cliFail("busy", "a warm claim of the standby on this device is in progress: nothing was stopped",
-					map[string]any{"next": o.next("frostline " + deviceWords(device) + "down   (again, once the claim is done)")})
+					map[string]any{"next": o.next(nextstep.Frostline("down").Hint("again, once the claim is done"))})
 			}
 			return nil, err
 		}
@@ -399,11 +396,11 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		return nil, err
 	}
 	if !h.supervisorGone(ctx, cur, deadline) {
-		dv := deviceWords(device)
 		return nil, cliFail("timeout", fmt.Sprintf("the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)", int(o.timeout)),
 			map[string]any{"session": cur.id, "stopping": true, "teardown": "partial",
 				"remaining_resources": []map[string]any{{"kind": "supervisor", "pid": cur.rec.SupervisorPID}},
-				"next":                o.next("frostline " + dv + "wait --for device-gone --timeout 120   (returns when it is down); or frostline " + dv + "down --wait --timeout 120")})
+				"next": o.next(nextstep.Frostline("wait", "--for", "device-gone", "--timeout", "120").Hint("it returns when the device is down").
+					Or(nextstep.Frostline("down", "--wait", "--timeout", "120")))})
 	}
 	// the record read again may be a NEWER session (this one ended, an `up` waiting on the device lock published its own): what
 	// follows acts on the session this down read first, and the newer one is never touched
@@ -411,7 +408,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	if err != nil {
 		return nil, err
 	}
-	fin := &ports.StopFinish{Execs: asked.ExecsStopped, Audio: asked.Audio, AliveAtDown: asked.AliveAtDown, Again: asked.Again, PoolEpoch: begun.PoolEpoch,
+	fin := &ports.StopFinish{Execs: asked.ExecsStopped, Audio: asked.Audio, PoolEpoch: begun.PoolEpoch,
 		Started: unixSeconds(started), Deadline: unixSeconds(deadline)}
 	before := cur.state
 	if after != nil && after.id == cur.id {
@@ -444,13 +441,6 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 func cancelledLaunch() map[string]any {
 	return alreadyStopped(map[string]any{"ok": true, "cancelled_launch": true, "session": nil,
 		"message": "the up that was starting on this device was cancelled before it started anything"})
-}
-
-func deviceWords(device string) string {
-	if device == "" {
-		return ""
-	}
-	return "--device " + device + " "
 }
 
 // alreadyStopped is the stock teardown result of an answer that stopped nothing (_teardown_result: no resources remain).
@@ -514,7 +504,7 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 	cancelled := h.ups.cancel(func(p *launch) bool { return p.device != bgDevice })
 	if _, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second))); !over {
 		return h.refuse(c, started, cliFail("timeout", fmt.Sprintf("an up was still starting after %d s; it is asked to stop", int(o.timeout)),
-			map[string]any{"stopping": true, "next": "frostline down --all   (again)"})), nil
+			map[string]any{"stopping": true, "next": nextstep.Frostline("device", "list").Hint("when it still shows one that you stopped, give down --all again")})), nil
 	}
 	begun, err := h.Stopper.AllBegin(ctx, tgt) // before the snapshot, so no refill starts after it
 	if err != nil {
@@ -558,7 +548,7 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 			res, err = map[string]any{"ok": false, "error": "timeout", "message": "down --all ran out of time before this device was stopped"}, nil
 		}
 		if err != nil {
-			f := failureOf(err)
+			f := failureOf(err).For(wire.DeviceID(r.Device))
 			res = map[string]any{"ok": false, "error": f.Class, "message": f.Message}
 			for k, v := range plain(f.Fields) {
 				res[k] = v
@@ -660,6 +650,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
 	}
+	hideDown(c, stopped, ended.live, late)
 	stoppedOK := true
 	for _, s := range stopped {
 		stoppedOK = stoppedOK && s["ok"] == true
@@ -699,6 +690,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		}
 		meanwhile = append(meanwhile, d)
 	}
+	hideDown(c, nil, meanwhile)
 	if len(meanwhile) > 0 {
 		slices.Sort(meanwhile)
 		out["started_meanwhile"] = meanwhile
@@ -748,7 +740,8 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 
 // lateFailure is the timeout of a `down --all` whose stops did not fit the call: which devices, and what to do.
 func lateFailure(out map[string]any, late []string) *service.Failure {
-	fields := map[string]any{"next": "frostline down --all --wait --timeout 600   (again, with more time; frostline limits shows your memory share: a box short of it stops slowly)"}
+	fields := map[string]any{"next": nextstep.Frostline("device", "list").Or(nextstep.Frostline("limits")).
+		Hint("the list shows what is still up: give down --all again with a longer --timeout. limits shows your memory share: a box short of it stops slowly")}
 	for k, v := range out {
 		if k != "ok" {
 			fields[k] = v
@@ -761,7 +754,7 @@ func lateFailure(out map[string]any, late []string) *service.Failure {
 // said: a stop that failed is never hidden behind a refill that could not be withdrawn, nor the other way round.
 func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64, unwithdrawn []ports.Unwithdrawn) *service.Failure {
 	var what []string
-	var nexts []string
+	var next nextstep.Step
 	if len(left) > 0 {
 		what = append(what, fmt.Sprintf("%d process(es) are left after %.0f s", len(left), waited))
 		pids := []int{}
@@ -770,7 +763,7 @@ func allFailure(out map[string]any, stopped []map[string]any, left []map[string]
 				pids = append(pids, n)
 			}
 		}
-		nexts = append(nexts, leftoverNext(pids[:min(len(pids), 6)]))
+		next = leftoverNext(pids[:min(len(pids), 6)])
 	}
 	if len(live) > 0 {
 		what = append(what, "still live: "+strings.Join(live, ", "))
@@ -796,15 +789,16 @@ func allFailure(out map[string]any, stopped []map[string]any, left []map[string]
 			names = append(names, u.Device)
 		}
 		what = append(what, "could not withdraw the pending refill of "+strings.Join(names, ", ")+" ("+unwithdrawn[0].Why+")")
-		nexts = append(nexts, "frostline down --all   (again, once nothing holds or blocks the pool lock of "+strings.Join(names, ", ")+")")
+		next = next.Or(nextstep.Frostline("device", "list")).
+			Hint("give down --all again once nothing holds or blocks the pool lock of " + strings.Join(names, ", "))
 	}
 	if len(what) == 0 {
 		what = []string{"a down failed"}
 	}
-	if len(nexts) == 0 {
-		nexts = []string{"frostline device list   (what is still up)"}
+	if next.IsZero() {
+		next = nextstep.Frostline("device", "list").Hint("what is still up")
 	}
-	fields["next"] = strings.Join(nexts, "; and ")
+	fields["next"] = next
 	for k, v := range out {
 		if k != "ok" {
 			fields[k] = v
@@ -826,35 +820,36 @@ func (h *Down) answer(c *service.Request, started time.Time, res map[string]any)
 		}
 		return h.refuse(c, started, cliFail(class, message, fields)), nil
 	}
-	return h.reply(c, "down", started, res, func(m status.Marks) []string { return downLines(m, res) })
+	return h.reply(c, "down", started, res, func(m status.Marks) []string { return downLines(m, res, string(c.Device)) })
 }
 
 // refuse is frostline_core's Fail for `down`: the JSON object on stdout (the human line on stderr), the exit of its class.
 func (h *Down) refuse(c *service.Request, started time.Time, f *service.Failure) service.Reply {
 	f.Cmd, f.Started = "down", true
-	if next := f.Text("next"); next != "" {
-		f.Next = next
-	}
-	if f.Next == "" {
-		f.Next = defaultNext[f.Public()]
+	switch f.Public() { // the kinds of the table whose words fit a stop; what is still up is its own answer
+	case "busy", "timeout":
+		f.Default(nextstep.Frostline("device", "list"))
+	case "usage", "no-session", "cleanup-failed", "error", "internal":
+		f.Default(nextstep.OfKind(f.Public(), "down"))
 	}
 	f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
 	return f.Reply(c, h.marks(c))
 }
 
 // downLines is what a person reads of one down: its session, then the prepared devices of it that are still up.
-func downLines(m status.Marks, o map[string]any) []string {
-	lines := downSessionLines(m, o)
+func downLines(m status.Marks, o map[string]any, device string) []string {
+	lines := downSessionLines(m, o, device)
 	left, _ := o["prepared_left"].([]string)
+	var next nextstep.Step
 	for _, name := range left {
-		lines = append(lines, "  Still up: "+name+", a prepared copy of this device. A launch that needs the whole box waits for it.",
-			"  Next:  frostline --device "+name+" down")
+		lines = append(lines, "  Still up: "+name+", a prepared copy of this device. A launch that needs the whole box waits for it.")
+		next = next.Or(nextstep.Frostline("--device", name, "down"))
 	}
-	return lines
+	return append(lines, next.Said("").Lines()...)
 }
 
 // downSessionLines is frostline_human.r_down (no colour).
-func downSessionLines(m status.Marks, o map[string]any) []string {
+func downSessionLines(m status.Marks, o map[string]any, device string) []string {
 	ok := func(text string) string { return m.OK + " " + text }
 	if o["not_current"] == true {
 		message, _ := o["message"].(string)
@@ -888,7 +883,8 @@ func downSessionLines(m status.Marks, o map[string]any) []string {
 			}
 			lines = append(lines, "  "+text)
 		}
-		return append(append(lines, newer...), "  Next:  frostline down   (again; it only ever touches this session)")
+		again := nextstep.Frostline("down").Hint("again: it only ever touches this session")
+		return append(append(lines, newer...), again.Said(device).Lines()...)
 	}
 	seconds, _ := o["down_s"].(float64)
 	if math.IsNaN(seconds) {

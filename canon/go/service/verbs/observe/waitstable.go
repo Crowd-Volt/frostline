@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
@@ -59,8 +60,8 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if orAfter == nil && ms/1000 > timeout {
 		// It could only ever time out, after waiting the whole limit: say so at once.
 		return r.failed(fail("usage", fmt.Sprintf("the screen cannot hold still for %g ms within a wait of %g s, so this wait can never succeed; nothing was waited",
-			ms, timeout)).With("next", encode(fmt.Sprintf("frostline wait --still --ms 1000 --timeout %g   (still for 1000 ms), or --or-after %g to wait that long and learn what moves",
-			math.Max(timeout, 2), timeout)))), nil
+			ms, timeout)).WithStep(stillAgain(1000, "--timeout", math.Max(timeout, 2)).Or(stillAgain(ms, "--or-after", timeout)).
+			Hint("--or-after waits that long and says what moves"))), nil
 	}
 	geometry := obs.Geometry()
 	regions := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRows}
@@ -139,21 +140,20 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 		return r.finish(out), nil
 	}
 	said := move.words(watch != nil)
-	next := fmt.Sprintf("frostline wait --still --ms %d --or-after 5   (go on after 5 s and learn what moves)", int(ms))
-	if ignore := move.ignore(regions, watch); ignore != "" {
-		next += ", or " + ignore + " (leave out what keeps moving)"
+	step := stillAgain(ms, "--or-after", 5).Hint("it goes on after 5 s and says what moves; or wait for a label of the screen you expect")
+	if ignore := move.ignore(regions, watch); len(ignore) != 0 {
+		step = step.Or(nextstep.Frostline(append([]string{"wait", "--still", "--ms", number(ms)}, ignore...)...)).Hint("--ignore leaves out what keeps moving")
 	}
-	next += ", or frostline wait LABEL --timeout 20"
 	if move.animating == nil {
 		said = fmt.Sprintf("it had been still for only %d ms when the time ran out (longest pause %d ms)", move.stillForMS, move.longestPauseMS)
-		next = fmt.Sprintf("frostline wait --still --ms %d --timeout %g", int(ms), math.Ceil(timeout+ms/1000+1))
+		step = stillAgain(ms, "--timeout", math.Ceil(timeout+ms/1000+1))
 	}
 	if result.rendering {
 		said = "render work still pending: " + renderingWhy + ", so the screen it showed was not final"
-		next = fmt.Sprintf("frostline wait --still --ms %d --timeout %g", int(ms), math.Ceil(2*timeout+ms/1000))
+		step = stillAgain(ms, "--timeout", math.Ceil(2*timeout+ms/1000))
 	}
 	failure := fail("timeout", fmt.Sprintf("the screen did not settle for %d ms within %.1f s of app time (%d changes): %s", int(ms), timeout,
-		result.changes, said)).With("changes", encode(result.changes)).With("why", encode("stability-timeout")).With("next", encode(next))
+		result.changes, said)).With("changes", encode(result.changes)).With("why", encode("stability-timeout")).WithStep(step)
 	if result.rendering {
 		failure = failure.With("render_pending", encode(true))
 	}
@@ -175,17 +175,17 @@ func inBackground(hold ports.SceneHold) *service.Failure {
 		return lockedFailure("its screen is not up, so nothing of it can be read or waited for")
 	}
 	return fail("busy", "The app is in the background (device home): its screen is not up, so nothing of it can be read or waited for.").
-		With("why", encode("background")).With("next", encode(foregroundNext))
+		With("why", encode("background")).WithStep(foregroundNext)
 }
 
 // appGone is the answer of a read that met an exited app; an abort's reason the supervisor recorded is said with it, as Python's
 // app_gone says it.
 func appGone(message, abortReason string) *service.Failure {
 	if abortReason == "" {
-		return fail("gone", message).With("why", encode("app-exited")).With("next", encode("frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
+		return fail("gone", message).With("why", encode("app-exited")).WithStep(afterExit)
 	}
 	return fail("gone", message+": "+observe.AbortedText(abortReason)).With("why", encode("app-exited")).With("abort_reason", encode(abortReason)).
-		With("next", encode("frostline autopsy   (the whole log), then frostline relaunch"))
+		WithStep(afterExit)
 }
 
 func sampleFailure(err error) *service.Failure {
@@ -193,7 +193,7 @@ func sampleFailure(err error) *service.Failure {
 	if errors.As(err, &read) {
 		return readFailure(err)
 	}
-	return fail("evidence-unavailable", "the display did not answer a frame request: "+err.Error()).With("why", encode("evidence-unavailable")).With("next", encode("frostline look --out PATH to check the device display, then frostline relaunch"))
+	return fail("evidence-unavailable", "the display did not answer a frame request: "+err.Error()).With("why", encode("evidence-unavailable")).WithStep(observe.SeeScreen().Hint("check the device display").Or(relaunch))
 }
 
 // watchedTiles is the tiles --region and --ignore leave to watch; nil means every tile.
@@ -226,7 +226,7 @@ func watchedTiles(args *schema.WaitArgs, grid observe.Grid) (map[int]bool, *serv
 	}
 	if watch != nil && len(watch) == 0 {
 		return nil, fail("usage", fmt.Sprintf("--region / --ignore leave nothing to watch (the grid is %d x %d tiles below the status bar)",
-			observe.TileColumns, observe.TileRows)).With("next", encode("frostline wait --still --ms 500 --region 0,100,402,300"))
+			observe.TileColumns, observe.TileRows)).WithStep(nextstep.Frostline("wait", "--still", "--ms", "500", "--region", "0,100,402,300"))
 	}
 	return watch, nil
 }
@@ -488,28 +488,28 @@ func (w *stillWait) movement(ctx context.Context, res *stillResult) *movement {
 
 // ignore is the --ignore options that leave out what keeps moving, when that leaves half of the watched screen or more to watch;
 // "" when it would not.
-func (m *movement) ignore(grid observe.Grid, watch map[int]bool) string {
+func (m *movement) ignore(grid observe.Grid, watch map[int]bool) []string {
 	if m.places == 0 || m.places > placeLabelLimit {
-		return ""
+		return nil
 	}
 	out := map[int]bool{}
-	words := make([]string, 0, len(m.changing))
+	words := make([]string, 0, 2*len(m.changing))
 	for i := range m.changing {
 		for tile := range grid.TilesIn(rectOf64(m.changing[i].Rect)) {
 			if watch == nil || watch[tile] {
 				out[tile] = true
 			}
 		}
-		words = append(words, "--ignore "+box(m.changing[i].Rect))
+		words = append(words, "--ignore", box(m.changing[i].Rect))
 	}
 	watched := observe.TileColumns * observe.TileRows
 	if watch != nil {
 		watched = len(watch)
 	}
 	if 2*len(out) > watched {
-		return ""
+		return nil
 	}
-	return strings.Join(words, " ")
+	return words
 }
 
 func rectOf64(r [4]int) [4]float64 {

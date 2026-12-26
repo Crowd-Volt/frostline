@@ -11,6 +11,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -57,19 +58,19 @@ def cli(executable: str, *argv: str) -> dict[str, Any]:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Failed(f"frostline {' '.join(argv)} did not answer: {exc}") from exc
+        raise Failed(f"frostline {shlex.join(argv)} did not answer: {exc}") from exc
     try:
         doc = json.loads(done.stdout)
     except ValueError:
         raise Failed(
-            f"frostline {' '.join(argv)} answered no JSON: {done.stderr.strip()[-300:]}"
+            f"frostline {shlex.join(argv)} answered no JSON: {done.stderr.strip()[-300:]}"
         ) from None
     if not isinstance(doc, dict) or doc.get("ok") is False:
         message = (
             doc.get("message") or doc.get("error") if isinstance(doc, dict) else None
         )
         raise Failed(
-            f"frostline {' '.join(argv)} failed: {message or done.stderr.strip()[-300:]}"
+            f"frostline {shlex.join(argv)} failed: {message or done.stderr.strip()[-300:]}"
         )
     return doc
 

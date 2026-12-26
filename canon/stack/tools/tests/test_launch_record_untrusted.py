@@ -124,7 +124,8 @@ class ForgedLaunchRecord(unittest.TestCase):
             mock.patch.object(F, "supervisor_alive", return_value=True),
         ):
             self.assertEqual(
-                F._forward_session(), {"id": "s1", "unit": UNIT, "prefix": None}
+                F._forward_session(),
+                {"id": "s1", "unit": UNIT, "prefix": None, "variant": None},
             )
         with (
             mock.patch.object(F.SS, "read", return_value=self.s),

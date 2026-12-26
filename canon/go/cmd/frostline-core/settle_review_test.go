@@ -28,7 +28,7 @@ func TestAWaitingLookEndsAtItsOwnDeadlineAndSaysWhatItWaitedFor(t *testing.T) {
 	if r.exit == nil || r.exit.Code != 5 || strings.Contains(b.seen(), "look runs") {
 		t.Errorf("exit %+v, order %s", r.exit, b.seen())
 	}
-	for _, want := range []string{`"error":"timeout"`, "waiting for the previous input's screen to settle", `"next":"repeat once the screen stops moving`} {
+	for _, want := range []string{`"error":"timeout"`, "waiting for the previous input's screen to settle", `"next":"frostline --device d1 wait --still"`, `"hint":"then repeat the call`} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("the answer lacks %q: %s", want, r.out)
 		}

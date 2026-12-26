@@ -255,7 +255,7 @@ func TestAStrangerOnATeamBoxIsToldBeforeTheCoreIsWoken(t *testing.T) {
 		code := app.run(context.Background(), argv)
 		said := out.String() + errs.String()
 		if code != 1 || woken || len(*python) != 0 || !strings.Contains(said, "bob is not a member of this team box") ||
-			!strings.Contains(said, "sudo frostline team add bob") {
+			!strings.Contains(said, "ask an administrator of the box to add bob to its team") {
 			t.Errorf("%v: code %d, woken %v, python %v, said %q", argv, code, woken, *python, said)
 		}
 	}

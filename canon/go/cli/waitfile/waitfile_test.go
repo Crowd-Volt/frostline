@@ -53,17 +53,17 @@ func TestAFileThatAppearsAnswersWhatWasSeen(t *testing.T) {
 
 func TestAFileThatNeverComesTimesOutWithWhatToRunNext(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "never")
+	path := filepath.Join(t.TempDir(), "never here")
 	var out, errOut bytes.Buffer
 	code, _ := Run(t.Context(), []string{"wait", "--for", "file", path, "--timeout", "0"}, true, &out, &errOut, nil, false)
 	var obj map[string]any
-	if err := json.Unmarshal(out.Bytes(), &obj); code != 5 || err != nil || obj["error"] != "timeout" || obj["timeout_s"] != 0.0 || obj["next"] != "ls -la "+path+"   (who writes it?)" ||
+	if err := json.Unmarshal(out.Bytes(), &obj); code != 5 || err != nil || obj["error"] != "timeout" || obj["timeout_s"] != 0.0 || obj["next"] != "ls -la '"+path+"'" || obj["hint"] != "is it there, and who writes it?" ||
 		obj["message"] != "file "+path+" did not happen within 0 s (wall time); last seen: exists=False" {
 		t.Fatalf("%d %v %s", code, err, out.String())
 	}
 	out.Reset()
 	if code, _ := Run(t.Context(), []string{"wait", "--for", "file", path, "--timeout", "0"}, false, &out, &errOut, nil, false); code != 5 || out.Len() != 0 ||
-		!strings.HasPrefix(errOut.String(), "x file "+path+" did not happen") || !strings.Contains(errOut.String(), "\n  Next:  ls -la "+path) {
+		!strings.HasPrefix(errOut.String(), "x file "+path+" did not happen") || !strings.Contains(errOut.String(), "\n  Next:  ls -la '"+path+"'") {
 		t.Fatalf("%d %q %q", code, out.String(), errOut.String())
 	}
 }
@@ -85,7 +85,7 @@ func TestAFolderThePersonCannotReadStopsTheWaitAtOnce(t *testing.T) {
 	code, _ := Run(t.Context(), []string{"wait", "--for", "file", filepath.Join(dir, "x")}, true, &out, &bytes.Buffer{}, nil, false)
 	var obj map[string]any
 	if err := json.Unmarshal(out.Bytes(), &obj); code != 1 || err != nil || obj["error"] != "stopped" || obj["why"] != "permission" ||
-		!strings.Contains(obj["message"].(string), "(permission denied)") || obj["next"] != "pick a path you can read, or fix its folder: chmod a+rX "+dir { //nolint:forcetypeassert // a test reads the JSON it asked for
+		!strings.Contains(obj["message"].(string), "(permission denied)") || obj["next"] != "ls -ld "+dir || obj["hint"] == nil { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%d %v %s", code, err, out.String())
 	}
 }

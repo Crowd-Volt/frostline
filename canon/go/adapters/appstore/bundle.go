@@ -227,7 +227,7 @@ func checkBundleLinks(app string) error {
 		rel, _ := filepath.Rel(root, p)
 		if _, linkErr := bundlePath(root, rel); linkErr != nil {
 			return usage(fmt.Sprintf("The bundle link %s must stay inside the app.", rel), "",
-				"replace that link with a copy of what it points to (or remove it), then add the app again")
+				"Replace that link with a copy of what it points to (or remove it), then add the app again.")
 		}
 		return nil
 	})
@@ -317,12 +317,12 @@ func checkBuild(app string) (*lifecycle.AppInfo, error) {
 	if !complete {
 		return nil, usage(base+" doesn't look like a complete app.",
 			"Missing: "+missing+". Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.",
-			"finish the simulator build, then add the .app from Build/Products")
+			"Finish the simulator build, then add the .app from Build/Products.")
 	}
 	if !appdata.IsBundleIdentifier(*info.BundleID) { // the id reaches the next commands verbs print and store names
 		return nil, usage(base+" names itself "+strconv.Quote(*info.BundleID)+", which is not a bundle identifier.",
 			"A bundle identifier is 1 to 255 ASCII letters, digits, periods, hyphens or underscores, starting with a letter or digit.",
-			"set PRODUCT_BUNDLE_IDENTIFIER in the app target, build again, then frostline app add the .app from Build/Products")
+			"Set PRODUCT_BUNDLE_IDENTIFIER in the app target, build again, then add the .app from Build/Products.")
 	}
 	simulator := len(info.Platforms) == 0
 	for _, p := range info.Platforms {
@@ -331,7 +331,7 @@ func checkBuild(app string) (*lifecycle.AppInfo, error) {
 	if !simulator {
 		return nil, usage(fmt.Sprintf("%s is built for %s, not iOS.", base, strings.Join(info.Platforms, ", ")),
 			"Frostline runs iOS apps for arm64: simulator builds, and device builds that are not encrypted by the App Store.",
-			"build the iOS target (a simulator .app, or a device .ipa or .xcarchive), then frostline app add it")
+			"Build the iOS target (a simulator .app, or a device .ipa or .xcarchive), then add it.")
 	}
 	return info, nil
 }

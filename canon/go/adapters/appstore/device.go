@@ -36,7 +36,7 @@ const (
 func encryptedRefusal(base string) *ports.AppError {
 	return usage(base+" is encrypted by the App Store (FairPlay), so it cannot run here.",
 		"An app downloaded from the App Store is encrypted for one Apple device and account. Frostline runs unencrypted builds only, and never decrypts one.",
-		"add an unencrypted build of the app: an Xcode archive or export (development, ad hoc or enterprise), or a simulator build")
+		"Add an unencrypted build of the app: an Xcode archive or export (development, ad hoc or enterprise), or a simulator build.")
 }
 
 // convertDevice makes a staged device build into a simulator build, in place. A simulator build is left exactly as it is. A
@@ -69,7 +69,7 @@ func convertDevice(app string, space *room) error {
 	if exeImage == nil {
 		return usage(fmt.Sprintf("%s is a device build (%s), and its executable %s is not an arm64 Mach-O file.", base, strings.Join(info.Platforms, ", "), *info.Executable),
 			"Frostline runs a device build's arm64 code as it is, so the executable must be one.",
-			"export the build again from Xcode (or add a simulator build), then frostline app add it")
+			"Export the build again from Xcode (or add a simulator build), then add it.")
 	}
 
 	root, err := filepath.EvalSymlinks(app)
@@ -87,7 +87,7 @@ func convertDevice(app string, space *room) error {
 	}
 	unreadable := usage(base+" is a device build, and its Info.plist cannot be read to make it a simulator build.",
 		"Frostline rewrites the platform keys of a device build's Info.plist, and this one is not a property list it reads.",
-		"export the build again from Xcode (or add a simulator build), then frostline app add it")
+		"Export the build again from Xcode (or add a simulator build), then add it.")
 	if bundles[root] == nil {
 		return unreadable
 	}
@@ -107,7 +107,7 @@ func convertDevice(app string, space *room) error {
 				rel, _ := filepath.Rel(root, filepath.Join(dir, "Info.plist"))
 				return usage(fmt.Sprintf("%s: %s grows to %d bytes when written out as text (from %d), more than a real Info.plist does.", base, rel, len(rewritten), len(raw)),
 					"Frostline writes a device build's Info.plist again to name the simulator. A real one grows a few times at most; this one repeats its values, and written out it would fill the disk.",
-					"export the build again from Xcode (or add a simulator build), then frostline app add it")
+					"Export the build again from Xcode (or add a simulator build), then add it.")
 			}
 			if err := replaceFile(filepath.Join(dir, "Info.plist"), space, func(w io.Writer) error { return writeAll(w, rewritten) }); err != nil {
 				return budgetOr(err)
@@ -199,11 +199,11 @@ func refusalFor(base, rel string, err error) error {
 		if r.encrypted {
 			return encryptedRefusal(base)
 		}
-		return usage(fmt.Sprintf("%s: %s %s.", base, rel, r.what), r.why, r.next)
+		return usage(fmt.Sprintf("%s: %s %s.", base, rel, r.what), r.why, r.advice)
 	}
 	return usage(fmt.Sprintf("%s: %s is not a Mach-O file Frostline can read (%v).", base, rel, err),
 		"A device build runs here only when every executable file in it can be made a simulator one.",
-		"export the build again from Xcode, then frostline app add it")
+		"Export the build again from Xcode, then add it.")
 }
 
 func inspectFile(p string) (*deviceImage, error) {

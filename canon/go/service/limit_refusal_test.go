@@ -25,21 +25,21 @@ func TestCallShareRefusalNamesTheLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := callShareRefusal(tc.limit, tc.store, tc.diag, 0)
-			if f.Class != ClassBusy || !strings.Contains(f.Message, tc.wantPhrase) || f.Next == "" {
+			if f.Class != ClassBusy || !strings.Contains(f.Message, tc.wantPhrase) || f.Said().Hint == "" {
 				t.Fatalf("refusal = %+v", f)
 			}
 			var obj struct {
 				Error  string `json:"error"`
 				Reason string `json:"reason"`
 				Raise  string `json:"raise"`
-				Next   string `json:"next"`
+				Hint   string `json:"hint"`
 				Limit  Limit  `json:"limit"`
 			}
 			if err := json.Unmarshal(f.Printed("tap"), &obj); err != nil {
 				t.Fatal(err)
 			}
 			want := Limit{Name: tc.wantLimit, Scope: "account", Value: tc.limit, Used: tc.limit}
-			if obj.Limit != want || obj.Error != "busy" || obj.Reason != "connections" || obj.Next != f.Next {
+			if obj.Limit != want || obj.Error != "busy" || obj.Reason != "connections" || obj.Hint != f.Said().Hint {
 				t.Fatalf("object = %+v, want limit %+v", obj, want)
 			}
 			if (tc.wantRaise == "") != (obj.Raise == "") || !strings.Contains(obj.Raise, tc.wantRaise) {

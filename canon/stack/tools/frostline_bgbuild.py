@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import frostline_nsproto as proto
+from frostline_errors import Step
 
 WAIT_S = (
     2400  # a build waits this long for its turn on the box and for the memory it needs
@@ -174,9 +175,11 @@ def oom_text(kill: dict[str, Any]) -> str:
     )
 
 
-ONE_FILE_SYSTEM = (
-    "put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system),"
-    " then frostline wait --for cache-ready"
+ONE_FILE_SYSTEM = Step(
+    "wait",
+    "--for",
+    "cache-ready",
+    hint="first put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system)",
 )
 
 
@@ -184,30 +187,38 @@ NO_ROOM = (
     "no room for the shared cache"  # how dyld_store_carry.leaves_room's refusal begins
 )
 CACHE_BYTES = 3_300_000_000  # MEASURED 12-23, iOS 26.5: 3.28 GB; install.sh reads it, as text, for the room an update needs
+# What a build has to find: it copies its input first, and the finished cache takes the place of the copies. MEASURED 12-23: 5.5 GB. While
+# only CACHE_BYTES was asked for, each `up` with 13.3 to 15.5 GB free started a build that refused itself after a minute. install.sh reads
+# this one first, and the finished size only from a kit that does not have it.
+CACHE_BUILD_BYTES = 5_600_000_000
 
 
 def no_room(protected: Path, floor_gb: float) -> str | None:
-    """Why no shared cache is made here now, or None: beside one (3.3 GB) the disk would hold less than every launch asks to find
-    free, and no phone would start any more. A launch without the cache is slow; a refused one is none."""
+    """Why no shared cache is made here now, or None: beside a build (5.6 GB, and 3.3 of them stay) the disk would hold less than every
+    launch asks to find free, and no phone would start any more. A launch without the cache is slow; a refused one is none."""
+    # it may lie on another disk than the state (canon/docs/DEV-BOX.md, "A container")
+    own = protected / "dyld"
     try:
-        st = os.statvfs(protected)
+        st = os.statvfs(own if own.is_dir() else protected)
     except OSError:
         return None
     free = st.f_bavail * st.f_frsize
-    if free - CACHE_BYTES >= floor_gb * 1e9:
+    if free - CACHE_BUILD_BYTES >= floor_gb * 1e9:
         return None
     return (
-        f"{NO_ROOM}: it takes {CACHE_BYTES / 1e9:.1f} GB, {free / 1e9:.1f} GB are free, and every launch asks to find "
+        f"{NO_ROOM}: its build takes {CACHE_BUILD_BYTES / 1e9:.1f} GB, {free / 1e9:.1f} GB are free, and every launch asks to find "
         f"{floor_gb:g} GB free"
     )
 
 
-def make_room(floor_gb: float) -> str:
+def make_room(floor_gb: float) -> Step:
     """What a person does about no_room: the command that frees what is Frostline's, then the wait for the cache."""
-    to = int(floor_gb + CACHE_BYTES / 1e9 + 1)
-    return (
-        f"frostline gc --free-to {to}   (lists the oldest run records that can go, and how to delete them), "
-        "then frostline wait --for cache-ready"
+    return Step(
+        "gc",
+        "--free-to",
+        int(floor_gb + CACHE_BUILD_BYTES / 1e9 + 1),
+        hint="it lists the oldest run records that can go, and how to delete them; then wait until the cache is ready",
+        ways=[Step("wait", "--for", "cache-ready")],
     )
 
 
@@ -350,7 +361,7 @@ def heal_stale(
     if not dropped or (key and key not in dropped):
         why = str(reply.get("error") or "kept")[:200]
         print(
-            f"frostline: shared cache {mark[:12]}: the store prune dropped no stale generation of it ({why}); frostline gc --yes says why",
+            f"frostline: shared cache {mark[:12]}: the store prune dropped no stale generation of it ({why}); frostline gc --json says why",
             file=sys.stderr,
             flush=True,
         )
@@ -362,6 +373,22 @@ def heal_stale(
         flush=True,
     )
     return {"dropped": dropped, "at": time.time()}
+
+
+def clear_replaced() -> dict[str, Any] | None:
+    """A new shared cache is admitted: what it replaced goes. The clean-up of an update has to keep the newest cache of the kit that it
+    retired, since the first build of the new kit starts from it, and the view that cache was made with; nobody asked again before the
+    next update or a clean-up by hand (MEASURED 12-24: 3.3 and 2.1 GB). The rules are the store's (frostline_store.prune_published):
+    what an installed kit uses stays, the way back's with it, and what a device has mounted. Returns what went, or None."""
+    import frostline_gc
+    import frostline_store
+
+    reply = frostline_store.ask_to_prune(False) or {}
+    if not reply.get("count"):
+        return None
+    what = frostline_gc.unused_words(reply)
+    print(f"frostline: removed {what}, {reply['gb']} GB", file=sys.stderr, flush=True)
+    return {"what": what, "gb": reply["gb"], "at": time.time()}
 
 
 # root 12-16 (onboarding-3): a user's up that fits only while the box's background work stops growing (the core's `_admit` answers

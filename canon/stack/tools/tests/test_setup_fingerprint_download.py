@@ -526,7 +526,7 @@ class TheKitWithoutAManifest(unittest.TestCase):
             "/c",
         )
         self.assertIn("unpacked download", what)
-        self.assertEqual(nxt, "frostline setup --force")
+        self.assertEqual(nxt, {"next": "frostline setup --force"})
 
 
 STREAM = mock.Mock(LZFSE_SRC={"url": "u", "sha256": "s"})

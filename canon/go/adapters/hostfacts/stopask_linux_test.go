@@ -96,7 +96,7 @@ func TestAskWritesTheStopFileAndNotesItInPythonsFormat(t *testing.T) {
 	if st, err := os.Stat(filepath.Join(b.run(), stopRequests)); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("the note's mode: %v %v", st, err)
 	}
-	if string(got.ExecsStopped) != "[]" || string(got.Audio) != "null" || got.AliveAtDown {
+	if string(got.ExecsStopped) != "[]" || string(got.Audio) != "null" {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -279,46 +279,6 @@ func TestAskEndsThisSessionsExecsOnly(t *testing.T) {
 	for _, c := range []*exec.Cmd{other, changed} {
 		if !slotHeld(filepath.Join(slots, strconv.Itoa(map[*exec.Cmd]int{other: 1, changed: 2}[c])+".lock")) {
 			t.Fatal("another session's exec, or a holder that changed, was ended")
-		}
-	}
-}
-
-func TestAskSaysWhetherTheAppRunsBelowTheSession(t *testing.T) {
-	b, s := askBox(t)
-	child := exec.CommandContext(t.Context(), "sleep", "60")
-	if err := child.Start(); err != nil {
-		t.Skipf("cannot start a process: %v", err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
-	if err := os.WriteFile(filepath.Join(b.state, "frames-s1", "client-pid.txt"), []byte(strconv.Itoa(child.Process.Pid)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Ask(t.Context(), ports.RunAs{Device: "d1", Solo: true}, asking(""), "s1")
-	if err != nil || got.AliveAtDown {
-		t.Fatalf("an app with no runner named was taken for alive: %+v %v", got, err)
-	}
-	b.set("runsh_pid", os.Getpid())
-	if got, err = s.Ask(t.Context(), ports.RunAs{Device: "d1", Solo: true}, asking(""), "s1"); err != nil || !got.AliveAtDown {
-		t.Fatalf("the app below the runner is not alive: %+v %v", got, err)
-	}
-}
-
-// A second stop of a session finds its app gone because the first one ended it. The first stop's file says so and, once the
-// supervisor has removed that, the record does.
-func TestAskSaysTheSessionWasEndingAlready(t *testing.T) {
-	for state, removed := range map[string]bool{"ready": false, "stopping": true, "ended": true, "failed": true} {
-		b, s := askBox(t)
-		for i, want := range []bool{false, true} {
-			got, err := s.Ask(t.Context(), ports.RunAs{Device: "d1", Solo: true}, asking(""), "s1")
-			if err != nil || got.AliveAtDown || got.Again != want {
-				t.Fatalf("%s, stop %d: %+v %v", state, i+1, got, err)
-			}
-			b.set("state", state)
-			if removed {
-				if err := os.Remove(filepath.Join(b.d1(), "stop-s1")); err != nil {
-					t.Fatal(err)
-				}
-			}
 		}
 	}
 }
@@ -696,22 +656,5 @@ func TestTheAudioCopyWritesIntoNoFileTheDeviceLinked(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(other); string(got) != "keep" { //nolint:gosec // the test's own file
 		t.Fatalf("the copy wrote into a linked file: %q", got)
-	}
-}
-
-// An app runs in its launch's own systemd unit, never below run.sh: the stop must read the record's unit, or belowSession walks
-// run.sh's children, never finds the app, and a live app reads as gone at its down (every app then learned the services).
-func TestTheStopFindsTheAppInTheLaunchUnitTheRecordNames(t *testing.T) {
-	b, s := askBox(t)
-	const unit = "ios-linux-app-h85-I-20261213T201438Z-8e4ab8"
-	if err := os.MkdirAll(filepath.Join(b.state, "controller-runs", "app-h85-I-20261213T201438Z-8e4ab8"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	session := s.session([]byte(`{"unit": "` + unit + `", "runsh_pid": 7}`))
-	if session.Unit != unit {
-		t.Fatalf("the stop's session has unit %q, want the record's %q", session.Unit, unit)
-	}
-	if got, ok := ownLaunchUnit(&session.ControlSession); !ok || got != unit+".service" {
-		t.Fatalf("the stop does not check the launch unit: %q %v", got, ok)
 	}
 }

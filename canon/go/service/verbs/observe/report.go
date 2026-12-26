@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/redact"
 	"frostline/domain/report"
 	"frostline/schema"
@@ -69,11 +70,11 @@ func (rc *reportCall) limits() *service.Failure {
 	o := rc.opts
 	switch {
 	case math.IsNaN(o.maxMB) || o.maxMB <= 0 || o.maxMB > report.HardMaxMB:
-		return fail("usage", fmt.Sprintf("--max-mb is a size from above 0 to %g", report.HardMaxMB)).With("next", encode("frostline report --help"))
+		return fail("usage", fmt.Sprintf("--max-mb is a size from above 0 to %g", report.HardMaxMB)).WithStep(nextstep.Help("report"))
 	case o.shots < 0:
-		return fail("usage", "--shots is a number of screenshots, 0 or more").With("next", encode("frostline report --help"))
+		return fail("usage", "--shots is a number of screenshots, 0 or more").WithStep(nextstep.Help("report"))
 	case o.out == "":
-		return fail("usage", "report needs a folder to write the bundle into").With("next", encode("frostline report --out /tmp"))
+		return fail("usage", "report needs a folder to write the bundle into").WithStep(nextstep.Frostline("report", "--out", "/tmp"))
 	}
 	return nil
 }
@@ -169,7 +170,7 @@ func reportHuman(reply *object) string {
 func redactValues(file *os.File) ([][]byte, *service.Failure) {
 	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
 	if err != nil {
-		return nil, fail("usage", "cannot read the --redact file").With("next", encode("frostline report --help"))
+		return nil, fail("usage", "cannot read the --redact file").WithStep(nextstep.Help("report"))
 	}
 	var values [][]byte
 	var object map[string]json.RawMessage
@@ -197,11 +198,11 @@ const (
 // usableRedactions refuses what the scrubber cannot take safely, rather than leave a value the caller asked to hide in the bundle.
 func usableRedactions(in [][]byte) ([][]byte, *service.Failure) {
 	if len(in) > maxRedactions {
-		return nil, fail("usage", fmt.Sprintf("--redact holds %d values; the most is %d", len(in), maxRedactions)).With("next", encode("frostline report --help"))
+		return nil, fail("usage", fmt.Sprintf("--redact holds %d values; the most is %d", len(in), maxRedactions)).WithStep(nextstep.Help("report"))
 	}
 	for _, v := range in {
 		if len(v) < minRedactBytes || isPartOfMark(v) {
-			return nil, fail("usage", fmt.Sprintf("--redact values must be %d bytes or longer, and not part of %s", minRedactBytes, redact.Redacted)).With("next", encode("frostline report --help"))
+			return nil, fail("usage", fmt.Sprintf("--redact values must be %d bytes or longer, and not part of %s", minRedactBytes, redact.Redacted)).WithStep(nextstep.Help("report"))
 		}
 	}
 	return in, nil

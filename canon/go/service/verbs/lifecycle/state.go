@@ -8,6 +8,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -22,6 +23,11 @@ import (
 // saved data's own (ports.SavedData).
 type State struct {
 	Saved ports.SavedData
+	// Forget takes the record of a private device's last session away as its word ends (nil in a handler's test: none is kept).
+	Forget func(ctx context.Context, key string) error
+	// Stop is the core's `down`, and DecodeDown makes its words: it ends what the last session of a private device left before its data goes.
+	Stop       service.Handler
+	DecodeDown service.ArgsDecoder
 	Reads
 }
 
@@ -54,7 +60,7 @@ func (h *State) list(ctx context.Context, c *service.Request) (service.Reply, er
 	mine := appdata.VisibleTo(stores, "", true)
 	rows := make([]any, 0, len(mine))
 	for i := range mine {
-		if c.Device != "" && mine[i].Key != dataKey(string(c.Device)) {
+		if c.Device != "" && mine[i].Key != dataKey(string(c.Device)) || !c.Reaches(mine[i].Key) {
 			continue
 		}
 		rows = append(rows, storeRow(&mine[i]))
@@ -96,19 +102,25 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 	started := h.now()
 	args, ok := typedArgs[schema.StateClearArgs](c.Args)
 	if !ok {
-		return h.refuseUsage(c, "state clear", started, "state clear takes an app", "frostline state clear --help"), nil
+		return h.refuseUsage(c, "state clear", started, "state clear takes an app", nextstep.Help("state clear")), nil
 	}
 	app := deref0(args.App)
 	switch {
 	case isSet(args.All) && app != "":
-		return h.refuseUsage(c, "state clear", started, "name the app or give --all, not both", "frostline state clear --help"), nil
+		return h.refuseUsage(c, "state clear", started, "name the app or give --all, not both", nextstep.Help("state clear")), nil
 	case !isSet(args.All) && app == "":
-		return h.refuseUsage(c, "state clear", started, "name the app (its name or bundle id), or --all", "frostline state list"), nil
+		return h.refuseUsage(c, "state clear", started, "name the app (its name or bundle id), or --all", nextstep.Frostline("state", "list").Hint("it lists the apps that keep data")), nil
 	case pathish(app):
-		return h.refuseUsage(c, "state clear", started, "name the app (its name or bundle id): a path is not taken here", "frostline app list"), nil
+		return h.refuseUsage(c, "state clear", started, "name the app (its name or bundle id): a path is not taken here", nextstep.Frostline("app", "list")), nil
 	}
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	if isSet(args.Private) {
+		if !isSet(args.All) {
+			return h.refuseUsage(c, "state clear", started, "--private goes with --all: it ends a private device and all it saved", nextstep.Help("state clear")), nil
+		}
+		return h.endPrivate(ctx, c, started, isSet(args.KeepKeychain))
 	}
 	key := dataKey(string(c.Device))
 	stores, err := h.Saved.Stores(ctx)
@@ -138,8 +150,8 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 		if len(targets) == 0 {
 			// a word that is no app of the registry's and no bundle id is a mistake: "ok, nothing saved" would hide it
 			if bundle == app && !strings.Contains(strings.TrimSuffix(app, ".app"), ".") {
-				return h.refuseApp(c, "state clear", started, &ports.AppError{Class: "not-found",
-					What: fmt.Sprintf("no added app and no saved data called %s on device %s", observe.PyRepr(app), key), Next: "frostline state list"}, nil)
+				return h.refuseApp(c, "state clear", started, refusedApp("not-found",
+					fmt.Sprintf("no added app and no saved data called %s on device %s", observe.PyRepr(app), key), nextstep.Frostline("state", "list")), nil)
 			}
 			res := map[string]any{"ok": true, "cleared": []any{}, "note": fmt.Sprintf("no saved data for %s on device %s", bundle, key)}
 			return h.reply(c, "state clear", started, res, func(m status.Marks) []string { return stateLines(m, res) })
@@ -152,7 +164,8 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 			if running, err := h.inUse(ctx, t.Path); err != nil {
 				return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
 			} else if running {
-				return h.refuseLaunch(c, "state clear", started, cliFail("busy", fmt.Sprintf("%s is running on device %s; end it first (frostline down)", t.Bundle, key), nil)), nil
+				return h.refuseLaunch(c, "state clear", started, cliFail("busy", fmt.Sprintf("%s is running on device %s: its data can be erased once it is down", t.Bundle, key),
+					map[string]any{"next": nextstep.Frostline("status").Hint("end it first if you started it, then run this again")})), nil
 			}
 		}
 		cleared, err := h.Saved.Clear(ctx, ports.StoreRef{Key: t.Key, Bundle: t.Bundle}, isSet(args.KeepKeychain), false)
@@ -189,12 +202,8 @@ func refusalOf(err error) *service.Failure {
 	return nil
 }
 
-func refuse(class, message, next string) *refused {
-	fields := map[string]any{}
-	if next != "" {
-		fields["next"] = next
-	}
-	return &refused{f: cliFail(class, message, fields)}
+func refuse(class, message string, next nextstep.Step) *refused {
+	return &refused{f: cliFail(class, message, map[string]any{"next": next})}
 }
 
 // snapshotName checks the name a snapshot verb names: nil when it may name a snapshot, else the usage refusal.
@@ -202,7 +211,7 @@ func (h *State) snapshotName(c *service.Request, cmd string, started time.Time, 
 	if appdata.ValidSnapshotName(name) {
 		return nil
 	}
-	reply := h.refuseUsage(c, cmd, started, appdata.NameProblem, "frostline state list")
+	reply := h.refuseUsage(c, cmd, started, appdata.NameProblem, nextstep.Frostline("state", "list"))
 	return &reply
 }
 
@@ -225,7 +234,7 @@ func (h *State) rm(ctx context.Context, c *service.Request) (service.Reply, erro
 	started := h.now()
 	args, ok := typedArgs[schema.StateRmArgs](c.Args)
 	if !ok || deref0(args.Name) == "" {
-		return h.refuseUsage(c, "state rm", started, "state rm takes a snapshot name", "frostline state list"), nil
+		return h.refuseUsage(c, "state rm", started, "state rm takes a snapshot name", nextstep.Frostline("state", "list")), nil
 	}
 	name := *args.Name
 	if bad := h.snapshotName(c, "state rm", started, name); bad != nil {
@@ -297,11 +306,11 @@ func (h *State) remove(ctx context.Context, c *service.Request, member, name str
 	if _, found, err := h.Saved.SnapshotBundle(ctx, member, name); err != nil {
 		return nil, err
 	} else if !found {
-		return nil, refuse("not-found", "no snapshot called "+name, "frostline state list")
+		return nil, refuse("not-found", "no snapshot called "+name, nextstep.Frostline("state", "list"))
 	}
 	if err := h.Saved.Remove(ctx, member, name); err != nil {
 		if _, ok := err.(*ports.SavedError); !ok { //nolint:errorlint // the adapter's own value
-			return nil, refuse("internal", fmt.Sprintf("could not remove snapshot %s: %v", name, err), "")
+			return nil, refuse("internal", fmt.Sprintf("could not remove snapshot %s: %v", name, err), nextstep.Step{})
 		}
 		return nil, err
 	}
@@ -319,14 +328,14 @@ func (h *State) save(ctx context.Context, c *service.Request) (service.Reply, er
 	started := h.now()
 	args, ok := typedArgs[schema.StateSaveArgs](c.Args)
 	if !ok || deref0(args.Name) == "" {
-		return h.refuseUsage(c, "state save", started, "state save takes a snapshot name and --app APP", "frostline state save --help"), nil
+		return h.refuseUsage(c, "state save", started, "state save takes a snapshot name and --app APP", nextstep.Help("state save")), nil
 	}
 	name, app := *args.Name, deref0(args.App)
 	if bad := h.snapshotName(c, "state save", started, name); bad != nil {
 		return *bad, nil
 	}
 	if app == "" || pathish(app) {
-		return h.refuseUsage(c, "state save", started, "give an added app name or a valid bundle ID", "frostline app list"), nil
+		return h.refuseUsage(c, "state save", started, "give an added app name or a valid bundle ID", nextstep.Frostline("app", "list")), nil
 	}
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
@@ -336,17 +345,18 @@ func (h *State) save(ctx context.Context, c *service.Request) (service.Reply, er
 	case err != nil:
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	case refusal != nil:
-		return h.done(c, "state save", started, nil, refuse(refusal.Class, refusal.What, refusal.Next))
+		return h.done(c, "state save", started, nil, refuse(refusal.Class, refusal.What, refusal.Step))
 	}
 	key := dataKey(string(c.Device))
 	store := h.Saved.Store(ports.StoreRef{Key: key, Bundle: bundle})
 	if store == "" {
-		return h.done(c, "state save", started, nil, refuse("usage", "give an added app name or a valid bundle ID", ""))
+		return h.done(c, "state save", started, nil, refuse("usage", "give an added app name or a valid bundle ID", nextstep.Step{}))
 	}
 	if busy, berr := h.inUse(ctx, store); berr != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
 	} else if busy {
-		return h.done(c, "state save", started, nil, refuse("busy", "stop the app before saving its data snapshot", "frostline down"))
+		return h.done(c, "state save", started, nil, refuse("busy", "stop the app before saving its data snapshot",
+			nextstep.Frostline("status").Hint("end it first if you started it, then run this again")))
 	}
 	if foreign := foreignSnapshot(ctx, h.Saved, c, name); foreign != nil { // --replace never overwrites another session's
 		return h.done(c, "state save", started, nil, foreign)
@@ -366,7 +376,7 @@ func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply,
 	started := h.now()
 	args, ok := typedArgs[schema.StateRestoreArgs](c.Args)
 	if !ok || deref0(args.Name) == "" {
-		return h.refuseUsage(c, "state restore", started, "state restore takes a snapshot name", "frostline state list"), nil
+		return h.refuseUsage(c, "state restore", started, "state restore takes a snapshot name", nextstep.Frostline("state", "list")), nil
 	}
 	name := *args.Name
 	if bad := h.snapshotName(c, "state restore", started, name); bad != nil {
@@ -383,7 +393,7 @@ func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply,
 		return h.done(c, "state restore", started, nil, err)
 	}
 	if !found {
-		return h.done(c, "state restore", started, nil, refuse("not-found", "no snapshot called "+name, "frostline state list"))
+		return h.done(c, "state restore", started, nil, refuse("not-found", "no snapshot called "+name, nextstep.Frostline("state", "list")))
 	}
 	device := string(c.Device)
 	key := dataKey(device)

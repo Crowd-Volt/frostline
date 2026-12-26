@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"frostline/cli/servebox"
+	"frostline/domain/nextstep"
 	"frostline/render"
 	"net/netip"
 	"os"
@@ -110,8 +111,8 @@ func newEnv(t *testing.T, euid int) (*Env, *fakeArbiter, *bytes.Buffer, *bytes.B
 	env := &Env{Out: &out, Err: &errs, Asker: fake, Euid: euid,
 		Interfaces: func() (map[string][]netip.Addr, error) { return map[string][]netip.Addr{}, nil },
 		Admin:      &servebox.Admin{ListenFile: filepath.Join(t.TempDir(), "absent")},
-		Fail: func(_ render.ClientErrorKind, message, next string, code int) int {
-			_, _ = fmt.Fprintf(&errs, "x %s\n  Next:  %s\n", strings.ToUpper(message[:1])+message[1:], next)
+		Fail: func(_ render.ClientErrorKind, message string, next nextstep.Step, code int) int {
+			_, _ = fmt.Fprintf(&errs, "x %s\n%s\n", strings.ToUpper(message[:1])+message[1:], strings.Join(next.Said("").Lines(), "\n"))
 			return code
 		}}
 	return env, fake, &out, &errs
@@ -283,8 +284,8 @@ func TestTeamTurnsAnArbiterRefusalIntoAnAnswer(t *testing.T) {
 	}{
 		{&arbiter.Refusal{Code: arbiter.CodeNoTeam, Message: "this is a personal box: `sudo frostline team box --slots N --admin NAME` makes it a team box"},
 			"this is a personal box", "team box --slots N --admin NAME", []string{"add", "alice", "--host", "h"}},
-		{&arbiter.Refusal{Code: arbiter.CodeMemberBusy, Message: "alice has 2 devices up"}, "alice has 2 devices up", "team remove alice --force", []string{"remove", "alice"}},
-		{&arbiter.Refusal{Code: arbiter.CodeNotMember, Message: "you are not on the team"}, "you are not on the team", "team add NAME", []string{"ls"}},
+		{&arbiter.Refusal{Code: arbiter.CodeMemberBusy, Message: "alice has 2 devices up"}, "alice has 2 devices up", "  Next:  frostline team ls --devices\n  Hint:  the member's devices are up: ask them to end those", []string{"remove", "alice"}},
+		{&arbiter.Refusal{Code: arbiter.CodeNotMember, Message: "you are not on the team"}, "you are not on the team", "ask an administrator of the box to add you to its team", []string{"ls"}},
 		{fmt.Errorf("wrapped: %w", arbiter.ErrUnreachable), "not reachable", "systemctl status frostline-nsd.socket", []string{"remove", "alice"}},
 	} {
 		env, fake, _, errs := newEnv(t, 0)

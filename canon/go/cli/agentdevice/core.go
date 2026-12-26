@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+
+	"frostline/domain/nextstep"
 )
 
 // Core runs one Frostline verb on the device this launch is bound to, through the caller the front uses for any call (the
@@ -28,7 +31,22 @@ var ErrFatal = errors.New("the box no longer accepts this caller")
 type coreFailure struct {
 	Error   string `json:"error"`
 	Message string `json:"message"`
-	Next    string `json:"next"`
+	nextstep.Said
+}
+
+// hint is the failure's way on in the one line that agent-device's protocol has for it: the command, the other commands, the words for a person.
+func (f *coreFailure) hint() string {
+	var parts []string
+	if f.Next != "" {
+		parts = append(parts, f.Next)
+	}
+	for _, other := range f.Or {
+		parts = append(parts, "or: "+other)
+	}
+	if f.Hint != "" {
+		parts = append(parts, f.Hint)
+	}
+	return strings.Join(parts, "\n")
 }
 
 func failureOf(r Reply) coreFailure {

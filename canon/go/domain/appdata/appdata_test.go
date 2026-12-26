@@ -4,6 +4,7 @@ package appdata
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -74,13 +75,13 @@ func TestSnapshotAndBundleNames(t *testing.T) {
 func TestTheListingIsTheQuotaAndWhatToDoNext(t *testing.T) {
 	t.Parallel()
 	empty := List(nil, DefaultQuota)
-	if empty.Next != "frostline state save NAME --app APP   (after frostline down)" || empty.Count != 0 || empty.Snapshots == nil {
+	if empty.Next != "frostline state save --help" || empty.Count != 0 || empty.Snapshots == nil {
 		t.Errorf("%v", empty)
 	}
 	b := "com.x"
 	rows := []Snapshot{{Name: "a", Bundle: &b, Bytes: 3 << 19}, {Name: "b", Bundle: &b, Bytes: 1 << 20}}
 	got := List(rows, Quota{Count: 4, MiB: 100})
-	if got.Next != "frostline state rm NAME   (frees one)" || got.Bytes != 5<<19 || got.Quota.UsedMiB != 2.5 || got.Quota.MaxCount != 4 {
+	if got.Next != "" || !strings.Contains(got.Hint, "`state rm` with a name") || got.Bytes != 5<<19 || got.Quota.UsedMiB != 2.5 || got.Quota.MaxCount != 4 {
 		t.Errorf("%v", got)
 	}
 	raw, _ := json.Marshal(rows[0])
@@ -93,21 +94,21 @@ func TestASaveNeedsForceToReplaceAndStaysUnderTheQuota(t *testing.T) {
 	t.Parallel()
 	rows := []Snapshot{{Name: "a", Bytes: 6 << 20}, {Name: "b", Bytes: 2 << 20}}
 	q := Quota{Count: 3, MiB: 10}
-	if d := Save(rows, "c", "App", false, q); d.Refusal != nil || d.Replace || d.Left != 2<<20 {
+	if d := Save(rows, "c", false, q); d.Refusal != nil || d.Replace || d.Left != 2<<20 {
 		t.Errorf("new: %+v", d)
 	}
-	if d := Save(rows, "a", "App", false, q); d.Refusal == nil || d.Refusal.Class != "usage" || d.Refusal.Message != "snapshot a already exists" ||
-		d.Refusal.Next != "frostline state save a --app App --replace   (replaces it), or frostline state rm a" {
+	if d := Save(rows, "a", false, q); d.Refusal == nil || d.Refusal.Class != "usage" || d.Refusal.Message != "snapshot a already exists" ||
+		d.Refusal.Step.Said("").Next != "frostline state list" || !strings.Contains(d.Refusal.Step.Said("").Hint, "--replace") {
 		t.Errorf("exists: %+v", d)
 	}
-	if d := Save(rows, "a", "App", true, q); d.Refusal != nil || !d.Replace || d.Left != 8<<20 {
+	if d := Save(rows, "a", true, q); d.Refusal != nil || !d.Replace || d.Left != 8<<20 {
 		t.Errorf("replace: %+v", d)
 	}
-	if d := Save(append(rows, Snapshot{Name: "c"}), "d", "App", false, q); d.Refusal == nil || d.Refusal.Class != "full" ||
+	if d := Save(append(rows, Snapshot{Name: "c"}), "d", false, q); d.Refusal == nil || d.Refusal.Class != "full" ||
 		d.Refusal.Message != "you hold 3 snapshots (8 MiB): the quota is 3 snapshots and 10 MiB of saved data" {
 		t.Errorf("count: %+v", d)
 	}
-	if d := Save([]Snapshot{{Name: "a", Bytes: 10 << 20}}, "b", "App", false, q); d.Refusal == nil || d.Refusal.Class != "full" {
+	if d := Save([]Snapshot{{Name: "a", Bytes: 10 << 20}}, "b", false, q); d.Refusal == nil || d.Refusal.Class != "full" {
 		t.Errorf("bytes: %+v", d)
 	}
 }

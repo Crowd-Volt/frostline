@@ -39,7 +39,7 @@ var earlyRoutes = map[string]string{
 	"app.legacy": "a bare `frostline`, -h, --help or --help-all that frontdocs.Help left: runs the kit launcher (`up`, then " +
 		"`enter`) and the Python front with the raw words and the caller's environment, so its markers go with it. No origin rule " +
 		"in the Go front: a pre-existing gap, not tracked yet (the launcher's `up` runs for any caller)",
-	"refusal.Command": "removed and renamed names and the older client's call: prints the refusal (renamed.Write, writeCommandError)",
+	"refusal.Command": "removed and renamed names and the older client's call: prints the refusal (renamed.Write, app.refuse)",
 	"renamed.Write":   "refusal.Command's row",
 }
 
@@ -69,13 +69,18 @@ var earlyHelpers = map[string]string{
 	"sessionDevice":                   "the device of the caller's FROSTLINE_SESSION record",
 	"exposesAppURL":                   "the `up` URL refusal",
 	"app.contextsAllowed":             "the uid check",
+	"app.namingContext":               "the streams, with the context's name in the commands of what goes out",
 	"configuredKit":                   "the kit path from the executable",
 	"schema.Commands":                 "the embedded catalog",
 	"shippedRows":                     "the kit's extension list, for help",
 	"local.InstalledKit":              "a conversion",
+	"string":                          "a conversion",
+	"nextstep.Frostline":              "words of a refusal",
+	"nextstep.Help":                   "words of a refusal",
+	"nextstep.Words":                  "words of a refusal",
 	"app.self":                        "the front's own path",
 	"fmt.Fprintln":                    "prints a refusal",
-	"writeCommandError":               "prints a refusal",
+	"app.refuse":                      "prints a refusal",
 	"writeFailure":                    "prints a failure",
 	"app.answered":                    "prints frontdocs.HelpTeam's result",
 }
@@ -87,8 +92,8 @@ var earlyWords = []string{"argv", "raw", "tokens", "command", "key", "os.Args"}
 var earlyArgvTakers = []string{
 	"session.Command", "app.forwardDaemon", "app.unitCommand", "coderun.Hidden", "each.Front", "argparse.AnswerVersion", "app.legacy",
 	"argparse.TakeSolo", "takeContext", "callerio.TakeDevice", "callerTokens", "frontdocs.JSONAsked", "opts.AskedJSON", "callerio.SoloServedByFront",
-	"writeCommandError", "deviceProblem", "frontdocs.HelpRefusal", "slices.Equal", "app.routeContextInfo", "app.routeContexts",
-	"app.routeUpdate", "team.StrangerHelp", "frontdocs.Help", "refusal.Command", "renamed.Write", "exposesAppURL", "strings.Cut",
+	"app.refuse", "deviceProblem", "frontdocs.HelpRefusal", "slices.Equal", "app.routeContextInfo", "app.routeContexts",
+	"app.routeUpdate", "team.StrangerHelp", "frontdocs.Help", "refusal.Command", "renamed.Write", "exposesAppURL", "strings.Cut", "nextstep.Help",
 }
 
 // dispatchers are the functions the early routes hand argv to, by file, and the handlers each may hand argv or a part of it to.
@@ -116,6 +121,7 @@ var dispatcherCalls = map[string]string{
 	"cmd/frostline/main.go os.Exit":                                "exits with frontend.run's status",
 	"cmd/frostline/main.go app.run":                                "frontend.run, with os.Args[1:]",
 	"cmd/frostline/main.go context.Background":                     "frontend.run's context",
+	"cmd/frostline/main.go remote.EndSteps":                        "writes the last line that a stream held back, after frontend.run",
 	"cmd/frostline/mcpbroker_linux.go app.serveHome":               "the member's serve dirs, for `_serve-identity`",
 	"cmd/frostline/mcpbroker_linux.go configuredKit":               "the kit path from the executable",
 	"cmd/frostline/mcpbroker_linux.go callOrigin":                  "the caller's origin, for `_team-enroll`",
@@ -172,8 +178,8 @@ var refusingRoutes = map[string]struct {
 	file   string
 	before []string
 }{
-	"routeContexts": {"cmd/frostline/remote.go", []string{"len", "helpRequested", "writeCommandError", "app.contextsAllowed", "fail", "connectVerb"}},
-	"routeUpdate":   {"cmd/frostline/update.go", []string{"len", "writeCommandError"}},
+	"routeContexts": {"cmd/frostline/remote.go", []string{"len", "helpRequested", "app.refuse", "app.contextsAllowed", "fail", "connectVerb", "nextstep.Help"}},
+	"routeUpdate":   {"cmd/frostline/update.go", []string{"len", "app.refuse"}},
 }
 
 // caseCalls are the calls a switch case condition may make in the early span and the dispatchers.

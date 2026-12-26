@@ -9,13 +9,15 @@ import (
 
 	"frostline/adapters/extension"
 	"frostline/api/wire"
+	"frostline/cli/callerio"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
 func runExtension(call *extensionCall) (int, bool) {
 	name := call.argv[0]
 	refuse := func(kind render.ClientErrorKind, message string, code int) (int, bool) {
-		return writeCommandError(call.stdout, call.stderr, name, call.json, kind, message, "frostline help", code), true
+		return writeCommandError(call.stdout, call.stderr, name, call.json, kind, message, nextstep.Frostline("help").Said(string(call.device)), code), true
 	}
 	if !namedDevice(name, 40) {
 		return 0, false
@@ -94,12 +96,12 @@ func extensionCallerAllowed(uid, effectiveUID int, lookup func(string) (string, 
 }
 
 func extensionEnv(wrapper string, device wire.DeviceID, jsonMode bool) []string {
-	session := os.Getenv("FROSTLINE_SESSION")
+	session, key := os.Getenv("FROSTLINE_SESSION"), callerio.KeyEnviron(os.Getenv)
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(name, "FROSTLINE_")
 	})
-	env = append(env, "FROSTLINE_BIN="+wrapper, "FROSTLINE_EXTENSION_CHILD=1")
+	env = append(append(env, key...), "FROSTLINE_BIN="+wrapper, "FROSTLINE_EXTENSION_CHILD=1")
 	if device != "" {
 		env = append(env, "FROSTLINE_DEVICE="+string(device))
 	}

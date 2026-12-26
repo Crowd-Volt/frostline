@@ -4,6 +4,7 @@ JSON; error "busy" and exit code 4 are unchanged. Before: "a solo launch holds L
 Run: python3 -m unittest canon/stack/tools/tests/test_busy_messages.py"""
 import fcntl
 import io
+import json
 import os
 import subprocess
 import sys
@@ -24,6 +25,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-busy-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import frostline_exec as FX  # noqa: E402
 import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
@@ -80,7 +82,8 @@ class SoloHoldsTheBox(_Box):
         self.assertIn('is using the whole box; devices can start once it ends', f.message)
         self.assertIn('run `frostline down`', f.message)
         self.assertNotIn('LAUNCH.lock', f.message)
-        self.assertEqual(f.extra['next'], 'frostline down')
+        self.assertEqual(f.extra['next'], 'frostline status')   # whose session it is, is not known here: nothing ends it
+        self.assertIn('end it if you started it', f.extra['hint'])
         self.assertIsNone(f.extra['holders'][0]['device'])
 
     def test_no_live_session_yet(self):
@@ -94,6 +97,7 @@ class SoloRefusedWhileOthersRun(_Box):
         self.session('d1')
         self.session('d2', app='Maps.app')
         self.session('bgcache', app='bg.app')   # the background build is never listed
+        self.session('bgls', app='bgquiet.app')   # nor a quiet start of the kit's own
         f = self.refusal(F.busy_another_launch, 'mldr', '4242')
         self.assertIn('2 device sessions are running on this box: on d1 Settings', f.message)
         self.assertIn('on d2 Maps', f.message)
@@ -104,6 +108,12 @@ class SoloRefusedWhileOthersRun(_Box):
         self.assertEqual(f.extra['next'], 'frostline --device auto up Settings --minutes 23')
         self.assertEqual([h['device'] for h in f.extra['holders']], ['d1', 'd2'])
         self.assertNotIn('pid', f.message)
+
+    def test_the_kits_own_quiet_start_refuses_nobody(self) -> None:
+        """12-23: setup starts a second iOS once on `bgls`; a plain `up` beside it waited 21 s, and past 30 s it was refused"""
+        self.session('bgls')
+        F.busy_if_devices(evict=True)
+        F.busy_if_devices()
 
     def test_leftover_process_of_an_ended_session(self):
         s = self.session('d3', alive=False, state='failed')
@@ -145,6 +155,88 @@ class SoloRefusedWhileOthersRun(_Box):
         finally:
             p.kill()
             p.wait()
+
+
+class APrivateDevice(_Box):
+    """a phone started with `up --private` is counted like any other and says until when it runs; no message or record of another
+    device names it or its app"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        words = self.root / 'private' / 'devices'
+        words.mkdir(parents=True)
+        (words / 'hush-1.json').write_text('{}')   # the word itself is the core's (canon/go/private)
+        self.patch = mock.patch.object(F, 'R', self.root)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def silent(self, said: object) -> str:
+        text = json.dumps(said, default=str)
+        self.assertNotIn('hush', text)
+        self.assertNotIn('Whisper', text)
+        return text
+
+    def test_a_refusal_counts_it_and_does_not_name_it(self) -> None:
+        self.session('hush-1', app='Whisper.app')
+        self.session('d2', app='Maps.app')
+        f = self.refusal(F.busy_if_devices)
+        self.silent([f.message, f.extra])
+        self.assertIn('2 device sessions are running on this box', f.message)
+        self.assertIn('on a private device an app (started', f.message)
+        self.assertIn('run `frostline device list --private`', f.message)
+        self.assertIn('on d2 Maps', f.message)
+
+    def test_a_full_box_does_not_name_it(self) -> None:
+        self.session('hush-1', app='Whisper.app')
+        rows = [('hush-1', dict(F.stored_sessions()['hush-1'], device='hush-1'))]
+        with mock.patch.object(F, 'DEVICE', 'd2'), mock.patch.object(F, '_sessions_reserving', lambda: rows), \
+                mock.patch.object(F, 'device_budget', lambda *_a: {'max_devices': 1, 'device_ram_gb': 1.0, 'ram_needed_gb': 2.0}), \
+                mock.patch.object(F, '_capacity_why', lambda *_a, **_k: 'no memory'), self.assertRaises(F.Fail) as c:
+            F.capacity_check()
+        f = c.exception
+        self.silent([f.message, f.extra])
+        self.assertEqual((f.kind, len(f.extra['holders']), f.extra['next']), ('full', 1, 'frostline device list --private'))
+
+    def test_a_stray_process_of_it_does_not_name_it(self) -> None:
+        s = self.session('hush-1', app='Whisper.app', alive=False, state='failed')
+        with mock.patch.object(F, '_proc_launch', lambda _pid: ('hush-1', s)):
+            f = self.refusal(F.busy_another_launch, 'mldr', str(os.getpid()))
+        self.silent([f.message, f.extra])
+        self.assertIn('(a private device whose name is not said, its mldr process is pid', f.message)
+
+    def test_the_cpus_another_start_moves_do_not_name_it(self) -> None:
+        def rows(mode: str) -> list:
+            return [('hush-1', {'device': 'hush-1', 'cpus': [0, 1, 2, 3], 'cpu_budget': {'mode': mode}, 't_up': 1.0})]
+        for want, mode in (('2', 'auto'), ('2', 'share'), ('auto', 'auto')):
+            with mock.patch.object(F, 'DEVICE', 'd2'), mock.patch.object(F, 'host_cpus', lambda: [0, 1, 2, 3]), \
+                    mock.patch.object(F, '_sessions_reserving', lambda mode=mode: rows(mode)), \
+                    mock.patch.object(F, 'repin_device', lambda *_a: {'cpus': '0-1'}):
+                _, budget = F.allocate_cpus(want, None)
+            self.assertIn(F.PRIVATE_DEVICE, self.silent(budget), (want, mode))
+
+    def test_no_command_is_handed_it_by_itself(self) -> None:
+        """a command that names no device was let through to no private one: neither `up --device auto` nor a tool without --device gets one"""
+        words = self.root / 'private' / 'devices'
+        self.assertIn('d1', F._auto_names())
+        (words / 'd1.json').write_text('{}')
+        self.assertEqual(F._auto_names()[0], 'd2')
+        tools = [(name, {'exec_host': {'idle_s': 600}, 'state': 'ready', 'device': name}) for name in ('hush-1', 'd2')]
+        with mock.patch.object(F, 'live_sessions', lambda: tools):
+            self.assertEqual(FX.tool_device(F), 'd2')
+            tools.pop()
+            self.assertIsNone(FX.tool_device(F))
+
+    def test_a_name_nobody_can_look_up_counts_as_private(self) -> None:
+        words = self.root / 'private' / 'devices'
+        words.rename(words.with_name('away'))
+        words.write_text('')   # no folder: every look fails, for root too
+        self.assertEqual(F._auto_names(), [])
+        self.assertEqual(F._said('d2'), F.PRIVATE_DEVICE)
+
+    def test_its_own_command_names_it(self) -> None:
+        with mock.patch.object(F, 'DEVICE', 'hush-1'):
+            self.assertEqual(F._said('hush-1'), 'hush-1')
+        self.assertEqual([F._said(d) for d in (None, 'd2', 'hush-1')], [None, 'd2', F.PRIVATE_DEVICE])
 
 
 class BackgroundBuildStarting(_Box):
@@ -203,7 +295,8 @@ class Rendering(_Box):
         ui = mock.Mock(mark=lambda k: 'x', c=lambda code, t: t)
         lines = H.failure(ui, 'up', f.kind, f.message, f.extra)
         self.assertTrue(lines[0].startswith('x A solo session'))
-        self.assertTrue(any('frostline down' in l for l in lines[1:]))
+        self.assertTrue(any(line.startswith('  Next:  frostline ') for line in lines[1:]), lines)
+        self.assertTrue(any(line.startswith('  Hint:  ') and 'end it if you started it' in line for line in lines[1:]), lines)
         self.assertNotIn('One app runs at a time', '\n'.join(lines))
 
     def test_old_wordings_gone(self):
@@ -324,6 +417,9 @@ class ADeviceBesideASoloSession(_Box):
                 f = self.refusal(share_the_box, Host(vars(F)), self.fd)
             self.assertIn('Frostline is updating', f.message)
             self.assertNotIn('down', f.message + str(f.extra))
+            self.assertEqual(f.extra['next'], 'frostline up Settings --minutes 23')   # the same line, which helps when that start is over
+            with mock.patch.object(F, 'TYPED_UP', ['up', 'My App']):   # an up from the core, whose argv is `_runtime up`
+                self.assertEqual(self.refusal(F.busy_solo_holds_box).extra['next'], "frostline up 'My App'")
 
     def test_a_persons_session_that_only_starts_like_it_is_refused_at_once(self) -> None:
         self.session(id='prewarm-mine')

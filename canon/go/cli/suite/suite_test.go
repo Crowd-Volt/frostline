@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"frostline/cli/suite"
+	"frostline/domain/nextstep"
 )
 
 func put(t *testing.T, path, body string) {
@@ -479,7 +480,7 @@ func TestSIGTERMStopsTheFlowsAndTakesTheDevicesDown(t *testing.T) {
 	}
 	var stdout, stderr strings.Builder
 	code, handled := suite.Route(t.Context(), []string{"test", "flow", dir, "--app", "X", "--devices", "2", "--output", filepath.Join(t.TempDir(), "o")},
-		suite.Front{Stdout: &stdout, Stderr: &stderr, Call: noLoad(call), Refuse: func(_, m, _ string, c int) int { t.Error(m); return c },
+		suite.Front{Stdout: &stdout, Stderr: &stderr, Call: noLoad(call), Refuse: func(_, m string, _ nextstep.Step, c int) int { t.Error(m); return c },
 			Failure: func(err error) int { t.Error(err); return 1 }})
 	slices.Sort(downs)
 	if !handled || code != 130 || !slices.Equal(downs, []string{"suite-1", "suite-2"}) {

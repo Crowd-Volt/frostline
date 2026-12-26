@@ -13,11 +13,13 @@ type appProc struct {
 	end          string // "abort", "crash", "signal", "exit"; empty while no end is seen
 	signal       string
 	reason       string
+	words        string // the last fatal line it wrote, at wordsLine of endFile's log: a crash right after it is explained by it
 	file         string
 	endFile      string
 	pid          int64
 	line         int
 	endLine      int
+	wordsLine    int
 	reasonLocked bool
 	launched     bool
 	relaunched   bool // the app was launched again after this process's SIGKILL
@@ -152,12 +154,25 @@ func (e *evidence) appLaunched(st *scanState, pid int64, file string, line int) 
 	e.appProcess(pid, file, line).launched = true
 }
 
+// crashWords is how many lines before a crash can hold the app's words about it (frostline_runs.CRASH_WORDS): an app that goes on
+// after such a line, a JS exception it caught, says nothing about a crash long after it.
+const crashWords = 20
+
+// wordsBefore says the process wrote its last fatal line right before the crash that nf's lines tell of: Swift's own errors (a
+// force-unwrapped nil, a fatalError) end in a trap, not in abort(), and only this line says which one it was.
+func (p *appProc) wordsBefore(nf *nativeFault) bool {
+	return p.words != "" && p.wordsLine < nf.line && nf.line-p.wordsLine <= crashWords
+}
+
 // appReason keeps the first fatal line of the app's log as the reason of the process it belongs to: the one launched last in the
 // same log, or else the next one that aborts there.
-func (e *evidence) appReason(st *scanState, reason string) {
+func (e *evidence) appReason(st *scanState, reason string, line int) {
 	if st.curApp != 0 {
-		if p := e.procByPID[st.curApp]; p != nil && !p.reasonLocked && p.reason == "" {
-			p.reason = reason
+		if p := e.procByPID[st.curApp]; p != nil {
+			p.words, p.wordsLine = reason, line
+			if !p.reasonLocked && p.reason == "" {
+				p.reason = reason
+			}
 		}
 		return
 	}

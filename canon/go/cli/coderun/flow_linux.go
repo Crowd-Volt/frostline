@@ -20,6 +20,7 @@ import (
 	"frostline/codemode/run"
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
+	"frostline/domain/nextstep"
 )
 
 // flowCheck is a Maestro flow check to run: its text, the file name it came from, and the run's limits.
@@ -35,8 +36,8 @@ type flowCheck struct {
 // flow runs a Maestro flow check (a .yaml file, or `--lang flow` text from MCP execute or the laptop client): the text is written
 // as the caller into a fresh folder of theirs and run by `frostline test flow` as one call, with the run's deadline. The result
 // keeps the run envelope (cmd run, kind flow, source) and names the caller's file, never the copy (flow_text_as_caller).
-func (r *Runner) flow(ctx context.Context, c *Call, exec *run.Exec, check *flowCheck, fail func(kind, message, next string) int) int {
-	const help = "frostline help run"
+func (r *Runner) flow(ctx context.Context, c *Call, exec *run.Exec, check *flowCheck, fail func(kind, message string, next nextstep.Step) int) int {
+	help := nextstep.Help("run")
 	name := "check.yaml"
 	if check.source != nil && (strings.HasSuffix(*check.source, ".yaml") || strings.HasSuffix(*check.source, ".yml")) {
 		name = *check.source
@@ -53,8 +54,8 @@ func (r *Runner) flow(ctx context.Context, c *Call, exec *run.Exec, check *flowC
 		if err := runpolicy.AuthorizeCodeCall(check.token, check.device, []string{"test", "flow", name}); err != nil {
 			next := help
 			var refused *runpolicy.Refused
-			if errors.As(err, &refused) && refused.Next != "" {
-				next = refused.Next
+			if errors.As(err, &refused) && !refused.Step.IsZero() {
+				next = refused.Step
 			}
 			return fail("scope", refusalText(err), next)
 		}

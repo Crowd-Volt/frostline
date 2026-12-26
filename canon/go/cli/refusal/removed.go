@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
 	"frostline/codemode"
+	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -17,11 +18,11 @@ import (
 // Renamed is the answer to an old name (removed_verbs.json): what it is now, the caller's own command rewritten, and the old
 // flags that have no successor. Use is "" for a name with no successor.
 type Renamed struct {
-	Old     string   `json:"old"`
-	Use     string   `json:"use,omitempty"`
-	Message string   `json:"message"`
-	Next    string   `json:"next"`
-	Dropped []string `json:"dropped,omitempty"`
+	Old     string
+	Use     string
+	Message string
+	Next    nextstep.Step
+	Dropped []string
 }
 
 type removedRow struct {
@@ -192,7 +193,7 @@ func rename(key string, row removedRow, verb string, args, tail []string) *Renam
 		if strings.Contains(key, " -") {
 			old = key // a removed flag of a verb that stays: name the flag, not the verb
 		}
-		answer.Next = "frostline help"
+		answer.Next = nextstep.Frostline("help")
 		rest, removedNote := strings.CutPrefix(row.Note, "removed: ")
 		switch {
 		case row.Note == "":
@@ -211,18 +212,21 @@ func rename(key string, row removedRow, verb string, args, tail []string) *Renam
 		answer.Message += ". " + row.Note
 	}
 	if row.Rewrite == nil {
-		answer.Next = "frostline " + use + " --help"
+		answer.Next = nextstep.Help(use)
 		return answer
 	}
 	words, dropped := rewrite(row.Rewrite, args)
 	words = append(words, tail...)
 	answer.Dropped = dropped
 	if len(dropped) > 0 {
-		answer.Next = "frostline " + use + " --help"
+		answer.Next = nextstep.Help(use)
 		return answer
 	}
-	secret := slices.ContainsFunc(args, func(t string) bool { return slices.Contains(secretFlags, t) })
-	answer.Next = "frostline " + use + shellWords(words, row.Rewrite, secret)
+	if slices.ContainsFunc(args, func(t string) bool { return slices.Contains(secretFlags, t) }) {
+		answer.Next = nextstep.Help(use).Hint("the call is now: " + use + withoutSecrets(words, row.Rewrite) + ", with your secret in the place of \u2026")
+		return answer
+	}
+	answer.Next = nextstep.Frostline(append(strings.Fields(use), words...)...)
 	return answer
 }
 
@@ -293,20 +297,17 @@ func appendFlag(out []string, flag, value string, has bool) []string {
 	return append(out, flag)
 }
 
-// shellWords quotes the words for a shell; with secret, every positional value prints as an ellipsis.
-func shellWords(words []string, rw *rewriting, secret bool) string {
+// withoutSecrets is the words as a shell reads them, with an ellipsis for every positional value: one of them is the secret.
+func withoutSecrets(words []string, rw *rewriting) string {
 	var b strings.Builder
 	afterValued := false
 	for _, word := range words {
 		b.WriteByte(' ')
 		isFlag := strings.HasPrefix(word, "-") && word != "-"
-		switch {
-		case secret && !isFlag && !afterValued && !slices.Contains(rw.Add, word):
+		if !isFlag && !afterValued && !slices.Contains(rw.Add, word) {
 			b.WriteString("…")
-		case word == "" || strings.ContainsAny(word, " \t\"'\\$`*?;&|<>(){}[]#~!"):
-			b.WriteString(strconv.Quote(word))
-		default:
-			b.WriteString(word)
+		} else {
+			b.WriteString(observe.ShellQuote(word))
 		}
 		afterValued = isFlag
 	}
@@ -333,13 +334,18 @@ func CodeModeRename(path string) (string, bool) {
 }
 
 // Write answers an old name (removed_verbs.json) with exit 2 before anything runs: the new path, the caller's command
-// rewritten, the Code Mode form and its signature when the path is on the agent surface, and the old flags with no successor.
-func (renamed *Renamed) Write(stdout, stderr io.Writer, verb string, asJSON bool) int {
+// rewritten for the device of the call, the Code Mode form and its signature when the path is on the agent surface, and the old flags with no
+// successor.
+func (renamed *Renamed) Write(stdout, stderr io.Writer, verb, device string, asJSON bool) int {
 	code := "renamed"
 	if renamed.Use == "" {
 		code = "removed"
 	}
-	_, _ = fmt.Fprintf(stderr, "frostline: %s. Run: %s\n", renamed.Message, renamed.Next)
+	said := renamed.Next.Said(device)
+	_, _ = fmt.Fprintf(stderr, "frostline: %s. Run: %s\n", renamed.Message, said.Next)
+	if said.Hint != "" {
+		_, _ = fmt.Fprintf(stderr, "  Hint:  %s\n", said.Hint)
+	}
 	for _, line := range renamed.Dropped {
 		_, _ = fmt.Fprintf(stderr, "  %s\n", line)
 	}
@@ -352,13 +358,14 @@ func (renamed *Renamed) Write(stdout, stderr io.Writer, verb string, asJSON bool
 		Code      string   `json:"code"`
 		Message   string   `json:"message"`
 		Next      string   `json:"next"`
+		Hint      string   `json:"hint,omitempty"`
 		Use       string   `json:"use,omitempty"`
 		CodeMode  string   `json:"code_mode,omitempty"`
 		Signature string   `json:"signature,omitempty"`
 		Dropped   []string `json:"dropped,omitempty"`
 		Exit      int      `json:"exit"`
 		OK        bool     `json:"ok"`
-	}{Command: verb, Error: string(render.ClientRemoved), Code: code, Message: renamed.Message, Next: renamed.Next, Use: renamed.Use,
+	}{Command: verb, Error: string(render.ClientRemoved), Code: code, Message: renamed.Message, Next: said.Next, Hint: said.Hint, Use: renamed.Use,
 		Dropped: renamed.Dropped, Exit: 2}
 	if renamed.Use != "" {
 		if surface, err := codemode.Load(nil); err == nil {

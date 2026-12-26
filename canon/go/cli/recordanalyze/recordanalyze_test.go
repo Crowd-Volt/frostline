@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -15,7 +16,7 @@ import (
 func call(t *testing.T, words ...string) (code int, reply map[string]any, refused string) {
 	t.Helper()
 	var out bytes.Buffer
-	refuse := func(kind render.ClientErrorKind, message, _ string, c int) int {
+	refuse := func(kind render.ClientErrorKind, message string, _ nextstep.Step, c int) int {
 		refused = string(kind) + ": " + message
 		return c
 	}

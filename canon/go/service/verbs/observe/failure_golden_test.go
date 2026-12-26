@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/service"
 	"frostline/service/authz"
@@ -42,7 +43,7 @@ func TestEveryObserveRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		run("kind/"+kind, func() *service.Failure { return fail(kind, "That did not work.") })
 	}
 	run("fields", func() *service.Failure {
-		return fail("not-found", "no label LOGIN").With("why", encode("x")).With("count", encode(3)).With("labels", encode([]string{"a", "b"})).With("next", encode("frostline look"))
+		return fail("not-found", "no label LOGIN").With("why", encode("x")).With("count", encode(3)).With("labels", encode([]string{"a", "b"})).WithStep(nextstep.Frostline("look"))
 	})
 	run("after", func() *service.Failure {
 		f := fail("expectation", "the screen did not show LOGIN")
@@ -58,6 +59,7 @@ func TestEveryObserveRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		{errString("boom"), "read/plain"},
 		{&ports.ReadError{Kind: ports.ReadNoSocket}, "read/no-socket"},
 		{&ports.ReadError{Kind: ports.ReadRelaunching}, "read/relaunch"},
+		{&ports.ReadError{Kind: ports.ReadRelaunchLeft}, "read/relaunch-left"},
 		{&ports.ReadError{Kind: ports.ReadNoSession}, "read/no-session"},
 		{&ports.ReadError{Kind: ports.ReadStale}, "read/stale"},
 		{&ports.ReadError{Kind: ports.ReadTimedOut}, "read/timed-out"},

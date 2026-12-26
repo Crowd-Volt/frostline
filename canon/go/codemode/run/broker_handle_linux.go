@@ -423,8 +423,8 @@ func (b *Broker) refused(s *step, err error) map[string]any {
 			safe = refusal.Message
 		}
 		var extra map[string]any
-		if refusal.Next != "" && code == "scope" {
-			extra = map[string]any{"next": refusal.Next}
+		if !refusal.Step.IsZero() && code == "scope" {
+			extra = way(map[string]any{}, refusal.Step)
 		}
 		return b.reject(s.c, s.op, s.seq, s.t0, safe, code, boolp(false), false, extra)
 	case errors.As(err, &verbArgs):
