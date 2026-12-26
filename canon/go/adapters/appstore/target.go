@@ -6,6 +6,7 @@ package appstore
 // is x86sim's (https://github.com/x86sim/x86sim/commit/881103dd, GPL-3.0-or-later); this is a reimplementation.
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -250,10 +251,10 @@ func (s Store) checkTarget(app string, info *lifecycle.AppInfo, key, start strin
 }
 
 // CheckRuns is checkTarget for an app that is filed already: one that `up --runtime` brought in may need that runtime.
-func (s Store) CheckRuns(rel, runtime string) *ports.AppError {
+func (s Store) CheckRuns(rel, runtime, start string) *ports.AppError {
 	path := filepath.Join(s.apps(), rel+".app")
 	info, _ := checkBuild(path) //nolint:errcheck // a build that cannot be read is nil here, which refuses nothing: the launch says what is wrong with it
-	return s.checkTarget(path, info, runtime, "frostline up "+lifecycle.ShellQuote(rel))
+	return s.checkTarget(path, info, runtime, cmp.Or(start, "frostline up "+lifecycle.ShellQuote(rel)))
 }
 
 // CopyRuns is CheckRuns for the copy that a launch made of its app (its folder, and the path the app was filed at): under the name

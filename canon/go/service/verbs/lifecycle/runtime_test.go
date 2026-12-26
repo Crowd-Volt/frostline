@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
+	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/ports"
 	"frostline/ports/fake"
@@ -157,7 +159,7 @@ func TestAnAppOfALaterIOSRunsOnlyThere(t *testing.T) {
 		if (boot.spec != nil) != tc.boot {
 			t.Fatalf("%s: booted %v: %s", tc.args, boot.spec != nil, out.String())
 		}
-		for _, said := range []string{" needs " + later, "it is too new", "a lower target"} {
+		for _, said := range []string{" needs " + later, "it is too new", " --runtime " + later} {
 			if !tc.boot && !strings.Contains(out.String(), said) {
 				t.Fatalf("%s: no %q in %s", tc.args, said, out.String())
 			}
@@ -190,7 +192,7 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 			if (failed != nil) != tc.refused || (filed == nil) != tc.refused {
 				t.Fatalf("%+v %+v", filed, failed)
 			}
-			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "a lower target") {
+			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "frostline up Probe --runtime "+later) {
 				t.Fatalf("%+v", failed)
 			}
 			if let != (tc.filed && tc.refused) {
@@ -239,6 +241,57 @@ func TestAnOwnBuildIsNotMeasuredByWhatHasItsName(t *testing.T) {
 	if _, err := up.Handle(startingOwn(t.Context(), &mine), requiresUp(t, `{"target":"Runner"}`, &out)); err != nil || boot.spec == nil ||
 		boot.spec.AppCopy != mine.Copy {
 		t.Fatalf("%v, booted %+v: %s", err, boot.spec, out.String())
+	}
+}
+
+// A device that is up is not given an app that needs a later iOS than it runs: the app on it goes on, and the refusal says how the other one
+// is started. What nobody can measure by its name is left to the launch.
+func TestARelaunchRefusesABuildForALaterIOS(t *testing.T) {
+	const other = "Runner needs " + later + "."
+	for name, tc := range map[string]struct {
+		args, device, variant, next string
+	}{
+		"on the default iOS":    {args: `{"app":"Runner"}`, device: "mia-1", next: "frostline --device mia-1 down, then frostline --device mia-1 up Runner --runtime " + later},
+		"as a bundle's name":    {args: `{"app":"Runner.app"}`, variant: "+device", next: "frostline down, then frostline up Runner --runtime " + later},
+		"on the iOS it needs":   {args: `{"app":"Runner"}`, variant: "+device+runtime." + later},
+		"the app that runs":     {args: `{}`},
+		"another app":           {args: `{"app":"Probe"}`},
+		"a name nobody filed":   {args: `{"app":"run"}`},
+		"the path of an app":    {args: `{"app":"/state/apps/Runner.app"}`},
+		"one of iOS's own":      {args: `{"app":"settings"}`},
+		"up to the same iOS":    {args: `{"app":"Runner"}`, variant: "+runtime." + later, device: "mia-1"},
+		"out of the registry":   {args: `{"app":"../Runner"}`},
+		"without a name at all": {args: `{"app":""}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"Runner": {}, "Probe": {}}, needs: map[string]string{"Runner": later, "settings": later}}
+			given := 0
+			runtime := &fake.Runtime{RelaunchFn: func(ports.RunAs, *ports.RelaunchSpec) (ports.Report, error) {
+				given++
+				return fake.ReportOf(`{"ok":true,"session":"s1","device":"d1","state":"ready"}`), nil
+			}}
+			h := &Relaunch{Runtime: runtime, Add: (&addHarness{store: store}).handler(), Down: &Down{Sessions: appRecord{doc: `{"id":"s1","variant":"lean` + tc.variant + `"}`}}}
+			c := &service.Request{Output: wire.OutputJSON, Stdout: io.Discard, Stderr: io.Discard, Args: folderArgs(t, "relaunch", tc.args), Device: wire.DeviceID(tc.device)}
+			reply, err := h.Handle(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.next == "" {
+				if reply.Err != nil || given != 1 {
+					t.Fatalf("%+v, given %d times", reply.Err, given)
+				}
+				return
+			}
+			if reply.Err == nil || given != 0 {
+				t.Fatalf("%+v, given %d times", reply.Err, given)
+			}
+			if f := service.FailureOf("relaunch", reply.Err); f.Message != other || f.Next != tc.next || f.Class != service.ClassUsage {
+				t.Fatalf("%+v", f)
+			}
+		})
+	}
+	if f := (*Add)(nil).runsThere("Runner", "", "frostline up "); f != nil {
+		t.Fatalf("without a registry: %+v", f)
 	}
 }
 

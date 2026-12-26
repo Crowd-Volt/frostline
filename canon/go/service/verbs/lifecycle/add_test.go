@@ -62,11 +62,12 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
-func (s *fakeStore) CheckRuns(rel, runtime string) *ports.AppError {
-	if needs := s.needs[rel]; needs != "" && needs != runtime {
-		return &ports.AppError{Class: "usage", What: rel + " needs " + needs, Why: "it is too new", Next: "a lower target"}
+func (s *fakeStore) CheckRuns(rel, runtime, start string) *ports.AppError {
+	needs := s.needs[rel]
+	if needs == "" || needs == runtime {
+		return nil
 	}
-	return nil
+	return &ports.AppError{Class: "usage", What: rel + " needs " + needs + ".", Why: "it is too new", Next: cmp.Or(start, "frostline up "+rel) + " --runtime " + needs}
 }
 func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
 	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt

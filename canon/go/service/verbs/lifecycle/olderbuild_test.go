@@ -39,6 +39,7 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		build          string // the answer's or refusal's field, `differ` when want is given, `same`, or none
 		ownPath        string // where the app came from, the registry for ""
 		listed         string // the registry's apps, name=display, "Runner=My Runner" for ""
+		needs          string // the iOS that the filed build needs
 		replaced       int    // so often another build is filed while the signature is read
 		byFolder       bool   // the call gave a folder, which was filed at the app's path
 		script         bool   // a script's call: it is answered `already`
@@ -59,6 +60,8 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		"replaced while it is read":  {replaced: 2, want: again},
 		"replaced again and again":   {replaced: 3},
 		"with --dev":                 {variant: "instantnav+device", want: runs + "frostline --device mia-1 relaunch --app Runner"},
+		"--dev, for a later iOS":     {variant: "device", needs: later, want: again + " --runtime " + later},
+		"--dev, for its own iOS":     {variant: "device+runtime." + later, needs: later, want: runs + "frostline --device mia-1 relaunch --app Runner"},
 		"without --device":           {device: soloKey, want: strings.NewReplacer("mia-1 runs", "the device runs", "--device mia-1 ", "").Replace(again)},
 		"a script":                   {script: true, want: runs + "d.down(), then this up again"},
 		"a script on a --dev device": {script: true, variant: "device", want: runs + "d.down(), then this up again"},
@@ -80,7 +83,7 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 				return value
 			}
 			store := filedAs(or(tc.filed, mine.Bundle), 200)
-			store.sig, store.replaced = or(tc.sig, sigNow), tc.replaced
+			store.sig, store.replaced, store.needs = or(tc.sig, sigNow), tc.replaced, map[string]string{"Runner": tc.needs}
 			w, h := buildWorld(t, store)
 			var apps []domain.App
 			for row := range strings.SplitSeq(or(tc.listed, "Runner=My Runner"), ",") {

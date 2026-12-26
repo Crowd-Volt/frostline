@@ -20,8 +20,10 @@ type builds struct {
 
 // twoBuilds is a device that is up, beside the build of its app that is filed now.
 type twoBuilds struct {
-	now    *ports.AppAdded // the filed one, held: let go of it
-	own    ownBuild        // what the device runs, with the filed one's name to start it by
+	now *ports.AppAdded // the filed one, held: let go of it
+	// later is why the filed one cannot run on the iOS of the device, else nil; start is how it is started
+	later  func(start string) *ports.AppError
+	own    ownBuild // what the device runs, with the filed one's name to start it by
 	device string
 	name   string // the filed one's, in the registry
 	filed  string // the filed one's signature, as people read it
@@ -70,6 +72,9 @@ func (h *Up) compare(ctx context.Context, device, asked string) *twoBuilds {
 	b.runs = who + " runs build " + shortSignature(b.own.Signature) + " of " + own + ", and " + b.filed + " is filed " + as + "now"
 	tokens := strings.Split(str(r.doc, "variant"), "+")
 	b.dev = slices.Contains(tokens, "device") || slices.Contains(tokens, "services")
+	b.later = func(start string) *ports.AppError {
+		return h.Add.Store.CheckRuns(b.name, deref(runtimeOf(str(r.doc, "variant"))), start)
+	}
 	return b
 }
 
@@ -97,7 +102,7 @@ func (h *Up) meant(asked string, own *ownBuild, display string) string {
 
 // again is the end of the sentence: how the filed build is started on that device, in the words of a script or of a shell.
 func (b *twoBuilds) again(c *service.Request) string {
-	if b.dev && !c.RunOwnerOnly {
+	if b.dev && !c.RunOwnerOnly && b.later("") == nil {
 		return "; to start that one: frostline " + deviceWords(b.device) + "relaunch --app " + lifecycle.ShellQuote(b.name)
 	}
 	return b.afterDown(c)
@@ -108,7 +113,11 @@ func (b *twoBuilds) afterDown(c *service.Request) string {
 	if c.RunOwnerOnly { // a script or an agent
 		down = "d.down()"
 	}
-	return "; to start that one: " + down + ", then this up again"
+	start := down + ", then this up again"
+	if refusal := b.later(start); refusal != nil { // on the iOS it needs
+		start = refusal.Next
+	}
+	return "; to start that one: " + start
 }
 
 // sayBuild is what an up that started nothing, as its device is up already, says of the build on it: which one that is and which one is
