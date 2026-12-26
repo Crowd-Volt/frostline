@@ -489,6 +489,35 @@ class Prune(unittest.TestCase):
         self.record({self.kid: {"key": ADMITTED, "keys": [ADMITTED, OLD]}})
         self.assertEqual(self.prune()["removed"], [SPARE])
 
+    def test_what_a_broken_removal_left_can_go_too(self) -> None:
+        # MEASURED 12-23: the power went while an update removed a cache; it stayed in the staging folder, and nothing named it
+        self.record({self.kid: {"key": ADMITTED, "keys": [ADMITTED, OLD, SPARE]}})
+        broken = self.stage / f"prune.{self.uid}.gone"
+        broken.mkdir()
+        (broken / "dyld_sim_shared_cache_arm64").write_bytes(b"x" * 8192)
+        (self.stage / "nobody can look into it").mkdir(mode=0)
+
+        def prune(dry_run: bool) -> tuple[object, object]:
+            with (
+                mock.patch.object(S, "refresh_namespace", lambda uid: None),
+                mock.patch.object(S, "freed_bytes", lambda t: 10**9 * sum(map(len, t))),
+            ):
+                out = S.prune_published(
+                    self.store,
+                    states={self.uid: self.state},
+                    prefix=str(self.d / "frostline"),
+                    kits=str(self.kit.parent),
+                    dry_run=dry_run,
+                )
+            return out["count"], out["gb"]
+
+        self.assertEqual(prune(True), (2, 1.0))
+        self.assertTrue(broken.is_dir())
+        self.assertEqual(prune(False), (2, 1.0))
+        self.assertEqual(list(self.stage.iterdir()), [])
+        self.assertEqual(self.left(), sorted([ADMITTED, OLD, SPARE]))
+        self.assertEqual(prune(False), (0, 0.0))
+
     def test_active_only_takes_the_kit_befores_cache_too(self) -> None:
         # a machine short of room: `gc --free-to`, an update that needs the room, a rollback onto a full disk
         before = self.kit.parent / "old"

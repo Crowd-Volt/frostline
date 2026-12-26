@@ -4542,6 +4542,19 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             os.unlink(ARB.SWITCH_LOCK)
             self.assertEqual(self.sync(d, now=since + 60)[0], [MYNAME])
 
+    def test_the_tick_does_not_wait_for_an_installer_that_was_killed(self) -> None:
+        """its lock is a link to a folder that went with it, and nothing takes that link away before the next install"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            os.unlink(os.path.join(d, "slots", str(ME), "bgcache"))
+            runs = Path(d, "frostline-switch-1")
+            runs.mkdir()
+            Path(ARB.SWITCH_LOCK).symlink_to(runs)
+            self.assertEqual(self.sync(d, now=since + 30), ([], []))
+            runs.rmdir()
+            self.assertEqual(self.sync(d, now=since + 60)[0], [MYNAME])
+
     def test_a_list_from_a_kit_that_did_not_say_whose_it_is_waits_for_the_installer(
         self,
     ) -> None:

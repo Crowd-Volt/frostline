@@ -45,6 +45,10 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if a, ok := host.(interface{ ProcessAge(pid int32) time.Duration }); ok { // a host that knows since when a command runs
 		age = a.ProcessAge
 	}
+	var cutInstall func() (saw, fix string)
+	if i, ok := host.(interface{ CutInstall() (saw, fix string) }); ok { // a host that reads the installer's mark
+		cutInstall = i.CutInstall
+	}
 	return &Reads{
 		ProcessAge:   age,
 		Born:         time.Now(),
@@ -52,6 +56,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 		Load:         sample,
 		LoadNow:      now,
 		ServeWarning: serveWarning,
+		CutInstall:   cutInstall,
 		atStart:      atStart,
 		AppSeen:      seen,
 		Sessions:     host.Sessions,

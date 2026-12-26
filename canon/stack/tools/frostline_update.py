@@ -976,6 +976,49 @@ def previous_kit(home: str | Path) -> tuple[Path, bool]:
     return Path(str(home) + '.prev'), False
 
 
+UNFINISHED = '.unfinished'   # install.sh CORE_HOLD_SH writes it into PREFIX-kits: {from, to, by: kit folders, runs: a folder in /run}
+
+
+def unfinished_install(home: str | Path) -> dict[str, str] | None:
+    """The install that was cut off here between the stop of the core and its end (a power cut, `kill -9`): {from, to, by}, `by` the kit
+    whose installer it was. None when the last one came to its end, when one is at work, or when another kit is active than those two."""
+    try:
+        mark = json.loads((Path(str(home) + '-kits') / UNFINISHED).read_text())
+        said = {k: str(mark[k]) for k in ('from', 'to', 'by', 'runs')}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if os.path.isdir(said.pop('runs')) or os.path.basename(os.path.realpath(home)) not in (said['from'], said['to']):
+        return None
+    return said
+
+
+def rollback_to(home: str | Path, prev: Path) -> tuple[Path, str]:
+    """(the kit `--rollback` goes to, why it is another than PREFIX-kits/prev): after a cut the active and the previous kit alone do not say it"""
+    cut, kits = unfinished_install(home), Path(str(home) + '-kits')
+    if cut and cut['from'] != cut['to']:
+        if cut['by'] == cut['from'] and (kits / cut['to']).is_dir():   # a rollback: MEASURED 12-23, the second one went the other way
+            return kits / cut['to'], 'finished' if os.path.realpath(home) == str(kits / cut['to']) else ''
+        if cut['by'] != cut['from'] and os.path.basename(os.path.realpath(home)) == cut['from']:
+            return Path(os.path.realpath(home)), 'stays'   # MEASURED 12-23: it went to the kit before the active one, two back from the update
+    return Path(os.path.realpath(prev)), ''
+
+
+def killed_copies_go(folder: str = '/var/tmp') -> None:
+    """The archive copies of this account's updates that were killed (about 0.3 GB each) go. One that runs holds its folder's lock; one
+    from before that lock is told by its age."""
+    import shutil
+    for d in Path(folder).glob('frostline-update-????????'):
+        with contextlib.suppress(OSError):
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                st = os.fstat(fd)
+                if st.st_uid == os.geteuid() and time.time() - st.st_mtime > 3600:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(d, ignore_errors=True)
+            finally:
+                os.close(fd)
+
+
 def _account():
     """the account this update is for: the one that runs it (the installer is told it, so it never guesses from sudo)"""
     return subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
@@ -1035,7 +1078,12 @@ def installed_update(a, home):
             raise UpdateError('this install keeps its previous kit as %s.prev (an unversioned kit); install a kit once to move to versioned kits' % home)
         # REVIEW-1430 F4: the active kit's installer re-activates the previous kit's directory (no unpack): it flips PREFIX, prunes
         # what nothing uses and restarts the core. Running devices keep their kit.
-        target = os.path.realpath(prev)
+        goes_to, why = rollback_to(home, prev)
+        target, note = str(goes_to), None
+        if why:
+            note = (f'the last update broke off before it switched, so {frm} stays; frostline update --rollback once more goes to {to}' if why == 'stays'
+                    else f'the last rollback broke off after it switched, so this one finished it; frostline update --rollback once more goes to {to}')
+            to = _kit_label(target)
         argv = ['bash', os.path.join(os.path.realpath(home), 'install/install.sh'), '--yes', '--kit', target, '--keep-prev',
                 '--prefix', str(home), '--user', _account()]
         if getattr(a, 'no_warm', False):
@@ -1054,11 +1102,14 @@ def installed_update(a, home):
             raise UpdateError(f'rollback could not re-activate {target} (see installer output)')
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
-                'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
+                'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev), 'note': note}
     if not a.src:
         raise UpdateError('frostline update --from <tarball> [--sha256 HEX]   (or --rollback / --list)')
+    killed_copies_go()
     work = Path(tempfile.mkdtemp(prefix='frostline-update-', dir='/var/tmp'))   # 0700, this account's: root reads it through sudo
+    held = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        fcntl.flock(held, fcntl.LOCK_SH)
         archive, archive_sha = fetch_tarball(a.src, a.sha256, work)
         archive_size = archive.stat().st_size
         tar_path = unpack_zstd(archive, work)
@@ -1118,6 +1169,7 @@ def installed_update(a, home):
     finally:
         import shutil
         shutil.rmtree(work, ignore_errors=True)
+        os.close(held)
 
 def switched(home, prev, frm, prev_before):
     """another kit is active than before, or another is the previous one (which stays the same after an update from a clone's kit)"""
@@ -1213,6 +1265,8 @@ def words(out: dict[str, Any]) -> list[str]:
         return [f"Already on {out.get('to') or 'this kit'}; nothing changed."]
     if cmd == 'rollback':
         lines = [f"Went back to {out.get('to') or out.get('rolled_back_to') or 'the previous kit'}{took}."]
+        if note := out.get('note'):
+            lines = [f'{note[0].upper()}{note[1:]}.']
     elif cmd == 'update' and out.get('to'):
         lines = [f"Updated from {out.get('from') or 'the previous kit'} to {out['to']}{took}.", *after]
     elif cmd == 'list' and 'active_kit' in out:

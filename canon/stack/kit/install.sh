@@ -510,12 +510,33 @@ on_exit() {   # the installer's EXIT trap: its private kit copy goes, and a firs
   case "${WORK:-}" in (/run/frostline-install.*) rm -rf -- "$WORK" ;; esac   # the background package job's private folder
   [ "${CORE_HELD:-0}" = 0 ] || core_let_go
   [ "${PHASE:-}" != apply ] || first_setup_again   # only an install (root) ran the guard
+  [ -z "${SAYS:-}" ] || said_all
 }
 core_let_go() {   # an install that ends while it holds the core, with the kit still the old one: that core comes back
   local now=''; [ ! -e "$PREFIX" ] || now=$(readlink -f -- "$PREFIX" 2>/dev/null) || now=''
   [ "$now" = "$old_kit" ] || { [ "$LEGACY" = 1 ] && [ "$now" = "$KITS/$OLD_ID" ]; } || return 0   # switched: held until an install finishes
+  if [ -n "${MARK_BEFORE:-}" ]; then printf '%s\n' "$MARK_BEFORE" > "$KITS/.unfinished" || :; else rm -f -- "$KITS/.unfinished"; fi   # (a full disk)
   rm -f /etc/frostline/core-switch.lock
   user_ctl start frostline-core.socket >/dev/null 2>&1 || true
+}
+# From the hold on an install goes to its end, whoever still reads what it prints. An agent's shell ends a command at its time limit and closes the
+# pipe it read: its signal cannot reach root's part, but the next printed line ended that, in the middle of a switch too, and no phone started
+# until the command was run again (MEASURED 12-23). So the lines go through a tee, which reads on when nobody takes them (/dev/null is its other
+# output; one tee for both when they are one file, so the lines keep their order). Not `trap "" PIPE`: every step would inherit it. A terminal
+# that closes (a dropped ssh connection) sends HUP to the steps too, so that one is set aside for all of them, as `nohup` does.
+SAYS=(); ON_TERMINAL=0
+outlive_reader() {
+  local one=0
+  trap '' HUP
+  [ ! -t 1 ] || ON_TERMINAL=1
+  [ ! /dev/fd/1 -ef /dev/fd/2 ] || one=1
+  exec > >(exec tee -ip /dev/null); SAYS+=($!)
+  if [ "$one" = 1 ]; then exec 2>&1; else exec 2> >(exec tee -ip /dev/null >&2); SAYS+=($!); fi
+}
+said_all() {   # the last lines are out before the installer is gone; a job that keeps its output open is waited for 2 s, not longer
+  local p
+  exec > /dev/null 2>&1
+  for p in "${SAYS[@]}"; do timeout 2 tail -s 0.05 --pid="$p" -f /dev/null || :; done   # with `set -e` its 124 would be the exit code
 }
 first_setup_ended() {   # first_setup_ended UID: 0 once the account's first-setup unit holds no process (at most 10 s)
   local c="/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service/app.slice/frostline-first-setup.service/cgroup.events" i
@@ -851,6 +872,16 @@ open_log() {   # open_log PATH VAR: VAR names a descriptor appending to PATH, a 
   fi
   printf -v "$2" '%s' "$fd"
 }
+# What an installer that was killed left behind goes, about 1 GB each time. No other installer runs beside this one (the install lock), but
+# another `frostline update` may be making its copy right now, before it asks for that lock: a copy goes only when it is over an hour old.
+broken_off_goes() {   # broken_off_goes KITS COPIES
+  local d
+  for d in "$1"/*.partial "$2"/frostline-update.???????? "$2"/frostline-kit.????????; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
+    case "$d" in (*.partial) ;; (*) [ -n "$(find "$d" -maxdepth 0 -mmin +60)" ] || continue ;; esac
+    rm -rf -- "$d" && log "left behind by an install that did not finish, removed: $d" || :   # one that stays is only room: rm has said it
+  done
+}
 KIT_COPY_DIR=""; PHASE=""; CORE_HELD=0   # on_exit reads them: never a value the caller's environment brought
 trap on_exit EXIT
 WORK=/dev/null; LOGFD=""
@@ -970,7 +1001,7 @@ PHASE=preflight
 # milliseconds deleted the installer's private folder (3 of 3 fresh VMs, 12-22: raw bash errors, packages after setup).
 TICK=
 doit_tick() { while kill -0 "$4" 2>/dev/null; do printf '\r\033[K  %s%s%s %-30s %s%ss%s%s' "$D" "…" "$N" "$1" "$D" "$(( $(date +%s) - $2 ))" "${3:+  ($3)}" "$N"; sleep 1; done; }
-tick_start() { local me=$BASHPID; TICK=; if [ "$VERBOSE" != 1 ] && [ -t 1 ]; then doit_tick "$1" "$(date +%s)" "${DOIT_EST:-}" "$me" & TICK=$!; fi; return 0; }
+tick_start() { local me=$BASHPID; TICK=; if [ "$VERBOSE" != 1 ] && { [ -t 1 ] || [ "$ON_TERMINAL" = 1 ]; }; then doit_tick "$1" "$(date +%s)" "${DOIT_EST:-}" "$me" & TICK=$!; fi; return 0; }
 tick_stop() { [ -n "$TICK" ] || return 0; kill -KILL "$TICK" 2>/dev/null || true; wait "$TICK" 2>/dev/null || true; TICK=; printf '\r\033[K'; }
 doit() { # doit "what" cmd...: in the install phase run it (output to the log) and print one line; else report
   local d="$1"; shift
@@ -1859,6 +1890,7 @@ if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/fr
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
 KIT_SHA=""; KIT_VER=""; KIT_DIR=0; KIT_FROM=""; KIT_COPY_DIR=""
+[ "$MODE" != install ] || [ "$FAIL" != 0 ] || broken_off_goes "$KITS" /var/tmp   # before the room is reckoned; a refused install changes nothing
 # private_kit_copy TAR: the installer reads the kit archive only from its own copy in a folder of its own (0700), made once: the
 # hash, the member list and the unpack all read that copy. An archive that more accounts than root and the caller can change (it or
 # a folder above it) is refused. Sets KIT to the copy.
@@ -2550,11 +2582,27 @@ fi
 # The core is held for the whole switch by a lock in the name of its account, then stopped, socket included. Both user units carry
 # ConditionPathExists=!/etc/frostline/core-switch.lock and frostline-core refuses to serve while it exists, so no start, by a
 # connection, a dependency or by hand, runs against a half-replaced kit, whether it was running or not. The units step below removes
-# the lock only after the new units are written. A failed install leaves the lock, so the core stays down, across reboots too, until
-# the next install (fail closed). /etc/frostline holds only this lock and the admin's switches (run, ksm, probe-origins).
+# the lock only after the new units are written. The lock counts only while its installer lives: it is a link to a folder in /run that
+# belongs to a unit which ends with this process, however that ends (a kill, a power cut). MEASURED 12-23: a plain file stayed then, and no
+# phone started any more, after a reboot either. Both kits are whole at every moment (KIT_SWITCH_PY on_disk), and until the units are
+# written they name the old one, so the old core comes back.
+# KITS/.unfinished says from the hold to the very end that an install is under way: from which kit, to which, by whose installer, and the same
+# folder in /run. With that folder gone it was cut off, and `frostline doctor` and `frostline update` (unfinished_install) say and finish it.
+# An active kit without that code (0.2.0) has a core that does not follow the link either: there the unit takes its link away at its end.
+# A plain file is an older installer's: it stays until an install finishes.
+# /etc/frostline holds only this lock and the admin's switches (run, ksm, probe-origins).
 CORE_HOLD_SH='set -e
+lock=/etc/frostline/core-switch.lock; mine=frostline-switch-$1; mark=$4/.unfinished; goes=
+grep -qs "def unfinished_install" "$2/stack/tools/frostline_update.py" ||
+  goes="ExecStopPost=/usr/bin/find $lock -maxdepth 0 -lname /run/$mine -delete"
 install -d -o root -g root -m 0755 /etc/frostline
-install -o "$1" -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
+systemd-run --quiet --collect --service-type=exec --unit="$mine" -p RuntimeDirectory="$mine" ${goes:+-p "$goes"} \
+  tail -s 0.2 --pid="$1" -f /dev/null
+chown "$3" "/run/$mine"
+printf "{\"from\": \"%s\", \"to\": \"%s\", \"by\": \"%s\", \"runs\": \"/run/%s\"}\n" "$5" "$6" "$7" "$mine" > "$mark.new"   # kit names: no quote in them
+chmod 0644 "$mark.new"; sync -- "$mark.new"; mv -fT "$mark.new" "$mark"
+[ -L "$lock" ] || [ ! -e "$lock" ] || exit 0
+ln -sfT "/run/$mine" "$lock.new" && mv -fT "$lock.new" "$lock"'
 # 12-14 (canary lab 9, 4.38.38): a warm start's bgcache up then down had the core start `_cache-kick --retention`, a detached job in the
 # core's own unit (KillMode=process), and the switch stopped the core 0.7 s later: "Unit process 10681 (python3) remains running after
 # unit stopped", the restart refused on that leftover and the switch lock stayed, so the core was down until a reboot. The kit that
@@ -2641,7 +2689,7 @@ build_in_core() {   # 0 when the shared-cache build or a hidden phone of the kit
   cg=$(user_ctl show -P ControlGroup frostline-core.service 2>/dev/null) || cg=''
   [ -n "$cg" ] || return 1
   for p in $(core_unit_pids "$cg"); do
-    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qE '/stack/tools/frostline\.py (_cache-build|_supervise (bgcache|lsprep|kbd|prewarm)-)' && return 0
+    tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -qE '/stack/tools/frostline\.py (_cache-build|_supervise (bgcache|lsprep|kbd|prewarm)-)' && return 0
   done
   return 1
 }
@@ -2661,10 +2709,19 @@ core_jobs_settle() {   # 0 once the stopped core's unit holds no process (its ow
   done
   return 0
 }
+# The install that was cut off after its switch goes on: where it began stays in the mark, or `update --rollback` would not know the way back
+BEGAN_PY='import json, sys
+m = json.loads(sys.argv[1] or "{}")
+if m.get("to") != sys.argv[2]: sys.exit(1)
+print(m["from"], m["by"], sep="|")'
 hold_core() {
-  local held=0
+  local held=0 from=${old_kit##*/} by=$KIT_ID began
+  [ "$LEGACY" = 0 ] || from=$OLD_ID
+  case "$SELF_KIT" in ("$KITS"/*) by=${SELF_KIT##*/} ;; esac   # a rollback: the installer of the kit that is left
+  if [ "$from" = "$KIT_ID" ] && began=$(python3 -I -c "$BEGAN_PY" "${MARK_BEFORE:-}" "$KIT_ID" 2>/dev/null); then IFS="|" read -r from by <<< "$began"; fi
   [ ! -e /etc/frostline/core-switch.lock ] || held=1   # an earlier install that did not finish: its kit may be half-switched
-  sh -c "$CORE_HOLD_SH" _ "$ACCOUNT_UID" || return 1
+  python3 -I -c "$KIT_SWITCH_PY" kits "$KITS" "$ROOT_UID" || return 1   # the mark below goes into it, and a machine without Frostline has none yet
+  sh -c "$CORE_HOLD_SH" _ "$$" "$PREFIX" "$ACCOUNT_UID" "$KITS" "$from" "$KIT_ID" "$by" || return 1
   user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true
   core_jobs_settle && return 0
   if [ "$held" = 1 ]; then core_unit_left held || true; else core_unit_left || true; fi   # what is left, and its recovery
@@ -2693,7 +2750,7 @@ core_unit_left() {
   {
     if [ -n "$pids" ]; then
       echo "processes left in the core's unit frostline-core.service (${sub:-unknown}) keep it from starting again:"
-      for p in $pids; do echo "  $p $(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)"; done
+      for p in $pids; do echo "  $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline")"; done
       echo "recovery, as $ACCOUNT: the core is down, so frostline down cannot reach them; each is a device's supervisor or a job of the"
       echo "  core's: if it is not a device you use, end it by the pid above (kill PID), then"
     else echo "the core did not start again (frostline-core.service: ${sub:-unknown}); recovery, as $ACCOUNT:"; fi
@@ -2901,6 +2958,7 @@ if [ "$UPGRADE" = 1 ] || build_in_core; then   # canon4.23: the old kit's backgr
 fi
 # The room is the last refusal: a way out from the hold on must bring the core back (core_let_go), unless an earlier install left the hold
 if [ "$PHASE" = apply ] && [ "$RESUME" = 0 ]; then room_from_prev || exit 1; fi
+if [ "$PHASE" = apply ]; then MARK_BEFORE=$(cat -- "$KITS/.unfinished" 2>/dev/null) || MARK_BEFORE=; outlive_reader; fi
 if [ "$PHASE" = apply ] && [ ! -e /etc/frostline/core-switch.lock ]; then CORE_HELD=1; fi
 doit "Hold the Frostline core for the switch" hold_core
 if [ "$UPGRADE" = 1 ]; then doit "Move the runner folder to STATE/launch" move_runner_state move; fi
@@ -3648,6 +3706,7 @@ if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
     warn "first start" "the first start of this kit failed last time, and this install made none: frostline up settings   (it shows whether a phone starts)"
   fi
 fi
+[ "$PHASE" != apply ] || rm -f -- "$KITS/.unfinished"   # it came to its end; what the self-test found is said here and by doctor
 [ "${SELFTEST_FAILED:-0}" = 0 ] || { selftest_end; exit 4; }
 ELAPSED=$(( $(date +%s) - T0 ))
 newver=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)

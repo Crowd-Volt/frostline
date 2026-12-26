@@ -3,9 +3,11 @@
 It is held for the whole kit switch by a lock the units and the core honor, released
 and started only on the new kit, as the installing account's own user service."""
 
+import contextlib
 import hashlib
 import json
 import os
+import pty
 import pwd
 import re
 import shutil
@@ -26,6 +28,7 @@ import frostline_runs  # noqa: E402
 KIT = Path(__file__).resolve().parents[2] / "kit"
 GO = Path(__file__).resolve().parents[3] / "go"
 LOCK = "/etc/frostline/core-switch.lock"
+REMOVES_THE_MARK = '[ "$PHASE" != apply ] || rm -f -- "$KITS/.unfinished"'
 INSTALL = (KIT / "install.sh").read_text()
 # every bash here reads nothing of the caller's: no rc or profile file (a stdin that is a socket, as over ssh, makes
 # bash read /etc/bash.bashrc, whose PS1 line fails under `bash -u`), no stdin, and no env beyond PATH (BASH_ENV, ENV)
@@ -386,7 +389,7 @@ class CoreService(unittest.TestCase):
         # /etc/frostline (root's: the lock and the admin's switches) exists before the lock is made
         self.assertLess(
             hold.index("install -d -o root -g root -m 0755 /etc/frostline"),
-            hold.index(f'install -o "$1" -g root -m 0644 /dev/null {LOCK}'),
+            hold.index('mv -fT "$lock.new" "$lock"'),
         )
         # the lock first, then stopped, socket included, whether it was running or not (no is-active condition)
         stop = shell_function("hold_core")
@@ -404,6 +407,276 @@ class CoreService(unittest.TestCase):
             'doit "Active kit: $PREFIX -> $KITS/$KIT_ID"',
         ):
             self.assertLess(held, pos(later), later)
+
+    def test_the_lock_counts_only_while_its_installer_lives(self) -> None:
+        # MEASURED 12-23: after `kill -9` or a power cut a plain file stayed, and no phone started, after a reboot either
+        with tempfile.TemporaryDirectory() as d:
+            run, lock = Path(d, "run"), Path(d, "etc/core-switch.lock")
+            run.mkdir()
+            unit = Path(d, "systemd-run")
+            unit.write_text(  # what a unit with a RuntimeDirectory does: the folder is there as long as its process
+                "#!/bin/bash\nfor a; do case $a in RuntimeDirectory=*) f=$RUN/${a#*=} ;; --pid=*) p=${a#*=} ;; ExecStopPost=*) e=${a#*=} ;; esac; done\n"
+                'mkdir -- "$f"; (while kill -0 "$p" 2>/dev/null; do sleep 0.05; done; $e; rmdir -- "$f") > /dev/null 2>&1 &\n'
+            )
+            unit.chmod(0o755)
+            code = (
+                code_of("CORE_HOLD_SH")
+                .replace("-o root -g root ", "")
+                .replace("/etc/frostline", f"{d}/etc")
+                .replace("/run/", f"{run}/")
+            )
+            env = {"PATH": f"{d}:{os.environ['PATH']}", "RUN": str(run)}
+            old, new = Path(d, "0.2.0"), Path(d, "new")
+            for kit, code_in_it in (
+                (old, "import os\n"),
+                (new, (KIT.parent / "tools/frostline_update.py").read_text()),
+            ):
+                (kit / "stack/tools").mkdir(parents=True)
+                (kit / "stack/tools/frostline_update.py").write_text(code_in_it)
+            mark = Path(d, ".unfinished")
+            for active in (new, old):
+                installer = self.enterContext(subprocess.Popen(["sleep", "60"]))
+                self.addCleanup(installer.kill)
+                ids = [str(os.getuid()), d, active.name, "k-to", "k-by"]
+                hold = ["sh", "-c", code, "_", str(installer.pid), str(active), *ids]
+                subprocess.run(hold, env=env, check=True, timeout=20)
+                self.assertTrue(lock.is_symlink() and lock.exists())
+                folder = lock.readlink()
+                self.assertEqual(folder.name, f"frostline-switch-{installer.pid}")
+                # what `doctor` and `update` read when this one is cut off, and the folder that says whether it is
+                self.assertEqual(
+                    json.loads(mark.read_text()),
+                    {
+                        "from": active.name,
+                        "to": "k-to",
+                        "by": "k-by",
+                        "runs": str(folder),
+                    },
+                )
+                self.assertEqual(mark.stat().st_mode & 0o777, 0o644)
+                installer.kill()
+                installer.wait()
+                end = time.monotonic() + 20
+                while folder.exists() and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertFalse(lock.exists())
+                # the core of a kit without this code (0.2.0) does not follow the link (Lstat), so there it goes
+                self.assertEqual(lock.is_symlink(), active is new)
+            # a plain file was left by an older installer: it stays, as before, and the mark is written all the same
+            lock.unlink(missing_ok=True)
+            lock.touch()
+            mark.unlink()
+            another = self.enterContext(subprocess.Popen(["sleep", "60"]))
+            self.addCleanup(another.kill)
+            hold[4] = str(another.pid)  # one that lives, as every installer that holds
+            subprocess.run(hold, env=env, check=True, timeout=20)
+            self.assertTrue(lock.is_file() and not lock.is_symlink())
+            self.assertTrue(mark.is_file())
+
+    def test_a_machine_without_frostline_gets_the_folder_of_the_mark_first(
+        self,
+    ) -> None:
+        """MEASURED 12-25 on a machine that never had it: "cannot create /opt/frostline-kits/.unfinished.new", and no install at all"""
+        with tempfile.TemporaryDirectory() as d:
+            kits = Path(d, "frostline-kits")
+            script = (
+                f"KITS={kits} KIT_ID=b old_kit= LEGACY=0 SELF_KIT=/tmp/copy PREFIX=/p ACCOUNT_UID=1 ROOT_UID={os.getuid()} MARK_BEFORE=\n"
+                "CORE_HOLD_SH='echo x > \"$4/.unfinished.new\"'\n"
+                f"BEGAN_PY='{code_of('BEGAN_PY')}'\nKIT_SWITCH_PY='{code_of('KIT_SWITCH_PY')}'\n"
+                "user_ctl() { :; }; core_jobs_settle() { :; }\n"
+                + shell_function("hold_core")
+                + "hold_core\n"
+            )
+            for again in (False, True):
+                done = subprocess.run(
+                    [*BASH, "-euo", "pipefail", "-c", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual((done.returncode, done.stderr), (0, ""), again)
+                self.assertEqual(kits.stat().st_mode & 0o777, 0o755)
+                self.assertTrue((kits / ".unfinished.new").is_file())
+            # one that others can write to is refused, as before, and the hold does not begin
+            kits.chmod(0o777)
+            (kits / ".unfinished.new").unlink()
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(done.returncode, 1)
+            self.assertFalse((kits / ".unfinished.new").exists())
+
+    def test_an_install_that_goes_on_keeps_where_it_began(self) -> None:
+        """cut off after the switch the new kit is the active one: the same command again must not say that it began there, or
+        `update --rollback` would not know the way back when that one is cut off too"""
+
+        def began(
+            before: str,
+            active: str,
+            to: str,
+            self_kit: str = "/tmp/copy",
+            legacy: str = "LEGACY=0",
+        ) -> str:
+            script = (
+                f"KITS=/k KIT_ID={to} old_kit=/k/{active} {legacy} SELF_KIT={self_kit} PREFIX=/p ACCOUNT_UID=1 MARK_BEFORE='{before}'\n"
+                "CORE_HOLD_SH='echo \"$5 $6 $7\"' KIT_SWITCH_PY= ROOT_UID=0\n"
+                f"BEGAN_PY='{code_of('BEGAN_PY')}'\n"
+                "user_ctl() { :; }; core_jobs_settle() { :; }\n"
+                + shell_function("hold_core")
+                + "hold_core\n"
+            )
+            done = subprocess.run(
+                [*BASH, "-euo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            return done.stdout.strip()
+
+        cut = '{"from": "a", "to": "b", "by": "b", "runs": "/run/x"}'
+        self.assertEqual(began("", "a", "b"), "a b b")
+        self.assertEqual(began("", "a", "b", "/k/a"), "a b a", "a rollback")
+        self.assertEqual(began(cut, "b", "b"), "a b b", "it goes on")
+        self.assertEqual(began(cut, "b", "b", "/k/b"), "a b b", "from its own folder")
+        self.assertEqual(began(cut, "b", "c"), "b c c", "another kit")
+        self.assertEqual(began(cut, "c", "c"), "c c c", "a mark of other kits")
+        self.assertEqual(began("{", "b", "b"), "b b b", "a mark that does not read")
+        unversioned = began("", "frostline", "b", legacy="LEGACY=1 OLD_ID=a")
+        self.assertEqual(unversioned, "a b b", "the name its folder gets")
+
+    def test_an_install_outlives_whoever_reads_what_it_prints(self) -> None:
+        """MEASURED 12-23: an agent's shell ended the install line after 120 s, and root's part died of the closed pipe at its next line"""
+        start = pos("SAYS=(); ON_TERMINAL=0\n")
+        relay = INSTALL[start : INSTALL.index("\nfirst_setup_ended() {", start)]
+        script = (
+            f"{relay}\n"
+            "trap '[ -z \"${SAYS:-}\" ] || said_all' EXIT; outlive_reader\n"
+            'for i in 1 2 3 4; do echo "out $i"; echo "err $i" >&2; sleep 0.1; done\n'
+            'echo done > "$1"; [ "$2" != child ] || sleep 4 & echo last; exit 7\n'
+        )
+        with tempfile.TemporaryDirectory() as d:
+
+            def run(name: str, reader: str) -> tuple[Path, str]:
+                end = Path(d, name)
+                shell = f'bash -euo pipefail -c "$0" _ {end} {name} {reader}'
+                done = subprocess.run(
+                    ["bash", "-c", shell, script],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                return end, done.stdout
+
+            end, said = run("gone", "2>&1 | head -n 1")
+            self.assertEqual(said, "out 1\n")
+            waited = time.monotonic() + 10
+            while not end.exists() and time.monotonic() < waited:
+                time.sleep(0.05)
+            self.assertTrue(end.exists(), "it came to its end with nobody reading")
+            both = "".join(f"out {i}\nerr {i}\n" for i in range(1, 5))
+            # one file for both keeps the order, the last line is there before it is over, and its answer stays its own
+            _, said = run("whole", "2>&1; echo rc $?")
+            self.assertEqual(said, f"{both}last\nrc 7\n")
+            # two files stay two
+            _, said = run("apart", f"2> {d}/errors")
+            self.assertEqual(
+                said, "".join(f"out {i}\n" for i in range(1, 5)) + "last\n"
+            )
+            errors = Path(d, "errors").read_text()
+            self.assertEqual(errors, "".join(f"err {i}\n" for i in range(1, 5)))
+            # a step that keeps the output open is not waited for to its end, and does not change the answer
+            before = time.monotonic()
+            _, said = run("child", "> /dev/null 2>&1; echo rc $?")
+            self.assertEqual(said, "rc 7\n")
+            took = time.monotonic() - before
+            self.assertLess(took, 3.7)
+            self.assertGreater(took, 2, "the last lines had their time")
+            # a terminal that closes: every step would get HUP, and every line an error
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.execvp(
+                    "bash",
+                    ["bash", "-euo", "pipefail", "-c", script, "_", f"{d}/tty", "tty"],
+                )
+            os.read(terminal, 5)
+            os.close(terminal)
+            _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 7)
+            self.assertTrue(Path(d, "tty").exists())
+            # behind the relay a step on a terminal still shows its time spent
+            ticker = INSTALL[pos("doit_tick() {") : pos('doit() { # doit "what"')]
+            step = "outlive_reader; tick_start Slow; sleep 1.5; tick_stop; said_all\n"
+            shown = f"VERBOSE=0 G= N= D= R= TICK=\n{relay}\n{ticker}{step}"
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.execvp("bash", ["bash", "-euo", "pipefail", "-c", shown])
+            drawn = b""
+            with contextlib.suppress(OSError):  # EIO: the terminal's last user is gone
+                while piece := os.read(terminal, 4096):
+                    drawn += piece
+            os.close(terminal)
+            os.waitpid(pid, 0)
+            self.assertIn(b"Slow", drawn)
+        # from the hold on, and before it nothing: a run that is cut off there has changed nothing
+        self.assertLess(
+            pos("MARK_BEFORE=; outlive_reader; fi"),
+            pos('doit "Hold the Frostline core for the switch"'),
+        )
+        self.assertLess(pos('doit "All of it on the disk"'), pos(REMOVES_THE_MARK))
+        self.assertLess(pos(REMOVES_THE_MARK), INSTALL.index("selftest_end; exit 4"))
+
+    def test_what_a_killed_installer_left_behind_goes(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            kits, copies = Path(d, "kits"), Path(d, "tmp")
+            names = (
+                (kits / "4.12.0-new.partial", 0, False),
+                (kits / "4.12.0-old", 9999, True),
+                (copies / "frostline-update.AbCdEfGh", 9999, False),
+                (copies / "frostline-kit.AbCdEfGh", 9999, False),
+                (copies / "frostline-update.JustNow1", 0, True),  # another's copy
+                (copies / "frostline-update-account", 9999, True),  # not root's
+                (copies / "frostline-kit.zzzstuck", 9999, True),  # rm fails: it goes on
+            )
+            for path, age, _ in names:
+                (path / "in").mkdir(parents=True)
+                then = time.time() - age
+                os.utime(path, (then, then))
+            link = copies / "frostline-kit.linklink"
+            link.symlink_to(kits / "4.12.0-old")
+            os.utime(link, (1, 1), follow_symlinks=False)
+            script = (
+                'log(){ echo "$*"; }\nrm() { [[ $* != *.zzzstuck ]] && command rm "$@"; }\n'
+                + shell_function("broken_off_goes")
+                + f"broken_off_goes {kits} {copies}\n"
+            )
+            done = subprocess.run(
+                [*BASH, "-euc", script], capture_output=True, text=True, timeout=20
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            for path, _, stays in names:
+                self.assertEqual(path.exists(), stays, path)
+                self.assertEqual(f"removed: {path}\n" in done.stdout, not stays, path)
+            self.assertTrue(link.is_symlink())  # a link is nobody's leftover
+        # under the install lock, before the room is reckoned
+        call = pos('|| broken_off_goes "$KITS" /var/tmp')
+        self.assertLess(pos('if ! flock -n "$install_lock"; then\n    holder='), call)
+        self.assertLess(call, pos('need_gb=0 why_gb=""'))
+        # a check and an install that something refused already change nothing
+        line = INSTALL[INSTALL.rindex("\n", 0, call) + 1 : INSTALL.index("\n", call)]
+        for mode, fail, goes in (
+            ("install", 0, "went\n"),
+            ("install", 1, ""),
+            ("check", 0, ""),
+        ):
+            script = f"KITS=/k MODE={mode} FAIL={fail}\nbroken_off_goes() {{ echo went; }}\n{line}\n"
+            done = subprocess.run(
+                [*BASH, "-euc", script], capture_output=True, text=True, timeout=20
+            )
+            self.assertEqual((done.returncode, done.stdout), (0, goes), (mode, fail))
 
     def test_both_units_and_the_core_refuse_to_start_while_the_lock_exists(
         self,
@@ -1486,11 +1759,16 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "PATH": os.environ["PATH"],
                     "DIR": d,
                     "ACCOUNT": "me",
+                    "PREFIX": "/opt/frostline",
                     "ACCOUNT_UID": str(os.getuid() if uid is None else uid),
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
-                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $1"',
+                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $3"',
+                    **{"KIT_SWITCH_PY": "", "ROOT_UID": "0"},
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
+                    # what the mark of the install says (test_an_install_that_goes_on_keeps_where_it_began)
+                    **{"KITS": "/k", "old_kit": "/k/old", "LEGACY": "0"},
+                    **{"KIT_ID": "new", "SELF_KIT": "/tmp/copy"},
                 },
                 stdin=subprocess.DEVNULL,
                 capture_output=True,

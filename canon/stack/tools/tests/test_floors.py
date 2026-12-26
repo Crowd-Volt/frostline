@@ -251,11 +251,14 @@ class SelfTestGate(unittest.TestCase):
         start = INSTALL.index('if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then\n  # the previous kit stays')
         block = INSTALL[start : INSTALL.index('ELAPSED=', start)]
         with tempfile.TemporaryDirectory() as top:
-            env = f'RUN_SETUP=1 KITS={top} PREFIX={top}\nselftest_end(){{ echo "THE WAY BACK"; }}\nfirst_start(){{ [ "$1" = worked ] && echo "$WORKED" || echo "$FAILED"; }}\nwarn(){{ echo "WARN $*"; }}\n'
+            mark = Path(top, '.unfinished')
+            mark.touch()
+            env = f'PHASE=apply RUN_SETUP=1 KITS={top} PREFIX={top}\nselftest_end(){{ [ ! -e {mark} ] && echo "THE WAY BACK"; }}\nfirst_start(){{ [ "$1" = worked ] && echo "$WORKED" || echo "$FAILED"; }}\nwarn(){{ echo "WARN $*"; }}\n'
             cases = {(keep, failed): self.run_block(block, env + f'WORKED=yes FAILED= KEEP_PREV={keep} SELFTEST_FAILED={failed}\n')
                      for keep in (0, 1) for failed in (0, 1)}
             unproven = self.run_block(block, env + 'WORKED= FAILED= PREWARM=0 KEEP_PREV=0 SELFTEST_FAILED=0\n')
             failed_once = self.run_block(block, env + 'WORKED= FAILED=x PREWARM=0 KEEP_PREV=0 SELFTEST_FAILED=0\n')
+            self.assertFalse(mark.exists())   # it came to its end, whatever the self-test found (install.sh CORE_HOLD_SH)
         self.assertNotIn('WARN', unproven.stdout)
         self.assertIn('WARN first start the first start of this kit failed last time, and this install made none: frostline up settings', failed_once.stdout)
         self.assertEqual(failed_once.returncode, 0)

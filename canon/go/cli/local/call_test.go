@@ -648,6 +648,137 @@ func TestAnUpdateCutsACallOff(t *testing.T) {
 	}
 }
 
+// TestAKilledUpdateNamesTheWayBack is a core that does not answer, or ends under a call, on a machine where an installer was killed.
+func TestAKilledUpdateNamesTheWayBack(t *testing.T) {
+	for name, c := range map[string]struct{ killed, answers bool }{
+		"no core, and an update was killed":    {killed: true},
+		"a core that ends, after such a kill":  {killed: true, answers: true},
+		"no core, and nothing was killed":      {},
+		"a core that ends, and nothing before": {answers: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := socketFolder(t)
+			socket, lock := filepath.Join(folder, "core.sock"), filepath.Join(folder, "core-switch.lock")
+			if c.killed {
+				if err := os.Symlink(filepath.Join(folder, "frostline-switch-7-kit"), lock); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.answers {
+				listener, err := listenTestSocket(t.Context(), socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = listener.Close() }()
+				go func() {
+					if reached, acceptErr := listener.Accept(); acceptErr == nil {
+						_ = reached.Close()
+					}
+				}()
+			}
+			client := local.Client{Socket: socket, Switch: lock, Account: os.Getuid()}
+			_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{}, nil, nil)
+			if err == nil || strings.Contains(err.Error(), "run frostline update --rollback") != c.killed {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
+// TestACutInstallIsSaidWithoutItsLock is an install over 0.2.0 that was killed: its unit took the lock away, and only the mark is left. The
+// reason comes first, and the error stays the one it was. An answer that arrived says nothing of it.
+func TestACutInstallIsSaidWithoutItsLock(t *testing.T) {
+	for name, c := range map[string]struct{ listens, answers, cut bool }{
+		"no core":                        {cut: true},
+		"a core that ends":               {listens: true, cut: true},
+		"a core that answers":            {listens: true, answers: true, cut: true},
+		"no core, and nothing cut off":   {},
+		"a core that ends, nothing else": {listens: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := socketFolder(t)
+			socket := filepath.Join(folder, "core.sock")
+			if c.listens {
+				listener, err := listenTestSocket(t.Context(), socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = listener.Close() }()
+				go func() {
+					if c.answers {
+						_ = answerWith(listener, wire.Exit{Code: 20}, func() error { return nil })
+					} else if reached, acceptErr := listener.Accept(); acceptErr == nil {
+						_ = reached.Close()
+					}
+				}()
+			}
+			client := local.Client{Socket: socket, Switch: filepath.Join(folder, "core-switch.lock"), Account: os.Getuid(), CutInstall: func() (string, string) {
+				if !c.cut {
+					return "", ""
+				}
+				return "the last install did not finish", "run it again"
+			}, Ended: func(context.Context) string { return "it runs another kit" }}
+			_, err := client.Call(t.Context(), tapCall(), nil, local.Streams{}, nil, nil)
+			if (err == nil) != c.answers {
+				t.Fatalf("err = %v", err)
+			}
+			if err != nil && strings.HasPrefix(err.Error(), "the last install did not finish. What finishes it: run it again (") != c.cut {
+				t.Errorf("err = %v", err)
+			}
+			if err != nil && strings.HasSuffix(err.Error(), "it runs another kit") == c.cut {
+				t.Errorf("err = %v, want the core's own reason exactly when no install was cut off", err)
+			}
+			if err != nil && !c.listens && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("err = %v lost its cause", err)
+			}
+		})
+	}
+	if local.DefaultClient().CutInstall == nil {
+		t.Error("the front does not ask the installer's mark")
+	}
+}
+
+// TestAFaultAfterACutInstallNamesIt is the core of the kit before, that still answers after an install was killed: a failure that reads like a
+// fault of Frostline has the reason beside it, an answer of the phone stands alone.
+func TestAFaultAfterACutInstallNamesIt(t *testing.T) {
+	for code, says := range map[int]bool{0: false, 1: false, 7: false, 8: true, 16: false, 20: true, 21: true, 22: true, 125: false} {
+		for _, cut := range []bool{true, false} {
+			t.Run(fmt.Sprintf("exit %d, cut off %t", code, cut), func(t *testing.T) {
+				folder := socketFolder(t)
+				socket := filepath.Join(folder, "core.sock")
+				listener, err := listenTestSocket(t.Context(), socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = listener.Close() }()
+				served := make(chan error, 1)
+				go func() { served <- answerWith(listener, wire.Exit{Code: code}, func() error { return nil }) }()
+				var stderr bytes.Buffer
+				client := local.Client{Socket: socket, Switch: filepath.Join(folder, "core-switch.lock"), Account: os.Getuid(), CutInstall: func() (string, string) {
+					if !cut {
+						return "", ""
+					}
+					return "the last install did not finish", "run it again"
+				}}
+				reply, err := client.Call(t.Context(), tapCall(), nil, local.Streams{Stderr: &stderr}, nil, nil)
+				if serverErr := <-served; serverErr != nil {
+					t.Fatal(serverErr)
+				}
+				if err != nil || reply.Code != code {
+					t.Errorf("exit=%d, err=%v", reply.Code, err)
+				}
+				want := ""
+				if says && cut {
+					want = "frostline: the last install did not finish. What finishes it: run it again\n"
+				}
+				if stderr.String() != want {
+					t.Errorf("said %q, want %q", &stderr, want)
+				}
+			})
+		}
+	}
+}
+
 // TestACallThatFailsUnderAnUpdateSaysSo is a call that got its answer from a core that is being stopped, in the words of the step that was
 // stopped with it. A good answer, and a failure without an update or beside another account's, stand alone.
 func TestACallThatFailsUnderAnUpdateSaysSo(t *testing.T) {
@@ -747,7 +878,7 @@ func TestTheSwitchLockIsTheInstallers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{`install -o "$1" -g root -m 0644 /dev/null ` + local.SwitchLock + "'", `sh -c "$CORE_HOLD_SH" _ "$ACCOUNT_UID"`} {
+	for _, line := range []string{"lock=" + local.SwitchLock + ";", `chown "$3" "/run/$mine"`, `sh -c "$CORE_HOLD_SH" _ "$$" "$PREFIX" "$ACCOUNT_UID"`} {
 		if !bytes.Contains(installer, []byte(line)) {
 			t.Errorf("install.sh does not make %s for the account whose core it stops: no %s", local.SwitchLock, line)
 		}
