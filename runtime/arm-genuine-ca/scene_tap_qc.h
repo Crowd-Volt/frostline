@@ -271,7 +271,7 @@ typedef struct {
      * and before its unlock (C9); res 1 on, 0 off (the host), -1 off for the lease (C23: res_off 1 a pin is missing, 2 a table
      * header failed). res_fwhy: refused portal descriptions by reason, res_fsole: those refused for that reason alone. */
     uint32_t *vis_ctx, *vis_id, vis_at;
-    struct stq_req { uint64_t key, rid; uint32_t holder, sctx, prov; } *req; uint32_t nreq;
+    struct stq_req { uint64_t key, rid; uint32_t holder, sctx, prov; uint8_t flags; } *req; uint32_t nreq;
     int res, res_off; uint32_t res_lookups, res_nodes;   /* this commit's table lookups and chain nodes read (C21) */
     uint64_t res_hit, res_miss, res_xctx, res_cap, res_cycle, res_moved, res_bad, res_flags;
     uint64_t res_fwhy[STQ_FWHY], res_fsole[STQ_FWHY];
@@ -1185,14 +1185,31 @@ static inline int stq_res_cycle(st_tap *t, uint32_t holder, uint32_t src) {
     return 0;
 }
 /* a source met in the walk: resolved by stq_resolve before the context is unlocked. key 0: a portal, else the match animation's
- * key hash. prov: the source the node carries now (the last resolution). Past STQ_RES_REQ it is not checked this commit. */
-static inline void stq_res_queue(stq *q, uint32_t holder, uint64_t key, uint64_t rid, uint32_t sctx, uint32_t prov) {
+ * key hash. prov: the source the node carries now (the last resolution). flags: a portal's, as FLS1 has them. Past STQ_RES_REQ
+ * it is not checked this commit. */
+static inline void stq_res_queue(stq *q, uint32_t holder, uint64_t key, uint64_t rid, uint32_t sctx, uint32_t prov, uint8_t flags) {
     if (q->nreq >= STQ_RES_REQ) { q->res_cap++; return; }
-    struct stq_req *r = &q->req[q->nreq++]; r->holder = holder; r->key = key; r->rid = rid; r->sctx = sctx; r->prov = prov;
+    struct stq_req *r = &q->req[q->nreq++]; r->holder = holder; r->key = key; r->rid = rid; r->sctx = sctx; r->prov = prov; r->flags = flags;
+}
+/* a portal whose source changed says so in the commit that is being written. Its layers are in the message already, the source
+ * among them, so nobody draws a commit in which the portal has none. With the source goes, or comes, the reason 'portal'.
+ * 0: the node is cut for another reason as well, whose text is not kept. It names its source all the same, and is described
+ * again next commit, which puts its list of reasons right */
+static inline int stq_portal_late(st_tap *t, st_node *n, uint32_t src, uint8_t flags) {
+    t->gset = 0;
+    st_buf *u = st_group(t, ST_G_UNSUPPORTED); unsigned nu = 0;
+    st_u8(u, 1); stq_unsup(u, &nu, "portal");
+    int alone = !n->group[ST_G_UNSUPPORTED] || n->group[ST_G_UNSUPPORTED] == st_group_hash(ST_G_UNSUPPORTED, u->p, u->n);
+    if (!alone) t->gset = 0;
+    else if (src) { u->n = 0; st_u8(u, 0); }
+    st_buf *b = st_group(t, ST_G_PORTAL); st_vu(b, src); st_u8(b, flags);
+    st_send_groups(t, n);
+    return alone;
 }
 /* the sources met in context ctx (locked, c), after its walk and before its unlock (C9). A result other than the one a node
- * carries is stored on the node, which is described again next commit (its context walked again): a source changes one commit
- * late. A source in another context is a miss: no other table is read and no other context is looked up or locked (C14, C15). */
+ * carries is stored on the node. A portal says it in this commit still (stq_portal_late); a node with a match animation is
+ * described again next commit (its context walked again), so an animation's source changes one commit late.
+ * A source in another context is a miss: no other table is read and no other context is looked up or locked (C14, C15). */
 static inline void stq_resolve(stq *q, st_tap *t, const void *c, uint32_t ctx) {
     for (uint32_t i = 0; i < q->nreq; i++) {
         const struct stq_req *r = &q->req[i];
@@ -1210,7 +1227,7 @@ static inline void stq_resolve(stq *q, st_tap *t, const void *c, uint32_t ctx) {
         if (f == r->prov) continue;
         st_node *n = st_byid(t, r->holder);
         if (!n) continue;
-        if (!r->key) n->src = f;
+        if (!r->key) { n->src = f; if (stq_portal_late(t, n, f, r->flags)) { q->res_moved++; continue; } }
         else { int found = 0; for (unsigned k = 0; k < n->nanim && !found; k++) if (n->anims[k].key == r->key) { n->anims[k].src = f; found = 1; }
                if (!found) continue; }
         n->sig = 0; q->nretry++; q->res_moved++;   /* described again next commit, with this source */
@@ -1236,7 +1253,7 @@ static inline void stq_res_sources(stq *q, st_tap *t, uint32_t id, unsigned kind
     if (!n) return;
     if (kind == ST_K_PORTAL) {
         const void *P = (const void *)sub;
-        if (stq_portal_ok(P)) stq_res_queue(q, id, 0, stq_ptr(P, 0x20), stq_u32(P, 0x28), n->src);
+        if (stq_portal_ok(P)) stq_res_queue(q, id, 0, stq_ptr(P, 0x20), stq_u32(P, 0x28), n->src, (uint8_t)stq_portal_fls1(stq_u32(P, 0xc) >> 8));
     }
     if (!n->nanim || !stq_is(q, al, q->pins->array_vt)) return;
     uint32_t na = stq_u32((const void *)al, 0x10);
@@ -1247,7 +1264,7 @@ static inline void stq_res_sources(stq *q, st_tap *t, uint32_t id, unsigned kind
         char key[18]; stq_anim_key((const void *)o, i, key);
         uint64_t kh = st_fnv(ST_FNV0, key, 17) | 1;
         for (unsigned k = 0; k < n->nanim; k++) if (n->anims[k].key == kh) {
-            stq_res_queue(q, id, kh, stq_ptr((const void *)o, 0x68), stq_u32((const void *)o, 0x70), n->anims[k].src); break; }
+            stq_res_queue(q, id, kh, stq_ptr((const void *)o, 0x68), stq_u32((const void *)o, 0x70), n->anims[k].src, 0); break; }
     }
 }
 

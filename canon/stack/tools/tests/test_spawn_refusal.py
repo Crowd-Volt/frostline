@@ -649,6 +649,27 @@ class Queued(Run):
             len(os.listdir("/proc/self/fd")), len(fds) - 1
         )  # its own socket closed, and no pipe left
 
+    def test_a_service_that_goes_without_an_answer_is_a_refusal_up_can_say(
+        self,
+    ) -> None:
+        import socket
+
+        for said in ([], [{"queued": {"position": 1}}]):
+            ours, theirs = socket.socketpair()
+            for frame in said:
+                FLA.proto.send_frame(theirs, frame)
+            theirs.shutdown(socket.SHUT_WR)
+            self.addCleanup(theirs.close)
+            with (
+                mock.patch.object(FLA.proto, "connect", lambda timeout, s=ours: s),
+                mock.patch.object(FLA.ctypes, "CDLL"),
+                mock.patch.object(FLA, "queued_writer", lambda _: None),
+                mock.patch.object(FLA, "record_refusal") as record,
+                self.assertRaisesRegex(FLA.ServiceRefused, "without an answer"),
+            ):
+                FLA.op_supervise(["--cwd", "/x", "--", "y"])
+            record.assert_called_once()
+
     def test_a_side_call_holds_a_stop_signal_for_this_process_not_the_side_tool(
         self,
     ) -> None:

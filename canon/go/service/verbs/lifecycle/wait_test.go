@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -94,6 +95,14 @@ func TestWaitForReadyAnswersWhatItSaw(t *testing.T) {
 	}
 }
 
+func TestWaitForAFileNamesItAsOneWord(t *testing.T) {
+	t.Parallel()
+	r := newWaitRig(t, nil, os.ErrNotExist, nil)
+	if o, obj, text := r.run(t, `{"cond":["file","/a folder/x"],"timeout":1}`); o.Code != 5 || obj["next"] != "ls -la '/a folder/x'   (who writes it?)" {
+		t.Fatalf("%+v %q", o, text)
+	}
+}
+
 func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) {
 	t.Parallel()
 	r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "launching", "supervisor_pid": 7,
@@ -102,6 +111,22 @@ func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) 
 	if o.Code != 5 || obj["error"] != "timeout" || obj["timeout_s"] != 2.0 || obj["for"] != "ready" || obj["next"] != waitNext["ready"] ||
 		obj["message"] != "ready did not happen within 2 s (wall time); last seen: state=launching, first_ui=False, up_for_s=102.0" {
 		t.Fatalf("%+v %q", o, text)
+	}
+}
+
+// The kit's own check can refuse an iOS before anything is drawn: said as `up` says it (frostline_errors.loader_says), with the way out of the
+// record. A loader's refusal ends the app, and is told as an app that ended.
+func TestWaitSaysThatTheKitRefusedTheStart(t *testing.T) {
+	t.Parallel()
+	for why, more := range map[string]map[string]any{"kit": {}, "app-exited": {"app_exited_before_ui": 950.5}} {
+		record := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7, "t_up": 900.0, "boot_id": "b",
+			"ui": false, "reason_ui": "no first UI: a wrong entry", "loader_line": "a wrong entry", "loader_next": "frostline down, then without --runtime"}
+		maps.Copy(record, more)
+		o, obj, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["ready"]}`)
+		if o.Code != 8 || obj["error"] != "launch-failed" || obj["why"] != why || obj["message"] != "no first UI: a wrong entry" ||
+			(obj["next"] == "frostline down, then without --runtime") != (why == "kit") {
+			t.Errorf("%s: %+v %q", why, o, text)
+		}
 	}
 }
 

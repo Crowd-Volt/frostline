@@ -38,6 +38,7 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -1097,7 +1098,7 @@ def installed_update(a, home):
             own = rc == SELFTEST_FAILED and not back and bool(named or not heard)
             if back and named and 'no phone has started on it yet' in why:   # it may be the machine: first try again, then go back
                 step = named.split('   ')[0] + '   (or go back: frostline update --rollback)'
-            elif not own and _kit_label(prev) != prev_before and (prev / 'stack/tools/frostline_nsd.py').is_file():
+            elif not own and switched(home, prev, frm, prev_before) and (prev / 'stack/tools/frostline_nsd.py').is_file():
                 step = 'frostline update --rollback'   # the kit was switched: the way back, whatever the installer named
             elif named:
                 step = named
@@ -1118,11 +1119,16 @@ def installed_update(a, home):
         import shutil
         shutil.rmtree(work, ignore_errors=True)
 
+def switched(home, prev, frm, prev_before):
+    """another kit is active than before, or another is the previous one (which stays the same after an update from a clone's kit)"""
+    return _kit_label(prev) != prev_before or bool(frm) and _kit_label(home) != frm
+
+
 def installer_failed_message(home, prev, frm, prev_before):
     """canon4.35 (DOGFOOD-4.34 row 15): name PREFIX.prev only when it exists and holds the kit we came from."""
     msg = 'the kit installer failed (see above)'
     now_prev = _kit_label(prev) if (Path(prev) / 'stack/KIT-FILES.json').is_file() else None
-    if now_prev and now_prev != prev_before:
+    if now_prev and switched(home, prev, frm, prev_before):
         return msg + '; the previous kit is in %s' % prev
     if frm and _kit_label(home) == frm:
         return msg + '; nothing was switched: %s is still the active kit' % frm
@@ -1162,7 +1168,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
             public_args = [] if a.lab_validation else argv
             raise UpdateError('run `frostline update` as %s, without sudo: it asks for sudo itself for the steps that need '
                               'root, and runs the rest as you' % admin,
-                              next='frostline update %s' % ' '.join(public_args) if public_args else 'frostline update --from <tarball>')
+                              next='frostline update %s' % shlex.join(public_args) if public_args else 'frostline update --from <tarball>')
         if home is not None and os.geteuid() != 0:
             res = installed_update(a, home)
             emit(res, a.json)

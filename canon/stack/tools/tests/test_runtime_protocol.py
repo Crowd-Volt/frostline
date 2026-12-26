@@ -374,6 +374,27 @@ class State(unittest.TestCase):
             with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
                 ask("state", method, spec)
 
+    def test_the_way_out_of_a_full_disk_is_the_launch_floors_own(self) -> None:
+        asked = []
+
+        def way_out(free: float, need: float) -> tuple[str, str]:
+            asked.append((free, need))
+            return "Can go: 3.1 GB shared caches no kit uses.", "frostline gc --yes"
+
+        out, _ = ask(
+            "state", "state.way-out", {"free_gb": 8.6, "want_gb": 12}, _way_out=way_out
+        )
+        self.assertEqual(asked, [(8.6, 12.0)])
+        self.assertEqual(out["why"], "Can go: 3.1 GB shared caches no kit uses.")
+        self.assertEqual(out["next"], "frostline gc --yes")
+        for spec in (
+            {},
+            {"free_gb": "8", "want_gb": 1},
+            {"free_gb": 8, "want_gb": True},
+        ):
+            with self.subTest(spec=spec), self.assertRaises(F.Fail):
+                ask("state", "state.way-out", spec, _way_out=way_out)
+
     def test_doctor_takes_no_words(self) -> None:
         with self.assertRaises(F.Fail):
             ask("state", "state.doctor", {"run": "/etc"})

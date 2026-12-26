@@ -116,6 +116,33 @@ func TestTheSavedSettingOutlivesARequest(t *testing.T) {
 	expect(lifecycle.WebGLSetting{}, false)
 }
 
+// A launch loads web pages when the launcher said so, in a line of its own.
+func TestALaunchLoadsPagesWhenTheLauncherSaidSo(t *testing.T) {
+	apps, _ := webGLBox(t)
+	run := filepath.Join(apps.State, "runs", "r1")
+	if err := os.MkdirAll(filepath.Join(run, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session := &ControlSession{Run: run, Endpoint: ControlEndpoint{Root: apps.State, UID: apps.UID}}
+	if launchLoadsPages(session, apps.UID) {
+		t.Fatal("a launch without a record")
+	}
+	for text, want := range map[string]bool{
+		"canon3 webkit bridge on: variant\n{}\n":                                                true,
+		"canon3 keyboard on\ncanon3 webkit bridge on: the app links WebKit.framework (Toy)\n":   true,
+		"canon3 keyboard on\n{}\n":                                                              false,
+		`{"app_args": "canon3 webkit bridge on"}` + "\n":                                        false,
+		"frostline: variant webgl ignored: the WebKit bridge is off (the app links none)\n{}\n": false,
+	} {
+		if err := os.WriteFile(filepath.Join(run, "run", "launch.stdout"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := launchLoadsPages(session, apps.UID); got != want {
+			t.Fatalf("%q: %v", text, got)
+		}
+	}
+}
+
 // The launch of a run has WebGL when the runner said so on its stdout; a record that is a link, or none, says nothing.
 func TestALaunchHasWebGLWhenTheRunnerSaidSo(t *testing.T) {
 	apps, _ := webGLBox(t)

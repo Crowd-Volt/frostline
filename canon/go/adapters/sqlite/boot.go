@@ -61,10 +61,7 @@ func (s *Store) endPriorBoot(ctx context.Context, tx *sql.Tx) error {
 		WHERE phase NOT IN ('ended', 'cleaned')`); err != nil {
 		return fmt.Errorf("sqlite: end previous boot sessions: %w", err)
 	}
-	return s.eachOperation(ctx, tx, "", func(key ports.OperationKey, state request.State) error {
-		if state == nil || !state.Phase().Pending() {
-			return nil
-		}
+	return eachOperation(ctx, tx, pendingOperations, nil, func(key ports.OperationKey, state request.State) error {
 		return s.rejectPriorBootIntent(ctx, tx, key, state)
 	})
 }

@@ -70,6 +70,44 @@ func TestLookWithAPathPointsToScreenshot(t *testing.T) {
 	}
 }
 
+// `frostline down phone1` said "unrecognized arguments: phone1" and named no command that ends that phone.
+func TestAWordThatNamesADeviceIsAnsweredWithTheCommandForIt(t *testing.T) {
+	t.Parallel()
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		next string
+		argv []string
+	}{
+		{"frostline --device phone1 down", []string{"down", "phone1"}},
+		{"frostline --device phone1 down", []string{"down", "--wait", "phone1"}},
+		{"frostline --device My-2 status", []string{"status", "My-2"}},
+		{"frostline down --all", []string{"down", "all"}}, // its own option, never a device called all: no device would end
+		{"frostline logs --native", []string{"logs", "native"}},
+		{"frostline report --help", []string{"report", "out"}}, // its option wants a value
+		{"frostline device --help", []string{"device", "list", "mine"}},
+		{"frostline down --help", []string{"down", "phone1", "phone2"}},  // two names: no one command does it
+		{"frostline down --help", []string{"down", "./My.app"}},          // no device is called that
+		{"frostline down --help", []string{"down", "a-name-of-17-char"}}, // nor that: too long
+		{"frostline gc --help", []string{"gc", "all"}},                   // gc works on no device
+		{"frostline look --out PATH", []string{"look", "phone1"}},        // look has its own answer
+	} {
+		_, perr := Parse(&catalog, c.argv, Options{})
+		var usage *UsageError
+		if !errors.As(perr, &usage) {
+			t.Fatalf("%q was taken: %v", c.argv, perr)
+		}
+		if usage.Next != c.next {
+			t.Errorf("%q: next is %q, want %q (%s)", c.argv, usage.Next, c.next, usage.Message)
+		}
+		if strings.Contains(c.next, "--device") != strings.Contains(usage.Message, "a device is named before the verb") {
+			t.Errorf("%q: the message does not go with it: %s", c.argv, usage.Message)
+		}
+	}
+}
+
 // A PIN pad's keys are labels that read as numbers (`tap-label 1` was how they were tapped): a number alone is the label,
 // as typed; two numbers are a point.
 func TestALoneNumberIsTapsLabelAndTwoAreAPoint(t *testing.T) {
