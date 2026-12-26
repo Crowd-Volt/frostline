@@ -1052,6 +1052,27 @@ class CacheFailure(unittest.TestCase):
             published[:] = [250]   # another start brought it after the build had ended
             self.assertEqual(said()[0], 'superseded')
 
+    def test_status_and_doctor_name_a_stored_copy_that_did_not_pass(self) -> None:
+        views = self.root / 'views'
+        record = views / ('c' * 64) / 'record.json'
+        record.parent.mkdir(parents=True)
+        record.write_text('{}')
+        held = record.stat()
+        note = views / f'.aside-{"c" * 64}.json'
+        note.write_text(json.dumps({'record': [held.st_ino, held.st_size, held.st_mtime_ns], 'at': 1798200000.0}))
+        with mock.patch.object(F.CFG, 'protected', self.root), \
+                mock.patch.object(F, '_doctor_shared_cache', return_value=None):
+            told = STATUS_STEP.extras(F.CommandHost(vars(F)))['stored_views']
+            assert isinstance(told, dict)
+            self.assertEqual((told['views'], told['at']), (['c' * 16], 1798200000.0))
+            self.assertIn('A stored copy of iOS did not pass its check', told['note'])
+            row = next(r for r in self.doctor()['checks'] if r['name'] == 'stored copies of iOS')
+            self.assertEqual((row['status'], row['saw']), ('warn', told['note']))
+            self.assertTrue(row['fix'].startswith('frostline gc'), row['fix'])
+            record.write_text('{"built": "again"}')   # repaired: nothing to say
+            self.assertNotIn('stored_views', STATUS_STEP.extras(F.CommandHost(vars(F))))
+            self.assertNotIn('stored copies of iOS', {r['name'] for r in self.doctor()['checks']})
+
     def test_a_stale_published_generation_points_at_gc_not_setup(self) -> None:
         # lab 10 12-14: a published generation whose view was built again can never be admitted, and `frostline setup` only builds
         # the same key again; the store's prune (frostline gc) is what drops it
@@ -1184,7 +1205,7 @@ class CacheFailure(unittest.TestCase):
         runtime.mkdir()
         (runtime / 'receipt.json').write_text('{}')
         (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(runtime)}}))
-        cfg = SimpleNamespace(home=self.root, stack=stack, state=self.root, cache=self.root, installed=True)
+        cfg = SimpleNamespace(home=self.root, stack=stack, state=self.root, protected=self.root, cache=self.root, installed=True)
 
         def broken_extension(*, issues: list[str]) -> tuple:
             issues.append('invalid fixture manifest')

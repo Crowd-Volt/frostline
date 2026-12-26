@@ -19,6 +19,7 @@ class DoctorAbsorbsSelftest(unittest.TestCase):
             read_session=lambda: None,
             _doctor_shared_cache=lambda: None,
             native_raw_orphans=lambda: {"count": 0},
+            _views_left_aside=lambda: None,
             R=Path("/tmp"),
             selftest_checks=lambda: (checks, list(warnings)),
         )

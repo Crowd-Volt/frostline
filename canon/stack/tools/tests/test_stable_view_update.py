@@ -14,7 +14,9 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
@@ -321,6 +323,78 @@ class ReleaseUnusedStableViews(unittest.TestCase):
         out = self.release(dry_run=True)
         self.assertEqual(self.calls, [])
         self.assertEqual(len(out["released"]), 1)
+
+
+class ReleaseAViewThatDidNotPass(unittest.TestCase):
+    """view_cache.py renames a view that did not pass its check to .revoked-<key>-<time> while it is mounted on the shared root."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.views = self.state / "protected/views"
+        self.aside = self.views / f".revoked-{OLD_VIEW}-1700000000"
+        (self.aside / "runtime-resources").mkdir(parents=True)
+        two_hours_ago = time.time() - 7200
+        os.utime(self.aside, (two_hours_ago, two_hours_ago))
+        self.root = self.state / "sr-3d7028ce"
+        self.target = str(self.root / "p/runtime-resources")
+        Path(self.target).mkdir(parents=True)
+        os.utime(self.root, (two_hours_ago, two_hours_ago))
+        self.table = self.state / "mountinfo"
+        self.table.write_text(
+            f"645 453 8:1 {self.aside}/runtime-resources {self.target} ro,nosuid - ext4 /dev/root rw\n"
+        )
+        self.live_text = ""
+
+    def run_with(self, call: Callable[[], dict]) -> dict:
+        def reads(path: object, *a: object, **kw: object) -> object:
+            at = self.table if path == "/proc/self/mountinfo" else path
+            return open(at, *a, **kw)  # ty: ignore[no-matching-overload]
+
+        def umount(cmd: list[str], **_kw: object) -> None:
+            lines = self.table.read_text().splitlines(keepends=True)
+            self.table.write_text("".join(x for x in lines if cmd[-1] not in x))
+
+        with (
+            mock.patch.object(FV, "open", side_effect=reads, create=True),
+            mock.patch.object(FV, "_live_text", side_effect=lambda: self.live_text),
+            mock.patch.object(FV, "_umount_commands", return_value=[["umount", "-l"]]),
+            mock.patch.object(FV.subprocess, "run", side_effect=umount),
+        ):
+            return call()
+
+    def test_down_all_and_an_update_release_its_mount(self) -> None:
+        out = self.run_with(FV.release_stale_stable)
+        self.assertEqual([row["target"] for row in out["released"]], [self.target])
+        self.assertEqual(self.table.read_text(), "")
+
+    def test_gc_releases_its_mount_and_then_removes_it(self) -> None:
+        out = self.run_with(lambda: FV.gc(self.views, {}))
+        self.assertEqual((out["stale_mounts_unmounted"], out["errors"]), (1, []))
+        self.assertEqual(self.table.read_text(), "")
+        self.assertFalse(self.aside.exists())
+
+    def test_one_that_a_device_runs_on_is_never_touched(self) -> None:
+        before = self.table.read_text()
+        launch = open(FV._stable_locks(self.target)[1], "a")
+        fcntl.flock(launch, fcntl.LOCK_SH)  # as run.py holds it for its whole life
+        self.live_text = "SIMULATOR_ROOT=/Volumes/SystemRoot" + self.target + "\n"
+        try:
+            down = self.run_with(FV.release_stale_stable)
+            gc = self.run_with(lambda: FV.gc(self.views, {}))
+        finally:
+            launch.close()
+        self.assertEqual(down["released"], [])
+        self.assertEqual(gc["stale_mounts_unmounted"], 0)
+        self.assertEqual(self.table.read_text(), before)
+        self.assertTrue((self.aside / "runtime-resources").is_dir())
+
+    def test_gc_with_dry_run_only_says_it(self) -> None:
+        before = self.table.read_text()
+        self.run_with(lambda: FV.gc(self.views, {}, dry_run=True))
+        self.assertEqual(self.table.read_text(), before)
+        self.assertTrue(self.aside.is_dir())
 
 
 class UpdateAndDownRelease(unittest.TestCase):

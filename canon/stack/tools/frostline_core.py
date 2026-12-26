@@ -7448,6 +7448,21 @@ def _doctor_shared_cache() -> dict | None:
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
 
 
+def _views_left_aside() -> dict[str, Any] | None:
+    """for `status` and `doctor`: iOS's files as this kit lays them out for its phones (a view), when a stored copy of them did not pass the
+    check of a running phone and is still there. This account may not remove it: root's clean-up does, once it finds the same."""
+    import frostline_gc as GC
+    import frostline_views as FV
+    rows = FV.left_aside(CFG.protected / 'views') if INSTALLED else []
+    if not rows:
+        return None
+    many = len(rows) > 1
+    note = ('%s of iOS did not pass %s check, so the phone that used it was ended. New phones take another copy; the wrong %s about 2 GB on the disk'
+            % ('%d stored copies' % len(rows) if many else 'A stored copy', 'their' if many else 'its', 'ones take' if many else 'one takes'))
+    return {'views': [r['view'][:16] for r in rows], 'at': max((r['at'] for r in rows if isinstance(r['at'], (int, float))), default=None), 'note': note,
+            'next': ERR.Step('gc', hint=GC.LISTS_FIRST)}
+
+
 def _background_state():
     """tooling lane (audit row 11): the background job for status and wait: which one runs, since when, an eta from the last
     one, and whether launches use the shared cache now"""

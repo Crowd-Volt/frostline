@@ -16,6 +16,9 @@ def extras(host: Host) -> Result:
     merges this over it): the guest's frames, the forwards, the shared cache, the background job, the launch's processes and mounts."""
     s = host.read_session()
     out: dict = {"config": host.cmd_status_config()}
+    with contextlib.suppress(Exception):  # advisory
+        if aside := host._views_left_aside():
+            out["stored_views"] = aside
     try:  # raw frames a killed native take left behind (advisory: it never fails a status)
         import frostline_gc as GC
 

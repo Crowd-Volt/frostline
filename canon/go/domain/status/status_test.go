@@ -65,6 +65,16 @@ func TestHumanLinesNameACacheNoLaunchTakes(t *testing.T) {
 	}
 }
 
+// A stored copy of iOS that did not pass its check is root's to remove: status says so to a person, with the command that asks for it.
+func TestHumanLinesNameAStoredCopyThatDidNotPass(t *testing.T) {
+	answer := `{"ok":true,"state":"ready","session":"s","uptime_s":1,"stored_views":{"views":["ab"],"note":"A stored copy of iOS did not pass",` +
+		`"next":"frostline gc"}}`
+	if text := strings.Join(HumanLines(UnicodeMarks, []byte(answer)), "\n"); !strings.Contains(text, "A stored copy of iOS did not pass") ||
+		!strings.Contains(text, "Next  frostline gc") {
+		t.Errorf("%q", text)
+	}
+}
+
 // Every value HumanLines prints is stripped of terminal controls and escape sequences, per value: guest text (a
 // launch's log lines in reason, a plist's URL schemes, an app's log tail) cannot move the cursor, set the title, write
 // the clipboard (OSC 52) or start a line of its own (REVIEW-1596 S1, S2).
@@ -76,7 +86,7 @@ func TestHumanLinesPrintNoControlCharacters(t *testing.T) {
 		`{"ok":true,"state":"ready","session":` + v + `,"uptime_s":1,"remaining_s":5,"profile":` + v +
 			`,"device_type":{"name":` + v + `,"points":[1,2]},"label":` + v + `,"device":` + v +
 			`,"frame_budget":{"active":true,"throttled_ms":5},"shared_cache":{"background":"failed","ready":false,"note":` + v +
-			`,"next":` + v + `},"url_schemes":[` + v + `],"fixture_routes":[` + v + `],"effect":{"screen_may_be_stale":true,"note":` +
+			`,"next":` + v + `},"stored_views":{"note":` + v + `,"next":` + v + `},"url_schemes":[` + v + `],"fixture_routes":[` + v + `],"effect":{"screen_may_be_stale":true,"note":` +
 			v + `,"check":` + v + `}}`,
 		`{"ok":true,"state":"ended","session":` + v + `,"app_gone":` + v + `,"next":` + v + `,"app_exit":{"observed_at":` + v +
 			`,"exit_signal":` + v + `,"log_tail":[` + v + `,` + v + `]}}`,

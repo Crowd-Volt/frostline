@@ -637,44 +637,86 @@ def runtime_module(name: str) -> ModuleType:
     return module
 
 
+def tree_identity(view: Path) -> tuple[str | None, int]:
+    """(identity, entries) of the tree of a view as it is now, with the builders' own function; (None, 0): it cannot be told"""
+    verdicts, view_cache = runtime_module("verdicts"), runtime_module("view_cache")
+    with tempfile.TemporaryDirectory() as scratch:
+        store = verdicts.Store(Path(scratch), [], read_only=True)
+        identity, entries = view_cache._link_tolerant(store.tree_identity)(
+            view / "runtime-resources"
+        )
+    return identity, entries
+
+
+def view_record(vfd: int) -> tuple[dict[str, object], os.stat_result]:
+    """The record of a view, one plain file of root's below the view's descriptor and never a link, and what it was read from"""
+    rfd = os.open(
+        "record.json",
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        dir_fd=vfd,
+    )
+    try:
+        held = os.fstat(rfd)
+        if (
+            not stat.S_ISREG(held.st_mode)
+            or held.st_uid != OWNER[0]
+            or held.st_size > 1 << 28
+        ):
+            raise Unsafe("record.json is not one plain file of the view")
+        with os.fdopen(os.dup(rfd), "rb") as handle:
+            doc = json.loads(handle.read())
+    finally:
+        os.close(rfd)
+    if not isinstance(doc, dict):
+        raise Unsafe("record.json is not a JSON object")
+    return doc, held
+
+
+ASIDE = re.compile(
+    r"\.aside-([0-9a-f]{64})\.json"
+)  # view_cache.ASIDE: an account's note that a view did not pass its check
+
+
+def aside_now(notes: int, views: int, name: str) -> dict[str, object] | None:
+    """The account's note about the view `name` (`notes`: a descriptor of the account's views folder, `views`: of the folder that holds the
+    view), while the view is there with the record that the note names (view_cache._record_stamp); else None"""
+    try:
+        note = json.loads(read_bounded(notes, f".aside-{name}.json") or b"null")
+        held = os.stat(f"{name}/record.json", dir_fd=views, follow_symlinks=False)
+    except (OSError, ValueError, RecursionError):
+        return None
+    now = [held.st_ino, held.st_size, held.st_mtime_ns]
+    return note if isinstance(note, dict) and note.get("record") == now else None
+
+
+def view_is_wrong(view: Path) -> bool:
+    """Whether the files of a published view are not those of its record, by root's own look. An account's note only asks for it. A view
+    that cannot be judged is not wrong."""
+    try:
+        vfd = open_chain(view, OWNER[0])
+        try:
+            recorded = view_record(vfd)[0].get("identity")
+        finally:
+            os.close(vfd)
+        found, _ = tree_identity(view)
+    except (Unsafe, OSError, ValueError, RecursionError, SystemExit):
+        return False
+    return isinstance(recorded, str) and found is not None and found != recorded
+
+
 def refresh_view_identity(view: Path) -> None:
     """A view records the identity of its tree (mode, inode, size, mtime and ctime of every entry) when it is built, and a check
     20 s into every launch compares it again and revokes the view (the app stops) when it differs. Making the files root's changes
     their ctime, so the record is made again here, after the move, with the builders' own function; nothing else in the view is touched.
     Everything is opened below the view's descriptor without following a link: a `record.json` or `runtime-resources` that is a link
     (or anything but one plain root-owned entry) refuses the view."""
-    verdicts, view_cache = runtime_module("verdicts"), runtime_module("view_cache")
-    import tempfile
-
     vfd = open_chain(view, 0)
     try:
         resources = os.lstat("runtime-resources", dir_fd=vfd)
         if not stat.S_ISDIR(resources.st_mode) or resources.st_uid != 0:
             raise Unsafe("runtime-resources is not a folder of the view")
-        rfd = os.open(
-            "record.json",
-            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-            dir_fd=vfd,
-        )
-        try:
-            held = os.fstat(rfd)
-            if (
-                not stat.S_ISREG(held.st_mode)
-                or held.st_uid != 0
-                or held.st_size > 1 << 28
-            ):
-                raise Unsafe("record.json is not one plain file of the view")
-            with os.fdopen(os.dup(rfd), "rb") as handle:
-                doc = json.loads(handle.read())
-        finally:
-            os.close(rfd)
-        if not isinstance(doc, dict):
-            raise Unsafe("record.json is not a JSON object")
-        with tempfile.TemporaryDirectory() as scratch:
-            store = verdicts.Store(Path(scratch), [], read_only=True)
-            identity, entries = view_cache._link_tolerant(store.tree_identity)(
-                view / "runtime-resources"
-            )
+        doc, held = view_record(vfd)
+        identity, entries = tree_identity(view)
         if identity is None:
             die(
                 f"{view}: the identity of the view cannot be computed (not one local file system?)"
@@ -1590,7 +1632,8 @@ def prune_views(
 ) -> dict[str, object] | None:
     """One account's published resource views that no installed kit can use (usable_view: `sources`, against the key in the view's
     donor.json: its record.json is tens of MB), no launch mounts and no published generation that stays was built against
-    (`pinned`: generation_views).
+    (`pinned`: generation_views); a view that did not pass its check, says the account, and that root finds wrong too; and one that stood in
+    for such a view, when that one is right again.
     They are root's, mounted read-only into the account's namespace, so its own views gc (frostline_views.plan, the same
     rule) cannot remove them. The caller holds the store's lock. None: it has none."""
     try:
@@ -1627,15 +1670,26 @@ def prune_views(
                 source = key["view_source"]
             except (ValueError, TypeError, KeyError, RecursionError):
                 key = source = None
+            first = key.get("instead_of") if isinstance(key, dict) else None
+            spare = (
+                isinstance(first, str)
+                and first in names
+                and not aside_now(kfd, dfd, first)
+            )
+            wrong = (
+                name not in used
+                and aside_now(kfd, dfd, name) is not None
+                and view_is_wrong(own_dir(store, uid) / "protected/views" / name)
+            )
             if not sources or source is None:
                 kept[name] = (
                     "no installed kit was found"
                     if not sources
                     else "its donor.json is unreadable"
                 )
-            elif usable_view(key, sources):
+            elif usable_view(key, sources) and not (spare or wrong):
                 kept[name] = "an installed kit uses it"
-            elif name in pinned:
+            elif name in pinned and not wrong:
                 kept[name] = "a published shared cache was built against it"
             elif name in used:
                 kept[name] = "mounted by a launch"

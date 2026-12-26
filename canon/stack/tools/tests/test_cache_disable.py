@@ -223,6 +223,23 @@ class CacheDisable(unittest.TestCase):
         execute(node.body[:1], ctx)
         self.assertEqual((waits, record['dyld_cache']['state']), ([provider.BUILD_LOCK_WAIT_S], 'generation-failed'))
 
+    def test_the_runner_starts_from_the_view_that_passes(self) -> None:
+        """view_cache.passing says which stored view a start takes; the runner has to ask it, and to say what was left aside"""
+        node = block(RUNNER, lambda n: isinstance(n, ast.If) and ast.unparse(n.test) == 'view_cache is not None' and 'view_cache.key(' in ast.unparse(n))
+        switch = block(RUNNER, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'fl_switch')
+        asked: dict[str, Any] = {}
+
+        def install(*a: object, **kw: object) -> tuple[dict[str, Any], dict[str, Any]]:
+            asked.update(key=a[4], doc=a[5], aside=kw['aside'])
+            return {}, {}
+        ctx = dict(view_cache=NS(key=lambda *_: ('first', {'runtime_tree': 't'}), install=install,
+                                 passing=lambda state, key, doc: ('other', dict(doc, instead_of=key, state=state), [key])),
+                   SRC=Path(), sha=lambda p: 'sha', install_args={}, record={}, resource_view=NS(switched_off=lambda: []), prefix='', revoke=None, overlay_doc=None,
+                   view_channel=None, runtime={'runtime_root': '', 'manifest_sha256': 'm'}, _VERDICTS=NS(tree_identity=None), subprocess=subprocess, os=os, sys=sys, Path=Path,
+                   args=NS(verdict_cache=Path('/state/verdicts'), view_ls_bundles=False, runtime_base_layer_receipt=''), hashlib=hashlib, json=json)
+        execute([switch, node], ctx)
+        self.assertEqual(asked, {'key': 'other', 'doc': {'runtime_tree': 't', 'instead_of': 'first', 'state': Path('/state')}, 'aside': ['first']})
+
     def test_explicit_off_actual_launch_construction(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'FROSTLINE_DYLD_CACHE': 'off', 'FROSTLINE_DYLD_CACHE_GENERATE': '1'}):
             flags = self.launch(Path(tmp))
@@ -272,7 +289,7 @@ class CacheDisable(unittest.TestCase):
             with self.subTest(build=build), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
                 root = Path(tmp)
                 (root / 'new').mkdir()
-                with subprocess.Popen([sys.executable, '-c', hold, tmp, '2'], stdout=subprocess.PIPE, text=True) as other:
+                with subprocess.Popen([sys.executable, '-c', hold, tmp, '2' if build else '60'], stdout=subprocess.PIPE, text=True) as other:
                     assert other.stdout is not None
                     self.assertEqual(other.stdout.readline(), 'held\n')
                     calls, ctx = self.runner(root, locks=provider, build=build)

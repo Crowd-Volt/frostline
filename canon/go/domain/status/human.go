@@ -334,6 +334,9 @@ func HumanLines(m Marks, answer []byte) []string {
 	if cache := o.sub("shared_cache"); (cache.str("background") == "failed" || cache.truthy("refused")) && !cache.truthy("ready") {
 		lines = append(append(lines, "  "+cache.str("note")), wayLines(cache)...)
 	}
+	if views := o.sub("stored_views"); views.truthy("note") { // one that did not pass its check: nothing to do at once, and it takes room
+		lines = append(append(lines, "  "+views.str("note")), wayLines(views)...)
+	}
 	var schemes []json.RawMessage
 	if o.truthy("url_schemes") && json.Unmarshal(o["url_schemes"], &schemes) == nil {
 		parts := make([]string, 0, len(schemes))

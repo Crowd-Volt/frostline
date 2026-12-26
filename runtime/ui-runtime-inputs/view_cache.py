@@ -17,7 +17,8 @@ that same shape, so a view built for one such prefix has byte-identical link tex
              host escape and through its bare /runtime-resources path; relative links resolve as in a per-launch view.
   record     the stored record with the build prefix replaced by the launch prefix (same length), marked reused.
   background the full lstat tree identity of the stored view is compared with the identity recorded at build time;
-             a difference calls the launch's revoke callback and removes the view.
+             a difference calls the launch's revoke callback and removes the view. A view that this account may not remove (root's,
+             in the shared store) is left aside instead: a note beside the views, and the next launch takes another one (passing).
 
 Integrity. The view lives in the protected state root (outside every guest-writable root); the mount is read-only, so
 guests cannot write, chmod or rename anything in it (EROFS) even though Landlock does not cover chmod/utime. What gets
@@ -124,10 +125,89 @@ REUSE_ENV = 'FROSTLINE_VIEW_REUSE'
 DONOR_THREADS = 64
 
 
+# A view in the shared store is root's and mounted read-only into the account's views, so the rename that puts a wrong one away fails there.
+# The launch leaves this note instead, and the next one takes another view.
+ASIDE = '.aside-%s.json'   # beside the views: this one did not pass, as it stood then (key, its record's file, both identities)
+CHECK_DELAY_S = 20.0   # after a start, when the phone is up: the check of its view
+MOST_OTHERS = 2   # views built in place of one, 2 GB each. When none of the three passes, another one is no way out
+
+
+def _record_stamp(view):
+    """which file the view's record is, or None without one. Whoever repairs a view or builds it again writes its record anew."""
+    try:
+        s = os.lstat(view / 'record.json')
+    except OSError:
+        return None
+    return [s.st_ino, s.st_size, s.st_mtime_ns]
+
+
+def _aside(views, view_key):
+    """the note about the view as it is there now, or None: a view that is gone, or whose record is a new one, is not the one that was left"""
+    try:
+        note = json.loads((views / (ASIDE % view_key)).read_text())
+        stamp = _record_stamp(views / view_key)
+        return note if stamp is not None and stamp == note['record'] else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _leave_aside(home, stamp, expected, found, why):
+    """Written whole under its own name, so two launches that find the same leave one note. It never fails the check that calls it."""
+    note = {'view': home.name, 'at': time.time(), 'record': stamp, 'identity': expected, 'found': found, 'why': why}
+    tmp = home.with_name((ASIDE % home.name) + '.' + secrets.token_hex(4))
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'w') as out:
+            out.write(json.dumps(note))
+        os.replace(tmp, home.with_name(ASIDE % home.name))
+    except OSError as error:
+        note['error'] = repr(error)
+    print('frostline-integrity view-left-aside ' + json.dumps({k: note.get(k) for k in ('view', 'why', 'error')}), file=sys.stderr, flush=True)
+
+
+def passing(state_dir, view_key, key_doc):
+    """(key, key document, views left aside): the view that this launch takes. For one that did not pass its check and that this account could
+    not put away, it is another of the same inputs under a key of its own, the same for every launch: the first that is there and was not left
+    aside (so a repaired one again), else the first that is not there, which install() builds."""
+    views, aside, there, free = Path(state_dir) / 'views', [], [], []
+    for _ in range(1 + MOST_OTHERS):
+        if _record_stamp(views / view_key) is None:
+            free.append((view_key, key_doc))
+        elif _aside(views, view_key) is None:
+            there.append((view_key, key_doc))
+            break
+        else:
+            aside.append(view_key)
+        key_doc = dict(key_doc, instead_of=view_key)
+        view_key = hashlib.sha256(json.dumps(key_doc, sort_keys=True).encode()).hexdigest()
+    return (*(there + free or [(view_key, key_doc)])[0], aside)
+
+
+def _look_again(views, aside, tree_identity):
+    """Of the views left aside: one whose files are as its record says again loses its note, so the next launch takes it."""
+    for view_key in aside:
+        note = _aside(views, view_key)
+        try:
+            right = note is not None and tree_identity(views / view_key / 'runtime-resources')[0] == note['identity']
+            if note is None or right:
+                os.unlink(views / (ASIDE % view_key))
+        except OSError:   # gone, or not readable now: the note stays
+            continue
+
+
+def _look_later(views, aside, tree_identity):
+    """A start that takes none of the stored views looks at those left aside when its own check would have run: nobody else would, and views that
+    are right again stayed aside for good (root removes only what it finds wrong)."""
+    def run():
+        time.sleep(CHECK_DELAY_S)
+        _look_again(views, aside, tree_identity)
+    threading.Thread(target=run, name='resource-view-check', daemon=True).start()
+
+
 def _donor(views, view_key, key_doc):
     best = None
     for p in views.iterdir():
-        if p.name == view_key or not re.fullmatch(r'[0-9a-f]{64}', p.name):
+        if p.name == view_key or not re.fullmatch(r'[0-9a-f]{64}', p.name) or _aside(views, p.name) is not None:
             continue
         try:
             d = json.loads((p / 'donor.json').read_text())
@@ -309,16 +389,22 @@ def unmount(target, channel=None):
     subprocess.run(UMOUNT + [str(target)], timeout=30, stdin=channel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True, read_only=False, channel=None):
-    """(record, info): the generation's view mounted at prefix/runtime-resources. Read-only callers require an existing generation."""
+def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True, read_only=False, channel=None,
+            aside=()):
+    """(record, info): the generation's view mounted at prefix/runtime-resources. Read-only callers require an existing generation.
+    aside: the views this one stands in for (passing)."""
     t0 = time.monotonic()
+    if len(aside) > MOST_OTHERS:   # the caller builds this launch's own view, which no check looks at again
+        if not read_only:
+            _look_later(Path(state_dir) / 'views', aside, _link_tolerant(tree_identity))
+        raise OSError('%d stored views in a row did not pass their check' % len(aside))
     tree_identity = _link_tolerant(tree_identity)   # lab 2 C15
     prefix = Path(prefix)
     views = Path(state_dir) / 'views'
     if not read_only:
         views.mkdir(mode=0o700, exist_ok=True)
     home = views / view_key
-    info = {'key': view_key, 'state': None}
+    info = {'key': view_key, 'state': None, **({'left_aside': list(aside)} if aside else {})}
     if not (home / 'record.json').is_file():
         if read_only:
             raise FileNotFoundError('no existing generation for the overlay launch')
@@ -393,6 +479,7 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
         finally:
             shutil.rmtree(build_ns / 'p' if spare else build_ns, ignore_errors=True)
         info['build_s'] = round(time.monotonic() - t0, 3)
+    stamp = _record_stamp(home)
     stored = json.loads((home / 'record.json').read_text())
     if not read_only:
         try:   # canon4.34: the view GC (stack/tools/frostline_views.py) keeps views used recently and by the last kits
@@ -413,13 +500,13 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
         record['textinputui_bundle'] = tui.launched(record['textinputui_bundle'])
     info['state'] = info['state'] or 'reused'
     info['seconds'] = round(time.monotonic() - t0, 3)
-    info['background'] = _background_check(home, stored['identity'], tree_identity, revoke, read_only=read_only)
+    info['background'] = _background_check(home, stored['identity'], tree_identity, revoke, read_only=read_only, stamp=stamp, aside=aside)
     return record, info
 
 
-def _background_check(home, expected_identity, tree_identity, revoke, *, read_only=False):
+def _background_check(home, expected_identity, tree_identity, revoke, *, read_only=False, stamp=None, aside=()):
     # lab 2 t174: the identity alone, not the whole stored record (46 MB of JSON, ~150 MiB decoded) for the 20 s the check waits
-    status = {'state': 'scheduled', 'delay_s': 20.0}
+    status = {'state': 'scheduled', 'delay_s': CHECK_DELAY_S}
 
     def run():
         time.sleep(status['delay_s'])
@@ -433,13 +520,15 @@ def _background_check(home, expected_identity, tree_identity, revoke, *, read_on
               file=sys.stderr, flush=True)
         if identity == expected_identity:
             status['state'] = 'confirmed'
+            if not read_only:
+                _look_again(home.parent, aside, tree_identity)
             return
         status.update(state='revoked', identity=identity)
         if not read_only:
             try:
                 os.rename(home, home.with_name('.revoked-%s-%d' % (home.name, int(time.time()))))
-            except OSError:
-                pass
+            except OSError as error:
+                _leave_aside(home, stamp, expected_identity, identity, repr(error))
         if revoke is not None:
             revoke('resource view generation differs from its build identity')
     threading.Thread(target=run, name='resource-view-check', daemon=True).start()

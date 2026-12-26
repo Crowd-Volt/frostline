@@ -13,6 +13,9 @@ runtime_tree, so that cannot tell kits apart (lab 9: 13 views, one runtime_tree)
                (lab 3 v73: the next view build hard-links its symlinks).
   removed      the rest: renamed to views/.gc-<key>-<time> (so no launch can pick it up), then unlinked. Also stale
                .build-* (older than 1 h) and .revoked-* entries.
+  left aside   a view in the shared store that did not pass its check (view_cache.passing): root's, so its account cannot remove it.
+               Launches take another one of the same inputs, which goes once the first one is right again. The store's prune removes the
+               wrong one when it finds it wrong itself (frostline_store.prune_views).
 
 "Used" is views/<key>/.used, touched by view_cache.install() at every reuse or build (canon4.34); a view from before that
 has only its build time. Deletion never changes a file's mode: a view hard-links sealed runtime files, and a chmod on one of
@@ -54,14 +57,15 @@ LIVE_NS_S = 600
 
 
 def _view_mounts():
-    """[(view key, mount target)] for every bind mount of a stored view (mountinfo root .../views/<key>/runtime-resources)."""
+    """[(view key, mount target)] for every bind mount of a stored view (mountinfo root .../views/<key>/runtime-resources). A view that
+    did not pass its check is renamed under its mounts (view_cache.py): it stands here by that name, .revoked-<key>-<time>."""
     out = []
     try:
         with open('/proc/self/mountinfo') as f:
             for line in f:
                 fields = line.split()
                 root, target = fields[3].replace('\\040', ' '), fields[4].replace('\\040', ' ')
-                m = re.search(r'/views/([0-9a-f]{64})/runtime-resources$', root)
+                m = re.search(r'/views/([0-9a-f]{64}|\.revoked-[0-9a-f]{64}-\d+)/runtime-resources$', root)
                 if m:
                     out.append((m.group(1), target))
     except OSError:
@@ -196,6 +200,29 @@ def _last_used(view: Path, doc: dict) -> float:
     return max(t)
 
 
+def left_aside(views_dir: Path | str) -> list[dict]:
+    """[{view, at}]: the views that did not pass their check, are still there as they were then, and that this account may not remove"""
+    from frostline_store import ASIDE, aside_now
+    out = []
+    try:
+        fd = os.open(views_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        for name in sorted(os.listdir(fd)):
+            if (m := ASIDE.fullmatch(name)) and (note := aside_now(fd, fd, m.group(1))):
+                out.append({'view': m.group(1), 'at': note.get('at')})
+    finally:
+        os.close(fd)
+    return out
+
+
+def _void_notes(views_dir: Path) -> list[Path]:
+    """the notes about views that are gone or were repaired (built again), and what a killed launch left of writing one"""
+    held = {f".aside-{row['view']}.json" for row in left_aside(views_dir)}
+    return [p for p in views_dir.glob('.aside-*') if p.name not in held] if views_dir.is_dir() else []
+
+
 def plan(views_dir: Path | str, sources: Mapping[str, set[str] | None], now: float | None = None,
          mounted: list[str] | None = None, recent_s: int = RECENT_S) -> list[tuple[str, str | None, float, str, str]]:
     """[(key, source, last_used, verdict, why)], newest first; verdict 'keep' or 'remove'. `sources`: what the installed kits' views
@@ -205,18 +232,22 @@ def plan(views_dir: Path | str, sources: Mapping[str, set[str] | None], now: flo
     now = time.time() if now is None else now
     if mounted is None:   # the views a live launch holds; stale leftovers do not count (gc() unmounts them first)
         mounted = ['/views/%s/runtime-resources' % k for k, st in mount_state(now).items() if st['live']]
-    rows, donors, usable = [], [], set()
+    rows, donors, usable, spare = [], [], set(), set()
+    aside = {row['view'] for row in left_aside(views_dir)}
     for v in sorted(views_dir.iterdir()) if views_dir.is_dir() else []:
         if not KEY.fullmatch(v.name) or not v.is_dir():
             continue
         doc, donor = _key_doc(v)
         source = (doc.get('key') or {}).get('view_source')
         rows.append((v.name, source, _last_used(v, doc)))
-        if usable_view(doc.get('key'), sources):
+        first = str((doc.get('key') or {}).get('instead_of'))
+        if KEY.fullmatch(first) and first not in aside and (views_dir / first / 'record.json').is_file():
+            spare.add(v.name)   # it stood in for one that is right again: no launch comes to it, and the first one has the same links
+        elif usable_view(doc.get('key'), sources):
             usable.add(v.name)
         # lab 3 v73 (L3-0380): a new view hard-links the symlinks of the newest view with a donor.json, a view tree and a record
         # (view_cache._donor). Keep the newest such view no installed kit uses, so the next update can reuse it.
-        if donor and v.name not in usable and (v / 'runtime-resources').is_dir() and (v / 'record.json').is_file():
+        if donor and v.name not in usable | spare and (v / 'runtime-resources').is_dir() and (v / 'record.json').is_file():
             donors.append((doc.get('built') or 0, v.name))
     donor = max(donors)[1] if donors else None
     out = []
@@ -305,8 +336,19 @@ def gc(views_dir, sources, dry_run=False, measure=False, log=None):
                 log('removed view %s (%s)' % (name[:16], why))
         except OSError as e:
             errors.append({'key': name[:16], 'error': repr(e)})
+    for p in [] if dry_run else _void_notes(views_dir):
+        try:
+            if time.time() - p.lstat().st_mtime > STALE_BUILD_S:   # a launch may be writing it
+                p.unlink()
+        except OSError as e:
+            errors.append({'key': p.name[:24], 'error': repr(e)})
+    if not dry_run and any(name.startswith('.revoked-') for name in mounts):   # no start can use the shared root while such a view is on it
+        unmounted += len(release_stale_stable(log)['released'])
+    held = {name for name, st in mount_state().items() if st['live']}
     now = time.time()
     for p in views_dir.iterdir() if views_dir.is_dir() else []:   # leftovers of crashed builds, revocations and earlier runs
+        if p.name in held:   # a device that started before the view went wrong still runs on it
+            continue
         try:
             old = now - os.lstat(p).st_mtime > STALE_BUILD_S
         except OSError:
