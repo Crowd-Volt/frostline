@@ -24,7 +24,7 @@ case "$1 ${2:-}" in
   "version --json") echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
   "device types") echo "${FAKE_TYPES:-}" ;;
   "status --json") echo "{\"shared_cache\":{\"ready\":${FAKE_CACHE_READY:-false}}}" ;;
-  "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -c "up $2\$" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
+  "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -cE "up $2( |\$)" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
   "test xctest"|"test flow")
     out=; prev=; for a in "$@"; do case $prev in --junit) out=$a ;; --output) out=$a/junit.xml ;; esac; prev=$a; done
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi
@@ -460,7 +460,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertIn('app add %s --name preview-base --no-warm' % apps[0], log)
         self.assertRegex(log, r'\[pv-[0-9a-f]{10}\] up preview-head')
         # a broken run goes once more, and the page says so
-        self.assertEqual(len(re.findall(r'\] up preview-base\n', log)), 2)
+        self.assertEqual(len(re.findall(r'\] up preview-base --status-bar-941\n', log)), 2)
         self.assertIn('the base flow broke on its first run', result.stdout)
         self.assertIn('was run once more', (Path(self.outputs()['page']) / 'summary.md').read_text())
         self.assertIn('"tries_head_s": 2', (self.root / 'preview/timings.json').read_text())
@@ -495,7 +495,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(result.returncode, 0, result.stderr)
         log = (self.root / 'log').read_text()
         self.assertEqual(log.count('app add '), 2)   # each side's app is made once
-        ups = re.findall(r'\[(pv-[0-9a-f]{10}(?:-1)?)\] up (preview-\w+) --device-type (.*)', log)
+        ups = re.findall(r'\[(pv-[0-9a-f]{10}(?:-1)?)\] up (preview-\w+) --status-bar-941 --device-type (.*)', log)
         one, two = ups[0][0], ups[0][0] + '-1'       # a device of its own for each type: no data of an iPhone on the iPad
         self.assertEqual(ups, [(d, 'preview-' + s, t) for s in ('base', 'head') for d, t in ((one, 'iphone-17'), (two, 'iPad (A16)')) for _ in range(2)])
         self.assertEqual(re.findall('before (.*)', log)[:4], ['base iphone-17'] * 2 + ['base iPad (A16)'] * 2)
@@ -515,7 +515,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
     def test_preview_on_one_named_device_is_the_page_for_one(self) -> None:
         result = self.preview(**self.native_apps(), FL_DEVICE_TYPES='ipad-a16', FAKE_CACHE_READY='true', FAKE_TYPES='not json')   # an old kit: `up` says it
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex((self.root / 'log').read_text(), r'\[pv-[0-9a-f]{10}\] up preview-base --device-type ipad-a16\n')
+        self.assertRegex((self.root / 'log').read_text(), r'\[pv-[0-9a-f]{10}\] up preview-base --status-bar-941 --device-type ipad-a16\n')
         self.assertEqual(sorted(p.name for p in Path(self.outputs()['bundles']).iterdir()), ['base', 'head'])
         self.assertNotIn('devices', json.loads((Path(self.outputs()['page']) / 'diff.json').read_text()))
 

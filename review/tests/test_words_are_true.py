@@ -31,6 +31,12 @@ class WordsAreTrue(unittest.TestCase):
         self.assertEqual(said([row('One', 300, 60), row('Two', 300, 200), row('Three', 300, 340)], [row('Zwei', 300, 200), row('Drei', 300, 340)]),
                          '“Two” is now “Zwei”, “Three” is now “Drei”; gone: “One”')
 
+    def test_a_value_that_is_a_label_now_has_not_gone(self) -> None:
+        # “2.0” was the zoom's value and is a line of its own now
+        before, after = [row('Search', 100), row('Zoom', 200, value='2.0')], [row('2.0', 100), row('Zoom', 300)]
+        self.assertEqual(said(before, after), '“Search” is now “2.0”')
+        self.assertEqual(said(after, before), '“2.0” is now “Search”')
+
     def test_a_text_that_is_there_as_often_as_before_is_neither_gone_nor_new(self) -> None:
         self.assertEqual(said([row('A', 100), row('B', 200)], [row('B', 100), row('A', 240)]), 'the same text, laid out differently (4 lines)')
         words = said([row('Search', 100), row('2.0', 200)], [row('2.0', 100), row('Search', 300, role='button')])
