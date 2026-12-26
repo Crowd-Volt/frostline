@@ -69,6 +69,7 @@ type Env struct {
 	DevicesUp  func() int
 	RunSession func(ctx context.Context, runID string) (runjson.Object, bool) // the core's copy of a run's session record
 	Console    func(ctx context.Context, device string) string                // BrokerOptions.Console
+	Project    ProjectCall                                                    // BrokerOptions.Project
 	Exec       *Exec
 	Checked    *Checked
 	State      string // StateDir
@@ -133,7 +134,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 		return CapResult(BusyResult(req.Device, busy, env.Session), outCap)
 	}
 	defer locks.Release()
-	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Console: env.Console, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
+	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Console: env.Console, Project: env.Project, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
 		Session: env.Session, Front: env.Front, Kit: env.Kit, Timeout: req.Timeout, MaxCalls: maxCalls, Journal: env.Journal,
 		CaptureImages: req.CaptureImages, Each: req.Each, Environ: env.Exec.Inherited()})
 	if err != nil {

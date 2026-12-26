@@ -101,7 +101,7 @@ func TestCheckTypesHaveOneSignaturePerMethod(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"  up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;",
+		" | { project: string; app?: string; port?: number; minutes?: number } | string, options?: UpOptions): FrostlineLifecycle;",
 		"  key(name: KeyArguments | string, options?: KeyOptions): FrostlineAction;",
 		"  record(options: RecordOptions): FrostlineRecord;",
 		"  status(options?: Record<string, never>): FrostlineLifecycle;",

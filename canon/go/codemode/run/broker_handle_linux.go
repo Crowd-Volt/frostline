@@ -156,6 +156,7 @@ type step struct {
 	t0         time.Time
 	op         any
 	c          *call
+	open       func(context.Context) any // makes the call instead of the front: d.up({project})
 	args       map[string]any
 	expect     map[string]any
 	optionFlag map[string]any
@@ -214,7 +215,7 @@ func (b *Broker) dispatch(ctx context.Context, raw any, s *step) (map[string]any
 		return b.reviewCall(ctx, args)
 	case "device":
 		reply, err := b.typedEnvelope(ctx, args, s)
-		if reply != nil || err != nil {
+		if reply != nil || err != nil || s.open != nil {
 			return reply, err
 		}
 		args = s.args
@@ -261,6 +262,10 @@ func (b *Broker) typedEnvelope(ctx context.Context, raw any, s *step) (map[strin
 	if _, toward := args["toward"]; toward && path == "swipe" {
 		shape = runverbs.TowardShape()
 	}
+	_, project := args["project"]
+	if project = project && path == "up"; project {
+		shape = runverbs.ProjectShape()
+	}
 	if bad, mismatched := runverbs.Mismatch(options, shape); mismatched {
 		key := "options"
 		if bad != "" {
@@ -273,6 +278,9 @@ func (b *Broker) typedEnvelope(ctx context.Context, raw any, s *step) (map[strin
 			}
 		}
 		return nil, typedArgs(path, problem, key)
+	}
+	if project {
+		return b.openProject(s, args), nil
 	}
 	if path == "wait" {
 		_, hasMS := args["ms"]

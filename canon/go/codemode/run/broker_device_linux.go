@@ -82,7 +82,11 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 				return b.refused(s, err)
 			}
 		}
-		raw = b.runCLI(ctx, s.c, words, CallOptions{MaxSeconds: maxSeconds})
+		if s.open != nil {
+			raw = s.open(ctx)
+		} else {
+			raw = b.runCLI(ctx, s.c, words, CallOptions{MaxSeconds: maxSeconds})
+		}
 		reply, ok := raw.(map[string]any)
 		if !ok || !runjson.Truthy(reply["ok"]) || runjson.Size(reply) > MaxCallReplyBytes {
 			break
@@ -137,7 +141,7 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 	if verbOK && !runjson.Truthy(res["ok"]) {
 		fromVerb = false
 	}
-	if !runjson.Truthy(res["ok"]) && privateFailureOp(op) {
+	if !runjson.Truthy(res["ok"]) && privateFailureOp(op) && s.open == nil {
 		res = privateFailure(op, args, res, b.scoped)
 	}
 	if res["error"] == "no-session" && !b.scoped {
@@ -203,19 +207,23 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 }
 
 // notUp adds to a call's "no current device session" which device it drove and which of the caller's are up: an agent that started its
-// device under another name would otherwise read that nothing runs, and start a second one.
+// device under another name would otherwise read that nothing runs, and start a second one. A call that named none says that.
 func (b *Broker) notUp(ctx context.Context, c *call, res map[string]any) {
 	device := b.deviceOf(c)
 	message, _ := res["message"].(string)
-	if device == "" || message == "" || strings.Contains(message, device) {
+	if message == "" || device != "" && strings.Contains(message, device) {
 		return
 	}
+	drives := "this call names no device"
+	if device != "" {
+		drives = "this call drives " + device + ", which is not up"
+	}
 	up := slices.DeleteFunc(b.deviceNames(ctx), func(name string) bool { return name == "" || name == device })
-	message = strings.TrimSuffix(message, ".") + ": this call drives " + device + ", which is not up"
+	message = strings.TrimSuffix(message, ".") + ": " + drives
 	if len(up) > 0 {
 		message += fmt.Sprintf(". Your devices that are up: %s; d.on(%q) drives it from this script", strings.Join(up[:min(len(up), 8)], ", "), up[0])
 	} else {
-		message += ". d.up({app: NAME}) starts it"
+		message += ". d.up({app: NAME}) starts it, d.up({project: DIR}) opens an Expo project in it; a phone that somebody started under another name is driven by that name: device of execute, --device of frostline run"
 	}
 	res["message"] = message
 }

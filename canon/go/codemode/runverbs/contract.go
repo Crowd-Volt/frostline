@@ -28,6 +28,12 @@ func TowardShape() *Ordered {
 		"toward": []any{`"up"`, `"down"`, `"left"`, `"right"`}, "fingers?": []any{"2", "3"}, "settle?": "boolean", "expect?": "Conditions"}}
 }
 
+// ProjectShape is what an up takes that names a project folder, d.up({project: "."}): what the rn tool takes, for it is `frostline rn up`.
+func ProjectShape() *Ordered {
+	return &Ordered{keys: []string{"project", "app?", "port?", "minutes?"}, values: map[string]jsonValue{
+		"project": "string", "app?": "string", "port?": "integer", "minutes?": "integer"}}
+}
+
 // Keys are the object's keys in order.
 func (o *Ordered) Keys() []string {
 	if o == nil {
