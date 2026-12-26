@@ -46,7 +46,7 @@ class Copies(unittest.TestCase):
             "APPS": self.apps,
             "R": self.state,
             "RUNS": self.state / "runs",
-            "CFG": SimpleNamespace(state=self.state),
+            "CFG": SimpleNamespace(state=self.state, protected=self.state / "own"),
             "DEVICE": "d9",
             "INSTALLED": False,
             "_verdict_helper": lambda: None,

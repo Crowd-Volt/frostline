@@ -1295,6 +1295,8 @@ def main():
     # root per generation.
     flags += ['--view-ls-bundles', '--stable-simulator-root'] if 'lsd' in tokens else []
     flags += ['--lsd-system-store', str(FC.protected_dir(pcfg, 'lsd-store'))] if not overlay_requested and 'lsd' in tokens else []   # lab 2 L2-LS-0014
+    # the runtime's drawn icons, handed to every phone that runs one of its own apps (run.py icon_set)
+    flags += ['--icon-sets', str(FC.protected_dir(pcfg, 'icon-sets'))] if metal_daemons and not overlay_requested else []
     # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015

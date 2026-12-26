@@ -2861,7 +2861,8 @@ def auto_gc(budget_s=20.0, force=False):
                 live += [s.get('run'), s.get('app_run')]
             if alive or GC.keeps_data(k, s, pins):
                 devices.add(k.rsplit('@', 1)[-1])   # as a saved-data key names it
-        return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, pins, budget_s=budget_s, force=force, appdata_root=APP_DATA, live_devices=devices)
+        return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, pins, budget_s=budget_s, force=force, appdata_root=APP_DATA, live_devices=devices,
+                       icon_sets=CFG.protected / 'icon-sets')
     except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
         return {'ran': False, 'error': repr(e)[:200]}
 
@@ -15058,6 +15059,8 @@ def cmd_cache_build(a):
         bs = read_background_session()
         app_run = own_app_run(bs) if bs.get('id') == name else None
         before = _launch_caches(app_run)
+        if still_live and up.get('ok'):
+            _icons_drawn(app_run)   # Settings is up and nobody waits: its icons are kept for every phone of this runtime (run.py icon_set)
         if still_live:
             down = down_own(me, name, 'cache build: its own launch')
             _, down_stderr, down_exit, down_error = _bg_launch(down, env, 240)
@@ -15670,6 +15673,19 @@ def _bg_restale_items(me, env, items):
         if any(r.get('skipped') for r in rows):
             break
     return rows
+
+
+def _icons_drawn(app_run: str | None, limit: float = 40.0) -> dict | None:
+    """wait until this launch of Settings has kept the runtime's drawn icons (run.py icons_look, about 20 s after its start), at most
+    LIMIT s. -> what its record says of them, or None when it takes no part"""
+    import frostline_runs as FRU
+    end = time.monotonic() + limit
+    while app_run:
+        icons = (FRU.read_guest_json(Path(app_run) / 'result.json') or {}).get('icons')
+        if not icons or icons.get('done') or time.monotonic() > end:
+            return icons
+        time.sleep(1)
+    return None
 
 
 def _prewarm_lsd_store(app_run, limit=240.0):

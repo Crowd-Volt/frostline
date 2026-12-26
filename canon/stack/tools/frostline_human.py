@@ -695,6 +695,8 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
             c.get('count') or 0, 'can go' if o.get('dry_run') else 'removed', c.get('gb') or 0)))
         if c.get('note'):
             lines.append(f"  {c['note']}")
+    if icons := (o.get('icon_sets') or {}).get('sets'):
+        lines.append(f"kept icons of Settings: {len(icons)} {'can go' if o.get('dry_run') else 'removed'}  {_dim(ui, '(' + o['icon_sets']['rule'] + ')')}")
     k = o.get('kept') or {}
     lines.append('kept: %d pinned, %d in use (live or a device\'s last run), %d newest, %d too recent' % (
         len(k.get('pinned') or []), len(k.get('in_use') or []), k.get('newest') or 0, k.get('recent') or 0))

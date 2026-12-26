@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -25,6 +26,7 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_gc as GC  # noqa: E402
+import frostline_human as H  # noqa: E402
 from _names import STATE_RUN_DIR
 
 BASELINE = '20261031T113315Z-9c74'
@@ -216,6 +218,24 @@ class Remove(Box):
         for keep in (self.runs / 'agent-old2', self.runs / 'agent-live', self.lr / BASELINE, outside, self.root / STATE_RUN_DIR, self.runs / 'agent-recent'):
             self.assertTrue(keep.is_dir(), keep)
         self.assertFalse((self.runs / 'agent-old1').exists())
+
+    def test_gc_by_hand_lists_the_kept_icons_of_settings_and_takes_them(self) -> None:
+        """the way out when a kept icon is wrong: used today or not"""
+        kept = F.CFG.protected / 'icon-sets/abc'
+        self.assertTrue(kept.is_relative_to(os.environ['FROSTLINE_STATE']))
+        kept.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, kept.parent, ignore_errors=True)
+        (kept / 'complete.json').write_text('{}')
+        (kept.parent / '.lock').touch()
+        with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
+                mock.patch.object(F, 'stored_sessions', lambda *_: {}):
+            listed = run_gc(F.parser().parse_args(['gc']))
+            self.assertEqual(listed['icon_sets']['sets'], ['abc'])
+            self.assertTrue(kept.is_dir())
+            self.assertIn('kept icons of Settings: 1 can go', '\n'.join(H.r_gc(F.UIO, listed, None)))
+            self.assertEqual(run_gc(F.parser().parse_args(['gc', '--yes']))['icon_sets']['sets'], ['abc'])
+            self.assertFalse(kept.exists())
+            self.assertNotIn('icon_sets', run_gc(F.parser().parse_args(['gc'])))
 
     def test_cmd_gc_dry_run_by_default_then_yes(self):
         p = F.parser()

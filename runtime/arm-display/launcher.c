@@ -438,7 +438,7 @@ static long daemon_spawn(int idx) {
         if(tg&&denv_set(&e,"FROSTLINE_GLASS_UITEST_TARGET","1")){goto env_fail;} }
       /* lab 2 C105: launchd's UserName. A job listed in LINUX_DISPLAY_JOB_USERS=<tag>=<uid>,... (run.py: plist UserName other
        * than root) sees that uid/gid from getuid/geteuid/getgid/getegid (FrostlineJobIdentity.dylib, FROSTLINE_JOB_UID). */
-      const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[16]={0};
+      const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[64]={0};   /* <uid>, or <uid>:<account name> (job_identity.c) */
         for(const char *q=ju;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(uidv)){ memcpy(uidv,eq+1,n-tl-1); uidv[n-tl-1]=0; }
           q=qe?qe+1:NULL; }

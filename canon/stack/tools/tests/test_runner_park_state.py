@@ -1209,6 +1209,9 @@ class ParkedTimePage(unittest.TestCase):
              'proc': SimpleNamespace(pidfd=3, returncode=None), 'asked_at': time.monotonic() - quiet}
         with mock.patch.dict(m.TIME_PAGE, page=page), mock.patch.object(m, '_park_threads_idle', return_value=None):
             self.assertIsNone(m.runner_park_ready(S, L))
+            icons = {'set': 'x'}   # the runtime's drawn icons (run.py icons_look): a parked runner keeps none
+            self.assertEqual(m.runner_park_ready(S, {**L, 'record': {'icons': icons}}), 'busy: its drawn icons are being kept')
+            self.assertIsNone(m.runner_park_ready(S, {**L, 'record': {'icons': {**icons, 'done': True}}}))
             self.assertEqual(m.runner_park_ready(S, L, grace=True), 'busy: the app has just ended', 'a minute at most, and often a relaunch in it')
             self.assertEqual(m.runner_park_ready(S, dict(L, asked_at=time.monotonic())),
                              'busy: the app was started, relaunched or frozen less than 5 minutes ago, or is frozen', 'just started or relaunched')

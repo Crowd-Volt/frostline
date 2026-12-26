@@ -5,6 +5,7 @@ reads once, at the end of the launch). The runner now removes it (canon/stack/ru
 rest: a record whose runner never got to remove it, and the bounds that keep the records from filling a shared box.
 Run: python3 -m unittest canon/stack/tools/tests/test_gc_auto.py"""
 
+import fcntl
 import itertools
 import json
 import os
@@ -1822,6 +1823,49 @@ class Wiring(unittest.TestCase):
             F.auto_gc()
         _, kw = auto.call_args
         self.assertEqual(kw["live_devices"], {"proof-0000000006"})
+
+
+class IconSets(Box):
+    """the runtime's drawn icons (run.py icon_set): a set no phone started from for a month goes, also in the pass nobody asks for"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.sets = self.root / "protected/icon-sets"
+        for name, days in (("used", 1), ("unused", 31)):
+            (self.sets / name).mkdir(parents=True)
+            (self.sets / name / "x.isdata").write_bytes(b"picture")
+            doc = self.sets / name / "complete.json"
+            doc.write_text("{}")
+            at = time.time() - days * 86400
+            os.utime(doc, (at, at))
+        (self.sets / ".lock").touch()
+
+    def left(self) -> list[str]:
+        return sorted(p.name for p in self.sets.iterdir() if p.is_dir())
+
+    def test_only_an_unused_set_goes_and_only_when_asked_to(self) -> None:
+        self.assertEqual(GC.retire_icon_sets(self.sets, remove=False), ["unused"])
+        self.assertEqual(self.left(), ["unused", "used"])
+        self.assertEqual(GC.retire_icon_sets(self.sets), ["unused"])
+        self.assertEqual(self.left(), ["used"])
+        self.assertEqual(GC.retire_icon_sets(self.root / "none"), [])
+        self.assertEqual(GC.retire_icon_sets(self.sets, unused_s=0), ["used"])
+        self.assertEqual(self.left(), [])
+
+    def test_a_set_that_does_not_say_when_it_was_used_goes(self) -> None:
+        (self.sets / "used/complete.json").unlink()
+        self.assertEqual(GC.retire_icon_sets(self.sets), ["unused", "used"])
+
+    def test_a_phone_that_reads_or_writes_a_set_is_not_disturbed(self) -> None:
+        with open(self.sets / ".lock", "rb") as phone:
+            fcntl.flock(phone, fcntl.LOCK_SH)
+            self.assertEqual(GC.retire_icon_sets(self.sets), [])
+        self.assertEqual(self.left(), ["unused", "used"])
+
+    def test_the_automatic_pass_takes_them_along(self) -> None:
+        out = GC.auto(self.root, self.runs, self.lr, [], [], set(), icon_sets=self.sets)
+        self.assertEqual(out.get("icon_sets"), ["unused"])
+        self.assertEqual(self.left(), ["used"])
 
 
 if __name__ == "__main__":

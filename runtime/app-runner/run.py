@@ -1228,6 +1228,7 @@ def app_only_start(prefix, relaunch, dev_app, dev_exe, record, root, source_root
         if str(Path(body['app']).resolve()) != str(Path(dev_app).resolve() if dev_app else ''):
             return 'refused: the build is not in the path this generation runs (%s)' % dev_app, None
         app, rc_new = relaunch_app_verify(body, record)
+        icons_other_app(record, prefix)   # a build a person made, before the request that starts it
     for name in ('app-only.req', 'app-only.taken'):
         with contextlib.suppress(OSError):
             guest_unlink(guest_root(prefix), fr / name)
@@ -3081,10 +3082,240 @@ class HomeFolders:
         return self.open[-1]
 
 
+# The runtime's drawn icons. The icon service (iconservicesagent) keeps every icon it drew in ICON_FOLDER, found again by bundle id, size,
+# scale and look, and goes on from that folder at its next start (job_identity.c gives it the two answers it asks for first). So the pictures
+# a phone drew while only the runtime's own app (Settings) ran in it are kept once for the runtime and handed to every phone that starts such
+# an app: Settings has its icons in the first picture, where it showed grey squares for about ten seconds (MEASURED iOS 26.5).
+# - The folder of an app's own saved home never comes back (app_data_restore): the service does not notice a new build of an app, and with the
+#   folder kept it showed the old build's icon for good (MEASURED: red, then a blue build: red in 4 of 4 pictures; without it blue at once).
+# - A set holds only what a phone drew that ran no other app and no tool of a person's, and only such phones get it: no app's picture
+#   reaches another phone.
+# - The service starts again within a phone too, after a minute without a question: it keeps the folder over that only while ICON_OWN_APPS is
+#   there. It goes before another app comes (icons_other_app), and a phone that starts with a person's app never has it.
+# - One set per runtime, drawing layer (a mended layer draws anew), scale, look and language (the service throws away a folder of another
+#   one). A phone starts from the set and hands back that and what it drew itself; of two phones at once the one with more pictures stays.
+# - A set is read back whole and by its digests, under a lock: one that a power cut left half written is thrown away and drawn again.
+ICON_GROUP = Path('Containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache')
+ICON_FOLDER = ICON_GROUP / 'Library/Caches/com.apple.IconsCache'
+ICON_OWN_APPS = '.frostline-own-apps'   # at the phone's root (job_identity.c FL_OWN_APPS)
+ICON_UUID = '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'
+ICON_INDEX = {'store.index', 'store-source-registry.map', '__cache_info__'}
+ICON_FILE = re.compile(ICON_UUID + r'\.isdata|store\.index|store-source-registry\.map|__cache_info__')
+ICON_FILES_MAX, ICON_BYTES_MAX, ICON_NOTE_MAX = 1024, 64 << 20, 64 << 10   # Settings' first screen: 16 files, 2.4 MB (MEASURED)
+# the service needs about 7 s from the app's first picture to its own first one, then 2 to 8 s for 13 (MEASURED, 8 processors)
+ICON_PAUSE_S, ICON_END_S, ICON_WAIT_S, ICON_LOCK_S = 1.5, 10.0, 60.0, 1.0
+
+
+def runtime_app(receipt, base_layer):
+    """True when the app of RECEIPT is one of the runtime's own (BASE_LAYER): the same files, links and folders, byte for byte, and no other"""
+    def same(p, e):
+        return sha(p) == e['sha256'] if 'sha256' in e else os.readlink(p) == e['target'] if 'target' in e else p.is_dir()
+    try:
+        own = Path(base_layer) / 'RuntimeRoot/Applications' / receipt['app_name']
+        have = {e['path']: e for e in receipt['entries']}
+        return receipt['executable'] in have and have.keys() == {str(p.relative_to(own)) for p in own.rglob('*')} and all(
+            same(own / name, e) for name, e in have.items())
+    except (OSError, KeyError, TypeError):
+        return False
+
+
+def runtime_build(base_layer):
+    return plistlib.loads((Path(base_layer) / 'RuntimeRoot/System/Library/CoreServices/SystemVersion.plist').read_bytes()).get('ProductBuildVersion')
+
+
+def icon_set(args, record, receipt):
+    """{'set': the name of this launch's set, 'of': what it stands for}, or None: no --icon-sets, a test, an app that is not the runtime's
+    own, or an icon service without its drawing layer"""
+    layer = record.get('daemon_indium_metal')
+    if (not getattr(args, 'icon_sets', None) or getattr(args, 'xct', None) or not layer or fl_switch('FROSTLINE_ICON_SET') == '0'
+            or not runtime_app(receipt, args.runtime_base_layer)):
+        return None
+    of = {'schema': 'icon-set/1', 'runtime': args.runtime_base_layer_receipt, 'layer': {k: v for k, v in layer.items() if k not in ('scope', 'env')},
+          'scale': args.screen_scale, 'look': args.user_interface_style or 'light', 'language': args.device_language}
+    return {'set': hashlib.sha256(json.dumps(of, sort_keys=True).encode()).hexdigest()[:24], 'of': of}
+
+
+@contextmanager
+def icon_sets_lock(root, wait_s=0.0):
+    """one phone at a time: a set is read or written in some milliseconds. BlockingIOError when another holds it for longer than WAIT_S (a
+    runner that was stopped there): no launch waits for a cache"""
+    end = time.monotonic() + wait_s
+    with open(Path(root) / '.lock', 'a') as f:
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise
+            time.sleep(0.02)
+        yield
+
+
+def icon_set_doc(cdir):
+    """the set's complete.json, or None when there is no whole set"""
+    try:
+        doc = json.loads((cdir / 'complete.json').read_text())
+        return doc if re.fullmatch(ICON_UUID, doc['folder']) and all(ICON_FILE.fullmatch(n) for n in doc['files']) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def icons_start(args, record, receipt, prefix, home):
+    """a launch of the app of RECEIPT starts in HOME: with the runtime's drawn icons when it takes part (icon_set). Never fails a launch."""
+    try:
+        if icons := icon_set(args, record, receipt):
+            guest_write(guest_root(prefix), Path(prefix) / ICON_OWN_APPS, '')
+            record['icons'] = {**icon_set_place(prefix, home, args.icon_sets, icons), 'since': time.monotonic()}
+    except Exception as error:   # noqa: BLE001 - a cache only
+        record['icons_error'] = repr(error)[:300]
+
+
+def icons_other_app(record, prefix, receipt=None, base_layer=None):
+    """another app takes the place of the one that ran: before the phone knows it, and before anything starts it. Unless its RECEIPT says that
+    it is surely the runtime's own (BASE_LAYER), the icon service keeps nothing over its next start, whatever RECORD says, and nothing of this
+    phone goes to the set any more. An error when ICON_OWN_APPS is still there: then that app must not start."""
+    if receipt and runtime_app(receipt, base_layer):
+        return
+    own = Path(prefix) / ICON_OWN_APPS
+    for remove in (guest_unlink, guest_rmtree):   # the guest may have put a folder there
+        with contextlib.suppress(OSError):
+            remove(guest_root(prefix), own)
+    if record.get('icons'):
+        record['icons'].update(other_app=True, done=True)
+    if os.path.lexists(own):
+        raise RuntimeError('%s could not be removed: the icon service would go on showing old icons' % own)
+
+
+def icons_due(record, generation):
+    """the runner looks at this phone's icons again (icons_look): it takes part, runs its first app and may still draw"""
+    return generation == 1 and bool(record.get('icons')) and not record['icons'].get('done')
+
+
+def icons_look(args, record, prefix, home):
+    """one look at what the phone's icon service has drawn: with a picture newer than the last one kept, all go to the set as soon as the
+    service pauses, and the looks end when nothing came for a while. Pauses of seconds lie between its pictures (MEASURED), so one pause is
+    not the end. -> True when the record changed. Never fails a launch."""
+    icons, last = record['icons'], 0
+    with contextlib.suppress(OSError), ExitStack() as fds:
+        d, _ = icon_folder(prefix, home)
+        fds.callback(os.close, d)
+        last = max((os.stat(n, dir_fd=d, follow_symlinks=False).st_mtime for n in os.listdir(d) if n.endswith('.isdata')), default=0)
+    age, quiet = time.monotonic() - icons['since'], time.time() - last if last else 0.0
+    changed = last > icons['last'] and quiet >= ICON_PAUSE_S
+    if changed:
+        kept = icon_set_keep(prefix, home, args.icon_sets, icons, args.runtime_base_layer)
+        icons.update(kept or {}, last=last if kept else icons['last'])   # None: another phone has the sets just now, so again at the next look
+    if age >= ICON_WAIT_S or age >= 20 and quiet >= ICON_END_S:
+        icons['done'] = changed = True
+    return changed
+
+
+def icon_folder(prefix, home):
+    """(fd, name) of the icon service's one folder of pictures in the device's HOME; OSError when there is none, or more than one"""
+    base = Path(home) / ICON_FOLDER
+    d = guest_dir(guest_root(prefix), base)
+    try:
+        found = [n for n in os.listdir(d) if re.fullmatch(ICON_UUID, n)]
+    finally:
+        os.close(d)
+    if len(found) != 1:
+        raise OSError(errno.ENOENT, '%d folders of pictures' % len(found), str(ICON_FOLDER))
+    return guest_dir(guest_root(prefix), base / found[0]), found[0]
+
+
+def icon_set_place(prefix, home, root, icons):
+    """put the set ICONS (icon_set) of the folder ROOT into the device's HOME, before any process of the device can look there.
+    -> ICONS and what was done, for the record; icons_look and icon_set_keep take it"""
+    t0, out, anchor, cdir = time.monotonic(), {**icons, 'placed': 0, 'last': 0}, guest_root(prefix), Path(root) / icons['set']
+    try:
+        with icon_sets_lock(cdir.parent, ICON_LOCK_S):
+            if not cdir.exists():
+                return {**out, 'why': 'no set yet'}
+            doc, files = icon_set_doc(cdir), {}
+            with contextlib.suppress(OSError):   # missing or not to be read: not whole
+                files = {name: (cdir / name).read_bytes() for name in doc['files']} if doc else {}
+            if not files or any(hashlib.sha256(files[name]).hexdigest() != digest for name, digest in doc['files'].items()):
+                lsd_store_drop(cdir)
+                return {**out, 'why': 'the set was not whole: thrown away'}
+            os.utime(cdir / 'complete.json')   # used now (frostline_gc.retire_icon_sets)
+        for name, data in files.items():
+            guest_write(anchor, Path(home) / ICON_FOLDER / doc['folder'] / name, data, mode=0o600, parents=True)
+        # without this file the folder's manager (containermanagerd) makes the whole folder anew, empty (MEASURED)
+        guest_write(anchor, Path(home) / ICON_GROUP / '.com.apple.mobile_container_manager.metadata.plist', plistlib.dumps({
+            'MCMMetadataIdentifier': ICON_GROUP.name, 'MCMMetadataContentClass': 13, 'MCMMetadataSchemaVersion': 1,
+            'MCMMetadataUUID': str(uuid.uuid4()).upper(), 'MCMMetadataInfo': {}}, fmt=plistlib.FMT_BINARY))
+        return {**out, 'placed': sum(n.endswith('.isdata') for n in files), 'last': time.time(), 'seconds': round(time.monotonic() - t0, 3)}
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            guest_rmtree(anchor, Path(home) / ICON_GROUP)
+        return {**out, 'why': repr(error)[:200]}
+
+
+def icon_set_keep(prefix, home, root, icons, base_layer):
+    """what the device's icon service holds becomes the set ICONS (icon_set_place's record) when it is more than the set, or when the service
+    threw away the set it was given. A copy taken while the service draws may miss a picture its index names: the next phone draws that one
+    again (MEASURED). Read through the guest helpers: regular files by their names, bounded, before the lock is taken. Never fails a launch.
+    -> what to add to ICONS, None when another phone has the sets"""
+    of, cdir = icons['of'], Path(root) / icons['set']
+    tmp = cdir.parent / ('.%s.%s' % (cdir.name, os.urandom(6).hex()))
+    try:
+        with ExitStack() as undo:
+            undo.callback(shutil.rmtree, tmp, ignore_errors=True)
+            d, folder = icon_folder(prefix, home)
+            undo.callback(os.close, d)
+            names = sorted(n for n in os.listdir(d) if ICON_FILE.fullmatch(n))
+            if len(names) > ICON_FILES_MAX:
+                return {'kept': 'no: more than %d files' % ICON_FILES_MAX}
+            files, left = {}, ICON_BYTES_MAX
+            for name in names:
+                fd, st = guest_open(d, name, name)
+                with open(fd, 'rb') as src:
+                    left -= st.st_size
+                    if left < 0 or name == '__cache_info__' and st.st_size > ICON_NOTE_MAX:
+                        return {'kept': 'no: %s is too large' % name}
+                    files[name] = src.read(st.st_size)
+            if os.path.lexists(guest_root(prefix) / 'exec'):   # asked after the read: exec_scratch makes it before a person's tool starts here
+                return {'kept': "no: a person's tool ran in this phone"}
+            drawn = {n for n in files if n.endswith('.isdata')}
+            if not ICON_INDEX.issubset(files):
+                return {'kept': 'no: without ' + ', '.join(sorted(ICON_INDEX.difference(files)))}
+            if plistlib.loads(files['__cache_info__']).get('ProductBuildVersion') != runtime_build(base_layer):
+                return {'kept': 'no: drawn by another build'}
+            undo.enter_context(icon_sets_lock(cdir.parent))
+            have = {n for n in (icon_set_doc(cdir) or {'files': {}})['files'] if n.endswith('.isdata')}
+            if not drawn or len(drawn) <= len(have) and not (icons.get('placed') and drawn.isdisjoint(have)):
+                return {'kept': 'no: nothing new'}
+            tmp.mkdir()
+            for name, data in files.items():
+                (tmp / name).write_bytes(data)
+            (tmp / 'complete.json').write_text(json.dumps({'of': of, 'folder': folder, 'files': {
+                name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}))
+            lsd_store_drop(cdir)
+            os.rename(tmp, cdir)
+            icon_sets_retire(cdir.parent, of)
+            return {'kept': 'yes'}
+    except BlockingIOError:
+        return None
+    except Exception as error:   # noqa: BLE001 - guest bytes and a cache only
+        return {'kept': 'no: ' + repr(error)[:200]}
+
+
+def icon_sets_retire(root, of):
+    """throw away the sets another drawing layer drew for the runtime of the set OF, and what a killed save left (the caller holds the lock)"""
+    for cdir in [p for p in Path(root).iterdir() if p.is_dir()]:
+        doc = icon_set_doc(cdir)
+        with contextlib.suppress(KeyError, TypeError):
+            if not cdir.name.startswith('.') and doc and (doc['of']['runtime'] != of['runtime'] or doc['of']['layer'] == of['layer']):
+                continue
+        lsd_store_drop(cdir)
+
+
 def app_data_restore(users, store, seeded, prefix, *, staged=False):
     """canon4.25 goal 1 (root's rule: app data persists as on the simulator): copy the saved home (<store>/home) over the
     launch-seeded application home. Files the launch seeds (device preferences, trust store) keep the seed's bytes; tmp/ starts
-    empty, as CoreSimulator clears it. Refused (and the save at the end refused too, so nothing is lost) when the saved tree does
+    empty, as CoreSimulator clears it, and the icon service's folder stays away (ICON_GROUP).
+    Refused (and the save at the end refused too, so nothing is lost) when the saved tree does
     not fit the prefix with 64 MiB to spare. Writes PREFIX/.frostline-appdata.json, which run.sh's save reads."""
     t0 = time.monotonic()
     home = store / 'home'
@@ -3095,7 +3326,7 @@ def app_data_restore(users, store, seeded, prefix, *, staged=False):
         entries, need = [], 0
         for p in sorted(home.rglob('*')):
             rel = p.relative_to(home)
-            if rel.parts[0] == 'tmp' or rel.parts[0].startswith('.frostline'):
+            if rel.parts[0] == 'tmp' or rel.parts[0].startswith('.frostline') or rel.is_relative_to(ICON_GROUP):
                 continue
             if p.is_symlink() or p.is_dir() or p.is_file():
                 entries.append((p, rel))
@@ -6143,6 +6374,7 @@ def launch_parser(config):
                     'names (LaunchEvents are not names); needs --runtime-base-layer.')
     ap.add_argument('--lsd-register-app', action='store_true', help='lab 2 L2-LS-0015: register the app bundle with the hosted lsd '
                     '(installer registration, frames/lsregister.stderr).')
+    ap.add_argument('--icon-sets', type=Path, help="the account's folder of the runtime's drawn icons (icon_set)")
     ap.add_argument('--lsd-system-store', default=None, help='lab 2 L2-LS-0014: cache directory for the seeded LaunchServices system '
                     'store (per runtime base layer receipt + core record).')
     ap.add_argument('--view-ls-bundles', action='store_true', help='lab 2 L2-LS-0019: the resource view makes every directory from a '
@@ -6954,6 +7186,8 @@ def runner_park_ready(S, L, grace=False):
         return _park_wait('the app is starting')
     if time.monotonic() - L.get('asked_at', float('-inf')) < PARK_QUIET_S or page is not None and page.park_busy():
         return _park_wait('the app was started, relaunched or frozen less than %d minutes ago, or is frozen' % (PARK_QUIET_S / 60))
+    if icons_due(L.get('record') or {}, L['generation']):
+        return _park_wait('its drawn icons are being kept')
     proc = L.get('proc')
     if getattr(proc, 'pidfd', None) is None or proc.returncode is not None:
         return _park_wait('the app is ending')
@@ -7568,6 +7802,7 @@ def _generations(S):
                 restored = app_data_restore(standby_seed, Path(store), seeded_files, prefix, staged=True)
                 claim_mark('restore_staged')
             exchange = restored is not None and restored['restore'] == 'restored'
+            icons_start(args, record, rc_claim, prefix, standby_seed if exchange else users)
             if store:   # the claimed app's own caches take the place of the standby's empty throwaway
                 geo_dir = S['geo_dir'] = claim_geo_cache(args, store, geo_dir, control)
                 if geo_dir is not None:
@@ -7915,6 +8150,8 @@ def _generations(S):
                         snapshots.append(snapshot)
                     except OSError:
                         pass
+                if icons_due(record, generation) and icons_look(args, record, prefix, users):
+                    save()
                 if RUNNER_PARK['tried'] != (generation, len(snapshots), policy_checked):   # go-device-worker r2: idle -> Go
                     _why = runner_park_ready(S, locals())
                     if _why is None:
@@ -7949,6 +8186,8 @@ def _generations(S):
                     if generation > 1 and not gen_hang and not (Path(prefix) / 'frames/client-pid.txt').exists():
                         wait_s = min(wait_s, max(0.1, 45.0 - (now_m - gen_start)))
                     wait_s = min(wait_s, max(0.1, 5.0 - (now_m - record.get('_shader_count_saved_at', 0))))
+                    if icons_due(record, generation):
+                        wait_s = min(wait_s, 1.0)
                 _wake_fds = _extra_fds + (TIME_PAGE['page'].wake_fds() if TIME_PAGE.get('page') is not None else [])
                 if _ctl_watch is not None:
                     _ctl_watch.wait(extra_fds=_wake_fds, armed_timeout=wait_s, unarmed_timeout=0.1)
@@ -8064,9 +8303,11 @@ def _generations(S):
               dev_app, rc_new = relaunch_app_verify(body, record)
               live_receipts[dev_app] = rc_new
               dev_exe = rc_new['executable']
+              icons_other_app(record, prefix, rc_new, args.runtime_base_layer)
           elif body.get('app') and Path(body['app']).is_dir() and (Path(body['app']) / 'Info.plist').is_file():
               dev_app = str(Path(body['app']).resolve())
               dev_exe = plistlib.loads((Path(dev_app) / 'Info.plist').read_bytes())['CFBundleExecutable']
+              icons_other_app(record, prefix)
       cleared = bool(body.get('clear_state'))
       # canon4.8 P77: reset some home paths to the seed, or start from a prepared tree under RUN (state_from: lab bisect)
       reset = [r for r in (body.get('reset') or []) if isinstance(r, str) and r and not r.startswith('/') and '..' not in Path(r).parts]
@@ -9457,9 +9698,10 @@ def main(config=DEFAULT_CONFIG):
             # lab 2 C105: launchd runs a job as its plist's UserName; under Darling every process is euid 0, and fileproviderd then
             # denies all IPC ("Running as euid 0"). Such a job sees uid/gid 501 (mobile) through FrostlineJobIdentity.dylib.
             # FROSTLINE_JOB_USERNAME: comma list of tags (default fileproviderd), 'all' (every such job) or '0' (off).
-            ju = os.environ.get('FROSTLINE_JOB_USERNAME', 'fileproviderd,geod')
+            # The icon service gets its account's name too, or it throws its drawn icons away at every start (job_identity.c, ICON_GROUP).
+            ju = os.environ.get('FROSTLINE_JOB_USERNAME', 'fileproviderd,geod,iconservicesagent')
             if job.get('UserName') not in (None, 'root') and ju != '0' and (ju == 'all' or tag in ju.split(',')):
-                job_users.append('%s=501' % tag)
+                job_users.append('%s=501%s' % (tag, ':' + job['UserName'] if tag == 'iconservicesagent' else ''))
             relaunch_tags.append(tag)
             job_labels.append('%s=%s' % (tag, label))
             # lab 2 C16: launchd starts a job without RunAtLoad/KeepAlive on the first lookup of one of its MachServices.
@@ -9663,7 +9905,8 @@ def main(config=DEFAULT_CONFIG):
                 env['LINUX_DISPLAY_JOB_USERS'] = ','.join(job_users)
                 env['LINUX_DISPLAY_DAEMON_IDENTITY'] = '/bin/FrostlineJobIdentity.dylib'
                 record['launchd_job_users'] = {'jobs': job_users, 'dylib': '/bin/FrostlineJobIdentity.dylib',
-                                               'rule': 'plist UserName (not root): getuid/geteuid/getgid/getegid answer 501'}
+                                               'rule': 'plist UserName (not root): getuid/geteuid/getgid/getegid answer 501; 501:NAME: '
+                                                       'only the account name and the system version file'}
                 # lab 2 C111: in the same jobs a local writable mount answers statfs as "apfs", the type the simulator's data volume
                 # has on a Mac (fileproviderd refuses a non-APFS home volume, so the picker had no "On My iPhone").
                 # FROSTLINE_JOB_VOLUME_APFS=0 = off (runner env or FROSTLINE_CHILD_ENV_).
@@ -11610,6 +11853,8 @@ def main(config=DEFAULT_CONFIG):
                 record['app_data'] = {'store': str(args.app_data_store), 'restore': 'skipped', 'why': repr(error)[:300]}
                 guest_write(guest_root(prefix), Path(prefix) / '.frostline-appdata.json', json.dumps(record['app_data']) + '\n')
             save()
+        if not args.standby_claim:
+            icons_start(args, record, receipt, prefix, users)
         geo_dir = geo_cache_dir(args)
         if geo_dir is not None:   # lab 2 t147: geod's cache is the device's (MapKit attribution on a cleared or new app, and tests)
             record['geo_cache'] = geo_caches(users, geo_dir)
