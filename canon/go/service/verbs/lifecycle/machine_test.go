@@ -53,7 +53,9 @@ func (p *phones) start(key string, more map[string]any) {
 func (p *phones) end(key string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.docs[key]["state"], p.docs[key]["ended"] = "ended", float64(time.Now().Unix())
+	if doc := p.docs[key]; doc != nil {
+		doc["state"], doc["ended"] = "ended", float64(time.Now().Unix())
+	}
 	p.wake(key)
 }
 
@@ -334,7 +336,7 @@ func TestTheRefusalNamesWhoHoldsTheMachine(t *testing.T) {
 	} {
 		p := newPhones(tc.holds)
 		if tc.own {
-			p.docs[tc.holds]["id"] = "prewarm-20261224T233121-089f53"
+			p.start(tc.holds, map[string]any{"id": "prewarm-20261224T233121-089f53"})
 		}
 		h := p.up()
 		args := upArgs(t)

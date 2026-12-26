@@ -988,6 +988,8 @@ class ReadyWatch:
 
     def _js_errors(self) -> list[str]:
         """The first lines of the newest JavaScript errors that would have ended a release of the app, as its own console log has them."""
+        if self.js_log is None:
+            return self.js_errors
         try:
             if os.lstat(self.js_log).st_size < self.js_offset:   # the full log was put aside
                 self.js_offset = 0

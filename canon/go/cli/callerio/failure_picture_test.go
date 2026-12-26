@@ -51,7 +51,10 @@ func TestOldFailurePicturesGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := localFailurePicture(state, "", time.Date(2026, 12, 22, 9, 5, 7, 0, time.UTC))
-	left, _ := filepath.Glob(filepath.Join(dir, "flow-failure-*.png"))
+	left, globErr := filepath.Glob(filepath.Join(dir, "flow-failure-*.png"))
+	if globErr != nil || len(left) == 0 {
+		t.Fatalf("no picture is left: %v", globErr)
+	}
 	if len(left) != failurePictures-1 || filepath.Base(left[0]) != "flow-failure-20261201-000006.png" || filepath.Dir(next) != dir {
 		t.Errorf("%d left, the first is %s", len(left), left[0])
 	}
