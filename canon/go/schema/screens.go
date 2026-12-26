@@ -76,6 +76,13 @@ func MostPixels() int {
 	return largest(func(s Screen) int { return s.Width * s.Height * s.Scale * s.Scale })
 }
 
+// MostPNGBytes is more than the file of any screen's picture weighs: four bytes a pixel, as a frame of pure noise with alpha has, and what
+// PNG and deflate add to bytes that do not get smaller (some bytes for each block of 16 KB, one for each row, and the chunks).
+func MostPNGBytes() int {
+	raw := 4 * MostPixels()
+	return raw + raw>>10 + 64<<10
+}
+
 func largest(area func(Screen) int) int {
 	most := 0
 	for _, s := range Screens {

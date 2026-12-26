@@ -16,7 +16,7 @@ import time
 import unittest
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -72,6 +72,7 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
         with (
             mock.patch.object(ARB, "REGISTRY", path),
             mock.patch.object(ARB, "OWNER", ME),
+            mock.patch.object(N, "read_record", return_value=None),
             mock.patch.object(ARB, "SLOTS_DIR", os.path.join(d, "slots")),
             mock.patch.object(ARB, "SLOT_LOCK", os.path.join(d, "slots.lock")),
             mock.patch.object(ARB, "QUEUE_DIR", os.path.join(d, "queue"), create=True),
@@ -107,11 +108,16 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
                     ("BOOST_DIR", os.path.join(d, "boost")),
                     ("PRESSURE_DIR", os.path.join(d, "pressure")),
                     ("TEAM_SYNC_DUE", os.path.join(d, "team-sync.json")),
+                    ("TEAM_SYNC_KIT", os.path.join(d, "team-sync.kit")),
                     ("TEAM_SYNC_LOCK", os.path.join(d, "team-sync.lock")),
+                    ("SWITCH_LOCK", os.path.join(d, "core-switch.lock")),
                 ):
                     more.enter_context(mock.patch.object(ARB, name, value))
                 more.enter_context(
                     mock.patch.object(N, "STANDIN_DIR", os.path.join(d, "standin"))
+                )
+                more.enter_context(
+                    mock.patch.object(N, "RESOLVER_COPY", os.path.join(d, "conf"))
                 )
                 more.enter_context(
                     mock.patch.object(N, "forwards_guarded", return_value=False)
@@ -1011,6 +1017,95 @@ class Slots(unittest.TestCase):
             self.assertEqual(ARB.counts(ME), (6, 6))
             self.end(workers)  # every holder ended: no slot outlives its worker
             self.assertEqual(ARB.counts(ME), (0, 0))
+
+    @contextlib.contextmanager
+    def written_while(self, look: Callable[[], object]) -> Generator[list[object]]:
+        """each slot written in here stands half written (still empty) while another process runs LOOK, as the worker of
+        another command does -> what LOOK gave, in order"""
+        real, seen = json.dump, []
+
+        def dump(entry: object, f: TextIO) -> None:
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - the child
+                out: object = None
+                try:
+                    out = look()
+                except BaseException as e:  # noqa: BLE001 - said, so the test shows it
+                    out = repr(e)
+                finally:
+                    os.write(w, json.dumps(out).encode())
+                    os._exit(0)
+            os.close(w)
+            with os.fdopen(r) as answer:
+                seen.append(json.loads(answer.read()))
+            os.waitpid(pid, 0)
+            real(entry, f)
+
+        with mock.patch.object(ARB.json, "dump", dump):
+            yield seen
+
+    def test_a_status_asked_during_a_start_does_not_cost_the_start(self) -> None:
+        class Asked(Exception):
+            pass
+
+        def status() -> object:
+            # up to the first lock it takes (the start holds it): what it does to the table is done by then
+            with (
+                mock.patch.object(ARB, "locked", side_effect=Asked),
+                contextlib.suppress(Asked),
+            ):
+                ARB.op_slot_status(None, peer(), {}, [])
+            return ARB.counts(ME)
+
+        with box(doc({MYNAME: member(slots=2)}, box=8)) as d:
+            self.worker(d, os.getppid())  # a device that is up
+            with self.written_while(status) as seen:
+                path, _ = ARB.take_slot(peer(), "second")
+                ARB.slot_child(path, os.getppid())
+            self.assertEqual(
+                seen, [[1, 1], [2, 2]]
+            )  # the half-written slot is no device, and does not count twice once it is one
+            assert path is not None
+            slot = json.loads(Path(path).read_text())
+            self.assertEqual((slot["device"], slot["child"]), ("second", os.getppid()))
+            self.assertEqual(ARB.counts(ME), (2, 2))
+
+    def test_a_half_written_slot_goes_with_its_writer(self) -> None:
+        with box(doc({MYNAME: member()})) as d:
+            mine = os.path.join(d, "slots", str(ME))
+            os.makedirs(mine)
+            me, start = os.getpid(), N.start_time(os.getpid())
+            whole = {"uid": ME, "pid": me, "start": start}
+            # the last three: its writer ended, its number is another process's now, no number at all
+            for name in (
+                f"{me}",
+                f"{me}.{start}.new",
+                f"0.{start}.new",
+                f"{me}.1.new",
+                "x.new",
+            ):
+                Path(mine, name).write_text(json.dumps(whole))
+            self.assertEqual(
+                len(ARB._entries_read()), 1
+            )  # a slot written again is one slot
+            self.assertEqual(len(ARB._entries()), 1)
+            self.assertEqual(
+                sorted(os.listdir(mine)),
+                [f"{me}", f"{me}.{start}.new"],
+            )
+
+    def test_a_half_written_slot_is_no_used_place_whoever_has_its_number(self) -> None:
+        other = os.getppid()
+        for start in (1, N.start_time(other)):  # its writer ended, or writes it now
+            with box(doc({MYNAME: member(slots=1)}, box=1)) as d:
+                mine = Path(d, "slots", str(ME))
+                mine.mkdir(parents=True)
+                whole = {"uid": ME, "pid": other, "start": N.start_time(other)}
+                (mine / f"{other}.{start}.new").write_text(json.dumps(whole))
+                self.assertEqual(ARB.counts(ME), (0, 0))
+                self.assertIsNotNone(ARB.take_slot(peer(), "first")[0])
+                self.assertEqual(ARB.counts(ME), (1, 1))
 
     def test_the_box_cap(self) -> None:
         with box(doc({MYNAME: member(slots=5)}, box=1)) as d:
@@ -2493,6 +2588,81 @@ class Add(unittest.TestCase):
         self.assertEqual(reply["restarted"], [MYNAME], reply)
         enabled = [c for c in calls if c.endswith("enable --now frostline-gc.timer")]
         self.assertEqual(len(enabled), 1, calls)
+
+    def sync_alone(
+        self, accounts: object, marked: str | None = MYNAME
+    ) -> tuple[dict[str, Any], list[str], mock.Mock]:
+        """team.sync on a machine without a team, for the ACCOUNTS the installer names; STORE.a/UID.name says MARKED"""
+        calls: list[str] = []
+
+        def fake(argv: list[str], timeout: float = 0) -> mock.Mock:
+            calls.append(" ".join(argv))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with (
+            box(None) as d,
+            mock.patch.object(ARB, "TEAM_SYNC_DUE", os.path.join(d, "due.json")),
+            mock.patch.object(ARB, "TEAM_SYNC_LOCK", os.path.join(d, "due.lock")),
+            mock.patch.object(N, "store_root", return_value=f"{d}/store"),
+            mock.patch.object(ARB, "root_run", side_effect=fake),
+            mock.patch.object(
+                ARB, "as_member", side_effect=lambda pw, argv, *a, **k: fake(argv)
+            ),
+            mock.patch.object(ARB, "counts", return_value=(0, 0)),
+            mock.patch.object(ARB, "internal_work", return_value=self.work) as work,
+            mock.patch.object(ARB, "hide_processes") as hide,
+            mock.patch.object(ARB.os.path, "exists", return_value=True),
+        ):
+            os.mkdir(f"{d}/store.a")
+            if marked is not None:
+                Path(f"{d}/store.a/{ME}.name").write_text(marked + "\n")
+            reply = ARB.op_team_sync(
+                None, peer(uid=0), {"accounts": accounts} if accounts else {}, []
+            )
+            if reply["deferred"]:
+                work.return_value = (0, False)
+                reply["later"] = ARB.team_sync_waiting(time.time() + 1)
+        return reply, calls, hide
+
+    work = (0, False)
+
+    def test_without_a_team_the_accounts_named_move_to_the_new_kit(self) -> None:
+        reply, calls, hide = self.sync_alone([MYNAME])
+        self.assertEqual(reply["restarted"], [MYNAME], reply)
+        self.assertTrue([c for c in calls if c.endswith(f"attach --account {MYNAME}")])
+        self.assertTrue([c for c in calls if "try-restart frostline-core" in c], calls)
+        self.assertFalse([c for c in calls if "MemoryMin" in c], calls)
+        self.assertFalse([c for c in calls if "first-setup" in c], calls)  # no turns
+        hide.assert_not_called()  # /proc is hidden between the members of a team only
+        self.assertNotIn("processes", reply)
+
+    def test_without_a_team_one_whose_own_jobs_run_is_restarted_when_they_end(
+        self,
+    ) -> None:
+        self.work = (1, False)
+        reply, calls, _ = self.sync_alone([MYNAME])
+        self.assertEqual((reply["restarted"], reply["deferred"]), ([], [MYNAME]))
+        self.assertEqual(reply["later"], [MYNAME])
+
+    def test_without_a_team_only_an_account_with_a_view_is_touched(self) -> None:
+        nobody: dict[str, list[str]] = {
+            k: [] for k in ("restarted", "skipped", "deferred", "silent")
+        }
+        self.assertEqual(self.sync_alone(None)[:2], ({"ok": True, **nobody}, []))
+        # what counts is root's own note of the name; how a name looks is no reason to refuse the others
+        reply, _, _ = self.sync_alone(["first.last", "DOM ana", MYNAME])
+        self.assertEqual(reply["restarted"], [MYNAME])
+        for accounts, marked in (
+            ([MYNAME], None),
+            ([MYNAME], "somebody"),
+            (["no-such-account"], MYNAME),
+            (["../ana"], MYNAME),
+        ):
+            reply, calls, _ = self.sync_alone(accounts, marked)
+            self.assertEqual((reply["skipped"], calls), (accounts, []))
+        for bad in ("ana", [1], [["ana"]]):
+            with self.assertRaises(N.Refused):
+                self.sync_alone(bad)
 
     def test_a_kit_switch_protects_every_members_manager_devices_up_or_not(
         self,
@@ -4152,6 +4322,12 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
     the account for idle. Such a member's restart now waits for them (deferred), and the tick restarts it when they end, or when
     it has waited TEAM_SYNC_WAIT_S."""
 
+    failed = 1  # what `is-failed` answers: 1, the member's socket is well
+    hangs = ""  # the word of a member's systemctl that does not answer
+
+    def setUp(self) -> None:
+        self.limits: list[float] = []  # how long each member command may take
+
     def sync(
         self, d: str, now: float | None = None
     ) -> tuple[dict[str, Any] | list[str], list[str]]:
@@ -4160,13 +4336,18 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
 
         def fake(argv: list[str], timeout: float = 0) -> mock.Mock:
             calls.append(" ".join(argv))
-            return mock.Mock(returncode=0, stdout="", stderr="")
+            if self.hangs and self.hangs in argv:
+                raise N.Refused("it did not answer")
+            code = self.failed if "is-failed" in argv else 0
+            return mock.Mock(returncode=code, stdout="", stderr="")
+
+        def as_member(pw: object, argv: list[str], timeout: float = 60) -> mock.Mock:
+            self.limits.append(timeout)
+            return fake(argv)
 
         with (
             mock.patch.object(ARB, "root_run", side_effect=fake),
-            mock.patch.object(
-                ARB, "as_member", side_effect=lambda pw, argv, *a, **k: fake(argv)
-            ),
+            mock.patch.object(ARB, "as_member", side_effect=as_member),
             mock.patch.object(ARB, "hide_processes", return_value="already"),
             mock.patch.object(
                 ARB.os.path,
@@ -4191,10 +4372,194 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
         """the member's sync, while its shared-cache build runs: deferred, nothing restarted -> when it began to wait"""
         reply, calls = self.sync(d)
         assert isinstance(reply, dict)
+        self.calls = [c.removeprefix("/usr/bin/") for c in calls]
         self.assertEqual((reply["restarted"], reply["deferred"]), ([], [MYNAME]), reply)
         self.assertFalse(self.restarted(calls), calls)
         self.assertFalse([c for c in calls if "frostline-first-setup" in c], calls)
         return json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)]
+
+    def of_kit(self, kit: str) -> contextlib.AbstractContextManager[object]:
+        """the member's core runs in a namespace of KIT"""
+        return mock.patch.object(N, "read_record", return_value={"kit": kit})
+
+    def test_a_core_of_another_kit_does_not_wait_for_what_it_builds(self) -> None:
+        """12-23: an update came while a core of the kit before built its cache. The restart waited, and each `up` until then was
+        refused by the old core: `unknown up argument "app_logs"`"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            with self.of_kit(N.KIT):
+                self.deferred(d)
+            os.unlink(ARB.TEAM_SYNC_DUE)
+            with self.of_kit("/kits/before"):
+                reply, calls = self.sync(d)
+        assert isinstance(reply, dict)
+        self.assertEqual(reply["restarted"], [MYNAME], reply)
+        self.assertTrue(self.restarted(calls), calls)
+        self.assertTrue([c for c in calls if "frostline-first-setup" in c], calls)
+
+    def test_a_core_of_another_kit_waits_for_its_devices_however_long(self) -> None:
+        """a phone that started while the installer worked: its core was left on the old kit until the next update"""
+        with box(doc({MYNAME: member(slots=6)})) as d, self.of_kit("/kits/before"):
+            running(d, ME, "d1", member=MYNAME)
+            since = self.deferred(d)
+            self.assertIn("systemctl --user daemon-reload", self.calls)
+            reply, calls = self.sync(d, now=since + 10 * ARB.TEAM_SYNC_WAIT_S)
+            self.assertEqual((reply, calls), ([], []))  # nor an attach each tick
+            os.unlink(os.path.join(d, "slots", str(ME), "d1"))
+            running(d, ME, "bgcache", member=MYNAME)
+            reply, calls = self.sync(d, now=since + 60)
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+        self.assertEqual((reply, self.restarted(calls)), ([MYNAME], True))
+
+    def test_a_socket_that_failed_under_the_installers_lock_listens_again(self) -> None:
+        """a command typed while the lock was there woke a core that may not start. Also with a device up, or work of its own"""
+        start = "systemctl --user start frostline-core.socket"
+        for failed, device in ((0, "d1"), (0, "bgcache"), (0, ""), (1, "")):
+            with (
+                self.subTest(failed=failed, device=device),
+                box(doc({MYNAME: member(slots=6)})) as d,
+            ):
+                if device:
+                    running(d, ME, device, member=MYNAME)
+                self.failed = failed
+                _, calls = self.sync(d)
+                self.assertEqual(any(start in c for c in calls), failed == 0, calls)
+                if not failed:  # five refused starts leave the service at its limit too
+                    said = [c.split("--user ")[-1] for c in calls]
+                    at = said.index("start frostline-core.socket")
+                    both = "frostline-core.service frostline-core.socket"
+                    self.assertEqual(said[at - 1], f"reset-failed {both}")
+                order = [c.split("--user ")[-1].split()[0] for c in calls]
+                self.assertLess(order.index("daemon-reload"), order.index("is-failed"))
+
+    def test_a_manager_that_hangs_ends_no_sync_and_is_tried_again(self) -> None:
+        for kit in (N.KIT, "/kits/before"):
+            for hangs in ("daemon-reload", "is-failed"):
+                with (
+                    self.subTest(kit=kit, hangs=hangs),
+                    box(doc({MYNAME: member(slots=6)})) as d,
+                    self.of_kit(kit),
+                ):
+                    self.hangs, self.limits = hangs, []
+                    reply, calls = self.sync(d)
+                    assert isinstance(reply, dict)
+                    self.assertEqual(reply["silent"], [MYNAME])
+                    self.assertEqual(max(self.limits), ARB.SILENT_S)
+                    self.assertFalse(self.restarted(calls), calls)
+                    since = json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)]
+                    self.assertEqual(self.sync(d, now=since + 30)[0], [])
+                    self.hangs = ""  # it answers again
+                    self.assertEqual(self.sync(d, now=since + 60)[0], [MYNAME])
+                    self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+
+    def test_twenty_that_hang_cost_half_a_minute(self) -> None:
+        limits: list[float] = []
+
+        def silent(name: str, uid: int, now: float, since: None, limit: float) -> str:
+            limits.append(limit)
+            return "silent"
+
+        team = doc({f"m{i}": member(uid=2000 + i) for i in range(20)})
+        with (
+            box(doc({})) as d,
+            mock.patch.object(ARB, "load_team", return_value=team),
+            mock.patch.object(ARB, "_sync_member", side_effect=silent),
+        ):
+            reply, _ = self.sync(d)
+        assert isinstance(reply, dict)
+        self.assertEqual((len(reply["silent"]), limits[0]), (20, ARB.SILENT_S))
+        self.assertLess(sum(limits), 35)
+
+    def test_the_time_for_a_silent_manager_begins_when_the_devices_end(self) -> None:
+        """a phone that stayed up longer than TEAM_SYNC_WAIT_S, and then one look without an answer"""
+        with box(doc({MYNAME: member(slots=6)})) as d, self.of_kit("/kits/before"):
+            running(d, ME, "d1", member=MYNAME)
+            end = self.deferred(d) - 60  # the record takes no time to come
+            due = {str(ME): end - 4 * ARB.TEAM_SYNC_WAIT_S}
+            Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps(due))
+            self.assertEqual(self.sync(d, now=end - 30)[0], [])
+            os.unlink(os.path.join(d, "slots", str(ME), "d1"))
+            self.hangs = "daemon-reload"
+            self.assertEqual(self.sync(d, now=end)[0], [])
+            self.hangs = ""
+            self.assertEqual(self.sync(d, now=end + 30)[0], [MYNAME])
+
+    def test_a_silent_manager_whose_wait_is_over_is_given_up(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            self.hangs = "daemon-reload"
+            self.sync(d)
+            Path(ARB.TEAM_SYNC_DUE).write_text("not json")  # reads 0: over
+            self.sync(d, now=time.time())
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+
+    def test_the_installer_hears_who_was_silent(self) -> None:
+        """through the program that the installer calls"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            self.hangs = "daemon-reload"
+            reply, _ = self.sync(d)
+        with (
+            mock.patch.object(FLL, "ask", return_value=reply),
+            contextlib.redirect_stdout(io.StringIO()) as said,
+        ):
+            self.assertEqual(FLL.op_sync([]), 0)
+        self.assertEqual(json.loads(said.getvalue())["silent"], [MYNAME])
+
+    def test_a_manager_that_never_answers_is_given_up(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            self.hangs = "daemon-reload"
+            self.sync(d)
+            since = json.loads(Path(ARB.TEAM_SYNC_DUE).read_text())[str(ME)]
+            self.sync(d, now=since + ARB.TEAM_SYNC_WAIT_S)
+            self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))
+
+    def test_the_tick_leaves_a_member_who_waits_alone_while_the_next_kit_goes_in(
+        self,
+    ) -> None:
+        """12-23: the installer had started the new kit's service under its lock; the tick found the member waiting from the update
+        before and restarted the core, which could not start"""
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            due = Path(ARB.TEAM_SYNC_DUE).read_text()
+            with mock.patch.object(N, "KIT", "/kits/next"), self.of_kit("/kits/now"):
+                Path(ARB.SWITCH_LOCK).touch()
+                self.assertEqual(self.sync(d, now=since + 30), ([], []))
+                os.unlink(ARB.SWITCH_LOCK)  # its self-test has not run yet
+                self.assertEqual(self.sync(d, now=since + 60), ([], []))
+                self.assertEqual(Path(ARB.TEAM_SYNC_DUE).read_text(), due)
+                reply, calls = self.sync(d)  # the installer's own sync
+            assert isinstance(reply, dict)
+            self.assertEqual(reply["restarted"], [MYNAME])
+            self.assertTrue(self.restarted(calls), calls)
+
+    def test_the_tick_waits_for_the_lock_of_an_install_of_the_same_kit(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            os.unlink(os.path.join(d, "slots", str(ME), "bgcache"))
+            Path(ARB.SWITCH_LOCK).touch()
+            self.assertEqual(self.sync(d, now=since + 30), ([], []))
+            os.unlink(ARB.SWITCH_LOCK)
+            self.assertEqual(self.sync(d, now=since + 60)[0], [MYNAME])
+
+    def test_a_list_from_a_kit_that_did_not_say_whose_it_is_waits_for_the_installer(
+        self,
+    ) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d:
+            running(d, ME, "bgcache", member=MYNAME)
+            since = self.deferred(d)
+            os.unlink(ARB.TEAM_SYNC_KIT)
+            self.assertEqual(
+                self.sync(d, now=since + 2 * ARB.TEAM_SYNC_WAIT_S), ([], [])
+            )
+
+    def test_a_core_of_this_kit_keeps_its_units_while_a_device_is_up(self) -> None:
+        with box(doc({MYNAME: member(slots=6)})) as d, self.of_kit(N.KIT):
+            running(d, ME, "d1", member=MYNAME)
+            reply, calls = self.sync(d)
+        assert isinstance(reply, dict)
+        self.assertEqual(reply["skipped"], [MYNAME], reply)
+        self.assertFalse(self.restarted(calls), calls)
 
     def test_a_running_shared_cache_build_defers_the_restart_counts_do_not_see_it(
         self,
@@ -4286,6 +4651,8 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             box(doc({MYNAME: member(slots=6)})),
             mock.patch.object(ARB, "limits_due", return_value=False),
             mock.patch.object(ARB, "pressure_due", return_value=False),
+            mock.patch.object(N, "forwards_guarded", return_value=False),
+            mock.patch.object(N, "keep_table"),
         ):
             self.assertFalse(N.tick_due())
             Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps({str(ME): 1.0}))
@@ -4314,6 +4681,7 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
         for since in ("Infinity", time.time() + 3600, "NaN", "soon"):
             with box(doc({MYNAME: member(slots=6)})) as d:
                 running(d, ME, "bgcache", member=MYNAME)
+                Path(ARB.TEAM_SYNC_KIT).write_text(N.KIT)
                 Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps({str(ME): since}))
                 reply, calls = self.sync(d, now=time.time())
             self.assertEqual(reply, [MYNAME], since)
@@ -4323,6 +4691,7 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
     def test_a_record_that_cannot_be_read_restarts_every_member_now(self) -> None:
         with box(doc({MYNAME: member(slots=6)})) as d:
             running(d, ME, "bgcache", member=MYNAME)
+            Path(ARB.TEAM_SYNC_KIT).write_text(N.KIT)
             Path(ARB.TEAM_SYNC_DUE).write_text("{not json")
             reply, calls = self.sync(d, now=time.time())
             self.assertFalse(os.path.exists(ARB.TEAM_SYNC_DUE))

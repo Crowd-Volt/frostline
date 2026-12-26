@@ -59,19 +59,24 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 /* quartzcore.swcontext.blend-add: CA::OGL::SW::Blend::Mode<Add, true>::blend in QuartzCore.framework/QuartzCore */
 static const fl_anchor_row fl_anchor_cvia_kernel_add[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x10a48c, 0, {0}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x140f4c, 0, {0}, 0, {0}},
 };
 /* quartzcore.swcontext.blend-plusd: CA::OGL::SW::Blend::Mode<PlusD, true>::blend in QuartzCore.framework/QuartzCore */
 static const fl_anchor_row fl_anchor_cvia_kernel_plusd[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x10ab8c, 0, {0}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x141154, 0, {0}, 0, {0}},
 };
 /* quartzcore.swcontext.blend-subs: CA::OGL::SW::Blend::Mode<SubS, false>::blend in QuartzCore.framework/QuartzCore */
 static const fl_anchor_row fl_anchor_cvia_kernel_subs[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x10a520, 0, {0}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x140fe0, 0, {0}, 0, {0}},
 };
 /* quartzcore.swcontext.blend-table: CVIA_TABLE (SWContext blend kernels) in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvia_table_23F77 = 0x337058 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvia_table_24B8117 = 0x5ed208a8 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvia_table[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x337058, 0, {0}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x5ed208a8, 0, {0}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
@@ -106,10 +111,10 @@ static void cvia_plusd(uint32_t *o,const uint32_t *d,const uint32_t *s,unsigned 
 static int cvia_install(const void *qcBase){
     const char *e=getenv("FROSTLINE_SW_IGNORE_ALPHA");if(e && !strcmp(e,"0")){fprintf(stderr,"frostline-sw-ignore-alpha off (FROSTLINE_SW_IGNORE_ALPHA=0)\n");return 0;}
     /* lab 2 t176: the table is in __DATA_CONST, which the cache moves: its loaded address via dh_img_addr (identity uncached) */
-    struct dh_img qc;if(dh_img_for(&qc,qcBase)){fprintf(stderr,"frostline-sw-ignore-alpha refused: %s\n",qc.why);return EPROTO;}
     const fl_anchor_row *at_t=FL_ANCHOR(cvia_table,qcBase),*at_add=FL_ANCHOR(cvia_kernel_add,qcBase),
                         *at_subs=FL_ANCHOR(cvia_kernel_subs,qcBase),*at_plusd=FL_ANCHOR(cvia_kernel_plusd,qcBase);
     if(!at_t||!at_add||!at_subs||!at_plusd){fprintf(stderr,"frostline-sw-ignore-alpha refused: no blend anchors for this QuartzCore LC_UUID\n");return EPROTO;}
+    struct dh_img qc;if(dh_img_row(&qc,qcBase,at_t->runtime)){fprintf(stderr,"frostline-sw-ignore-alpha refused: %s\n",qc.why);return EPROTO;}
     uintptr_t b=(uintptr_t)qcBase;uintptr_t *t=(uintptr_t *)dh_img_addr(&qc,at_t->offset,28*sizeof(uintptr_t));
     if(!t){fprintf(stderr,"frostline-sw-ignore-alpha refused: table +0x%x not in a loaded segment\n",at_t->offset);return EPROTO;}
     if(t[12]!=b+at_add->offset || t[13]!=b+at_subs->offset || t[26]!=b+at_plusd->offset || t[22] || t[23] || t[27]){

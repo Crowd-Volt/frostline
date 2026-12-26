@@ -112,8 +112,9 @@ class Cut(unittest.TestCase):
         os.environ[R.UNLOCK] = 'yes'
         self.refused('--go is locked')
 
-    def test_the_committed_lock_is_closed(self) -> None:
-        self.assertTrue(F.load('release_checks_locked', 'release_checks.py').LOCKED)
+    def test_the_committed_lock_is_open(self) -> None:
+        """a release is cut from a checkout of its own commit, so a commit with a closed lock can never be one"""
+        self.assertIsNone(F.load('release_checks_locked', 'release_checks.py').LOCKED)
 
     def test_go_needs_expect_sums_and_it_must_be_the_sums(self) -> None:
         self.refused('--go needs --expect-sums', expect=None)

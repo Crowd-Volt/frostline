@@ -29,14 +29,14 @@ from .specs import RelaunchArgs as RelaunchArgs
 from .specs import TestArgs as TestArgs
 
 
-def _ls_prep(host: Host, path: str, bundle_id: str | None) -> Result:
+def _ls_prep(host: Host, path: str) -> Result:
     """lab 2 C58, canon4.19 goal 4: the LaunchServices store and this app's registration, in the background, on the background-build
     device (bgcache), queued behind the cache build: it never holds LAUNCH.lock. On by default for an app that needs the services
     (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline _ls-prep APP` first. The path is the app the
     core's own step just filed (nobody types `_warm-app`), so it needs no read check of a member's."""
     if not (host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"):
         return {}
-    need = host._app_needs_services(path, bundle_id)
+    need = host._app_needs_services(path)
     if not need:
         return {}
     kept = host._ls_kept(path)
@@ -50,10 +50,18 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
     One warm-up launch does the app's one-time work (skipped with --no-warm, or while the solo session runs), on a device of
     its own (#3334: never the whole box), then the LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
     out: Result = {}
+    s = host.read_session()
+    if getattr(a, "own_localhost", False) or (
+        # `relaunch --app DIR` files the app that goes on in the device
+        s
+        and host.supervisor_alive(s)
+        and "ownlocalhost" in (s.get("variant") or "").split("+")
+    ):
+        up_effects.note_own_localhost(up_effects.localhost_note(host, a.app))
     host._order_launches(a.app)  # w2-prewarm-order: an add counts as a launch
     if not a.no_warm:
         out["warm"] = _warm_launch(a, host)
-    out.update(_ls_prep(host, a.app, a.bundle_id))
+    out.update(_ls_prep(host, a.app))
     return out
 
 
@@ -81,6 +89,8 @@ def _launch_args(
         ua.app = ua._member_app_snapshot = a.app_path
         if verb == "up":
             ua.target = None
+        if host.H.OWN_COPY:  # an app of the registry again: as `up NAME`, so the launch options saved for the name count
+            ua.target, ua.app = a.app_path, None
     elif verb == "up" and ua.app:
         ua.target, ua.app = ua.app, None
     return ua
@@ -91,8 +101,11 @@ def up_step(a: argparse.Namespace, host: Host) -> Result:
     supervisor), finish (the answer of a launch the Go verb waited for) and run (the runtime's own launches, waiting)."""
     # the shared-cache build, prewarm, the LaunchServices prep and add's warm-up name their own app path
     if a.phase == "run":
-        return up_effects.execute(_launch_args(host, "up", a, registry=False), host)
+        ua = _launch_args(host, "up", a, registry=False)
+        ua._by_frostline = True
+        return up_effects.execute(ua, host)
     ua = _launch_args(host, "up", a)
+    ua._stands_in = getattr(a, "stands_in", False)
     if a.phase == "check":
         return {}
     if a.phase == "finish":
@@ -179,35 +192,47 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     path, launch = spec.get("app_path"), spec.get("launch")
     read_only: Any = spec.get("recipe_read_only", False)
     build: Any = spec.get("app_build") or ""
+    copy: Any = spec.get("app_copy") or ""
+    receipt: Any = spec.get("app_receipt") or ""
+    stands_in: Any = spec.get("stands_in", False)
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
         path or "",
         build,
+        copy,
+        receipt,
     ]
     if (
         not all(isinstance(v, str) for v in texts)
         or set(spec)
-        - {"words", "app_path", "app_build", "secrets", "launch", "recipe_read_only"}
+        - {"words", "app_path", "app_build", "app_copy", "app_receipt"}
+        - {"secrets", "launch", "recipe_read_only", "stands_in"}
+        or bool(copy) != bool(receipt)
+        or copy
+        and (build or not path or method == "boot.relaunch")
         or not (
             launch is None
             or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
             and re.fullmatch(r"[0-9a-f]{32}", str(launch))
         )
         or not isinstance(read_only, bool)
-        or read_only
-        and not host.CORE_STEP  # only the core marks a script's up
+        or not isinstance(stands_in, bool)
+        or (read_only or stands_in)
+        and not host.CORE_STEP  # only the core marks a script's up, or a device's
     ):
         raise host.Fail("usage", f"{method} is not asked with those values")
     # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
     if read_only:
         host.H.RECIPE_READ_ONLY = True
     host.H.FILED_BUILD = build if path else ""
+    host.H.OWN_COPY = (copy, receipt) if copy else None
     if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
         words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
     ns = argparse.Namespace(
         phase=_BOOT[method], argv=json.dumps(words), app_path=path or None
     )
+    ns.stands_in = stands_in
     ns.carry, ns.running = (
         json.dumps(carried.get("token")),
         bool(carried.get("running")),
@@ -256,7 +281,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     ls_cold = bool(
         host.INSTALLED
         and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"
-        and host._app_needs_services(a.app, a.bundle_id)
+        and host._app_needs_services(a.app)
         and not host._ls_any_kept()
     )
     words = [
@@ -287,6 +312,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         text=True,
         env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
     )
+    waited = round(host.time.time() - t, 1)
     try:
         r: dict = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -294,6 +320,8 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     w: dict = {
         "ok": bool(r.get("ok")),
         "message": r.get("message"),
+        # until the launch had answered; first_frame_s begins later, with the launch step's own program
+        "waited_s": waited,
         "first_frame_s": (r.get("boot") or {}).get("first_frame"),
         "run": r.get("run"),
     }
@@ -723,6 +751,7 @@ def _relaunch(
             Path(s["app_data"]["store"]),
             keychain=host._clear_keychain(a),
             force=False,
+            in_use=True,
         )
         # the clear renamed the store aside: the device's tree is shown the store now at its name
         host.show_to_tree(s, host.claim_shown(None, Path(s["app_data"]["store"])))
@@ -1208,6 +1237,7 @@ def _cmd_test(
             return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name))
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
+    host.variant_refused(a.variant)  # before the products are copied
     try:
         recipe = json.loads((host.CANON / "core.json").read_text())
         pick = (recipe.get("additions_xct") or {}).get("path")
@@ -1303,6 +1333,7 @@ def _cmd_test(
     # sessions merge into the one summary and JUnit file, as relaunches always did. Unset = one session, as before.
     plan = host._test_session_plan(a, ft, xr, cfg, skip, note)
     chunk = None
+    run_dirs = []
     for i in range(a.max_iterations + (plan["limit"] if plan else 0)):
         iname = name if i == 0 else f"{name!s}-r{int(i):d}"
         if plan:
@@ -1345,6 +1376,11 @@ def _cmd_test(
                     "app_name": receipt["app_name"],
                     "config": str(cpath),
                     "mode": c["mode"],
+                    "under_test": {
+                        k: v
+                        for k, v in (c.get("ui_target") or {}).items()
+                        if k in ("app_name", "bundle_id", "executable")
+                    },
                 },
             )
         )
@@ -1385,6 +1421,7 @@ def _cmd_test(
                 pixels.poll()
                 host.time.sleep(1)
             pixels.poll()
+            run_dirs.append(ft.run_of(host.read_session(), iname))
             blocked = None
 
             def launch_failed(iname: str, app_run: Path | None) -> bool:
@@ -1432,7 +1469,9 @@ def _cmd_test(
         finally:
             pixels.close()
             note(f"iteration {iname} stop={stop} app_run={app_run}")
-            try:  # the Go core's `down`, through the front (the device's own stop, whatever session runs there)
+            # the Go core's `down`, through the front, for this iteration's session only: a runner that outlives its core (or a
+            # `down` and an `up` of somebody else) must not stop the phone that runs there next
+            try:
                 downed = host.subprocess.run(
                     host.via_front(
                         [sys.executable, "-B", str(Path(host.entry_file).resolve())]
@@ -1442,6 +1481,8 @@ def _cmd_test(
                             "--json",
                             "--timeout",
                             "300",
+                            "--session",
+                            iname,
                             "--why",
                             "test: the iteration is over",
                         ],
@@ -1605,6 +1646,7 @@ def _cmd_test(
         if plan
         else (iterations[-1]["stop"] == "suite" if iterations else False),
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
+        **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
     )
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))

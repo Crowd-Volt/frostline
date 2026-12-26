@@ -409,7 +409,7 @@ class CliAndStatusContracts(unittest.TestCase):
     def test_up_asks_whether_the_app_is_for_the_device(self) -> None:   # (relaunch: test_relaunch_app_differs)
         tools = Path(F.__file__).resolve().parent
         up = (tools / 'frostline_commands/up_effects.py').read_text()
-        self.assertRegex(up, r'host\._app_for_device\(\s+a\.app, str\(device_type_info\["id"\]\), getattr\(a, "_typed_argv", None\)')
+        self.assertRegex(up, r'host\._app_for_device\(\s+a\.app,\s+str\(device_type_info\["id"\]\),\s+getattr\(a, "_typed_argv", None\),\s+tree=filed')
         self.assertLess(up.index('a.app = hit'), up.index('host._app_for_device('))   # the app the name stands for
 
     def test_up_and_test_parsers_accept_device_type(self):

@@ -29,7 +29,9 @@ import (
 // a whole new tree by rename, a remove renames the tree out and unlinks it. Copies of one build share files (hard links, shareFiles),
 // so a write in place would change every copy.
 type Store struct {
-	Book  ports.AppBook
+	Book ports.AppBook
+	// holds are the builds launches wait to copy (NewStore); nil keeps none.
+	holds *holds
 	State string
 	// TeamFile is the team box's membership record and NamespaceRecord the namespace service's record of this account,
 	// "" for teamFile and namespaceRecord (a test names others).
@@ -65,7 +67,7 @@ const staleStaging = time.Hour
 // NewStore opens the registry at state and clears the staging folders a core killed in the middle of an add left behind. The
 // sweep is a courtesy: a folder it cannot remove is tried again at the next start, and does not keep the core from starting.
 func NewStore(ctx context.Context, state string, book ports.AppBook) Store {
-	s := Store{State: state, Book: book}
+	s := Store{State: state, Book: book, holds: &holds{wanted: map[string]int{}}}
 	_ = s.Sweep(staleStaging)
 	ctx, cancel := context.WithTimeout(ctx, importTimeout)
 	defer cancel()
@@ -250,7 +252,11 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	if err != nil {
 		return nil, err
 	}
-	if targetErr := s.checkTarget(st.app, info); targetErr != nil {
+	start := "frostline up PATH"
+	if p.Source != "" {
+		start = "frostline up " + lifecycle.ShellQuote(p.Source)
+	}
+	if targetErr := s.checkTarget(st.app, info, p.Runtime, start); targetErr != nil {
 		return nil, targetErr
 	}
 	if sigErr := checkSignatures(st.app); sigErr != nil {
@@ -284,13 +290,18 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		_ = os.Chmod(filepath.Dir(dest), dirMode) //nolint:gosec // the umask must not decide a member's folder
 	}
 	exists := isDir(dest)
+	if exists && p.Via == "upload" && s.addedVia(rel) != "upload" {
+		return nil, ports.ErrAddedApp // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
+	}
 	if p.ResourcesOnly && nativeChanged(dest, st.app) {
 		return nil, usage("native files changed → build and add", "", "frostline app add PATH")
 	}
 	if exists {
+		replaced := buildOf(dest)
 		if exErr := exchange(st.app, dest); exErr != nil {
 			return nil, fmt.Errorf("replace the installed app: %w", exErr)
 		}
+		s.keepHeld(replaced, st.app, dest)
 	} else if renErr := os.Rename(st.app, dest); renErr != nil {
 		return nil, fmt.Errorf("install the app: %w", renErr)
 	}
@@ -307,19 +318,24 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	}
 	added.Bytes, added.Shared = treeBytes(dest), shared
 	added.Build = buildOf(dest)
+	if p.Via == "upload" {
+		added.Release = s.hold(added.Build, dest)
+	}
 	return added, nil
 }
 
 // buildOf names the build filed at dest, for a launch that copies it later: its folder's inode and change time, which the kernel
 // sets and no archive can carry. A filed tree is never written, only replaced whole, so another build has another name, and one
-// stat tells it, however large the app. The runtime works out the same name when it copies (frostline_appstage.require_build).
+// stat tells it, however large the app. The runtime works out the same name when it copies (frostline_appstage.filed_tree).
 func buildOf(dest string) string {
 	var st unix.Stat_t
 	if unix.Stat(dest, &st) != nil {
 		return ""
 	}
-	return fmt.Sprintf("%x-%x", st.Ino, st.Ctim.Nano())
+	return buildName(&st)
 }
+
+func buildName(st *unix.Stat_t) string { return fmt.Sprintf("%x-%x", st.Ino, st.Ctim.Nano()) }
 
 // importTimeout bounds the import of an older kit's files when the core starts.
 const importTimeout = 30 * time.Second
@@ -379,7 +395,9 @@ func isDir(p string) bool {
 
 // lock takes the registry's install lock exclusively (frostline_human.app_install_lock): one file under the registry, the
 // service's own, never group- or world-writable.
-func (s Store) lock() (func(), error) {
+func (s Store) lock() (func(), error) { return s.lockAs(unix.LOCK_EX) }
+
+func (s Store) lockAs(how int) (func(), error) {
 	if err := os.MkdirAll(s.apps(), 0o700); err != nil {
 		return nil, fmt.Errorf("make the registry: %w", err)
 	}
@@ -392,7 +410,7 @@ func (s Store) lock() (func(), error) {
 		_ = unix.Close(fd)
 		return nil, errors.New("invalid app install lock")
 	}
-	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
+	if err := unix.Flock(fd, how); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("take the install lock: %w", err)
 	}
@@ -465,8 +483,8 @@ func (s Store) Kept(rel, sig string) *lifecycle.AppInfo {
 	return readInfo(dest)
 }
 
-// AddedVia is frostline_human.added_via: how the app filed as rel arrived, from its source record.
-func (s Store) AddedVia(rel string) string {
+// addedVia is frostline_human.added_via: how the app filed as rel arrived, from its source record.
+func (s Store) addedVia(rel string) string {
 	raw := s.source(rel)
 	if raw == nil {
 		return ""

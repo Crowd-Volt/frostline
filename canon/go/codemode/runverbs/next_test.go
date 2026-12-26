@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"frostline/domain/observe"
 )
 
 // testAdminFlags are the routes' admin_flags in verbs.json today (frostline_run.admin_only_flags()).
-var testAdminFlags = []string{"--from", "--take-over-data", "--variant"} //nolint:gochecknoglobals // a test constant
+var testAdminFlags = []string{"--from", "--machine-localhost", "--take-over-data", "--variant"} //nolint:gochecknoglobals // a test constant
 
 const frameStep = "frostline down; frostline up APP --variant framestep"
 
@@ -92,20 +94,21 @@ func TestSafeNextAsTestCodemodeNext(t *testing.T) {
 	}
 }
 
-// TestSafeNextAsPython holds answers of the real frostline_run.safe_next (Python 3.12.3), for the admin and for a member.
+// TestSafeNextAsPython holds answers of the real frostline_run.safe_next (Python 3.12.3), for the admin and for a member. Python gave a hint
+// back in its plain form (NFKC); here what is kept keeps its letters.
 func TestSafeNextAsPython(t *testing.T) {
 	for _, tc := range []struct {
 		hint, admin, member string
 		adminOK, memberOK   bool
 	}{
-		{"frostline up APP \uff0d\uff0dvariant framestep", "frostline up APP --variant framestep", "", true, false},
-		{"frostline up APP \uff0d\uff0dfrom x", "frostline up APP --from x", "", true, false},
-		{"run \u017fudo apt install", "run sudo apt install", "", true, false},
-		{"run \u017fUDO", "run sUDO", "", true, false},
+		{"frostline up APP \uff0d\uff0dvariant framestep", "frostline up APP \uff0d\uff0dvariant framestep", "", true, false},
+		{"frostline up APP \uff0d\uff0dfrom x", "frostline up APP \uff0d\uff0dfrom x", "", true, false},
+		{"run \u017fudo apt install", "run \u017fudo apt install", "", true, false},
+		{"run \u017fUDO", "run \u017fUDO", "", true, false},
 		{"\u202eevil\u202c frostline look", "evil frostline look", "evil frostline look", true, true},
 		{"a\u2028b\u2029c\u0085d\u00a0e\u3000f\u1680g", "a b c d e f g", "a b c d e f g", true, true},
-		{"\ufb01le \ufb03x \u2460 \u00bd \u2126 \u212b \u1e9b\u0323", "file ffix 1 1\u20442 \u03a9 \u00c5 \u1e69", "file ffix 1 1\u20442 \u03a9 \u00c5 \u1e69", true, true},
-		{"e\u0301 a\u0308\u0304 \u1100\u1161\u11a8 \uac00\u11a8", "\u00e9 \u01df \uac01 \uac01", "\u00e9 \u01df \uac01 \uac01", true, true},
+		{"\ufb01le \ufb03x \u2460 \u00bd \u2126 \u212b \u1e9b\u0323", "\ufb01le \ufb03x \u2460 \u00bd \u2126 \u212b \u1e9b\u0323", "\ufb01le \ufb03x \u2460 \u00bd \u2126 \u212b \u1e9b\u0323", true, true},
+		{"e\u0301 a\u0308\u0304 \u1100\u1161\u11a8 \uac00\u11a8", "e\u0301 a\u0308\u0304 \u1100\u1161\u11a8 \uac00\u11a8", "e\u0301 a\u0308\u0304 \u1100\u1161\u11a8 \uac00\u11a8", true, true},
 		{"x\u200by\u200dz\ufeffw", "xyzw", "xyzw", true, true},
 		{"frostline up --variant\u00e9 x", "frostline up --variant\u00e9 x", "frostline up --variant\u00e9 x", true, true},
 		{"frostline up --variant_x", "frostline up --variant_x", "frostline up --variant_x", true, true},
@@ -119,22 +122,32 @@ func TestSafeNextAsPython(t *testing.T) {
 		{"see ~/x", "", "", false, false},
 		{"a=/etc", "", "", false, false},
 		{"\uff0fhome\uff0fx\uff0f", "", "", false, false},
-		{"frostline look \u2025 next", "frostline look .. next", "frostline look .. next", true, true},
-		{strings.Repeat("\u2026", 300), strings.Repeat(".", 200), strings.Repeat(".", 200), true, true},
+		{"frostline look \u2025 next", "frostline look \u2025 next", "frostline look \u2025 next", true, true},
+		{strings.Repeat("\u2026", 300), strings.Repeat("\u2026", 200), strings.Repeat("\u2026", 200), true, true},
 		{strings.Repeat("\u00e9", 250), strings.Repeat("\u00e9", 200), strings.Repeat("\u00e9", 200), true, true},
 		{"ok \U0001f600 \U000e0001tag", "ok \U0001f600 tag", "ok \U0001f600 tag", true, true},
 		{"unassigned \u0378 \U000f0000 end", "unassigned end", "unassigned end", true, true},
 		{"\u0009  lead and trail  \u000a", "lead and trail", "lead and trail", true, true},
 		{"frostline up APP --take-over-data.", "frostline up APP --take-over-data.", "", true, false},
 		{"frostline up APP --take-over-data-x", "frostline up APP --take-over-data-x", "frostline up APP --take-over-data-x", true, true},
-		{"mix \u212asudo K", "mix Ksudo K", "mix Ksudo K", true, true},
-		{"\u2163 \u3392 \u33a1", "IV MHz m2", "IV MHz m2", true, true},
+		{"mix \u212asudo K", "mix \u212asudo K", "mix \u212asudo K", true, true},
+		{"\u2163 \u3392 \u33a1", "\u2163 \u3392 \u33a1", "\u2163 \u3392 \u33a1", true, true},
 	} {
 		if got, ok := safeNext(tc.hint, false, testAdminFlags); got != tc.admin || ok != tc.adminOK {
 			t.Errorf("admin %q: %q %v, Python %q %v", tc.hint, got, ok, tc.admin, tc.adminOK)
 		}
 		if got, ok := safeNext(tc.hint, true, testAdminFlags); got != tc.member || ok != tc.memberOK {
 			t.Errorf("member %q: %q %v, Python %q %v", tc.hint, got, ok, tc.member, tc.memberOK)
+		}
+	}
+}
+
+// A script gets the command a person gets: the label in it is written for a shell before, and no letter of it changes after.
+func TestSafeNextKeepsTheWordOfALabel(t *testing.T) {
+	for _, label := range []string{"Loading\u2026", "Gr\u00f6\u00dfe", "Don\u2019t Allow", "\uff21\uff22 \uff07x\uff07", "\u2460 it's", "two\nlines"} {
+		call := "frostline wait " + observe.ShellQuote(label) + " --gone"
+		if got, ok := safeNext(call, true, testAdminFlags); !ok || got != call {
+			t.Errorf("%q: %q %v, want %q", label, got, ok, call)
 		}
 	}
 }

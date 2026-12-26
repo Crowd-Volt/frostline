@@ -92,10 +92,10 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 
 	case kind == "daemon-crash-loop":
 		layer, confidence = "daemon", "high"
-		rationale = fmt.Sprintf("A host/system daemon (%s) died or crash-looped during the run.", pyStr(firstTruthy(proc.Get("name"), "daemon")))
+		rationale = fmt.Sprintf("A host/system daemon (%s) died or crash-looped during the run.", programName(pyStr(firstTruthy(proc.Get("name"), "daemon"))))
 		service := "list"
-		if n := proc.Get("name"); n != nil && n != "darlingserver" && n != "app" {
-			service = pyStr(n)
+		if n := pyStr(proc.Get("name")); proc.Get("name") != nil && n != "darlingserver" && n != "app" && rxPlainName.MatchString(n) {
+			service = n
 		}
 		next = append(next, action("daemon", "Inspect the daemon stderr log and restart the device cleanly with frostline down.",
 			fmt.Sprintf("frostline logs --run last --service %s --tail 40", service), citations))
@@ -116,9 +116,15 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		if sigID != nil {
 			rationale = fmt.Sprintf("Matched known Frostline/Darling runtime signature %s.", pyStr(sigID))
 		} else {
-			rationale = fmt.Sprintf("Top faulting frame is inside runtime library %s (%s).", pyStr(topImg), pyStr(firstTruthy(topSym, "unsymbolized")))
+			rationale = fmt.Sprintf("Top faulting frame is inside runtime library %s (%s).", placeName(pyStr(topImg)), placeName(pyStr(firstTruthy(topSym, "unsymbolized"))))
 		}
 		next = append(next, action("runtime", "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.", "frostline autopsy --json", citations))
+
+	case kind == "exit-early":
+		layer, confidence = "app", "medium"
+		rationale = "The app's own code ended it: it called exit(0), or its main() returned."
+		next = append(next, action("app", "Look for exit() and for a main() that returns; the app's last lines say how far it came.",
+			"frostline logs --run last --native --tail 40", citations))
 
 	case kind == "crash" || kind == "abort" || kind == "exit-nonzero":
 		switch {

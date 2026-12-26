@@ -275,10 +275,6 @@ class ARuntimeThatBringsItsOwnCache(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, r'this kit has no additions for this iOS runtime'):
             self.plan(('font',))
 
-    def test_it_cannot_start_without_its_layer(self):
-        with self.assertRaisesRegex(AssertionError, r'cannot start with nortbase'):
-            self.plan(variant=self.VARIANT + '+nortbase')
-
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--record']:

@@ -140,12 +140,14 @@ type UnitSample struct {
 	WaitAvg10    float64 `json:"cpu_wait_some_avg10"`
 }
 
-// Host is the box over the window. Busy is the share in use of the CPUs that the box may use: of all it shows, of the set it may run
-// on, or, in a container with a CPU limit, of that limit when it is the larger share (such a container shows the CPUs of the machine
-// below it).
-// DevicesCPUSome is the CPU pressure of the account's devices alone, all of them together.
+// Host is the box over the window. VCPUs are the CPUs it shows; CPUs are those the devices may use, and CPUsWhy says in words why these
+// are fewer: a container shows the CPUs of the machine below it, whatever it was given. Busy is the share in use: of the CPUs shown, of
+// the set it may run on, or of a CPU limit above the devices, whichever is the largest. DevicesCPUSome is the CPU pressure of the
+// account's devices alone, all of them together.
 type Host struct {
+	CPUsWhy        string  `json:"cpus_why,omitempty"`
 	VCPUs          int     `json:"vcpus"`
+	CPUs           float64 `json:"cpus"`
 	WindowS        float64 `json:"window_s"`
 	Busy           float64 `json:"busy"`
 	CPUSome        float64 `json:"psi_cpu_some_avg10"`
@@ -158,6 +160,14 @@ type Host struct {
 	PSIUnreadable  bool    `json:"-"`
 	// DevicesUnread: the account's devices have a cgroup and its pressure could not be read, so nobody can tell whose wait it is.
 	DevicesUnread bool `json:"-"`
+}
+
+// Usable is the number of CPUs the devices may use: a limit can give a part of one.
+func (h *Host) Usable() float64 {
+	if h.CPUs > 0 {
+		return h.CPUs
+	}
+	return float64(h.VCPUs)
 }
 
 // Pressure is the CPU pressure a new device is judged by. The kernel counts a task that its own cgroup's CPU limit holds back as
@@ -237,7 +247,7 @@ func Assess(s *Sample) Readout {
 	}
 	r.DemandCores = round2(r.DemandCores)
 	r.MeasuredCores = round2(r.MeasuredCores)
-	r.KneeCores = round2(KneeDemandPerVCPU * float64(s.Host.VCPUs))
+	r.KneeCores = round2(KneeDemandPerVCPU * s.Host.Usable())
 	r.CPUPressure = round2(s.Host.Pressure())
 	r.Guards = []Guard{
 		guard("demand cores", r.DemandCores, r.KneeCores, false),
