@@ -9,8 +9,8 @@ func TestWhyTextPrintsNextOnlyWhenSet(t *testing.T) {
 	if got, want := whyText("x refused", f), "frostline: x refused\n  Because.\n"; got != want {
 		t.Errorf("without Next: %q, want %q", got, want)
 	}
-	f.Next = "do y"
-	if got, want := whyText("x refused", f), "frostline: x refused\n  Because.\n  Next:  do y\n"; got != want {
+	f.Next = "frostline status"
+	if got, want := whyText("x refused", f), "frostline: x refused\n  Because.\n  Next:  frostline status\n"; got != want {
 		t.Errorf("with Next: %q, want %q", got, want)
 	}
 }

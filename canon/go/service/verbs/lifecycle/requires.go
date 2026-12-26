@@ -8,6 +8,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/capability"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/schema"
 	"frostline/service"
@@ -32,7 +33,7 @@ func capabilityMarks(m status.Marks) map[capability.Status]string {
 func (h *Doctor) requires(c *service.Request, started time.Time, list string) (service.Reply, error) {
 	names, err := capability.Parse(list)
 	if err != nil {
-		return h.refuseUsage(c, "doctor", started, err.Error(), "frostline doctor --requires push,keychain"), nil
+		return h.refuseUsage(c, "doctor", started, err.Error(), nextstep.Frostline("doctor", "--requires", "push,keychain").Hint("the names stand in one word, with commas")), nil
 	}
 	rep := capability.Check(names, capability.Launch{}, h.box())
 	res := map[string]any{"ok": rep.OK, "mode": "requires", "capabilities": rep.Results, "unsupported": rep.Unsupported}
@@ -50,12 +51,12 @@ func (h *Doctor) requires(c *service.Request, started time.Time, list string) (s
 // requiresRefusal is `up --requires NAMES` before anything starts: nil when every named capability is available to this launch
 // (its --variant, else the variant its app's saved recipe replays, and this box), else the refusal that names each unsupported
 // one with why.
-func (r *Reads) requiresRefusal(a *schema.UpArgs) *service.Failure {
+func (r *Reads) requiresRefusal(a *schema.UpArgs, device wire.DeviceID) *service.Failure {
 	names, err := capability.Parse(*a.Requires)
 	if err != nil {
 		return cliFail("usage", err.Error(), nil)
 	}
-	launch := capability.Launch{Variant: variantTokens(deref(a.Variant)), Recipe: variantTokens(r.recipeVariant(a))}
+	launch := capability.Launch{Device: string(device), Variant: variantTokens(deref(a.Variant)), Recipe: variantTokens(r.recipeVariant(a))}
 	rep := capability.Check(names, launch, r.box())
 	if rep.OK {
 		return nil
@@ -68,7 +69,7 @@ func (r *Reads) requiresRefusal(a *schema.UpArgs) *service.Failure {
 	}
 	return cliFail("unsupported", "This launch lacks what --requires names: "+strings.Join(rep.Unsupported, ", ")+".", map[string]any{
 		"why":          strings.Join(why, "; "),
-		"next":         "frostline doctor --requires " + strings.Join(rep.Unsupported, ",") + " says what each needs",
+		"next":         nextstep.Frostline("doctor", "--requires", strings.Join(rep.Unsupported, ",")).Hint("it says what each needs"),
 		"capabilities": rep.Results,
 		"unsupported":  rep.Unsupported,
 	})

@@ -509,7 +509,7 @@ class ClaimFakes:
 
         self.fakes: Record = dict(
             _resolve_caller_app=lambda a, name: str(box.app),
-            _standby_lock=lambda dv, t: os.open(
+            _standby_lock=lambda _target: os.open(
                 box.state / "claim.lock", os.O_RDWR | os.O_CREAT
             ),
             launch_controller_done=lambda run: None,

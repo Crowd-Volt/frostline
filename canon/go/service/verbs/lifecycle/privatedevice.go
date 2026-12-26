@@ -8,6 +8,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/load"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -54,7 +55,8 @@ func (h *Up) holdStart(ctx context.Context, c *service.Request, device string, a
 			return nil
 		}
 		return cliFail("busy", "device "+device+" is running and not private: a device becomes private as it starts",
-			map[string]any{"next": "frostline --device " + device + " down, then the same up again"})
+			map[string]any{"next": nextstep.Frostline("--device", device, "status").
+				Hint("give this up a device of another name, or take that one down if you started it and give the same up again")})
 	}
 	if !c.Private(device) && device != "" { // before it has a word: what a run that is open writes while it has one would count as a private run
 		if running := open(); running != nil {
@@ -79,9 +81,9 @@ func (h *Up) openAfterAll(ctx context.Context, c *service.Request, res map[strin
 	if args == nil || args.Private == nil || res["ok"] != true || run != "" && c.KeepsPrivate(device, run) {
 		return nil
 	}
-	did, next := "it runs on, and any command reaches it", "frostline --device "+device+" down"
+	did, next := "it runs on, and any command reaches it", nextstep.Frostline("--device", device, "down").Hint("then give the same up again")
 	if run != "" && endsSession(context.WithoutCancel(ctx), c, h.Stop, h.DecodeDown, device, run, "up --private: the device was not private") {
-		did, next = "it was ended", "the same up again"
+		did, next = "it was ended", nextstep.Words("give the same up again")
 	}
 	return cliFail("launch-failed", "device "+device+" started, but it is not private: "+did, map[string]any{"next": next, "session": run})
 }
@@ -267,10 +269,10 @@ func (h *State) endPrivate(ctx context.Context, c *service.Request, started time
 	const cmd = "state clear"
 	device := string(c.Device)
 	if !c.Private(device) {
-		return h.refuseUsage(c, cmd, started, "--private clears a private device, and "+dataKey(device)+" is none", "frostline state clear --all"), nil
+		return h.refuseUsage(c, cmd, started, "--private clears a private device, and "+dataKey(device)+" is none", nextstep.Words("without --private the call clears what this one saved")), nil
 	}
 	if keepKeychain {
-		return h.refuseUsage(c, cmd, started, "--keep-keychain would leave a private device's logins where no key guards them", "frostline --device "+device+" state clear --all --private"), nil
+		return h.refuseUsage(c, cmd, started, "--keep-keychain would leave a private device's logins where no key guards them", nextstep.Words("without --keep-keychain the call clears the logins too")), nil
 	}
 	ended, f := c.EndsPrivate(device)
 	if f != nil {
@@ -289,13 +291,13 @@ func (h *State) endPrivate(ctx context.Context, c *service.Request, started time
 		last = s.key
 		if s.alive && !terminal(str(s.doc, "state")) {
 			return h.refuseLaunch(c, cmd, started, cliFail("busy", "device "+device+" is running; end it first",
-				map[string]any{"next": "frostline --device " + device + " down"})), nil
+				map[string]any{"next": nextstep.Frostline("--device", device, "status").Hint("take it down once nobody works on it, then give the same command again")})), nil
 		}
 		// A session whose supervisor was killed may have left its app running, over or not, and its record is what a `down` and the next `up`
 		// find the processes and mounts by: they end before the data goes, and before the record does.
 		if !endsSession(ctx, c, h.Stop, h.DecodeDown, device, str(s.doc, "id"), "state clear --all --private") {
 			return h.refuseLaunch(c, cmd, started, cliFail("cleanup-failed", "what the last session of device "+device+" left running could not be ended, so nothing is erased and the device stays private",
-				map[string]any{"next": "frostline --device " + device + " down   (it says what is left), then the same command again"})), nil
+				map[string]any{"next": nextstep.Frostline("--device", device, "down").Hint("it says what is left; then give the same command again")})), nil
 		}
 	}
 	stores, err := h.Saved.Stores(ctx)

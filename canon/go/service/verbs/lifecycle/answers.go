@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
 	"frostline/service"
@@ -21,9 +22,12 @@ const answersGrace = time.Duration(status.ControlGraceS * float64(time.Second))
 const unansweredWhy = "nothing-answers"
 
 // unansweredNext is the way out: a phone's supervisor starts that server once in its life, and `relaunch` keeps the supervisor.
-func unansweredNext(device string) string {
-	on := deviceWords(device)
-	return "frostline " + on + "down   (then frostline " + on + "up APP; relaunch keeps the old supervisor)"
+func unansweredNext(device string) nextstep.Step {
+	step := nextstep.StartAgain("(relaunch keeps the old supervisor)")
+	if device != "" {
+		step = nextstep.Frostline("--device", device, "status").Hint(step.Said("").Hint)
+	}
+	return step
 }
 
 // unanswered is what a person reads when the server did not come: the app may well stand, but no look and no tap would work.

@@ -626,9 +626,9 @@ def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
         note = (f"This screen is bigger than one tree read keeps ({limit}), so the list is cut. This observer reads the app first and "
                 "the frontmost layer (the top window, a sheet, an alert) last, so those controls may be missing.")
     note += " tap LABEL and wait LABEL search this same cut list, so a control that is not listed is not found by them either."
-    nxt = ("take a look --out PATH to see the screen, or narrow it: look lists only what is on screen (look --raw lists "
-           "off-screen views too and is cut sooner); a very long list is the usual cause, so scroll it or close it first")
-    return {'truncated': True, 'note': note, 'next': nxt}
+    step = ERR.see_screen("or narrow it: look lists only what is on screen (with --raw it lists off-screen views too and is cut sooner); a very long "
+                          "list is the usual cause, so scroll it or close it first")   # as Go's TreeCut.Words
+    return {'truncated': True, 'note': note, 'next': step}
 
 
 def unread_parts(reply: Mapping[str, Any]) -> list[str] | None:
@@ -680,7 +680,7 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
         if (apps.get('count') or 0) > 30:
             lines.append(f"  ... {apps['count'] - 30} more (--json for all)")
         if saved.get('stale_count'):
-            lines.append(f"old snapshots of saved data: {saved['stale_count']} " + (f"stay, {saved['next']}" if saved.get('next') else 'can go'))
+            lines.append(f"old snapshots of saved data: {saved['stale_count']} " + (f"stay: {saved['hint']}" if saved.get('hint') else 'can go'))
     else:
         lines.append(_ok(ui, 'Removed %d records, freed %.2f GB' % (o.get('removed') or 0, o.get('freed_gb') or 0)))
         apps = o.get('app_copies') or {}
@@ -713,9 +713,13 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
         lines.append('%s %s' % (ui.mark('warn'), o['warning']))
     for x in (o.get('caller_stages') or [])[:10]:
         lines.append('  left-over caller folder: %s  %s' % (x['path'], gb(x.get('bytes'))))
-    if o.get('next'):
-        lines.append('Next:  %s' % o['next'])
-    return lines
+    return lines + next_lines(o)
+
+
+def next_lines(o: Mapping[str, Any], lead: str = '', mark: str = ':') -> list[str]:
+    """an answer's next step for a person: each command alone on a line, then the words"""
+    rows = [('Next', o.get('next')), *(('Or', line) for line in o.get('or') or ()), ('Hint', o.get('hint'))]
+    return [f'{lead}{word + mark:{4 + len(mark)}}  {text}' for word, text in rows if text]
 
 
 def flow_step(ui: "UI", sid: str, st: dict[str, Any], row: dict[str, Any]) -> str:   # onboarding-3 (FROM-onboarding item 5): a `test flow` step as a person reads it
@@ -732,7 +736,7 @@ def r_flow(ui: "UI", o: dict[str, Any], cfg: object) -> list[str]:   # onboardin
     warned = f", {o['warned']} warned" if o.get('warned') else ''
     lines = [_ok(ui, f"{name} passed: {(o.get('passed') or 0) + (o.get('warned') or 0)} steps in {o.get('flow_s') or 0:.1f} s{warned}"),
              _dim(ui, f"  Output  {o.get('output')}")]
-    return lines + ([f"  Next  {o['next']}"] if o.get('next') else [])
+    return lines + next_lines(o, '  ', '')
 
 
 RENDER = {'screenshot': r_screenshot, 'tap': r_point, 'gc': r_gc, 'flow': r_flow}
@@ -741,34 +745,36 @@ RENDER = {'screenshot': r_screenshot, 'tap': r_point, 'gc': r_gc, 'flow': r_flow
 # ---------------------------------------------------------------------------------------------------- failures
 
 HINTS = {   # (cmd or '*', kind) -> (why, next)
-    ('*', 'no-session'): (None, 'frostline up NAME   (frostline app list lists them)'),
-    ('*', 'busy'): ('Another launch is using this box or device.', 'frostline device list   (what is running)'),   # L4-0247
-    ('*', 'disk'): ('Launches need free space for their working copy.', 'df -h /var/lib/frostline   (then free some space)'),
-    ('*', 'verify'): ("The installed kit or runtime isn't what this kit expects.", 'frostline doctor'),
-    ('*', 'gone'): ('The app process exited.', 'frostline logs --native --tail 40   (then: frostline up again)'),
-    ('*', 'timeout'): (None, 'frostline status   (or: frostline doctor)'),
-    ('*', 'not-found'): ('Nothing on screen has that label.', 'frostline look   (shows what is on screen)'),
-    ('up', 'launch-failed'): (None, 'frostline autopsy   (explains the launch from its logs)'),
-    ('*', 'usage'): (None, None),
+    ('*', 'no-session'): (None, ERR.Step('app', 'list', hint='up starts one of these names')),
+    ('*', 'busy'): ('Another launch is using this box or device.', ERR.Step('device', 'list', hint='what is running')),   # L4-0247
+    ('*', 'disk'): ('Launches need free space for their working copy.', ERR.Step('-h', '/var/lib/frostline', program='df', hint='then free some space')),
+    ('*', 'verify'): ("The installed kit or runtime isn't what this kit expects.", ERR.Step('doctor')),
+    ('*', 'gone'): ('The app process exited.', ERR.Step('logs', '--native', '--tail', 40, hint='then start the app again')),
+    ('*', 'timeout'): (None, ERR.Step('status', ways=[ERR.Step('doctor')])),
+    ('*', 'not-found'): ('Nothing on screen has that label.', ERR.Step('look', hint='it shows what is on screen')),
+    ('up', 'launch-failed'): (None, ERR.Step('autopsy', hint='it explains the launch from its logs')),
 }
 
 
-def failure(ui, cmd, kind, message, extra=None):
-    why, nxt = HINTS.get((cmd, kind)) or HINTS.get(('*', kind)) or (None, 'frostline doctor')
+def failure(ui: 'UI', cmd: str | None, kind: str | None, message: str | None, extra: Mapping[str, Any] | None = None) -> list[str]:
+    why, step = HINTS.get((cmd or '', kind or '')) or HINTS.get(('*', kind or '')) or (None, ERR.Step('doctor'))
     if kind == 'usage':
-        nxt = 'frostline %s --help' % cmd if cmd else 'frostline --help'
-    if extra and extra.get('next'):
-        nxt = extra['next']
+        step = ERR.Step(*(cmd or '').split(), '--help')
+    if not (extra and (extra.get('next') or extra.get('hint'))):
+        extra = {**(extra or {}), **step.said(os.environ.get('FROSTLINE_DEVICE'))}
+    nxt = extra.get('next')
     if extra and extra.get('why'):
         why = extra['why']
     lines = ['%s %s' % (ui.mark('fail'), ui.c('1', _sentence(message)))]
-    if why and why.rstrip('.') not in message:
+    if why and why.rstrip('.') not in (message or ''):
         lines.append('  ' + why)
     if nxt:
         lines.append('  %s  %s' % (_dim(ui, 'Next:'), ui.c('1', nxt)))
-    for alt in (extra or {}).get('next_options') or []:   # lab 4 L4-0254: the other ways out, one per line
+    for alt in dict.fromkeys([*((extra or {}).get('or') or []), *((extra or {}).get('next_options') or [])]):   # lab 4 L4-0254: the other ways out, one per line
         if alt != nxt:
             lines.append('  %s  %s' % (_dim(ui, 'Or:  '), alt))
+    if extra and extra.get('hint'):
+        lines.append(f"  {_dim(ui, 'Hint:')}  {extra['hint']}")
     if extra and extra.get('log'):
         lines.append('  %s  %s' % (_dim(ui, 'Log: '), extra['log']))
     if kind == 'expectation' and extra:   # lab 5 r9: the failure told you to open a screenshot it never named

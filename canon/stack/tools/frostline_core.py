@@ -47,6 +47,7 @@ import collections
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import marshal
 import os
@@ -134,11 +135,22 @@ def set_device(name):
     LAUNCH_LOCK = STATE / 'LAUNCH.lock'
 
 
-def busy_next():
-    """the busy session is the account's solo one: it holds the whole host, so no device can start beside it"""
-    if DEVICE:
-        return 'frostline --device %s down   (or another device: frostline --device NAME up ...)' % DEVICE
-    return 'frostline down   (the default session takes the whole host; devices start when it ends)'
+def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False) -> 'ERR.Step':
+    """the way on for an `up` whose own place SESSION has. Whoever started what is there may still need it, so no command here ends it; and none
+    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for"""
+    if not DEVICE:
+        return _solo_next()
+    if (session or {}).get('state') == 'stopping':
+        return ERR.Step('wait', '--for', 'device-gone', '--timeout', 120, hint='it is going down: type the same line again when it is gone')
+    if same_app:
+        return ERR.Step('look', hint=f'this app is up on {DEVICE} already: go on with it there. For one more, give the up another --device name')
+    return ERR.Step('status', hint=f'{DEVICE} is in use: give the up another --device name, or take this one down if you started it, then type the same line again')
+
+
+def _solo_next() -> 'ERR.Step':
+    """the account's solo session holds the whole host, so no device can start beside it"""
+    return ERR.Step(*(('--solo',) if DEVICE else ()), 'status', hint='the session without a name takes the whole machine: end it if you started it, '
+                    'or wait until it ends; then type the same line again')
 
 
 def _device_from_argv():
@@ -268,7 +280,8 @@ UIO = U.UI(json_out=not HUMAN, verbose=GFLAGS['verbose'], quiet=GFLAGS['quiet'])
 class Fail(Exception):
     def __init__(self, kind, message, **extra):
         if kind in ('busy', 'full') and not extra.get('next'):
-            extra['next'] = 'frostline device list'
+            extra['next'] = NEXT_BY_KIND[kind]
+        ERR.settled(extra, DEVICE)
         if kind == 'launch-failed' and not extra.get('reason'):
             extra['reason'] = message or 'supervisor ended before readiness'
         super().__init__(message)
@@ -276,50 +289,51 @@ class Fail(Exception):
 
 
 # lab 4 L4-0197 (ERGONOMICS-PROPOSAL #2): the next step for an error that does not name its own. Agents act on `next` without
-# reading help; every kind a command can raise has one here (tests/test_motion.py checks the kinds raised in this file).
+# reading help; every kind a command can raise has one here (tests/test_motion.py checks the kinds raised in this file). Go has the same
+# table (domain/nextstep/kinds.go); tests/test_pasted_commands.py holds the two together. No row ends a device: a table cannot know who started it.
 NEXT_BY_KIND = {
-    'capture-start': 'frostline record --status DIR',
-    'cleanup-failed': 'ask the administrator to check cleanup helper permissions and retry down',
-    'no-session': 'frostline up NAME   (frostline app list lists the names; frostline status says what is running)',
-    'busy': 'frostline down   (or use another device: --device d2)',
-    'expectation': 'open the screenshot named in this error; the step before it did not do what the drive assumed',
-    'timeout': 'frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)',
-    'not-navigated': 'frostline look   (where you are), then tap the screen\'s own close/back control (tap NAME)',
-    'not-found': 'frostline look   (the visible labels), or wait LABEL --timeout 10',
-    'session-ended': 'frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)',
-    'gone': 'frostline autopsy   (why the app exited), then frostline up NAME',
-    'usage': 'frostline %s --help',
-    'error': 'frostline autopsy',
-    'permission': 'write under /tmp, e.g. frostline %s /tmp/out',
-    'unsupported': 'frostline update   (a newer kit may have it; a person decides this)',
-    'no-first-frame': 'frostline status, then frostline look --out PATH to check the device display',
-    'still': 'frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   '
-             '(--min-frames 1 keeps a take of a still screen)',
-    'no-effect': 'frostline look --out PATH and frostline look   (is the target there and uncovered?), then the action again',
-    'occluded': 'frostline key return (dismiss the keyboard)',
-    'mismatch': 'frostline look   (check what the field holds), then type again',
-    'not-drawn': 'frostline look --out PATH   (is it on screen?), or tap --text LABEL (OCR)',
-    'launch-failed': 'frostline autopsy',
-    'verify': 'frostline doctor',
-    'flow-failed': 'frostline look --out PATH and frostline look at the failing step',
-    'disk': 'free disk space (frostline doctor lists what Frostline keeps), then retry',
-    'ambiguous': 'add --index N or a longer label', 'selection-changed': 'read the current tree and retry',
-    'ownership': 'record into a new output directory (the existing take is kept as it is)',
-    'publication': 'keep the recording named in the message and ask the administrator to check the outputs directory',
-    'session': 'frostline status   (the session changed), then start the recording again',
-    'device-failed': 'frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats',
-    'tool-failed': 'frostline doctor   (a host tool failed or is missing)',
-    'internal': 'frostline report --out /tmp   (a bundle to attach)',
-    'stale-ref': 'frostline look --only buttons   (or use the fresh @eN~sG refs returned in rows)',
-    'app-differs': 'frostline down, then frostline up APP   (relaunch --app takes a new build of the same app)',
+    'ambiguous': ERR.Step(hint='add --index N, or give a longer label'),
+    'app-differs': ERR.Step('status', hint='relaunch --app takes only another build of the app that is up: start this one with up on a device of its own, '
+                           'or take this device down if you started it'),
+    'busy': ERR.Step('device', 'list', hint='something else is at work there: wait until it ends, or give --device another name'),
+    'capture-start': ERR.Step('status', hint="is the app still up? record --status with the take's folder says how far the recording came"),
+    'cleanup-failed': ERR.Step(hint='ask the administrator to check the permissions of the cleanup helper, then run down again'),
+    'device-failed': ERR.Step('status', ways=[ERR.Step('autopsy')], hint='is the app still up? Then repeat the call; autopsy says more when it fails again'),
+    'disk': ERR.Step('doctor', hint='free disk space, then repeat the call: doctor lists what Frostline keeps'),
+    'error': ERR.Step('autopsy'),
+    'expectation': ERR.Step('look', hint='the step before it did not do what the drive assumed: see what is on the screen now'),
+    'flow-failed': ERR.Step('look', hint='the screen as the failing step left it'),
+    'full': ERR.Step('device', 'list'),
+    'gone': ERR.Step('autopsy', hint='autopsy says why the app exited; then start it again'),
+    'internal': ERR.Step('report', '--out', '/tmp', hint='it writes one file to attach to a bug report'),
+    'launch-failed': ERR.Step('autopsy'),
+    'metal-mismatch': ERR.Step('status', hint='only a new start turns the Metal renderer on: take the device down if you started it, then start the app again'),
+    'mismatch': ERR.Step('look', hint='check what the field holds, then type again'),
+    'no-effect': ERR.Step('look', hint='is the target there and uncovered? Then repeat the action'),
+    'no-first-frame': ERR.Step('status', ways=[ERR.Step('look')], hint='check that the device has a display'),
+    'no-session': ERR.Step('app', 'list', ways=[ERR.Step('status')], hint='the list has the names that up starts; status says what is running'),
+    'not-drawn': ERR.Step('look', hint='is it on the screen? tap --text finds words that are drawn but not in the tree'),
+    'not-found': ERR.Step('look', hint='look shows the visible labels; for a label that comes late there is wait, with --timeout'),
+    'not-navigated': ERR.Step('look', hint="see where you are, then tap the screen's own close or back control"),
+    'occluded': ERR.Step('key', 'dismiss', hint='it puts the keyboard away'),
+    'ownership': ERR.Step(hint='record into a new output directory (the existing take is kept as it is)'),
+    'permission': ERR.Step(hint='write to a path under /tmp'),
+    'publication': ERR.Step(hint='keep the recording named in the message and ask the administrator to check the outputs directory'),
+    'selection-changed': ERR.Step('look', hint='the screen changed while it was read: choose again from what it shows now'),
+    'session': ERR.Step('status', hint='the session changed: look at it, then repeat the call'),
+    'session-ended': ERR.Step('status', hint='a take records one session: start the app with more --minutes; status shows the time left'),
+    'stale-ref': ERR.Step('look', '--only', 'buttons', hint='its rows have the fresh @eN~sG refs'),
+    'still': ERR.Step(hint='start the take with --start-on-motion --background, do the action, then stop the take; --min-frames 1 keeps a take of a still screen'),
+    'timeout': ERR.Step('look', hint='see what is on the screen; when it is only late, give a longer --timeout'),
+    'tool-failed': ERR.Step('doctor', hint='a host tool failed or is missing'),
+    'unsupported': ERR.update_step('a newer kit may have it'),
+    'verify': ERR.Step('doctor'),
 }
 
 
-def default_next(kind, cmd):
-    if kind == 'full':
-        return 'frostline device list'
-    n = ('frostline down; frostline up APP   (restart with the Metal renderer)' if kind == 'metal-mismatch' else NEXT_BY_KIND.get(kind))
-    return n % (cmd or 'CMD') if n and '%s' in n else n
+def default_next(kind: str, cmd: str | None) -> 'ERR.Step | None':
+    """the next step after CMD failed with an error of KIND that names none"""
+    return ERR.Step(*(cmd or '').split(), '--help') if kind == 'usage' else NEXT_BY_KIND.get(kind)
 
 
 # ------------------------------------------------------------------------------------------------ output / session
@@ -355,7 +369,7 @@ def parse_dur(v, what='duration', unit='ms'):
     m = DUR_RE.fullmatch(str(v))
     if not m:
         raise Fail('usage', '%s %r: use a number of %s, 800ms, 1.5s, app:4s or wall:64s' % (what, v, 'ms' if unit == 'ms' else 'seconds'),
-                   next='frostline help time   (durations are app time; wall: gives host time)')
+                   next=ERR.Step('help', 'time', hint='durations are app time; wall: gives host time'))
     k = {'ms': 1.0, 's': 1000.0}[m.group(3) or unit]
     return float(m.group(2)) * k, m.group(1) or 'app'
 
@@ -377,7 +391,7 @@ def dur(v, what, unit='ms', lo=None, hi=None, n=None):
             what, _dur_text((lo or 0) * k), _dur_text(hi * k) if hi is not None else 'any', v, both),
             limit_app_ms=[None if lo is None else lo * k, None if hi is None else hi * k], app_ms=round(app, 3),
             wall_ms=round(app * n, 3), time_scale=n,
-            next='frostline help time   (durations are app time; wall:64s gives host time)')
+            next=ERR.Step('help', 'time', hint='durations are app time; wall: gives host time'))
     DUR_ECHO[what.lstrip('-').replace(' ', '_').replace('-', '_')] = {'app_ms': round(app, 3), 'wall_ms': round(app * n, 3), 'given': str(v)}
     return app / k
 
@@ -447,12 +461,12 @@ def direct_timer_reads(app_dir):
 
 def emit(obj, stream=None):
     import frostline_errors as _GATE
-    obj = _GATE.check_result(obj)   # rule 2: one gate for every error result (a class on the list, a message that says something)
+    obj = _GATE.check_result(_GATE.settled(obj, DEVICE))   # rule 2: one gate for every error result (a class on the list, a message that says something)
     if PRIVATE_PATHS:   # the caller sees the paths they named, not the private ones the core handed this call
         recovery = obj.get('recovery') or []
         obj = {k: v for k, v in obj.items() if k != 'recovery'}
         for private, original in sorted(PRIVATE_PATHS.items(), key=lambda item: -len(item[0])):
-            obj = _unmask(obj, private, original)
+            obj = _GATE.renamed(obj, private, str(original))
         if recovery:
             obj['recovery'] = recovery
     recovery = obj.pop('recovery', None)
@@ -553,7 +567,7 @@ def write_session(s, fields=None, expect=None):
             return SS.merge((SUPERVISED[0] and s.get('id') == SUPERVISED[0] and SUPERVISED[1]) or SS.key(DEVICE), s, fields, expect)
         SS.write(SS.key(DEVICE), dict(s, boot_id=s.get('boot_id') or _boot_id()))
     except SS.TransitionRefused as e:
-        raise Fail('session', e.strerror, next='frostline status') from e
+        raise Fail('session', e.strerror, next=ERR.Step('status')) from e
     return True
 
 
@@ -578,12 +592,10 @@ def read_session_raw():
 
 def live_session(need_ready=True):
     s = read_session()
-    if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
-        msg, extra = ERR.no_session(s, bool(s) and supervisor_alive(s), DEVICE, CU.session_limit(CANON))   # tooling lane: why, and the up line
+    if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s) or (need_ready and s.get('state') != 'ready'):
+        msg, extra = ERR.no_session(s, bool(s) and supervisor_alive(s), DEVICE, CU.session_limit(CANON))   # tooling lane: why, and the way on
         extra.setdefault('state', None)
         raise Fail('no-session', msg, **extra)
-    if need_ready and s.get('state') != 'ready':
-        raise Fail('no-session', 'session is %s, not ready' % s.get('state'), state=s.get('state'))
     return s
 
 
@@ -1671,9 +1683,9 @@ def _nothing_took_it(status: str | None, n: int) -> Fail | None:
     """why nothing of plan N was sent, from the injector's answer (iohid_touch_injector.m); None when it was sent"""
     if status == 'no-window':   # nothing on the screen could take it
         return Fail('device-failed', 'nothing took the input: the window it was for is not on the screen', plan=n,
-                    next='frostline look   (what is on the screen); frostline status')
+                    next=ERR.Step('look', hint='it shows what is on the screen now', ways=[ERR.Step('status')]))
     if status == 'finger-down':   # a UI test's finger was down all the while
-        return Fail('busy', 'nothing took the input: a UI test holds its finger on the screen', plan=n, next='try again')
+        return Fail('busy', 'nothing took the input: a UI test holds its finger on the screen', plan=n, next=ERR.Step(hint='try again once that finger is up'))
     return None
 
 
@@ -1686,14 +1698,14 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
             n = counter_get(s, 'plan')
             n = _probe_free(fr, ('frostline-input-plan-%d.bin',), n, pinned_frames is not None)
             if not 1 <= n <= 2147483646:
-                raise Fail('session', 'plan sequence exhausted (the input plan numbers ran out at %d); start a new session' % n, next='frostline down; frostline up APP')
+                raise Fail('session', 'plan sequence exhausted (the input plan numbers ran out at %d); start a new session' % n, next=ERR.start_again())
             try:
                 ctx = int(counter_path(s, 'context').read_text())
             except (OSError, ValueError):
                 # lab 2 wave 1b (H13): a generic app may reach ready before its first uis-initialization row; resolve now
                 ctx = s.get('context') or (context_id(fr, bounded=True) if pinned_frames else context_id(fr))
                 if not ctx:
-                    raise Fail('not-found', 'no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)', next='frostline wait --still, then repeat the call')
+                    raise Fail('not-found', 'no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)', next=ERR.Step('wait', '--still', hint='then repeat the call'))
                 ctx = int(ctx)
             payload = struct.pack('<IIII', PLAN_MAGIC, 2, ctx, len(steps)) + b''.join(steps)
             d = OA.dir_beneath(guest_root(fr), fr)   # SEC-H2: never into a folder the guest put in frames/' place
@@ -1832,7 +1844,7 @@ def _trace_abort(s: Mapping[str, Any]) -> None:
 
 def end_refused_launch(s, proc, update):   # lab 7 12-07, #3053: a unit that ended before its worker completed fails now
     import frostline_launch as FLA
-    if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'))) is None:   # SEC-2632 F1: the unit this supervisor named
+    if (refused := FLA.launch_refused(FLA.state_root(), s.get('unit'), DEVICE)) is None:   # SEC-2632 F1: the unit this supervisor named
         return False
     update(state='failing', **refused)
     _trace_abort(s)
@@ -1917,27 +1929,25 @@ def text_cmd_stall(fr: 'Path | str', n: int, waited_s: float, timeout: float) ->
     started = _marker(base + '.started')
     waited_ms = max(0, round(waited_s * 1000))
     queued_ms = None if started is None or started[1] is None else round(started[1])
-    relaunch = 'if reads keep timing out, frostline relaunch restarts the app and keeps its data'
+    relaunch = ERR.Step('relaunch', hint='if reads keep timing out, relaunch restarts the app and keeps its data')
     if not taken and started is None:
         state = 'no-pickup'
         why = 'the in-app observer did not pick it up in %gs (it is not running)' % timeout
-        nxt = 'frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)'
+        nxt = ERR.Step('relaunch', hint='it restarts the app and keeps its data; a picture shows the screen before that', ways=[ERR.see_screen()])
     elif started is not None:
         state = 'walking'
         walked = min(max(0.0, time.time() - started[0]), max(0.0, waited_s))   # a mark with an old mtime cannot out-wait the wait
         lead = ('started after %.1f s in the main-thread queue and ' % (queued_ms / 1000) if queued_ms is not None else '')
         why = "read %shas not finished walking the tree after %.1f s (the app's main thread is busy or blocked)" % (lead, walked)
-        nxt = 'retry with a longer timeout (frostline wait LABEL --timeout 20), or look (it reads less); ' + relaunch
+        nxt = ERR.Step('look', hint='look reads less; or repeat the call with a longer --timeout', ways=[relaunch])
     elif n > 1 and _stuck_before(base, n):
         state = 'blocked'
         why = "the app's main thread has not started this read or the one before it (blocked)"
-        nxt = ('frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait LABEL --timeout 20) '
-               'only helps if the app is busy rather than blocked')
+        nxt = ERR.Step('relaunch', hint='it restarts the app and keeps its data; a longer --timeout only helps if the app is busy rather than blocked')
     else:
         state = 'queued'
         why = "the app's main thread has not started the read after %.1f s (busy or blocked)" % waited_s
-        nxt = ('retry with a longer timeout (frostline wait LABEL --timeout 20); frostline status shows how busy the host is; '
-               + relaunch)
+        nxt = ERR.Step('status', hint='it shows how busy the host is; repeat the call with a longer --timeout', ways=[relaunch])
     return {'state': state, 'taken': taken, 'started': started is not None, 'queued_ms': queued_ms,
             'waited_ms': waited_ms, 'why': why, 'next': nxt}
 
@@ -2158,7 +2168,7 @@ def stage_app(path, *, staging: Path | None = None):
         d, digest, receipt = _stage_app(path, staging)
         if staging is not None or _hold_copy(d, digest):
             return d, digest, receipt
-    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next='the same command again')
+    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next=ERR.Step(hint='type the same command again'))
 
 
 def _stage_app(path, staging):
@@ -2345,7 +2355,7 @@ def stage_live(path: str | Path):
         _remove_replaced(staged[0])   # the device is down
         if _hold_copy(*staged[:2]):
             return staged
-    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next='the same command again')
+    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next=ERR.Step(hint='type the same command again'))
 
 
 def _stage_live(path):
@@ -2884,13 +2894,13 @@ def _state_free_gb():
     return avail.f_bavail * avail.f_frsize / 1e9
 
 
-def _way_out(free_gb: float, need: float) -> tuple[str, str]:
+def _way_out(free_gb: float, need: float) -> tuple[str, 'ERR.Step']:
     """what of Frostline's can go on a full disk, and the command that does it (frostline_gc.way_out)"""
     import frostline_gc as GC
     try:
         return GC.way_out(INSTALLED, free_gb, need, RUNS, GC.launch_roots(R), GC.held_records(stored_sessions()), GC.pins(R))
     except GC.PinsUnreadable as e:
-        return f'{e}.', e.next
+        return f'{e}.', ERR.Step(hint=e.words)
     except Exception:   # noqa: BLE001 - the refusal itself never fails
         return 'Launches need free space for their working copy.', NEXT_BY_KIND['disk']
 
@@ -2992,9 +3002,14 @@ def selftest_checks():
     warnings = []
     im = checks.get('indium_metal') or {}
     if im.get('provisioned') and not im.get('usable'):   # lab 4 L4-0197 (dogfood 4.34); first-run-metal 12-14: up refuses them
-        warnings = [{'check': 'indium_metal', 'detail': '; '.join(im.get('missing') or []), 'next': 'sudo apt install ' + ' '.join(im.get('missing_packages') or []),
+        warnings = [{'check': 'indium_metal', 'detail': '; '.join(im.get('missing') or []), 'next': _packages_next(im.get('missing_packages')),
                      'message': 'Metal is not usable here: `frostline up` refuses apps that draw with Metal (Flutter, Skia canvases, maps, games) until it is'}]
     return checks, warnings
+
+
+def _packages_next(names: 'Sequence[str] | None') -> 'ERR.Step':
+    """the way on when the host lacks what Metal needs: its packages, or the check that says what is missing"""
+    return ERR.Step('apt', 'install', *names, program='sudo') if names else ERR.Step('doctor', hint='its row indium_metal says what is missing')
 
 
 READAHEAD_TOOL = Path(CLI_FILE).resolve().parent / 'readahead.py'
@@ -3487,11 +3502,11 @@ def _ask_key(argv: Sequence[str]) -> None:
         return   # the core asked before it handed this here
     no = {'ok': False, 'cmd': verb or 'overview', 'error': 'permission', 'refused_by': 'private',
           'message': f'device {DEVICE} is private: only a call with its key reaches it',
-          'next': "FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with; without the key only its saved data "
-                  f'can be thrown away: frostline --device {DEVICE} state clear --all --private'}
+          'next': ERR.Step(hint="put FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with; without the key "
+                                f'only its saved data can be thrown away, with `state clear --all --private` on device {DEVICE}')}   # Go's shutDevice
     if verb == '_forward-agent':   # its answers are frames, and so is this one: whoever started it reads the reason there
         import frostline_forward as FWD
-        FWD.Mux(sys.stdin.buffer, sys.stdout.buffer).send(FWD.BYE, 0, no)
+        FWD.Mux(sys.stdin.buffer, sys.stdout.buffer).send(FWD.BYE, 0, ERR.settled(no))
     else:
         emit(no)
     sys.exit(EXIT['permission'])
@@ -3538,26 +3553,31 @@ def _run_text(cmd):
 
 
 def _down_cmd(h):
-    if h.get('device') is None:
-        return 'frostline down'
-    return 'frostline device list --private' if h.get('private') else 'frostline --device %s down' % h['device']
+    return _next_down(h).said()['next']
 
 
 def _next_down(h):
-    return _down_cmd(h)
+    """the end of session H, which need not be on the device of this call"""
+    if h.get('device') is None:
+        return ERR.Step(*(('--solo',) if DEVICE else ()), 'down')
+    if h.get('private'):   # its name is not said
+        return ERR.Step('device', 'list', '--private')
+    return ERR.Step('--device', h['device'], 'down')
 
 
 TYPED_UP: list[str] = []   # what was typed after `frostline`, for an up that the core handed over (lifecycle._launch_args): argv says `_runtime up` there
 
 
-def _same_up_on_device(words=None, device: str | None = 'auto'):
-    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core).
-    Without WORDS it is what was typed; in words alone where the app was given arguments: one may be a password, which no answer repeats"""
-    import shlex
+def _same_up_on_device(words: 'Sequence[str] | None' = None, device: str | None = 'auto', hint: str = '') -> 'ERR.Step':
+    """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core). Without
+    the command where the app was given arguments: one may be a password, and an answer does not repeat those (Go's lifecycle.upInLine)"""
     typed = (TYPED_UP or sys.argv[1:]) if words is None else ['up', *words]
-    if words is None and any(x.split('=', 1)[0] == '--app-arg' for x in (typed[:typed.index('--')] if '--' in typed else typed)):
-        return 'type the same line again' + (f' with --device {device}' if device else '')
-    return 'frostline ' + (f'--device {device} ' if device else '') + ' '.join(shlex.quote(x) for x in typed)
+    if any(str(w).split('=', 1)[0] == '--app-arg' for w in (typed[:typed.index('--')] if '--' in typed else typed)):
+        return ERR.Step(hint='; '.join(filter(None, ('type the same line again' + (f' with --device {device}' if device else ''), hint))))
+    end = typed.index('--') if '--' in typed else 0   # the core hands the app over behind it, where a `--json` put at the line's end would be an app too
+    if end and typed[0][:1] != '-' and not any(x[:1] == '-' for x in typed[end + 1:]):
+        typed = [typed[0], *typed[end + 1:], *typed[1:end]]
+    return ERR.Step(*(('--device', device) if device else ()), *typed, hint=hint)
 
 
 def _proc_launch(pid):
@@ -3606,7 +3626,7 @@ def auto_slot(a):
             return fd
     raise Fail('busy', 'All %d devices are in use. End one you no longer need (`frostline --device dN down`), then try again.' % DEVICE_MAX,
                holders=[dict(_holder(p, x), **({'pool': True} if _free_standby(x) else {})) for p, x in live],   # lab 3 v198 (P3)
-               next='frostline device list   (who holds which device)')
+               next=ERR.Step('device', 'list', hint='it says who holds which device: end one that you no longer need'))
 
 
 def _free_standby(x):   # lab 3 v197: an unclaimed standby (a pool one is the host's: it yields to a real up)
@@ -3625,7 +3645,7 @@ def busy_if_devices(evict=False):
     if devs:
         listed = '; '.join(_holder_text(h) for h in devs[:4]) + ('; and %d more' % (len(devs) - 4) if len(devs) > 4 else '')
         raise Fail('busy', '%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
-                   'them to end. Start yours on a device instead (`--device auto`), or end them first (%s).' % (
+                   'them to end. Start yours on a device instead (`--device auto`), or end those that you started (%s).' % (
                        len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed,
                        '; '.join(_run_text(_down_cmd(h)) for h in devs[:4])),
                    holders=devs, why='Devices share the box; a solo launch runs alone.', next=_same_up_on_device())
@@ -3664,7 +3684,7 @@ def busy_another_launch(name, pid):
     raise Fail('busy', 'Another launch is running on this box that this Frostline does not know about (%s pid %s%s%s). It may '
                'belong to another install or to lab work. See what it is with `ps -o pid,user,lstart,args -p %s`; when it has '
                'ended, try again.' % (name, pid, ', user ' + user if user else '', ', since ' + since if since else '', pid),
-               pid=int(pid), user=user, why='A solo launch runs alone on the box.', next='ps -o pid,user,lstart,args -p %s' % pid)
+               pid=int(pid), user=user, why='A solo launch runs alone on the box.', next=ERR.Step('-o', 'pid,user,lstart,args', '-p', pid, program='ps'))
 
 
 OWN_FIRST_START = re.compile(r'prewarm-(\d{8}T\d{6}-[0-9a-f]{6}|order(-again)?-[0-9a-f]{8}-\d{1,12})')   # cmd_prewarm's names, as install.sh's KIT_JOBS has them
@@ -3683,17 +3703,16 @@ def busy_solo_holds_box():
         ago = max(0, int(time.time() - float(own.get('t_up') or time.time())))
         raise Fail('busy', f'Frostline is updating: its own first start of the new kit has run for {ago} s and is not done yet. Nothing is wrong and '
                    'there is nothing to end; it ends by itself. Try again in a minute.', why='The first start of a new kit runs alone on the machine.',
-                   next='frostline wait --for cache-ready, then this command again')
+                   next=_same_up_on_device(device=DEVICE, hint='the same line again, in a minute'))
     solo = [(p, x) for p, x in live_sessions() if _session_device(p) is None]
     if solo:
         h = _holder(*solo[0])
-        raise Fail('busy', 'A solo session of %s is using the whole box; devices can start once it ends. Wait for it, or %s '
+        raise Fail('busy', 'A solo session of %s is using the whole box; devices can start once it ends. Wait for it, or, if you started it, %s '
                    'and try again.' % (_holder_text(h), _run_text(_down_cmd(h))),
                    holders=[h], why='A solo session runs alone; devices share the box only with each other.',
-                   next=_next_down(h))
-    hint = 'frostline status'
+                   next=_solo_next())
     raise Fail('busy', 'A solo launch is starting or stopping and is using the whole box; devices can start once it ends. '
-               'Try again in a minute. Next: %s.' % hint, why='A solo session runs alone on the box.', next=hint)
+               'Try again in a minute.', why='A solo session runs alone on the box.', next=_solo_next())
 
 
 
@@ -3904,12 +3923,13 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, unca
     reason = (b.get('admit') or {}).get('reason', 'memory')
     lim = {'name': reason, 'scope': 'box', 'value': b['max_devices'] if reason == 'devices' else None, 'used': len(held)}
     held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
-    nxt = [_next_down(h) for h in held][:1]
+    # lab 4 L4-0254 (4.36 review): one actionable command, as in every other refusal, and the other ways beside it. Never the end of a
+    # device: which of them can go is not known here, and the first may be somebody's work
+    private = ['--private'] if any(h.get('private') for h in held) else []   # the plain list counts those alone
+    nxt = ERR.Step('device', 'list', *private, hint='it says who holds what: end one that you no longer need')
     if reason == 'memory' and b.get('device_ram_gb') == UNCACHED_DEVICE_RAM_GB and _bg_building():   # the cache makes a device ~4x smaller
-        nxt.insert(0, 'frostline wait --for cache-ready   (then the same up: with the shared cache a device needs a quarter of the memory)')
-    nxt += ['frostline device list   (who holds what)']
-    # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal; the alternatives go in next_options
-    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim)
+        nxt = ERR.Step('wait', '--for', 'cache-ready', hint='then the same up: with the shared cache a device needs a quarter of the memory', ways=[nxt])
+    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt, next_options=nxt, limit=lim)
 
 
 def admit_wait(app=None, wait_s=None, evict=True, uncached: bool = False):
@@ -3972,7 +3992,7 @@ def allocate_cpus(want, slots):
         if n + need_rest > len(free):
             raise Fail('full', '--cpus %d: only %d CPUs are free of fixed budgets (%s; fixed: %s)%s' % (n, len(free), cpu_text(free)
                        or '-', cpu_text(fixed) or '-', '; live auto and share devices keep at least one' if need_rest else ''),
-                next='frostline device list   (who holds what)')
+                next=ERR.Step('device', 'list', hint='it says who holds what'))
         cpus = sorted(free[-n:])
         rest, moved = [c for c in free if c not in cpus], {}
         if auto:
@@ -4495,10 +4515,11 @@ def _clone_app_data(src, dst, limit_mib=None, *, snapshot_bundle=None, limit_fla
         if error.kind == 'too-big' and quota_hit:
             count, mib = _snapshot_quota()
             raise Fail('full', 'this snapshot would go over your snapshot quota (%d MiB of saved data in total)' % mib,
-                       next='frostline state list   (what you hold), then frostline state rm NAME', **extra) from None
+                       next=ERR.Step('state', 'list', hint='the list is what you hold; `state rm` removes a snapshot you no longer need'), **extra) from None
         if error.kind == 'too-big':
-            extra = dict(extra, next=('retry with %s N (the data is at least %d bytes)' % (limit_flag, extra['bytes'])) if limit_flag
-                         else 'the data is at least %d bytes: over the %d MiB a copy may carry; start without --from' % (extra['bytes'], CLONE_LIMIT_MIB))
+            size = 'the data is at least %d bytes' % extra['bytes']
+            extra = dict(extra, next=ERR.Step(hint=f'{size}: repeat the call with a larger {limit_flag}, in MiB' if limit_flag else
+                                              f'{size}, over the {CLONE_LIMIT_MIB} MiB a copy may carry: start without --from'))
         raise Fail(kinds.get(error.kind, 'internal'), error.message, **extra) from None
 
 
@@ -4507,8 +4528,7 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
     snapshot, snapshot_bundle = _snapshot_source(source)
     if snapshot is None:
         raise Fail('not-found', '--from takes a saved snapshot, and there is none called %s' % source,
-                   next='frostline state list   (your snapshots); to start from another device\'s app data: '
-                        'frostline --device %s fork NEW' % ERR.shell_word(source))
+                   next=ERR.Step('state', 'list', hint="your snapshots; to start from another device's app data there is `fork`, on that device"))
     if snapshot_bundle != bundle_id:
         raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
     return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
@@ -4517,19 +4537,19 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
 def _snapshot_app_target(name):
     _, bundle = _snapshot_source(name)
     if bundle is None:
-        raise Fail('not-found', 'no saved snapshot called %s' % name, next='frostline state list')
+        raise Fail('not-found', 'no saved snapshot called %s' % name, next=ERR.Step('state', 'list'))
     candidates = [app['name'] for app in H.list_apps(CFG) if app['bundle_id'] == bundle]
     if len(candidates) != 1:
         raise Fail('usage', 'pass the app for snapshot %s explicitly (bundle ID %s)' % (name, bundle))
     return candidates[0]
 
 
-def app_data_busy_next(other):
+def app_data_busy_next(other: str) -> 'ERR.Step':
     """DOGFOOD-2 #14: what to do when another session holds this app's saved data"""
-    down = 'frostline down' if other == 'solo' else 'frostline --device %s down' % other
-    if _DEV_ARG and _DEV_ARG != 'auto':
-        return 'end that session first (%s), or pass a --device name other than %s (each name has its own data)' % (down, _DEV_ARG)
-    return 'end that session first (%s), or give this one its own data with --device NAME' % down
+    own = (f'give --device a name other than {_DEV_ARG}: each name has its own data' if _DEV_ARG and _DEV_ARG != 'auto' else
+           'give this one its own data: --device with a name')
+    where = 'the session without a name' if other == 'solo' else other
+    return ERR.Step('device', 'list', hint=f'end {where} first if you started it, or {own}')
 
 
 def app_data_store(bundle_id, device=None):
@@ -4674,7 +4694,7 @@ def _launch_secrets(a, sid):
     for the runner to a 0600 file; returns (path, what the session may keep: names only). Values are never printed."""
     args_all = list(getattr(a, 'app_arg', None) or [])
     if any(CU.app_arg_exposes_url(value) for value in args_all if not isinstance(value, _SecretRef)):
-        raise Fail('usage', CU.APP_ARG_URL_ERROR, next='frostline help up')
+        raise Fail('usage', CU.APP_ARG_URL_ERROR, next=ERR.Step('help', 'up'))
     sec_env = list(getattr(a, 'secret_env', None) or [])
     refs = [x for x in args_all if isinstance(x, _SecretRef)]
     if not refs and not sec_env:
@@ -4891,7 +4911,7 @@ def _device_type_variant(a):
         try:
             prof = DEV.resolve_type(dt, _devices_dir())
         except ValueError as e:
-            raise Fail('usage', str(e), next='frostline device types') from None
+            raise Fail('usage', str(e), next=ERR.Step('device', 'types')) from None
         a.variant = '+'.join(x for x in (a.variant, 'devicetype.' + prof['id']) if x)
         return _device_summary(prof, getattr(a, 'scale', None))
     m = re.search(r'(?:^|\+)devicetype\.([a-z0-9][a-z0-9-]{1,40})(?:$|\+)', a.variant or '')
@@ -4900,7 +4920,7 @@ def _device_type_variant(a):
             prof = DEV.resolve_type(m.group(1), _devices_dir())
             return _device_summary(prof, getattr(a, 'scale', None))
         except ValueError as e:
-            raise Fail('usage', str(e), next='frostline device types') from None
+            raise Fail('usage', str(e), next=ERR.Step('device', 'types')) from None
     try:
         prof = DEV.resolve_type(DEV.DEFAULT_ID, _devices_dir())
         return _device_summary(prof, getattr(a, 'scale', None))
@@ -4927,8 +4947,8 @@ def _app_for_device(app: str | Path, device_type_id: str | None, typed: list[str
                 words = [*given[:i], '--device-type', DEV.DEFAULT_ID, *given[i + (1 if '=' in word else 2):]]
         raise Fail('unsupported', '%s is made for iPhone only (UIDeviceFamily). An iPad shows such an app in a window of an iPhone\'s size, and '
                    'Frostline does not draw that window yet.' % Path(app).name,
-                   next=f'the same command with --device-type {DEV.DEFAULT_ID}' if test else
-                   (f"frostline {f'--device {DEVICE} ' if DEVICE else ''}down; " if running else '') + _same_up_on_device(words, DEVICE))
+                   next=ERR.Step(hint=f'the same command with --device-type {DEV.DEFAULT_ID}') if test else
+                   ERR.start_again(f'with --device-type {DEV.DEFAULT_ID}', 'this device is an iPad') if running else _same_up_on_device(words, DEVICE))
 
 
 def _app_for_test(a: argparse.Namespace, folder: str | Path, receipt: dict[str, Any]) -> None:
@@ -4946,7 +4966,7 @@ def _device_summary(prof: dict[str, Any], scale: int | str | None) -> dict[str, 
     own = int(prof['screen']['scale'])
     if scale and int(scale) > own:
         raise Fail('usage', f"{prof.get('name') or prof['id']} has a {own}x screen; --scale {int(scale)} is more than it has",
-                   next=f'the same command with --scale {own}, or without --scale')
+                   next=ERR.Step(hint=f'the same command with --scale {own}, or without --scale'))
     return DEV.profile_summary(prof, scale=scale)
 
 
@@ -5026,7 +5046,7 @@ def _resolve_caller_app(a, name):
             return name
         hit = H.resolve_registry_app(CFG, name, runtime)
         if hit is None and route == 'relaunch':
-            raise Fail('not-found', 'no added app matches --app', next='frostline app list')
+            raise Fail('not-found', 'no added app matches --app', next=ERR.Step('app', 'list'))
         return hit
     if IN_RUN:
         return H.resolve_registry_app(CFG, name, runtime)
@@ -5438,11 +5458,11 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
         kind, reason, state = 'launch-prefix-timeout', f'launch-prefix still running (pid {proc.pid}, age {age:.1f} s): {detail}', 'launch-pending'
     else:
         kind, reason, state = 'launch-prefix-exit', f'run.sh exited before the launch prefix: {detail}', 'stopping'
-    log_next = f'frostline report --run {sid} --out .'
+    log_next = ERR.Step('report', '--run', sid, '--out', '.')
     if state == 'launch-pending':
-        log_next += ', then frostline down to stop the device'
+        log_next = ERR.Step('report', '--run', sid, '--out', '.', hint='then take the device down if you started it')
     s['reason'] = reason
-    update(state=state, reason=reason, failure_kind=kind, failure_next=log_next)
+    update(state=state, reason=reason, failure_kind=kind, **ERR.failure_fields(log_next, DEVICE))
     stopped = stop_file.exists()
     cleanup_failed = False
     try:
@@ -5531,7 +5551,7 @@ def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update
     app_run = s.get('app_run') or own_app_run(s)
     if died := FRU.phone_died(s, app_run):   # not the app's doing, and nothing is left that a relaunch could use
         update(state='failing', reason=died[1], failure_kind=died[0],
-               failure_next='frostline autopsy   (what ended the phone); then frostline up starts a new one')
+               **ERR.failure_fields(ERR.Step('autopsy', hint='it says what ended the phone; then up starts a new one'), DEVICE))
         stop_run(s, proc)
         return _supervise_end(s, proc, stop_file, update, terminal_state='failed') or 8
     exit_ = _how_app_ended(s, pid, app_run)
@@ -6598,7 +6618,7 @@ def stop_saved_data_holder(key, holder, store, timeout=120):
         saved = False
     if not saved:
         raise Fail('busy', 'session %s stopped, but Frostline could not verify that it saved its app data' % sid,
-                   holder=holder, next='frostline run show %s   (inspect the stopped session before starting again)' % sid)
+                   holder=holder, next=ERR.Step('run', 'show', sid, hint='inspect the stopped session before starting again'))
     return True
 
 
@@ -6621,20 +6641,21 @@ def app_data_holder(store, sid, bundle_id, take_over=None):
                        'another user\'s' if (took or {}).get('not_yours') else 'it could not be ended: %s' % (took or {}).get('error'))
                 raise Fail('busy', "%s's saved data on device %s is held by flb's build helper (device %s, %s)"
                            % (bundle_id, app_data_device(), dev, why), holder=holder,
-                           next='flb end-own-exec-host   (ends the helper), or wait for the build tool and run this again')
+                           next=ERR.Step(hint="wait until that user's build is done and run this again") if (took or {}).get('not_yours') else
+                           ERR.Step('end-own-exec-host', program='flb', hint='it ends the helper; or wait for the build tool and run this again'))
             if take_over == holder['session'] and stop_saved_data_holder(_p, holder, store):
                 return dict(holder, ended=True)
             age = 'age unknown' if holder['age_s'] is None else 'up %.0f s' % holder['age_s']
             idle = ('no recent input recorded' if holder['last_input_age_s'] is None else
                     'last input %.0f s ago' % holder['last_input_age_s'])
             next_step = app_data_busy_next(dev)
-            next_step += '; retry the same up with --take-over-data %s to end that session and use its data' % holder['session']
+            next_step.hint += '; the same up with --take-over-data %s ends that session and uses its data' % holder['session']
             raise Fail('busy', "%s's saved data is in use by another session on %s (owner local user, %s, %s)"
                        % (bundle_id, dev, age, idle),
                        holder=holder, next=next_step)
     if take_over:
         raise Fail('busy', 'the selected session no longer holds this app data. Retry up without --take-over-data',
-                   next='retry frostline up without --take-over-data')
+                   next=ERR.Step(hint='repeat the same up without --take-over-data'))
     return took
 
 
@@ -6728,7 +6749,7 @@ def _cleanup_unverified(s, error):
                 session=s.get('id'), detail=str(error)[:200],
                 shutdown_resources={'runtime_stopped': None, 'private_mounts': 'unknown', 'retained_shared_caches': [],
                                     'errors': ['process-inspection-or-signal-failed'], 'cleanup_verified': False},
-                next='frostline down   (retry), then frostline doctor')
+                next=ERR.Step('doctor', hint='it says what is left. If you started this device, taking it down once more tries the cleanup again'))
 
 
 _FRAME_LOGS = None   # this supervisor's follower of the device's service logs (frostline_framelogs.FrameLogs)
@@ -6978,12 +6999,12 @@ def cmd_status_config():
     return dict(CFG.as_dict(), resources=dict(FC.resources(CFG), **{k: v for k, v in device_budget().items() if k in ('max_devices', 'max_from')}))
 
 
-CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'
-CACHE_BUILD = 'frostline wait --for cache-ready   (starts the build, also beside running devices, and waits for it)'
-CACHE_REPORT = 'frostline report --out /tmp   (a bundle to send us: this should not happen)'   # two builds helped no launch: a third is no advice
-CACHE_TOOLS_REPAIR = 'frostline setup --runtime-tools --runtime-tools-dmg /path/to/runtime.dmg'
-CACHE_GC = ('frostline gc   (lists the shared cache whose view was built again; its last line is the command that deletes it), '
-            'then frostline wait --for cache-ready')
+CACHE_READY = ERR.Step('wait', '--for', 'cache-ready')
+CACHE_RETRY = ERR.Step('setup', hint='it tries the shared-cache build again; then wait until the cache is ready', ways=[CACHE_READY])
+CACHE_BUILD = ERR.Step('wait', '--for', 'cache-ready', hint='it starts the build, also beside running devices, and waits for it')
+CACHE_REPORT = ERR.Step('report', '--out', '/tmp', hint='one file to send us: this should not happen')   # two builds helped no launch: a third is no advice
+CACHE_TOOLS_REPAIR = ERR.Step('setup', '--help', hint="the runtime's cache tools are missing: setup --runtime-tools --runtime-tools-dmg takes the runtime's .dmg and puts them back")
+CACHE_GC = ERR.Step('gc', hint='it lists the shared cache whose view was built again; its last line is the command that deletes it, and then a new one is built')
 CACHE_WARNING_PREFIX = 'frostline: launching uncached ('
 
 
@@ -7011,7 +7032,7 @@ def _cache_no_room() -> str | None:
     return _bb().no_room(CFG.protected, FC.min_free_gb(CFG))
 
 
-def _cache_impossible() -> tuple[str, str] | None:
+def _cache_impossible() -> 'tuple[str, ERR.Step] | None':
     """(why no shared cache can be made here now, what to do about it), or None"""
     if two := _cache_apart():
         return two, _bb().ONE_FILE_SYSTEM
@@ -7030,7 +7051,7 @@ def _cache_failure(rec):
 def _cache_fix(rec, default=CACHE_RETRY):
     """A failed build's fix: what it recorded, else frostline gc for a stale published generation (the cache's own reason), else default."""
     result = rec.get('result') or {}
-    return result.get('next') or (CACHE_GC if _bb().STALE_PUBLISHED in str((result.get('dyld_cache') or {}).get('reason')) else default)
+    return ERR.step_of(result) or (CACHE_GC if _bb().STALE_PUBLISHED in str((result.get('dyld_cache') or {}).get('reason')) else default)
 
 
 def _bg_record_is_current(rec: dict[str, Any]) -> bool:
@@ -7083,7 +7104,7 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
     elif missing := _cache_tools_problem():
         reason, fix = missing, CACHE_TOOLS_REPAIR
     elif xct and (miss := _uncached_views().get('xct')) and _admitted_shared_cache():
-        reason, fix = 'the last XCUITest launch was refused it: %s' % str(miss.get('reason'))[:200], 'frostline doctor'
+        reason, fix = 'the last XCUITest launch was refused it: %s' % str(miss.get('reason'))[:200], ERR.Step('doctor')
     else:
         rec, other = _bg_record_for_this_kit()
         if _admitted_shared_cache():
@@ -7096,11 +7117,11 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
             reason, fix = _cache_failure(rec), _cache_fix(rec)
         elif _bg_building() or BG_WANT.exists() or _bg_starting():
             said = _bb().not_finished(rec if rec.get('state') == 'building' and _bg_building() else None, (_bg_frozen_rec() or {}).get('since'))
-            reason, fix = said, 'frostline wait --for cache-ready'
+            reason, fix = said, CACHE_READY
         else:
             reason, fix = 'no completed shared-cache build', CACHE_RETRY
     risk = '; UI tests can fail with "has not loaded accessibility"' if ui_test else ''
-    warning = '%s%s)%s. Fix: %s' % (CACHE_WARNING_PREFIX, reason, risk, fix)
+    warning = '%s%s)%s. Fix: %s' % (CACHE_WARNING_PREFIX, reason, risk, ERR.in_a_line(fix.said(DEVICE)) if isinstance(fix, ERR.Step) else fix)
     print(warning, file=sys.stderr, flush=True)
     return warning
 
@@ -7202,7 +7223,7 @@ def _cache_given_up(key: str) -> bool:
     return _cache_tries(dict(_bg_record())).get(key, 0) >= 2
 
 
-def _cache_refused_next(refused: dict[str, Any]) -> str:
+def _cache_refused_next(refused: dict[str, Any]) -> 'ERR.Step':
     """the one command after a refused cache: what makes a cache possible here, a failed build's own fix, another build, or, when two did not
     help, a report. Never a command that leads back here."""
     if no := _cache_impossible():
@@ -7240,7 +7261,7 @@ def _shared_cache_state(s=None):
         if _legacy_duplicate_cache_failure(rec):
             out['background'] = 'superseded'
         if (miss := _uncached_views().get('xct')) is not None:   # the plain view's admission says nothing of XCUITest launches
-            out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next='frostline test xctest PRODUCTS   (the next XCUITest launch tries again; its record keeps the reason)',
+            out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next=ERR.Step('test', 'xctest', '--help', hint='the next XCUITest launch tries again; its record keeps the reason'),
                        note='XCUITest and hosted-test launches run without the shared cache (%s)' % str(miss.get('reason'))[:200])
         if refused := _refused_shared_cache():
             out.update(uncached=True, refused=refused, reason=refused['reason'], next=_cache_refused_next(refused), note=(
@@ -7284,18 +7305,18 @@ def _doctor_shared_cache() -> dict | None:
         pending = None
     if pending:
         note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted; {NO_CACHE_NO_WEBGL}.'
-        return dict(sc, note=note, next='frostline status', check_status='warn')
+        return dict(sc, note=note, next=ERR.Step('status'), check_status='warn')
     missing = _cache_tools_problem()
     # two file systems, or no room: devices run, only without the cache, and no install mends it. As a failure it would end every install here at its self-test
     failed = sc.get('background') in ('failed', 'interrupted') and not _cache_impossible()
     reason = sc.get('reason') or missing or 'no shared cache has been built and admitted for this kit'
     fix = sc.get('next')
-    if fix is None or fix == CACHE_RETRY:
+    if fix is None or fix is CACHE_RETRY:
         if missing:
             fix = CACHE_TOOLS_REPAIR
         else:
             wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
-            fix = shlex.join([wrapper, '_warm-wait', '--timeout', str(TEAM_CACHE_WARM_TIMEOUT_S), '--json'])
+            fix = ERR.Step('_warm-wait', '--timeout', TEAM_CACHE_WARM_TIMEOUT_S, '--json', program=wrapper)
     note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
     note += '; ' + NO_CACHE_NO_WEBGL
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
@@ -7361,11 +7382,11 @@ def native_frame(s, scale=0, timeout=30.0):
         info = FRU.read_guest_json(js, 64 << 10) or {'error': 'an answer that is not a readable JSON file'}
         try:
             if not info.get('ok'):
-                raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline look --out PATH without --native')
+                raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next=ERR.Step('status', hint='is the app still up? Then take the picture again without --native', ways=[ERR.see_screen()]))
             w, h = int(info['w']), int(info['h'])
             raw = FRU.read_guest_file(data, min(w * h * 4, 6000 * 9000 * 4) + 1)   # the largest screen (2000x3000) at 3x
             if len(raw) != w * h * 4:
-                raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline look --out PATH without --native, then frostline autopsy')
+                raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next=ERR.see_screen('without --native; autopsy says more when that fails too'))
             rgba = bytearray(raw)
             rgba[0::4], rgba[2::4] = raw[2::4], raw[0::4]   # BGRA -> RGBA
             return bytes(rgba), w, h, info
@@ -7437,7 +7458,7 @@ def cmd_forward_agent(a):
     import frostline_forward as FWD
     bad = FWD.check_spec({'id': a.id, 'port': a.port, 'name': a.name})
     if bad:
-        raise Fail(bad[0], bad[1], next='frostline net status')
+        raise Fail(bad[0], bad[1], next=ERR.Step('net', 'status'))
     localhost = getattr(a, 'localhost', False) or FWD.IF_OWN
     sys.stdout.flush()
     rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE)
@@ -7513,7 +7534,7 @@ def expire_rows(s):
         try:
             _write_rows(p, doc)
         except OSError as e:
-            raise Fail('internal', 'could not invalidate the screen ref frame', next='frostline look --only buttons') from e
+            raise Fail('internal', 'could not invalidate the screen ref frame', next=ERR.Step('look', '--only', 'buttons')) from e
 
 
 def resolve_ref(s, ref):
@@ -7560,7 +7581,7 @@ def resolve_ref(s, ref):
         fresh_rows = LK.rows_of(nodes, *interface_size(o, size=size), gen=new_gen)
         _save_rows(s, fresh_rows, new_gen, scope='full', active=True)
         extra = {'gen': new_gen, 'rows': [LK.public_row(x) for x in fresh_rows[:60]],
-                 'next': 'the rows above are the screen now; use their refs'}
+                 'next': ERR.Step(hint='the rows here are the screen now; use their refs')}
         if len(fresh_rows) > 60:
             extra['rows_total'] = len(fresh_rows)
         raise Fail('stale-ref', why, **extra)
@@ -7601,7 +7622,7 @@ def ocr_frame(s):
     except LookupError as e:   # canon4.16: fetched on first use into STATE/ocr (frostline_ocr.fetch)
         raise Fail('unsupported', str(e))
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        raise Fail('tool-failed', 'ocr failed: %s' % e, next='frostline doctor   (the OCR helper), or read the screen with frostline look')
+        raise Fail('tool-failed', 'ocr failed: %s' % e, next=ERR.Step('doctor', hint='it checks the OCR helper; or read the screen with look', ways=[ERR.Step('look')]))
 
 
 def _ocr_lines(r):
@@ -7618,7 +7639,7 @@ def cmd_ocr(a):
         if not out['matches']:   # r25 T3: the ordinary "not there" answer has a class, a sentence and a next step, as `find` and `tap --text` give
             raise Fail('not-found', 'no visible text %r in the OCR of the current frame (%d lines read)' % (a.text, len(r['lines'])),
                        matches=[], ocr_ms=r['ms'], engine=r['engine'], visible=[ln['text'] for ln in r['lines']][:30],
-                       next='frostline look   (the labels the app declares), or frostline look --raw   (every node)')
+                       next=ERR.Step('look', hint='the labels the app declares; --raw lists every node', ways=[ERR.Step('look', '--raw')]))
     else:
         out['lines'] = _ocr_lines(r)
     return out
@@ -7675,8 +7696,8 @@ def cmd_tap_text(a):
                 if ready and ready['waited']:
                     out['ready'] = ready
                     if not ready.get('quiet'):
-                        out['next'] = ('the screen did not go quiet within %g s (a video, a game or a spinner keeps it moving) and the '
-                                       'tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait' % TAP_READY_TIMEOUT_S)
+                        out['next'] = ERR.Step(hint='the screen did not go quiet within %g s (a video, a game or a spinner keeps it moving) and the '
+                                               'tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait' % TAP_READY_TIMEOUT_S)
                 return out
         r = ocr_frame(s)
         ms = O.find(r['lines'], a.text, a.contains)
@@ -7719,10 +7740,10 @@ def point_check(iw, ih, *points, verb='tap'):
         msg = 'point %g,%g is outside the %dx%d screen (points, not pixels)' % (x, y, iw, ih)
         k = DEV.scale_for_size(iw, ih, _devices_dir())
         if all(0 <= px / k < iw and 0 <= py / k < ih for px, py in points):
-            fixed = ' '.join('%d %d' % (round(px / k), round(py / k)) for px, py in points)
-            raise Fail('usage', f'{msg}: these look like pixels of a {k}x picture; in points they are {fixed}',
-                       next=f'frostline {verb} {fixed}   (pixels / {k}; look gives points)', screen=[iw, ih])
-        raise Fail('usage', msg, next='frostline look   (the frames of what is on screen, in points)', screen=[iw, ih])
+            fixed = [round(p / k) for point in points for p in point]
+            raise Fail('usage', f"{msg}: these look like pixels of a {k}x picture; in points they are {' '.join(map(str, fixed))}",
+                       next=ERR.Step(*verb.split(), *fixed, hint=f'the pixels divided by {k}; look gives points'), screen=[iw, ih])
+        raise Fail('usage', msg, next=ERR.Step('look', hint='the frames of what is on the screen, in points'), screen=[iw, ih])
 
 
 def tap_target(v):
@@ -7801,14 +7822,14 @@ def cmd_appearance(a):
     if counts and answered and counts['sent'] and (counts['failed'] or counts['timeout']):
         out['ok'] = False
         out['error'] = 'no-effect'
-        out['next'] = ('frostline device appearance %s   (the app did not confirm %d of %d scene update(s) in 2 s; send it again once the screen is still)'
-                       % (a.style.lower(), counts['sent'] - counts['completed'], counts['sent']))
+        out['next'] = ERR.Step('device', 'appearance', a.style.lower(), hint='the app did not confirm %d of %d scene update(s) in 2 s; send it again '
+                               'once the screen is still' % (counts['sent'] - counts['completed'], counts['sent']))
     elif not out['ok']:
-        out['next'] = ('frostline down, then frostline up APP --appearance %s   (this device\'s host did not apply it: %s)'
-                       % (a.style.lower(), 'no answer' if counts is None else 'no app scene took it'))
+        out['next'] = ERR.start_again(f'with --appearance {a.style.lower()}', why="this device's host did not apply it (%s)"
+                                      % ('no answer' if counts is None else 'no app scene took it'))
         out['error'] = 'no-effect'   # canon4.37.10: an ok:false answer names its class (the contract suite found none; the style did not change)
     else:
-        out['next'] = 'frostline look --image'
+        out['next'] = ERR.see_screen()
     return out
 
 def _frames(plan):
@@ -8148,7 +8169,7 @@ def motion_busy(s):
         return
     if pid != os.getpid() and REC.proc_alive(pid, live.get('ticks')):
         raise Fail('busy', 'another take on this device keeps the layer export (pid %d): stop it first' % pid,
-                   next='frostline record --stop DIR   (the running take), then record again')
+                   next=ERR.Step('status', hint="it names the running take: `record --stop` with that take's folder ends it; then record again"))
 
 
 def _claim_motion(s):
@@ -8169,8 +8190,8 @@ def motion_start(s, layers=2000, frames_cap=36000, mb=64):
         if r.get('status') != 'ok':
             if 'unknown' in str(r.get('status')) or r.get('status') is None or r.get('verb') != 'motion' or 'on' not in r:
                 raise Fail('unsupported', "this kit's observer has no motion export (status %r)" % r.get('status'),
-                           next='frostline update   (motion needs canon 4.36 or later; a person decides this)')
-            raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next='frostline status')
+                           next=ERR.update_step('motion needs canon 4.36 or later'))
+            raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next=ERR.Step('status'))
     except BaseException:
         _motion_state(s).unlink(missing_ok=True)
         raise
@@ -8191,9 +8212,9 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
         path, size = M.collect(frames(s), out, max_mb)
     except PermissionError:
         raise Fail('permission', 'cannot write the motion export into %s (permission denied)' % out, path=str(out),
-                   next='frostline record DIR --layers   (a folder you can write)')
+                   next=ERR.Step(hint='record into a folder you can write, for example one under /tmp'))
     except M.MotionError as e:
-        raise Fail('usage', str(e), next='frostline record DIR --layers --background, then the interaction, then frostline record --stop DIR')
+        raise Fail('usage', str(e), next=ERR.Step('record', '--help', hint='start the take with --layers --background, do the interaction, then end it with --stop and its folder'))
     live = {}
     try:
         live = json.loads(_motion_state(s).read_text())
@@ -8216,7 +8237,7 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
     try:
         mo = M.Motion(out)
     except M.MotionError as e:   # nothing was drawn (a frame-step take that holds the clock draws nothing): a class, not an internal error
-        raise Fail('still', str(e), next='frostline frame status   (a held clock draws nothing), then repeat')
+        raise Fail('still', str(e), next=ERR.Step('frame', 'status', hint='a held clock draws nothing; then repeat the take'))
     # L4-0231: a still screen exports one frame (span 0); the span is the capture window (app seconds)
     window_s = None
     if live.get('started'):
@@ -8232,20 +8253,9 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
                 moved=M.moved(mo, 12))
     if summ['moved']:
         top = summ['moved'][0]
-        summ['next'] = 'frostline record analyze %s --element %s' % (ERR.shell_word(out), ERR.shell_word(top.get('label') or top['id']))
+        summ.update(ERR.Step('record', 'analyze', out, '--element', top.get('label') or top['id']).said())
     (out / 'summary.json').write_text(json.dumps(summ, indent=1))
     return summ
-
-
-def _unmask(value, copy, original):
-    """a result that names the private copy names the folder the caller gave instead"""
-    if isinstance(value, str):
-        return value.replace(copy, str(original))
-    if isinstance(value, list):
-        return [_unmask(v, copy, original) for v in value]
-    if isinstance(value, dict):
-        return {k: _unmask(v, copy, original) for k, v in value.items()}
-    return value
 
 
 def record_extras(a, s, out, summ, motion_on):
@@ -8279,8 +8289,7 @@ def slowmo_check(a, s):
     n = session_time_scale(s)
     if n != a.slowmo:
         raise Fail('usage', 'the session runs at time scale %d; --slowmo %d needs the device clocks at 1/%d, set at launch' % (n, a.slowmo, a.slowmo),
-                   time_scale=n, next='frostline down; frostline up %s --time-scale %d   (then trigger the animation and record again)' % (
-                       s.get('session') or 'NAME', a.slowmo))
+                   time_scale=n, next=ERR.start_again(f'with --time-scale {a.slowmo}, trigger the animation and record again'))
 
 
 def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[str]:
@@ -8426,7 +8435,7 @@ def cmd_type(a, *, secret_text=None):
             focus = text_cmd(s, 'query', forget=True)
             if focus.get('status') != 'ok' or not focus.get('still_first_responder'):
                 raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
-                           next='frostline look')
+                           next=ERR.Step('look'))
         elif getattr(a, 'responder_hint', None):
             # flow-speed r2: a secret is typed without any query (review 8), so the flow passes the class of the text input it
             # last tapped (a flow's env-file value typed into a formatted field)
@@ -8486,7 +8495,7 @@ def cmd_type(a, *, secret_text=None):
             out['focus_wait_s'] = round(TYPE_FOCUS_WAIT_S - (end - time.time()), 2)
         if r.get('status') in ('no-first-responder', 'responder-not-key-input'):
             raise Fail('no-effect', 'nothing was typed: no focused text input. Tap the field first',
-                       next='frostline look')
+                       next=ERR.Step('look'))
         out.update(observer=r.get('status'), ok=r.get('status') == 'ok')
         # Observer text path does not issue extra tree/query commands: fail closed ('unknown', or True on explicit secure signal).
         cls = r.get('responder') or r.get('field_class')
@@ -9457,9 +9466,9 @@ def _run_arg(name, *, keyed: bool = False):
     current = read_session()
     d, how = FRU.resolve(name, RUNS, current, mine=DEVICE, keyed=keyed)
     if d is None and how.endswith(FRU.SHUT_RUN):
-        raise Fail('permission', how, next='FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key\'s file; or frostline run list')
+        raise Fail('permission', how, next=ERR.Step(hint="put FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with"))
     if d is None:
-        raise Fail('not-found', how, next='frostline run list')
+        raise Fail('not-found', how, next=ERR.Step('run', 'list'))
     saved, _ = _run_source(d, current)
     return FRU, d.resolve(), how, saved
 
@@ -9659,7 +9668,7 @@ def place_hosted(s, r, trees, *, deadline: float | None = None):
 
 def core_only_verb(a):
     """a verb the Go core serves; this CLI only declares its arguments."""
-    raise Fail('usage', '%s runs through the Go core' % a.cmd, next='use the installed frostline command')
+    raise Fail('usage', '%s runs through the Go core' % a.cmd, next=ERR.Step(hint='use the installed command'))
 
 
 def hit_annotate(s, nodes, cands):
@@ -9718,7 +9727,7 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
         timeout = {'timeout': _remaining_tree_time(deadline)} if deadline is not None else {}
         r = text_cmd(s, 'tree', ('all' if all_nodes else '') + extra, forget=forget, **timeout, **kwargs)
     if r.get('status') != 'ok':
-        raise Fail('device-failed', 'observer tree failed: the observer answered %s' % r.get('status'), next='frostline status   (is the app still up?), then repeat', observer=r)
+        raise Fail('device-failed', 'observer tree failed: the observer answered %s' % r.get('status'), next=ERR.Step('status', hint='is the app still up? Then repeat the call'), observer=r)
     name_tabs(r.get('nodes', []), s)   # the fixture's synthetic tab-slot names (none for generic apps)
     # lab 2 C96 (W4-16): hosted sheets above the app, as nodes after the app's (topmost), each with its process and pid
     with _tree_phase('hosted-observer', deadline):
@@ -10537,7 +10546,7 @@ def pixel_spec(text, size):
     m = _PIXEL_RE.match(str(text))
     if not m:
         raise Fail('usage', 'a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for "not"): got %r' % text,
-                   next='frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2')
+                   next=ERR.Step('expect', '--help', hint='for example --pixel 200,300=ff3b30 for a point, or --pixel 0,400,402,200=ff3b30~40@2 for a region'))
     x, y, w, h = (float(v) if v is not None else None for v in m.group(1, 2, 3, 4))
     region = w is not None
     if x >= sw or y >= sh or (region and (w < 1 or h < 1)):
@@ -10573,8 +10582,10 @@ def pixel_look(raw, spec, size=None):
     return is_colour == spec['want'], seen
 
 
-UNREAD_NEXT = ('frostline expect --gone {} --timeout 40   (a slow part is left out for up to 30 s); '
-                    'if this part is never read, --allow-unread accepts it unread')
+def unread_next(label: str) -> 'ERR.Step':
+    """the way on after `expect --gone LABEL` on a screen that was not read whole"""
+    return ERR.Step('expect', '--gone', label, '--timeout', 40, hint='a slow part is left out for up to 30 s; if this part is never read, --allow-unread accepts it unread',
+                    ways=[ERR.Step('expect', '--gone', label, '--allow-unread')])
 
 
 class Expect:
@@ -10696,7 +10707,7 @@ class Expect:
             unmet.extend(indicators)
         raise Fail('expectation', expectation_message(self.step, self.wanted(), self.timeout, unmet, self.visible,
                                                       screen['labels'], unread),
-            **({'truncated': True, 'next': UNREAD_NEXT.format(ERR.shell_word(g))} if (g := next(
+            **({'truncated': True, 'next': unread_next(g)} if (g := next(
                 (g for g in self.gone if any(u.startswith(f'gone {g!r} (not proven: ') for u in unmet)), None)) is not None else {}),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
             waited_app_ms=round(self.timeout * 1000),
@@ -10977,7 +10988,7 @@ def back_choice(s, nodes):
     raise Fail('occluded', 'the back control %r is covered by %s, so a tap there would not reach it; nothing was sent' % (_name(node), by),
                how=kind, label=_name(node) or None, cls=node.get('cls'), navigation_inputs=0,
                covered_by=[{'cls': cover.get('cls'), 'frame': cover.get('f'), 'label': _name(cover) or None}],
-               next="frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down")
+               next=ERR.Step('look', hint="see what covers it, then tap that sheet's own close or back control, or swipe it down"))
 
 
 def nav_sig(nodes):
@@ -11129,14 +11140,14 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
     if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
-                   next='frostline status')   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
+                   next=ERR.Step('status'))   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)
     if ctx:
         counter_set(cur, 'context', ctx)
     with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
         f.write(json.dumps(rec) + '\n')
     extra = _relaunch_after(s, staged) if staged else {}
-    return dict(rec, ok=True, from_pid=old, **extra, next='frostline wait --still (the app may still be settling)',
+    return dict(rec, ok=True, from_pid=old, **extra, next=ERR.Step('wait', '--still', hint='the app may still be settling'),
                 kind='native relaunch, returned at the first UI frame')
 
 
@@ -11183,7 +11194,8 @@ def metal_refused(app_dir, variant, target, app=None):
     cannot give it (metal_refusal: the fix), instead of a ready but blank screen. indiummetal / noindiummetal are the user's choice."""
     if not {'indiummetal', 'noindiummetal'} & set((variant or '').split('+')) and (L := _launch_module()):
         if r := L.metal_refusal(L.flutter_metal_auto(app_dir, L.expand(json.loads(RECIPE.read_text())), app=app)):
-            raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], next=r['next'], instead='frostline up %s %s' % (ERR.shell_word(target), r['or']))
+            raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], instead='frostline up %s %s' % (ERR.shell_word(target), r['or']),
+                       next=ERR.Step(hint='or start it all the same: ' + r['or'], ways=[_packages_next(r['missing']), ERR.Step('up', target, *r['or'].split()[:2])]))
 
 
 def variant_refused(variant: str | None, saved_for: str | None = None) -> None:
@@ -11232,7 +11244,7 @@ def _relaunch_same_app(s, bundle_id, app) -> None:
                 'this session recorded no app id, so relaunch --app has no app to take a new build of')
         raise Fail('app-differs', '%s; %s (bundle id %s) starts with its own up' % (said, shlex.quote(str(app)), bundle_id or 'unreadable'),
                    bundle_id=bundle_id, session_bundle_id=cur, needs='down + up',
-                   next='frostline down; frostline up %s' % shlex.quote(str(app)))
+                   next=NEXT_BY_KIND['app-differs'])
 
 
 def _relaunch_stage_locked(s, a):
@@ -11242,8 +11254,8 @@ def _relaunch_stage_locked(s, a):
 
     if not _device_host(s):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
-                   'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
-                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % ERR.shell_word(a.app))
+                   'jobs restart each generation); a start with --dev has it (or --variant device / services)',
+                   variant=s.get('variant'), needs='down + up', next=ERR.start_again('with --dev and the same --app'))
     app = _resolve_caller_app(a, a.app) or a.app
     from frostline_appstage import filed_tree
     tree = filed_tree(app, H.FILED_BUILD, Fail)   # before anything is read of it: another app there is not the caller's (the lock is held)
@@ -11281,8 +11293,8 @@ def _relaunch_stage_locked(s, a):
             for w, fn in checks:
                 now = fn(L, str(probe))
                 if now and not was.get(w):
-                    raise Fail('usage', 'the new build needs what this session did not start with (%s: %s); run frostline down, then up'
-                               % (w, now), needs='down + up')
+                    raise Fail('usage', 'the new build needs what this session did not start with (%s: %s)' % (w, now),
+                               needs='down + up', next=ERR.start_again('with the new build'))
         finally:
             import shutil
             shutil.rmtree(probe, ignore_errors=True)
@@ -11292,7 +11304,7 @@ def _relaunch_stage_locked(s, a):
     if L is not None and _metal_mismatch(_session_metal_on(s), _new_app_metal_on(L, tree, json.loads((CANON / 'core.json').read_text()))):
         raise Fail('metal-mismatch', 'this app needs the Metal renderer (the auto rule would turn it on), but the running '
                    'device started without it; the switch would leave the app with its own no-Metal alert',
-                   variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % ERR.shell_word(app))
+                   variant=s.get('variant'), needs='down + up', next=NEXT_BY_KIND['metal-mismatch'])
     slot, digest, rc, stats = _stage_live(app)
     _relaunch_same_app(s, rc.get('bundle_id'), app)   # the staged build's own id, read once more before the tree is shown it
     show_to_tree(s, [('apps', slot.name)] if slot.parent == APPS else [])
@@ -13916,8 +13928,8 @@ class _FlowRun:
                 row.update(status='failed', error=msg)
                 if getattr(e, 'detail', None):   # p-flow-tap-2: what a failed wait saw (flow_wait_detail)
                     row['detail'] = self.red(e.detail)
-                if isinstance(e, Fail) and e.extra.get('next'):   # the step's own next step (no app running: frostline up NAME)
-                    row['next'] = self.red(e.extra['next'])
+                if isinstance(e, Fail) and (e.extra.get('next') or e.extra.get('hint')):   # the step's own next step (no app running: the added apps)
+                    row.update(self.red({k: e.extra[k] for k in ('next', 'hint', 'or') if e.extra.get(k)}))
                 row['ms'] = round((time.time() - t) * 1000)
                 raise _FlowStop(row)
         finally:
@@ -14109,14 +14121,17 @@ def cmd_flow(a, *, inline=None):
     return flows.flow(a, CommandHost(globals(), entry_file=CLI_FILE), inline=inline)
 
 
+_FLOW_AFTER_DOWN = ERR.Step('status', hint='an earlier flow or up left this device running: take it down if you started it, then run this flow again')
+
+
 def flow_launch_options(session, variant, clock):
     current = session.get('variant')
     if clock is not None and H.status_bar_token(clock) not in (current or '').split('+'):
         raise Fail('unsupported', 'YAML cannot change the status-bar clock of an active session',
-                   next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                   next=_FLOW_AFTER_DOWN)
     if variant is not None and H.status_bar_variant(variant, clock) != current:
         raise Fail('unsupported', 'YAML cannot change an active session variant; stop it first',
-                   next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                   next=_FLOW_AFTER_DOWN)
 
 
 def flow_selection(a):
@@ -14140,10 +14155,10 @@ def flow_selection(a):
     if live:
         if selected and (cur.get('app') or {}).get('bundle_id') != selected['bundle_id']:
             raise Fail('unsupported', 'YAML cannot switch an active session to another app; stop it and launch with --app',
-                       next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                       next=_FLOW_AFTER_DOWN)
         if selected and Path((cur.get('app') or {}).get('source') or '').resolve() != Path(selected['app']).resolve():
             raise Fail('unsupported', 'YAML cannot replace an active app build; stop it before selecting another --app',
-                       next='frostline down   (stops the device the earlier flow or up left running), then this flow again')
+                       next=_FLOW_AFTER_DOWN)
         flow_launch_options(cur, getattr(a, 'variant', None), getattr(a, 'status_bar_time', None))
     return selected
 
@@ -14191,7 +14206,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                 cur = read_session() or {}
                 if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
                     raise Fail('usage', 'YAML cold launch requires --app NAME or PATH; appId alone does not select an installed app',
-                               next='frostline test flow FILE --app NAME   (an added app: frostline app list; over MCP: the flow tool\'s app argument)')
+                               next=ERR.Step('app', 'list', hint="run the flow again with --app and one of these names (over MCP: the flow tool's app argument)"))
             if st['cmd'] in ('launchApp', 'stopApp') and st.get('flow_app_id') != header.get('appId'):
                 raise Fail('unsupported', 'nested flow appId conflicts with the selected flow')
             check_targets(st.get('sub') or [])
@@ -14309,7 +14324,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     if left:
         report['device'] = left
         if not failed:
-            report['next'] = 'frostline down   (this flow left its device up: %s)' % left['note']
+            report.update(ERR.Step('status', hint=left['note']).said(DEVICE))
     report = red(report)
     # in the file the picture is named relative to it: the folder is copied to the caller, an absolute path would not follow
     try:
@@ -14320,15 +14335,17 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     if failed and not failure.keys() - {'launch'} and not any(r.get('cmd') == 'launchApp' for r in rows) and str(failed.get('error', '')).startswith('no app is running'):
         # DOGFOOD-3 F10: nothing was up and the flow never launched anything: the hint is about this flow and its own app,
         # not `up` of whatever ran here last
-        failed['next'] = ERR.flow_no_app_next(a.file, getattr(a, 'app', None), header.get('appId'))
+        failed.pop('hint', None)
+        failed.pop('or', None)
+        failed.update(ERR.flow_no_app_next(a.file, getattr(a, 'app', None), header.get('appId')).said(DEVICE))
     if failed:
         raise Fail('flow-failed', 'step %s (%s) failed: %s%s' % (failed['n'], failed['cmd'], failed['error'], flow_failure_tail(report, failed['error'])),
                    failure={'step': failed['n'], 'cmd': failed['cmd'], 'error': failed['error'], 'screenshot': failed.get('screenshot')},
                    **{k: v for k, v in report.items() if k != 'ok'},
                    # with nothing seen (no app running) the kind's own next stands
-                   **({'next': ('look at %s; ' % report['screenshot'] if report.get('screenshot') else '') +
-                               'frostline wait TEXT --contains --timeout 2   (is it there under another label?)'} if failure.keys() - {'launch'} else
-                      {'next': failed['next']} if failed.get('next') else {}))
+                   **({'next': ERR.Step('look', hint=(f"the picture at the failure is {report['screenshot']}; " if report.get('screenshot') else '') +
+                                        'is it on the screen under another label?')} if failure.keys() - {'launch'} else
+                      {k: failed[k] for k in ('next', 'hint', 'or') if failed.get(k)}))
     return report
 
 
@@ -14343,7 +14360,7 @@ def flow_left_up():
     app = (s.get('app') or {}).get('display') or (s.get('app') or {}).get('bundle_id')
     left = round(s['bound_end'] - time.time()) if s.get('bound_end') else None
     return {'left_up': True, 'app': app, 'remaining_s': left,
-            'note': '%s keeps running%s; another flow on the same build reuses it, another app or build needs frostline down first'
+            'note': '%s keeps running%s; another flow on the same build reuses it, another app or build needs this device taken down first'
                     % (app or 'the app', ' for %d s' % left if left and left > 0 else '')}
 
 
@@ -14442,7 +14459,7 @@ budget_args = CU.budget_args
 class JsonParser(argparse.ArgumentParser):
     def error(self, message):
         # tooling lane (audit row 14): a guessed verb or flag is answered with what to run instead (did_you_mean, next)
-        extra = CU.usage_extra(_ROOT_PARSER[0], ARGV, message) if _ROOT_PARSER else {}
+        extra = ERR.settled(CU.usage_extra(_ROOT_PARSER[0], ARGV, message), DEVICE) if _ROOT_PARSER else {}
         message = extra.pop('message', message)
         verb = self.prog.replace('frostline ', '') if self.prog != 'frostline' else next((x for x in ARGV if not x.startswith('-')), '')
         if verb not in CU.public_verbs(_ROOT_PARSER[0]) if _ROOT_PARSER else False:
@@ -14531,6 +14548,38 @@ def parser(*, command=None):
     return root
 
 
+@_cache
+def read_elsewhere() -> frozenset[str]:
+    """the verbs whose words this parser does not read: the Go front's, setup and its like, and the extensions'"""
+    operations = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))['operations']
+    shipped = {p.name.split('.')[0] for p in Path(__file__).parent.glob('*.ext.json')}
+    return frozenset({n for n, o in operations.items() if not o.get('parser')} | shipped | {*CU.EXTRA_VERBS})
+
+
+def refused_call(call: 'Sequence[str]') -> str | None:
+    """why the parser does not take CALL, the words of a command after `frostline`; None when it does (frostline_errors.REFUSED)"""
+    words, _ = H.strip_global_flags(call)
+    while words[:1] in (['--device'], ['--context'], ['--session'], ['--solo']):
+        words = words[1 if words[0] == '--solo' else 2:]
+    if not words or {words[0], ' '.join(words[:2])} & read_elsewhere():
+        return None
+    said, given = io.StringIO(), dict(DUR_ECHO)   # reading a duration notes it for the answer's own `time`
+    try:
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            parser(command=words[0]).parse_args(words)
+    except _FullGrammarRequired as e:
+        return str(e) or 'the parser refuses it'
+    except SystemExit as e:   # its help was asked
+        return None if not e.code else said.getvalue()[-300:]
+    finally:
+        DUR_ECHO.clear()
+        DUR_ECHO.update(given)
+    return None
+
+
+ERR.REFUSED = refused_call
+
+
 def _parse_dispatch(argv):
     if argv and not argv[0].startswith('-') and not CU.help_requested(argv):
         try:
@@ -14597,7 +14646,7 @@ def cmd_prewarm(a):
     cur = read_session()
     if cur and cur.get('state') not in ('ended', 'failed') and supervisor_alive(cur):
         raise Fail('busy', 'A session is live: %s. End it first, then run this again.' % _holder_text(_holder(SS.key(DEVICE), cur)),
-                   next='frostline down')   # L4-0247
+                   next=ERR.Step('status', hint='end it first if you started it, then run this again'))   # L4-0247
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve())]
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     # lab 4 L4-0100: device mode. up/down inherit FROSTLINE_DEVICE; the budget options pass through. The first-touch tracer
@@ -14652,7 +14701,7 @@ def cmd_prewarm(a):
                              **({'proved_by': own} if own else {}),
                              **({'limit_s': up.get('limit_s') or wait, 'began': up.get('stage') in ERR.IOS_BEGAN} if up.get('error') == 'timeout' else {}),
                              # a launch refused before iOS: what that means, what to run
-                             **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], 'next': up.get('next')} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))
+                             **({'refused': ERR.PREP_STEP_WORDS[up['step']][0], **{k: up[k] for k in ('next', 'hint', 'or') if up.get(k)}} if up.get('step') in ERR.PREP_STEP_WORDS else {}), **caches))
             # base-layer cache 'custody' = custody used, 'hit' = a verify-cache hit, 'miss' = this launch walked the layer and
             # recorded it; a view 'fallback' (no mount right) is reported, not retried. Anything else (no record yet, a
             # revoked custody) gets one more launch so the user's first `up` is not the one that pays.
@@ -15334,7 +15383,7 @@ def cmd_cache_build(a):
                    exit_status=0 if ok else EXIT['error'],
                    result={'up_ok': bool(up.get('ok')), 'dyld_cache': dc, 'build_s': caches.get('dyld_cache_build_s'),
                            'exit_status': up_exit, 'up_error': up.get('error'), 'output_tail': tail, 'message': None if ok else (missing or reason),
-                           **({'next': CACHE_TOOLS_REPAIR} if missing else {}),
+                           **(CACHE_TOOLS_REPAIR.said() if missing else {}),
                            'down_exit_status': down_exit,
                            **({'down_error': down_error or down_stderr.strip()[-400:]} if down_exit != 0 else {})})
         if ok:
@@ -16185,7 +16234,7 @@ def cmd_ls_prep(a):
         app = Path(next((i['path'] for i in H.list_apps(CFG) if a.app in (i.get('name'), Path(i['path']).stem)), a.app))
     app = app.resolve()
     if not (app / 'Info.plist').is_file():
-        raise Fail('usage', 'not an app: %s' % app, next='frostline app list   (an app name, or an .app directory)')
+        raise Fail('usage', 'not an app: %s' % app, next=ERR.Step('app', 'list', hint='it takes an app name, or an .app directory'))
     if _ls_kept(app):
         return {'ok': True, 'app': str(app), 'kept': _ls_kept(app), 'skipped': 'already kept'}
     fd = os.open(LS_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
@@ -16455,7 +16504,7 @@ def _core_step_only(name, also=False):
     """REVIEW-1787 B1: a step of the core's own verbs (core_role "step" in the catalog) is nobody's to type, whoever they are"""
     assert name in NAMES.CORE_STEPS, name
     if not (CORE_STEP or also):
-        raise Fail('usage', 'unknown command %s' % name, next='frostline help')
+        raise Fail('usage', 'unknown command %s' % name, next=ERR.Step('help'))
 
 
 _UP_STEP = ('_runtime', 'up')
@@ -16521,7 +16570,7 @@ def _record_io(a, words):
                 or not isinstance(identity.get('session_id'), str) or not identity['session_id']):
             raise ValueError('invalid private recording identity')
     except (OSError, ValueError):
-        _refuse('record', ('invalid private recording directory', 'retry through the frostline command'))
+        _refuse('record', ('invalid private recording directory', _THROUGH_THE_COMMAND))
     a.core_record_session, a.core_record_instance = identity['session_id'], identity['instance']
     a.core_record_work, a.core_record_words = str(work), words
     a.out = str(output)
@@ -16540,7 +16589,7 @@ def cmd_record_capture(a):
             raise ValueError(a.argv)
         args = _parse_dispatch(['record', *words])
     except (ValueError, SystemExit):
-        raise Fail('usage', 'the capture step is asked with the words of one take', next='frostline record --help')
+        raise Fail('usage', 'the capture step is asked with the words of one take', next=ERR.Step('record', '--help'))
     args.background, args.stop, args.status = a.phase == 'start', False, False
     _record_io(args, words)
     return capture.record(args, CommandHost(globals(), entry_file=CLI_FILE))
@@ -16574,17 +16623,17 @@ def cmd_trust(a):
     try:
         roots_dir = trm.device_roots(R, _DEV_ARG or DEVICE)
     except (OSError, ValueError) as error:
-        raise Fail('usage', str(error), next='Use frostline --device NAME device list.') from None
+        raise Fail('usage', str(error), next=ERR.Step('device', 'list')) from None
     s0 = read_session()
     live = s0 if s0 and s0.get('state') not in ('ended', 'failed') and s0.get('prefix') and supervisor_alive(s0) else None
     home = Path(live['prefix']) / 'Users' / 'runner' if live else None
     if live and live.get('device') != DEVICE:
-        raise Fail('permission', 'The live session does not belong to the selected device.', next='Use frostline device list.')
+        raise Fail('permission', 'The live session does not belong to the selected device.', next=ERR.Step('device', 'list'))
     if home:
         try:
             trm.device_store(home)
         except (OSError, ValueError) as error:
-            raise Fail('permission', str(error), next='Restart the selected device.') from None
+            raise Fail('permission', str(error), next=ERR.start_again()) from None
 
     def in_device(path):
         # lab 5 r17: is the root filed in the live device's store under the subject the device looks up? (the file the
@@ -16597,7 +16646,7 @@ def cmd_trust(a):
         if a.cmd == 'device trust':
             cert = trm.der_from(Path(a.certificate).expanduser().read_bytes())
             info = trm.add(roots_dir, cert)
-            out = {'ok': True, 'added': info, 'next': 'frostline up APP (the next launch trusts it); then frostline status lists it under trusted_roots'}
+            out = {'ok': True, 'added': info, 'next': ERR.Step('app', 'list', hint='the next up of one of these apps trusts it; status then lists it under trusted_roots')}
             odd = trm.unmeasured_types(cert)
             if odd:   # lab 5 r17: never say a plain ok for a subject whose filing was not compared with the device
                 out['warning_subject'] = ('this root\'s subject uses %s, a string type whose handling by the device was never measured: '
@@ -16605,13 +16654,13 @@ def cmd_trust(a):
                                           'certificate). Reissue the root with UTF8String or PrintableString names if that happens' % ', '.join(odd))
             if live:
                 out['in_device'] = in_device(info['path'])
-                out['next'] = 'the device that is up keeps the store it started with: frostline down, then frostline up APP'
+                out['next'] = ERR.start_again(why='the device that is up keeps the store it started with')
             if not info['self_issued']:
                 out['warning'] = 'not self-issued: trusted as an anchor anyway (as simctl does)'
             return out
         if a.all == bool(a.certificate):
             raise Fail('usage', 'device untrust needs a certificate file or 8+ hex digits of its sha256, or --all',
-                       next='frostline status   (trusted_roots lists them)')
+                       next=ERR.Step('status', hint='trusted_roots lists them'))
         if a.all:
             removed = [trm.remove(roots_dir, r['sha256']) for r in trm.listing(roots_dir) if 'error' not in r]
             return {'ok': True, 'removed': removed}
@@ -16676,7 +16725,7 @@ def _core_io(a):
         return
     core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '')
     if not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
-        _refuse('flow', ('flow runs through the installed frostline command', 'frostline test flow FILE.yaml'))
+        _refuse('flow', ('flow runs through the installed frostline command', ERR.Step('test', 'flow', '--help')))
     try:
         work = Path(core_io)
         parent = (R / 'core-io').resolve(strict=True)
@@ -16687,7 +16736,7 @@ def _core_io(a):
                 or stat.S_IMODE(st.st_mode) != 0o700):
             raise ValueError('invalid private caller I/O directory')
     except (OSError, ValueError):
-        _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
+        _refuse(a.cmd, ('invalid private caller I/O directory', _THROUGH_THE_COMMAND))
     try:
         original, root = Path(a.file), Path(a.flow_root or '')
         if ('\x00' in a.file or not original.is_absolute() or '..' in original.parts
@@ -16713,13 +16762,16 @@ def _core_io(a):
             PRIVATE_PATHS[str(work / 'failure.png')] = a.failure_as
             a.failure_as = str(work / 'failure.png')
     except (OSError, ValueError):
-        _refuse(a.cmd, ('invalid flow input', 'retry through the frostline command'))
+        _refuse(a.cmd, ('invalid flow input', _THROUGH_THE_COMMAND))
 
 
 def _stop_flow_recorders():
     """a flow's recorders end with the command, whatever way it ends"""
     for recorder in list(_FLOW_RECORDERS):
         recorder.stop()
+
+
+_THROUGH_THE_COMMAND = ERR.Step(hint='type it again through the installed command')
 
 
 def _refuse(cmd, refused, **extra):
@@ -16792,7 +16844,7 @@ def main(*, headless_tree=None):
         emit({'ok': False, 'cmd': argv[0] if argv else '', 'error': 'usage', 'message': problem})
         sys.exit(EXIT['usage'])
     if removed := CU.removed_box_command(argv):
-        emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed})
+        emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed[0], 'next': removed[1]})
         sys.exit(EXIT['usage'])
     _ask_key(argv)
     spawning = argv[:2] == ['device', 'spawn']
@@ -16817,7 +16869,7 @@ def main(*, headless_tree=None):
     if argv[:1] == ['mcp']:
         # Ruling 34: the Go front serves MCP as the member; the service account never does.
         emit({'ok': False, 'cmd': 'mcp', 'error': 'usage', 'message': 'run frostline mcp from your own account',
-              'next': 'frostline mcp'})
+              'next': ERR.Step('mcp')})
         sys.exit(EXIT['usage'])
     if not argv:   # devx: a short overview, not a usage error
         if HUMAN:
@@ -16934,7 +16986,7 @@ def main(*, headless_tree=None):
         exp = Expect.from_args(a) if a.cmd in EXPECT_ACTIONS else None   # lab 5 r5: --expect-* (armed before the action)
         if exp and held:
             raise Fail('usage', '--expect reads the screen, and a frame-step take holds the device clock (the app cannot answer until '
-                       'it steps on): check the frames instead', next='frostline frame step 60 --out DIR')
+                       'it steps on): check the frames instead', next=ERR.Step('frame', 'step', 60, '--out', 'frostline-frames'))
         if exp:
             exp.arm()
         settle = None if held else Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
@@ -16978,11 +17030,12 @@ def main(*, headless_tree=None):
     except Fail as f:
         disarm()
         extra = dict(f.extra)
-        if not extra.get('next') and default_next(f.kind, gate_cmd or a.cmd):   # lab 4 L4-0197: every error says what to do next
-            extra['next'] = default_next(f.kind, gate_cmd or a.cmd)   # an internal step (_runtime) names the verb it serves
+        if not extra.get('next') and not extra.get('hint') and (step := default_next(f.kind, gate_cmd or a.cmd)):   # lab 4 L4-0197: every error says
+            extra.update(step.said(DEVICE))   # what to do next; an internal step (_runtime) names the verb it serves
         typed = ERR.typed_paths(sys.argv[1:])   # 4.38.8 smoke: the caller's own paths are never swapped out of their answer
         message, hidden = ERR.caller_readable(f.message, typed=typed)   # DJ trace audit: never point at a file the caller cannot open
-        for key in ('next', 'reason', 'failure_text'):
+        hidden += ERR.without_private_files(extra, typed)
+        for key in ('reason', 'failure_text'):
             if isinstance(extra.get(key), str):
                 extra[key], more = ERR.caller_readable(extra[key], typed=typed)
                 hidden += more
@@ -16996,7 +17049,7 @@ def main(*, headless_tree=None):
         sys.exit(EXIT['usage'])
     except KeyboardInterrupt:
         emit({'ok': False, 'error': 'cancelled', 'cmd': a.cmd, 'message': 'frostline %s was interrupted (Ctrl-C or a signal) before it finished: nothing after the interruption ran' % a.cmd,
-              'next': 'frostline status   (what is up now), then repeat the command'})
+              'next': ERR.Step('status', hint='what is up now; then repeat the command')})
         sys.exit(130)
     except PermissionError as e:   # tooling lane: the path, its owner and mode, and the fix (was a raw PermissionError(13, ...))
         msg, extra = ERR.permission(e, a.cmd, os.environ.get('FROSTLINE_SERVICE_USER') or ('frostline' if INSTALLED else None), R)
@@ -17009,7 +17062,7 @@ def main(*, headless_tree=None):
     except Exception as e:   # unexpected: still one JSON line, and a sentence an agent can act on
         if isinstance(e, OSError) and getattr(e, 'errno', None) in (28, 122, 30):   # a full disk, a quota, a read-only mount: the file, the operation, the room left
             msg, extra = ERR.oserror_where(e, 'running frostline %s' % a.cmd)   # (lab 4: "[Errno 28] No space left on device" alone)
-            emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next='frostline gc --dry-run   (what can go), then frostline doctor'))
+            emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next=ERR.Step('gc', '--dry-run', hint='what can go; doctor lists what Frostline keeps', ways=[ERR.Step('doctor')])))
             sys.exit(EXIT['disk'])
         msg, extra = ERR.unexpected(e, a.cmd)
         emit(dict(extra, ok=False, cmd=a.cmd, error='internal', message=msg))

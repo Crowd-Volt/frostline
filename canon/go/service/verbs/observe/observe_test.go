@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -342,7 +343,7 @@ func TestWaitForStopsForAnErrorAlertInsteadOfWaiting(t *testing.T) {
 	if !strings.Contains(got.str("message"), "an alert is on screen") || !strings.Contains(got.str("message"), "Something went wrong") {
 		t.Errorf("message %q", got.str("message"))
 	}
-	if !strings.Contains(got.str("next"), `frostline tap 'Don'"'"'t Allow' to answer it`) {
+	if got.str("next") != "frostline look" || !slices.Equal(got.list("or"), []string{`frostline tap 'Don'"'"'t Allow'`}) {
 		t.Errorf("next %q", got.str("next"))
 	}
 	if waited := o.clock.now.Sub(time.Unix(1000, 0)); waited > 5*time.Second {
@@ -566,7 +567,7 @@ func TestALabelThatIsNotFoundInAPartOfTheScreen(t *testing.T) {
 		t.Errorf("a label that is there: %s", got.stdout)
 	}
 	long := serve(t, screen(&observe.TreeCut{Limits: true}), "wait-for", `{"label":"Done","timeout":0}`)
-	if !strings.Contains(long.str("message"), "but part of the app was not read: the screen has more than one read keeps") || !strings.Contains(long.str("next"), "--out PATH") {
+	if !strings.Contains(long.str("message"), "but part of the app was not read: the screen has more than one read keeps") || long.str("next") != "frostline look --out frostline-screen.png" {
 		t.Errorf("a screen over the limits: %s", long.stdout)
 	}
 }
@@ -587,14 +588,14 @@ func TestGoneNeedsTheWholeScreen(t *testing.T) {
 		verb, args, message, next string
 		screen                    ports.Screen
 	}{
-		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone 'Load "x"' --timeout 40   (the slow part is read again in 30 s`, part},
-		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait Loading --gone --timeout 40   (the slow part`, part},
-		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "gone 'Loading' (not proven: " + big + ")", "take a look --out PATH", long},
-		{"wait-for", `{"label":"Loading","gone":true,"contains":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + big, "take a look --out PATH", long},
+		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone 'Load "x"' --timeout 40`, part},
+		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait Loading --gone --timeout 40`, part},
+		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "gone 'Loading' (not proven: " + big + ")", "frostline look --out frostline-screen.png", long},
+		{"wait-for", `{"label":"Loading","gone":true,"contains":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + big, "frostline look --out frostline-screen.png", long},
 	} {
 		got := serve(t, reads(tc.screen), tc.verb, tc.args)
 		if got.flag("ok") || !got.flag("truncated") || !strings.Contains(got.str("message"), tc.message) || strings.Contains(got.str("message"), "still on screen") ||
-			!strings.HasPrefix(got.str("next"), tc.next) || !strings.Contains(got.str("next"), "--allow-unread") {
+			!strings.HasPrefix(got.str("next"), tc.next) || !strings.Contains(strings.Join(got.list("or"), " "), "--allow-unread") {
 			t.Errorf("%s %s: %s", tc.verb, tc.args, got.stdout)
 		}
 		accepted := serve(t, reads(tc.screen), tc.verb, strings.TrimSuffix(tc.args, "}")+`,"allow_unread":true}`)
@@ -608,7 +609,7 @@ func TestGoneNeedsTheWholeScreen(t *testing.T) {
 	// The observer's own word on when it reads the part again is the one that counts.
 	soon := part
 	soon.Cut = &observe.TreeCut{Slow: true, RetryS: 2}
-	if got := serve(t, reads(soon), "expect", `{"gone":["Loading"],"timeout":1}`); !strings.Contains(got.str("next"), "--timeout 12   (the slow part is read again in 2 s at the earliest)") {
+	if got := serve(t, reads(soon), "expect", `{"gone":["Loading"],"timeout":1}`); !strings.HasSuffix(got.str("next"), " --timeout 12") || !strings.Contains(got.str("hint"), "the slow part is read again in 2 s at the earliest") {
 		t.Errorf("read again soon: %s", got.stdout)
 	}
 	// --allow-unread does not hide a label that is there.

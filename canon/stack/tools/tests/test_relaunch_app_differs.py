@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import frostline_devices as DEV
+import frostline_errors as ERR
 from _scratch import scratch_dir
 from frostline_appstage import filed_tree
 
@@ -34,7 +35,10 @@ def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
         "_same_up_on_device",
     }
     body: list[ast.stmt] = [
-        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names
+        n
+        for n in tree.body
+        if (isinstance(n, ast.FunctionDef) and n.name in names)
+        or (isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "NEXT_BY_KIND")
     ]
 
     def read_app_plist(root: str | Path) -> dict[str, Any] | None:
@@ -59,6 +63,7 @@ def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
         "json": json,
         "Path": Path,
         "Fail": Fail,
+        "ERR": ERR,
         "contextlib": __import__("contextlib"),
         "H": SimpleNamespace(read_app_plist=read_app_plist, FILED_BUILD=""),
         "_device_host": lambda s: True,
@@ -113,9 +118,11 @@ class RelaunchAppDiffers(unittest.TestCase):
         self.assertEqual(
             caught.exception.extra.get("session_bundle_id"), "com.example.first"
         )
+        said = ERR.settled(caught.exception.extra)
         self.assertEqual(
-            caught.exception.extra.get("next"), f"frostline down; frostline up {other}"
-        )
+            (said["next"], said.get("or")), ("frostline status", None)
+        )  # the core may have handed the build over by a path of its own: no step names it
+        self.assertNotIn(other, said["hint"])
         self.assertEqual(self.calls, [])  # nothing staged, nothing shown to the device
 
     def test_a_build_for_iphone_only_is_refused_on_an_ipad_before_it_is_staged(
@@ -132,9 +139,10 @@ class RelaunchAppDiffers(unittest.TestCase):
         with self.assertRaises(Fail) as caught:
             self.relaunch(build)
         self.assertEqual(caught.exception.kind, "unsupported")
-        self.assertEqual(
-            caught.exception.extra.get("next"),
-            f"frostline down; frostline up {build} --device-type iphone-17",
+        said = ERR.settled(caught.exception.extra)
+        self.assertEqual(said["next"], "frostline status")
+        self.assertTrue(
+            said["hint"].endswith("start the app again with --device-type iphone-17")
         )
         self.assertEqual(self.calls, [])  # nothing staged, nothing shown to the device
         self.session["device_type"] = {"id": "iphone-17"}
@@ -167,18 +175,24 @@ class RelaunchAppDiffers(unittest.TestCase):
         self.relaunch(str(filed))
         self.assertEqual(self.calls[0], ("stage", str(filed)))
 
-    def test_the_next_step_quotes_a_path_with_a_space_and_a_semicolon(self) -> None:
+    def test_no_step_names_the_path_and_the_message_quotes_it(self) -> None:
         other = self.build("Second; touch pwned", "com.example.second")
         with self.assertRaises(Fail) as caught:
             self.relaunch(other)
-        nxt = str(caught.exception.extra.get("next"))
-        first, _, second = nxt.partition("; frostline up ")
-        self.assertEqual(first, "frostline down")
-        self.assertEqual(
-            shlex.split("frostline up " + second), ["frostline", "up", other]
-        )  # one word: the path, run as nothing else
+        said = ERR.settled(caught.exception.extra)
+        self.assertNotIn("pwned", " ".join(ERR.commands_of(said)) + said["hint"])
         self.assertIn(shlex.quote(other), str(caught.exception))
         self.assertEqual(self.calls, [])
+
+    def test_a_session_without_the_device_host_names_no_path_either(self) -> None:
+        self.ns["_device_host"] = lambda s: False
+        app = self.build("First", "com.example.first")
+        with self.assertRaises(Fail) as caught:
+            self.relaunch(app)
+        said = ERR.settled(caught.exception.extra)
+        self.assertEqual((said["next"], said.get("or")), ("frostline status", None))
+        self.assertIn("with --dev", said["hint"])
+        self.assertNotIn(app, str(said))
 
     def test_a_session_that_recorded_no_app_id_refuses_any_build(self) -> None:
         for app in ({}, {"display": "First"}, {"bundle_id": ""}):

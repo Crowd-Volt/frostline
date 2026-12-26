@@ -72,8 +72,8 @@ class PlatformForms(unittest.TestCase):
         _, why, nxt = setup.explain('derive failed: derive: this install keeps its launch inputs in the shared store, which only '
                                     'the installer writes: sudo bash /k/install/install.sh --yes --xctest-platform /x/Developer\n', '/c')
         self.assertIn('only the installer writes', why)
-        self.assertTrue(nxt.startswith('sudo bash /opt/frostline/install/install.sh --yes'), nxt)
-        self.assertIn('--xctest-platform', nxt)
+        self.assertEqual(nxt['next'], 'sudo bash /opt/frostline/install/install.sh --yes')
+        self.assertIn('--xctest-platform', nxt['hint'])
 
     def test_no_hint_names_the_derive_command_an_installed_box_refuses(self) -> None:
         for name in ('frostline_setup.py', 'frostline_exec.py', 'frostline_test.py', 'frostline_cliux.py'):

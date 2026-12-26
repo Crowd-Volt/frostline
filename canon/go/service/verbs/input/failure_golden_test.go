@@ -1,15 +1,19 @@
 package inputverbs
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"frostline/domain/locator"
+	"frostline/domain/logs"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	domaintap "frostline/domain/tap"
 	"frostline/service"
 	"frostline/service/servicetest"
+	tapservice "frostline/service/tap"
 )
 
 // TestEveryInputRefusalAnswersAsItAlwaysDid pins what each refusal of the input verbs prints and returns: the tap's failures, a
@@ -25,8 +29,8 @@ func TestEveryInputRefusalAnswersAsItAlwaysDid(t *testing.T) {
 			return writeTapFailure(c, start, err)
 		})
 	}
-	tap("refusal/next", refusal("frostline tap --help", "tap takes %s", "X Y or REF"))
-	tap("refusal/default-next", refusal("", "swipe wants four numbers"))
+	tap("refusal/next", refusal(nextstep.Help("tap"), "tap takes %s", "X Y or REF"))
+	tap("refusal/default-next", refusal(nextstep.Step{}, "swipe wants four numbers"))
 	tap("refusal/restart", restartFirst("d2"))
 	tap("refusal/restart-solo", restartFirst(""))
 	tap("refusal/screen", onScreen(model.Geometry{Width: 402, Height: 874}, [2]float64{900, 20}, [2]float64{10, 10}))
@@ -37,6 +41,8 @@ func TestEveryInputRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	tap("aim", errTapAim)
 	tap("no-session", &TapNoSession{})
 	tap("no-session-device", &TapNoSession{Device: "d2"})
+	said, fields := logs.NoSession([]byte(`{"id":"s1","state":"ended","reason":"down","run":"r1","app":{"display":"My App"}}`), "ended", false, "d2")
+	tap("no-session-ended", &TapNoSession{Device: "d2", Message: said, Fields: fields})
 	tap("other", errString("boom"))
 	tap("usage-typed", model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "bad input"))
 	tap("device-typed", model.Fail(model.CodeDeviceFailure, model.StagePlan, model.EffectUnknown, "the device failed"))
@@ -47,15 +53,24 @@ func TestEveryInputRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	g.Both("back/not-navigated", func(c *service.Request) service.Reply {
 		c.Verb, c.RequestID = "back", "r1"
 		return (&backFailure{kind: "not-navigated", class: service.ClassNotNavigated, message: "back did not leave this screen", sent: true, known: true,
-			next: "frostline look"}).outcome(c, start)
+			next: nextstep.Frostline("look")}).outcome(c, start)
 	})
 	g.Both("back/device-failed", func(c *service.Request) service.Reply {
 		c.Verb, c.RequestID = "back", "r1"
 		return (&backFailure{kind: "device-failed", class: service.ClassDeviceFailed, message: "the screen could not be read: boom"}).outcome(c, start)
 	})
+	g.Both("tap/not-found", func(c *service.Request) service.Reply {
+		// a person at a terminal reads words, as after every other command; a pipe and --json get the object
+		c.Verb, c.RequestID, c.Device = "tap", "r1", "d2"
+		return notTyped("not-found", service.ClassNotFound, notThere("Don't Allow", false), "no visible node labelled %s", "'Don't Allow'").outcome(c, start)
+	})
+	g.Both("tap/gone", func(c *service.Request) service.Reply {
+		c.Verb, c.RequestID, c.Device = "tap", "r1", "d2"
+		return tapGone(c, start, &tapservice.AppExit{PID: 7, Record: json.RawMessage(`{"pid":7,"exit_status":3}`)})
+	})
 	g.Both("type/usage", func(c *service.Request) service.Reply {
 		c.Verb, c.RequestID = "type", "r1"
-		return (&typeFailure{kind: "usage", class: service.ClassUsage, next: "frostline type --help", message: "type takes TEXT"}).outcome(c, start)
+		return (&typeFailure{kind: "usage", class: service.ClassUsage, next: nextstep.Help("type"), message: "type takes TEXT"}).outcome(c, start)
 	})
 	g.Both("type/verify", func(c *service.Request) service.Reply {
 		c.Verb, c.RequestID = "type", "r1"
@@ -93,10 +108,10 @@ func TestPixelsOfAnIPadsPictureAreDividedByItsOwnTwo(t *testing.T) {
 		}
 		width, height := screen.Bounds(model.SpaceInterface)
 		var reply tapLegacyError
-		setOutsideScreenReply(&reply, &domaintap.OutsideScreen{Point: model.Point{X: from[0], Y: from[1]}, Width: int64(width), Height: int64(height)})
+		setOutsideScreenReply(&reply, &domaintap.OutsideScreen{Point: model.Point{X: from[0], Y: from[1]}, Width: int64(width), Height: int64(height)}, "d1")
 		first := strings.Join(strings.Fields(want)[:2], " ")
-		if reply.Next != "frostline tap "+first+"   (pixels / 2; look gives points)" {
-			t.Errorf("tap, on its side %t: %s", side, reply.Next)
+		if reply.Next != "frostline --device d1 tap "+first || reply.Hint != "the pixels divided by 2; look gives points" {
+			t.Errorf("tap, on its side %t: %+v", side, reply.Said)
 		}
 	}
 }

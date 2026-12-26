@@ -8,6 +8,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	domaintap "frostline/domain/tap"
 	"frostline/schema"
@@ -61,7 +62,7 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 	options := common{hard: args.Deadline, settle: set(args.Settle), strict: set(args.Strict),
 		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}
 	if args.Count != nil && *args.Count != 1 {
-		return Reply{}, refusal("", "a long press is one press: --count does not go with --hold-ms over %d", domaintap.ControlMaxHoldMS)
+		return Reply{}, refusal(nextstep.Step{}, "a long press is one press: --count does not go with --hold-ms over %d", domaintap.ControlMaxHoldMS)
 	}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
@@ -119,14 +120,14 @@ func (o *opened) aimPress(ctx context.Context, args *schema.TapArgs, aim *pressA
 	switch {
 	case byText && (args.X != nil || args.Y != nil), byRef && args.Y != nil,
 		!byText && !byRef && (args.X == nil || args.X.Number == nil || args.Y == nil):
-		return refusal("frostline tap --help", "tap takes X Y or REF")
+		return refusal(nextstep.Help("tap"), "tap takes X Y or REF")
 	case !byText && !byRef:
 		aim.x, aim.y = *args.X.Number, *args.Y
 		return nil
 	}
 	resolve := o.device.Call.Resolve
 	if resolve == nil {
-		return refusal("", "tap takes X Y or REF")
+		return refusal(nextstep.Step{}, "tap takes X Y or REF")
 	}
 	point, err := resolve(ctx, args)
 	var missing *TapFallbackError
@@ -135,7 +136,7 @@ func (o *opened) aimPress(ctx context.Context, args *schema.TapArgs, aim *pressA
 		if args.Text != nil {
 			text = *args.Text
 		}
-		return notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), or wait LABEL --timeout 10",
+		return notTyped("not-found", service.ClassNotFound, nextstep.OfKind("not-found", ""),
 			"no visible text %s", observe.PyRepr(text)).searched(missing.Cut, text)
 	}
 	if err != nil {

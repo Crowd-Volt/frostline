@@ -189,8 +189,8 @@ func TestWaitStableTimeoutNamesAShimmeringFeed(t *testing.T) {
 	if got.number("longest_pause_ms") > 100 || got.number("still_for_ms") > 100 {
 		t.Errorf("it never paused: %s", got.stdout)
 	}
-	if !strings.Contains(got.str("message"), "changing: screen ") || strings.Contains(got.str("next"), "--ignore") ||
-		!strings.Contains(got.str("next"), "wait LABEL") {
+	if !strings.Contains(got.str("message"), "changing: screen ") || strings.Contains(got.stdout, "--ignore") ||
+		!strings.Contains(got.str("hint"), "wait for a label") {
 		t.Errorf("message %q, next %q", got.str("message"), got.str("next"))
 	}
 }
@@ -202,7 +202,7 @@ func TestWaitStableTimeoutOffersToLeaveOutWhatKeepsMoving(t *testing.T) {
 		return []painted{{[4]int{0, 164, 190, 130}, uint32(i)}, {[4]int{220, 560, 180, 140}, uint32(i)}} //nolint:gosec // small index
 	}
 	got := serve(t, waiting(300, players), "wait-stable", `{"ms":1000,"timeout":4,"whole":true}`)
-	if got.str("error") != "timeout" || len(got.places(t)) != 2 || strings.Count(got.str("next"), "--ignore ") != 2 {
+	if got.str("error") != "timeout" || len(got.places(t)) != 2 || strings.Count(strings.Join(got.list("or"), " "), "--ignore ") != 2 {
 		t.Fatalf("answer %s", got.stdout)
 	}
 }
@@ -212,7 +212,7 @@ func TestWaitStableRefusesAWaitThatCanNeverSucceed(t *testing.T) {
 	o := waiting(10, func(int) []painted { return nil })
 	got := serve(t, o, "wait-stable", `{"ms":9000,"timeout":4}`)
 	if got.str("error") != "usage" || got.code != 2 || !strings.Contains(got.str("message"), "can never succeed") ||
-		!strings.Contains(got.str("next"), "--or-after 4") {
+		!strings.Contains(strings.Join(got.list("or"), " "), "--or-after 4") {
 		t.Fatalf("answer %s (exit %d)", got.stdout, got.code)
 	}
 	if o.frame != 0 {

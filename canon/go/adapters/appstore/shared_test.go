@@ -24,7 +24,7 @@ func TestOnlyATeamBoxRefusesSharedApps(t *testing.T) {
 	}
 	write(t, s.TeamFile, `{}`)
 	refusal := s.SharedRefusal()
-	if refusal == nil || !strings.Contains(refusal.Next, "each member adds the app themselves") {
+	if refusal == nil || !strings.Contains(refusal.Why, "Each member adds the app themselves") {
 		t.Fatalf("a team box answered %+v", refusal)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -55,9 +56,11 @@ type Budget struct {
 func stageRoomRefusal(err error) *ports.AppError {
 	var full *ports.RoomError
 	if errors.As(err, &full) {
-		return &ports.AppError{Class: "stage", What: "could not stage app: no room: " + full.What, Why: full.Why, Next: full.Next}
+		refused := refusedApp("stage", "could not stage app: no room: "+full.What, full.Step)
+		refused.Why = full.Why
+		return refused
 	}
-	return &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"}
+	return refusedApp("stage", "could not stage app: invalid app input archive", throughCommand())
 }
 
 // Add serves `frostline app add` (frostline_commands.lifecycle.add): the caller's app, checked and copied into the registry. It
@@ -69,8 +72,6 @@ type Add struct {
 	Budget Budget
 	Reads
 }
-
-const addNext = "frostline app add --help"
 
 // Handle answers one add call.
 func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
@@ -94,7 +95,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	if keep != "" {
 		if problem := lifecycle.AppNameError(keep); problem != "" {
-			return h.refuse(c, started, &ports.AppError{Class: "usage", What: problem, Next: addNext})
+			return h.refuse(c, started, refusedApp("usage", problem, nextstep.Help("app add")))
 		}
 	}
 	requested, _, _ := strings.Cut(keep, "/")
@@ -103,12 +104,12 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		namespace = requested
 	}
 	if strings.Contains(namespace, ".") {
-		return h.refuse(c, started, &ports.AppError{Class: "permission", What: "app registry namespace account names cannot contain dots",
-			Next: "ask a box administrator for an account without dots"})
+		return h.refuse(c, started, refusedApp("permission", "app registry namespace account names cannot contain dots",
+			nextstep.Words("ask a box administrator for an account without dots")))
 	}
 	keepCopies, keepProblem := keepArg(args.Keep)
 	if keepProblem != "" {
-		return h.refuse(c, started, &ports.AppError{Class: "usage", What: keepProblem, Next: "frostline app add PATH --keep 2   (or --keep all)"})
+		return h.refuse(c, started, refusedApp("usage", keepProblem, nextstep.Help("app add").Hint("for example --keep 2, or --keep all")))
 	}
 	sig := ""
 	if !force && args.SourceSig != nil {
@@ -139,7 +140,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	defer func() { _ = staged.Close() }()
 	prog.at(stepFile)
-	plan := &ports.AppPlan{Alias: args.Name, Shared: shared, Sig: sig, ResourcesOnly: isSet(args.ResourcesOnly)}
+	plan := &ports.AppPlan{Alias: args.Name, Shared: shared, Sig: sig, ResourcesOnly: isSet(args.ResourcesOnly), Source: src, Start: startsUp}
 	added, err := h.Store.Install(staged, plan)
 	if err != nil {
 		return h.cliFail(c, started, err)
@@ -235,8 +236,8 @@ func (k *hold) take(ask func() error) error {
 			continue
 		}
 		said := *full
-		if !full.Admin && k.c.Origin != wire.OriginServe && out.Why != "" && out.Next != "" {
-			said.Why, said.Next = out.Why, out.Next
+		if way := (nextstep.Said{Next: out.Next, Hint: out.Hint}).Step(); !full.Admin && k.c.Origin != wire.OriginServe && out.Why != "" && !way.IsZero() {
+			said.Why, said.Step = out.Why, way
 		}
 		if k.cleared != "" {
 			said.Why = strings.TrimSpace("Cleared already: " + k.cleared + ". " + said.Why)
@@ -408,8 +409,8 @@ func addLines(m status.Marks, o map[string]any) []string {
 		if len(msg) > 160 {
 			msg = msg[:160]
 		}
-		lines = append(lines, m.Warn+" The warm-up launch did not reach a first screen: "+msg,
-			"  Next:  frostline up "+quoted+"   (then frostline autopsy)")
+		lines = append(lines, m.Warn+" The warm-up launch did not reach a first screen: "+msg)
+		lines = append(lines, nextstep.Frostline("up", name).Hint("when it draws nothing either, autopsy says why").Said("").Lines()...)
 	}
 	lines = append(lines, copiesLines(o)...)
 	lines = append(lines, jsLoopLines(o)...)
@@ -428,9 +429,9 @@ func bakedJS(res map[string]any, path string) {
 		return
 	}
 	name, _ := res["name"].(string)
-	dev := quoteName(name + "-dev")
+	dev := name + "-dev"
 	res["js_loop"] = map[string]any{"baked_js": true, "bundle": bundle, "dev_build": "a Debug simulator build or an expo-dev-client build",
-		"add": "frostline app add DEV_BUILD.app --name " + dev, "next": "frostline rn up " + dev}
+		"add": "frostline app add DEV_BUILD.app --name " + quoteName(dev), "next": nextstep.Frostline("rn", "up", dev)}
 }
 
 // quoteName is an app name as a command line takes it: quoted as shlex.quote does.

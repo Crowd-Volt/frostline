@@ -13,6 +13,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
 	"frostline/schema"
@@ -199,7 +200,7 @@ func (h *Devices) statusFields(c *service.Request, all []*stored, res map[string
 	if live > 0 {
 		res["status"] = "running"
 		if res["next"] == nil {
-			res["next"] = "frostline down --all --wait   (stops your devices and checks nothing is left)"
+			res["next"] = stopByName()
 		}
 		return
 	}
@@ -314,23 +315,9 @@ func memoryKill(s *stored, row map[string]any, now time.Time) map[string]any {
 	if a, ok := s.doc["app"].(map[string]any); ok {
 		app = strings.TrimSuffix(str(a, "app_name"), ".app") // the added app's name (its .app folder's or --name's)
 	}
-	up := "frostline "
-	if device != "" {
-		up += "--device " + lifecycle.ShellQuote(device) + " "
-	}
-	if pasteable(app) {
-		up += "up " + lifecycle.ShellQuote(app)
-	} else {
-		up += "up APP   (frostline app list shows your apps)"
-	}
-	return map[string]any{"device": nilIfEmpty(device), "app": nilIfEmpty(app), "session": row["session"], "ended": positive(ended),
-		"next": "frostline limits   (your memory), then " + up}
-}
-
-// pasteable says a name may go into a line to paste, quoted: not empty, no control character (a newline would end the line on a
-// terminal, an escape would move it), and no leading hyphen (a command would read it as an option).
-func pasteable(name string) bool {
-	return name != "" && !strings.HasPrefix(name, "-") && !strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f })
+	kill := map[string]any{"device": nilIfEmpty(device), "app": nilIfEmpty(app), "session": row["session"], "ended": positive(ended)}
+	sayNext(kill, service.AfterMemoryKill(app).Said(device)) // the row's own phone, not the call's
+	return kill
 }
 
 func positive(v float64) any {
@@ -484,7 +471,7 @@ func deviceLines(res map[string]any) []string {
 	devs, _ := res["devices"].([]map[string]any)
 	lines := make([]string, 0, len(devs)+3)
 	if n, _ := res["private"].(int); len(devs) == 0 && n == 0 {
-		lines = append(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)")
+		lines = append(append(lines, "No devices running."), nextstep.Frostline("app", "list").Hint("up starts one of these names").Said("").Lines()...)
 	}
 	rows := [][]string{{"DEVICE", "STATE", "APP", "SCREEN"}}
 	for _, d := range devs {
@@ -533,7 +520,10 @@ func deviceLines(res map[string]any) []string {
 		if ended, ok := k["ended"].(float64); ok {
 			when = " on " + time.Unix(int64(ended), 0).UTC().Format("2006-01-02 15:04") + " UTC"
 		}
-		lines = append(lines, fmt.Sprintf("  Out of memory: %s was ended by the kernel%s, at its memory ceiling. Next: %s", name, when, k["next"]))
+		lines = append(lines, fmt.Sprintf("  Out of memory: %s was ended by the kernel%s, at its memory ceiling.", name, when))
+		for _, line := range saidNext(k).Lines() {
+			lines = append(lines, "  "+line)
+		}
 	}
 	bg, _ := res["background"].([]map[string]any)
 	for _, b := range bg {

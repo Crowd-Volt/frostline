@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -47,6 +48,11 @@ func TestAReadCutOffByItsDeadlineIsClassifiedAsTimedOut(t *testing.T) {
 	}
 	// A peer that goes away is not a timeout.
 	var read *ports.ReadError
+	for left, kind := range map[bool]ports.ReadKind{false: ports.ReadRelaunching, true: ports.ReadRelaunchLeft} { // one ends by itself, one never does
+		if !errors.As(ClassifyRead(fmt.Errorf("open: %w", &RelaunchError{Abandoned: left})), &read) || read.Kind != kind {
+			t.Errorf("a relaunch, abandoned %v: %+v", left, read)
+		}
+	}
 	if !errors.As(ClassifyRead(io.ErrUnexpectedEOF), &read) || read.Kind != ports.ReadFailed {
 		t.Fatalf("a dropped connection is %+v", read)
 	}

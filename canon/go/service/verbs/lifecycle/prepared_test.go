@@ -956,7 +956,7 @@ func TestADownNamesThePreparedDeviceItLeftUp(t *testing.T) {
 			if took > preparedRetireWait/3 {
 				t.Fatalf("it waited %s with --timeout 0.2", took)
 			}
-			human := strings.Join(downLines(status.UnicodeMarks, map[string]any{"already": true, "prepared_left": answer.Left}), "\n")
+			human := strings.Join(downLines(status.UnicodeMarks, map[string]any{"already": true, "prepared_left": answer.Left}, "dev"), "\n")
 			if !strings.Contains(human, "Still up: dev-p1") || !strings.Contains(human, "frostline --device dev-p1 down") {
 				t.Fatalf("human answer %q", human)
 			}

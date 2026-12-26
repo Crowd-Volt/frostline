@@ -384,7 +384,7 @@ class Installer(unittest.TestCase):
             "bad disk This update needs about 15.0 GB free and there are 13.0. Nothing was changed.",
             said,
         )
-        self.assertIn("next: frostline gc --free-to 15,", said)
+        self.assertIn("next: frostline gc --free-to 15   (it lists", said)
         self.assertIn(
             "can: Can go: 3.3 GB old shared caches, 1.1 GB 3 records of ended sessions.\n",
             said,
@@ -816,7 +816,7 @@ class CacheRoom(unittest.TestCase):
         assert said is not None
         self.assertTrue(said.startswith(BB.NO_ROOM))
         self.assertIn("its build takes 5.6 GB, 14.3 GB are free", said)
-        self.assertIn("frostline gc --free-to 16 ", BB.make_room(10))
+        self.assertEqual(BB.make_room(10).said()["next"], "frostline gc --free-to 16")
         runtime = TOOLS.parents[2] / "runtime/ui-runtime-inputs/dyld_store_carry.py"
         self.assertIn(f"NO_ROOM = '{BB.NO_ROOM}'", runtime.read_text())
 
@@ -846,7 +846,7 @@ class WayOut(unittest.TestCase):
 
     def say(
         self, unused: float, before: float, records: float, free: float = 9
-    ) -> tuple[str, str]:
+    ) -> tuple[str, Any]:
         def ask(_dry: bool, active_only: bool = False) -> dict[str, object]:
             return {"ok": True, "count": 1, "gb": before if active_only else unused}
 
@@ -863,7 +863,10 @@ class WayOut(unittest.TestCase):
             why,
             "Can go: 5.0 GB 1 run and launch records of ended sessions, 3.3 GB the shared cache of the kit before this one.",
         )
-        self.assertTrue(way.startswith("frostline gc --free-to 12 "), way)
+        self.assertEqual(way.said()["next"], "frostline gc --free-to 12")
+        self.assertIn(
+            "its last line is the command that deletes it", way.said()["hint"]
+        )
 
     def test_the_kit_befores_cache_is_named_only_when_the_unused_ones_do_not_do(
         self,
@@ -872,7 +875,10 @@ class WayOut(unittest.TestCase):
 
     def test_it_says_when_that_is_not_enough_or_nothing(self) -> None:
         self.assertIn("8.0 GB less than a launch wants", self.say(1, 1, 0, free=3)[0])
-        self.assertEqual(self.say(0, 0, 0)[1], "free 3.0 GB, then retry")
+        self.assertEqual(
+            self.say(0, 0, 0)[1].said(),
+            {"hint": "free 3.0 GB, then type the same line again"},
+        )
 
 
 class UpdaterWords(unittest.TestCase):
@@ -961,7 +967,7 @@ class UpdaterWords(unittest.TestCase):
             "  ✓ memory    16 GiB",
             "  ✗ disk      This update needs about 15 GB free and there are 13. Nothing was changed.",
             "",
-            "    Next: frostline gc --yes --free-to 15",
+            "    Next: frostline gc --dry-run --free-to 15",
             "      x a package manager's line",
             "x another",
             "      Next: its advice",
@@ -970,7 +976,7 @@ class UpdaterWords(unittest.TestCase):
             U.installer_said(heard),
             (
                 "disk This update needs about 15 GB free and there are 13. Nothing was changed.",
-                "frostline gc --yes --free-to 15",
+                "frostline gc --dry-run --free-to 15",
             ),
         )
         self.assertEqual(U.installer_said(["all good"]), ("", ""))

@@ -7,14 +7,16 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/room"
 )
 
-// AppError is a refusal of the app the caller gave. Class "usage" is the caller's to fix (What, Why and Next in the CLI's
-// words), "permission" is the registry's ownership rule, "stage" is an input the service could not take in, "busy" is an app
-// a live session runs.
+// AppError is a refusal of the app the caller gave. Class "usage" is the caller's to fix (What and Why in the CLI's words,
+// Step the way on), "permission" is the registry's ownership rule, "stage" is an input the service could not take in, "busy"
+// is an app a live session runs.
 type AppError struct {
-	Class, What, Why, Next string
+	Class, What, Why string
+	Step             nextstep.Step
 }
 
 func (e *AppError) Error() string { return e.What }
@@ -25,6 +27,10 @@ var ErrNoRoom = room.ErrNoRoom
 
 // RoomError is the archive budget's refusal, which is an ErrNoRoom: what is using the room and the command that frees it.
 type RoomError = room.Refusal
+
+// Starting is the next step that starts an app on the iOS it needs: app is its name or path, flag is `--runtime VERSION`, or nothing for the
+// default iOS.
+type Starting func(app string, flag ...string) nextstep.Step
 
 // AppStage says what the caller sent: a tar of the app folder (Tree, named Root by the caller) or one archive file (.zip,
 // .tar, .tar.gz, .tgz). Shown is the name the caller gave it, for messages.
@@ -47,6 +53,8 @@ type AppStage struct {
 type AppPlan struct {
 	// Alias is --name as the caller gave it, nil for the bundle's own name.
 	Alias *string
+	// Start starts the app on the device of the launch.
+	Start Starting
 	// Owner is the caller's account on a team box, "" otherwise: a new app is filed under it.
 	Owner string
 	// AddedBy is recorded beside a shared app.
@@ -57,10 +65,8 @@ type AppPlan struct {
 	Via string
 	// Runtime is the setup key of the iOS runtime the launch asked for (up --runtime), "" for the default one: the app must run there.
 	Runtime string
-	// Source is the path a launch was given, for the command a refusal advises; "" where the caller's path is not known.
-	Source string
-	// Start is the command that starts the app on the device of the launch, without the app; "" for a plain `frostline up `.
-	Start         string
+	// Source is the path the caller gave, for the command a refusal advises.
+	Source        string
 	Shared        bool
 	ResourcesOnly bool
 }
@@ -137,9 +143,9 @@ type AppInstaller interface {
 	Kept(rel, sig string) *lifecycle.AppInfo
 	// SameBuild is the app filed as rel when its files are the staged ones (times aside), else nil.
 	SameBuild(rel string, st StagedApp) *AppAdded
-	// CheckRuns is why the app filed as rel cannot run on the runtime with that setup key ("" the default one), else nil. start is the
-	// command that starts it ("" is `frostline up` of its name), to which the refusal adds the runtime it needs.
-	CheckRuns(rel, runtime, start string) *AppError
+	// CheckRuns is why the app filed as rel cannot run on the runtime with that setup key ("" the default one), else nil. start is what the
+	// refusal advises when the iOS the app needs is set up here.
+	CheckRuns(rel, runtime string, start Starting) *AppError
 	// MarkAdded drops the upload mark of the app filed as rel.
 	MarkAdded(rel string)
 	// Stage copies the caller's input once into a private folder, unpacks it and finds the app.
@@ -164,7 +170,7 @@ type AppCopies interface {
 	HoldCopy(ctx context.Context, dir, receipt string) (release func(), ok bool)
 	// CopyRuns is why the copy in dir of the app that was filed at a path cannot run on the runtime with that setup key ("" the default
 	// one), else nil. start is the command that starts it, to which the refusal adds the runtime it needs.
-	CopyRuns(dir, filed, runtime, start string) *AppError
+	CopyRuns(dir, filed, runtime string, start Starting) *AppError
 	// HoldFiled is the app filed at a path of the registry now, kept until its Release; nil when there is none.
 	HoldFiled(path string) *AppAdded
 	// Signature is what a build that HoldFiled answered is by its files alone, as `app.signature` of a launch names its own; "" when it

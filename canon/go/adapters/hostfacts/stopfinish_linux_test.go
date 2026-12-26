@@ -273,7 +273,8 @@ func (tdRecords) Starting(context.Context) (bool, error)       { return false, n
 
 // The teardown answers what Python's answered on the same host: its processes found and left, its mounts, its receipt check, its
 // verdict and what it ran (systemctl in the same order, the mount helper on the same target). Python's answers are recorded in
-// testdata/stop_teardown_golden.jsonl (the lab route's teardown, lab_down.py, on these fixtures, before L3c deleted it).
+// testdata/stop_teardown_golden.jsonl (the lab route's teardown, lab_down.py, on these fixtures, before L3c deleted it). Its next step is written
+// there as an answer has it now: a command, the words beside it, and the other command.
 func TestTheTeardownAnswersWhatPythonAnswered(t *testing.T) {
 	golden := tdGolden(t)
 	cases := map[string]struct {

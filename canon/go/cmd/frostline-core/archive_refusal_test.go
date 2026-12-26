@@ -60,8 +60,8 @@ func TestSavedAppDataCountsOnlyAgainstThePushThatWritesIt(t *testing.T) {
 	if strings.Contains(full.What, "com.example.other") {
 		t.Errorf("another account's data is named: %q", full.What)
 	}
-	if !strings.HasPrefix(full.Next, "frostline state clear com.example.big --device t3 ") || !strings.Contains(full.Next, "frostline state list") {
-		t.Errorf("next %q", full.Next)
+	if full.Step.Said("").Next != "frostline state list" { // what erases saved data is no next step: the list says what each device keeps
+		t.Errorf("next %q", full.Step.Said("").Next)
 	}
 }
 
@@ -78,8 +78,8 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 	_, err := budget().reservePush(t.Context(), state, "alice", 1000, 3*4096, 1, false)
 	full := roomOf(t, err)
 	if !strings.Contains(full.What, "your account would hold more than its") || !strings.Contains(full.What, "saved app data") ||
-		!strings.Contains(full.What, "this call") || !strings.HasPrefix(full.Next, "frostline state clear com.example.mid   (") {
-		t.Errorf("what %q next %q", full.What, full.Next)
+		!strings.Contains(full.What, "this call") || full.Step.Said("").Next != "frostline state list" {
+		t.Errorf("what %q next %q", full.What, full.Step.Said("").Next)
 	}
 
 	apps := t.TempDir()
@@ -89,14 +89,14 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 	must(t, os.Truncate(filepath.Join(dir, "large"), testUIDBytes-4096*4))
 	_, err = budget().reserve(t.Context(), apps, "alice", 1000, 4096, -1)
 	full = roomOf(t, err)
-	if !strings.Contains(full.What, "installed apps") || !strings.Contains(full.Next, "frostline app remove NAME") {
-		t.Errorf("what %q next %q", full.What, full.Next)
+	if !strings.Contains(full.What, "installed apps") || full.Step.Said("").Next != "frostline app list" {
+		t.Errorf("what %q next %q", full.What, full.Step.Said("").Next)
 	}
 
 	// one call that is itself the biggest part is told to send less, not to erase something
 	_, err = budget().reserve(t.Context(), t.TempDir(), "alice", 1000, testUIDBytes, -1)
-	if full = roomOf(t, err); full.Next != room.SmallerNext {
-		t.Errorf("what %q next %q", full.What, full.Next)
+	if full = roomOf(t, err); full.Step.Said("").Next != "" || full.Step.Said("").Hint != room.Smaller().Said("").Hint {
+		t.Errorf("what %q next %q", full.What, full.Step.Said("").Next)
 	}
 
 	// a box short of free disk is the caller's own to clear when it is one account's
@@ -104,14 +104,15 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 		return archiveUsage{bytes: archiveDiskFloor, inodes: archiveBoxInodes}, 4096, nil
 	}}
 	_, err = low.reserve(t.Context(), t.TempDir(), "alice", 1000, 512, -1)
-	if full = roomOf(t, err); !strings.Contains(full.What, "short of disk") || full.Free != archiveDiskFloor || full.Want <= full.Free || full.Next != room.DiskNext(full.Want) {
-		t.Errorf("what %q free %d want %d next %q", full.What, full.Free, full.Want, full.Next)
+	if full = roomOf(t, err); !strings.Contains(full.What, "short of disk") || full.Free != archiveDiskFloor || full.Want <= full.Free ||
+		full.Step.Said("").Next != room.Disk(full.Want).Said("").Next {
+		t.Errorf("what %q free %d want %d next %q", full.What, full.Free, full.Want, full.Step.Said("").Next)
 	}
 	// on a machine of several accounts an admin makes the room
 	low.team.Says = func() bool { return true }
 	_, err = low.reserve(t.Context(), t.TempDir(), "alice", 1000, 512, -1)
-	if full = roomOf(t, err); !full.Admin || full.Next != room.AdminDiskNext {
-		t.Errorf("several accounts: admin %v, next %q", full.Admin, full.Next)
+	if full = roomOf(t, err); !full.Admin || full.Step.Said("").Hint != room.AdminDisk().Said("").Hint {
+		t.Errorf("several accounts: admin %v, hint %q", full.Admin, full.Step.Said("").Hint)
 	}
 }
 

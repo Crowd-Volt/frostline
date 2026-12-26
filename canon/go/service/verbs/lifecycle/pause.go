@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -35,9 +35,6 @@ func (h *Pause) Natives() []service.Native {
 // refuse answers a refusal of a pause or resume as Down.refuse does: the failure's own next line, its timing, the caller's marks.
 func (h *Pause) refuse(c *service.Request, cmd string, started time.Time, f *service.Failure) service.Reply {
 	f.Cmd, f.Started = cmd, true
-	if next := f.Text("next"); next != "" {
-		f.Next = next
-	}
 	f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
 	return f.Reply(c, h.marks(c))
 }
@@ -55,17 +52,18 @@ func (h *Pause) handle(ctx context.Context, c *service.Request, pause bool) (ser
 	if pause {
 		cmd = "device pause"
 	}
-	named, flag := "the device", ""
+	named := "the device"
 	if device != "" {
-		named, flag = "device "+device, "--device "+device+" "
+		named = "device " + device
 	}
 	if device == bgDevice || device == lsDevice {
 		return h.refuse(c, cmd, started, cliFail("usage", device+" is Frostline's own background device; it pauses itself while you use Frostline",
-			map[string]any{"next": "frostline device list"})), nil
+			map[string]any{"next": nextstep.Frostline("device", "list")})), nil
 	}
 	if h.Pauser == nil {
 		return h.refuse(c, cmd, started, cliFail("unsupported", "this core cannot pause devices", nil)), nil
 	}
+	resume := nextstep.Frostline("device", "resume")
 	var already bool
 	var err error
 	if pause {
@@ -82,14 +80,14 @@ func (h *Pause) handle(ctx context.Context, c *service.Request, pause bool) (ser
 		switch {
 		case errors.As(err, &read) && read.Kind == ports.ReadNoSession:
 			return h.refuse(c, cmd, started, cliFail("no-session", "no app is running on "+named+": nothing to "+verbWord(pause, "pause", "resume"),
-				map[string]any{"next": "frostline device list"})), nil
+				map[string]any{"next": nextstep.Frostline("device", "list")})), nil
 		case errors.As(err, &refused) && refused.Acted: // systemd was asked: the device may be stopped, or half-way
 			return h.refuse(c, cmd, started, cliFail("session", named+" may not have "+verbWord(pause, "paused", "resumed")+": "+refused.Why+
 				"; it may be paused now, and calls that need it running are refused until it resumes",
-				map[string]any{"next": "frostline " + flag + "device resume"})), nil
+				map[string]any{"next": resume})), nil
 		case errors.As(err, &refused):
 			return h.refuse(c, cmd, started, cliFail("session", named+" could not be "+verbWord(pause, "paused", "resumed")+": "+refused.Why+"; nothing was done",
-				map[string]any{"next": "frostline " + flag + "status"})), nil
+				map[string]any{"next": nextstep.Frostline("status")})), nil
 		}
 		return h.stepFailure(c, cmd, started, err)
 	}
@@ -97,10 +95,10 @@ func (h *Pause) handle(ctx context.Context, c *service.Request, pause bool) (ser
 	return h.reply(c, cmd, started, res, func(m status.Marks) []string {
 		switch {
 		case pause && already:
-			return []string{m.OK + " " + named + " was already paused   (frostline " + flag + "device resume starts it again)"}
+			return []string{m.OK + " " + named + " was already paused   (" + resume.Said(device).Next + " starts it again)"}
 		case pause:
 			return []string{m.OK + " " + named + " is paused: its processes are stopped where they were, its memory and slot are kept, and its --minutes bound keeps running",
-				"  Resume it:  frostline " + flag + "device resume"}
+				"  Resume it:  " + resume.Said(device).Next}
 		case already:
 			return []string{m.OK + " " + named + " was not paused"}
 		}
@@ -111,10 +109,6 @@ func (h *Pause) handle(ctx context.Context, c *service.Request, pause bool) (ser
 // pausedMark is the `paused` field of a device that `device pause` stopped, in its `status` answer and its `device list` row: the
 // same field the background build's own pause fills there (why, until), with the call that starts it again.
 func pausedMark(device string) map[string]any {
-	flag := ""
-	if device != "" {
-		flag = "--device " + lifecycle.ShellQuote(device) + " "
-	}
 	return map[string]any{"why": "device pause: its processes are stopped where they are", "until": nil,
-		"next": "frostline " + flag + "device resume"}
+		"next": nextstep.Frostline("device", "resume").Said(device).Next}
 }

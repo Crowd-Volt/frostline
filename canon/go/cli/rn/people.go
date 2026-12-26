@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"io"
 
-	"frostline/render"
+	"frostline/cli/refusal"
+	"frostline/domain/nextstep"
 )
 
 // forPeople says whether this call answers a person in a terminal. Every other caller gets one JSON object.
@@ -53,11 +54,11 @@ func (p *peopleOutput) show(line []byte) error {
 	}
 	switch said, _ := answer["ok"].(bool); {
 	case !said && message != "":
-		refusal := render.ClientError{Message: message, Next: text(answer, "next")}
-		if refusal.Next == "" {
-			refusal.Next = "frostline help rn"
+		said := nextIn(answer)
+		if said.IsZero() {
+			said = nextstep.Help("rn").Said("")
 		}
-		return refusal.Write(p.out, p.notes, false) //nolint:wrapcheck // the front's own printer
+		return (&refusal.Answer{Message: message, Said: said}).Write(p.out, p.notes, false) //nolint:wrapcheck // the front's own printer
 	case said && p.verb == "up":
 		return nil
 	case said && p.verb == "down":

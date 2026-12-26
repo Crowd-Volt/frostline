@@ -12,8 +12,8 @@ import difflib
 import re
 from typing import Any
 
+import frostline_errors as ERR
 import frostline_names as NAMES
-
 # L4-0183: the `up` readiness budget. `--timeout` (default 240) is the whole-launch host budget and `--ui-timeout`
 # (default 300) is the first-screen wait. The supervisor decides a launch that never shows a first screen at ui_timeout
 # (state -> ready with ui=false), so the CLI budget must reach at least ui_timeout, or a larger --ui-timeout is silently
@@ -161,14 +161,17 @@ def minutes(value):
     return v
 
 
-RUN_LOCALLY = 'Run it yourself on your machine and use `frostline net forward PORT`.'
-SPAWN_INSTEAD = 'exec is now `frostline device spawn [--same-path DIR] -- PROGRAM [ARGS]`: one simulator tool on an up device.'
-BUILD_LOCALLY = 'Build on your machine or build service, then upload the app with `frostline app add PATH`.'
-LOOK_THEN_TAP = 'Use `frostline look --only buttons`, then `frostline tap REF`.'
+# the words of a job that is done elsewhere now, and the command that shows how (canon/go/cli/refusal/refusal.go says the same)
+RUN_LOCALLY = 'Run it yourself on your machine: a forward lets the phone reach its port.'
+_RUN_LOCALLY = (RUN_LOCALLY, ERR.Step('net', 'forward', '--help'))
+_SPAWN_INSTEAD = ('exec is now device spawn: one simulator tool on an up device.', ERR.Step('device', 'spawn', '--help'))
+_BUILD_LOCALLY = ('Build on your machine or build service, then upload the app.', ERR.Step('app', 'add', '--help'))
+_LOOK_THEN_TAP = ('tap takes a ref that look shows.', ERR.Step('look', '--only', 'buttons', hint='then tap the ref of the button'))
+_FLOW_OPTION = ('compare takes a flow file with --flow.', ERR.Step('compare', '--help'))
 REMOVED_NAMES = Path(__file__).resolve().with_name('removed_verbs.json')
 
 
-def removed_name(argv):
+def removed_name(argv: list[str]) -> 'tuple[str, ERR.Step] | None':
     """-> (message, next) for an old verb or path of removed_verbs.json (the Go front answers it first, with the caller's command
     rewritten: canon/go/cli/refusal), or None"""
     try:
@@ -182,38 +185,39 @@ def removed_name(argv):
             continue
         use = row.get('use')
         if use:
-            return f'{key} is now {use}', f'frostline {use} --help'
-        return row.get('note') or f'{key} was removed', 'frostline help'
+            return f'{key} is now {use}', ERR.Step(*use.split(), '--help')
+        return row.get('note') or f'{key} was removed', ERR.Step('help')
     return None
 
 
-def removed_box_command(argv: list[str]) -> str | None:
+def removed_box_command(argv: list[str]) -> 'tuple[str, ERR.Step] | None':
+    """(message, next) for a call whose job is done elsewhere now, or None"""
     if not argv:
         return None
     verb = argv[0]
     if (named := removed_name(argv)) is not None:
-        return named[0]
+        return named
     flags = {word.partition('=')[0] for word in argv[1:]}
     typed = argv[1:argv.index('--')] if '--' in argv else argv[1:]
     if verb in ('tap', 'type') and any(word.partition('=')[0] == '--locate' for word in typed):
-        return LOOK_THEN_TAP
+        return _LOOK_THEN_TAP
     if verb == 'exec':
-        return SPAWN_INSTEAD
+        return _SPAWN_INSTEAD
     if verb in ('svc', 'job') or (verb in ('dev', 'compare') and '--backend' in flags):
-        return RUN_LOCALLY
+        return _RUN_LOCALLY
     if verb == 'wait':
         condition = next((argv[i + 1] if word == '--for' and i + 1 < len(argv) else word[6:]
                           for i, word in enumerate(argv[1:], 1) if word == '--for' or word.startswith('--for=')), '')
         if condition == 'job' or condition.startswith('job:'):
-            return RUN_LOCALLY
+            return _RUN_LOCALLY
     if verb in ('dev', 'flb', 'project') or (verb == 'down' and '--purge' in flags):
-        return BUILD_LOCALLY
+        return _BUILD_LOCALLY
     if verb == 'compare' and flags & {'--base', '--head', '--repo', '--trust-source'}:
-        return BUILD_LOCALLY
+        return _BUILD_LOCALLY
     if verb == 'compare' and '--recipe' in flags:
-        return 'Use `frostline compare --flow FILE`.'
+        return _FLOW_OPTION
     if argv[:2] == ['net', 'probe'] and flags & {'--app-origin', '--project-origin'}:
-        return RUN_LOCALLY
+        return _RUN_LOCALLY
     return None
 
 
@@ -243,16 +247,41 @@ def _flags(sp, hidden=False):
     return [s for a in sp._actions for s in a.option_strings if (hidden or a.help is not argparse.SUPPRESS) and s.startswith('--')]
 
 
-def suggest_verb(p, word):
-    """(message, next) for an unknown verb, or None"""
+EVERY_VERB = ERR.Step('help', hint='every verb; with --json for agents')
+
+
+def _without_our_name(text: str) -> str:
+    """a line of the catalog as words for a person: a command in a hint would be one that nobody puts a phone in"""
+    return re.sub(r'\bfrostline (?=-|[a-z])', '', text)
+
+
+def _guessed(p: argparse.ArgumentParser, line: str) -> 'ERR.Step':
+    """the catalog's line for a guessed verb as a next step: the command when it is whole, else the help of its verb, with the line as the hint"""
+    command, _, remark = line.partition('   (')
+    words = command.split()[1:] if command.startswith('frostline ') else []
+    path: list[str] = []
+    verb, choices = p, dict(public_verbs(p))
+    while len(path) < len(words) and (deeper := choices.get(words[len(path)])):
+        path.append(words[len(path)])
+        verb = deeper
+        choices = next((dict(a.choices) for a in verb._actions if isinstance(a, argparse._SubParsersAction)), {})
+    if not path:
+        return ERR.Step('help', hint=_without_our_name(line))
+    if path == words and path != ['down'] and not any(a.required for a in verb._actions):   # a guess never ends a device
+        return ERR.Step(*path, hint=_without_our_name(remark.removesuffix(')')))
+    return ERR.Step(*path, '--help', hint=_without_our_name(line))
+
+
+def suggest_verb(p: argparse.ArgumentParser, word: str | None) -> 'tuple[str, ERR.Step]':
+    """(message, next) for an unknown verb"""
+    word = word or ''
     if word in VERB_HINTS:
-        hint = VERB_HINTS[word]
-        return ('no verb %r' % word, hint)
+        return ('no verb %r' % word, _guessed(p, VERB_HINTS[word]))
     verbs = sorted(list(public_verbs(p)) + list(EXTRA_VERBS))
     close = difflib.get_close_matches(word, verbs, n=3, cutoff=0.6)
     if close:
-        return ('no verb %r; did you mean %s?' % (word, ' or '.join(close)), 'frostline %s --help' % close[0])
-    return ('no verb %r' % word, 'frostline help   (every verb; frostline help --json for agents)')
+        return ('no verb %r; did you mean %s?' % (word, ' or '.join(close)), ERR.Step(*close[0].split(), '--help'))
+    return ('no verb %r' % word, EVERY_VERB)
 
 
 def suggest_flags(p, verb, unknown):
@@ -287,14 +316,15 @@ def suggest_flags(p, verb, unknown):
 ON_ONE_DEVICE = ('autopsy', 'down', 'logs', 'relaunch', 'report', 'status')
 
 
-def _name_after_verb(p: argparse.ArgumentParser, verb: str, name: str) -> dict[str, str]:
+def _name_after_verb(p: argparse.ArgumentParser, verb: str, name: str) -> dict[str, Any]:
     """`frostline down phone1`: what was meant (canon/go/cli/argparse nameAfterVerb). `down all` is the verb's own option, no device called all"""
     for action in public_verbs(p)[verb]._actions:
         if f'--{name}' in action.option_strings and action.help is not argparse.SUPPRESS:
+            whole = action.nargs == 0 and verb != 'down'   # no guess ends the devices that others may work on (down --all)
             return {'message': f'{verb} takes no name ({name}): did you mean --{name}?',
-                    'next': f"frostline {verb} --{name if action.nargs == 0 else 'help'}"}
+                    'next': ERR.Step(verb, f'--{name}' if whole else '--help')}
     return {'message': f'{verb} takes no name ({name}): a device is named before the verb. `frostline {verb}` alone means the one you started '
-                       'without a name', 'next': f'frostline --device {name} {verb}'}
+                       'without a name', 'next': ERR.Step('--device', name, verb)}
 
 
 def usage_extra(p, argv, message):
@@ -313,18 +343,18 @@ def usage_extra(p, argv, message):
             ):
                 return {
                     'message': 'look saves a file only with --out: `frostline look --out PATH` (or `look --image` for inline JSON)',
-                    'next': 'frostline look --out PATH',
+                    'next': ERR.see_screen(),
                 }
             if verb in ON_ONE_DEVICE and [x for x in argv if not x.startswith('-')] == [verb, unexpected] and re.fullmatch(NAMES.DEVICE_RE, unexpected):
                 return _name_after_verb(p, verb, unexpected)
             unknown = [x for x in unexpected.split() if x.startswith('-')]
             hints = suggest_flags(p, verb, unknown)
             if hints:
-                return {'did_you_mean': hints, 'next': hints[0]['hint'],
+                return {'did_you_mean': hints, 'next': ERR.Step(*([verb] if verb in public_verbs(p) else []), '--help', hint=_without_our_name(hints[0]['hint'])),
                         'message': '%s: %s' % (message, '; '.join(h['hint'] for h in hints))}
-            return {'next': 'frostline %s --help' % verb if verb in public_verbs(p) else 'frostline help'}
+            return {'next': ERR.Step(verb, '--help') if verb in public_verbs(p) else ERR.Step('help')}
         if message == 'the following arguments are required: cmd':
-            return {'message': 'no verb given', 'next': 'frostline help   (every verb; frostline help --json for agents)'}
+            return {'message': 'no verb given', 'next': EVERY_VERB}
     except Exception:   # noqa: BLE001 - a hint must never replace the usage error itself
         pass
     return {}

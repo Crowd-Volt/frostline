@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -47,10 +48,13 @@ func (h *Push) Native() service.Native {
 	return service.Native{Name: "state push", Handle: h.Handle, Repeat: service.Converges}
 }
 
-const pushNext = "frostline state push --help"
+// pushUsage is the refusal of a push whose app or files the verb cannot take.
+func pushUsage(what string) *ports.AppError {
+	return refusedApp("usage", what, nextstep.Help("state push"))
+}
 
-func (h *Push) refuse(c *service.Request, started time.Time, class, what, next string) (service.Reply, error) {
-	return h.refuseApp(c, "state push", started, &ports.AppError{Class: class, What: what, Next: next}, nil)
+func (h *Push) refuse(c *service.Request, started time.Time, e *ports.AppError) (service.Reply, error) {
+	return h.refuseApp(c, "state push", started, e, nil)
 }
 
 // Handle answers one push-file call.
@@ -69,24 +73,24 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	case err != nil:
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	case refusal != nil:
-		return h.refuseApp(c, "state push", started, refusal, nil)
+		return h.refuse(c, started, refusal)
 	}
 	key := dataKey(string(c.Device))
 	store := h.Files.Store(key, bundle)
 	if store == "" {
-		return h.refuse(c, started, "usage", fmt.Sprintf("bundle id %s cannot name a data store", observe.PyRepr(bundle)), pushNext)
+		return h.refuse(c, started, pushUsage(fmt.Sprintf("bundle id %s cannot name a data store", observe.PyRepr(bundle))))
 	}
 	dest := deref0(args.Dest)
 	in, hold, refusal := h.input(ctx, c, *args.Source, dest, to)
 	if refusal != nil {
-		return h.refuseApp(c, "state push", started, refusal, nil)
+		return h.refuse(c, started, refusal)
 	}
 	defer h.Budget.Release(hold)
 	staged, err := h.Files.Stage(ctx, in)
 	if err != nil {
 		var refused *ports.AppError
 		if errors.As(err, &refused) {
-			return h.refuseApp(c, "state push", started, refused, nil)
+			return h.refuse(c, started, refused)
 		}
 		return service.Reply{}, stageFailure(err, "the source could not be staged")
 	}
@@ -98,7 +102,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	rels, err := lifecycle.PushDestination(names, dest, to)
 	if err != nil {
-		return h.refuse(c, started, "usage", err.Error(), pushNext)
+		return h.refuse(c, started, pushUsage(err.Error()))
 	}
 	targets := make([]ports.PushTarget, len(entries))
 	for i, e := range entries {
@@ -114,7 +118,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if err != nil {
 		var refused *ports.AppError
 		if errors.As(err, &refused) {
-			return h.refuseApp(c, "state push", started, refused, nil)
+			return h.refuse(c, started, refused)
 		}
 		if ctx.Err() != nil {
 			return service.Reply{}, failure(wire.CodeDeviceFailure, "the push was cancelled")
@@ -129,9 +133,9 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		}
 	}
 	res := map[string]any{"ok": true, "app": filepath.Base(app), "bundle_id": bundle, "device": key, "to": to, "pushed": rows,
-		"running": live != "", "next": nil}
+		"running": live != ""}
 	if live == "" {
-		res["next"] = fmt.Sprintf("frostline up %s (it finds the files in its home)", lifecycle.ShellQuote(strings.TrimSuffix(filepath.Base(shown), ".app")))
+		res["next"] = nextstep.Frostline("up", strings.TrimSuffix(filepath.Base(shown), ".app")).Hint("it finds the files in its home")
 	}
 	return h.reply(c, "state push", started, res, func(m status.Marks) []string { return pushLines(m, res, rows) })
 }
@@ -142,11 +146,11 @@ func (h *Push) target(c *service.Request, name string) (app, bundle, shown strin
 	if c.InputApp != nil {
 		var plist bytes.Buffer
 		if _, qErr := wire.Quarantine(&plist, c.InputApp, pushMaxPlist); qErr != nil {
-			return "", "", "", &ports.AppError{Class: "usage", What: "cannot read the bundle id of " + name, Next: pushNext}, nil
+			return "", "", "", pushUsage("cannot read the bundle id of " + name), nil
 		}
 		info, parsed := observe.ParseAppInfo(plist.Bytes())
 		if !parsed || info.BundleID == nil || *info.BundleID == "" {
-			return "", "", "", &ports.AppError{Class: "usage", What: "cannot read the bundle id of " + name, Next: pushNext}, nil
+			return "", "", "", pushUsage("cannot read the bundle id of " + name), nil
 		}
 		return name, *info.BundleID, name, nil, nil
 	}
@@ -160,19 +164,19 @@ func (h *Push) target(c *service.Request, name string) (app, bundle, shown strin
 				return pickBundle(&listed[i], name)
 			}
 		}
-		return "", "", "", &ports.AppError{Class: "permission", What: "that path is in the installed-app folder but does not name an app of yours or a shared one",
-			Next: "frostline app list   (your apps and the shared ones, by name)"}, nil
+		return "", "", "", refusedApp("permission", "that path is in the installed-app folder but does not name an app of yours or a shared one",
+			nextstep.Frostline("app", "list").Hint("your apps and the shared ones, by name")), nil
 	}
 	hit, found := lifecycle.ResolveApp(listed, name, "", true)
 	if !found {
-		return "", "", "", &ports.AppError{Class: "usage", What: "no added app " + observe.PyRepr(name), Next: "frostline app list"}, nil
+		return "", "", "", refusedApp("usage", "no added app "+observe.PyRepr(name), nextstep.Frostline("app", "list")), nil
 	}
 	return pickBundle(&hit, hit.Path)
 }
 
 func pickBundle(app *lifecycle.App, shown string) (string, string, string, *ports.AppError, error) {
 	if app.BundleID == nil || *app.BundleID == "" {
-		return "", "", "", &ports.AppError{Class: "usage", What: "cannot read the bundle id of " + app.Path, Next: pushNext}, nil
+		return "", "", "", pushUsage("cannot read the bundle id of " + app.Path), nil
 	}
 	return app.Path, *app.BundleID, shown, nil, nil
 }
@@ -180,7 +184,7 @@ func pickBundle(app *lifecycle.App, shown string) (string, string, string, *port
 // input is what the caller sent, ready to stage, with its room in the archive budget: a file, a tar of the folder it named, or
 // (source "-") a tar of several things the front read from the caller's standard input.
 func (h *Push) input(ctx context.Context, c *service.Request, source, dest, to string) (ports.PushInput, uint64, *ports.AppError) {
-	stage := &ports.AppError{Class: "stage", What: "could not stage push-file: invalid input", Next: "retry through the frostline command"}
+	stage := refusedApp("stage", "could not stage push-file: invalid input", throughCommand())
 	if c.InputFile == nil {
 		return ports.PushInput{}, 0, stage
 	}
@@ -206,13 +210,13 @@ func (h *Push) input(ctx context.Context, c *service.Request, source, dest, to s
 		depth++ // the caller's basename is appended
 	}
 	if st.Size() > pushMaxBytes {
-		return ports.PushInput{}, 0, &ports.AppError{Class: "usage", What: "state push takes at most 64 MiB at a time", Next: pushNext}
+		return ports.PushInput{}, 0, pushUsage("state push takes at most 64 MiB at a time")
 	}
 	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, st.Size(), min(depth, 37), in.Tree)
 	if err != nil {
 		var full *ports.RoomError
 		if errors.As(err, &full) { // a push is the call saved app data counts against: it says what holds the room and how to free it
-			stage = &ports.AppError{Class: "stage", What: "could not stage push-file: no room: " + full.What, Next: full.Next}
+			stage = refusedApp("stage", "could not stage push-file: no room: "+full.What, full.Step)
 		}
 		return ports.PushInput{}, 0, stage
 	}
@@ -255,8 +259,5 @@ func pushLines(m status.Marks, o map[string]any, rows []map[string]any) []string
 	for _, r := range rows {
 		lines = append(lines, fmt.Sprintf("  %v", r["path"]))
 	}
-	if next, _ := o["next"].(string); next != "" {
-		lines = append(lines, "  Next        "+next)
-	}
-	return lines
+	return append(lines, saidNext(o).Lines()...)
 }

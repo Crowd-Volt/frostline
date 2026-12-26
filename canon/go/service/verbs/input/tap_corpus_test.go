@@ -32,6 +32,8 @@ func TestCoordinateTapCorpus(t *testing.T) {
 	}
 	var masks []parity.Mask
 	decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "masks", "tap.json"), &masks)
+	masks = append(masks, parity.Mask{Stream: "json-drop", Pattern: "next,hint,or",
+		Reason: "The recordings are from before a next step was one command beside its words; testdata/failure_golden.json holds those."})
 	for _, name := range []string{"default", "json", "hold", "missing-aim", "no-session", "invalid", "outside-screen", "hard-deadline", "legacy-wait", "step"} {
 		t.Run(name, func(t *testing.T) {
 			var recorded parity.Case
@@ -241,19 +243,19 @@ func TestTapHoldEndsWhenTheInjectionFails(t *testing.T) {
 }
 
 func TestReadyReply(t *testing.T) {
-	if r, hint := readyReply(nil); r != nil || hint != "" {
-		t.Fatalf("no wait reported: %+v, %q", r, hint)
+	if r, said := readyReply(nil); r != nil || !said.IsZero() {
+		t.Fatalf("no wait reported: %+v, %+v", r, said)
 	}
-	if r, hint := readyReply(&tap.Ready{}); r != nil || hint != "" {
-		t.Fatalf("a tap that did not wait reported: %+v, %q", r, hint)
+	if r, said := readyReply(&tap.Ready{}); r != nil || !said.IsZero() {
+		t.Fatalf("a tap that did not wait reported: %+v, %+v", r, said)
 	}
-	r, hint := readyReply(&tap.Ready{Waited: true, Quiet: true, WaitMS: 420, LastPresent: 90 * time.Millisecond})
-	if r == nil || !r.Waited || !r.Quiet || r.WaitS != 0.42 || r.LastPresent == nil || *r.LastPresent != 0.09 || hint != "" {
-		t.Fatalf("quiet wait: %+v, %q", r, hint)
+	r, said := readyReply(&tap.Ready{Waited: true, Quiet: true, WaitMS: 420, LastPresent: 90 * time.Millisecond})
+	if r == nil || !r.Waited || !r.Quiet || r.WaitS != 0.42 || r.LastPresent == nil || *r.LastPresent != 0.09 || !said.IsZero() {
+		t.Fatalf("quiet wait: %+v, %+v", r, said)
 	}
-	r, hint = readyReply(&tap.Ready{Waited: true, Quiet: false, WaitMS: 2000, LastPresent: -1})
-	if r == nil || r.Quiet || r.LastPresent != nil || !strings.Contains(hint, "FROSTLINE_TAP_READY=0") {
-		t.Fatalf("screen never quiet: %+v, %q", r, hint)
+	r, said = readyReply(&tap.Ready{Waited: true, Quiet: false, WaitMS: 2000, LastPresent: -1})
+	if r == nil || r.Quiet || r.LastPresent != nil || said.Next != "" || !strings.Contains(said.Hint, "FROSTLINE_TAP_READY=0") {
+		t.Fatalf("screen never quiet: %+v, %+v", r, said)
 	}
 	raw, err := json.Marshal(r)
 	if err != nil || !strings.Contains(string(raw), `"waited":true`) || !strings.Contains(string(raw), `"wait_s":2`) {

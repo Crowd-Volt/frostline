@@ -14,19 +14,22 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 sys.dont_write_bytecode = True
+import frostline_errors as ERR  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
 
 KEY = "ios-99.0-99Z99-arm64"
 
 
 class Fail(Exception):
-    pass
+    def __init__(self, kind: str, message: str, **extra: object) -> None:
+        super().__init__(kind, message)
+        self.said = ERR.settled(extra, "d1")
 
 
 def reply(
     session_variant: str, runtime: str | None, instant: bool = False
 ) -> dict[str, object]:
-    host = mock.Mock(DEVICE="d1", Fail=lambda cls, msg, **kw: Fail(cls, msg))
+    host = mock.Mock(DEVICE="d1", Fail=Fail, ERR=ERR)
     host.read_session.return_value = {
         "id": "s1",
         "state": "ready",
@@ -57,12 +60,20 @@ class AlreadyComparesTheRuntime(unittest.TestCase):
             reply("lean", KEY)
         with self.assertRaisesRegex(Fail, "up on " + KEY + ", not the one asked for"):
             reply("lean+runtime." + KEY, None)
-        with self.assertRaisesRegex(Fail, "frostline down first"):
+        with self.assertRaisesRegex(Fail, "not the one asked for") as no:
             reply("runtime." + KEY, "ios-98.0-98Z98-arm64")
+        self.assertEqual(no.exception.said["next"], "frostline --device d1 status")
+        self.assertRegex(
+            no.exception.said["hint"],
+            "if you started it, then start the app again with --runtime ios-98.0-98Z98-arm64$",
+        )
 
     def test_instant_navigation_is_never_assumed_and_always_named(self) -> None:
-        with self.assertRaisesRegex(Fail, "up with sliding pushes"):
+        with self.assertRaisesRegex(Fail, "up with sliding pushes") as no:
             reply("lean", None, instant=True)
+        self.assertTrue(
+            no.exception.said["hint"].endswith("again with --instant-navigation")
+        )
         self.assertTrue(reply("lean+instantnav", None, instant=True)["already"])
         self.assertIn("instant: ", str(reply("instantnav", None)["navigation"]))
         self.assertNotIn("navigation", reply("lean", None))

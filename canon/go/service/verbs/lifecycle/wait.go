@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/domain/waitcond"
@@ -49,20 +50,40 @@ const (
 	// readGraceS is how long the device runtime's reads may fail in a row before a sampled wait gives up: the Python client's
 	// RESUME_WAIT_S (frostline_sessions), the same bound for the same store.
 	readGraceS = 120.0
-	cacheRetry = "frostline setup   (retry the shared cache build), then frostline wait --for cache-ready"
-	// cacheReport is the last word on a cache that was built and that no launch takes: another build is no advice (frostline_core CACHE_REPORT).
-	cacheReport = "frostline report --out /tmp   (a bundle to send us: this should not happen)"
 )
 
-var waitNext = map[string]string{ //nolint:gochecknoglobals // a constant table
-	"first-ui":        "frostline status   (the boot stage reached); frostline autopsy if it never draws",
-	"ready":           "frostline status   (the boot stage reached); frostline look --out PATH shows what is drawn",
-	"device-gone":     "frostline down   (if nobody stopped it); frostline device list shows what is still up",
-	"cache-ready":     "frostline status   (shared_cache and background); the build can take 30 minutes after an install or update",
-	"background-idle": "frostline status   (which background job runs and its eta)",
-	"quiet":           "frostline status   (which background job runs and its eta); frostline device list   (which devices are up)",
-	"run-done":        "frostline run show %s   (its state now); frostline down ends a live session",
-	"file":            "ls -la %s   (who writes it?)",
+// cacheRetry is the way on from a build of the shared cache that failed (frostline_core CACHE_RETRY).
+func cacheRetry() nextstep.Step {
+	return nextstep.Frostline("setup").Or(nextstep.Frostline("wait", "--for", "cache-ready")).
+		Hint("it tries the shared-cache build again; then wait until the cache is ready")
+}
+
+// cacheReport is the last word on a cache that was built and that no launch takes: another build is no advice (frostline_core CACHE_REPORT).
+func cacheReport() nextstep.Step {
+	return nextstep.Frostline("report", "--out", "/tmp").Hint("one file to send us: this should not happen")
+}
+
+// waitLate is where to look when a condition did not come in time.
+func waitLate(cond, arg string) nextstep.Step {
+	switch cond {
+	case "first-ui":
+		return nextstep.Frostline("status").Or(nextstep.Frostline("autopsy")).Hint("status has the boot stage reached; autopsy says why when it never draws")
+	case "ready":
+		return nextstep.Frostline("status").Or(observe.SeeScreen()).Hint("status has the boot stage reached; the picture shows what is drawn")
+	case "device-gone": // who stops it is not this call's to say
+		return nextstep.Frostline("device", "list").Hint("it shows what is still up: was the device stopped?")
+	case "cache-ready":
+		return nextstep.Frostline("status").Hint("its shared_cache and background say how far it is: the build can take 30 minutes after an install or update")
+	case "background-idle":
+		return nextstep.Frostline("status").Hint("it shows which background job runs and its eta")
+	case "quiet":
+		return nextstep.Frostline("status").Or(nextstep.Frostline("device", "list")).Hint("status shows which background job runs and its eta, the list which devices are up")
+	case "run-done":
+		return nextstep.Frostline("run", "show", arg).Hint("its state now")
+	case "file":
+		return nextstep.Program("ls", "-la", arg).Hint("is it there, and who writes it?")
+	}
+	return nextstep.Step{}
 }
 
 // Wait serves `frostline wait --for CONDITION` (frostline_commands/conditions.wait): block until something is true, answer what
@@ -98,12 +119,8 @@ func (h *Wait) sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // waitUsage is a refusal of how `wait` was called.
-func (h *Wait) waitUsage(c *service.Request, started time.Time, message, next string) service.Reply {
-	f := cliFail("usage", message, nil)
-	if next != "" {
-		f.Fields = map[string]json.RawMessage{"next": rawString(next)}
-	}
-	return h.refuseLaunch(c, "wait", started, f)
+func (h *Wait) waitUsage(c *service.Request, started time.Time, message string, next nextstep.Step) service.Reply {
+	return h.refuseLaunch(c, "wait", started, cliFail("usage", message, map[string]any{"next": next}))
 }
 
 func rawString(s string) json.RawMessage {
@@ -151,10 +168,22 @@ func (s *seenRow) brief() string {
 	return strings.Join(parts, ", ")
 }
 
-// waitStop is a condition that can no longer come true (frostline_wait.Stop): its words and what it adds to the answer.
+// waitStop is a condition that can no longer come true (frostline_wait.Stop): its words, what it adds to the answer, and the way on when extra
+// holds none.
 type waitStop struct {
 	extra   map[string]any
 	message string
+	step    nextstep.Step
+}
+
+// cacheStop is a stop whose way on the runtime's record of the shared cache names (sc); other when it names none.
+func cacheStop(message, why string, sc map[string]any, other nextstep.Step) *waitStop {
+	stop := &waitStop{message: message, extra: map[string]any{"why": why, "shared_cache": sc}, step: other}
+	if said := saidNext(sc); !said.IsZero() {
+		stop.step = nextstep.Step{}
+		sayNext(stop.extra, said)
+	}
+	return stop
 }
 
 // quietHold is frostline_wait.Hold: a condition that must stay true for hold seconds in a row.
@@ -304,7 +333,7 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 		if args.Timeout != nil {
 			seconds, ok := waitSeconds(args.Timeout)
 			if !ok {
-				return h.waitUsage(c, started, "--timeout with --for is a number of wall seconds, 0 or greater", "frostline wait --for ready --timeout 120"), nil
+				return h.waitUsage(c, started, "--timeout with --for is a number of wall seconds, 0 or greater", nextstep.Frostline("wait", "--for", "ready", "--timeout", "120")), nil
 			}
 			timeout = seconds
 		}
@@ -312,14 +341,14 @@ func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Repl
 	}
 	cond, arg, hasArg, perr := waitcond.Parse(words)
 	if perr != "" {
-		return h.waitUsage(c, started, perr, "frostline wait --help"), nil
+		return h.waitUsage(c, started, perr, nextstep.Help("wait")), nil
 	}
 	timeout = min(timeout, maxWaitS)
 	if math.IsNaN(timeout) || math.IsInf(timeout, 0) || timeout < 0 {
-		return h.waitUsage(c, started, "--timeout must be a finite number of seconds, 0 or greater", ""), nil
+		return h.waitUsage(c, started, "--timeout must be a finite number of seconds, 0 or greater", nextstep.Step{}), nil
 	}
 	if holdArg != nil && (cond != "quiet" || math.IsNaN(*holdArg) || math.IsInf(*holdArg, 0) || *holdArg < 0) {
-		return h.waitUsage(c, started, "--hold S (seconds, 0 or more) goes with --for quiet", "frostline wait --for quiet --hold 180"), nil
+		return h.waitUsage(c, started, "--hold S (seconds, 0 or more) goes with --for quiet", nextstep.Frostline("wait", "--for", "quiet", "--hold", "180")), nil
 	}
 	run := &waitRun{h: h, c: c, cond: cond, arg: arg, started: started, scale: 1}
 	if holdArg != nil {
@@ -552,6 +581,10 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 		rep.stop = stop
 		return rep
 	}
+	if _, left := s.doc["relaunch_abandoned"].(map[string]any); left && s.state == "relaunching" { // nothing will make this one ready
+		rep.stop = &waitStop{message: observe.RelaunchLeftText, extra: map[string]any{"why": "relaunch-abandoned"}, step: observe.RelaunchLeftStep()}
+		return rep
+	}
 	firstUI := truthy(s.doc["first_ui"]) // the time of the first picture
 	var upFor any
 	if t, ok := s.doc["t_up"].(float64); ok && t != 0 {
@@ -565,7 +598,7 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	} else if !s.soon {
 		rep.done = s.state == "ready"
 		if rep.done && s.silent != "" {
-			rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy, "next": unansweredNext(r.device)}}
+			rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy}, step: unansweredNext(r.device)}
 		}
 	}
 	return rep
@@ -579,8 +612,8 @@ func startFailed(s *waitSession) *waitStop {
 	if ui, known := s.doc["ui"].(bool); s.state != "ready" || !known || ui || len(relaunches) > 0 {
 		return nil
 	}
-	if next := str(s.doc, "loader_next"); next != "" && !truthy(s.doc["app_exited_before_ui"]) { // the kit's own check refused this iOS: no picture will come
-		return &waitStop{message: str(s.doc, "reason_ui"), extra: map[string]any{"why": "kit", "next": next}}
+	if words := str(s.doc, "loader_next"); words != "" && !truthy(s.doc["app_exited_before_ui"]) { // the kit's own check refused this iOS: no picture will come
+		return &waitStop{message: str(s.doc, "reason_ui"), extra: map[string]any{"why": "kit"}, step: nextstep.Words(words)}
 	}
 	stop := &waitStop{message: "no first screen in the time it had", extra: map[string]any{"why": "no-ui"}}
 	if reason, _ := s.doc["reason_ui"].(string); reason != "" {
@@ -588,13 +621,13 @@ func startFailed(s *waitSession) *waitStop {
 	}
 	switch exit, ended := s.doc["app_exit"].(map[string]any); {
 	case truthy(s.doc["app_exited_before_ui"]):
-		stop.extra["why"], stop.extra["next"] = "app-exited", "frostline autopsy"
+		stop.extra["why"], stop.step = "app-exited", nextstep.Frostline("autopsy")
 	case ended: // it drew nothing in its time and ended after that: the record's reason is still the first of the two
 		stop.message += "; the app has ended since" + howEnded(exit)
-		stop.extra["why"], stop.extra["next"] = "app-exited", "frostline autopsy"
+		stop.extra["why"], stop.step = "app-exited", nextstep.Frostline("autopsy")
 	default:
 		stop.message += "; the app still runs"
-		stop.extra["next"] = "frostline look   (what it shows now); frostline autopsy   (why it was late)"
+		stop.step = nextstep.Frostline("look").Hint("what it shows now; autopsy says why it was late").Or(nextstep.Frostline("autopsy"))
 	}
 	for _, field := range []string{"app_exit", "last_picture"} {
 		if v, ok := s.doc[field]; ok && v != nil {
@@ -666,9 +699,9 @@ func (r *waitRun) runDoneProbe(ctx context.Context, rep *waitReport) *waitReport
 	}
 	r.readFail = nil
 	if got.Stop != nil {
-		rep.stop = &waitStop{message: got.Stop.Message, extra: map[string]any{"why": got.Stop.Why, "next": "frostline run list"}}
+		rep.stop = &waitStop{message: got.Stop.Message, extra: map[string]any{"why": got.Stop.Why}, step: nextstep.Frostline("run", "list")}
 		if got.Run != "" {
-			rep.stop.extra["next"] = "frostline run show " + got.Run
+			rep.stop.step = nextstep.Frostline("run", "show", got.Run)
 		}
 		return rep
 	}
@@ -747,12 +780,8 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			if reason == "" {
 				reason = "the build recorded no reason"
 			}
-			next, _ := sc["next"].(string)
-			if next == "" {
-				next = cacheRetry
-			}
-			rep.stop = &waitStop{message: "shared-cache build failed: " + reason + " (the cache is admitted, but the build's load-order and " +
-				"keyboard passes did not run)", extra: map[string]any{"why": "cache-failed", "shared_cache": sc, "next": next}}
+			rep.stop = cacheStop("shared-cache build failed: "+reason+" (the cache is admitted, but the build's load-order and "+
+				"keyboard passes did not run)", "cache-failed", sc, cacheRetry())
 			return rep
 		}
 		if *ready && !failed {
@@ -781,21 +810,17 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			if message == "" {
 				message = "shared-cache build failed"
 			}
-			next, _ := sc["next"].(string)
-			if why == "cache-refused" && strings.HasPrefix(next, "frostline wait ") { // it leads back here, and this wait's own build did not help
-				next = cacheReport
+			rep.stop = cacheStop(message, why, sc, cacheRetry())
+			if why == "cache-refused" && strings.Contains(saidNext(sc).Next, " wait ") { // it leads back here, and this wait's own build did not help
+				rep.stop = &waitStop{message: message, extra: map[string]any{"why": why, "shared_cache": sc}, step: cacheReport()}
 			}
-			if next == "" {
-				next = cacheRetry
-			}
-			rep.stop = &waitStop{message: message, extra: map[string]any{"why": why, "shared_cache": sc, "next": next}}
 			return rep
 		}
 	}
 	if why := r.progr.stalled(bg, r.h.clock()); why != "" {
-		holderPID := pyS(bg["holder_pid"])
-		rep.stop = &waitStop{message: why + ": waiting longer will not change it", extra: map[string]any{"why": "stalled", "background": bg,
-			"next": "frostline device list   (what runs on this box); a launch does not need the pass: frostline up works now. A stuck pass ends with its process: kill " + holderPID + " as the service user"}}
+		rep.stop = &waitStop{message: why + ": waiting longer will not change it", extra: map[string]any{"why": "stalled", "background": bg},
+			step: nextstep.Frostline("device", "list").Hint("it shows what runs on this box. A launch does not need the pass: an up works now. " +
+				"A stuck pass ends with its process (PID " + pyS(bg["holder_pid"]) + "), which the administrator of the box can end")}
 		return rep
 	}
 	switch r.cond {
@@ -941,7 +966,7 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 	why, _ := stop.extra["why"].(string)
 	class := "error"
 	switch why {
-	case "never-started", "down", "minutes", "launch-failed", "ended", "supervisor-gone":
+	case "never-started", "down", "minutes", "launch-failed", "ended", "supervisor-gone", "relaunch-abandoned":
 		class = "no-session"
 	case "app-exited", "no-ui", "kit":
 		class = "launch-failed" // as `up` answers it
@@ -964,7 +989,7 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 	if hasArg {
 		put("arg", arg)
 	}
-	return h.refuseWait(c, started, class, stop.message, fields)
+	return h.refuseWait(c, started, class, stop.message, stop.step, fields)
 }
 
 // timedOut answers a wait that ran out of time.
@@ -984,31 +1009,28 @@ func (h *Wait) timedOut(c *service.Request, started time.Time, cond, arg string,
 	put("waited_s", status.Round(waited, 2))
 	put("timeout_s", timeout)
 	put("seen", seen.object())
-	next := waitNext[cond]
-	next = strings.Replace(next, "%s", observe.ShellQuote(arg), 1)
-	put("next", next)
 	if hasArg {
 		put("arg", arg)
 	}
-	return h.refuseWait(c, started, "timeout", message, fields)
+	return h.refuseWait(c, started, "timeout", message, waitLate(cond, arg), fields)
 }
 
 // refuseWait is frostline_core's Fail for `wait`: a class the error gate does not know (a stalled job, a condition that cannot
 // come true) is answered as `internal` with the class it was, and exits 1.
-func (h *Wait) refuseWait(c *service.Request, started time.Time, class, message string, fields map[string]json.RawMessage) service.Reply {
+func (h *Wait) refuseWait(c *service.Request, started time.Time, class, message string, next nextstep.Step, fields map[string]json.RawMessage) service.Reply {
 	if class == "error" || class == "stalled" {
 		if b, err := json.Marshal(class); err == nil {
 			fields["original_error"] = b
 		}
-		if _, ok := fields["next"]; !ok && class == "error" {
-			fields["next"] = rawString("frostline autopsy")
+		internal := failWithRaw("internal", message, fields).WithStep(next)
+		if class == "error" {
+			internal.Default(nextstep.Frostline("autopsy"))
 		}
-		internal := failWithRaw("internal", message, fields)
 		internal.Class = service.ClassFailed // a stalled job answers as internal and exits 1
 		internal.Name = "internal"
 		return h.refuseLaunch(c, "wait", started, internal)
 	}
-	return h.refuseLaunch(c, "wait", started, failWithRaw(class, message, fields))
+	return h.refuseLaunch(c, "wait", started, failWithRaw(class, message, fields).WithStep(next))
 }
 
 // waitLines is frostline_human.render for a wait: the shared cache's admission has its own line, the rest the generic one.

@@ -41,6 +41,7 @@ type WayOut struct {
 	Cleared string `json:"cleared"`
 	Why     string `json:"why"`
 	Next    string `json:"next"`
+	Hint    string `json:"hint"`
 }
 
 // DoctorQuery is one `doctor` call: the check of this machine takes no words.

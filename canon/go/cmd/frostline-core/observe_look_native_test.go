@@ -104,7 +104,7 @@ func TestLookScaleOneKeepsThePresentedFrame(t *testing.T) {
 	}{{nil, true}, {&one, true}, {&native, false}} {
 		args := schema.LookArgs{Scale: tc.scale, Image: &yes, InlinePng: &yes, BrokerFrame: &yes}
 		var out lookLabelReply
-		if err := addLookPixels(t.Context(), &fixture, &args, model.Portrait, &out); err != nil {
+		if err := addLookPixels(t.Context(), &fixture, &args, model.Portrait, "", &out); err != nil {
 			t.Fatal(err)
 		}
 		if observeverbs.AsksNative(&args) == tc.attached || (len(out.InlinePNG) > 0) != tc.attached || out.ImageScale != 0 {

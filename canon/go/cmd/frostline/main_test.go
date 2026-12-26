@@ -25,6 +25,8 @@ import (
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/refusal"
+	"frostline/domain/nextstep"
+	"frostline/render"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -78,16 +80,16 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 		{"strip /tmp/take", "frostline record DIR --seconds N --strip"},
 		{"capture /tmp/clip --app A --flow f.yaml", "frostline record DIR --seconds N --video"},
 		{"locate the-past-tab", "frostline look --only buttons"},
-		{"tap --locate past", "frostline tap REF"},
-		{"type --locate=user alice", "frostline look --only buttons"},
+		{"tap --locate past", "tap takes a ref that look shows"},
+		{"type --locate=user alice", "tap takes a ref that look shows"},
 		{"wait-home --timeout 60", "frostline wait --for first-ui"},
 		{"do steps.json", "frostline test flow FILE.yaml"},
 		{"double-tap 201 437", "frostline tap X Y --count 2"},
 		{"hold 105 165 --ms 20s", "frostline tap X Y --hold-ms MS"},
 		{"recipe save login", "frostline test flow FILE"},
-		{"up MyApp --metro", "frostline rn up APP --port PORT"},
-		{"up MyApp --metro-url=127.0.0.1:8081", "frostline rn up APP --port PORT"},
-		{"app add MyApp.app --metro-url 127.0.0.1:8081", "`frostline app add PATH`, then `frostline rn up APP --port PORT`"},
+		{"up MyApp --metro", "rn up starts an app with its packager"},
+		{"up MyApp --metro-url=127.0.0.1:8081", "rn up starts an app with its packager"},
+		{"app add MyApp.app --metro-url 127.0.0.1:8081", "app add takes the app alone; rn up starts it with its packager"},
 	} {
 		t.Run(test.line, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -108,10 +110,10 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 			}
 		})
 	}
-	if text := refusal.Removed([]string{"type", "--", "--locate"}); text != "" {
+	if text, _ := refusal.Removed([]string{"type", "--", "--locate"}); text != "" {
 		t.Fatalf("typed text read as a flag: %q", text)
 	}
-	if text := refusal.Removed([]string{"up", "MyApp", "--", "--metro"}); text != "" {
+	if text, _ := refusal.Removed([]string{"up", "MyApp", "--", "--metro"}); text != "" {
 		t.Fatalf("an app's own word read as a flag: %q", text)
 	}
 }
@@ -1119,19 +1121,20 @@ func TestOlderClientLookIsToldToInstallTheLaptopClient(t *testing.T) {
 	if account == "" {
 		account = "NAME"
 	}
-	reply := func(t *testing.T, line string) (int, struct{ Kind, Message, Next string }) {
+	reply := func(t *testing.T, line string) (int, struct{ Kind, Message, Next, Hint string }) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		app := newApp(&stdout, &stderr)
 		status := app.run(t.Context(), strings.Fields(line))
-		var out struct{ Kind, Message, Next string }
+		var out struct{ Kind, Message, Next, Hint string }
 		var raw struct {
 			Kind    string `json:"error"`
 			Message string `json:"message"`
 			Next    string `json:"next"`
+			Hint    string `json:"hint"`
 		}
 		_ = json.Unmarshal(stdout.Bytes(), &raw)
-		out.Kind, out.Message, out.Next = raw.Kind, raw.Message, raw.Next
+		out.Kind, out.Message, out.Next, out.Hint = raw.Kind, raw.Message, raw.Next, raw.Hint
 		return status, out
 	}
 	for _, line := range []string{
@@ -1141,13 +1144,14 @@ func TestOlderClientLookIsToldToInstallTheLaptopClient(t *testing.T) {
 	} {
 		status, got := reply(t, line)
 		if status != 2 || got.Kind != "usage" || !strings.Contains(got.Message, "this frostline client is older than the box: install the current laptop client") ||
-			!strings.Contains(got.Message, "`sudo frostline team invite "+account+"`") || !strings.Contains(got.Next, "sudo frostline team invite "+account) ||
+			!strings.Contains(got.Message, "`sudo frostline team invite "+account+"`") || got.Next != "" || !strings.Contains(got.Hint, "administrator of the box makes the invite") ||
 			strings.Contains(got.Message, "unrecognized") {
 			t.Fatalf("%s: status %d, %+v", line, status, got)
 		}
 	}
-	for _, line := range []string{"look out.png --json", "look /tmp/other/screen.png --json", "look /tmp/frostline-look.x/other.png --json"} {
-		if _, got := reply(t, line); strings.Contains(got.Message, "older than the box") || !strings.Contains(got.Message, "look no longer saves a file") {
+	for _, line := range []string{"--device d1 look out.png --json", "--device d1 look /tmp/other/screen.png --json", "--device d1 look /tmp/frostline-look.x/other.png --json"} {
+		if _, got := reply(t, line); strings.Contains(got.Message, "older than the box") || !strings.Contains(got.Message, "look no longer saves a file") ||
+			got.Next != "frostline --device d1 look --out "+strings.Fields(line)[3] {
 			t.Fatalf("%s: %+v", line, got)
 		}
 	}
@@ -1179,5 +1183,48 @@ func TestAnInlinePlanOver32KiBIsRefusedBeforeTheFrame(t *testing.T) {
 	if code := app.run(t.Context(), []string{"gesture", "multitouch", "--plan-json", over}); code != 2 ||
 		!strings.Contains(stderr.String(), gesture.InlineTooLarge) {
 		t.Fatalf("exit %d, stderr %.300s", code, stderr.String())
+	}
+}
+
+// The front's own errors and the picture that a look did not save name the phone of the call, and never the command that just failed.
+func TestTheFrontsErrorsNameThePhoneOfTheCall(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var stdout, stderr bytes.Buffer
+	app := frontend{stdout: &stdout, stderr: &stderr, device: "d1"}
+	next := func() nextstep.Said {
+		t.Helper()
+		var out nextstep.Said
+		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+			t.Fatalf("%q: %v", stdout.String(), err)
+		}
+		stdout.Reset()
+		return out
+	}
+	if code := app.refuse("look", true, render.ClientUsage, "no", nextstep.Frostline("look"), 2); code != 2 || next().Next != "frostline --device d1 look" {
+		t.Errorf("a refusal: exit %d, stderr %s", code, stderr.String())
+	}
+	shot := screenshotReply{path: "a.png"}
+	shot.output.WriteString(`{"ok":false,"error":"gone","message":"the app has ended"}` + "\n")
+	if shot.write(&app, 6, true); next().Next != "frostline --device d1 status" {
+		t.Error("a look that failed forgot the phone")
+	}
+	look := func(path string) nextstep.Said {
+		t.Helper()
+		app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" }, lookupEnv: func(string) (string, bool) { return "", false },
+			uid: func() int { return 1000 }, client: local.Client{Socket: filepath.Join(dir, "absent.sock")}}
+		if code := app.run(t.Context(), []string{"--device", "d1", "look", "--out", path, "--json"}); code != 2 {
+			t.Fatalf("look --out %s: exit %d, %s%s", path, code, stdout.String(), stderr.String())
+		}
+		return next()
+	}
+	if got := look("/dev/null"); got.Next != "frostline --device d1 look --out frostline-screen.png" {
+		t.Errorf("a path that takes no picture: %+v", got)
+	}
+	if err := os.Mkdir("frostline-screen.png", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := look("frostline-screen.png"); got.Next != "" || !strings.Contains(got.Hint, "any path that you can write") {
+		t.Errorf("the command that just failed comes back: %+v", got)
 	}
 }

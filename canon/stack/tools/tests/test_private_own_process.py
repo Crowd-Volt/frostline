@@ -145,7 +145,8 @@ class OwnProcess(unittest.TestCase):
         self.assertEqual((kind, self.code), (FWD.BYE, 2))
         self.assertEqual((answer["ok"], answer["error"]), (False, "permission"))
         self.assertIn("device hush-1 is private: only a call", answer["message"])
-        self.assertIn("FROSTLINE_DEVICE_KEY=FILE", answer["next"])
+        self.assertIn("FROSTLINE_DEVICE_KEY=FILE", answer["hint"])
+        self.assertNotIn("next", answer)  # no command to run: one erases for good
 
     def test_who_was_let_through_is_not_asked_again(self) -> None:
         """a step the core runs, a child of a command that runs, and a command that the core serves (the key may be on another machine)"""

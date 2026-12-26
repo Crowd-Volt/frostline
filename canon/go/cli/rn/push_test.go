@@ -247,7 +247,7 @@ func TestPushAddsTheAppAndRefusesANativeChange(t *testing.T) {
 	write(t, filepath.Join(f.project, "node_modules", "expo-camera", "package.json"), `{"name":"expo-camera","version":"3.0.0"}`, 0o644)
 	code, answer = f.run("push", "MyRelease", "--exporter", "react-native")
 	if code != 1 || answer["error"] != "native-changed" || !reflect.DeepEqual(answer["changes"], []any{"expo-camera 3.0.0 added", "expo-image 1.0.0 → 2.0.0"}) ||
-		!strings.Contains(msgOf(answer["message"]), "build a new shell on a Mac") || !strings.HasPrefix(msgOf(answer["next"]), "if you know the shell still fits") {
+		!strings.Contains(msgOf(answer["message"]), "build a new shell on a Mac") || answer["next"] != nil || !strings.Contains(msgOf(answer["hint"]), "with rn stamp ") {
 		t.Fatalf("a native change: %d %v", code, answer)
 	}
 	// The same shell passed again is still the shell of the record. The Mac's new shell carries no record: it is taken as it

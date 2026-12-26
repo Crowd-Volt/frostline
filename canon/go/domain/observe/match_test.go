@@ -102,12 +102,12 @@ func TestWaitMatchesAndHintsANoBreakSpaceAsAPlainSpace(t *testing.T) {
 		t.Fatalf("a plain space did not match the narrow no-break space: %v", hits)
 	}
 	near, next := observe.LabelHints(nodes, "Welcome", false)
-	if len(near) != 1 || near[0] != "Welcome to Expo" || next != `frostline wait Welcome --contains` {
-		t.Fatalf("extension hint: %q %q", near, next)
+	if len(near) != 1 || near[0] != "Welcome to Expo" || next.Said("").Next != `frostline wait Welcome --contains` {
+		t.Fatalf("extension hint: %q %+v", near, next)
 	}
 	near, next = observe.LabelHints(nodes, "Welcome to Expoo", false)
-	if len(near) != 1 || near[0] != "Welcome to Expo" || next != `frostline wait 'Welcome to Expo'` {
-		t.Fatalf("close spelling hint: %q %q", near, next)
+	if len(near) != 1 || near[0] != "Welcome to Expo" || next.Said("").Next != `frostline wait 'Welcome to Expo'` {
+		t.Fatalf("close spelling hint: %q %+v", near, next)
 	}
 	if hits := observe.MatchNodes(nodes, near[0], false); len(hits) != 1 {
 		t.Fatalf("the offered spelling %q does not match", near[0])

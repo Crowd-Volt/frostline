@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"frostline/domain/nextstep"
 )
 
 // What a wait reads of a tree (the Python CLI's match, WaitWatch, screen_alerts and wait_label_hints): which nodes carry a label,
@@ -393,10 +395,10 @@ func (w *WaitWatch) Appeared(nodes []Node) []Appeared {
 
 // LabelHints suggests spellings of a label that never came: visible names that extend it, else the closest three, with the retry
 // to run. It offers nothing for a label shorter than three characters.
-func LabelHints(nodes []Node, label string, contains bool) (near []string, next string) {
+func LabelHints(nodes []Node, label string, contains bool) (near []string, step nextstep.Step) {
 	wanted := FoldLabel(label)
 	if utf8.RuneCountInString(wanted) < 3 {
-		return nil, ""
+		return nil, step
 	}
 	names := map[string]string{}
 	var folded []string
@@ -429,7 +431,7 @@ func LabelHints(nodes []Node, label string, contains bool) (near []string, next 
 		matches = closeMatches(wanted, folded, 3, 0.74)
 	}
 	if len(matches) == 0 {
-		return nil, ""
+		return nil, step
 	}
 	matches = matches[:min(len(matches), 3)]
 	near = make([]string, 0, len(matches))
@@ -437,12 +439,12 @@ func LabelHints(nodes []Node, label string, contains bool) (near []string, next 
 		near = append(near, PlainSpaces(names[key]))
 	}
 	if len(near) == 0 {
-		return nil, ""
+		return nil, step
 	}
 	if len(extensions) != 0 {
-		return near, "frostline wait " + ShellQuote(label) + " --contains"
+		return near, Asking("wait", label, "--contains")
 	}
-	return near, "frostline wait " + ShellQuote(near[0])
+	return near, Asking("wait", near[0])
 }
 
 // PlainSpaces is a label as a person types it: the spaces FoldLabel reads as a space (no-break, figure, thin and narrow

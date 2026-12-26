@@ -8,9 +8,11 @@ import (
 	"strings"
 
 	"frostline/cli/remote"
+	"frostline/cli/selfcall"
 	"frostline/cli/serve"
 	"frostline/cli/servebox"
 	"frostline/cli/team"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -28,8 +30,8 @@ func connectVerb(word string) bool { return word == "connect" || word == "_conne
 // (`ssh BOX frostline connect BOX | sh`), prints the installer (team.ConnectScript); anywhere else it connects this machine to
 // the box it names (remote.Connect).
 func (app *frontend) routeConnect(ctx context.Context, tokens []string, jsonMode bool) int {
-	refuse := func(kind render.ClientErrorKind, message, next string, code int) int {
-		return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, code)
+	refuse := func(kind render.ClientErrorKind, message string, next nextstep.Step, code int) int {
+		return app.refuse(tokens[0], jsonMode, kind, message, next, code)
 	}
 	if tokens[0] == "_connect" || app.boxSide() {
 		env := team.Env{Out: app.stdout, Err: app.stderr, Interfaces: servebox.SystemInterfaces, Admin: &app.admin, Euid: app.euid(),
@@ -49,7 +51,7 @@ func (app *frontend) boxSide() bool {
 	if app.getenv(installerEnv) != "" || app.getenv("SSH_CONNECTION") == "" {
 		return false
 	}
-	for _, f := range []any{app.stdin, app.stdout} {
+	for _, f := range []any{app.stdin, selfcall.Stream(app.stdout)} {
 		file, ok := f.(*os.File)
 		if !ok {
 			return false
@@ -63,14 +65,14 @@ func (app *frontend) boxSide() bool {
 }
 
 // connect is the laptop's connect, and its last line: that it works, and the command to type next.
-func (app *frontend) connect(ctx context.Context, args []string, jsonMode bool, refuse func(render.ClientErrorKind, string, string, int) int) int {
+func (app *frontend) connect(ctx context.Context, args []string, jsonMode bool, refuse func(render.ClientErrorKind, string, nextstep.Step, int) int) int {
 	build, err := app.build()
 	if err != nil {
-		return refuse(render.ClientUsage, err.Error(), remote.SSHUsage, 2)
+		return refuse(render.ClientUsage, err.Error(), nextstep.Help("connect"), 2)
 	}
 	dir, err := app.configDir()
 	if err != nil {
-		return refuse(render.ClientUsage, err.Error(), remote.SSHUsage, 2)
+		return refuse(render.ClientUsage, err.Error(), nextstep.Help("connect"), 2)
 	}
 	done, err := remote.Connect(ctx, &remote.ConnectInput{Say: app.stderr, ConfigDir: dir, Args: args, Build: build, Installer: app.getenv(installerEnv) != ""})
 	var failed *remote.Failure

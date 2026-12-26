@@ -3,6 +3,7 @@
 package coderun
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 
 	"frostline/codemode/run"
 	"frostline/codemode/runjson"
+	"frostline/domain/nextstep"
 )
 
 // sandboxRequest is the self-check's run: one line printed, no device call.
@@ -57,7 +59,7 @@ func sandboxRow(out runjson.Object, who string, abi func() int) runjson.Object {
 		return finish("warn", "not checked: a code-mode run of "+who+" holds every run slot", "frostline doctor   (again once your runs have ended)")
 	}
 	var fix string
-	switch next := runjson.Text(out["next"]); {
+	switch next := fixOf(saidIn(out)); {
 	case out["phase"] == "systemd-user-scope":
 		fix = fmt.Sprintf("sudo loginctl enable-linger %s   (gives %s a systemd user manager with delegated cgroups)", who, who)
 	case strings.Contains(message, "Landlock"):
@@ -70,4 +72,12 @@ func sandboxRow(out runjson.Object, who string, abi func() int) runjson.Object {
 		fix = "frostline report --out /tmp   (attach the bundle to an issue)"
 	}
 	return finish("fail", fmt.Sprintf("the contained worker did not start as %s (%s): %s", who, kind, message), fix)
+}
+
+// fixOf is a next step in one line, as a check's fix holds it: the command, then the words.
+func fixOf(said nextstep.Said) string {
+	if said.Next != "" && said.Hint != "" {
+		return said.Next + "   (" + said.Hint + ")"
+	}
+	return cmp.Or(said.Next, said.Hint)
 }

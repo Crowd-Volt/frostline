@@ -48,7 +48,7 @@ func refusedAsFront(t *testing.T, catalog *schema.Catalog, verb string, call sch
 	if !errors.As(err, &failure) {
 		t.Fatalf("%s %s: %v", verb, raw, err)
 	}
-	if failure.Class != service.ClassUsage || failure.Message == "" || failure.Why == "" || failure.Next == "" || failure.Text("why") != failure.Why {
+	if failure.Class != service.ClassUsage || failure.Message == "" || failure.Why == "" || !strings.HasSuffix(failure.Said().Next, " --help") || failure.Said().Hint == "" || failure.Text("why") != failure.Why {
 		t.Errorf("%s %s: refused without what, why and next: %+v", verb, raw, failure)
 	}
 	return true

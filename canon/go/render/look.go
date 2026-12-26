@@ -8,16 +8,18 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
 type lookText struct {
-	Verdict     string          `json:"verdict"`
-	Next        string          `json:"next"`
+	Verdict string `json:"verdict"`
+	nextstep.Said
 	WebGLNote   string          `json:"webgl_note"`
 	LabelsNote  string          `json:"labels_note"`
 	TreeNote    string          `json:"tree_note"`
 	TreeNext    string          `json:"tree_next"`
+	TreeHint    string          `json:"tree_hint"`
 	ImageReason string          `json:"image_reason"`
 	Image       json.RawMessage `json:"image_b64"`
 	InlinePNG   json.RawMessage `json:"png_b64"`
@@ -29,6 +31,7 @@ type lookText struct {
 	Rows          []observe.PublicRow `json:"rows"`
 	URLSchemes    []string            `json:"url_schemes"`
 	FixtureRoutes []string            `json:"fixture_routes"`
+	TreeOr        []string            `json:"tree_or"`
 }
 
 // Look writes a look's labels reply as the text a terminal reads. It reads the reply object itself, the one --json
@@ -40,8 +43,8 @@ func Look(w io.Writer, reply []byte) error {
 	}
 	var page strings.Builder
 	fmt.Fprintln(&page, r.header())
-	if r.Next != "" {
-		fmt.Fprintln(&page, "  Next:  "+r.Next)
+	for _, line := range r.Lines() {
+		fmt.Fprintln(&page, line)
 	}
 	if r.WebGLNote != "" {
 		fmt.Fprintln(&page, "  "+r.WebGLNote)
@@ -74,7 +77,9 @@ func Look(w io.Writer, reply []byte) error {
 	}
 	if r.TreeNote != "" {
 		fmt.Fprintln(&page, "  "+r.TreeNote)
-		fmt.Fprintln(&page, "  Next:  "+r.TreeNext)
+		for _, line := range (nextstep.Said{Next: r.TreeNext, Hint: r.TreeHint, Or: r.TreeOr}).Lines() {
+			fmt.Fprintln(&page, line)
+		}
 	}
 	if len(r.URLSchemes) > 0 {
 		fmt.Fprintln(&page, "  URL schemes  "+observe.TerminalText(strings.Join(r.URLSchemes, ", ")))

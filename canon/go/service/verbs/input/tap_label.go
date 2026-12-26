@@ -11,9 +11,11 @@ import (
 	"strconv"
 	"time"
 
+	"frostline/api/wire"
 	"frostline/domain/gesture"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
@@ -117,7 +119,7 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	}
 	label, named := tapLabelOf(args)
 	if !named {
-		return labelCall{}, refusal("frostline tap --help", "tap takes a LABEL")
+		return labelCall{}, refusal(nextstep.Help("tap"), "tap takes a LABEL")
 	}
 	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--settle", "--scroll", "--step"); err != nil {
 		return labelCall{}, err
@@ -126,7 +128,7 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 		options: common{hard: args.Deadline, settle: set(args.Settle), strict: set(args.Strict),
 			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}}
 	if args.Y != nil || args.Text != nil || args.Count != nil && *args.Count != 1 {
-		return out, refusal("frostline tap --help", "tap takes a LABEL, --text TEXT, X Y or REF: one of them")
+		return out, refusal(nextstep.Help("tap"), "tap takes a LABEL, --text TEXT, X Y or REF: one of them")
 	}
 	if args.HoldMs != nil {
 		out.hold = *args.HoldMs
@@ -137,15 +139,13 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	return out, nil
 }
 
-// seekFailure is a search that did not find, as a refusal of this verb.
-func seekFailure(f *service.Failure) *typeFailure {
-	out := &typeFailure{kind: f.Public(), class: f.Class, message: f.Message, next: f.Next}
+// seekFailure is a search that did not find, as a refusal of this verb in a call about device.
+func seekFailure(f *service.Failure, device wire.DeviceID) *typeFailure {
+	out := &typeFailure{kind: f.Public(), class: f.Class, message: f.Message, said: f.For(device).Said()}
 	for _, key := range slices.Sorted(maps.Keys(f.Fields)) {
-		if key == "next" {
-			_ = json.Unmarshal(f.Fields[key], &out.next)
-			continue
+		if key != "next" && key != "hint" && key != "or" {
+			out.extra = append(out.extra, member{key, f.Fields[key]})
 		}
-		out.extra = append(out.extra, member{key, f.Fields[key]})
 	}
 	return out
 }
@@ -157,7 +157,7 @@ func (h *TapLabel) Handle(ctx context.Context, request Request) (Reply, error) {
 		return Reply{}, err
 	}
 	if h.verbs.finder == nil {
-		return Reply{}, refusal("frostline wait LABEL --timeout 0, then frostline tap X Y", "this core cannot look for a label")
+		return Reply{}, refusal(nextstep.Frostline("look").Hint("tap X Y takes the middle of a frame"), "this core cannot look for a label")
 	}
 	ctx, cancel := deadline(ctx, parsed.options)
 	defer cancel()
@@ -167,8 +167,8 @@ func (h *TapLabel) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	if device.device.Held != nil {
 		// the tree cannot answer while frame step holds the clock
-		return Reply{}, notTyped("usage", service.ClassUsage, `frostline tap X Y`,
-			"tap LABEL reads the screen, and a frame-step take holds the device clock: use tap X Y, or frostline frame resume first")
+		return Reply{}, notTyped("usage", service.ClassUsage, nextstep.Frostline("frame", "resume").Hint("or tap X Y, which reads no screen"),
+			"tap LABEL reads the screen, and a frame-step take holds the device clock")
 	}
 	run := &labelRun{TapLabel: h, labelCall: parsed, o: &device, keep: &choice{skipped: map[string]bool{}}}
 	return run.tap(ctx)
@@ -212,7 +212,7 @@ func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service
 	began := r.verbs.now()
 	found, failed := r.verbs.finder.Seek(ctx, r.o.request.Call, r.obs, q)
 	if failed != nil {
-		return found, nil, seekFailure(failed)
+		return found, nil, seekFailure(failed, r.o.request.Call.Device)
 	}
 	view := viewOf(&found.Screen)
 	view.at = began
@@ -225,7 +225,7 @@ func (r *labelRun) look(ctx context.Context, wait float64, pages int64) (service
 // notLast refuses an index that counts from the end on a screen that was not read whole: the last match may be in the part that is
 // missing, and another one would get the tap.
 func (r *labelRun) notLast(cut *observe.TreeCut) error {
-	return notTyped("not-found", service.ClassNotFound, "frostline tap "+observe.ShellQuote(r.label)+" --index 0   (counted from the start), or frostline look, then tap the reference of the one you mean",
+	return notTyped("not-found", service.ClassNotFound, nextstep.Frostline("look").Hint("then tap the reference of the one you mean, or count from the start: --index 0 is the first"),
 		"cannot say which %s is number %d from the end: %s; nothing was tapped", observe.PyRepr(r.label), -*r.index, cut.Unread())
 }
 
@@ -284,7 +284,7 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 		r.report = found.Report
 	}
 	if len(found.Hits) == 0 {
-		failed := seekFailure(r.verbs.finder.NoMatch(r.label, &found))
+		failed := seekFailure(r.verbs.finder.NoMatch(r.label, &found), r.o.request.Call.Device)
 		if moving {
 			failed.message += " (the screen was still moving)"
 		}
@@ -358,7 +358,7 @@ func (r *labelRun) clearOfKeyboard(ctx context.Context, view *labelView, pool []
 			for _, i := range pool[:min(len(pool), labelReceivers)] {
 				frames = append(frames, view.raw[i].Frame)
 			}
-			failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard)",
+			failed := notTyped("occluded", service.ClassFailed, nextstep.OfKind("occluded", ""),
 				"%s is only under the keyboard; scrolled twice and it stayed covered", observe.PyRepr(r.label))
 			failed.extra = []member{{"frames", frames}}
 			return nil, nil, failed
@@ -373,7 +373,7 @@ func (r *labelRun) clearOfKeyboard(ctx context.Context, view *labelView, pool []
 		}
 		view = next
 		if pool = r.candidates(ctx, r.obs, view, found.Hits, r.keep); len(pool) == 0 {
-			return nil, nil, notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), or wait LABEL --timeout 10",
+			return nil, nil, notTyped("not-found", service.ClassNotFound, notThere(r.label, r.contains),
 				"no visible node labelled %s after scrolling it out from under the keyboard", observe.PyRepr(r.label)).searched(view.screen.Cut, r.label)
 		}
 	}
@@ -639,7 +639,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 
 // lost refuses a tap whose target was on the screen and is not in the newest look: where it stood before is no place to tap.
 func (r *labelRun) lost(found *service.Found) error {
-	return notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), then tap again",
+	return notTyped("not-found", service.ClassNotFound, nextstep.Frostline("look").Hint("the visible labels; then tap again"),
 		"%s was on the screen and was not found again when the tap was due; nothing was tapped", observe.PyRepr(r.label)).searched(found.Screen.Cut, r.label)
 }
 
@@ -659,7 +659,7 @@ func (r *labelRun) lookAgain(ctx context.Context) (*labelView, int, error) {
 	keyboards := fresh.keyboardViews()
 	pool = slices.DeleteFunc(pool, func(i int) bool { return fresh.covering(i, keyboards) })
 	if len(pool) == 0 {
-		failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard)",
+		failed := notTyped("occluded", service.ClassFailed, nextstep.OfKind("occluded", ""),
 			"%s moved under the keyboard before the tap", observe.PyRepr(r.label))
 		failed.extra = []member{{"covered_by", []map[string]string{{"cls": "keyboard"}}}}
 		return nil, 0, failed

@@ -22,7 +22,7 @@ def core_only(a: argparse.Namespace, host: Host) -> Result:
     raise host.Fail(
         "usage",
         "look, wait, expect, logs and report run through the Go core",
-        next="use the installed frostline command",
+        next=host.ERR.Step(hint="use the installed command"),
     )
 
 

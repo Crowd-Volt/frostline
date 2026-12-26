@@ -21,6 +21,7 @@ func TestABakedJSBuildPointsAtRNUp(t *testing.T) {
 	}
 	res := map[string]any{"name": "cv r5", "bytes": int64(1)}
 	bakedJS(res, app)
+	settleNext(res, "")
 	loop, _ := res["js_loop"].(map[string]any)
 	if loop["next"] != `frostline rn up 'cv r5-dev'` || loop["add"] != `frostline app add DEV_BUILD.app --name 'cv r5-dev'` || loop["bundle"] != "main.jsbundle" {
 		t.Fatalf("js_loop %v", res["js_loop"])
@@ -55,6 +56,7 @@ func TestTheJSLoopLinesQuoteTheNameForAShell(t *testing.T) {
 	}
 	res := map[string]any{"name": "$(id)", "bytes": int64(1)}
 	bakedJS(res, app)
+	settleNext(res, "")
 	loop, _ := res["js_loop"].(map[string]any)
 	if loop["next"] != "frostline rn up '$(id)-dev'" || loop["add"] != "frostline app add DEV_BUILD.app --name '$(id)-dev'" {
 		t.Fatalf("js_loop %v", res["js_loop"])

@@ -24,7 +24,7 @@ def extras(host: Host) -> Result:
             out["orphaned_raw"] = {
                 "count": o["count"],
                 "gb": o["gb"],
-                "next": f"frostline gc   ({GC.LISTS_FIRST})",
+                "next": host.ERR.Step("gc", hint=GC.LISTS_FIRST),
             }
     except Exception:  # noqa: BLE001
         pass

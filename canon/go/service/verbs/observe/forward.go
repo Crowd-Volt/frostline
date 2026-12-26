@@ -3,18 +3,14 @@ package observeverbs
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
-
-// forwardInstall is how a machine that holds the target gets its client (frostline_forward.CLIENT_INSTALL).
-const forwardInstall = "on the laptop, run `ssh YOU@BOX frostline connect YOU@BOX | sh` (a team box: run the install line " +
-	"`sudo frostline team add NAME` prints)"
 
 // Forward is `net status`: what a device's forwards are and the address it reaches them at, in one reply. A forward is added
 // by the client on the machine that holds the target (`net forward`); its box end (the hidden `_forward-agent` step) is started
@@ -47,8 +43,8 @@ func (f *Forward) Status(ctx context.Context, c *service.Request) (service.Reply
 	if live == nil {
 		live = []json.RawMessage{}
 	}
-	reply := newObject().set("ok", true).set("device", deviceName(c.Device)).set("address", f.Host.Address(string(c.Device))).set("forwards", live).
-		set("next", forwardHint("this device reaches its forwards at address; nothing listens there until a forward is added", string(c.Device)))
+	reply := newObject().set("ok", true).set("device", deviceName(c.Device)).set("address", f.Host.Address(string(c.Device))).set("forwards", live)
+	r.way(reply, forwardStep(c.Device))
 	if len(ended) > 0 {
 		reply.set("ended", ended)
 	}
@@ -63,20 +59,23 @@ func deviceName(device wire.DeviceID) any {
 	return nil
 }
 
-// forwardHint is frostline_forward.client_hint: the client runs on any Mac or Linux machine that holds the target.
-func forwardHint(what, device string) string {
-	if device == "" {
-		device = "NAME"
+// forwardStep is how to add a forward. The call that adds one runs on the machine that holds the target, which nobody here knows.
+func forwardStep(device wire.DeviceID) nextstep.Step {
+	named := ""
+	if device != "" {
+		named = " with --device " + string(device)
 	}
-	return fmt.Sprintf("%s (run it on the machine that holds the target: this box, or a laptop or another Linux machine that is logged in once: %s): frostline --device %s net forward 8081",
-		what, forwardInstall, device)
+	return nextstep.Help("net forward").Hint("this device reaches its forwards at address; nothing listens there until a forward is added: call " +
+		"`net forward PORT`" + named + " on the machine that holds the target: this box, or a laptop or another Linux machine that is logged in here " +
+		"once, as `connect --help` says (on a team box, as the line that `team add` prints says)")
 }
 
-// forwardHuman is the line of a forward answer, as the CLI's generic renderer wrote it: the command and its first four plain fields.
+// forwardHuman is the line of a forward answer, as the CLI's generic renderer wrote it: the command and its first four plain fields; then the
+// next step.
 func forwardHuman(reply *object) string {
 	var parts []string
 	for _, key := range reply.keys {
-		if key == "ok" || key == "cmd" || key == "ms" {
+		if key == "ok" || key == "cmd" || key == "ms" || key == "next" || key == "hint" || key == "or" {
 			continue
 		}
 		raw := reply.values[key]
@@ -92,8 +91,9 @@ func forwardHuman(reply *object) string {
 		}
 		parts = append(parts, key+" "+text)
 	}
-	if len(parts) == 0 {
-		return "✓ net status"
+	line := "✓ net status"
+	if len(parts) != 0 {
+		line += " · " + strings.Join(parts, ", ")
 	}
-	return "✓ net status · " + strings.Join(parts, ", ")
+	return strings.Join(append([]string{line}, ways(reply)...), "\n")
 }

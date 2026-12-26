@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 	"frostline/ports"
 )
@@ -21,8 +22,6 @@ import (
 // those files known; the frame verb asks for a freeze, a step and a resume and is told what they came to.
 
 const (
-	frameRelaunch        = "frostline down; frostline up APP"
-	frameForceRelaunch   = "frostline down; frostline up APP --variant framestep"
 	frameCoreUnsupported = "the pinned core does not declare live-time-page (D251)"
 	frameOffName         = "frostline-frame-step.off.json"
 	frameOnName          = "frostline-frame-step.on.json"
@@ -38,20 +37,30 @@ const (
 )
 
 // frameOffNext is what to do about a reason the runner gives for starting a device without frame stepping.
-func frameOffNext(code string) string {
+func frameOffNext(code string) nextstep.Step {
 	switch code {
 	case "box-off":
-		return frameForceRelaunch
+		return nextstep.StartAgain("with --variant framestep")
 	case "xct":
-		return "frostline up APP (frame stepping does not run inside frostline test)"
+		return nextstep.Words("start the app with `up`: frame stepping does not run inside a test")
 	case "no-guard":
-		return "frostline doctor"
+		return nextstep.Frostline("doctor")
 	case "path":
-		return "give Frostline a shorter output path"
+		return nextstep.Words("give Frostline a shorter output path")
 	case "core-lacks-d251":
-		return "frostline update (a person decides this)"
+		return nextstep.Update("")
 	}
-	return frameRelaunch // time-scale, setup and anything else
+	return frameRelaunch() // time-scale, setup and anything else
+}
+
+// frameRelaunch starts the device again: a relaunch of the app keeps the runner that holds the clock.
+func frameRelaunch() nextstep.Step {
+	return nextstep.StartAgain("")
+}
+
+// frameBusy is for a clock that another command holds.
+func frameBusy() nextstep.Step {
+	return nextstep.Frostline("frame", "status").Hint("repeat when the other command or take has ended")
 }
 
 // frameKind is the error name the runner's refusal codes answer with.
@@ -68,19 +77,41 @@ func frameKind(code string) string {
 }
 
 type clockControl struct {
-	dev   Folder
-	w     ports.Waiter
-	wake  <-chan struct{} // the folder says it changed (nil: waits are by time alone); set by arm
-	stop  func()
-	armed bool
-	look  time.Duration // the longest a wait goes without looking (frameLook; a test sets it long to see the wakes alone)
+	dev    Folder
+	w      ports.Waiter
+	wake   <-chan struct{} // the folder says it changed (nil: waits are by time alone); set by arm
+	stop   func()
+	device string        // whose clock it is, for the next steps ("" when the call named no device)
+	look   time.Duration // the longest a wait goes without looking (frameLook; a test sets it long to see the wakes alone)
+	armed  bool
 }
 
 var _ ports.ClockControl = (*clockControl)(nil)
 
-// NewClock is ports.ClockControl over a launch's control folder, its waits on w.
-func NewClock(dev Folder, w ports.Waiter) ports.ClockControl {
-	return &clockControl{dev: dev, w: w, stop: func() {}, look: frameLook}
+// NewClock is ports.ClockControl over a launch's control folder, its waits on w. device is the name the call gave the device ("": none).
+func NewClock(dev Folder, w ports.Waiter, device string) ports.ClockControl {
+	return &clockControl{dev: dev, w: w, stop: func() {}, look: frameLook, device: device}
+}
+
+// way is the next step as the fields of a fault.
+func (c *clockControl) way(step nextstep.Step) []ports.ClockField {
+	var fields []ports.ClockField
+	said := step.Said(c.device)
+	if said.Next != "" {
+		fields = append(fields, with("next", said.Next))
+	}
+	if said.Hint != "" {
+		fields = append(fields, with("hint", said.Hint))
+	}
+	if len(said.Or) != 0 {
+		fields = append(fields, with("or", said.Or))
+	}
+	return fields
+}
+
+// off says why the clock cannot be held.
+func off(why string, step nextstep.Step) *ports.ClockUnavailable {
+	return &ports.ClockUnavailable{Why: why, Step: step}
 }
 
 // arm starts watching the folder, before a request that is waited for is published: whatever the runner then writes is not
@@ -160,7 +191,7 @@ func (c *clockControl) await(ctx context.Context, d time.Duration) *ports.ClockF
 		err = c.w.Wait(ctx, d)
 	}
 	if err != nil {
-		return fault("timeout", "the call ended while the frame command was waiting", with("next", "frostline frame status"))
+		return fault("timeout", "the call ended while the frame command was waiting", c.way(nextstep.Frostline("frame", "status"))...)
 	}
 	return nil
 }
@@ -202,34 +233,35 @@ func (c *clockControl) Unknown() (json.RawMessage, bool) {
 func (c *clockControl) Unavailable(ctx context.Context) *ports.ClockUnavailable {
 	switch {
 	case !c.dev.HasLaunch():
-		return &ports.ClockUnavailable{Why: "this session's launch run is not known", Next: "frostline status"}
+		return off("this session's launch run is not known", nextstep.Frostline("status"))
 	case !c.dev.HasControl():
-		return &ports.ClockUnavailable{Why: "this launch has no host-owned control folder (start it again with this kit's up)", Next: frameRelaunch}
+		return off("this launch has no host-owned control folder (an older kit made it)", frameRelaunch())
 	case c.dev.Exists("frostline-time-page.unsupported"):
-		return &ports.ClockUnavailable{Why: frameCoreUnsupported, Next: "frostline update (a person decides this)", CoreLacks: true}
+		lacks := off(frameCoreUnsupported, nextstep.Update(""))
+		lacks.CoreLacks = true
+		return lacks
 	}
 	step, err := c.dev.DisplayStep(ctx)
 	if err != nil {
-		return &ports.ClockUnavailable{Why: "the device has no frames directory", Next: frameRelaunch}
+		return off("the device has no frames directory", frameRelaunch())
 	}
 	if !step {
-		why, next := c.stepOff()
-		return &ports.ClockUnavailable{Why: why, Next: next}
+		return off(c.stepOff())
 	}
 	return nil
 }
 
 // stepOff is the reason a device started without the frame-step pieces: the runner's own, else DisplayHost's.
-func (c *clockControl) stepOff() (why, next string) {
+func (c *clockControl) stepOff() (why string, next nextstep.Step) {
 	if d := c.readDoc(frameOffName, frameDocLimit); d != nil {
 		if reason := d.Str("why"); reason != "" {
 			return "this device started without frame stepping: " + firstRunes(reason, 300), frameOffNext(d.Str("code"))
 		}
 	}
 	if c.dev.Exists(frameOnName) {
-		return "DisplayHost did not set up frame stepping on this device (no FRAMES/display.step; its lines are in frostline logs)", frameRelaunch
+		return "DisplayHost did not set up frame stepping on this device (no FRAMES/display.step; its lines are in the device's logs)", frameRelaunch()
 	}
-	return "this device started without frame stepping (no FRAMES/display.step: a launch from an older kit, or one started with it off)", frameRelaunch
+	return "this device started without frame stepping (no FRAMES/display.step: a launch from an older kit, or one started with it off)", frameRelaunch()
 }
 
 func firstRunes(s string, n int) string {
@@ -253,12 +285,13 @@ func (c *clockControl) RunnerGone(what string) *ports.ClockFault {
 	if note != nil && len(note.Fields) > 0 {
 		warden = note.Raw
 	}
-	return fault("gone", what+": the device's runner is gone (its time-page lock is free); "+given,
-		with("code", "runner-gone"), with("next", "frostline status; frostline down"), with("warden", warden))
+	fields := append([]ports.ClockField{with("code", "runner-gone")},
+		c.way(nextstep.StartAgain(""))...)
+	return fault("gone", what+": the device's runner is gone (its time-page lock is free); "+given, append(fields, with("warden", warden))...)
 }
 
 // refused is the runner's refusal of a freeze or a command.
-func refused(reply *ports.ClockDoc, what string) *ports.ClockFault {
+func (c *clockControl) refused(reply *ports.ClockDoc, what string) *ports.ClockFault {
 	code := reply.Str("code")
 	if code == "" {
 		code = "refused"
@@ -270,12 +303,17 @@ func refused(reply *ports.ClockDoc, what string) *ports.ClockFault {
 	f := fault(frameKind(code), what+": "+text, with("code", code))
 	switch code {
 	case "core-lacks-d251":
-		f.Fields = append(f.Fields, with("next", "frostline update (a kit with the 4.38 core; a person decides this), then frostline down; frostline up APP"))
+		f.Fields = append(f.Fields, c.way(nextstep.Update("to a kit with the 4.38 core; then take the device down and start the app again"))...)
 	case "busy":
-		f.Fields = append(f.Fields, with("next", "frostline frame status; repeat when the other command or take has ended"))
+		f.Fields = append(f.Fields, c.way(frameBusy())...)
 	}
 	f.Fields = append(f.Fields, with("reply", reply.Raw))
 	return f
+}
+
+// busy refuses a command while another one is on its way.
+func (c *clockControl) busy(message string) *ports.ClockFault {
+	return fault("busy", message, append([]ports.ClockField{with("code", "busy")}, c.way(frameBusy())...)...)
 }
 
 // aliveWatch checks the runner's lock on its time page, at most every frameAliveEvery, for one wait.
@@ -335,7 +373,7 @@ func (c *clockControl) awaitFrozen(ctx context.Context, rid string) (*ports.Cloc
 			return status, nil
 		}
 		if reply := c.reply(rid); reply != nil {
-			return nil, refused(reply, "the freeze did not start")
+			return nil, c.refused(reply, "the freeze did not start")
 		}
 		if f := watch.check(); f != nil {
 			return nil, f
@@ -345,7 +383,7 @@ func (c *clockControl) awaitFrozen(ctx context.Context, rid string) (*ports.Cloc
 		}
 	}
 	return nil, fault("timeout", fmt.Sprintf("the device did not freeze within %d s (warm-up and an idle device first); nothing is held now", int(frameFreezeWait.Seconds())),
-		with("next", "frostline logs"))
+		c.way(nextstep.Frostline("logs"))...)
 }
 
 // command sends one command to the freeze and waits for its answer, or for the freeze's end (final). One owner at a time (the slot
@@ -363,8 +401,7 @@ func (c *clockControl) command(ctx context.Context, held *ports.ClockDoc, body m
 		return nil, nil, fault("device-failed", "could not take the frame command slot: "+err.Error())
 	}
 	if busy {
-		return nil, nil, fault("busy", "another frame command to this device is running", with("code", "busy"),
-			with("next", "repeat when it has been answered (frostline frame status)"))
+		return nil, nil, c.busy("another frame command to this device is running")
 	}
 	defer release()
 	if st := c.statusDoc(rid); st.Str("state") == "stepping" {
@@ -372,8 +409,7 @@ func (c *clockControl) command(ctx context.Context, held *ports.ClockDoc, body m
 		if seen == "None" {
 			seen = "?"
 		}
-		return nil, nil, fault("busy", fmt.Sprintf("a frame command (%s) is still running on this device", seen), with("code", "busy"),
-			with("next", "repeat when it has ended (frostline frame status)"))
+		return nil, nil, c.busy(fmt.Sprintf("a frame command (%s) is still running on this device", seen))
 	}
 	body["seq"] = raw(seq)
 	payload, _ := json.Marshal(body) // a map: its keys sorted, which the runner reads as any order
@@ -384,7 +420,7 @@ func (c *clockControl) command(ctx context.Context, held *ports.ClockDoc, body m
 	err = c.dev.Link(tmp, path) // exclusive: never replaces a command that is there
 	_ = c.dev.Remove(tmp)
 	if errors.Is(err, fs.ErrExist) {
-		return nil, nil, fault("busy", "another frame command to this device is waiting", with("code", "busy"), with("next", "repeat when it has been answered"))
+		return nil, nil, c.busy("another frame command to this device is waiting")
 	}
 	if err != nil {
 		return nil, nil, fault("device-failed", "could not send the frame command: "+err.Error())
@@ -430,7 +466,7 @@ func (c *clockControl) timedOut(path, seq string, wait time.Duration) *ports.Clo
 	if taken {
 		tail = " (the command was taken and may still be running)"
 	}
-	return fault("timeout", fmt.Sprintf("the frozen device made no frame for %d s%s", int(min(wait, frameStallAfter).Seconds()), tail), with("next", "frostline frame resume"))
+	return fault("timeout", fmt.Sprintf("the frozen device made no frame for %d s%s", int(min(wait, frameStallAfter).Seconds()), tail), c.way(nextstep.Frostline("frame", "resume"))...)
 }
 
 // withdraw takes back a command the runner has not taken yet, and only the caller's own (seq).
@@ -479,7 +515,7 @@ func (c *clockControl) Ended(ctx context.Context, rid string, wait time.Duration
 			return nil, f
 		}
 	}
-	return nil, fault("timeout", fmt.Sprintf("the freeze did not confirm its end within %d s", int(wait.Seconds())), with("next", "frostline logs"))
+	return nil, fault("timeout", fmt.Sprintf("the freeze did not confirm its end within %d s", int(wait.Seconds())), c.way(nextstep.Frostline("logs"))...)
 }
 
 func (c *clockControl) MissingRows(id string, first, last int) []int {

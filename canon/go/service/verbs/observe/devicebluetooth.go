@@ -13,6 +13,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -74,7 +75,7 @@ func (v *Verbs) bluetooth(ctx context.Context, c *service.Request) (service.Repl
 		return r.failed(fail("usage", "invalid device bluetooth arguments")), nil
 	}
 	usage := func(message string) service.Reply {
-		return r.failed(fail("usage", message).With("next", encode("frostline help device bluetooth")))
+		return r.failed(fail("usage", message).WithStep(nextstep.Help("device bluetooth")))
 	}
 	text := func(s *string) string {
 		if s == nil {
@@ -143,11 +144,11 @@ func (v *Verbs) bluetooth(ctx context.Context, c *service.Request) (service.Repl
 	out := newObject().set("ok", true).set("change", change).set("answered", state.Answered)
 	if !state.Answered {
 		if change == "status" {
-			return r.finish(out.set("next", encode("No app has started Bluetooth on the device yet: the radio's state shows "+
-				"once one makes a CBCentralManager."))), nil
+			return r.finish(r.way(out, nextstep.Words("no app has started Bluetooth on the device yet: the radio's state shows "+
+				"once one makes a CBCentralManager"))), nil
 		}
-		return r.finish(out.set("next", encode("No app has started Bluetooth on the device yet. The radio is kept in the "+
-			"device: an app that makes a CBCentralManager finds it. frostline device bluetooth status after that."))), nil
+		return r.finish(r.way(out, nextstep.Frostline("device", "bluetooth", "status").Hint("no app has started Bluetooth on the device yet; the "+
+			"radio is kept in the device, and an app that makes a CBCentralManager finds it: ask for its status then"))), nil
 	}
 	app := newObject().set("peripherals", state.Peripherals).set("managers", state.Clients).set("scanning", state.Scanning).
 		set("connected", state.Connected).set("subscribed", state.Subscribed).set("discovered", state.Discovered).
@@ -162,19 +163,19 @@ func bluetoothOutcome(change string, state *ports.BluetoothState) *service.Failu
 	switch {
 	case !state.Answered && change == "notify":
 		return fail("device-failed", "No app has started Bluetooth on the device, so no app is subscribed to the value.").
-			With("next", encode("frostline device bluetooth status   (once an app makes a CBCentralManager)"))
+			WithStep(nextstep.Frostline("device", "bluetooth", "status").Hint("ask again once an app makes a CBCentralManager"))
 	case !state.Answered, change == "status", state.Outcome == "done":
 		return nil
 	case state.Outcome == "bad-peripheral":
 		return fail("usage", "The device's Bluetooth radio refused a peripheral: each needs a name, services and characteristics "+
 			"a \"uuid\", values hex or {\"text\": ...} of at most "+strconv.Itoa(bluetoothValueMax)+" bytes, no two with one "+
-			"identifier.").With("next", encode("frostline help device bluetooth"))
+			"identifier.").WithStep(nextstep.Help("device bluetooth"))
 	case state.Outcome == "no-peripheral":
 		return fail("not-found", "The radio has no peripheral of that name or identifier.").
-			With("next", encode("frostline device bluetooth set --peripherals JSON"))
+			WithStep(nextstep.Help("device bluetooth").Hint("`device bluetooth set` gives the radio its peripherals"))
 	case state.Outcome == "no-characteristic":
 		return fail("not-found", "That peripheral has no characteristic of that UUID.").
-			With("next", encode("frostline device bluetooth set --peripherals JSON"))
+			WithStep(nextstep.Help("device bluetooth").Hint("`device bluetooth set` gives the radio its peripherals"))
 	default:
 		return fail("device-failed", "The device's Bluetooth radio did not take the request (outcome "+
 			strconv.Quote(state.Outcome)+").")
@@ -185,7 +186,7 @@ func bluetoothOutcome(change string, state *ports.BluetoothState) *service.Failu
 func bluetoothFailure(ctx context.Context, err error) *service.Failure {
 	if ctx.Err() != nil {
 		return fail("timeout", "The request was cut off before the device's Bluetooth radio answered; it may already be set.").
-			With("next", encode("frostline device bluetooth status"))
+			WithStep(nextstep.Frostline("device", "bluetooth", "status"))
 	}
 	var read *ports.ReadError
 	if errors.As(err, &read) && read.Kind == ports.ReadFailed && read.Cause != nil {

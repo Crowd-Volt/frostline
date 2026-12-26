@@ -29,6 +29,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/typecheck"
+	"frostline/domain/nextstep"
 	"frostline/session"
 )
 
@@ -167,12 +168,26 @@ func (p printer) result(out map[string]any) {
 // refusal prints a run refused before it started: the human form and its next step on stderr, the record on stdout for JSON.
 func (p printer) refusal(out map[string]any) {
 	_, _ = fmt.Fprintln(p.c.Stderr, run.FormatHuman(out))
-	if next, _ := out["next"].(string); next != "" {
-		_, _ = fmt.Fprintln(p.c.Stderr, "  Next:  "+next)
+	for _, line := range saidIn(out).Lines() {
+		_, _ = fmt.Fprintln(p.c.Stderr, line)
 	}
 	if p.c.JSON {
 		_, _ = fmt.Fprintln(p.c.Stdout, string(runjson.Encode(out)))
 	}
+}
+
+// saidIn is the next step in an answer.
+func saidIn(out map[string]any) nextstep.Said {
+	said := nextstep.Said{Next: runjson.Text(out["next"]), Hint: runjson.Text(out["hint"])}
+	switch or := out["or"].(type) {
+	case []string:
+		said.Or = or
+	case []any:
+		for _, one := range or {
+			said.Or = append(said.Or, runjson.Text(one))
+		}
+	}
+	return said
 }
 
 // Shell is `frostline run` from a shell, on DEVICE ("" for none): SIGINT, SIGTERM and SIGHUP end the run's context, so the run
@@ -214,15 +229,22 @@ func (r *Runner) Run(ctx context.Context, c *Call) (code int) {
 	if o != nil {
 		outTokens, _ = run.ParseOutTokens(o.outTokens)
 	}
-	fail := func(kind, message, next string) int {
+	fail := func(kind, message string, next nextstep.Step) int {
 		limit, ok := run.OutputBudget(outTokens)
 		if !ok {
 			limit = run.DefaultOutTokens
 		}
-		show.refusal(run.CapResult(map[string]any{"ok": false, "cmd": "run", "error": kind, "message": message, "next": next, "exit": 2}, limit))
+		refused := map[string]any{"ok": false, "cmd": "run", "error": kind, "message": message, "exit": 2}
+		said := next.Said("") // the steps here are about no phone
+		for key, text := range map[string]string{"next": said.Next, "hint": said.Hint} {
+			if text != "" {
+				refused[key] = text
+			}
+		}
+		show.refusal(run.CapResult(refused, limit))
 		return 2
 	}
-	const help = "frostline help run"
+	help := nextstep.Help("run")
 	if o == nil {
 		return fail("usage", problem, help)
 	}

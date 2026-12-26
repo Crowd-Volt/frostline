@@ -83,7 +83,7 @@ func (h Spawn) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	code, ok := plain(res)["exit"].(float64)
 	if !ok {
-		return h.refused(c, started, cliFail("internal", "the headless runner answered no exit status", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"})), nil
+		return h.refused(c, started, cliFail("internal", "the headless runner answered no exit status", map[string]any{"next": reportIt()})), nil
 	}
 	if writes {
 		if failed := h.giveBack(ctx, c, st); failed != nil {
@@ -121,7 +121,7 @@ func (h Spawn) giveBack(ctx context.Context, c *service.Request, s *stage) *serv
 	}
 	if err := sendTree(ctx, c, "evidence_dir", s.evidence, func(w *tar.Writer) error { return s.addWritten(ctx, w) }); err != nil {
 		return cliFail("internal", "what the tool wrote could not be handed back: "+service.Cause("device spawn", err, "the transfer failed"),
-			map[string]any{"next": service.InCoreLog + "; frostline report --out /tmp   (a bundle to attach)"})
+			map[string]any{"next": reportIt().Hint(service.InCoreLog)})
 	}
 	if len(s.skipped) > 0 {
 		return cliFail("internal", "some of what the tool wrote was not handed back: "+strings.Join(s.skipped, "; "), nil)

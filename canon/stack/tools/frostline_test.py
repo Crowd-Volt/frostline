@@ -24,6 +24,7 @@ import sys   # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
 import frostline_openat as OA   # noqa: E402  SEC-H2: app_run is a guest write root
+from frostline_errors import Step  # noqa: E402
 
 
 def _xct_stop(app_run: Path) -> None:
@@ -1250,10 +1251,10 @@ def prepare_evidence_run(out: Path, replace: bool, fail: Callable[..., Exception
     if os.path.lexists(out):
         if out.is_symlink() or not out.is_dir():
             raise fail('usage', f'a test run named {out.stem} is already there', why='name-taken',
-                       next='pick another --name, or omit --name')
+                       next=Step(hint='pick another --name, or omit --name'))
         if not replace:
             raise fail('usage', f'a test run named {out.stem} is already there ({out})', why='name-taken',
-                       next='run it again with --replace, or pick another --name')
+                       next=Step(hint='run it again with --replace, or pick another --name'))
         shutil.rmtree(out)
     out.mkdir(parents=True, mode=0o700)
 

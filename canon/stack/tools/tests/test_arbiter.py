@@ -1521,10 +1521,9 @@ class Listing(unittest.TestCase):
             self.assertIn(
                 "frostline wait --for cache-ready, then the same up", str(e.exception)
             )
-            self.assertTrue(
-                FLL.refusal_answer(str(e.exception), "slots")[
-                    "failure_next"
-                ].startswith("frostline wait --for cache-ready")
+            self.assertRegex(
+                str(FLL.refusal_answer(str(e.exception), "slots")["failure_next"]),
+                r"\Afrostline wait --for cache-ready",
             )
             self.assertFalse(
                 ARB.take_slot(peer(), "d1", reserve=gib)[1]

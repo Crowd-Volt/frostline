@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"frostline/domain/nextstep"
 	"frostline/ports/fake"
 	"io"
 	"maps"
@@ -606,7 +607,7 @@ func TestALaunchThatFailedHandsOverWhatWasPublishedAndNamesTheCallersCopy(t *tes
 		t.Fatalf("reply %+v, %v", reply, err)
 	}
 	obj := answerOf(t, out)
-	if obj["error"] != "launch-failed" || obj["test_dir"] != "/home/a/ev" || obj["evidence"] != "/home/a/ev/test.log" || obj["next"] != "frostline logs --run x --launcher" {
+	if obj["error"] != "launch-failed" || obj["test_dir"] != "/home/a/ev" || obj["evidence"] != "/home/a/ev/test.log" || obj["next"] != "frostline --device u1002-d1 logs --run x --launcher" {
 		t.Fatalf("answer %v", obj)
 	}
 	if got.kinds["evidence_dir"] != wire.ArtifactDir {
@@ -795,7 +796,7 @@ func TestEverySamePathTreeIsHeldByItsOwnEntriesAndARefusalSaysHowToFreeRoom(t *t
 			}
 			asked = append(asked, entries)
 			if entries > 100_000 {
-				return &ports.RoomError{What: "your account would hold more than its files and folders", Next: "frostline remove NAME"}
+				return &ports.RoomError{What: "your account would hold more than its files and folders", Step: nextstep.Frostline("app", "list")}
 			}
 			return nil
 		},
@@ -822,7 +823,7 @@ func TestEverySamePathTreeIsHeldByItsOwnEntriesAndARefusalSaysHowToFreeRoom(t *t
 		t.Fatalf("asked %v, wrote %v", asked, wrote)
 	}
 	obj := answerOf(t, out)
-	if obj["next"] != "frostline remove NAME" || !strings.Contains(messageOf(t, out), "could not stage /b: no room: your account would hold more than its files and folders") {
+	if obj["next"] != "frostline app list" || !strings.Contains(messageOf(t, out), "could not stage /b: no room: your account would hold more than its files and folders") {
 		t.Fatalf("answer %v", obj)
 	}
 }

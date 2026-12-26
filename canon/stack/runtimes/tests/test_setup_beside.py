@@ -106,7 +106,7 @@ class Room(Beside):
         rc, said, _ = self.setup('--key', '27.2', free=20 * 10**9)
         self.assertIn('Not enough free disk space for iOS 27.2 beside iOS 26.5.', said)
         self.assertIn(f'It takes about 23 GB and leaves 10 GB free, and there are 20 GB on the disk that holds {self.cache}. Nothing was changed.', said)
-        self.assertIn('frostline gc --dry-run --free-to 34 ', said)
+        self.assertIn('Next:  frostline gc --dry-run --free-to 34\n', said)
         self.assertFalse((self.cache / 'runtimes').exists())
 
     def test_one_that_stopped_half_way_goes_on_and_status_names_its_command(self):

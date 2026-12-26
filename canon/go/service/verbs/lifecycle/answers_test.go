@@ -86,7 +86,7 @@ func TestReadyIsSaidOnceThePhoneAnswersLookAndTap(t *testing.T) {
 		if o.Code != tc.code || waited < tc.waited || waited > tc.atMost || !strings.Contains(message, tc.message) {
 			t.Errorf("%s: exit %d after %v s: %s", name, o.Code, waited, text)
 		}
-		if tc.code != 0 && (obj["next"] != unansweredNext("") || obj["error"] != "launch-failed") {
+		if tc.code != 0 && (obj["next"] != "frostline status" || obj["hint"] != unansweredNext("").Said("").Hint || obj["error"] != "launch-failed") {
 			t.Errorf("%s: %s", name, text)
 		}
 	}
@@ -126,7 +126,7 @@ func TestAnUpEndsOnceItsPhoneAnswers(t *testing.T) {
 		h := &Up{Sessions: a}
 		h.StatusHost = fakeHost{liveness: a.liveness}
 		f := h.awaitAnswers(t.Context(), answersGrace, soloKey, "s1")
-		if a.looks != tc.looks || (f == nil) != (tc.refused == "") || (f != nil && (!strings.Contains(f.Message, tc.refused) || f.Next != "frostline down   (then frostline up APP; relaunch keeps the old supervisor)")) {
+		if a.looks != tc.looks || (f == nil) != (tc.refused == "") || (f != nil && (!strings.Contains(f.Message, tc.refused) || f.Said().Next != "frostline status" || !strings.HasSuffix(f.Said().Hint, "then start the app again (relaunch keeps the old supervisor)"))) {
 			t.Errorf("%s: %d looks, %+v", name, a.looks, f)
 		}
 	}
@@ -175,7 +175,8 @@ func TestUpAsksWhetherItsPhoneAnswers(t *testing.T) {
 			if serves == 1 && (reply.Code != 0 || o["ok"] != true) {
 				t.Errorf("%s: a phone that answers: exit %d, %v", name, reply.Code, o)
 			}
-			if serves == 0 && (reply.Code != 8 || o["error"] != "launch-failed" || o["next"] != "frostline --device d1 down   (then frostline --device d1 up APP; relaunch keeps the old supervisor)") {
+			if serves == 0 && (reply.Code != 8 || o["error"] != "launch-failed" || o["next"] != "frostline --device d1 status" ||
+				!strings.HasSuffix(str(o, "hint"), "then start the app again (relaunch keeps the old supervisor)")) {
 				t.Errorf("%s: a phone that will not answer: exit %d, %v", name, reply.Code, o)
 			}
 		}

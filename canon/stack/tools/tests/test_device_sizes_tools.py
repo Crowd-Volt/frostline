@@ -366,10 +366,11 @@ class CliAndStatusContracts(unittest.TestCase):
                 self.assertEqual(cm.exception.extra['next'], 'frostline ' + instead)
             with self.assertRaises(F.Fail) as cm:   # a relaunch: this iPad has to go first
                 F._app_for_device(app, pads[0], running=True)
-            self.assertEqual(cm.exception.extra['next'], f"frostline down; frostline up '{app}' --device-type iphone-17")
+            again = 'this device is an iPad: take the device down if you started it, then start the app again with --device-type iphone-17'
+            self.assertEqual((cm.exception.extra['next'], cm.exception.extra['hint']), ('frostline status', again))
             with mock.patch.object(F, 'DEVICE', 'pad1'), self.assertRaises(F.Fail) as cm:
                 F._app_for_device(app, pads[0], running=True)
-            self.assertEqual(cm.exception.extra['next'], f"frostline --device pad1 down; frostline --device pad1 up '{app}' --device-type iphone-17")
+            self.assertEqual((cm.exception.extra['next'], cm.exception.extra['hint']), ('frostline --device pad1 status', again))
             (app / 'Info.plist').write_bytes(b'not a plist')
             F._app_for_device(app, pads[0])   # the start itself says what is wrong with it
 
@@ -384,7 +385,7 @@ class CliAndStatusContracts(unittest.TestCase):
                     with self.subTest(app=name), self.assertRaises(F.Fail) as cm:
                         F._app_for_test(a, td, receipt)
                     self.assertIn(name + ' is made for iPhone only', str(cm.exception))
-                    self.assertEqual(cm.exception.extra['next'], 'the same command with --device-type iphone-17')
+                    self.assertEqual(cm.exception.extra['hint'], 'the same command with --device-type iphone-17')
                     self.assertEqual(a.variant, '' if a.device_type else 'devicetype.ipad-a16')   # the start adds the token itself
                 F._app_for_test(argparse.Namespace(device_type=None, variant=''), td, receipt)
             pad = argparse.Namespace(device_type='ipad-a16', variant='')
@@ -404,7 +405,7 @@ class CliAndStatusContracts(unittest.TestCase):
                     F._device_type_variant(a)
                 self.assertEqual(cm.exception.kind, 'usage')
                 self.assertIn('has a 2x screen; --scale 3 is more than it has', str(cm.exception))
-                self.assertEqual(cm.exception.extra['next'], 'the same command with --scale 2, or without --scale')
+                self.assertEqual(cm.exception.extra['hint'], 'the same command with --scale 2, or without --scale')
 
     def test_up_asks_whether_the_app_is_for_the_device(self) -> None:   # (relaunch: test_relaunch_app_differs)
         tools = Path(F.__file__).resolve().parent

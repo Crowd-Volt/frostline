@@ -26,7 +26,7 @@ def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail(
             "usage",
             "run executes scripts as you, through the installed frostline command, never as the service account or root",
-            next="frostline help run",
+            next=host.ERR.Step("help", "run"),
         )
     if a.action == "list":
         # `run` runs in the caller's own process: no core has asked for a key
@@ -35,7 +35,11 @@ def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:
             "ok": True,
             "runs": rows,
             "count": len(rows),
-            "next": "frostline run show NAME",
+            **(
+                {"next": host.ERR.Step("run", "show", rows[0]["name"])}
+                if rows and rows[0].get("name")
+                else {}
+            ),
         }
     runs, directory, how, session = host._run_arg(a.name, keyed=True)
     version = host.kit_version()
@@ -94,5 +98,7 @@ def flow(
         raise host.Fail(
             "internal",
             red(str(e)),
-            next="frostline report --out /tmp   (a bundle to attach)",
+            next=host.ERR.Step(
+                "report", "--out", "/tmp", hint="one file to attach to a bug report"
+            ),
         ) from None

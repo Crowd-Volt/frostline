@@ -10,13 +10,14 @@ import (
 	"frostline/adapters/extension"
 	"frostline/api/wire"
 	"frostline/cli/callerio"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
 func runExtension(call *extensionCall) (int, bool) {
 	name := call.argv[0]
 	refuse := func(kind render.ClientErrorKind, message string, code int) (int, bool) {
-		return writeCommandError(call.stdout, call.stderr, name, call.json, kind, message, "frostline help", code), true
+		return writeCommandError(call.stdout, call.stderr, name, call.json, kind, message, nextstep.Frostline("help").Said(string(call.device)), code), true
 	}
 	if !namedDevice(name, 40) {
 		return 0, false

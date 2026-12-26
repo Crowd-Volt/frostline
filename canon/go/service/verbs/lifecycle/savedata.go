@@ -9,6 +9,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/service"
 )
@@ -35,7 +36,7 @@ func (r *Reads) bundleOf(name string) (bundle string, refusal *ports.AppError, e
 		return name, nil, nil
 	}
 	if hit.BundleID == nil || *hit.BundleID == "" {
-		return "", &ports.AppError{Class: "usage", What: "cannot read the bundle id of " + hit.Path, Next: "frostline app list"}, nil
+		return "", refusedApp("usage", "cannot read the bundle id of "+hit.Path, nextstep.Frostline("app", "list")), nil
 	}
 	return *hit.BundleID, nil, nil
 }
@@ -66,8 +67,8 @@ func savedFailure(err error) (*service.Failure, bool) {
 		return nil, false
 	}
 	fields := map[string]any{}
-	if saved.Next != "" {
-		fields["next"] = saved.Next
+	if !saved.Step.IsZero() {
+		fields["next"] = saved.Step
 	}
 	if saved.Bytes > 0 || saved.Limit > 0 {
 		fields["bytes"], fields["limit"] = saved.Bytes, saved.Limit

@@ -584,7 +584,9 @@ def record_refusal(controller: str, refusal: ServiceRefused) -> None:
         )
 
 
-def launch_refused(state: object, unit: object) -> dict[str, object] | None:
+def launch_refused(
+    state: object, unit: object, device: str | None = None
+) -> dict[str, object] | None:
     """(the core's supervisor, in its wait for the first UI) the session record's fields for a launch whose unit ended before its
     worker completed, else None. STATE is the state root and UNIT the launch unit the supervisor named and recorded: they name its
     controller (launch_controller). Before the supervise child started (the service opens worker.stdout and worker.stderr in that
@@ -592,7 +594,7 @@ def launch_refused(state: object, unit: object) -> dict[str, object] | None:
     waited 300 s for a worker). Else the unit's ExecStopPost record (unit-cgroup.json) with no completion.json: no worker runs and
     none will (#3053, lab 2 12-14: a refused tree ended its unit with status 2 in under a second, and the device sat `launching` to
     its 1380 s bound). A worker that completed is the core's own wait's to judge. A slot refusal gets the class and next step
-    `up`'s own slot check gives (go/service/verbs/lifecycle/slots.go)."""
+    `up`'s own slot check gives (go/service/verbs/lifecycle/slots.go), for DEVICE, the launch's own."""
     if launch_controller(state, unit) is None or controller_has(
         state, unit, ("completion.json",)
     ):
@@ -613,7 +615,7 @@ def launch_refused(state: object, unit: object) -> dict[str, object] | None:
         return {
             "reason": message,
             "refusal_code": code,
-            **refusal_answer(message, code),
+            **refusal_answer(message, code, device),
         }
     ended = read("unit-cgroup.json")
     if not isinstance(ended, dict):
@@ -635,7 +637,11 @@ def launch_refused(state: object, unit: object) -> dict[str, object] | None:
         f"the launch unit ended{f' ({how})' if how else ''} before its worker {'finished' if started else 'started'}"
         f"{f': {said}' if said else ''} ({journal} says why)"
     )
-    return {"reason": message, "refusal_code": None, **refusal_answer(message, None)}
+    return {
+        "reason": message,
+        "refusal_code": None,
+        **refusal_answer(message, None, device),
+    }
 
 
 def last_diagnostic_line(path: str | os.PathLike[str] | bytes, cap: int) -> str | None:
@@ -991,34 +997,49 @@ def queue_turn(
     return max(deadline, now + (ui if isinstance(ui, (int, float)) and ui > 0 else 300))
 
 
-def refusal_answer(message: str, code: str | None) -> dict[str, str]:
-    """-> failure_kind, failure_next and, for a slot refusal, failure_class and failure_reason (the arbiter's words name its cap)"""
+def refusal_answer(
+    message: str, code: str | None, device: str | None = None
+) -> dict[str, object]:
+    """-> failure_kind, the way on (frostline_errors.failure_fields) and, for a slot refusal, failure_class and failure_reason (the arbiter's words
+    name its cap)"""
+    import frostline_errors as ERR
+
     if code != "slots":
-        return {"failure_kind": "launch-refused", "failure_next": "frostline autopsy"}
+        return {
+            "failure_kind": "launch-refused",
+            **ERR.failure_fields(ERR.Step("autopsy"), device),
+        }
+    kind, reason = "full", "slots"
     if "memory share" in message:
-        return {
-            "failure_kind": "slots",
-            "failure_class": "full",
-            "failure_reason": "memory-share",
-            "failure_next": "frostline wait --for cache-ready   (then the same up: with the shared cache a device needs a quarter of"
-            " the memory)"
-            if "cache-ready" in message
-            else "frostline limits   (your memory share, and what raises it)",
-        }
-    if message.startswith("this box"):
-        return {
-            "failure_kind": "slots",
-            "failure_class": "full",
-            "failure_reason": "slots",
-            "failure_next": "frostline team ls --devices   (who holds the box's slots), then retry when a device is down;"
-            " an administrator raises the box's limit: sudo frostline team box --slots N",
-        }
+        reason = "memory-share"
+        step = ERR.Step("limits", hint="your memory share, and what raises it")
+        if "cache-ready" in message:
+            step = ERR.Step(
+                "wait",
+                "--for",
+                "cache-ready",
+                hint="then the same up: with the shared cache a device needs a quarter of the memory",
+            )
+    elif message.startswith("this box"):
+        step = ERR.Step(
+            "team",
+            "ls",
+            "--devices",
+            hint="it says who holds the box's slots: the same up again when a device is down; an administrator raises the box's limit with "
+            "`team box --slots`",
+        )
+    else:
+        kind = "busy"
+        step = ERR.Step(
+            "device",
+            "list",
+            hint="end a device of yours that you no longer need, or ask an administrator to raise your limit with `team set --slots`",
+        )
     return {
         "failure_kind": "slots",
-        "failure_class": "busy",
-        "failure_reason": "slots",
-        "failure_next": "frostline down --device NAME   (or ask an administrator to raise the limit: sudo frostline team set"
-        " NAME --slots N)",
+        "failure_class": kind,
+        "failure_reason": reason,
+        **ERR.failure_fields(step, device),
     }
 
 

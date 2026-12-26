@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"frostline/domain/observe"
+	"frostline/domain/nextstep"
 )
 
 const defaultTimeoutS = 300.0
@@ -57,7 +57,8 @@ func Run(ctx context.Context, tokens []string, jsonMode bool, stdout, stderr io.
 			endWatch()
 			out := map[string]any{"ok": false, "error": "timeout", "for": "file", "waited_s": round(waited, 2), "timeout_s": timeout, "seen": seen,
 				"message": "file " + arg + " did not happen within " + g(timeout) + " s (wall time); last seen: " + brief(seen),
-				"next":    "ls -la " + observe.ShellQuote(arg) + "   (who writes it?)", "arg": arg, "cmd": "wait"}
+				"arg":     arg, "cmd": "wait"}
+			sayNext(out, nextstep.Program("ls", "-la", expand(arg)).Hint("is it there, and who writes it?"))
 			return finish(out, jsonMode, stdout, stderr, 5), true
 		}
 		ran := wait(ctx, time.Duration((timeout-waited)*float64(time.Second)))
@@ -139,8 +140,9 @@ func check(arg string) (done bool, seen map[string]any, stop map[string]any) {
 		if dir == "" {
 			dir = "."
 		}
-		return false, nil, map[string]any{"message": "cannot look at " + arg + " as " + me() + " (permission denied)", "why": "permission",
-			"next": "pick a path you can read, or fix its folder: chmod a+rX " + observe.ShellQuote(dir)}
+		stop = map[string]any{"message": "cannot look at " + arg + " as " + me() + " (permission denied)", "why": "permission"}
+		sayNext(stop, nextstep.Program("ls", "-ld", expand(dir)).Hint("whose folder is it? Pick a path you can read, or have the folder opened to your account"))
+		return false, nil, stop
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
@@ -165,6 +167,12 @@ func me() string {
 	return strconv.Itoa(os.Geteuid())
 }
 
+// sayNext writes a next step into an answer. A wait for a file is about no device.
+func sayNext(out map[string]any, step nextstep.Step) {
+	said := step.Said("")
+	out["next"], out["hint"] = said.Next, said.Hint
+}
+
 func finish(out map[string]any, jsonMode bool, stdout, stderr io.Writer, code int) int {
 	if jsonMode {
 		line, err := json.Marshal(out)
@@ -179,8 +187,12 @@ func finish(out map[string]any, jsonMode bool, stdout, stderr io.Writer, code in
 		_, _ = fmt.Fprintf(stdout, "+ %s is there (%d bytes) after %.1f s\n", out["arg"], bytes, out["waited_s"])
 		return code
 	}
+	_, _ = fmt.Fprintf(stderr, "x %v\n", out["message"])
 	next, _ := out["next"].(string)
-	_, _ = fmt.Fprintf(stderr, "x %v\n  Next:  %s\n", out["message"], next)
+	hint, _ := out["hint"].(string)
+	for _, line := range (nextstep.Said{Next: next, Hint: hint}).Lines() {
+		_, _ = fmt.Fprintln(stderr, line)
+	}
 	return code
 }
 

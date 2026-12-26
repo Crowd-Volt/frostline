@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+
+	"frostline/domain/nextstep"
 )
 
 // Kind is an injector step kind.
@@ -69,8 +71,16 @@ func Duration(steps []Step) int64 {
 	return total
 }
 
-// UsageError is a request the planner refuses. Next, when set, is the way on.
-type UsageError struct{ Message, Next string }
+// UsageError is a request the planner refuses. Step, when set, is the way on, and Next its command alone.
+type UsageError struct {
+	Message, Next string
+	Step          nextstep.Step
+}
+
+// TimeHelp is the way on after a duration that cannot be read.
+func TimeHelp() nextstep.Step {
+	return nextstep.Frostline("help", "time").Hint("durations are app time; wall: gives host time")
+}
 
 func (e *UsageError) Error() string { return e.Message }
 

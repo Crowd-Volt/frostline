@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -20,8 +21,6 @@ import (
 // Like `device home`, the app is not suspended, and data protection is not modelled (isProtectedDataAvailable stays YES, as on a
 // Mac simulator).
 
-const unlockNext = "frostline device unlock"
-
 // Locked says `device lock` holds the device's app out of sight, for `device list`. A device whose observer cannot be opened is
 // not locked.
 func (v *Verbs) Locked(ctx context.Context, device string) bool {
@@ -31,7 +30,7 @@ func (v *Verbs) Locked(ctx context.Context, device string) bool {
 
 // lockedFailure refuses a call on a locked device; what says what could not be done.
 func lockedFailure(what string) *service.Failure {
-	return fail("busy", "The device is locked (device lock): "+what+".").With("why", encode("locked")).With("next", encode(unlockNext))
+	return fail("busy", "The device is locked (device lock): "+what+".").With("why", encode("locked")).WithStep(unlockNext)
 }
 
 // lock locks the device: the lock notifications, then the app to the background, then the record.
@@ -48,7 +47,7 @@ func (v *Verbs) lock(ctx context.Context, c *service.Request) (service.Reply, er
 	hold := device.Scene(ctx)
 	out := newObject().set("ok", true).set("locked", true)
 	if hold == ports.SceneLocked {
-		return r.finish(out.set("already", true).set("next", unlockNext)), nil
+		return r.finish(r.way(out.set("already", true), unlockNext)), nil
 	}
 	if f := lockState(ctx, device, true); f != nil { // an observer without the lock path refuses before the scene moves
 		return r.failed(f), nil
@@ -71,9 +70,9 @@ func (v *Verbs) lock(ctx context.Context, c *service.Request) (service.Reply, er
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			f = fail("timeout", "device lock was cut off after the app went to the background; the lock was not recorded.")
 		}
-		return r.failed(f.With("next", encode(foregroundNext))), nil
+		return r.failed(f.WithStep(foregroundNext)), nil
 	}
-	return r.finish(out.set("background", true).set("next", unlockNext)), nil
+	return r.finish(r.way(out.set("background", true), unlockNext)), nil
 }
 
 // unlock ends the lock: the record goes, the notifications say unlocked, and an app that was in the foreground before the lock
@@ -94,13 +93,13 @@ func (v *Verbs) unlock(ctx context.Context, c *service.Request) (service.Reply, 
 	}
 	shown, err := device.ClearLock(ctx)
 	if err != nil {
-		return r.failed(readFailure(err).With("next", encode(unlockNext))), nil
+		return r.failed(readFailure(err).WithStep(unlockNext)), nil
 	}
 	if f := lockState(ctx, device, false); f != nil {
-		return r.failed(f.With("next", encode(foregroundNext))), nil
+		return r.failed(f.WithStep(foregroundNext)), nil
 	}
 	if !shown { // locked from `device home`: an unlock goes back to where the lock found it
-		return r.finish(out.set("background", true).set("next", foregroundNext)), nil
+		return r.finish(r.way(out.set("background", true), foregroundNext)), nil
 	}
 	returned, f := foregroundAndWait(ctx, r.clock, device)
 	if f != nil {
@@ -123,14 +122,14 @@ func lockState(ctx context.Context, device ports.URLDevice, locked bool) *servic
 		Status string `json:"status"`
 	}
 	if json.Unmarshal(reply, &answer) != nil {
-		return fail("unsupported", "The app's observer did not answer the lock notifications.").With("next", encode(oldKitNext))
+		return fail("unsupported", "The app's observer did not answer the lock notifications.").WithStep(oldKitNext)
 	}
 	switch answer.Status {
 	case "ok":
 		return nil
 	case "notify-failed":
 		return fail("device-failed", "The device's notification center refused the lock notifications.").
-			With("next", encode("frostline autopsy"))
+			WithStep(nextstep.Frostline("autopsy"))
 	}
-	return fail("unsupported", "The app's observer has no lock path.").With("next", encode(oldKitNext))
+	return fail("unsupported", "The app's observer has no lock path.").WithStep(oldKitNext)
 }

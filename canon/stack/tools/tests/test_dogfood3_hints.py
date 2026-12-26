@@ -31,38 +31,41 @@ def cli(argv, state, step: bool = False, request: dict | None = None):
 class UpNotFound(unittest.TestCase):
     def test_the_hint_comes_from_the_name_asked_for(self):
         names = ['Hello', 'NetNewsWire', 'T3Code', 'Ice Cubes']
-        self.assertEqual(ERR.up_not_found_next('helo', names), 'frostline up Hello   (the added app with the closest name)')
-        self.assertIn("frostline up 'Ice Cubes'", ERR.up_not_found_next('icecubes', names))
-        self.assertIn("frostline up '$(id)x'", ERR.up_not_found_next('$(id)', ['$(id)x']))   # quoted as shlex.quote does
-        n = ERR.up_not_found_next('MyCounter', names)                 # F18: built by flb, was "frostline up Hello"
-        self.assertNotIn('up Hello', n)
-        self.assertIn('frostline app list', n)
-        self.assertIn('flb run MyCounter', n)
-        self.assertEqual(ERR.up_not_found_next('MyCounter', []), 'frostline app add MyCounter.app   (no apps are added yet)')
+        self.assertEqual(ERR.up_not_found_next('helo', names).said(), {'next': 'frostline up Hello', 'hint': 'the added app with the closest name'})
+        self.assertEqual(ERR.up_not_found_next('icecubes', names).said()['next'], "frostline up 'Ice Cubes'")
+        self.assertEqual(ERR.up_not_found_next('$(id)', ['$(id)x']).said()['next'], "frostline up '$(id)x'")   # quoted as shlex.quote does
+        n = ERR.up_not_found_next('MyCounter', names).said()          # F18: built by flb, was "frostline up Hello"
+        self.assertEqual(n['next'], 'frostline app list')
+        self.assertIn('none is called MyCounter', n['hint'])
+        self.assertIn('flb run starts it', n['hint'])
+        n = ERR.up_not_found_next('MyCounter', []).said()
+        self.assertEqual(n['next'], 'frostline app add --help')
+        self.assertIn('no apps are added yet', n['hint'])
 
     def test_the_command(self):
         with tempfile.TemporaryDirectory() as d:
             rc, o = cli(['_runtime', 'up'], d, step=True, request={'v': 1, 'method': 'boot.launch', 'spec': {'words': ['--', 'MyCounter']}})   # the launch of the core's `up`
             self.assertEqual((rc, o['error']), (7, 'not-found'))
-            self.assertIn('MyCounter', o['next'])
+            self.assertIn('MyCounter', o['message'])
+            self.assertEqual(o['next'], 'frostline app add --help')
 
 
 class Flow(unittest.TestCase):
     def test_no_launch_step_and_nothing_running(self):
-        n = ERR.flow_no_app_next('hello.yaml', 'Hello')
-        self.assertIn('`- launchApp`', n)
-        self.assertIn('frostline test flow hello.yaml --app Hello', n)
-        self.assertIn('launchApp', ERR.flow_no_app_next('f.yaml', None, 'dev.x.app'))
-        self.assertIn('dev.x.app', ERR.flow_no_app_next('f.yaml', None, 'dev.x.app'))
+        n = ERR.flow_no_app_next('hello.yaml', 'Hello').said()
+        self.assertIn('`- launchApp`', n['hint'])
+        self.assertEqual(n['next'], 'frostline test flow hello.yaml --app Hello')
+        n = ERR.flow_no_app_next('f.yaml', None, 'dev.x.app').said()
+        self.assertIn('launchApp', n['hint'])
+        self.assertIn('dev.x.app', n['hint'])
 
     def test_the_hint_names_the_flows_own_app_not_the_last_one(self):
-        n = ERR.flow_no_app_next('/home/u/hello.yaml', 'Hello')
-        self.assertIn('frostline test flow /home/u/hello.yaml --app Hello', n)
-        self.assertNotIn('up Preferences', n)
+        n = ERR.flow_no_app_next('/home/u/hello.yaml', 'Hello').said()
+        self.assertEqual(n['next'], 'frostline test flow /home/u/hello.yaml --app Hello')
+        self.assertNotIn('Preferences', n['hint'])
 
     def test_an_unsupported_key_does_not_send_you_to_update(self):
-        self.assertNotIn('frostline update', ERR.FLOW_UNSUPPORTED_NEXT)           # F19: said on the newest kit
-        self.assertIn('frostline test flow --help', ERR.FLOW_UNSUPPORTED_NEXT)
+        self.assertEqual(ERR.FLOW_UNSUPPORTED_NEXT.said()['next'], 'frostline test flow --help')   # F19: was `frostline update`, on the newest kit
 
 
 class Points(unittest.TestCase):
@@ -98,7 +101,7 @@ class Points(unittest.TestCase):
             with self.assertRaises(F.Fail) as e:
                 F.point_check(*size, point)
             self.assertIn('pixels of a 2x picture; in points they are ' + want, str(e.exception))
-            self.assertEqual(e.exception.extra['next'], f'frostline tap {want}   (pixels / 2; look gives points)')
+            self.assertEqual((e.exception.extra['next'], e.exception.extra['hint']), (f'frostline tap {want}', 'the pixels divided by 2; look gives points'))
         with self.assertRaises(F.Fail) as e:   # three times the points: no picture of this device
             F.point_check(820, 1180, (2300, 3400))
         self.assertNotIn('picture', str(e.exception))

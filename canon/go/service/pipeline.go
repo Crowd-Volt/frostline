@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 )
 
 // The pipeline is what every call goes through after admission, in this order, and nothing else is a stage:
@@ -55,6 +56,7 @@ func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut boo
 		out = s.settle(ctx, out, mut)
 	}
 	if verb.Impl == ImplGo {
+		out.Err = named(out.Err, req.Device)
 		s.answer(req, &out, said)
 		if said != nil && said.stamp != nil {
 			if err := said.stamp.Flush(); err != nil {
@@ -163,7 +165,7 @@ func (s *Server) answer(req *Request, out *Reply, said *spoken) {
 	}
 	to, text := io.Writer(said.out.w), []byte(nil)
 	if req.Output == wire.OutputJSON {
-		text, _ = failureReply(req.Verb, failed, nextFor(failed.Code))
+		text, _ = failureReply(req.Verb, failed, nextFor(failed.Code).Said(string(req.Device)))
 		text = append(text, '\n')
 	} else if said.err != nil {
 		to, text = said.err.w, []byte("frostline: "+failed.Message+"\n")
@@ -182,7 +184,7 @@ func CallerIOFailure(stderr io.Writer, started bool, cause error) Reply {
 // CallerIO is CallerIOFailure's failure, for a verb with a better next step.
 func CallerIO(stderr io.Writer, started bool, cause error) *Failure {
 	f := Fail(ClassCallerIO, fmt.Sprintf("caller I/O failed: %v", cause))
-	f.Name, f.Started, f.Next = "stage", started, "frostline status   (is the device up?), then repeat"
+	f.Name, f.Started, f.Step = "stage", started, nextstep.Frostline("status").Hint("is the device up? Then repeat the call")
 	if started {
 		f.Name, f.Effect = "publication", wire.EffectUnknown
 	}
@@ -191,18 +193,18 @@ func CallerIO(stderr io.Writer, started bool, cause error) *Failure {
 }
 
 // nextFor is the next step a failure that names none is given, for the codes whose answer is the same for every verb.
-func nextFor(code wire.Code) string {
+func nextFor(code wire.Code) nextstep.Step {
 	switch code { //nolint:exhaustive // the codes with one answer for every verb
 	case wire.CodeNoSession:
-		return "frostline up NAME   (frostline app list lists the names; frostline status says what is running)"
+		return nextstep.Frostline("app", "list").Or(nextstep.Frostline("status")).Hint("the list has the names that `up` starts; status says what is running")
 	case wire.CodeStaleSession:
-		return "frostline status   (the session changed), then repeat"
+		return nextstep.Frostline("status").Hint("the session changed: look at it, then repeat the call")
 	case wire.CodeDeadline:
-		return "frostline status   (is the app still up?), then repeat"
+		return nextstep.Frostline("status").Hint("is the app still up? Then repeat the call")
 	case wire.CodeBusy:
-		return "frostline status, then repeat"
+		return nextstep.Frostline("status").Hint("then repeat the call")
 	}
-	return ""
+	return nextstep.Step{}
 }
 
 // serve runs a Go verb's handler under the panic guard and makes one outcome of what it returned.
@@ -238,7 +240,7 @@ func (s *Server) serve(ctx context.Context, native Native, registered bool, req 
 func failedReply(req *Request, err error) Reply {
 	var failure *Failure
 	if errors.As(err, &failure) && failure != nil {
-		return failure.Outcome()
+		return failure.Outcome() // dispatch puts the phone in
 	}
 	var failed *wire.Error
 	if errors.As(err, &failed) && failed != nil {

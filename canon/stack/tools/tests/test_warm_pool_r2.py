@@ -35,6 +35,7 @@ NAMES = {
     "_warm_pool_args",
     "_standby_refusal",
     "_standby_lock",
+    "_start_it",
     "_standby_variant_refused",
     "_standby_idle_s",
     "_standby_expire",

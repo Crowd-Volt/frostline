@@ -201,11 +201,8 @@ class NoLineOfOursDeletesAtOnce(unittest.TestCase):
         list; the list itself ends with that command, and is the one place that does"""
         root = Path(__file__).resolve().parents[4]
         tools, go = root / "canon/stack/tools", root / "canon/go"
-        ours = {
-            tools / "frostline_commands/host_reads.py": 1,  # the list's own last line
-            tools
-            / "frostline_commands/specs.py": 1,  # an example in the command's own help
-        }
+        # an example in the command's own help. (The list's own last line is a Step: test_pasted_commands.MAY_END has who may name one)
+        ours = {tools / "frostline_commands/specs.py": 1}
         files = [
             *tools.glob("*.py"),
             *tools.glob("frostline_commands/*.py"),

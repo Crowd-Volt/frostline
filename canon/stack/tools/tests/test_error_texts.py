@@ -28,6 +28,11 @@ run_folder_tmp()  # fixtures in a device run folder: its guest files are opened 
 APP = {'display': 'Hello', 'app_name': 'Hello.app'}
 
 
+def said(answer: tuple[str, dict], device: str | None = None) -> tuple[str, dict]:
+    """a sentence of frostline_errors with its fields as the answer holds them"""
+    return answer[0], ERR.settled(answer[1], device)
+
+
 class NoSession(unittest.TestCase):
     def setUp(self) -> None:   # SEC-2703 D-2: the caller's own device and launch unit are no part of these answers
         patch = mock.patch.dict(os.environ)
@@ -38,32 +43,48 @@ class NoSession(unittest.TestCase):
         self.enterContext(mock.patch.object(F, 'DEVICE', None))   # the core reads FROSTLINE_DEVICE once, at import
 
     def test_never_started(self):
-        msg, x = ERR.no_session(None, False)
+        msg, x = said(ERR.no_session(None, False))
         self.assertIn('nothing has been started', msg)
         self.assertEqual(x['why'], 'never-started')
-        self.assertIn('frostline up NAME', x['next'])
-        self.assertIn('--device d2', ERR.no_session(None, False, 'd2')[1]['next'])
+        self.assertEqual(x['next'], 'frostline app list')
 
     def test_down(self):
         t = time.mktime(time.strptime('2026-11-17 21:05', '%Y-%m-%d %H:%M')) - time.timezone
-        msg, x = ERR.no_session({'id': 's1', 'state': 'ended', 'reason': 'down', 'ended': t, 'app': APP, 'run': '/r/s1'}, False)
-        self.assertEqual(msg, 'no app is running: Hello was stopped by `frostline down` at 21:05 UTC')
+        ended = {'id': 's1', 'state': 'ended', 'reason': 'down', 'ended': t, 'app': APP, 'run': '/r/s1'}
+        msg, x = said(ERR.no_session(ended, False))
+        self.assertEqual(said(ERR.no_session(ended, False, 'd2'), 'd2')[1]['next'], 'frostline --device d2 up Hello')
+        self.assertEqual(msg, 'no app is running: Hello was stopped (down) at 21:05 UTC')
         self.assertEqual((x['why'], x['next'], x['last_session']['run']), ('down', 'frostline up Hello', '/r/s1'))
 
     def test_minutes(self):
-        msg, x = ERR.no_session({'id': 's1', 'state': 'ended', 'reason': 'app bound reached', 'app_seconds': 600, 'app': APP}, False)
+        msg, x = said(ERR.no_session({'id': 's1', 'state': 'ended', 'reason': 'app bound reached', 'app_seconds': 600, 'app': APP}, False))
         self.assertIn('its --minutes (10) ran out', msg)
         self.assertEqual(x['why'], 'minutes')
-        self.assertIn('frostline up Hello --minutes 60', x['next'])
+        self.assertEqual((x['next'], x['hint']), ('frostline up Hello --minutes 60', 'a longer session'))
 
     def test_failed_and_crashed(self):
-        msg, x = ERR.no_session({'id': 's1', 'state': 'failed', 'reason': 'no first UI', 'app': APP}, False)
+        msg, x = said(ERR.no_session({'id': 's1', 'state': 'failed', 'reason': 'no first UI', 'app': APP}, False))
         self.assertIn('the launch of Hello failed: no first UI', msg)
-        self.assertIn('frostline autopsy', x['next'])
-        msg, x = ERR.no_session({'id': 's1', 'state': 'ready', 'app': APP, 'run': '/r/s1'}, False)
+        self.assertEqual((x['next'], x['or']), ('frostline autopsy', ['frostline up Hello']))
+        msg, x = said(ERR.no_session({'id': 's1', 'state': 'ready', 'app': APP, 'run': '/r/s1'}, False))
         self.assertIn('lost its supervisor', msg)
         self.assertIn('/r/s1', msg)
-        self.assertTrue(x['next'].startswith('frostline down'))
+        self.assertEqual((x['next'], x.get('or'), x['hint']), ('frostline up Hello', None, 'the new start cleans up what is left of this one'))
+
+    def test_a_device_that_is_not_ready_yet_is_waited_for_and_no_up_is_named(self) -> None:
+        wait, again = 'frostline --device d2 wait --for ready', 'frostline --device d2 relaunch'
+        for record, why, step, words in (
+            ({'state': 'relaunching', 'relaunch_abandoned': None}, 'relaunching', wait, 'the device is relaunching'),
+            ({'state': 'relaunching', 'relaunch_abandoned': {'t0': 5.0}}, 'relaunch-abandoned', again, 'nothing is finishing it'),
+            ({'state': 'launching', 'app': APP}, 'starting', wait, 'the start of Hello is not done yet (state launching)'),
+        ):
+            with self.subTest(record=record), mock.patch.object(F, 'read_session', lambda r=record: r), \
+                    mock.patch.object(F, 'supervisor_alive', lambda s: True), mock.patch.object(F, 'DEVICE', 'd2'):
+                with self.assertRaises(F.Fail) as c:
+                    F.live_session()
+                self.assertEqual((c.exception.kind, c.exception.extra['why'], c.exception.extra['next']), ('no-session', why, step))
+                self.assertIn(words, str(c.exception))
+                self.assertIs(F.live_session(need_ready=False), record)
 
     def test_live_session_raises_it(self):
         with mock.patch.object(F, 'read_session', lambda: {'id': 's', 'state': 'ended', 'reason': 'down', 'app': APP}), \
@@ -76,18 +97,18 @@ class NoSession(unittest.TestCase):
 
     def test_up_line_uses_the_added_name(self):
         s = {'state': 'ended', 'reason': 'down', 'app': {'display': 'helloswiftui', 'source': '/var/lib/frostline/apps/Hello.app'}}
-        self.assertEqual(ERR.no_session(s, False)[1]['next'], 'frostline up Hello')
+        self.assertEqual(said(ERR.no_session(s, False))[1]['next'], 'frostline up Hello')
 
     def test_up_line_quotes_the_name_for_a_shell(self) -> None:
         for display, want in (('Hello App', "frostline up 'Hello App'"), ('$(id)', "frostline up '$(id)'"),
                               ('x; id #', "frostline up 'x; id #'")):
             s = {'state': 'ended', 'reason': 'down', 'app': {'display': display}}
-            self.assertEqual(ERR.no_session(s, False)[1]['next'], want)
+            self.assertEqual(said(ERR.no_session(s, False))[1]['next'], want)
 
     def test_app_gone(self):
-        msg, x = ERR.app_gone({'app': APP, 'run': '/r/s1'})
+        msg, x = said(ERR.app_gone({'app': APP, 'run': '/r/s1'}))
         self.assertIn('Hello is not running: its process exited while the session stayed up (run record /r/s1)', msg)
-        self.assertIn('frostline relaunch', x['next'])
+        self.assertEqual((x['next'], x['or']), ('frostline autopsy', ['frostline logs --native --tail 40', 'frostline relaunch']))
 
     def test_app_gone_quotes_the_abort(self):
         # density-5: the step that met a dead app says why it died instead of sending the caller to autopsy for it
@@ -138,10 +159,10 @@ class Others(unittest.TestCase):
     def test_verify_names_the_first_file(self):
         out = ('kit verify: stack/tools/frostline.py: sha256 differs\nkit verify: stack/runner/run.py: missing\n'
                'kit verify: FAILED (812 kit files, 40 hashed; kit abc, runtime iOS 26.5 23F77 generation 3)\n')
-        msg, x = ERR.verify_failed('kit_verify.py', out)
+        msg, x = said(ERR.verify_failed('kit_verify.py', out))
         self.assertEqual(msg, 'the installed kit does not match its manifest: stack/tools/frostline.py: sha256 differs (and 1 more)')
         self.assertEqual(x['problems'], 2)
-        self.assertIn('frostline update --rollback', x['next'])
+        self.assertEqual((x['next'], x['or']), ('frostline doctor', ['frostline update --rollback', 'frostline setup --derive']))
         msg, x = ERR.verify_failed('seal.py', 'Traceback ...')
         self.assertIn('seal.py verify failed', msg)
 
@@ -152,15 +173,16 @@ class Others(unittest.TestCase):
             f.write_text('{}')
             f.chmod(0o600)
             e = PermissionError(13, 'Permission denied', str(f))
-            msg, x = ERR.permission(e, 'status', 'frostline', Path(d) / 'state')
+            msg, x = said(ERR.permission(e, 'status', 'frostline', Path(d) / 'state'))
             self.assertIn('cannot access %s: permission denied' % f, msg)
             self.assertIn('mode 0600', msg)
             self.assertNotIn('PermissionError', msg)
             self.assertEqual(x['path'], str(f))
-            self.assertIn('through the installed command: frostline status', x['next'])
-            msg, x = ERR.permission(PermissionError(13, 'Permission denied', str(Path(d) / 'nope' / 'x.png')), 'screenshot')
+            self.assertNotIn('next', x)
+            self.assertIn('through the installed command', x['hint'])
+            msg, x = said(ERR.permission(PermissionError(13, 'Permission denied', str(Path(d) / 'nope' / 'x.png')), 'screenshot'))
             self.assertEqual(x['checked'], d)
-            self.assertIn('/var/tmp', x['next'])
+            self.assertIn('/var/tmp', x['hint'])
             msg, x = ERR.permission(PermissionError(13, 'Permission denied'), 'status')
             self.assertIn('permission denied', msg)
 
@@ -175,18 +197,18 @@ class Others(unittest.TestCase):
         self.assertEqual((o['error'], o['cmd'], p.returncode), ('permission', 'status', 2))
         self.assertNotIn('PermissionError(', o['message'])
         self.assertIn('/var/lib/frostline/frostline-agent/session.json', o['message'])
-        self.assertTrue(o['next'])
+        self.assertTrue(o['hint'])
 
     def test_home_not_ready(self):
         now = time.time()
-        msg, x = ERR.home_not_ready(240, {'launch-start': now - 200, 'app-spawn': now - 30}, {'state': 'building'}, 'launching')
+        msg, x = said(ERR.home_not_ready(240, {'launch-start': now - 200, 'app-spawn': now - 30}, {'state': 'building'}, 'launching'))
         self.assertIn('home not ready within 240 s; the session keeps booting', msg)
         self.assertIn('the app process was spawned (app-spawn, 30 s ago)', msg)
         self.assertIn('shared cache: building', msg)
-        self.assertIn('frostline wait --for first-ui --timeout 300', x['next'])
-        self.assertIn('frostline down', x['next'])
-        msg, x = ERR.home_not_ready(240, {'first-ui': now - 5}, {'state': 'ready'})
-        self.assertIn('wait --still', x['next'])
+        self.assertEqual((x['next'], x['or']), ('frostline wait --for first-ui --timeout 300', ['frostline down', 'frostline autopsy']))
+        self.assertEqual(x['next_options'], ['frostline down', 'frostline autopsy'])   # 0.2.0's field, for the scripts that read it
+        msg, x = said(ERR.home_not_ready(240, {'first-ui': now - 5}, {'state': 'ready'}))
+        self.assertEqual(x['next'], 'frostline wait --still --timeout 60')
         msg, x = ERR.home_not_ready(60, {}, None)
         self.assertIn('nothing was logged yet', msg)
 
@@ -199,16 +221,17 @@ class WishlistRound5(unittest.TestCase):
     def test_a_failed_helper_is_a_sentence_with_a_next_step(self):   # lab 4: bare CalledProcessError(cp -a ...) on 0700 dirs
         e = subprocess.CalledProcessError(1, ['/usr/bin/cp', '-a', '/home/me/Build/Products', '/var/lib/frostline/tmp/x'],
                                           stderr=b"cp: cannot open '/home/me/Build/Products/Flutter.framework': Permission denied\n")
-        msg, extra = ERR.helper_failed(e, 'test')
+        msg, extra = said(ERR.helper_failed(e, 'test'))
         self.assertIn('helper `cp -a /home/me/Build/Products', msg)
         self.assertIn('Permission denied', msg)
         self.assertNotIn('CalledProcessError', msg)
-        self.assertEqual(extra['next'], 'chmod -R a+rX /home/me/Build/Products   (the service user must be able to read it), then run it again')
-        msg, extra = ERR.helper_failed(subprocess.CalledProcessError(32, ['sudo', '-n', 'python3', '-B', 'frostline_mount.py', 'view-mount'],
-                                                                     output='mount: /x: already mounted\n'), 'up')
-        self.assertIn('frostline down', extra['next'])
+        self.assertEqual((extra['next'], extra['hint']),
+                         ('chmod -R a+rX /home/me/Build/Products', 'the service user must be able to read it; then run it again'))
+        msg, extra = said(ERR.helper_failed(subprocess.CalledProcessError(32, ['sudo', '-n', 'python3', '-B', 'frostline_mount.py', 'view-mount'],
+                                                                          output='mount: /x: already mounted\n'), 'up'))
+        self.assertEqual(extra['next'], 'frostline device list')   # which device holds the mount is not known: none is ended on a guess
         self.assertEqual(extra['helper_exit'], 32)
-        msg, extra = ERR.helper_failed(subprocess.CalledProcessError(2, 'zstd -d x'), 'add')
+        msg, extra = said(ERR.helper_failed(subprocess.CalledProcessError(2, 'zstd -d x'), 'add'))
         self.assertIn('helper `zstd -d x` ended with status 2', msg)
         self.assertIn('frostline doctor', extra['next'])
 

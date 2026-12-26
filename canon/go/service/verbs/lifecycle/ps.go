@@ -11,6 +11,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/service"
 )
@@ -23,14 +24,25 @@ const psDeadline = 5 * time.Second
 // slices), never by walking /proc (root ruling 4, 11-28).
 type Ps struct{ Reads }
 
-// leftoverNext is frostline_ps.leftover_next.
-func leftoverNext(pids []int) string {
+// leftoverWords are what to do about processes of no live session. They end by themselves, and nobody can tell from here whose one that stays
+// is: no command ends them.
+func leftoverWords(pids []int) string {
 	var words []string
 	for _, p := range pids {
 		words = append(words, strconv.Itoa(p))
 	}
-	return "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: " +
-		"frostline doctor   (it names them), and kill by exact PID as the service user: kill " + strings.Join(words, " ")
+	return "these processes belong to no live session and usually end within a minute of `down`: one that stays is for the administrator of the " +
+		"machine to end, by its exact PID (" + strings.Join(words, ", ") + ")"
+}
+
+// leftoverNext is the step after an answer with such processes.
+func leftoverNext(pids []int) nextstep.Step {
+	return nextstep.Frostline("doctor").Hint("it names them; " + leftoverWords(pids))
+}
+
+// stopByName is the way on of a list of devices that are up. Which of them nobody needs is the reader's to say, so no command stops one.
+func stopByName() nextstep.Step {
+	return nextstep.Words("`down` with a device's name stops it once nobody needs it, and with --wait it checks that nothing is left")
 }
 
 // scope is the cgroups ps looks in: the core's own account's.
@@ -57,10 +69,10 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	defer cancel()
 	procs, err := h.Procs(qctx, h.scope())
 	if errors.Is(err, lifecycle.ErrProcDeadline) || qctx.Err() != nil {
-		return psFailure(c, service.ClassTimeout, "process inspection did not finish within 5 seconds", "retry frostline doctor"), nil
+		return psFailure(c, service.ClassTimeout, "process inspection did not finish within 5 seconds", nextstep.Frostline("doctor").Hint("it inspects them again")), nil
 	}
 	if err != nil {
-		return psFailure(c, service.ClassInternal, "cannot inspect the host process table", "frostline doctor"), nil
+		return psFailure(c, service.ClassInternal, "cannot inspect the host process table", nextstep.Frostline("doctor")), nil
 	}
 	now := float64(h.now().UnixNano()) / 1e9
 	devices, leftover := h.table(live, procs, now)
@@ -94,7 +106,7 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		}
 		res["next"] = leftoverNext(pids)
 	} else if len(devices) > 0 && res["next"] == nil {
-		res["next"] = "frostline down --all --wait   (stops your devices and checks nothing is left)"
+		res["next"] = stopByName()
 	}
 	return h.reply(c, "_ps", started, res, func(m status.Marks) []string {
 		return []string{fmt.Sprintf("%s ps · live %d, clean %s", m.OK, liveCount, pyBool(len(leftover) == 0))}
@@ -109,10 +121,10 @@ func pyBool(b bool) string {
 }
 
 // leftover is what `ps` told of the device processes that belong to no live session, by prefix, with the words that say what to do
-// about them (`next`, empty when nothing is left). `frostline device list` no longer lists them: they are a host check, and
+// about them (`fix`, empty when nothing is left). `frostline device list` no longer lists them: they are a host check, and
 // `frostline doctor` is where they belong (SURFACE-V2 section 2d). It reads the live sessions and the cgroup tree, as `ps` did,
 // and answers ErrProcDeadline when the process table could not be read in time.
-func (h *Ps) leftover(ctx context.Context) (leftover []map[string]any, next string, err error) {
+func (h *Ps) leftover(ctx context.Context) (leftover []map[string]any, fix string, err error) {
 	all, err := h.load(ctx)
 	if err != nil {
 		return nil, "", err
@@ -141,7 +153,7 @@ func (h *Ps) leftover(ctx context.Context) (leftover []map[string]any, next stri
 		p, _ := l["pids"].([]int)
 		pids = append(pids, p[:min(len(p), 6)]...)
 	}
-	return leftover, leftoverNext(pids), nil
+	return leftover, leftoverWords(pids), nil
 }
 
 // launchFailed is `ps`'s answer for an empty box whose selected device's last launch failed (not orphaned, readable).
@@ -162,7 +174,7 @@ func (h *Ps) launchFailed(c *service.Request, all []*stored, res map[string]any)
 		if failed && !orphaned {
 			res["status"] = "launch-failed"
 			res["launch_failure"] = map[string]any{"session": nilIfEmpty(str(s.doc, "id")), "device": nilIfEmpty(s.device())}
-			res["next"] = "frostline autopsy"
+			res["next"] = nextstep.Frostline("autopsy")
 		}
 		return
 	}

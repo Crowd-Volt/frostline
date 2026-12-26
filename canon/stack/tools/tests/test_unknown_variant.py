@@ -96,7 +96,8 @@ class UnknownVariant(unittest.TestCase):
             set(refused.extra["words"]), LAUNCH.ACCEPTED_TOKENS | LAUNCH.SERVICE_TOKENS
         )
         self.assertIn("indiummetal, ", refused.extra["why"])
-        self.assertNotIn("--no-recipe", refused.extra["next"])
+        self.assertNotIn("next", refused.extra)  # nothing is saved: words alone
+        self.assertIn("without --variant", refused.extra["hint"])
 
     def test_a_word_from_the_saved_settings_says_so(self) -> None:
         saved = {"recipe": {"variant": "lean+gonebynow", "at": 1, "_owner": None}}
@@ -104,9 +105,11 @@ class UnknownVariant(unittest.TestCase):
         self.addCleanup(SSF.put_app, "My App", launch={})
         refused = self.up()
         self.assertIn("'gonebynow'; it comes from the settings saved", refused.message)
-        self.assertTrue(
-            refused.extra["next"].startswith("frostline up 'My App' --no-recipe"),
+        self.assertEqual(
             refused.extra["next"],
+            "frostline --device d1 up 'My App' --no-recipe"
+            if fl.DEVICE
+            else "frostline up 'My App' --no-recipe",
         )
         self.assertIsInstance(self.up(no_recipe=True), Passed)
 
@@ -127,7 +130,7 @@ class UnknownVariant(unittest.TestCase):
             with self.assertRaises(fl.Fail) as refused:
                 lifecycle._cmd_test(fl.CommandHost(vars(fl)), a, None, tools, None)
         self.assertEqual(refused.exception.extra["unknown"], ["nol3v52"])
-        self.assertNotIn("frostline up", refused.exception.extra["next"])
+        self.assertNotIn("next", refused.exception.extra)  # it was no up
         tools.prepare.assert_not_called()
 
     def test_a_spare_phones_words_are_our_own(self) -> None:

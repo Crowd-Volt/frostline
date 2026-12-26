@@ -27,6 +27,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-gc-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 import frostline_gc as GC  # noqa: E402
 import frostline_human as H  # noqa: E402
 from _names import STATE_RUN_DIR
@@ -119,14 +120,14 @@ class PinsFile(Box):
             caches.assert_not_called()   # it removes them
             self.assertEqual(refused.exception.kind, 'error')
             self.assertIn(f'{self.file} names the runs to keep and cannot be read ({why}', refused.exception.message)
-            self.assertIn(str(self.file), refused.exception.extra['next'])
+            self.assertIn(str(self.file), refused.exception.extra['hint'])
             self.assertEqual(refused.exception.extra['unreadable'], self.file.name)
         auto = F.auto_gc(force=True)
         self.assertFalse(auto['ran'])
         self.assertIn(str(self.file), auto['error'])
         why, way = F._way_out(1.0, 10.0)
         self.assertIn(str(self.file), why)
-        self.assertIn(str(self.file), way)
+        self.assertIn(str(self.file), way.said()['hint'])
         self.assertEqual(sorted(x for x in self.root.rglob('*') if x.name != GC.AUTO_STAMP), records)
 
     def test_nothing_goes_while_it_cannot_be_read(self) -> None:
@@ -247,7 +248,7 @@ class Remove(Box):
             o = run_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['count']), (True, 3))
             self.assertTrue((self.runs / 'agent-old1').is_dir())
-            self.assertIn('frostline gc --keep 0 --yes', o['next'])
+            self.assertEqual(o['next'].said()['next'], 'frostline gc --keep 0 --yes')
             self.assertIn(BASELINE, o['kept']['pinned_names'])
             self.assertIn('floor_gb', o)
             o = run_gc(p.parse_args(['gc', '--dry-run', '--keep', '0']))
@@ -274,7 +275,7 @@ class Remove(Box):
                 mock.patch.object(F, 'native_raw_orphans', lambda **_: orphans), mock.patch.object(F, 'stored_sessions', lambda *_: sess):
             for argv, count in ((['gc', '--keep', '0'], 'count'), (['gc', '--yes', '--keep', '0'], 'removed')):
                 o = run_gc(p.parse_args(argv))
-                self.assertNotIn('hush', json.dumps(o))
+                self.assertNotIn('hush', json.dumps(ERR.settled(o)))
                 self.assertEqual(o[count], 5)   # its ended run too: 'agent-live' is nobody's here
                 self.assertEqual([x['path'] for x in o['candidates']].count('a run of a private device'), 1)
                 self.assertIn('a run of a private device', o['kept']['in_use'])
@@ -299,7 +300,7 @@ class Doctor(unittest.TestCase):
         self.assertIn('2.4 GB of room', saw)
         st, saw, fix = GC.floor_check(41, 50)
         self.assertEqual((st, saw), ('fail', '41 GB free; launches refuse below 50 GB'))
-        self.assertTrue(fix.startswith('frostline gc --free-to 52   (lists'), fix)
+        self.assertTrue(fix.startswith('frostline gc --free-to 52   (it lists'), fix)
 
     def test_host_tools_and_one_install_line(self):
         rows = GC.host_tools(have=lambda how: None if how[1] in ('ffmpeg', 'ffprobe', 'zstd', 'PIL') else '/usr/bin/x')

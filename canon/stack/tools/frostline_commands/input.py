@@ -25,7 +25,7 @@ def core_only(a: object, host: Host) -> Result:
     raise host.Fail(
         "usage",
         "swipe, key, type, find, tap LABEL, gesture drag, gesture multitouch and device rotate run through the Go core",
-        next="use the installed frostline command",
+        next=host.ERR.Step(hint="use the installed command"),
     )
 
 
@@ -109,7 +109,12 @@ def gesture(a: GestureArgs, host: Host) -> Result:
         raise host.Fail(
             "usage",
             "gesture pinch takes X Y SCALE",
-            next="frostline gesture pinch 201 437 1.5",
+            next=host.ERR.Step(
+                "gesture",
+                "pinch",
+                "--help",
+                hint="for example 201 437 1.5: the middle, and how far the fingers move apart",
+            ),
         ) from None
     return pinch(argparse.Namespace(x=x, y=y, scale=scale, ms=a.ms), host)
 
@@ -169,7 +174,9 @@ def back(a: argparse.Namespace, host: Host) -> Result:
             "device-failed",
             "input not delivered: the device answered {}".format(r.get("status")),
             how=how,
-            next="frostline status   (is the app still up?), then repeat the input",
+            next=host.ERR.Step(
+                "status", hint="is the app still up? Then repeat the input"
+            ),
             **target,
         )
 
@@ -262,7 +269,7 @@ def back(a: argparse.Namespace, host: Host) -> Result:
             "cannot say whether the app went back: the screen changed, but it had no title, label or list to read, before or after; "
             "the back input had been sent: check the screen before you repeat it",
             screen_changed=True,
-            next="frostline look --out PATH   (a picture: see which page it is before you go back again)",
+            next=host.ERR.see_screen("see which page it is before you go back again"),
             **(out | {"navigated": None}),
         )
     if not by and seen_px[0] >= host.BACK_CHANGE_SHARE:
@@ -281,7 +288,7 @@ def back(a: argparse.Namespace, host: Host) -> Result:
             "not-navigated",
             "nothing to go back to: this screen has no back control and one edge swipe did not change it",
             screen_changed=False,
-            next="frostline look   (what is on this screen)",
+            next=host.ERR.Step("look", hint="what is on this screen"),
             **out,
         )
     if not by:

@@ -20,6 +20,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/device"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/private"
@@ -405,8 +406,10 @@ func (s *Server) Stop() {
 
 // conn is one connection's sender: frames from the handler's goroutines are serialized.
 type conn struct {
-	w  *wire.Conn
-	mu sync.Mutex
+	w *wire.Conn
+	// device is the one of the call, once it is known: a refusal's next step names it.
+	device wire.DeviceID
+	mu     sync.Mutex
 }
 
 func (c *conn) send(f wire.Frame, files ...*os.File) error {
@@ -444,14 +447,14 @@ func (w frameWriter) Write(p []byte) (int, error) {
 // whyText is a refusal that says why, as a person reads it: what, why, and the way on when it has one.
 func whyText(message string, f *Failure) string {
 	text := "frostline: " + message + "\n  " + f.Why + "\n"
-	if f.Next != "" {
-		text += "  Next:  " + f.Next + "\n"
+	for _, line := range f.Said().Lines() {
+		text += line + "\n"
 	}
 	return text
 }
 
 func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure) {
-	e := f.Wire()
+	e := f.For(c.device).Wire()
 	switch {
 	case f.AsObject || (output == wire.OutputJSON && len(f.Fields) > 0):
 		// a failure with fields of its own (a limit a caller reads: record's host_cap_s) answers with them in a script's JSON, as
@@ -460,7 +463,7 @@ func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure
 		_ = c.send(wire.Out{B64: append(f.Printed(verb), '\n')}) // the object the Python CLI prints, whatever the output mode
 	case output == wire.OutputJSON:
 		// a script's caller parses stdout (see deny): the object has the public class, as the pipeline's answer does
-		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code))
+		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code).Said(string(c.device)))
 		_ = c.send(wire.Out{B64: append(reply, '\n')}) // best effort: the exit frame carries the same error
 	case f.Why != "": // a refusal that says why says the way on too
 		_ = c.send(wire.Err{B64: []byte(whyText(e.Message, f))})
@@ -487,7 +490,7 @@ func (s *Server) handle(raw *net.UnixConn) {
 	}
 	if !s.takeSlot(kuid) {
 		s.refuse(c, "", wire.OutputHuman, limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline connections open; retry when one ends", MaxConnsPerUID),
-			Limit{Name: "connections", Scope: "account", Value: MaxConnsPerUID, Used: MaxConnsPerUID}, "retry when one of your calls ends", ""))
+			Limit{Name: "connections", Scope: "account", Value: MaxConnsPerUID, Used: MaxConnsPerUID}, whenOneEnds(), ""))
 		return
 	}
 	defer s.dropSlot(kuid)
@@ -726,12 +729,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		// before custody and the device name check, so both judge the device the call is sent to
 		w.Device = s.plainDevice(verb.Name)
 	}
+	c.device = w.Device
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and a Code Mode call is checked for custody below (custody.go).
 	if forwardStepRefused(w.Origin, verb.Name) {
 		step(CeRefused)
-		s.deny(c, w, p.Account, &authz.Denial{Message: "forward changes require a direct shell as your Unix account",
-			Next: "frostline net status"})
+		s.deny(c, w, p.Account, &Denied{Denial: authz.Denial{Message: "forward changes require a direct shell as your Unix account"},
+			Step: nextstep.Frostline("net", "status")})
 		return
 	}
 	// --solo arrives as a typed field (wire SPEC). No handler maps it yet, so refuse it rather than fall through to the
@@ -1282,8 +1286,8 @@ func (s *Server) readClient(c *conn, stdin *stdinQueue, cancel context.CancelCau
 
 // deny answers an authz refusal in the CLI's words and on the CLI's streams: the JSON object frostline_core._refuse emits,
 // on stdout, or the human lines on stderr; exit 2.
-func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
-	f := DenialFailure(d).WithText("next", d.Next).WithText("caller", account)
+func (s *Server) deny(c *conn, w *wire.Call, account string, d *Denied) {
+	f := DenialFailure(&d.Denial).WithStep(d.Step).WithText("caller", account).For(w.Device)
 	f.Cmd = string(w.Verb)
 	if d.Rule != "" {
 		f = f.WithText("refused_by", d.Rule)
@@ -1296,7 +1300,8 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	if w.Output == wire.OutputJSON {
 		_ = c.send(wire.Out{B64: append(body, '\n')}) // a script's caller parses stdout (Code Mode reads no other)
 	} else {
-		_ = c.send(wire.Err{B64: []byte("frostline: " + sentence(d.Message) + "\n  Next:  " + d.Next + "\n")})
+		lines := append([]string{"frostline: " + sentence(d.Message)}, f.Said().Lines()...)
+		_ = c.send(wire.Err{B64: []byte(strings.Join(lines, "\n") + "\n")})
 	}
 	_ = c.send(wire.Exit{Code: ExitFor(f.Class), Error: e})
 }

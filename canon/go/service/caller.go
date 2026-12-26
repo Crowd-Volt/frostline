@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/session"
 )
@@ -106,7 +107,7 @@ func (c *Caller) markUsed(device, caller string) *Failure {
 	case errors.Is(err, session.ErrSessionEnded):
 		f := Fail(ClassSession, err.Error())
 		named, _ := session.NamedOwner(device)
-		f.Next = "frostline mcp --session " + string(named) + " resumes that session, and then this up works; or use a device of another name"
+		f.Step = nextstep.Words("mcp --session " + string(named) + " resumes that session, and then this up works; or use a device of another name")
 		return f
 	case c.RunOwnerOnly && caller != "":
 		return Fail(ClassSession, "agent session "+caller+" could not be marked used before device "+device+" starts: "+err.Error())
@@ -184,7 +185,7 @@ func (c *Caller) Claim(started *session.Started) *Failure {
 	} else if errors.Is(err, session.ErrNotNamed) { // the session started without --device, which this session stopped naming
 		f := Fail(ClassPermission, "the device started without --device (solo) is the person's, and agent session "+c.Session+
 			" does not name it: an agent acts only on its own session's devices")
-		f.Next = "use d for your own device; to give an agent that device, the person starts its server with frostline mcp --device solo"
+		f.Step = nextstep.Words("use d for your own device").Hint(soloToAgent)
 		return f.WithText("refused_by", custodyRule)
 	} else if err != nil {
 		return Fail(ClassSession, "agent session "+c.Session+" could not record device "+device+" as its own: "+err.Error())
@@ -196,7 +197,7 @@ func (c *Caller) Claim(started *session.Started) *Failure {
 // none the record names: the token reaches only its own device's records (refused_by pin).
 func PinFailure(device, what string) *Failure {
 	f := Fail(ClassPermission, what+" was not saved from device "+device+", the device this token is pinned to: a pinned token reaches only that device's snapshots")
-	f.Next = "frostline state list   (the snapshots this token may use)"
+	f.Step = nextstep.Frostline("state", "list").Hint("the snapshots this token may use")
 	return f.WithText("refused_by", "pin")
 }
 
@@ -209,7 +210,7 @@ func CustodyFailure(c *Caller, what string) *Failure {
 	}
 	f := Fail(ClassPermission, what+" belongs to another agent session and "+mine+
 		": an agent reaches only its own session's records and those no session made")
-	f.Next = "list what this run may use with its own list call"
+	f.Step = nextstep.Words("list what this run may use with its own list call")
 	return f.WithText("refused_by", custodyRule)
 }
 

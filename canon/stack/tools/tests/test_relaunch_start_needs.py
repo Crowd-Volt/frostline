@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import frostline_errors as ERR
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent
@@ -22,7 +23,7 @@ BID = "b.app"  # every build below is a build of the session's one app
 class Fail(Exception):
     def __init__(self, code: str, message: str, **kw: object) -> None:
         super().__init__(message)
-        self.code = code
+        self.code, self.kw = code, kw
 
 
 class FakeLaunch:
@@ -59,6 +60,7 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         self.ns: dict[str, Any] = {
             "os": os,
             "json": json,
+            "ERR": ERR,
             "Path": Path,
             "Fail": Fail,
             "APPS": self.store,
@@ -156,6 +158,9 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         with self.assertRaises(Fail) as refused:
             self.relaunch(web)
         self.assertIn("did not start with (webkit: WebKit)", str(refused.exception))
+        self.assertEqual(
+            ERR.settled(refused.exception.kw)["next"], "frostline status"
+        )  # nothing ends the device
         self.relaunch(
             self.app("Other")
         )  # the start is kept from the first switch, whichever app runs after it

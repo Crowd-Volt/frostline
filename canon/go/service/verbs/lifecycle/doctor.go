@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/render"
@@ -34,7 +35,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	started := h.now()
 	args, ok := typedArgs[schema.DoctorArgs](c.Args)
 	if !ok {
-		return h.refuseUsage(c, "doctor", started, "doctor takes no arguments of that kind", "frostline doctor --help"), nil
+		return h.refuseUsage(c, "doctor", started, "doctor takes no arguments of that kind", nextstep.Help("doctor")), nil
 	}
 	if args.Requires != nil {
 		return h.requires(c, started, *args.Requires)
@@ -62,7 +63,7 @@ func (h *Doctor) addLeftover(ctx context.Context, res map[string]any) {
 		return
 	}
 	row := map[string]any{"name": "leftover processes", "status": "ok", "saw": "none", "fix": nil}
-	leftover, next, err := (&Ps{Reads: h.Reads}).leftover(ctx)
+	leftover, fix, err := (&Ps{Reads: h.Reads}).leftover(ctx)
 	switch {
 	case err != nil:
 		row["status"], row["saw"], row["fix"] = "warn", "the process table could not be read", "retry frostline doctor"
@@ -71,7 +72,7 @@ func (h *Doctor) addLeftover(ctx context.Context, res map[string]any) {
 		for _, l := range leftover {
 			count += intField(l, "count")
 		}
-		row["status"], row["saw"], row["fix"] = "warn", fmt.Sprintf("%d process(es) of no live session", count), next
+		row["status"], row["saw"], row["fix"] = "warn", fmt.Sprintf("%d process(es) of no live session", count), fix
 		res["leftover"] = leftover
 	}
 	res["clean"] = row["status"] == "ok"

@@ -6,7 +6,6 @@ package appstore
 // is x86sim's (https://github.com/x86sim/x86sim/commit/881103dd, GPL-3.0-or-later); this is a reimplementation.
 
 import (
-	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -190,12 +189,12 @@ func readMachine(state string) (m machine) {
 	return m
 }
 
-// runtimeFor is the flag of `frostline up` that starts an app of minimum iOS minos here: "" for the default runtime, else the oldest one
+// runtimeFor is the flag of `frostline up` that starts an app of minimum iOS minos here: none for the default runtime, else the oldest one
 // derived beside it for the same kit that is new enough. ok is false when none is.
-func runtimeFor(state string, minos uint32) (flag string, ok bool) {
+func runtimeFor(state string, minos uint32) (flag []string, ok bool) {
 	m := readMachine(state)
 	if v, known := packedVersion(m.Generation.Version); known && v >= minos {
-		return "", true
+		return nil, true
 	}
 	var best uint32
 	for _, r := range m.Runtimes {
@@ -204,9 +203,9 @@ func runtimeFor(state string, minos uint32) (flag string, ok bool) {
 		}
 	}
 	if best == 0 {
-		return "", false
+		return nil, false
 	}
-	return " --runtime " + dotted(best), true
+	return []string{"--runtime", dotted(best)}, true
 }
 
 // executablePath is the bundle's executable as checkBuild found it; false when it cannot be found.
@@ -221,9 +220,9 @@ func executablePath(app, executable string) (string, bool) {
 
 // checkTarget refuses an app whose executable needs a newer iOS than the runtime: dyld would refuse to load it, and the run would
 // end in an autopsy instead of this line. An executable without LC_BUILD_VERSION, a platform other than iOS, or a state that does
-// not name its runtime refuses nothing. KEY is the runtime `up --runtime` chose, "" the default one; START is the command that starts
-// the app, to which the refusal adds the runtime it needs.
-func (s Store) checkTarget(app string, info *lifecycle.AppInfo, key, start string) *ports.AppError {
+// not name its runtime refuses nothing. key is the runtime `up --runtime` chose, "" the default one; start is what the refusal advises for
+// the app the caller knows as given, when the runtime it needs is set up here.
+func (s Store) checkTarget(app string, info *lifecycle.AppInfo, key, given string, start ports.Starting) *ports.AppError {
 	runtime, ok := packedVersion(runtimeVersion(s.State, key))
 	if !ok || info == nil || info.Executable == nil {
 		return nil
@@ -240,27 +239,28 @@ func (s Store) checkTarget(app string, info *lifecycle.AppInfo, key, start strin
 	if key != "" {
 		runs = "--runtime chose iOS " + dotted(runtime)
 	}
-	next := fmt.Sprintf("set the target's iOS Deployment Target (IPHONEOS_DEPLOYMENT_TARGET) to %s or lower, rebuild for the simulator, then frostline app add the .app",
-		dotted(runtime))
-	if flag, ok := runtimeFor(s.State, build.minos); ok {
-		next = start + flag
-	}
-	return usage(fmt.Sprintf("%s is built for iOS %s or later; %s.", filepath.Base(app), dotted(build.minos), runs),
+	refusal := usage(fmt.Sprintf("%s is built for iOS %s or later; %s.", filepath.Base(app), dotted(build.minos), runs),
 		fmt.Sprintf("Its executable's minimum iOS (LC_BUILD_VERSION minos %s, SDK %s) is newer than the runtime, so iOS would not load it.",
-			dotted(build.minos), dotted(build.sdk)), next)
+			dotted(build.minos), dotted(build.sdk)),
+		fmt.Sprintf("Set the target's iOS Deployment Target (IPHONEOS_DEPLOYMENT_TARGET) to %s or lower, rebuild for the simulator, then add the .app.",
+			dotted(runtime)))
+	if flag, ok := runtimeFor(s.State, build.minos); ok {
+		refusal.Step = start(given, flag...)
+	}
+	return refusal
 }
 
 // CheckRuns is checkTarget for an app that is filed already: one that `up --runtime` brought in may need that runtime.
-func (s Store) CheckRuns(rel, runtime, start string) *ports.AppError {
+func (s Store) CheckRuns(rel, runtime string, start ports.Starting) *ports.AppError {
 	path := filepath.Join(s.apps(), rel+".app")
 	info, _ := checkBuild(path) //nolint:errcheck // a build that cannot be read is nil here, which refuses nothing: the launch says what is wrong with it
-	return s.checkTarget(path, info, runtime, cmp.Or(start, "frostline up "+lifecycle.ShellQuote(rel)))
+	return s.checkTarget(path, info, runtime, rel, start)
 }
 
 // CopyRuns is CheckRuns for the copy that a launch made of its app (its folder, and the path the app was filed at): under the name
 // another build may lie by now.
-func (s Store) CopyRuns(dir, filed, runtime, start string) *ports.AppError {
+func (s Store) CopyRuns(dir, filed, runtime string, start ports.Starting) *ports.AppError {
 	path := filepath.Join(dir, "expanded", filepath.Base(filed))
 	info, _ := checkBuild(path) //nolint:errcheck // as in CheckRuns
-	return s.checkTarget(path, info, runtime, start)
+	return s.checkTarget(path, info, runtime, filed, start)
 }

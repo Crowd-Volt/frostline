@@ -526,7 +526,7 @@ func TestNoListOfAHandlerNamesAPrivateDevice(t *testing.T) {
 		if err != nil || busy == nil {
 			t.Fatalf("%v %v", busy, err)
 		}
-		says["app remove"] = busy.What + " " + busy.Next
+		says["app remove"] = busy.What + " " + busy.Step.Said("").Next
 		var out statusOut
 		if _, err := saved.list(t.Context(), privateCall(t, book, "state list", `{}`, "", key, &out)); err != nil {
 			t.Fatal(err)

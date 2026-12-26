@@ -13,6 +13,7 @@ import (
 	"frostline/domain/capability"
 	"frostline/domain/lifecycle"
 	"frostline/domain/load"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -124,6 +125,8 @@ func round1(x float64) float64 { return math.Round(x*10) / 10 }
 // reply writes a read verb's answer as frostline_core.emit does: the result with cmd and ms, as JSON, as the typed reply, or
 // as the human lines.
 func (r *Reads) reply(c *service.Request, cmd string, started time.Time, res map[string]any, human func(status.Marks) []string) (service.Reply, error) {
+	settleNext(res, string(c.Device))
+	checkNext(res)
 	res["cmd"] = cmd
 	res["ms"] = round1(float64(r.now().Sub(started).Microseconds()) / 1000)
 	body, err := json.Marshal(res)
@@ -219,10 +222,10 @@ func unclaimedStandby(doc map[string]any, alive bool) bool {
 
 // psFailure answers as frostline_core's Fail(error, message, phase=, next=) does for `_ps`: the JSON refusal on stdout (the human line on
 // stderr), the exit code of its class, and the same refusal as the wire error's data.
-func psFailure(c *service.Request, class service.Class, message, next string) service.Reply {
+func psFailure(c *service.Request, class service.Class, message string, next nextstep.Step) service.Reply {
 	f := service.Fail(class, message).WithText("phase", "process-inspection")
-	f.Cmd, f.Next = "_ps", next
-	f.Human = func(status.Marks) []string { return []string{"frostline: " + message, "  Next:  " + next} }
+	f.Cmd, f.Step = "_ps", next
+	f.Human = func(status.Marks) []string { return append([]string{"frostline: " + message}, f.Said().Lines()...) }
 	return f.Reply(c, status.UnicodeMarks)
 }
 

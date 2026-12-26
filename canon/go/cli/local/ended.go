@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"frostline/cli/refusal"
+	"frostline/domain/nextstep"
 	"frostline/internal/lastwords"
 	"frostline/internal/sampler"
 	"frostline/render"
@@ -28,15 +30,19 @@ func (e *EndedError) Error() string { return "Frostline's service is not running
 func (e *EndedError) Unwrap() error { return e.err }
 
 // Next is the command that shows everything the core said.
-func (e *EndedError) Next() string { return "journalctl --user -u " + CoreUnit + " -n 20" }
+func (e *EndedError) Next() string { return e.step().Said("").Next }
+
+func (e *EndedError) step() nextstep.Step {
+	return nextstep.Program("journalctl", "--user", "-u", CoreUnit, "-n", "20")
+}
 
 // Refusal is what a command says for err when the core had ended with an error; nil for every other err.
-func Refusal(verb string, err error) *render.ClientError {
+func Refusal(verb string, err error) *refusal.Answer {
 	var ended *EndedError
 	if !errors.As(err, &ended) {
 		return nil
 	}
-	return &render.ClientError{Verb: verb, Kind: render.ClientUnreachable, Message: ended.Error(), Next: ended.Next(), Exit: 1}
+	return &refusal.Answer{Verb: verb, Kind: render.ClientUnreachable, Message: ended.Error(), Said: ended.step().Said(""), Exit: 1}
 }
 
 // ended is err, with the reason in its place when the core has one.

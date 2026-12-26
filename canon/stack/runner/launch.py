@@ -1853,7 +1853,7 @@ def metal_refusal(rule, who='this app'):
     miss = rule.get('missing') or []
     return {'message': '%s draws with Metal (%s) and this machine cannot run it yet: %s; launched now it would come up ready but '
             'draw blank' % (who, rule['why'], '; '.join(rule.get('detail') or [])), 'missing': miss,
-            'next': 'sudo apt install ' + ' '.join(miss) if miss else 'frostline doctor   (indium_metal)',
+            'next': 'sudo apt install ' + ' '.join(miss) if miss else 'frostline doctor',
             'or': '--variant ' + ('indiummetal (Metal, but what it compiles while running stays blank)' if miss and set(miss) <= set(SHADER_COMPILER_PACKAGES)
                                   else 'noindiummetal (no Metal: its Metal views stay blank)')}
 

@@ -129,5 +129,5 @@ func checkSignatures(app string) error {
 		filepath.Base(app), first.rel, first.extra, first.end, first.signed, more),
 		"The file was changed or damaged after it was signed (a copy or archive step that pads or rewrites files); "+
 			"the loader refuses it (\"code signature invalid\") and the app exits before its first screen.",
-		"export the build again from Xcode or flb and add that copy (compare sizes: stat -c %s "+observe.ShellQuote(first.rel)+")")
+		"Export the build again from Xcode or flb and add that copy (compare sizes: stat -c %s "+observe.ShellQuote(first.rel)+").")
 }

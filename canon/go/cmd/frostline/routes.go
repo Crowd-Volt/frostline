@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -12,9 +13,12 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/coderun"
 	"frostline/cli/local"
+	"frostline/cli/refusal"
+	"frostline/cli/remote"
 	"frostline/cli/servebox"
 	"frostline/cli/team"
 	"frostline/cli/waitfile"
+	"frostline/domain/nextstep"
 	"frostline/internal/kithome"
 	"frostline/render"
 )
@@ -62,11 +66,12 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 			tokens = append(tokens, "--device", string(device))
 		}
 		if app.uid != nil && app.uid() == 0 {
-			return app.refuseServe(jsonMode, render.ClientPermission, "serve runs as your own account, not as root", "run frostline serve from your own account"), true
+			return app.refuseServe(jsonMode, render.ClientPermission, "serve runs as your own account, not as root",
+				nextstep.Words("run it from your own account")), true
 		}
 		if !app.tokenListOnly(tokens) && restrictedOrigin(app.originLookup) {
 			return app.refuseServe(jsonMode, render.ClientPermission, "serve and token changes require a direct shell as your Unix account",
-				"frostline token ls   (looking is allowed)"), true
+				nextstep.Frostline("token", "ls").Hint("looking is allowed")), true
 		}
 		return app.runServe(ctx, kit, tokens, jsonMode), true
 	}
@@ -104,8 +109,8 @@ func (app *frontend) tokenListOnly(tokens []string) bool {
 func (app *frontend) routeTeam(ctx context.Context, tokens []string, jsonMode bool) int {
 	env := team.Env{Out: app.stdout, Err: app.stderr, Asker: app.arbiter, Interfaces: servebox.SystemInterfaces, Admin: &app.admin, Euid: app.euid(),
 		Origin: callOrigin(app.originLookup), Owner: &team.Owner{Socket: app.client.Socket, Home: app.getenv("HOME")},
-		Fail: func(kind render.ClientErrorKind, message, next string, code int) int {
-			return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, code)
+		Fail: func(kind render.ClientErrorKind, message string, next nextstep.Step, code int) int {
+			return app.refuse(tokens[0], jsonMode, kind, message, next, code)
 		}}
 	return team.Route(ctx, &env, tokens, jsonMode)
 }
@@ -188,13 +193,28 @@ func replaceEnv(env []string, name, value string) []string {
 	return append(env, name+"="+value)
 }
 
-func (app *frontend) refuseServe(asJSON bool, kind render.ClientErrorKind, message, next string) int {
-	return writeCommandError(app.stdout, app.stderr, "serve", asJSON, kind, message, next, 2)
+func (app *frontend) refuseServe(asJSON bool, kind render.ClientErrorKind, message string, next nextstep.Step) int {
+	return app.refuse("serve", asJSON, kind, message, next, 2)
 }
 
-func writeCommandError(stdout, stderr io.Writer, verb string, asJSON bool, kind render.ClientErrorKind, message, next string, code int) int {
-	refusal := render.ClientError{Verb: verb, Kind: kind, Message: message, Next: next, Exit: code}
-	if err := refusal.Write(stdout, stderr, asJSON); err != nil {
+// namingContext is the front's stdout and stderr, with the context that the call named in the commands of its answers, the box's too. off is for a
+// call that no context has.
+func (app *frontend) namingContext(named string, off bool) (io.Writer, io.Writer) {
+	name := cmp.Or(named, app.getenv("FROSTLINE_CONTEXT"))
+	if off || name == "" {
+		return app.stdout, app.stderr
+	}
+	return remote.NewStepWriter(app.stdout, name), remote.NewStepWriter(app.stderr, name)
+}
+
+// refuse prints a refusal of this call and its next step, for the phone the call named. It returns code.
+func (app *frontend) refuse(verb string, asJSON bool, kind render.ClientErrorKind, message string, next nextstep.Step, code int) int {
+	return writeCommandError(app.stdout, app.stderr, verb, asJSON, kind, message, next.Said(app.device), code)
+}
+
+func writeCommandError(stdout, stderr io.Writer, verb string, asJSON bool, kind render.ClientErrorKind, message string, next nextstep.Said, code int) int {
+	answer := refusal.Answer{Verb: verb, Kind: kind, Message: message, Said: next, Exit: code}
+	if err := answer.Write(stdout, stderr, asJSON); err != nil {
 		return writeFailure(stderr, err)
 	}
 	return code

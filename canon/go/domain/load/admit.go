@@ -67,8 +67,8 @@ const (
 func memoryFix(r *Readout, first bool, free, need int64) string {
 	switch {
 	case !first && r.PausableAnon > 0 && free+r.Pausable+r.PausableAnon >= need:
-		return "; your other devices keep the shared-cache build running: stop them (frostline down --all), or wait for the " +
-			"build (frostline wait --for cache-ready)"
+		return "; your other devices keep the shared-cache build running: wait for it (frostline wait --for cache-ready), or take down the ones " +
+			"you no longer need"
 	case r.BgReserve > 0:
 		return "; the shared-cache build holds part of it: wait for it (frostline wait --for cache-ready)"
 	}

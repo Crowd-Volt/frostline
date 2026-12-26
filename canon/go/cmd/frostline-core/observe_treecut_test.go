@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"frostline/adapters/guest"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/render"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 func intPtr(v int) *int { return &v }
@@ -18,18 +21,18 @@ func intPtr(v int) *int { return &v }
 func TestALookSaysWhenItsTreeWasCut(t *testing.T) {
 	t.Parallel()
 	var plain lookLabelReply
-	plain.noteTreeCut(nil)
+	plain.UnreadTree = observeverbs.UnreadOf(nil, "d1")
 	body, err := json.Marshal(&plain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"tree_truncated", "tree_note", "tree_next"} {
+	for _, key := range []string{"tree_truncated", "tree_note", "tree_next", "tree_hint", "tree_or"} {
 		if strings.Contains(string(body), key) {
 			t.Errorf("a tree that was not cut must not mention %s: %s", key, body)
 		}
 	}
 	var cutReply lookLabelReply
-	cutReply.noteTreeCut(&observe.TreeCut{Limits: true, CapNodes: 5000, CapVisited: 30000, Frontmost: intPtr(43)})
+	cutReply.UnreadTree = observeverbs.UnreadOf(&observe.TreeCut{Limits: true, CapNodes: 5000, CapVisited: 30000, Frontmost: intPtr(43)}, "d1")
 	body, err = json.Marshal(&cutReply)
 	if err != nil {
 		t.Fatal(err)
@@ -43,12 +46,12 @@ func TestALookSaysWhenItsTreeWasCut(t *testing.T) {
 	}
 	note, _ := fields["tree_note"].(string)
 	next, _ := fields["tree_next"].(string)
-	if !strings.Contains(note, "at most 5000 nodes listed or 30000 views read") || !strings.Contains(note, "its 43 nodes are here") || !strings.Contains(note, "search this same cut list") || !strings.Contains(next, "take a look --out PATH") {
+	if !strings.Contains(note, "at most 5000 nodes listed or 30000 views read") || !strings.Contains(note, "its 43 nodes are here") || !strings.Contains(note, "search this same cut list") || next != "frostline --device d1 look --out frostline-screen.png" || fields["tree_hint"] == nil {
 		t.Errorf("note %q next %q", note, next)
 	}
 }
 
-// The words are the Python reader's (frostline_human.tree_cut), word for word.
+// The sentence and the next step are the Python reader's (frostline_human.tree_cut), word for word.
 func TestTheCutWordsMatchPython(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -67,18 +70,20 @@ func TestTheCutWordsMatchPython(t *testing.T) {
 		"no frontmost nodes kept":      {`{"truncated":1,"cap_nodes":4000,"cap_visited":9000,"frontmost_nodes":0}`, observe.TreeCut{Limits: true, CapNodes: 4000, CapVisited: 9000, Frontmost: intPtr(0)}},
 		"caps only":                    {`{"truncated":true,"cap_nodes":123,"cap_visited":456}`, observe.TreeCut{Limits: true, CapNodes: 123, CapVisited: 456}},
 	} {
-		script := "import json,sys\nsys.path.insert(0, sys.argv[1])\nimport frostline_human as H\nr = H.tree_cut(json.loads(sys.argv[2]))\nprint(json.dumps([r['note'], r['next']]))"
+		script := "import json,sys\nsys.path.insert(0, sys.argv[1])\nimport frostline_human as H\nr = H.tree_cut(json.loads(sys.argv[2]))\nprint(json.dumps({'note': r['note'], **r['next'].said('d1')}))"
 		out, runErr := exec.CommandContext(t.Context(), "python3", "-I", "-c", script, tools, tc.reply).Output() //nolint:gosec // fixed script, test data
 		if runErr != nil {
 			t.Fatalf("%s: %v", name, runErr)
 		}
-		var python []string
-		if err = json.Unmarshal(out, &python); err != nil || len(python) != 2 {
+		var python struct {
+			Note string `json:"note"`
+			nextstep.Said
+		}
+		if err = json.Unmarshal(out, &python); err != nil {
 			t.Fatalf("%s: %q: %v", name, out, err)
 		}
-		note, next := tc.cut.Words()
-		if note != python[0] || next != python[1] {
-			t.Errorf("%s: Go and Python differ:\nGo     %q\nPython %q", name, note, python[0])
+		if note, step := tc.cut.Words(); note != python.Note || !reflect.DeepEqual(step.Said("d1"), python.Said) {
+			t.Errorf("%s: Go and Python differ:\nGo     %q %+v\nPython %q %+v", name, note, step.Said("d1"), python.Note, python.Said)
 		}
 	}
 }
@@ -119,18 +124,19 @@ func TestTheUnreadWordsMatchPython(t *testing.T) {
 func TestALookSaysWhenAPartOfTheAppWasTooSlow(t *testing.T) {
 	t.Parallel()
 	const slow = "Part of the app answered too slowly and is missing here."
-	for mark, words := range map[string][2]string{
-		`"ax_skipped":1`: {slow, "look again later (the slow part is read again in 30 s at the earliest)"},
+	for mark, words := range map[string][3]string{
+		`"ax_skipped":1`: {slow, "frostline --device d1 look", "look again later: the slow part is read again in 30 s at the earliest"},
 		`"ax_budget_hit":true`: {
 			"There was no time to read all of the app in one look, so a part of it is missing here.",
-			"look --out PATH to see the screen, or wait LABEL to search all of it (it reads on where a look had no more time)",
+			"frostline --device d1 look --out frostline-screen.png", "a wait for a label searches all of it: it reads on where a look had no more time",
 		},
 		`"ax_skipped":1,"ax_budget_hit":true,"ax_retry_ms":1500`: {
 			"Part of the app answered too slowly and is missing here, and there was no time for all of the rest.",
-			"look --out PATH to see the screen, or wait LABEL to search all of it (it reads on where a look had no more time, and the slow part is read again in 2 s at the earliest)",
+			"frostline --device d1 look --out frostline-screen.png",
+			"a wait for a label searches all of it: it reads on where a look had no more time, and the slow part is read again in 2 s at the earliest",
 		},
 	} {
-		note, next := words[0], words[1]
+		note, next, hint := words[0], words[1], words[2]
 		checked, err := guest.ValidateTree([]byte(`{"status":"ok","nodes":[{"i":0,"c":[60,20],"f":[40,10,40,20],"label":"9:41","vis":true}],` + mark + `}`))
 		if err != nil {
 			t.Fatal(err)
@@ -138,7 +144,7 @@ func TestALookSaysWhenAPartOfTheAppWasTooSlow(t *testing.T) {
 		tree, _ := checked.Value()
 		labels := tree.Labels(observe.LabelOptions{Width: 402, Height: 874})
 		reply := lookLabelReply{LabelSummary: &labels, Verdict: "ok", OK: true}
-		reply.noteTreeCut(tree.Cut())
+		reply.UnreadTree = observeverbs.UnreadOf(tree.Cut(), "d1")
 		body, err := json.Marshal(&reply)
 		if err != nil {
 			t.Fatal(err)
@@ -146,9 +152,10 @@ func TestALookSaysWhenAPartOfTheAppWasTooSlow(t *testing.T) {
 		var fields struct {
 			Note      string `json:"tree_note"`
 			Next      string `json:"tree_next"`
+			Hint      string `json:"tree_hint"`
 			Truncated bool   `json:"tree_truncated"`
 		}
-		if err = json.Unmarshal(body, &fields); err != nil || !fields.Truncated || fields.Note != note || !strings.HasPrefix(fields.Next, next) {
+		if err = json.Unmarshal(body, &fields); err != nil || !fields.Truncated || fields.Note != note || fields.Next != next || fields.Hint != hint {
 			t.Errorf("%s: %+v %v", mark, fields, err)
 		}
 		var page strings.Builder

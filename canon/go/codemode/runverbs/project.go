@@ -2,6 +2,7 @@ package runverbs
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -80,7 +81,19 @@ func pySub(at *regexp.Regexp, text, repl string) string {
 // adminOnlyHintFlags are options a hint may not name for a script (frostline_run_verbs.ADMIN_ONLY_HINT_FLAGS).
 func adminOnlyHintFlags() []string { return []string{"--lab-validation"} }
 
-// safeHint is frostline_run_verbs.safe_next: a `next` that names no admin-only hint flag (anything but text passes).
+// safeWay says that the part of a next step under key names no admin-only flag; any other key passes.
+func safeWay(key string, item any) bool {
+	switch key {
+	case "next", "hint":
+		return safeHint(item)
+	case "or":
+		others, _ := item.([]any)
+		return !slices.ContainsFunc(others, func(other any) bool { return !safeHint(other) })
+	}
+	return true
+}
+
+// safeHint is frostline_run_verbs.safe_next: a text that names no admin-only hint flag (anything but text passes).
 func safeHint(hint any) bool {
 	text, ok := hint.(string)
 	if !ok {
@@ -117,7 +130,7 @@ func clean(node any, depth int) any {
 		keys = keys[:min(len(keys), maxItems)]
 		for _, key := range keys {
 			item := v[key]
-			if key == "png_b64" || key == "_images" || key == "next" && !safeHint(item) || privateKey.MatchString(key) {
+			if key == "png_b64" || key == "_images" || !safeWay(key, item) || privateKey.MatchString(key) {
 				continue
 			}
 			out[firstRunes(key, 80)] = clean(item, depth-1)

@@ -130,7 +130,7 @@ Three rules:
   On the box also `frostline wait --for ready|device-gone|cache-ready`.
 - **Check each step:** add `--expect-visible` (on `tap` also `--expect-gone` or `--expect-change`) to the action,
   or run `expect` after it.
-- **Read the reply:** `ok`, then `error`, `message` and `next` (the command to run next).
+- **Read the reply:** `ok`, then `error`, `message`, `next` (the command to run next), `or` (other commands) and `hint` (words).
 
 **The next call waits for the screen.** An action returns when it took effect; the next look or action waits for the
 screen to settle; `--settle` to wait inside the call (scripts: `settle: true`). The reply says `settled: false` and

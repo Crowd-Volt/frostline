@@ -104,7 +104,7 @@ func TestMediaAddReportsWhatTheDeviceTook(t *testing.T) {
 	plain.media = ports.MediaState{Outcome: "no-privacy-service"}
 	plainRig, plainArgs := mediaRig(t, plain, jpegBody)
 	if got := plainRig.serve(t, "device media", plainArgs); !strings.Contains(got.str("message"), "no privacy service") ||
-		!strings.Contains(got.str("next"), "--variant services") {
+		got.str("next") != "frostline --device d1 status" || !strings.Contains(got.str("hint"), "--variant services") {
 		t.Errorf("no privacy service: %s", got.stdout)
 	}
 	// No answer is the helper's, not the kit's; the refusals before writing say which and what next.
@@ -116,7 +116,7 @@ func TestMediaAddReportsWhatTheDeviceTook(t *testing.T) {
 		device := toolDevice(nil)
 		device.mediaErr = err
 		rig, args := mediaRig(t, device, jpegBody)
-		if got := rig.serve(t, "device media", args); got.str("error") != want || got.str("next") == "" {
+		if got := rig.serve(t, "device media", args); got.str("error") != want || got.str("next")+got.str("hint") == "" {
 			t.Errorf("%v: %s", err, got.stdout)
 		}
 	}

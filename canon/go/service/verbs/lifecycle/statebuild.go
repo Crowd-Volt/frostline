@@ -11,6 +11,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/flowplan"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -30,9 +31,11 @@ func (h *Up) runsApp(ctx context.Context, device, runtime string, run *flowRun, 
 	if !own.filedIn(h.AppsDir) || own.Bundle == "" || h.Add == nil || h.Add.Store == nil {
 		return ctx, func() {}, nil
 	}
-	again := "frostline --device " + device + " up --state " + string(took.Run) + ":" + took.State
+	again := func(_ string, flag ...string) nextstep.Step {
+		return nextstep.Frostline(append([]string{"--device", device, "up", "--state", string(took.Run) + ":" + took.State}, flag...)...)
+	}
 	later := func(refusal *ports.AppError) *service.Failure {
-		return cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+		return cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Step})
 	}
 	there := ""
 	if now := h.Add.Store.HoldFiled(own.Path); now != nil {
@@ -55,7 +58,7 @@ func (h *Up) runsApp(ctx context.Context, device, runtime string, run *flowRun, 
 		took.OwnCopy = ownCopySaid(&own, there)
 		return startingOwn(ctx, &own), letCopy, nil
 	}
-	fields := map[string]any{"next": "frostline app add PATH   (the folder of " + own.Bundle + "), then this up again"}
+	fields := map[string]any{"next": nextstep.Frostline("app", "list").Hint("put " + own.Bundle + " there again with app add, then give this up again")}
 	if there != "" {
 		fields["filed_now"] = there
 	}
@@ -114,7 +117,7 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 		took.NewerBuild = b.runs + b.again(c)
 		return false, nil
 	}
-	if refusal := b.later(""); refusal != nil { // for a later iOS than the device's: asked before the app that runs is touched
+	if refusal := b.later(startsUp); refusal != nil { // for a later iOS than the device's: asked before the app that runs is touched
 		took.NewerBuild = b.runs + ", which this device cannot be given (" + strings.TrimSuffix(refusal.What, ".") + ")" + b.afterDown(c)
 		return false, nil
 	}
@@ -131,8 +134,10 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 		took.NewerBuild = b.runs + ", which this device cannot be given (" + f.Message + ")" + b.afterDown(c)
 		return false, nil
 	}
-	return false, cliFail("launch-failed", "build "+b.filed+" of "+b.name+", which is filed now, did not start on "+b.device+": "+f.Message,
-		map[string]any{"device": b.device, "next": cmp.Or(f.Next, "frostline --device "+b.device+" look")})
+	f.Default(nextstep.Frostline("--device", b.device, "look"))
+	answer := map[string]any{"device": b.device}
+	sayNext(answer, f.Said().On(b.device))
+	return false, cliFail("launch-failed", "build "+b.filed+" of "+b.name+", which is filed now, did not start on "+b.device+": "+f.Message, answer)
 }
 
 // relaunch is `relaunch --app` of the caller's device with the build that ctx names.

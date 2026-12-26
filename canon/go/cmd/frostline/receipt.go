@@ -11,6 +11,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/callerio"
 	"frostline/cli/local"
+	"frostline/domain/nextstep"
 )
 
 // receiptWait is the most the word that a recording arrived may take. The recording is the caller's already, so a box that does not
@@ -18,7 +19,7 @@ import (
 const receiptWait = 10 * time.Second
 
 // settleTake ends a call that recorded, by the same way the call went (callerio.Receipt).
-func (app *frontend) settleTake(ctx context.Context, receipt *callerio.Receipt, call *wire.Call, written bool, interrupts chan<- os.Signal) string {
+func (app *frontend) settleTake(ctx context.Context, receipt *callerio.Receipt, call *wire.Call, written bool, interrupts chan<- os.Signal) nextstep.Step {
 	contextName := ""
 	if app.remote != nil && app.remoteContext != nil {
 		contextName = app.remoteContext.Name
@@ -36,5 +37,8 @@ func (app *frontend) settleTake(ctx context.Context, receipt *callerio.Receipt, 
 	if note != "" {
 		_, _ = fmt.Fprintln(app.stderr, "frostline:", note)
 	}
-	return kept
+	if kept == "" {
+		return nextstep.Step{}
+	}
+	return receipt.Back()
 }

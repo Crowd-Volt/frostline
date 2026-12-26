@@ -1408,9 +1408,8 @@ class CacheAndProvenance(unittest.TestCase):
         ctx = dict(
             s=session,
             fl=SimpleNamespace(Fail=RuntimeError, supervisor_alive=alive),
-            dv="",
-            a=SimpleNamespace(),
-            app="Example",
+            target="Example",
+            _start_it=ERR.see_screen,
             ERR=ERR,
         )
         # The ready stock fixture reaches the ordinary claim path.

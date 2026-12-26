@@ -44,8 +44,8 @@ func TestCPUTextAndLeftoverNext(t *testing.T) {
 	if got := cpuText([]int{0, 1, 2, 5}); got != "0-2,5" {
 		t.Fatalf("cpu text %q", got)
 	}
-	if got := leftoverNext([]int{7, 8}); !strings.HasSuffix(got, "kill 7 8") {
-		t.Fatalf("next %q", got)
+	if got := leftoverNext([]int{7, 8}).Said("d1"); got.Next != "frostline doctor" || !strings.HasSuffix(got.Hint, "(7, 8)") {
+		t.Fatalf("next %+v", got)
 	}
 }
 
@@ -91,14 +91,14 @@ func TestPsTableLeftoverAndEmpty(t *testing.T) {
 	}
 	// the processes of no live session are what `doctor` names (leftover); a box with none left says nothing is left
 	empty := &Ps{Reads: psReads(t, nil)}
-	leftover, next, err := empty.leftover(context.Background())
-	if err != nil || len(leftover) != 2 || !strings.Contains(next, "kill 3 7 8") && !strings.Contains(next, "kill") {
-		t.Fatalf("leftover %v %q %v", leftover, next, err)
+	leftover, fix, err := empty.leftover(context.Background())
+	if err != nil || len(leftover) != 2 || !strings.HasSuffix(fix, "(3, 7, 8)") || strings.Contains(fix, "kill") {
+		t.Fatalf("leftover %v %q %v", leftover, fix, err)
 	}
 	none := &Ps{Reads: psReads(t, nil)}
 	none.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return nil, nil }
-	if leftover, next, err = none.leftover(context.Background()); err != nil || len(leftover) != 0 || next != "" {
-		t.Fatalf("a clean box: %v %q %v", leftover, next, err)
+	if leftover, fix, err = none.leftover(context.Background()); err != nil || len(leftover) != 0 || fix != "" {
+		t.Fatalf("a clean box: %v %q %v", leftover, fix, err)
 	}
 }
 
@@ -204,11 +204,11 @@ func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {
 	}
 	want := []any{
 		map[string]any{"device": "d1", "app": "Hello $(id)", "session": "s1", "ended": 1090.0,
-			"next": "frostline limits   (your memory), then frostline --device d1 up 'Hello $(id)'"},
+			"next": "frostline limits", "hint": "limits shows your memory; then start the app again", "or": []any{"frostline --device d1 up 'Hello $(id)'"}},
 		map[string]any{"device": "d3", "app": nil, "session": "s3", "ended": nil,
-			"next": "frostline limits   (your memory), then frostline --device d3 up APP   (frostline app list shows your apps)"},
+			"next": "frostline limits", "hint": "limits shows your memory; then start the app again", "or": []any{"frostline app list"}},
 		map[string]any{"device": "d4", "app": "-rf\x1b[2J", "session": "s4", "ended": 1080.0,
-			"next": "frostline limits   (your memory), then frostline --device d4 up APP   (frostline app list shows your apps)"},
+			"next": "frostline limits", "hint": "limits shows your memory; then start the app again", "or": []any{"frostline app list"}},
 	}
 	byDevice := func(v any) []any {
 		rows, _ := v.([]any)
@@ -246,14 +246,14 @@ func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {
 	}
 	plain := map[string]any{"devices": []map[string]any{}, "not_listed": "4 ended or internal (--all lists them)", "memory_kills": kills}
 	wantLines := []string{
-		"No devices running. Start one: frostline up APP   (frostline app list shows your apps)",
+		"No devices running.", "  Next:  frostline app list", "  Hint:  up starts one of these names",
 		"  4 ended or internal (--all lists them)",
-		"  Out of memory: d1 (Hello $(id)) was ended by the kernel on 1970-01-01 00:18 UTC, at its memory ceiling. " +
-			"Next: frostline limits   (your memory), then frostline --device d1 up 'Hello $(id)'",
-		"  Out of memory: d3 was ended by the kernel, at its memory ceiling. " +
-			"Next: frostline limits   (your memory), then frostline --device d3 up APP   (frostline app list shows your apps)",
-		"  Out of memory: d4 (-rf\\x1b[2J) was ended by the kernel on 1970-01-01 00:18 UTC, at its memory ceiling. " +
-			"Next: frostline limits   (your memory), then frostline --device d4 up APP   (frostline app list shows your apps)",
+		"  Out of memory: d1 (Hello $(id)) was ended by the kernel on 1970-01-01 00:18 UTC, at its memory ceiling.",
+		"    Next:  frostline limits", "    Or:    frostline --device d1 up 'Hello $(id)'", "    Hint:  limits shows your memory; then start the app again",
+		"  Out of memory: d3 was ended by the kernel, at its memory ceiling.",
+		"    Next:  frostline limits", "    Or:    frostline app list", "    Hint:  limits shows your memory; then start the app again",
+		"  Out of memory: d4 (-rf\\x1b[2J) was ended by the kernel on 1970-01-01 00:18 UTC, at its memory ceiling.",
+		"    Next:  frostline limits", "    Or:    frostline app list", "    Hint:  limits shows your memory; then start the app again",
 	}
 	if got := deviceLines(plain); strings.Join(got, "\n") != strings.Join(wantLines, "\n") {
 		t.Fatalf("plain lines:\n%s", strings.Join(got, "\n"))
@@ -364,7 +364,7 @@ func TestDeviceListAndDoctorNameTheBackgroundWork(t *testing.T) {
 		t.Fatalf("row %v", row)
 	}
 	lines := strings.Join(deviceLines(map[string]any{"devices": []map[string]any{}, "background": []map[string]any{row}}), "\n")
-	if !strings.HasPrefix(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)\n") || !strings.Contains(lines, "Background: shared-cache work, up 1m 40s (it uses CPU") {
+	if !strings.HasPrefix(lines, "No devices running.\n  Next:  frostline app list\n") || !strings.Contains(lines, "Background: shared-cache work, up 1m 40s (it uses CPU") {
 		t.Fatalf("human: %q", lines)
 	}
 	res := map[string]any{"status": "ok"}

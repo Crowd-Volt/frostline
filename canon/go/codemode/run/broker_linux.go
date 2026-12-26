@@ -424,24 +424,7 @@ func pages(req any) bool {
 		return true
 	}
 	args, ok := envelope["args"].(map[string]any)
-	return envelope["op"] == "device" && ok && args["path"] == "test.artifacts"
-}
-
-// cleanNext passes a verb's `next` through safe_next: the one choke point of what a script reads.
-func (b *Broker) cleanNext(record map[string]any) {
-	value, has := record["next"]
-	if !has {
-		return
-	}
-	if _, isInt := runjson.Int(value); isInt {
-		return
-	}
-	cleaned, ok := runverbs.SafeNext(value, b.scoped)
-	if !ok {
-		delete(record, "next")
-		return
-	}
-	record["next"] = cleaned
+	return envelope["op"] == "device" && ok && (args["path"] == "artifacts.list" || args["path"] == "test.artifacts")
 }
 
 // budget is what is left of the run, for a guest that paces itself.

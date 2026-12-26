@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 )
 
@@ -95,7 +96,7 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = st.Close() }()
-			_, err = s.Install(st, &ports.AppPlan{})
+			_, err = s.Install(st, &ports.AppPlan{Source: "/x y/Demo.app", Start: startsUp})
 			if c.refused == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
@@ -106,12 +107,13 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 			if e.Class != "usage" || e.What != c.refused {
 				t.Fatalf("got %+v, want %q", e, c.refused)
 			}
+			said := e.Step.Said("d3")
 			if c.machine == optIn("k") { // the iOS it needs is set up here
-				if e.Next != "frostline up PATH --runtime 27.2" {
-					t.Fatalf("next %q", e.Next)
+				if said.Next != "frostline --device d3 up '/x y/Demo.app' --runtime 27.2" {
+					t.Fatalf("next %q", said.Next)
 				}
-			} else if !strings.Contains(e.Next, "IPHONEOS_DEPLOYMENT_TARGET") || !strings.Contains(e.Next, "26.5 or lower") {
-				t.Fatalf("next %q names no build setting", e.Next)
+			} else if said.Next != "" || !strings.Contains(said.Hint, "IPHONEOS_DEPLOYMENT_TARGET") || !strings.Contains(said.Hint, "26.5 or lower") {
+				t.Fatalf("%+v names no build setting", said)
 			}
 			if !strings.Contains(e.Why, "LC_BUILD_VERSION minos") {
 				t.Fatalf("why %q", e.Why)
@@ -121,6 +123,11 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startsUp is what an up says to start its app on the iOS it needs.
+func startsUp(app string, flag ...string) nextstep.Step {
+	return nextstep.Frostline(append([]string{"up", app}, flag...)...)
 }
 
 // An `up --runtime` files an app that needs that runtime, and only that one: the default still refuses it, at the install and when it
@@ -147,13 +154,13 @@ func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = st.Close() }()
-			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime, Source: "/x y/Demo.app", Start: "frostline --device d3 up "})
+			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime, Source: "/x y/Demo.app", Start: startsUp})
 			if c.refused != "" {
-				next := "set the target's iOS Deployment Target"
+				next, hint := "", "Set the target's iOS Deployment Target"
 				if c.minos <= v(27, 2) { // the runtime it needs is set up here
-					next = "frostline --device d3 up '/x y/Demo.app' --runtime 27.2"
+					next, hint = "frostline --device d3 up '/x y/Demo.app' --runtime 27.2", ""
 				}
-				if e := refusal(t, err); e.Class != "usage" || e.What != c.refused || !strings.HasPrefix(e.Next, next) {
+				if e := refusal(t, err); e.Class != "usage" || e.What != c.refused || e.Step.Said("d3").Next != next || !strings.HasPrefix(e.Step.Said("d3").Hint, hint) {
 					t.Fatalf("got %+v, want %q, %q", e, c.refused, next)
 				}
 				return
@@ -161,17 +168,15 @@ func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 			if err != nil {
 				t.Fatalf("refused: %v", err)
 			}
-			if e := s.CheckRuns("Demo", c.runtime, ""); e != nil {
+			if e := s.CheckRuns("Demo", c.runtime, startsUp); e != nil {
 				t.Fatalf("filed and then refused: %+v", e)
 			}
-			for start, next := range map[string]string{"": "frostline up Demo --runtime 27.2", "frostline down, then this up again": "frostline down, then this up again --runtime 27.2"} {
-				if e := s.CheckRuns("Demo", "", start); (e != nil) != (c.minos > v(26, 5)) || (e != nil && e.Next != next) {
-					t.Fatalf("on the default: %+v", e)
-				}
+			if e := s.CheckRuns("Demo", "", startsUp); (e != nil) != (c.minos > v(26, 5)) || (e != nil && e.Step.Said("").Next != "frostline up Demo --runtime 27.2") {
+				t.Fatalf("on the default: %+v", e)
 			}
 		})
 	}
-	if e := testStore(t).CheckRuns("Nothing", "", ""); e != nil {
+	if e := testStore(t).CheckRuns("Nothing", "", startsUp); e != nil {
 		t.Fatalf("an app that is not there: %+v", e)
 	}
 }
@@ -190,10 +195,10 @@ func TestACopyIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	filed := filepath.Join(s.State, "apps", "Demo.app") // nothing lies there
-	if e := s.CopyRuns(dir, filed, "ios-27.2-24B8117-arm64", "again"); e != nil {
+	if e := s.CopyRuns(dir, filed, "ios-27.2-24B8117-arm64", startsUp); e != nil {
 		t.Fatalf("on the runtime it needs: %+v", e)
 	}
-	if e := s.CopyRuns(dir, filed, "", "again"); e == nil || e.Next != "again --runtime 27.2" {
+	if e := s.CopyRuns(dir, filed, "", startsUp); e == nil || e.Step.Said("").Next != "frostline up "+filed+" --runtime 27.2" {
 		t.Fatalf("on the default: %+v", e)
 	}
 }
@@ -204,12 +209,12 @@ func TestTheRuntimeAnAppRunsOn(t *testing.T) {
 		`"a": {"kit_recipe_sha256": "k", "generation": {"runtime_version": "28.1"}}, "b": {"kit_recipe_sha256": "k", "generation": {"runtime_version": "27.2"}},` +
 		`"c": {"kit_recipe_sha256": "old", "generation": {"runtime_version": "27.0"}}, "d": {"kit_recipe_sha256": "k", "generation": {"runtime_version": "x"}}}}`
 	s := testStore(t)
-	if flag, ok := runtimeFor(s.State, v(17, 0)); ok {
+	if flag, ok := runtimeFor(s.State, v(17, 0)); ok || flag != nil {
 		t.Fatalf("a state without a record: %q", flag)
 	}
 	write(t, filepath.Join(s.State, "machine.json"), beside)
-	for minos, want := range map[uint32]string{v(26, 5): "", v(27, 0): " --runtime 27.2", v(27, 2): " --runtime 27.2", v(28, 0): " --runtime 28.1"} {
-		if flag, ok := runtimeFor(s.State, minos); !ok || flag != want {
+	for minos, want := range map[uint32]string{v(26, 5): "", v(27, 0): "--runtime 27.2", v(27, 2): "--runtime 27.2", v(28, 0): "--runtime 28.1"} {
+		if flag, ok := runtimeFor(s.State, minos); !ok || strings.Join(flag, " ") != want {
 			t.Errorf("%s: %q %v, want %q", dotted(minos), flag, ok, want)
 		}
 	}

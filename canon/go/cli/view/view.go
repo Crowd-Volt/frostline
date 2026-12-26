@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"frostline/domain/nextstep"
 )
 
 const keepLink = "The link holds your token: keep it like an ssh key. frostline view --stop ends it."
@@ -129,7 +131,7 @@ type Link struct {
 // Refusal is a reason the verb did nothing, with what to do instead.
 type Refusal struct {
 	Message string
-	Next    string
+	Next    nextstep.Step
 }
 
 func (r *Refusal) Error() string { return r.Message }
@@ -167,13 +169,13 @@ func Stop(ctx context.Context, e *Env) error {
 // other options.
 func Run(ctx context.Context, o *Options, e *Env) (Link, error) {
 	if _, err := os.Stat(e.live()); err != nil {
-		return Link{}, &Refusal{Message: "this kit has no browser view (" + e.live() + ")", Next: "frostline update   (a person decides this)"}
+		return Link{}, &Refusal{Message: "this kit has no browser view (" + e.live() + ")", Next: nextstep.Update("")}
 	}
 	scene := !o.NoScene
 	if scene {
 		if _, err := os.Stat(filepath.Join(e.canvaskit(), "canvaskit.wasm")); err != nil {
 			return Link{}, &Refusal{Message: "this kit has no CanvasKit for the drawn view (" + e.canvaskit() + ")",
-				Next: "frostline view --no-scene   (pictures only)"}
+				Next: nextstep.Frostline("view", "--no-scene").Hint("pictures only")}
 		}
 	}
 	if o.NewToken {
@@ -298,7 +300,7 @@ func (e *Env) link(r *ready) (Link, error) {
 	// account's process listening there (a member's server that took the port while this one was down) never gets it
 	if err := heldBy(procRoot, r.Listen, r.PID, os.Getuid()); err != nil {
 		return Link{}, &Refusal{Message: "no link: " + err.Error(),
-			Next: "frostline view --stop, then frostline view (it starts on a port of its own)"}
+			Next: nextstep.Frostline("view", "--stop").Hint("then open the view again: it starts on a port of its own")}
 	}
 	data, err := readPrivate(e.TokenFile(), 4096)
 	if err != nil {

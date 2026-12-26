@@ -21,6 +21,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/device"
+	"frostline/domain/nextstep"
 )
 
 // Clock is the actors' time: Now stamps the events, AfterFunc arms the watchdogs and the kept results' expiry.
@@ -376,7 +377,7 @@ func busyAnswer(reason device.Busy, id wire.DeviceID) *Failure {
 	case device.QueueFull:
 	}
 	return limitRefusal(string(device.QueueFull), fmt.Sprintf("device %s already has its limit of calls queued (%d, %d of them one account's); nothing was sent", id, QueueBound, MaxPerUIDPerDevice),
-		Limit{Name: "device-queue", Scope: "device", Value: QueueBound}, "retry when the device's calls end", "")
+		Limit{Name: "device-queue", Scope: "device", Value: QueueBound}, nextstep.Words("repeat the call when the device's calls end"), "")
 }
 
 // leftAnswer is the answer of a call whose caller gave up while it waited (its deadline, a cancel): nothing was sent.
@@ -384,7 +385,7 @@ func leftAnswer(waited device.Wait) *Failure {
 	switch waited {
 	case device.ForSettle:
 		f := Fail(ClassTimeout, "the call ran out of time waiting for the previous input's screen to settle; nothing was sent")
-		f.Next = "repeat once the screen stops moving (the watch of that input runs for at most 5 app seconds), or frostline down"
+		f.Step = nextstep.Frostline("wait", "--still").Hint("then repeat the call: the watch of that input runs for at most 5 app seconds")
 		return f
 	case device.ForLifecycle:
 		return Fail(ClassTimeout, "the call ran out of time waiting for the device's launch, relaunch or teardown to end; nothing was sent")

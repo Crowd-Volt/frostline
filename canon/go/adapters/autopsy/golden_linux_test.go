@@ -96,7 +96,8 @@ func deliberate() map[string]string {
 	// D367 (#3039): the runner's frostline-server-fatal line (darlingserver's own fatal-signal line, copied at its death) adds the signal
 	// code, fault address and thread to a darlingserver death; Python had no such line
 	const fatal = "a darlingserver death carries the code, fault address or sender and thread of the runner's frostline-server-fatal line"
-	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason,
+	const phone = "a command names the phone of the run: without it, it is about the last run of another one"
+	out := map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app, "rand-155": reason, "engine-saved-session-no-extra-roots": phone,
 		"missing-and-partial-artifacts-graceful-01": nul, "lines-crlf-and-binary": nul}
 	for _, c := range []string{"logs-2mib-exact-boundary", "logs-3mib-head-and-tail", "logs-3mib-no-final-newline", "logs-5mib-head-only"} {
 		out[c] = long

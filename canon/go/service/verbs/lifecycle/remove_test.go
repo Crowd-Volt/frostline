@@ -175,9 +175,9 @@ func TestRemoveIsRefusedWhileALiveSessionRunsTheApp(t *testing.T) {
 		message string
 		next    string
 	}{
-		"a device":     {map[string]string{"d1": session("ready", "d1", "/state/apps/Probe.app")}, "Probe is running on d1; stop it first", "frostline down --device d1"},
-		"the solo one": {map[string]string{soloKey: session("launching", "", "/state/apps/Probe.app")}, "Probe is running on the solo session; stop it first", "frostline down"},
-		"a standby":    {map[string]string{"d2": session("standby", "d2", "/state/apps/Probe.app")}, "Probe is running on d2; stop it first", "frostline down --device d2"},
+		"a device":     {map[string]string{"d1": session("ready", "d1", "/state/apps/Probe.app")}, "Probe is running on d1; stop it first, once nobody works on it", "frostline --device d1 status"},
+		"the solo one": {map[string]string{soloKey: session("launching", "", "/state/apps/Probe.app")}, "Probe is running on the solo session; stop it first, once nobody works on it", "frostline status"},
+		"a standby":    {map[string]string{"d2": session("standby", "d2", "/state/apps/Probe.app")}, "Probe is running on d2; stop it first, once nobody works on it", "frostline --device d2 status"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg := newRegistry()
@@ -224,7 +224,7 @@ func TestRemoveHumanWordsAreStocks(t *testing.T) {
 	}
 	docs := map[string]string{"d1": session("ready", "d1", "/state/apps/Probe.app")}
 	_, out, errText = runRemove(t, removeHandler(t, newRegistry(), docs), member, `{"target":"Probe"}`, wire.OutputHuman)
-	if want := "✗ Probe is running on d1; stop it first.\n  Another launch is using this box or device.\n  Next:  frostline down --device d1\n"; out != "" || errText != want {
+	if want := "✗ Probe is running on d1; stop it first, once nobody works on it.\n  Another launch is using this box or device.\n  Next:  frostline --device d1 status\n"; out != "" || errText != want {
 		t.Fatalf("busy: %q %q", out, errText)
 	}
 }

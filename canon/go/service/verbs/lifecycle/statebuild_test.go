@@ -33,7 +33,7 @@ func filedAs(bundle string, at int64) *fakeStore {
 	return s
 }
 
-func (s *fakeStore) CopyRuns(dir, _, runtime, start string) *ports.AppError {
+func (s *fakeStore) CopyRuns(dir, _, runtime string, start ports.Starting) *ports.AppError {
 	return s.CheckRuns(dir, runtime, start)
 }
 
@@ -262,19 +262,20 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 	}{
 		"built again":                    {flow: parityFlow, filed: mine.Bundle, sig: sigNow, started: true, dropped: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
 		"a launch with words of its own": {flow: cleared, filed: mine.Bundle, sig: sigNow, started: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
-		"the flow starts nothing":        {flow: noLaunch, filed: mine.Bundle, sig: sigNow, want: runs + "; to start that one: frostline --device mia-1 down, then this up again"},
-		"the same with --dev":            {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "instantnav+device", want: runs + "; to start that one: frostline --device mia-1 relaunch --app Runner"},
+		"the flow starts nothing":        {flow: noLaunch, filed: mine.Bundle, sig: sigNow, want: runs + "; to start that one, take the device down if you started it, then give this up again"},
+		"the same with --dev":            {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "instantnav+device", want: runs + "; to start that one, if this device is yours: relaunch --app Runner"},
 		"a script, on one with --dev":    {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "device", script: true, want: runs + "; to start that one: d.down(), then this up again"},
 		"a script, no device host":       {flow: parityFlow, filed: mine.Bundle, sig: sigNow, script: true, refuses: "no device host", class: "usage", want: runs + "; a device takes a new build while it is up only when it was started with --dev; to start that one: d.down(), then this up again"},
-		"the flow starts another app":    {flow: other, filed: mine.Bundle, sig: sigNow, variant: "services", want: runs + "; to start that one: frostline --device mia-1 relaunch --app Runner"},
-		"the device cannot be given it":  {flow: parityFlow, filed: mine.Bundle, sig: sigNow, refuses: "no device host", class: "usage", want: runs + "; a device takes a new build while it is up only when it was started with --dev; to start that one: frostline --device mia-1 down, then this up again"},
-		"the build cannot be read":       {flow: parityFlow, filed: mine.Bundle, sig: sigNow, variant: "device", refuses: "no executable", class: "usage", want: runs + ", which this device cannot be given (no executable); to start that one: frostline --device mia-1 down, then this up again"},
-		"a Metal app beside no Metal":    {flow: parityFlow, filed: mine.Bundle, sig: sigNow, refuses: "no Metal", class: "metal-mismatch", want: runs + ", which this device cannot be given (no Metal); to start that one: frostline --device mia-1 down, then this up again"},
+		"the flow starts another app":    {flow: other, filed: mine.Bundle, sig: sigNow, variant: "services", want: runs + "; to start that one, if this device is yours: relaunch --app Runner"},
+		"the device cannot be given it":  {flow: parityFlow, filed: mine.Bundle, sig: sigNow, refuses: "no device host", class: "usage", want: runs + "; a device takes a new build while it is up only when it was started with --dev; to start that one, take the device down if you started it, then give this up again"},
+		"the build cannot be read":       {flow: parityFlow, filed: mine.Bundle, sig: sigNow, variant: "device", refuses: "no executable", class: "usage", want: runs + ", which this device cannot be given (no executable); to start that one, take the device down if you started it, then give this up again"},
+		"a Metal app beside no Metal":    {flow: parityFlow, filed: mine.Bundle, sig: sigNow, refuses: "no Metal", class: "metal-mismatch", want: runs + ", which this device cannot be given (no Metal); to start that one, take the device down if you started it, then give this up again"},
 		"it is for a later iOS": {flow: parityFlow, filed: mine.Bundle, sig: sigNow, variant: "device", needs: later, want: runs + ", which this device cannot be given (Runner needs " + later +
-			"); to start that one: frostline --device mia-1 down, then this up again --runtime " + later},
+			"); to start that one, take the device down if you started it, then give this up again with --runtime " + later},
 		"for a later iOS, no device host": {flow: parityFlow, filed: mine.Bundle, sig: sigNow, needs: later, script: true, want: runs + ", which this device cannot be given (Runner needs " + later +
-			"); to start that one: d.down(), then this up again --runtime " + later},
-		"for a later iOS, starts nothing": {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "device", needs: later, want: runs + "; to start that one: frostline --device mia-1 down, then this up again --runtime " + later},
+			"); to start that one: d.down(), then this up again with --runtime " + later},
+		"for a later iOS, starts nothing": {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "device", needs: later, want: runs + "; to start that one, take the device down if you started it, then give this up again with --runtime " + later},
+		"for an iOS nothing here runs":    {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "device", needs: notSetUp, want: runs + "; to start that one: " + rebuildLower},
 		"for the iOS of the device":       {flow: parityFlow, filed: mine.Bundle, sig: sigNow, variant: "device+runtime." + later, needs: later, started: true, dropped: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
 		"the new build does not start":    {flow: parityFlow, filed: mine.Bundle, sig: sigNow, refuses: "the app crashed", class: "launch-failed", want: "build bbbbbbbbbbbb of Runner, which is filed now, did not start on mia-1: the app crashed"},
 		"the same build, filed once more": {flow: parityFlow, filed: mine.Bundle, sig: sigThen},
@@ -375,7 +376,7 @@ func TestUpSaysWhichBuildOfTheRunItStarted(t *testing.T) {
 	for want, now := range map[string]struct{ filed, runs, on string }{
 		"not the build of the run: the run had aaaaaaaaaaaa, Runner.app is bbbbbbbbbbbb now":             {mine.Bundle, sigNow, "mia-3"},
 		"dev.test.other is filed as Runner now; this is the run's own app, dev.test.mine, from its copy": {"dev.test.other", sigThen, "mia-3"},
-		"mia-1 runs build aaaaaaaaaaaa of Runner, and bbbbbbbbbbbb is filed now; to start that one: frostline --device mia-1 down, then this up again": {
+		"mia-1 runs build aaaaaaaaaaaa of Runner, and bbbbbbbbbbbb is filed now; to start that one, take the device down if you started it, then give this up again": {
 			mine.Bundle, sigThen, "mia-1"},
 	} {
 		store := filedAs(now.filed, 1)

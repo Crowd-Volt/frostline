@@ -88,7 +88,7 @@ func (e *Engine) Analyze(ctx context.Context, req *ports.AutopsyRequest) (ports.
 		},
 	}
 	if req.Device != "" {
-		src.Device = req.Device
+		src.Device, src.Phone = req.Device, req.Device
 	}
 	switch {
 	case verified != nil:

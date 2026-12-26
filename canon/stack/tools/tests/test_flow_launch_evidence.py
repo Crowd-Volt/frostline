@@ -410,7 +410,7 @@ class LaunchEvidence(unittest.TestCase):
             raise F.Fail(
                 "launch-failed",
                 "the app did not start",
-                next="frostline doctor   (SPECIFIC NEXT)",
+                next=F.ERR.Step("doctor", hint="SPECIFIC NEXT"),
             )
 
         with (
@@ -418,7 +418,9 @@ class LaunchEvidence(unittest.TestCase):
             mock.patch.object(F, "live_session", side_effect=F.Fail("no-session", "x")),
         ):
             result = self.run_flow(app_pid=None)
-        self.assertEqual(result["next"], "frostline doctor   (SPECIFIC NEXT)")
+        self.assertEqual(
+            (result["next"], result["hint"]), ("frostline doctor", "SPECIFIC NEXT")
+        )
         self.assertIn("launch", result)
 
     def test_a_passing_flow_report_is_unchanged(self) -> None:

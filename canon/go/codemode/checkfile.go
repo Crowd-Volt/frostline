@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"frostline/domain/nextstep"
 )
 
 const maxCheckPathBytes = 1024
@@ -25,7 +27,7 @@ type fileField struct {
 }
 
 // FileFailure is a check file that cannot be sent: a typed failure with the fix (frostline_run.AgentFileError).
-func FileFailure(kind, message, next string, fields ...fileField) *Record {
+func FileFailure(kind, message string, step nextstep.Step, fields ...fileField) *Record {
 	record := NewObject()
 	record.SetBool("ok", false)
 	record.SetString("error", kind)
@@ -40,10 +42,22 @@ func FileFailure(kind, message, next string, fields ...fileField) *Record {
 			record.SetRecord(f.key, StringList(typed))
 		}
 	}
-	if next != "" {
-		record.SetString("next", next)
-	}
+	SetStep(record, step)
 	return record
+}
+
+// SetStep puts a next step into a record. The steps of an agent's own files and sessions are about no phone.
+func SetStep(record *Record, step nextstep.Step) {
+	said := step.Said("")
+	if said.Next != "" {
+		record.SetString("next", said.Next)
+	}
+	if said.Hint != "" {
+		record.SetString("hint", said.Hint)
+	}
+	if len(said.Or) != 0 {
+		record.SetRecord("or", StringList(said.Or))
+	}
 }
 
 // ReadCheckFile reads a check file where the agent is (frostline_mcp.agent_file): the script, its language and its file name,
@@ -63,7 +77,7 @@ func ReadOwnCheckFile(surface *Surface, path string) (string, string, string, *R
 func readCheckFile(surface *Surface, raw any, read func(string, int) ([]byte, *FolderRefusal, error)) (string, string, string, *Record) {
 	path, ok := raw.(string)
 	if !ok || PythonStrip(path) == "" || utf8.RuneCountInString(path) > maxCheckPathBytes || strings.Contains(path, "\x00") {
-		return "", "", "", FileFailure("usage", "file must be a path on your machine, up to 1024 characters", "")
+		return "", "", "", FileFailure("usage", "file must be a path on your machine, up to 1024 characters", nextstep.Step{})
 	}
 	shown := clipRunes(path, 200)
 	kinds, limit := surface.CheckFiles()
@@ -76,35 +90,43 @@ func readCheckFile(surface *Surface, raw any, read func(string, int) ([]byte, *F
 		}
 		sort.Strings(names)
 		return "", "", "", FileFailure("file-kind", shown+" is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)",
-			"save the check as checks/NAME.ts, then call execute({file: ...}) again", fileField{shown, "path"}, fileField{names, "kinds"})
+			nextstep.Words("save the check as checks/NAME.ts, then call execute({file: ...}) again"), fileField{shown, "path"}, fileField{names, "kinds"})
 	}
 	data, refusal, err := read(expandUser(path), limit)
 	var notRegular *notRegularError
 	switch {
 	case refusal != nil && !refusal.Missing:
-		return "", "", "", FileFailure("file-outside", "execute refused: "+refusal.Message, refusal.Next, fileField{"agent", "where"})
+		return "", "", "", FileFailure("file-outside", "execute refused: "+refusal.Message, checkNext(refusal), fileField{"agent", "where"})
 	case refusal != nil || errors.Is(err, os.ErrNotExist):
 		inner := Quote(shown, true)
 		return "", "", "", FileFailure("file-not-found", "no file "+shown+" on the agent's machine (where you call execute from)",
-			"save the check at "+shown+" first (your Write tool), then call execute({file: "+inner+"}) again",
+			nextstep.Words("save the check at "+shown+" first (your Write tool), then call execute({file: "+inner+"}) again"),
 			fileField{shown, "path"}, fileField{"agent", "where"})
 	case errors.As(err, &notRegular):
-		return "", "", "", FileFailure("file-not-text", shown+" is not a regular file", "", fileField{shown, "path"}, fileField{"agent", "where"})
+		return "", "", "", FileFailure("file-not-text", shown+" is not a regular file", nextstep.Step{}, fileField{shown, "path"}, fileField{"agent", "where"})
 	case errors.Is(err, ErrHardLinked):
 		return "", "", "", FileFailure("file-not-text", shown+" has other hard links, so it may be another of your files under a second name",
-			"save the check as a file of its own, then call again", fileField{shown, "path"}, fileField{"agent", "where"})
+			nextstep.Words("save the check as a file of its own, then call again"), fileField{shown, "path"}, fileField{"agent", "where"})
 	case err != nil:
-		return "", "", "", FileFailure("file-not-text", "cannot read "+shown+" on the agent's machine: "+strerror(err), "",
+		return "", "", "", FileFailure("file-not-text", "cannot read "+shown+" on the agent's machine: "+strerror(err), nextstep.Step{},
 			fileField{shown, "path"}, fileField{"agent", "where"})
 	case len(data) > limit:
 		return "", "", "", FileFailure("file-too-large", fmt.Sprintf("%s is larger than %d KiB", shown, limit>>10),
-			"split the check into smaller files", fileField{shown, "path"}, fileField{limit, "limit"})
+			nextstep.Words("split the check into smaller files"), fileField{shown, "path"}, fileField{limit, "limit"})
 	case !utf8.Valid(data):
-		return "", "", "", FileFailure("file-not-text", shown+" is not UTF-8 text", "", fileField{shown, "path"}, fileField{"agent", "where"})
+		return "", "", "", FileFailure("file-not-text", shown+" is not UTF-8 text", nextstep.Step{}, fileField{shown, "path"}, fileField{"agent", "where"})
 	case PythonStrip(string(data)) == "":
-		return "", "", "", FileFailure("file-not-text", shown+" is empty", "write the check into it, then call again", fileField{shown, "path"})
+		return "", "", "", FileFailure("file-not-text", shown+" is empty", nextstep.Words("write the check into it, then call again"), fileField{shown, "path"})
 	}
 	return string(data), lang, clipRunes(filepath.Base(path), 120), nil
+}
+
+// checkNext is the way on after a check that is outside the folders: its text needs no file, unless its name says that it is none to read.
+func checkNext(refusal *FolderRefusal) nextstep.Step {
+	if refusal.Denied {
+		return refusal.Step
+	}
+	return nextstep.Words("send the check's text as `script`, without `file`, or " + refusal.Step.Said("").Hint)
 }
 
 type notRegularError struct{}

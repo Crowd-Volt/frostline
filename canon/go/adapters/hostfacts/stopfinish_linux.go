@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 )
 
@@ -115,7 +117,7 @@ func (s *Stopper) Reap(ctx context.Context, as ports.RunAs, w ports.StopSpec, si
 		return ports.Teardown{}, noSessionFailure()
 	}
 	execs := s.stopExecs(ctx, as.Device, sid)
-	left, reaped, err := s.reapLeftovers(ctx, rec)
+	left, reaped, err := s.reapLeftovers(ctx, as.Device, rec)
 	if err != nil {
 		return ports.Teardown{}, err
 	}
@@ -130,7 +132,7 @@ func (s *Stopper) Reap(ctx context.Context, as ports.RunAs, w ports.StopSpec, si
 	resources := s.shutdownResources(ctx, rec, left)
 	out["shutdown_resources"] = resources
 	out["ok"] = out["ok"] == true && resources["cleanup_verified"] == true
-	return teardownResult(out) // a reap has no tail: its one part, the doctor report, went with `up --doctor` (#2365)
+	return teardownResult(as.Device, out) // a reap has no tail: its one part, the doctor report, went with `up --doctor` (#2365)
 }
 
 // Finish implements ports.Stopper (down_step "finish"): everything after the supervisor is gone, for the session this down
@@ -151,7 +153,7 @@ func (s *Stopper) Finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, 
 			return ports.Teardown{}, noSessionFailure()
 		}
 		if old == nil { // nothing is left that a record can name: the newer session's `up` ended this launch before it replaced the record
-			return teardownResult(map[string]any{"ok": true, "session": sid, "already": true, "superseded_by": newer})
+			return teardownResult(as.Device, map[string]any{"ok": true, "session": sid, "already": true, "superseded_by": newer})
 		}
 		rec, superseded = old, newer
 	}
@@ -159,7 +161,7 @@ func (s *Stopper) Finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, 
 	if err != nil {
 		return ports.Teardown{}, err
 	}
-	return teardownResult(out)
+	return teardownResult(as.Device, out)
 }
 
 func (s *Stopper) finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, rec map[string]any, superseded any, in *ports.StopFinish) (map[string]any, error) {
@@ -168,7 +170,7 @@ func (s *Stopper) finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, 
 	if state, _ := rec["state"].(string); !terminalState(state) {
 		rec["state"], rec["ended"] = "ended", epochS(s.now())
 	}
-	left, reaped, err := s.reapLeftovers(ctx, rec) // lab 3 v53 L3-0299: down reaps what the teardown left (exact pids)
+	left, reaped, err := s.reapLeftovers(ctx, as.Device, rec) // lab 3 v53 L3-0299: down reaps what the teardown left (exact pids)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +217,7 @@ func (s *Stopper) finish(ctx context.Context, as ports.RunAs, w ports.StopSpec, 
 // reapLeftovers ends the launch by cgroup: its unit and its helpers' scopes, waiting until they are empty. It answers what is
 // left and what was still running (frostline_core.reap_leftovers); a host that cannot be read or signalled is a cleanup that
 // could not be verified.
-func (s *Stopper) reapLeftovers(ctx context.Context, rec map[string]any) (left []any, reaped []string, err error) {
+func (s *Stopper) reapLeftovers(ctx context.Context, device string, rec map[string]any) (left []any, reaped []string, err error) {
 	name, _ := rec["unit"].(string)
 	r := s.roots()
 	u := &unitStop{systemctl: s.systemctl(), name: name, root: r.Cgroup, proc: r.Proc}
@@ -224,15 +226,33 @@ func (s *Stopper) reapLeftovers(ctx context.Context, rec map[string]any) (left [
 		detail, _ := json.Marshal(truncRunes(err.Error(), 200))
 		resources, _ := json.Marshal(map[string]any{"runtime_stopped": nil, "private_mounts": "unknown", "retained_shared_caches": []any{},
 			"errors": []string{"process-inspection-or-signal-failed"}, "cleanup_verified": false})
-		next, _ := json.Marshal("frostline down   (retry), then frostline doctor")
-		return nil, nil, &ports.StopFailure{Class: "cleanup-failed", Message: "launch cleanup could not be verified; runtime processes may remain",
-			Fields: map[string]json.RawMessage{"session": jsonOf(rec["id"]), "detail": detail, "shutdown_resources": resources, "next": next}}
+		fields := map[string]json.RawMessage{"session": jsonOf(rec["id"]), "detail": detail, "shutdown_resources": resources}
+		for key, value := range wayOn(nextstep.Frostline("down").Or(nextstep.Frostline("doctor")).Hint("it tries the cleanup again"), device) {
+			fields[key] = jsonOf(value)
+		}
+		return nil, nil, &ports.StopFailure{Class: "cleanup-failed", Message: "launch cleanup could not be verified; runtime processes may remain", Fields: fields}
 	}
 	left = make([]any, 0, len(rest))
 	for _, row := range rest {
 		left = append(left, row)
 	}
 	return left, found, nil
+}
+
+// wayOn is a next step as the keys of an answer, for the device it is about ("": the session without a name).
+func wayOn(step nextstep.Step, device string) map[string]any {
+	keys := map[string]any{}
+	said := step.Said(device)
+	if said.Next != "" {
+		keys["next"] = said.Next
+	}
+	if said.Hint != "" {
+		keys["hint"] = said.Hint
+	}
+	if len(said.Or) != 0 {
+		keys["or"] = said.Or
+	}
+	return keys
 }
 
 func jsonOf(v any) json.RawMessage {
@@ -487,7 +507,7 @@ func allRows(rows []map[string]any, keys ...string) bool {
 }
 
 // teardownResult is lifecycle._teardown_result: what remains, and the teardown's verdict in words.
-func teardownResult(out map[string]any) (ports.Teardown, error) {
+func teardownResult(device string, out map[string]any) (ports.Teardown, error) {
 	resources, _ := out["shutdown_resources"].(map[string]any)
 	remaining := []map[string]any{}
 	leftover, _ := out["leftover"].([]any)
@@ -514,7 +534,8 @@ func teardownResult(out map[string]any) (ports.Teardown, error) {
 			out["teardown"] = "already-stopped"
 		}
 	} else {
-		out["error"], out["next"] = "cleanup-failed", "frostline down --wait (retry cleanup), or frostline device list"
+		out["error"] = "cleanup-failed"
+		maps.Copy(out, wayOn(nextstep.Frostline("down", "--wait").Or(nextstep.Frostline("device", "list")).Hint("it tries the cleanup again"), device))
 		out["teardown"], out["message"] = "unverified", "resource cleanup could not be verified"
 		if len(remaining) > 0 {
 			kinds := make([]string, 0, len(remaining))

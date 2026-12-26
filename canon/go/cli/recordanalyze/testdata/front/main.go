@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"frostline/cli/recordanalyze"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -20,9 +21,10 @@ func main() {
 		}
 		args = append(args, word)
 	}
-	refuse := func(kind render.ClientErrorKind, message, next string, code int) int {
+	refuse := func(kind render.ClientErrorKind, message string, next nextstep.Step, code int) int {
 		if asJSON {
-			line, _ := json.Marshal(map[string]any{"ok": false, "error": kind, "message": message, "next": next})
+			said := next.Said("")
+			line, _ := json.Marshal(map[string]any{"ok": false, "error": kind, "message": message, "next": said.Next, "hint": said.Hint})
 			fmt.Println(string(line))
 		}
 		fmt.Fprintln(os.Stderr, message)

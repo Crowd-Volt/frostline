@@ -67,7 +67,7 @@ func TestACallSaysWhyTheCoreEnded(t *testing.T) {
 			if errors.As(err, &ended) != (c.want == why) {
 				t.Fatalf("err = %#v", err)
 			}
-			if refusal := local.Refusal("look", err); (refusal != nil) != (c.want == why) || refusal != nil && (refusal.Message != ended.Error() || refusal.Next != ended.Next()) {
+			if refusal := local.Refusal("look", err); (refusal != nil) != (c.want == why) || refusal != nil && (refusal.Message != ended.Error() || refusal.Said.Next != ended.Next()) {
 				t.Errorf("refusal %+v of %v", refusal, err)
 			}
 			if ended != nil && (ended.Next() != "journalctl --user -u frostline-core.service -n 20" || errors.Unwrap(ended) == nil) {

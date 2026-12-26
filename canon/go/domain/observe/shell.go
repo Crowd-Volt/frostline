@@ -1,61 +1,30 @@
 package observe
 
 import (
-	"fmt"
+	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+
+	"frostline/domain/nextstep"
 )
 
-// ShellQuote is a text as one word of a command that a person or an agent pastes into a shell: shlex.quote, and frostline_errors.shell_word.
-// A label, an app's name and a path are not our words, and quotes written for Go or for JSON are not a shell's. A text with a control
-// character is written as $'...', so it stays on one line and none reaches the terminal raw.
-func ShellQuote(s string) string {
-	switch {
-	case s == "":
-		return "''"
-	case strings.ContainsFunc(s, unicode.IsControl) || !utf8.ValidString(s):
-		return ansiWord(s)
-	case !strings.ContainsFunc(s, shellSpecial):
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
-}
+// ShellQuote is a text as one word of a command that a person or an agent pastes into a shell.
+func ShellQuote(s string) string { return nextstep.ShellQuote(s) }
 
 // ShellWords is a whole call's words, each as ShellQuote writes it.
-func ShellWords(words []string) string {
-	written := make([]string, len(words))
-	for i, word := range words {
-		written[i] = ShellQuote(word)
+func ShellWords(words []string) string { return nextstep.ShellWords(words) }
+
+// Asking is a call about a label: the verb, the label and the verb's options. A label that begins with a hyphen (an app shows "--" where it has
+// no value yet) goes last, behind the "--" that says it is no option.
+func Asking(verb, label string, options ...string) nextstep.Step {
+	if strings.HasPrefix(label, "-") {
+		return nextstep.Frostline(slices.Concat([]string{verb}, options, []string{"--", label})...)
 	}
-	return strings.Join(written, " ")
+	return nextstep.Frostline(slices.Concat([]string{verb, label}, options)...)
 }
 
-func shellSpecial(r rune) bool {
-	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("@%+=:,./-_", r)
-}
+// Picture is the file of SeeScreen, in the folder that the caller is in. A fixed path under /tmp may be another account's of the same machine, and a
+// script is not shown a path of the machine (codemode/runverbs).
+const Picture = "frostline-screen.png"
 
-// ansiWord is s in the form that bash and zsh read escapes in: a control character, a quote, a backslash and a byte that is no text as octal
-// numbers. A plain sh, which does not know the form, reads one word too.
-func ansiWord(s string) string {
-	var out strings.Builder
-	out.WriteString("$'")
-	for size := 0; s != ""; s = s[size:] {
-		var r rune
-		r, size = utf8.DecodeRuneInString(s)
-		switch {
-		case r == '\n':
-			out.WriteString(`\n`)
-		case r == '\t':
-			out.WriteString(`\t`)
-		case unicode.IsControl(r) || r == '\'' || r == '\\' || r == utf8.RuneError && size == 1:
-			for _, b := range []byte(s[:size]) {
-				_, _ = fmt.Fprintf(&out, `\%03o`, b)
-			}
-		default:
-			out.WriteString(s[:size])
-		}
-	}
-	out.WriteByte('\'')
-	return out.String()
-}
+// SeeScreen saves a picture of the screen, for a screen whose labels do not say enough.
+func SeeScreen() nextstep.Step { return nextstep.Frostline("look", "--out", Picture) }

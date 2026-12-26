@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
@@ -155,7 +157,7 @@ func (r *run) waitWithin(value *string, fallback, most float64) (float64, *servi
 			text = *value
 		}
 		return 0, fail("usage", fmt.Sprintf("--wait must be %s..%s of app time; %s is %s", durationWords(minWait*1000), durationWords(most*1000),
-			observe.PyRepr(text), both)).With("limit_app_ms", encode([]float64{minWait * 1000, most * 1000})).With("app_ms", encode(observe.PyFloat(roundMillis(app*1000)))).With("wall_ms", encode(observe.PyFloat(roundMillis(app*1000*float64(r.scale))))).With("time_scale", encode(r.scale)).With("next", encode("frostline help time   (durations are app time; wall:64s gives host time)"))
+			observe.PyRepr(text), both)).With("limit_app_ms", encode([]float64{minWait * 1000, most * 1000})).With("app_ms", encode(observe.PyFloat(roundMillis(app*1000)))).With("wall_ms", encode(observe.PyFloat(roundMillis(app*1000*float64(r.scale))))).With("time_scale", encode(r.scale)).WithStep(gesture.TimeHelp())
 	}
 	return app * float64(r.scale), nil
 }
@@ -237,12 +239,12 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	_ = json.Unmarshal(reply, &answer)
 	if answer.Status != "ok" || answer.Delivered != true {
 		declined := answer.Delivered == false
-		message, next := "The observer did not acknowledge the URL.", "Use a kit built with typed URL delivery."
+		message, step := "The observer did not acknowledge the URL.", oldKitNext
 		var delivered any
 		if declined {
-			message, next, delivered = "UIKit declined the URL.", "frostline status", false
+			message, step, delivered = "UIKit declined the URL.", nextstep.Frostline("status"), false
 		}
-		return r.failed(fail("unsupported", message).With("delivered", encode(delivered)).With("url_schemes", encode(session.Schemes)).With("next", encode(next))), nil
+		return r.failed(fail("unsupported", message).With("delivered", encode(delivered)).With("url_schemes", encode(session.Schemes)).WithStep(step)), nil
 	}
 	frame := v.frameAfter(ctx, device, before, haveBefore, web, wait, args.InlinePng != nil && *args.InlinePng)
 	if exited, reason := device.AppExited(ctx); frame == nil && exited {
@@ -259,7 +261,7 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		out.set("universal_link", false).set("universal_why", notUniversal)
 	}
 	if frame == nil {
-		out.set("frame", nil).set("next", "frostline expect --visible LABEL   (opened; no new frame yet, so check the destination)")
+		r.way(out.set("frame", nil), lookFirst("the link was opened"))
 	} else {
 		out.set("frame", frame)
 	}
@@ -327,7 +329,7 @@ func (v *Verbs) universalLink(ctx context.Context, device ports.URLDevice, sessi
 		return universalTarget{elsewhere: fail("usage", "The app on the screen does not claim this link. "+other+", so it opens in "+
 			"no app.").With("delivered", encode(false)).With("universal_link", encode(false)).With("universal_why", encode(other)).
 			With("universal_app", encode(apps[rival].Bundle)).With("applink", encode(rivalEntry.Entry)).
-			With("next", encode("frostline device open-url --no-universal URL   (Safari)"))}
+			WithStep(inSafariNext(url))}
 	case len(links) == 0:
 		return universalTarget{why: "the app declares no applinks: associated domain"}
 	}
@@ -352,15 +354,15 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 		return r.failed(readFailure(err).With("delivered", encode(nil)).With("universal_link", encode(true)))
 	}
 	if state.Outcome != "sent" {
-		message, next := "The display host did not hand the link to the app ("+state.Outcome+").", "frostline device open-url --no-universal URL   (Safari)"
+		message, step := "The display host did not hand the link to the app ("+state.Outcome+").", inSafariNext(url)
 		switch state.Outcome {
 		case "unsupported":
 			message = "The installed iOS runtime has no activity-continuation action, so a universal link cannot be delivered."
 		case "not-running":
-			message, next = "The app is not running on the device.", "frostline relaunch"
+			message, step = "The app is not running on the device.", relaunch
 		}
 		return r.failed(fail("unsupported", message).With("delivered", encode(false)).With("universal_link", encode(true)).
-			With("applink", encode(link.Entry)).With("outcome", encode(state.Outcome)).With("next", encode(next)))
+			With("applink", encode(link.Entry)).With("outcome", encode(state.Outcome)).WithStep(step))
 	}
 	frame := v.frameAfter(ctx, device, before, haveBefore, false, wait, inline)
 	if exited, reason := device.AppExited(ctx); frame == nil && exited {
@@ -377,7 +379,7 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 		out.set("universal_why", target.why) // another installed app claims the link too, and this one won it
 	}
 	if frame == nil {
-		out.set("frame", nil).set("next", "frostline expect --visible LABEL   (handed to the app; no new frame yet, so check the destination)")
+		r.way(out.set("frame", nil), lookFirst("the link was handed to the app"))
 	} else {
 		out.set("frame", frame)
 	}
@@ -457,9 +459,9 @@ func urlAppGone(session *ports.URLSession, abortReason string) *service.Failure 
 	}
 	if abortReason != "" {
 		return fail("gone", fmt.Sprintf("%s is not running: %s (run record %s)", name, observe.AbortedText(abortReason), runText)).With("why", encode("app-exited")).
-			With("abort_reason", encode(abortReason)).With("run", encode(run)).With("next", encode("frostline autopsy   (the whole log), then frostline relaunch"))
+			With("abort_reason", encode(abortReason)).With("run", encode(run)).WithStep(afterExit)
 	}
-	return fail("gone", fmt.Sprintf("%s is not running: its process exited while the session stayed up (run record %s)", name, runText)).With("why", encode("app-exited")).With("run", encode(run)).With("next", encode("frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
+	return fail("gone", fmt.Sprintf("%s is not running: its process exited while the session stayed up (run record %s)", name, runText)).With("why", encode("app-exited")).With("run", encode(run)).WithStep(afterExit)
 }
 
 // frameAfter waits up to wait host seconds for the display to present a frame after the link was handed over, and describes it.

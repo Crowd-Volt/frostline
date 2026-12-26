@@ -11,6 +11,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -54,17 +55,17 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 	out.fingers = 1
 	if args.Fingers != nil {
 		if *args.Fingers != 2 && *args.Fingers != 3 {
-			return out, refusal("frostline swipe --help", "--fingers is 2 or 3 (one finger without it; gesture multitouch takes up to 5)")
+			return out, refusal(nextstep.Help("swipe"), "--fingers is 2 or 3 (one finger without it; gesture multitouch takes up to 5)")
 		}
 		if args.HoldMs != nil || args.After != nil {
-			return out, refusal("frostline help gesture", "a drag after a hold has one finger; for several use gesture multitouch")
+			return out, refusal(nextstep.Frostline("help", "gesture"), "a drag after a hold has one finger; for several use gesture multitouch")
 		}
 		out.fingers = int(*args.Fingers)
 	}
 	points := []*float64{args.X1, args.Y1, args.X2, args.Y2}
 	for _, value := range points {
 		if value == nil {
-			return out, refusal("", swipeUsage)
+			return out, refusal(nextstep.Step{}, swipeUsage)
 		}
 	}
 	out.from, out.to = [2]float64{*args.X1, *args.Y1}, [2]float64{*args.X2, *args.Y2}
@@ -85,19 +86,19 @@ func (out *swipeCall) finish(curve string) error {
 	for _, point := range [][2]float64{out.from, out.to} {
 		for _, value := range point {
 			if math.IsNaN(value) || math.IsInf(value, 0) || math.Abs(value) > 1<<20 {
-				return refusal("", swipeUsage)
+				return refusal(nextstep.Step{}, swipeUsage)
 			}
 		}
 	}
 	switch {
 	case out.after != nil && out.hold == nil:
-		return refusal("", "--after goes with --hold-ms (a drag after a hold)")
+		return refusal(nextstep.Step{}, "--after goes with --hold-ms (a drag after a hold)")
 	case out.hold != nil && curve != "":
-		return refusal("", "a drag after --hold-ms moves at constant speed: no --curve")
+		return refusal(nextstep.Step{}, "a drag after --hold-ms moves at constant speed: no --curve")
 	case curve != "":
 		ease, known := gesture.CurveNamed(curve)
 		if !known {
-			return refusal("", "--curve is linear, ease or pan")
+			return refusal(nextstep.Step{}, "--curve is linear, ease or pan")
 		}
 		out.ease = ease
 	}
@@ -134,7 +135,7 @@ func durationLimit(what string, parsed gesture.Time, scale int64) error {
 	if scale > 1 {
 		both = fmt.Sprintf("%s of app time = %s on the host at time scale %d", durationText(parsed.AppMS), durationText(parsed.WallMS), scale)
 	}
-	return refusal(timeHelp, "%s duration must be %s..%s of app time; '%s' is %s", what, durationText(swipeMinMS),
+	return refusal(gesture.TimeHelp(), "%s duration must be %s..%s of app time; '%s' is %s", what, durationText(swipeMinMS),
 		durationText(gesture.SwipeMaxMS), parsed.Given, both)
 }
 
@@ -199,18 +200,17 @@ func onScreen(display model.Geometry, from, to [2]float64) error {
 	both := []([2]float64){from, to}
 	message := fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", from[0], from[1], width, height)
 	out := service.Fail(service.ClassUsage, message).WithInts("screen", []int64{width, height})
-	out.Next = "frostline look   (the frames of what is on screen, in points)"
+	out.Step = framesNext()
 	scale := schema.ScaleOf(int(width), int(height))
 	k := float64(scale)
 	pixels := !slices.ContainsFunc(both, func(p [2]float64) bool { return !inside([2]float64{p[0] / k, p[1] / k}) })
 	if pixels {
-		fixed := make([]string, len(both))
-		for i, p := range both {
-			fixed[i] = fmt.Sprintf("%.0f %.0f", math.RoundToEven(p[0]/k), math.RoundToEven(p[1]/k))
+		var fixed []string
+		for _, p := range both {
+			fixed = append(fixed, fmt.Sprintf("%.0f", math.RoundToEven(p[0]/k)), fmt.Sprintf("%.0f", math.RoundToEven(p[1]/k)))
 		}
-		joined := strings.Join(fixed, " ")
-		out.Message += fmt.Sprintf(": these look like pixels of a %dx picture; in points they are %s", scale, joined)
-		out.Next = fmt.Sprintf("frostline swipe %s   (pixels / %d; look gives points)", joined, scale)
+		out.Message += fmt.Sprintf(": these look like pixels of a %dx picture; in points they are %s", scale, strings.Join(fixed, " "))
+		out.Step = inPoints("swipe", fixed, scale)
 	}
 	return out
 }
@@ -310,7 +310,7 @@ func fingerSteps(display model.Geometry, swipe gesture.Swipe, fingers int) ([]ge
 	width, height := display.Bounds(model.SpaceInterface)
 	for _, path := range paths {
 		if at := path[0]; at.X < 0 || at.X >= float64(width) || at.Y < 0 || at.Y >= float64(height) {
-			return nil, refusal("frostline look   (the frames of what is on screen, in points)",
+			return nil, refusal(framesNext(),
 				"swipe --fingers %d: a finger would go down outside the %dx%d screen at %.0f,%.0f (fingers are %d points apart, across the travel)",
 				fingers, width, height, at.X, at.Y, gesture.FingerSpacing)
 		}

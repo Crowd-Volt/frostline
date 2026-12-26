@@ -88,7 +88,7 @@ func TestBluetoothWithNoAppSaysTheRadioWaits(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{"on", "off", "clear", "status"} {
 		got := newRig(bluetoothDevice(&ports.BluetoothState{})).serve(t, "device bluetooth", `{"change":"`+change+`"}`)
-		if !got.flag("ok") || got.flag("answered") || !strings.Contains(got.str("next"), "No app has started Bluetooth") ||
+		if !got.flag("ok") || got.flag("answered") || !strings.Contains(got.str("hint"), "no app has started Bluetooth") ||
 			got.body["app"] != nil || got.body["radio"] != nil {
 			t.Errorf("%s: %s", change, got.stdout)
 		}

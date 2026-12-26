@@ -250,7 +250,7 @@ func TestAFirstUpOnASmallBoxPausesTheBuildInsteadOfBeingRefused(t *testing.T) {
 	}
 	// it does not fit even with the build stopped: memory, as before
 	s = smallBox(4 * gib)
-	if d = Admit(&s, w); d.Admit || d.Preempt != "" || d.Reason != ReasonMemory || strings.Contains(d.Why, "down --all") ||
+	if d = Admit(&s, w); d.Admit || d.Preempt != "" || d.Reason != ReasonMemory || strings.Contains(d.Why, "take down the ones") ||
 		!strings.HasSuffix(d.Why, "; the shared-cache build holds part of it: wait for it (frostline wait --for cache-ready)") {
 		t.Fatalf("no room even stopped: want memory naming the wait for the build, not the stop-your-devices fix, got %+v", d)
 	}
@@ -264,7 +264,7 @@ func TestAFirstUpOnASmallBoxPausesTheBuildInsteadOfBeingRefused(t *testing.T) {
 		t.Fatalf("the measured first up: want admit that stops the build, got %+v", d)
 	}
 	w.Devices = 1
-	if d = Admit(&s, w); d.Admit || d.Reason != ReasonMemory || !strings.Contains(d.Why, "stop them (frostline down --all), or wait") {
+	if d = Admit(&s, w); d.Admit || d.Reason != ReasonMemory || !strings.Contains(d.Why, "cache-ready), or take down the ones you no longer need") {
 		t.Fatalf("a second device on that box: want memory naming the fix, got %+v", d)
 	}
 	// no background work: nothing to pause

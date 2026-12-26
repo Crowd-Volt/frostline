@@ -41,8 +41,8 @@ const (
 
 // machoRefusal is a Mach-O this conversion cannot or must not make into a simulator one. what finishes "<file> ...".
 type machoRefusal struct {
-	what, why, next string
-	encrypted       bool
+	what, why, advice string
+	encrypted         bool
 }
 
 func (r *machoRefusal) Error() string { return r.what }
@@ -184,13 +184,13 @@ func archRefusal(cpu, sub uint32) error {
 	switch {
 	case cpu == cpuARM64 && sub == cpuSubtypeARM64E:
 		return &machoRefusal{what: "is built only for arm64e", why: "Frostline runs arm64 code; arm64e (pointer authentication) images are not supported.",
-			next: "build it with ARCHS=arm64 (Xcode's standard architectures for apps), then add it again"}
+			advice: "Build it with ARCHS=arm64 (Xcode's standard architectures for apps), then add it again."}
 	case cpu == cpuARM64_32:
 		return &machoRefusal{what: "is built for arm64_32 (watchOS), not arm64", why: "Frostline runs iOS apps built for arm64.",
-			next: "add the iOS app built for arm64"}
+			advice: "Add the iOS app built for arm64."}
 	case cpu == cpuARM:
 		return &machoRefusal{what: "is a 32-bit (armv7) binary", why: "iOS runs 64-bit (arm64) code only.",
-			next: "build it for arm64 (Xcode's standard architectures), then add it again"}
+			advice: "Build it for arm64 (Xcode's standard architectures), then add it again."}
 	}
 	return errLeaveAlone
 }
@@ -411,8 +411,8 @@ func retagged(head, pad []byte) ([]byte, error) {
 			grow := buildVersionBytes - versionMinBytes
 			if len(pad) < grow || !allZero(pad[:grow]) {
 				return nil, &machoRefusal{what: "was linked by an old toolchain (LC_VERSION_MIN_IPHONEOS) and has no room to name the simulator",
-					why:  "Its header must grow by 8 bytes to say it is a simulator binary, and the linker left no padding for that.",
-					next: "build it again with a current Xcode, then add it again"}
+					why:    "Its header must grow by 8 bytes to say it is a simulator binary, and the linker left no padding for that.",
+					advice: "Build it again with a current Xcode, then add it again."}
 			}
 			version, sdk := le.Uint32(out[at+8:]), le.Uint32(out[at+12:])
 			cmdBytes := make([]byte, buildVersionBytes)

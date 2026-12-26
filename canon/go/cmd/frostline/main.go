@@ -27,6 +27,7 @@ import (
 	"frostline/cli/frontargs"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
+	"frostline/cli/lookcall"
 	"frostline/cli/recordanalyze"
 	"frostline/cli/refusal"
 	"frostline/cli/remote"
@@ -34,6 +35,8 @@ import (
 	"frostline/cli/serve"
 	"frostline/cli/servebox"
 	"frostline/cli/team"
+	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 	"frostline/render"
 	"frostline/schema"
 	"frostline/session"
@@ -61,6 +64,7 @@ type frontend struct {
 	client        local.Client
 	executable    string
 	boxFront      string // tests name another than installedWrapper
+	device        string // the phone the call named (--device, FROSTLINE_DEVICE), which its next steps name too
 	updater       string
 	admin         servebox.Admin // the admin's files (tests name others)
 	arbiter       team.Asker     // the team arbiter (tests set it)
@@ -73,7 +77,9 @@ func main() {
 	stderrTTY, _ := terminal(os.Stderr)
 	app := frontend{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv, lookupEnv: os.LookupEnv, uid: os.Getuid, updater: "/usr/local/lib/frostline/frostline_update.py", exec: execute, legacy: executeLegacyCaller,
 		client: local.DefaultClient(), tty: wire.TTY{Stdout: stdoutTTY, Stderr: stderrTTY, Cols: width}}
-	os.Exit(app.run(context.Background(), os.Args[1:]))
+	code := app.run(context.Background(), os.Args[1:])
+	remote.EndSteps(app.stdout, app.stderr)
+	os.Exit(code)
 }
 
 func (app *frontend) run(ctx context.Context, argv []string) int {
@@ -110,12 +116,14 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 		device = ""
 	}
+	app.device = string(device)
 	tty := app.tty
 	columns, _ := strconv.Atoi(app.getenv("COLUMNS"))
 	if columns > 0 && columns <= 1000 {
 		tty.Cols = columns
 	}
 	opts := argparse.Terminal(tty.Cols, tty.Stdout, app.getenv)
+	opts.Device = app.device
 	session := app.getenv("FROSTLINE_SESSION")
 	if session != "" && !namedDevice(session, 14) {
 		_, _ = fmt.Fprintln(app.stderr, "frostline:", invalidSession)
@@ -128,22 +136,23 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if route, served := callerio.SoloServedByFront(tokens); solo && served {
 		// Front-served routes have no single-session meaning: refuse, not drop --solo.
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage,
-			"--solo is not supported for "+route, "frostline help "+command, 2)
+		return app.refuse(command, jsonMode, render.ClientUsage,
+			"--solo is not supported for "+route, nextstep.Help(command), 2)
 	}
 	if device == "" && session != "" && command != "mcp" && !solo {
 		device = sessionDevice(session)
 	}
 	if !contextOK {
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "--context needs a context name", "frostline context ls", 2)
+		return app.refuse(command, jsonMode, render.ClientUsage, "--context needs a context name", nextstep.Frostline("context", "ls"), 2)
 	}
 	switch {
 	case dispatchOnly && contextName != "":
 		// _dispatch always runs on this machine, so a context cannot be honoured: refuse it.
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "_dispatch runs on this machine; --context is not accepted", "", 2)
+		return app.refuse(command, jsonMode, render.ClientUsage, "_dispatch runs on this machine; --context is not accepted", nextstep.Step{}, 2)
 	case !dispatchOnly && !app.contextsAllowed() && (contextName != "" || app.getenv("FROSTLINE_CONTEXT") != ""):
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, contextsRefused, "run frostline from your own account", 2)
+		return app.refuse(command, jsonMode, render.ClientPermission, contextsRefused, nextstep.Words("run Frostline from your own account"), 2)
 	}
+	app.stdout, app.stderr = app.namingContext(contextName, dispatchOnly || command == "mcp")
 	kit := configuredKit()
 	catalog, err := schema.Commands()
 	if err != nil {
@@ -169,7 +178,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if command == "version" || command == "--version" {
 		if problem := deviceProblem(device, command); problem != "" {
-			return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
+			return app.refuse(command, jsonMode, render.ClientUsage, problem, nextstep.Help(command), 2)
 		}
 		if err = render.Version(ctx, app.stdout, local.InstalledKit(kit), view); err != nil {
 			return writeFailure(app.stderr, err)
@@ -200,15 +209,15 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	known := func(path string) bool { _, ok := catalog.Verbs[path]; return ok }
 	if kind, text, next, renamed := refusal.Command(tokens, known); text != "" && !dispatchOnly {
 		if renamed != nil {
-			return renamed.Write(app.stdout, app.stderr, command, jsonMode)
+			return renamed.Write(app.stdout, app.stderr, command, app.device, jsonMode)
 		}
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, kind, text, next, 2)
+		return app.refuse(command, jsonMode, kind, text, next, 2)
 	}
 	if len(tokens) > 0 && command == "up" && exposesAppURL(tokens[1:]) {
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "pass URLs with userinfo, a query or a fragment via --secrets and --secret-arg", "frostline help up", 2)
+		return app.refuse(command, jsonMode, render.ClientUsage, "pass URLs with userinfo, a query or a fragment via --secrets and --secret-arg", nextstep.Help("up"), 2)
 	}
 	if key, _, _ := strings.Cut(command, "="); key == "--dev-overlay" {
-		return writeCommandError(app.stdout, app.stderr, "up", jsonMode, render.ClientPermission, "--dev-overlay is not offered by the installed command", "", 2)
+		return app.refuse("up", jsonMode, render.ClientPermission, "--dev-overlay is not offered by the installed command", nextstep.Step{}, 2)
 	}
 	origin := callOrigin(app.lookupEnv)
 	if !dispatchOnly {
@@ -227,8 +236,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if code, handled := app.routeAppium(ctx, tokens, jsonMode, contextName, string(device)); handled {
 			return code
 		}
-		refuse := func(kind render.ClientErrorKind, message, next string, code int) int {
-			return writeCommandError(app.stdout, app.stderr, "record analyze", jsonMode, kind, message, next, code)
+		refuse := func(kind render.ClientErrorKind, message string, next nextstep.Step, code int) int {
+			return app.refuse("record analyze", jsonMode, kind, message, next, code)
 		}
 		failed := func(err error) int { return writeFailure(app.stderr, err) }
 		if code, handled := recordanalyze.Route(tokens, app.stdout, jsonMode, refuse, failed); handled {
@@ -236,11 +245,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 	}
 	if len(tokens) > 2 && tokens[0] == "_enroll" && tokens[1] == "mint" && restrictedOrigin(app.lookupEnv) {
-		return writeCommandError(app.stdout, app.stderr, "_enroll", jsonMode, render.ClientPermission, "invites require a direct shell as your Unix account", "ask an administrator at a direct shell", 2)
+		return app.refuse("_enroll", jsonMode, render.ClientPermission, "invites require a direct shell as your Unix account", nextstep.Words("ask an administrator at a direct shell"), 2)
 	}
 	if forwardMutation(tokens) && restrictedOrigin(app.lookupEnv) {
-		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientPermission,
-			"forward changes require a direct shell as your Unix account", "frostline net status", 2)
+		return app.refuse("net forward", jsonMode, render.ClientPermission,
+			"forward changes require a direct shell as your Unix account", nextstep.Frostline("net", "status"), 2)
 	}
 	if !dispatchOnly {
 		caller, rc, rerr := app.resolveRemote(contextName)
@@ -249,7 +258,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 		if caller != nil {
 			if refusal := remoteRefusal(command, catalog.RouteVerb(tokens)); refusal != "" && !argparse.Mistyped(&catalog, command) {
-				return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, refusal, sshNext(&rc, tokens), 2)
+				return app.refuse(command, jsonMode, render.ClientUsage, refusal, rc.InShell(command), 2)
 			}
 			app.remote = caller
 			app.remoteContext, app.rawArgv = &rc, raw
@@ -306,10 +315,10 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 	}
 	if problem := deviceProblem(device, catalog.RouteVerb(tokens)); problem != "" {
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
+		return app.refuse(command, jsonMode, render.ClientUsage, problem, nextstep.Help(command), 2)
 	}
 	if message, next, refused := team.StrangerRefusal(&app.admin, app.uid, command, tokens); refused && app.remote == nil {
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, message, next, 1)
+		return app.refuse(command, jsonMode, render.ClientPermission, message, next, 1)
 	}
 	if !dispatchOnly && app.remote == nil {
 		if code, handled := app.routeCaller(ctx, kit, raw, argv, device, opts.JSON); handled {
@@ -362,13 +371,13 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	grammar := catalog.Parser(parsed.Verb)
 	home, _ := os.UserHomeDir()
 	if run := frontargs.For(catalog, parsed); run != nil {
-		return run(ctx, parsed.Args, &frontargs.Front{Stdout: app.stdout, Stderr: app.stderr, Home: home, JSON: parsed.JSON,
+		return run(ctx, parsed.Args, &frontargs.Front{Stdout: app.stdout, Stderr: app.stderr, Home: home, JSON: parsed.JSON, Device: app.device,
 			Look: func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int {
 				sub := *app // the same call, device and context; only what it writes is kept
 				sub.stdout, sub.stderr = stdout, stderr
 				return sub.callCore(ctx, catalog, argparse.Result{Verb: parsed.Verb, Args: args, JSON: true}, target, tty, origin, false)
 			},
-			Refuse: func(kind, message, next string, code int) int {
+			Refuse: func(kind, message string, next nextstep.Said, code int) int {
 				return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientErrorKind(kind), message, next, code)
 			}})
 	}
@@ -377,7 +386,8 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		shot = lookOutResult(parsed.Args, home)
 		if shot != nil {
 			if kind, message := screenshotDestination(shot.path); kind != "" {
-				writeScreenshotFailure(app, parsed.JSON, kind, message, screenshotDestinationNext, 2)
+				closed, _ := screenshotDestination(observe.Picture)
+				lookcall.NotSaved(app.stdout, app.stderr, parsed.JSON, kind, message, lookcall.Elsewhere(closed == "").Said(app.device), 2)
 				return 2
 			}
 		}
@@ -386,19 +396,19 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if parsed.Verb == "test flow" {
 		flowEnv, err = callerio.FlowEnv(ctx, parsed.Args, home, app.stdin)
 		if err != nil {
-			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline test flow --help", 2)
+			return app.refuse(verb, parsed.JSON, render.ClientUsage, err.Error(), nextstep.Help("test flow"), 2)
 		}
 	}
 	var launchSecrets map[string]string
 	if verb == "up" {
 		launchSecrets, err = callerio.LaunchSecrets(ctx, parsed.Args, home, app.stdin)
 		if err != nil {
-			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
+			return app.refuse(verb, parsed.JSON, render.ClientUsage, err.Error(), nextstep.Help("up"), 2)
 		}
 	}
 	deviceKey, err := callerio.DeviceKey(ctx, verb, parsed.Args, home, app.getenv, app.stderr)
 	if err != nil {
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
+		return app.refuse(verb, parsed.JSON, render.ClientUsage, err.Error(), nextstep.Help("up"), 2)
 	}
 	var transfer *callerio.Transfer
 	if app.remote != nil {
@@ -407,7 +417,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		transfer, err = callerio.Prepare(callerio.WithStdin(ctx, app.stdin), grammar, parsed.Args, home, false)
 	}
 	if err != nil {
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help "+verb, 2)
+		return app.refuse(verb, parsed.JSON, render.ClientUsage, err.Error(), nextstep.Help(verb), 2)
 	}
 	defer transfer.Close()
 	args, err := schema.EncodeArgs(parsed.Verb, parsed.Args)
@@ -465,10 +475,10 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	} else {
 		reply, err = app.client.Call(ctx, call, transfer.Files, streams, interrupts, publish)
 	}
-	kept := app.settleTake(ctx, &receipt, call, written, interrupts) // the command that returns a recording that did not arrive, "" for every other call
+	kept := app.settleTake(ctx, &receipt, call, written, interrupts) // the call that returns a recording that did not arrive, none for every other call
 	if errors.Is(err, local.ErrInterrupted) {
-		if kept != "" {
-			_, _ = fmt.Fprintln(app.stderr, "frostline:", kept)
+		if !kept.IsZero() {
+			_, _ = fmt.Fprintln(app.stderr, "frostline: the box has the recording\n"+strings.Join(kept.Said(app.device).Lines(), "\n"))
 		}
 		return 130
 	}
@@ -480,8 +490,11 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		if errors.As(err, &lost) && lost.Exit.Code != 0 {
 			code = lost.Exit.Code
 		}
-		next := cmp.Or(kept, "check the output path")
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), next, code)
+		next := kept
+		if next.IsZero() {
+			next = nextstep.Words("check the output path")
+		}
+		return app.refuse(verb, parsed.JSON, render.ClientPublication, publication.Error(), next, code)
 	}
 	if errors.As(err, &lost) {
 		// Only the parked output is missing: a failing call keeps its code, a successful one is refused.
@@ -489,10 +502,14 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		if code == 0 {
 			code = 125
 		}
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, err.Error(), cmp.Or(kept, "run the command again"), code)
+		next := kept
+		if next.IsZero() {
+			next = nextstep.Words("run the command again")
+		}
+		return app.refuse(verb, parsed.JSON, render.ClientPublication, err.Error(), next, code)
 	}
-	if err != nil && kept != "" {
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUnreachable, cmp.Or(remote.Explain(verb, err).Message, err.Error()), kept, 1)
+	if err != nil && !kept.IsZero() {
+		return app.refuse(verb, parsed.JSON, render.ClientUnreachable, cmp.Or(remote.Explain(verb, err).Message, err.Error()), kept, 1)
 	}
 	if err != nil {
 		if app.remote != nil {
@@ -514,7 +531,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	}
 	if shot != nil {
 		if reply.Code == 0 && !shot.published {
-			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, "the service returned no screenshot artifact", "frostline status", 125)
+			return app.refuse(verb, parsed.JSON, render.ClientPublication, "the service returned no screenshot artifact", nextstep.Frostline("status"), 125)
 		}
 		shot.write(app, reply.Code, parsed.JSON)
 	}
@@ -525,7 +542,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 func (app *frontend) answered(verb string, jsonMode bool, err error) int {
 	var refused *frontdocs.Refusal
 	if errors.As(err, &refused) {
-		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, refused.Kind, refused.Message, refused.Next, 2)
+		return app.refuse(verb, jsonMode, refused.Kind, refused.Message, refused.Next, 2)
 	}
 	if err != nil {
 		return writeFailure(app.stderr, err)

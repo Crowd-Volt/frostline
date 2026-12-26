@@ -9,7 +9,6 @@ import (
 
 	"frostline/api/wire"
 	"frostline/ports"
-	"frostline/service/authz"
 	"frostline/session"
 )
 
@@ -118,7 +117,7 @@ func TestCustodyOfAStoreThatCouldNotOpenFailsClosed(t *testing.T) {
 	}
 }
 
-func custodyOf(s *Server, caller, device string) *authz.Denial {
+func custodyOf(s *Server, caller, device string) *Denied {
 	look := &Verb{Name: "look", Guard: Guard{DeviceGate: "owner"}}
 	return s.custodyRefusal(&Caller{RunOwnerOnly: true, Session: caller},
 		&wire.Call{Verb: "look", Device: wire.DeviceID(device), Session: caller, RunOwnerOnly: true}, look)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -111,7 +112,7 @@ func (v *Verbs) location(ctx context.Context, c *service.Request) (service.Reply
 		return r.failed(fail("usage", "invalid device location arguments")), nil
 	}
 	usage := func(message string) service.Reply {
-		return r.failed(fail("usage", message).With("next", encode("frostline help device location")))
+		return r.failed(fail("usage", message).WithStep(nextstep.Help("device location")))
 	}
 	change, points, speed := "", "", locationSpeedDefault
 	if args.Change != nil {
@@ -171,7 +172,7 @@ func (v *Verbs) location(ctx context.Context, c *service.Request) (service.Reply
 	switch {
 	case state.Outcome == "no-locationd":
 		return r.failed(fail("unsupported", "This device hosts no location service, so its location cannot be set.").
-			With("next", encode("frostline up "+shownBundle(&session, "APP")+" --location LAT,LON   (a plain launch hosts locationd)"))), nil
+			WithStep(startAgain.Hint("a plain launch, without --variant, hosts locationd; `up` takes --location too"))), nil
 	case state.Outcome != "done":
 		return r.failed(fail("device-failed", "The display host did not set the location (outcome "+
 			strconv.Quote(state.Outcome)+").")), nil
@@ -199,11 +200,11 @@ func (v *Verbs) location(ctx context.Context, c *service.Request) (service.Reply
 func locationFailure(ctx context.Context, err error) *service.Failure {
 	if ctx.Err() != nil {
 		return fail("timeout", "The request was cut off before the display host answered; the location may already be set.").
-			With("next", encode("frostline device location ...   (setting it again is safe)"))
+			WithStep(nextstep.Help("device location").Hint("it is safe to set it again"))
 	}
 	var read *ports.ReadError
 	if errors.As(err, &read) && read.Kind == ports.ReadTimedOut {
-		return fail("unsupported", "The device's display host did not answer the location request.").With("next", encode(oldKitNext))
+		return fail("unsupported", "The device's display host did not answer the location request.").WithStep(oldKitNext)
 	}
 	if read != nil && read.Kind == ports.ReadFailed && read.Cause != nil { // SEC-2656 N5: say what failed, not "read the screen"
 		return fail("device-failed", "The location request could not be written in the device's frames folder: "+read.Cause.Error()+".")

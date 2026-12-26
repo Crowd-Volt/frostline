@@ -14,6 +14,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -62,12 +63,20 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
-func (s *fakeStore) CheckRuns(rel, runtime, start string) *ports.AppError {
+
+// notSetUp is an iOS that this machine does not have, and what the store says of an app that needs it.
+const notSetUp, rebuildLower = "99.0", "rebuild it for a lower iOS, then add the .app"
+
+func (s *fakeStore) CheckRuns(rel, runtime string, start ports.Starting) *ports.AppError {
 	needs := s.needs[rel]
 	if needs == "" || needs == runtime {
 		return nil
 	}
-	return &ports.AppError{Class: "usage", What: rel + " needs " + needs + ".", Why: "it is too new", Next: cmp.Or(start, "frostline up "+rel) + " --runtime " + needs}
+	step := nextstep.Words(rebuildLower)
+	if needs != notSetUp {
+		step = start(rel, "--runtime", needs)
+	}
+	return &ports.AppError{Class: "usage", What: rel + " needs " + needs + ".", Why: "it is too new", Step: step}
 }
 func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
 	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
@@ -341,7 +350,7 @@ func TestARefusedBundleIsTheCallersToFixAndNothingStaysStaged(t *testing.T) {
 }
 
 func TestAnInputTheServiceCannotTakeInIsAStageFailureAndAFailureOfTheServiceIsNot(t *testing.T) {
-	h := &addHarness{store: &fakeStore{stageErr: &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"}}}
+	h := &addHarness{store: &fakeStore{stageErr: &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive"}}}
 	if reply, out, _ := h.call(t, member, `{"source":"/x/Probe.app"}`, wire.OutputJSON); reply.Code != 125 || decode(t, out)["error"] != "stage" {
 		t.Fatalf("exit %d %s", reply.Code, out)
 	}
@@ -380,7 +389,7 @@ func TestHumanLines(t *testing.T) {
 	}
 	res["name"] = "$(id)" // a .app folder's name or --name, pasted into a shell: quoted as shlex.quote does
 	got = strings.Join(addLines(status.UnicodeMarks, res), "\n")
-	if !strings.Contains(got, "  Next:  frostline up '$(id)'   (then frostline autopsy)") || !strings.HasSuffix(got, "  Launch it:  frostline up '$(id)'") {
+	if !strings.Contains(got, "  Next:  frostline up '$(id)'\n  Hint:  when it draws nothing either, autopsy says why\n") || !strings.HasSuffix(got, "  Launch it:  frostline up '$(id)'") {
 		t.Fatalf("lines:\n%s", got)
 	}
 	res["unchanged"] = true
@@ -490,8 +499,8 @@ func TestAFolderIsHeldAtItsOwnEntries(t *testing.T) {
 // A folder whose count does not fit is refused as one that never got room: what holds the room, and what to do, from `add` and
 // from the launch that sends the folder.
 func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
-	const said, next = "could not stage app: no room: your account is full", "frostline app remove NAME"
-	full := &addHarness{store: &fakeStore{entries: 300}, fits: &ports.RoomError{What: "your account is full", Next: next}}
+	const said, next = "could not stage app: no room: your account is full", "frostline app list"
+	full := &addHarness{store: &fakeStore{entries: 300}, fits: &ports.RoomError{What: "your account is full", Step: nextstep.Frostline("app", "list")}}
 	c, out := folderCall(t, 4<<20)
 	reply, err := full.handler().Handle(t.Context(), c)
 	if err != nil {
@@ -501,8 +510,8 @@ func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
 		t.Fatalf("add: code %d, %v", reply.Code, o)
 	}
 	c, _ = folderCall(t, 4<<20)
-	filed, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
-	if filed != nil || failed == nil || failed.Message != said || failed.Next != next {
+	filed, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", startsUp)
+	if filed != nil || failed == nil || failed.Message != said || failed.Said().Next != next {
 		t.Fatalf("up: %+v, %+v", filed, failed)
 	}
 	if full.store.plan != nil || full.held != 0 {
@@ -514,20 +523,21 @@ func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
 // that sends the folder answer with its words. When it cannot say, for a room that is an admin's to make and for a caller on
 // another machine the budget's own step stands; on another refusal the runtime is not asked.
 func TestAFullDiskIsToldWithWhatCanGo(t *testing.T) {
-	const why, free = "Nothing of Frostline's can go without a loss: the rest of the disk is yours.", "free 3.0 GB, then retry"
+	const why, free = "Nothing of Frostline's can go without a loss: the rest of the disk is yours.", "free 3.0 GB, then type the same line again"
+	list, apps := nextstep.Frostline("gc"), nextstep.Frostline("app", "list")
 	for name, tc := range map[string]struct {
 		err       error
 		out       ports.WayOut
-		why, next string
+		why, next string // next: the command, or the words where there is none
 		full      ports.RoomError
 		asked     int
 	}{
-		"the runtime says":         {nil, ports.WayOut{Why: why, Next: free}, why, free, ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
-		"the runtime cannot say":   {errors.New("no runtime"), ports.WayOut{}, "", "gc", ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
-		"a share that is full":     {nil, ports.WayOut{Why: why, Next: free}, "", "ask", ports.RoomError{What: "short", Next: "ask"}, 0},
-		"an answer without a step": {nil, ports.WayOut{Why: why}, "", "gc", ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
-		"an admin's room":          {nil, ports.WayOut{Why: why, Next: free}, "", "ask", ports.RoomError{What: "short", Next: "ask", Free: 8, Want: 11, Admin: true}, 1},
-		"cleared, and still full":  {nil, ports.WayOut{Cleared: "2 old records (0.5 GB)", Why: why, Next: free}, "Cleared already: 2 old records (0.5 GB). " + why, free, ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 2},
+		"the runtime says":         {nil, ports.WayOut{Why: why, Hint: free}, why, free, ports.RoomError{What: "short", Step: list, Free: 8, Want: 11}, 1},
+		"the runtime cannot say":   {errors.New("no runtime"), ports.WayOut{}, "", "frostline gc", ports.RoomError{What: "short", Step: list, Free: 8, Want: 11}, 1},
+		"a share that is full":     {nil, ports.WayOut{Why: why, Hint: free}, "", "frostline app list", ports.RoomError{What: "short", Step: apps}, 0},
+		"an answer without a step": {nil, ports.WayOut{Why: why}, "", "frostline gc", ports.RoomError{What: "short", Step: list, Free: 8, Want: 11}, 1},
+		"an admin's room":          {nil, ports.WayOut{Why: why, Hint: free}, "", "frostline app list", ports.RoomError{What: "short", Step: apps, Free: 8, Want: 11, Admin: true}, 1},
+		"cleared, and still full":  {nil, ports.WayOut{Cleared: "2 old records (0.5 GB)", Why: why, Hint: free}, "Cleared already: 2 old records (0.5 GB). " + why, free, ports.RoomError{What: "short", Step: list, Free: 8, Want: 11}, 2},
 	} {
 		asked := 0
 		handler := func() *Add {
@@ -547,17 +557,17 @@ func TestAFullDiskIsToldWithWhatCanGo(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := decode(t, out.String())
-		if said, _ := o["why"].(string); reply.Code == 0 || o["message"] != "could not stage app: no room: short" || said != tc.why || o["next"] != tc.next || asked != tc.asked {
+		if said, _ := o["why"].(string); reply.Code == 0 || o["message"] != "could not stage app: no room: short" || said != tc.why || cmp.Or(str(o, "next"), str(o, "hint")) != tc.next || asked != tc.asked {
 			t.Errorf("%s: add: code %d, asked %d, %v", name, reply.Code, asked, o)
 		}
 		c.Origin = wire.OriginServe // from another machine
 		out.Reset()
-		if _, err = handler().Handle(t.Context(), c); err != nil || asked != tc.asked || decode(t, out.String())["next"] != tc.full.Next {
+		if _, err = handler().Handle(t.Context(), c); err != nil || asked != tc.asked || decode(t, out.String())["next"] != tc.full.Step.Said("").Next {
 			t.Errorf("%s: from another machine: asked %d, %v %s", name, asked, err, out)
 		}
 		c, _ = folderCall(t, 1<<20)
-		_, failed := handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
-		if failed == nil || failed.Text("why") != tc.why || failed.Next != tc.next || asked != tc.asked {
+		_, failed := handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", startsUp)
+		if failed == nil || failed.Text("why") != tc.why || cmp.Or(failed.Said().Next, failed.Said().Hint) != tc.next || asked != tc.asked {
 			t.Errorf("%s: up: asked %d, %+v", name, asked, failed)
 		}
 	}
@@ -569,7 +579,7 @@ func TestAnAppGetsTheRoomOfOldRecords(t *testing.T) {
 	for _, first := range []bool{true, false} { // the room before the copy, or the room for a folder's entries
 		asked, held := 0, map[uint64]bool{}
 		h := (&addHarness{store: &fakeStore{entries: 300}}).handler()
-		full := &ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}
+		full := &ports.RoomError{What: "short", Step: nextstep.Frostline("gc"), Free: 8, Want: 11}
 		h.State = &fake.Runtime{WayOutFn: func(ports.RunAs, uint64, uint64) (ports.WayOut, error) {
 			asked++
 			return ports.WayOut{Cleared: went}, nil
@@ -600,7 +610,7 @@ func TestAnAppGetsTheRoomOfOldRecords(t *testing.T) {
 		}
 		asked = 0
 		c, _ = folderCall(t, 1<<20)
-		filed, failed := h.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
+		filed, failed := h.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", startsUp)
 		if failed != nil || filed.Cleared != went || asked != 1 || len(held) != 0 {
 			t.Errorf("up (%v): %+v, %+v, asked %d, still held %v", first, filed, failed, asked, held)
 		}
@@ -609,10 +619,10 @@ func TestAnAppGetsTheRoomOfOldRecords(t *testing.T) {
 
 // A team box takes no `add --shared`: the member is told before anything is reserved or copied.
 func TestAMemberOfATeamBoxIsToldToAddTheirOwnApp(t *testing.T) {
-	h := &addHarness{store: &fakeStore{noShared: &ports.AppError{Class: "usage", What: "no shared apps here", Next: "each member adds the app themselves"}}}
+	h := &addHarness{store: &fakeStore{noShared: &ports.AppError{Class: "usage", What: "no shared apps here", Step: nextstep.Words("each member adds the app themselves")}}}
 	reply, out, _ := h.call(t, member, `{"source":"/x/Probe.app","shared":true}`, wire.OutputJSON)
 	o := decode(t, out)
-	if next, _ := o["next"].(string); reply.Code == 0 || o["error"] != "usage" || !strings.Contains(next, "each member adds the app themselves") {
+	if hint, _ := o["hint"].(string); reply.Code == 0 || o["error"] != "usage" || !strings.Contains(hint, "each member adds the app themselves") {
 		t.Fatalf("code %d, said %s", reply.Code, out)
 	}
 	if len(h.reserved) != 0 || h.store.staged.Copy != nil || h.store.plan != nil {
@@ -652,7 +662,7 @@ func TestTheWordForAnAppsOwnLocalhostGoesWithIt(t *testing.T) {
 			spec.OwnLocalhost = &yes
 		}
 		c, _ := folderCall(t, 1)
-		if _, failed := add.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &spec, "/x/Probe.app", "", ""); failed != nil {
+		if _, failed := add.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &spec, "/x/Probe.app", "", startsUp); failed != nil {
 			t.Fatal(failed)
 		}
 		if len(warmed) != 3 || warmed[0].OwnLocalhost != own || warmed[1].OwnLocalhost != own || warmed[2].OwnLocalhost != own {
