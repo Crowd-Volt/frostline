@@ -130,6 +130,9 @@ class AfterDownTests(unittest.TestCase):
         with (
             mock.patch.object(core, "_cache_reorder_kick", kick),
             mock.patch.object(core, "auto_gc", retention),
+            # no phone is up; never the sessions of the machine the test runs on
+            mock.patch.object(core, "stored_sessions", dict),
+            mock.patch.object(core, "_admitted_shared_cache", lambda: None),
         ):
             out = core.cmd_cache_kick(
                 argparse.Namespace(
