@@ -189,6 +189,7 @@ class Kernel(unittest.TestCase):
         self.assertEqual(a("dial", "127.0.0.53", 53), "connected")
         a("dial", "127.0.0.53", 53, "udp")
         self.assertEqual(m("received", 53), 2)
+        self.assertEqual(m("asked", a.group), [True, []], "answered, so not refused")
         self.assertEqual(a("dial", "127.150.2.3", 3000), "connected")
         self.assertEqual(a("dial", "127.0.0.1", 3000), "ConnectionRefusedError")
         # `net forward --localhost`: the device's own localhost:3000 becomes the forward
@@ -333,6 +334,7 @@ class Kernel(unittest.TestCase):
         self.assertEqual(a("dial", "192.0.2.9", 5432), "ConnectionRefusedError")
         self.assertEqual(m("asked", a.group), [True, [["tcp", 5432, "address"]]])
         self.assertEqual(a("dial", "192.0.2.9", 53), "connected", "its DNS server")
+        self.assertEqual(m("asked", a.group), [True, [["tcp", 5432, "address"]]])
         self.assertEqual(a("dial", "198.51.100.7", 80), "connected", "another machine")
         self.assertEqual(self.b("dial", "192.0.2.9", 5432), "connected", "no device")
 
