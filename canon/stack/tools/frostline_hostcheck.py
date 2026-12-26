@@ -658,6 +658,10 @@ def run(cfg, read_session=None):
     out.append(_check('disk', 'ok' if free >= need_free else 'fail', '%.0f GB free in %s' % (free, state),
                       None if free >= need_free else GC.floor_check(free, need_free)[2] if ready else
                       f'free up space: df -h {state}   (setup needs about 30 GB at its peak)'))
+    try:
+        GC.pins(state)
+    except GC.PinsUnreadable as e:   # said here before the disk is full, as no clean-up removes anything meanwhile
+        out.append(_check('kept runs', 'warn', str(e), e.next))
     # tooling lane (audit row 12): free space against the floor launches refuse below (the check above is setup's need)
     try:
         floor = FC.min_free_gb(cfg) if cfg.installed else 50.0

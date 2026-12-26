@@ -2,6 +2,7 @@
 tools in `frostline doctor`.
 Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -113,7 +115,7 @@ class PinsFile(Box):
             self.enterContext(mock.patch.object(F, name, value))
 
     def nothing_goes(self, why: str) -> None:
-        records = sorted(self.root.rglob('*'))
+        records = sorted(x for x in self.root.rglob('*') if x.name != GC.AUTO_STAMP)
         for words in (['gc'], ['gc', '--yes', '--keep', '0'], ['gc', '--yes', '--free-to', '100000']):
             with mock.patch.object(GC, 'unused_caches') as caches, self.assertRaises(F.Fail) as refused:
                 run_gc(F.parser().parse_args(words))
@@ -128,7 +130,7 @@ class PinsFile(Box):
         why, way = F._way_out(1.0, 10.0)
         self.assertIn(str(self.file), why)
         self.assertIn(str(self.file), way)
-        self.assertEqual(sorted(self.root.rglob('*')), records)
+        self.assertEqual(sorted(x for x in self.root.rglob('*') if x.name != GC.AUTO_STAMP), records)
 
     def test_nothing_goes_while_it_cannot_be_read(self) -> None:
         for name, (text, why) in self.UNREADABLE.items():
@@ -151,6 +153,37 @@ class PinsFile(Box):
         self.file.unlink()
         self.file.symlink_to('/dev/zero')
         self.nothing_goes('it is no plain file')
+
+    def test_doctor_says_it_before_the_disk_is_full(self) -> None:
+        import frostline_hostcheck as HC
+
+        def said() -> list[dict[str, Any]]:
+            with mock.patch.object(HC.subprocess, 'run', lambda *a, **k: mock.Mock(returncode=0, stdout='', stderr='')), \
+                    mock.patch.object(HC, '_runtimes', side_effect=EOFError), contextlib.suppress(EOFError):   # the rows up to the runtime's
+                with mock.patch.object(HC, '_check', lambda *a: rows.append(a) or {}):
+                    HC.run(SimpleNamespace(state=self.root, installed=False, cache=self.root, stack=self.root))
+            return [r for r in rows if r[0] == 'kept runs']
+
+        for text, there in ((None, 0), ('[]', 0), ('["agent-old1"', 1)):
+            rows: list[Any] = []
+            if text:
+                self.file.write_text(text)
+            self.assertEqual(len(said()), there, text)
+        name, status, saw, fix = said()[0]
+        self.assertEqual(status, 'warn')
+        self.assertIn(f'{self.file} names the runs to keep and cannot be read', saw)
+        self.assertIn(f'write {self.file} as a list', fix)
+
+    def test_a_launch_does_not_try_again_at_once(self) -> None:
+        self.file.write_text('["agent-old1"')
+        self.assertFalse(F.auto_gc()['ran'])
+        stamp = json.loads((self.root / GC.AUTO_STAMP).read_text())
+        self.assertLess(abs(stamp['t'] - time.time()), 60)
+        self.assertIn(str(self.file), stamp['last']['error'])
+        self.assertFalse(stamp['more'], 'the core would try again a minute later')
+        self.file.write_text('[]')
+        self.assertTrue(F.auto_gc()['ran'], 'the file is mended: a launch on a full disk gets its records back')
+        self.assertFalse(F.auto_gc()['ran'], 'the usual wait')
 
     def test_a_run_is_named_by_its_folder_too(self) -> None:
         for said in (str(self.runs / 'agent-old1'), 'runs/agent-old1', 'agent-old1/', ' agent-old1 '):
