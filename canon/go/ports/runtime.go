@@ -73,7 +73,11 @@ type BootSpec struct {
 	// AppPath is the registry app a member's uploaded folder was installed as (the verb filed it under the caller's name).
 	AppPath string `json:"app_path,omitempty"`
 	// AppBuild is the build that was filed there for this launch (AppAdded.Build): the runtime starts that one or refuses.
-	AppBuild        string   `json:"app_build,omitempty"`
+	AppBuild string `json:"app_build,omitempty"`
+	// AppCopy is the copy that another launch made of the app at AppPath, AppReceipt the sha256 of its receipt: a fork, or a device
+	// that starts again, runs that very build, whatever is filed at AppPath now. The runtime refuses when it is gone.
+	AppCopy         string   `json:"app_copy,omitempty"`
+	AppReceipt      string   `json:"app_receipt,omitempty"`
 	App             *string  `json:"app,omitempty"`
 	Appearance      *string  `json:"appearance,omitempty"`
 	AppLogs         *bool    `json:"app_logs,omitempty"`

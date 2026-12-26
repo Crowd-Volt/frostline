@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
+#include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
 /* Local declarations are compile-time ABI checking only. BS receives the
  * genuine image-owned protocols with their extended collection/block types. */
 @protocol CVKeyboardServerABI
@@ -42,6 +43,8 @@ static NSString *const imageHashes[] = {
     @"3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab"
 };
 static int hashFile(NSString *path, NSString *expected) {
+    const struct fl_cached_image *cached=fl_cached_path(path.fileSystemRepresentation);   /* no file: known by its UUID */
+    if(cached)return fl_cached_is(cached,expected.UTF8String) ? 0 : EACCES;
     int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if(fd<0)return errno;
     CC_SHA256_CTX h;CC_SHA256_Init(&h);unsigned char b[65536],d[32];ssize_t n;
@@ -78,7 +81,9 @@ static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, const char *types,
     if(!actual || strcmp(actual,types) || !imp ||
        !dladdr((const void *)imp,&a) || !dladdr((__bridge const void *)cls,&b) ||
        !a.dli_fname || a.dli_fbase!=b.dli_fbase ||
-       (uintptr_t)imp-(uintptr_t)a.dli_fbase!=offset)return NO;
+       !fl_cached_at(a.dli_fbase,offset,(const void *)imp))return NO;
+    const struct fl_cached_image *cached=fl_cached_image_at(a.dli_fbase);
+    if(cached)return fl_cached_is(cached,expected.UTF8String) && fl_cached_code_same(a.dli_fbase,offset,(const void *)imp);
     unsigned char code[32];int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if(fd<0)return NO;ssize_t n=pread(fd,code,sizeof(code),(off_t)offset);close(fd);
     if(n!=sizeof(code) || !dh_code_same((const void *)imp,code,sizeof(code)))return NO;   /* lab 2 t176: cache rewrites allowed */

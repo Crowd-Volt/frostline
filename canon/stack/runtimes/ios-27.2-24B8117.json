@@ -99,6 +99,15 @@
     "mode": "required",
     "note": "the runtime's libraries exist only in the cache it brings; every launch maps it, none starts without it.",
     "uuid": "c54ad6fa9ff23edb9c8a53a82682d342",
+    "images": {
+      "/System/Library/Frameworks/QuartzCore.framework/QuartzCore": "67ded336d4103abe88226985e6c5d9cd",
+      "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices": "367a7d00b32c341d96807bb12cb2aa5f",
+      "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard": "184af5d2a99a32faad43793215d92717",
+      "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices": "857fd6b7ffac38c7af26b23564da6bf1",
+      "/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices": "62a4fa66c3e3337f8788dcc2c3f1cfb0",
+      "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore": "dcd2fe69e81131f4a724f7f1a047154c",
+      "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices": "37cfe7d9125e38ed80eed51d90587dad"
+    },
     "root_relative": "System/Library/Caches/com.apple.dyld",
     "builder": "update_dyld_sim_shared_cache",
     "builder_sim": "update_dyld_sim_shared_cache.sim",
@@ -261,7 +270,12 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1314636,
-      "offset_hint_hex": "0x140f4c"
+      "offset_hint_hex": "0x140f4c",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_add"
+      }
     },
     {
       "id": "quartzcore.swcontext.blend-subs",
@@ -271,7 +285,12 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1314784,
-      "offset_hint_hex": "0x140fe0"
+      "offset_hint_hex": "0x140fe0",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_subs"
+      }
     },
     {
       "id": "quartzcore.swcontext.blend-plusd",
@@ -281,7 +300,12 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1315156,
-      "offset_hint_hex": "0x141154"
+      "offset_hint_hex": "0x141154",
+      "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_kernel_plusd"
+      }
     },
     {
       "id": "quartzcore.swcontext.vtable",
@@ -293,7 +317,12 @@
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1590748792,
       "offset_hint_hex": "0x5ed0e678",
-      "note": "Not for the C yet: sw_surface_clear.h reads four fields of the surface, and here every field from +0x28 on lies 8 bytes further."
+      "note": "SWContext vtable; slot 96 holds create_surface_with_properties, slot 109 calculate_average_luma.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+        "name": "cvsc_vtable",
+        "const": true
+      }
     },
     {
       "id": "quartzcore.swcontext.create-surface",
@@ -304,7 +333,11 @@
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 1347676,
       "offset_hint_hex": "0x14905c",
-      "note": "Not for the C yet: sw_surface_clear.h reads four fields of the surface, and here every field from +0x28 on lies 8 bytes further."
+      "note": "The function the SWContext vtable slot must hold (sw_surface_clear.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+        "name": "cvsc_create_surface"
+      }
     },
     {
       "id": "quartzcore.context.calculate-average-luma",
@@ -314,7 +347,112 @@
       "kind": "symbol_offset",
       "uuid": "67ded336d4103abe88226985e6c5d9cd",
       "offset_hint": 740952,
-      "offset_hint_hex": "0xb4e58"
+      "offset_hint_hex": "0xb4e58",
+      "note": "The base Context's luma stub (returns false) that the SWContext vtable slot must hold (sw_backdrop_luma.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+        "name": "cvbl_calculate_luma"
+      }
+    },
+    {
+      "id": "quartzcore.render-update.capability-words",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::Render::Update::Update",
+      "symbol_mangled": "__ZN2CA6Render6UpdateC2EPvmdPK11CVTimeStampjjjRKNS_6BoundsEj",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 584,
+      "symbol_offset_hex": "0x248",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1098292,
+      "offset_hint_hex": "0x10c234",
+      "pattern_hex": "52a000c8 52a010ca 9a880148 aa090108",
+      "note": "The two immediates (movz w8/w10, lsl #16) the Render::Update constructor builds its capability word (+0x490) from; neither has bit 29, which gates luma tracking (sw_backdrop_luma.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+        "name": "cvbl_update_caps",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.sampler-table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "SWContext span sampler table (29 formats x 16 variants)",
+      "kind": "image_offset",
+      "offset_hint": 1590745072,
+      "offset_hint_hex": "0x5ed0d7f0",
+      "site_type": "data",
+      "note": "Sampler table draw_elements indexes by format and variant (sw_minify.h).",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_minify.h",
+        "name": "cvmin_table",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.blend-table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CVIA_TABLE (SWContext blend kernels)",
+      "kind": "image_offset",
+      "offset_hint": 1590823080,
+      "offset_hint_hex": "0x5ed208a8",
+      "site_type": "data",
+      "note": "Blend kernel table indexed by draw_elements.",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+        "name": "cvia_table",
+        "const": true
+      }
+    },
+    {
+      "id": "libxpc.copy-listener-port-4sim",
+      "library": "/usr/lib/system/libxpc.dylib",
+      "symbol": "xpc_endpoint_copy_listener_port_4sim",
+      "kind": "image_sha256_symbol_pattern",
+      "offset_hint": 158416,
+      "offset_hint_hex": "0x26ad0",
+      "pattern_hex": "b9401800 17fffe72 17ff7e8c f9400c08 f9400c29 eb09011f 1a9f17e0 d65f03c0",
+      "uuid": "451bc6232979353a835b43e57806e2ab",
+      "note": "By hand: the scan carries the default's words, and the first two differ. READ in both builds: the port at +0x18 of the endpoint, retained, or MACH_PORT_DEAD. Here the load stands before the branch, on the default behind it.",
+      "c": {
+        "file": "runtime/arm-display/display.c",
+        "name": "uis_listener_port",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.virtual-display.table",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "vtable for CA::WindowServer::VirtualDisplay",
+      "symbol_mangled": "__ZTVN2CA12WindowServer14VirtualDisplayE",
+      "kind": "symbol_offset",
+      "site_type": "data",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1590720424,
+      "offset_hint_hex": "0x5ed077a8",
+      "note": "Slot 121 holds Display::preferred_ui_scale, once (READ from the cache file; SimDisplay's table has its own function in the same slot).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/display_scale.h",
+        "name": "cvds_table"
+      }
+    },
+    {
+      "id": "quartzcore.display.preferred-ui-scale",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::WindowServer::Display::preferred_ui_scale",
+      "symbol_mangled": "__ZN2CA12WindowServer7Display18preferred_ui_scaleEv",
+      "kind": "symbol_offset",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 160340,
+      "offset_hint_hex": "0x27254",
+      "note": "Returns 0: an app on our virtual display would take 1. The default runtime needs no row: there an app asks the device for the scale.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/display_scale.h",
+        "name": "cvds_function"
+      },
+      "pattern_hex": "52800000 d65f03c0"
     }
   ],
   "audit": {

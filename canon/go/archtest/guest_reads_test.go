@@ -167,13 +167,15 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/bundle.go:checkBundleLinks",                   // host: the staged app under the private staging folder
 		"adapters/appstore/bundle.go:readInfo",                           // host: the staged or registered app's Info.plist, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/appstore/target.go:readBuildVersion",                   // host: the staged app's executable, O_NOFOLLOW|O_NONBLOCK, regular, its load commands bounded
-		"adapters/appstore/target.go:runtimeVersion",                     // host: the state's machine.json, the runtime version it was derived for
+		"adapters/appstore/target.go:readMachine",                        // host: the state's machine.json, the runtime versions it was derived for
 		"adapters/appstore/device.go:deviceFiles",                        // host: walks the staged app under the private staging folder, no link followed
 		"adapters/appstore/devicemacho.go:openStaged",                    // host: a file of the staged app, O_NOFOLLOW|O_NONBLOCK, regular (callers bound the read)
 		"adapters/appstore/extract.go:writeEntry",                        // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
 		"adapters/appstore/extract.go:extractZipEntry",                   // host: creates a file of the private staging folder, O_NOFOLLOW
 		"adapters/appstore/extract.go:extractTarEntry",                   // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
 		"adapters/appstore/extract.go:copyEarlier",                       // host: copies a file this unpack wrote into another of the private staging folder, O_NOFOLLOW
+		"adapters/appstore/holdcopy.go:holdOnce",                         // host: a launch's copy of its app, which its device has read-only, O_NOFOLLOW
+		"adapters/appstore/holdcopy.go:holdsReceipt",                     // host: the same, its receipt, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/appstore/install.go:sweepStaging",                      // host: lists the state's own staging folders
 		"adapters/appstore/remove.go:sweepRemoved",                       // host: lists the registry's own folder for what a remove left
 		"adapters/appstore/extract.go:findApp",                           // host: the private staging folder
@@ -434,7 +436,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stophost.go:refillRequests",                  // host: the names of the pool's refill requests in the core's own agent folder
 		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
 		"adapters/hostfacts/stophost.go:readJSON",                        // host: the background build's pause and build records in the agent folder
-		"adapters/hostfacts/stoptail_linux.go:learnedAll",                // host: the agent folder's services-learned.json (the launch reads it)
 		"adapters/hostfacts/stoptail_linux.go:traceAbort",                // host: a session's first-touch tracer stop file, lstat; its .abort made O_NOFOLLOW
 		"adapters/hostfacts/stoptail_linux.go:readPoolPolicy",            // host: /etc/frostline/pool/warm-pool (nsd binds the folder read-only), lstat-checked with its folder (root's or ours, not writable by others)
 		"adapters/hostfacts/stoptail_linux.go:readEpoch",                 // host: a device's pool-epoch counter in the core's own agent folder

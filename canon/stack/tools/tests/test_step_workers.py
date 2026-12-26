@@ -182,6 +182,94 @@ class StepWorkers(unittest.TestCase):
         self.assert_clean_worker("order-check")
 
 
+class RecorderStart(unittest.TestCase):
+    """`_record-capture start` when its detached recorder ends at once: the step hands on what the recorder said (12-25: a caller
+    was told "failed without saying why", with the reason in a field that `frostline run` drops)."""
+
+    def start(self, code: str) -> dict[str, Any]:
+        """the step's answer when the recorder in its place is `python -c CODE`; its refusal is raised"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "fb").mkdir()
+            args = F._parse_dispatch(
+                ["record", str(root / "take"), "--seconds", "5", "--max-mb", "1"]
+            )
+            args.background, args.stop, args.status = True, False, False
+            real = cast("Any", subprocess.Popen)
+
+            def launch(_argv: list[str], **kw: object) -> subprocess.Popen:
+                child = real([sys.executable, "-c", code], **kw)
+                self.addCleanup(child.wait, 30)
+                return child
+
+            with mock.patch.object(F.subprocess, "Popen", side_effect=launch):
+                return F.cmd_record(
+                    args,
+                    session={
+                        "id": "s1",
+                        "run": str(root / "run"),
+                        "frames": str(root / "fb"),
+                    },
+                )
+
+    def refused(self, code: str) -> F.Fail:
+        with self.assertRaises(F.Fail) as caught:
+            self.start(code)
+        return caught.exception
+
+    def test_the_recorders_own_answer_is_the_steps(self) -> None:
+        said = json.dumps(
+            {
+                "ok": False,
+                "error": "permission",
+                "message": "The recording source session changed.",
+                "next": "frostline status",
+            }
+        )
+        got = self.refused(f"print({said!r}); raise SystemExit(4)")
+        self.assertEqual(
+            (got.kind, got.message, got.extra.get("next")),
+            (
+                "permission",
+                "The recording source session changed.",
+                "frostline status",
+            ),
+        )
+
+    def test_a_plain_last_line_and_the_way_it_ended_are_said(self) -> None:
+        got = self.refused(
+            "print('a line before it', flush=True); raise SystemExit('frostline: step worker record refused: fd 5 is open')"
+        )
+        self.assertEqual(got.kind, "capture-start")
+        self.assertIn("fd 5 is open", got.message)
+        self.assertNotIn("a line before it", got.message)
+        self.assertIn("exit 1", got.message)
+
+    def test_a_class_that_is_not_on_the_list_is_not_handed_on(self) -> None:
+        said = json.dumps({"ok": False, "error": "no-such-class", "message": "Why."})
+        got = self.refused(f"print({said!r}); raise SystemExit(4)")
+        self.assertEqual((got.kind, got.message), ("capture-start", "Why."))
+
+    def test_a_recorder_that_was_killed_is_said_so(self) -> None:
+        got = self.refused("import os; os.kill(os.getpid(), 9)")
+        self.assertEqual(got.kind, "capture-start")
+        self.assertIn("signal 9", got.message)
+
+    def test_a_group_taken_from_the_account_is_said_before_a_start(self) -> None:
+        held = [*os.getgroups(), 4_000_001]
+        with mock.patch.object(G.os, "getgroups", return_value=held):
+            got = self.refused("raise SystemExit('the recorder was started')")
+        self.assertEqual(got.kind, "permission")
+        self.assertIn("4000001", got.message)
+        self.assertLess(len(got.message), 200)  # `frostline run` cuts there
+        self.assertIn("systemctl --user restart frostline-core", got.extra["next"])
+
+    def test_a_take_that_is_already_whole_has_started(self) -> None:
+        got = self.start("pass")
+        self.assertIs(got["ok"], True)
+        self.assertIsNone(got["error"])
+
+
 class WorkerCheck(unittest.TestCase):
     """the check itself, in a child at its exec (it reads the process's own fds and status)"""
 
@@ -235,6 +323,17 @@ class WorkerCheck(unittest.TestCase):
                     {**self.clean_env(), **extra}, stdin=subprocess.DEVNULL, **kw
                 )
                 self.assertIn(want, got["refused"] or "")
+
+    def test_a_group_the_account_lacks_is_refused_by_the_worker_itself(self) -> None:
+        # in this process: only root could give a child a group that its account lacks
+        with (
+            mock.patch.object(G, "_fd_ids", return_value={}),
+            mock.patch.object(
+                G.os, "getgroups", return_value=[*os.getgroups(), 4_000_001]
+            ),
+        ):
+            got = G.worker_problem("record", self.clean_env())
+        self.assertIn("holds groups [4000001] its account lacks", got or "")
 
     def test_each_worker_keeps_only_its_own_private_names(self) -> None:
         env = {**self.clean_env("cache-build"), "FROSTLINE_CORE_IO_DIR": "/x"}
