@@ -515,6 +515,46 @@
       }
     },
     {
+      "id": "quartzcore.swcontext.scanline-late-functions",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 2824,
+      "symbol_offset_hex": "0xb08",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1330768,
+      "offset_hint_hex": "0x144e50",
+      "pattern_hex": "7101611f 54008320 7101691f 54ffe821",
+      "note": "where scanline sends every texture function above 0x3b: 0x58 and 0x5a have a case behind these four words, all others go on to the no-draw case (the last word's target). w8 holds the function. The first word becomes a branch to the island that adds 0x63 (sw_opacity_pair.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_late",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-plain-amount-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 4892,
+      "symbol_offset_hex": "0x131c",
+      "uuid": "67ded336d4103abe88226985e6c5d9cd",
+      "offset_hint": 1332836,
+      "offset_hint_hex": "0x145664",
+      "pattern_hex": "d10143a8 f8500108 bd401900 52a87008 1e270101 1e2c1002 1f010800 1e390003",
+      "note": "function 8's case reads its amount from ScanState (frame -0x150) + 0x18, the first float of the graphics state's colour, where render_opacity_pair_filter puts its own (sw_opacity_pair.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_amount",
+        "const": true
+      }
+    },
+    {
       "id": "quartzcore.swcontext.sampler-table",
       "library": "QuartzCore.framework/QuartzCore",
       "symbol": "SWContext span sampler table (29 formats x 16 variants)",
