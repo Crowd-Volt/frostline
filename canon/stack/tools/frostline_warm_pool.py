@@ -765,7 +765,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             "cli_s": cli,
             "milestones_s": ms,
         },
-        "boot": dict(cb, t0="frostline up (the claim)", milestones=ms),
+        "boot": dict(
+            cb,
+            t0="the claim's own start, after the command and the service's part",
+            milestones=ms,
+        ),
         "phases": None,  # a claim has no prepare, device boot, install or launch phase of its own (specs: unknown phases are null)
         "app": s.get("app"),
         "ready_by": s.get("ready_by"),

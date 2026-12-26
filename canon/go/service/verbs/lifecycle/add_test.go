@@ -337,10 +337,14 @@ func TestAnInputTheServiceCannotTakeInIsAStageFailureAndAFailureOfTheServiceIsNo
 func TestHumanLines(t *testing.T) {
 	bid, ver := "dev.test.probe", "1.0"
 	res := map[string]any{"name": "carol/Probe", "display": "SheetProbe", "version": &ver, "bundle_id": &bid, "bytes": int64(51438),
-		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
+		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"waited_s":24.2,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
 	got := strings.Join(addLines(status.UnicodeMarks, res), "\n")
 	// the screenshot is a file on the box, so only --json names it
-	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 18 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 24 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+		t.Fatalf("lines:\n%s", got)
+	}
+	res["warm"] = json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60}`) // no word of the wait: the whole step, never the launch's own clock
+	if got = strings.Join(addLines(status.UnicodeMarks, res), "\n"); !strings.Contains(got, "First launch done in 1m 00s;") {
 		t.Fatalf("lines:\n%s", got)
 	}
 	res["warm"] = json.RawMessage(`{"ok":false,"message":"no first frame"}`)

@@ -430,6 +430,7 @@ class Claim(unittest.TestCase):
         self.assertLess(boot["first_frame"], 5.0)  # the claim's, not the standby's age
         self.assertGreaterEqual(boot["first_frame"], 0.4)
         self.assertEqual(boot["first_frame"], out["claim"]["first_frame_s"])
+        self.assertTrue(boot["t0"].startswith("the claim's own start"))
         self.assertIsNone(boot["launch_start"])  # happened at the standby's boot
         self.assertIsNone(boot["app_proc"])
         self.assertIsNone(boot["milestones"]["main-runloop"])

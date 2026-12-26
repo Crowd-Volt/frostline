@@ -4995,7 +4995,7 @@ def boot_breakdown(s, home_wall):
 
     def rel(x):
         return round(x - t0, 2) if x else None
-    b = {'t0': 'frostline up', 'dns_build_start': rel(ph.get('dns-build-start')), 'dns_build_done': rel(ph.get('dns-build-done')),
+    b = {'t0': "the launch step's own start, after the command and the service's part", 'dns_build_start': rel(ph.get('dns-build-start')), 'dns_build_done': rel(ph.get('dns-build-done')),
          'precheck_done': rel(ph.get('precheck-done')), 'launch_start': rel(ph.get('launch-start')),
          'darlingserver': rel(tl.get('darlingserver')), 'app_stderr_open': rel(tl.get('stderr-open')),
          'evaluate_js': rel(tl.get('marker:evaluateJavaScript')), 'first_ui': rel(tl.get('first-ui-frame')),
@@ -14179,7 +14179,7 @@ def cmd_prewarm(a):
                              env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
                                       **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
-            own = None
+            waited, own = round(time.time() - t, 1), None
             if up.get('error') == 'busy' and attempt == 1 and (own := _phone_of_this_kit(wait)) is None:
                 continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
             s = read_session() or {}
@@ -14195,6 +14195,7 @@ def cmd_prewarm(a):
                 down = False
             caches['lsd_store'] = lsd_wait
             rows.append(dict({'app': str(path), 'attempt': attempt, 'ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
+                              'waited_s': waited,   # until the launch had answered; first_frame_s begins later, with the launch step's own program
                               'first_frame_s': (up.get('boot') or {}).get('first_frame'), 'screenshot': shot,
                               'message': None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'),
                               # its kind: setup tells the machine's reasons, and somebody's `frostline down`, from the kit's
