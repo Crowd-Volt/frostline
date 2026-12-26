@@ -6,7 +6,6 @@
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
-#import <mach-o/nlist.h>
 #import <pthread.h>
 #import <stdatomic.h>
 #import <stdio.h>
@@ -14,6 +13,7 @@
 #import <string.h>
 #import <sys/mman.h>
 #import <unistd.h>
+#import "indirect_names.h"
 
 /*
  * lab 3 v59 (L3-0327): OpenGL ES textures above the renderer's size limit are stored at a reduced resolution instead of
@@ -186,17 +186,13 @@ static const struct rebind g_rebinds[] = {
     {"_glTexImage2D", (void *)fl_glTexImage2D}, {"_glTexSubImage2D", (void *)fl_glTexSubImage2D}, {"_glDeleteTextures", (void *)fl_glDeleteTextures},
 };
 
-static void rebind_section(intptr_t slide, const struct section_64 *sect, const struct nlist_64 *symtab, const char *strtab,
-                           const uint32_t *indirect) {
-    const uint32_t *ind = indirect + sect->reserved1;
+static void rebind_section(intptr_t slide, const struct section_64 *sect, const struct fl_names *names) {
     void **slots = (void **)((uintptr_t)slide + sect->addr);
     for (uint64_t i = 0; i < sect->size / sizeof(void *); i++) {
-        uint32_t si = ind[i];
-        if (si & (INDIRECT_SYMBOL_ABS | INDIRECT_SYMBOL_LOCAL)) continue;
-        const char *nm = strtab + symtab[si].n_un.n_strx;
-        if (strncmp(nm, "_gl", 3)) continue;
+        uint32_t room; const char *nm = fl_name_at(names, sect->reserved1 + i, &room);
+        if (!nm || room < 3 || memcmp(nm, "_gl", 3)) continue;
         for (size_t k = 0; k < sizeof g_rebinds / sizeof g_rebinds[0]; k++) {
-            if (strcmp(nm, g_rebinds[k].name) || slots[i] == g_rebinds[k].replacement) continue;
+            if (!fl_name_is(nm, room, g_rebinds[k].name) || slots[i] == g_rebinds[k].replacement) continue;
             uintptr_t page = (uintptr_t)&slots[i] & ~(uintptr_t)(getpagesize() - 1);
             mprotect((void *)page, getpagesize() * 2, PROT_READ | PROT_WRITE);
             slots[i] = g_rebinds[k].replacement;
@@ -207,20 +203,9 @@ static void rebind_section(intptr_t slide, const struct section_64 *sect, const 
 
 static void image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
-    const struct segment_command_64 *linkedit = NULL; const struct symtab_command *st = NULL; const struct dysymtab_command *dst = NULL;
+    struct fl_names names;
+    if (!fl_names_of(mh, slide, &names)) return;
     const uint8_t *p = (const uint8_t *)(mh + 1);
-    for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
-        const struct load_command *lc = (const struct load_command *)p;
-        if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)lc)->segname, SEG_LINKEDIT)) linkedit = (const struct segment_command_64 *)lc;
-        else if (lc->cmd == LC_SYMTAB) st = (const struct symtab_command *)lc;
-        else if (lc->cmd == LC_DYSYMTAB) dst = (const struct dysymtab_command *)lc;
-    }
-    if (!linkedit || !st || !dst || !dst->nindirectsyms) return;
-    uintptr_t base = (uintptr_t)slide + linkedit->vmaddr - linkedit->fileoff;
-    const struct nlist_64 *symtab = (const struct nlist_64 *)(base + st->symoff);
-    const char *strtab = (const char *)(base + st->stroff);
-    const uint32_t *indirect = (const uint32_t *)(base + dst->indirectsymoff);
-    p = (const uint8_t *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
         const struct segment_command_64 *seg = (const struct segment_command_64 *)p;
         if (seg->cmd != LC_SEGMENT_64) continue;
@@ -228,7 +213,7 @@ static void image_added(const struct mach_header *mh0, intptr_t slide) {
         const struct section_64 *s = (const struct section_64 *)(seg + 1);
         for (uint32_t j = 0; j < seg->nsects; j++) {
             uint32_t type = s[j].flags & SECTION_TYPE;
-            if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS) rebind_section(slide, &s[j], symtab, strtab, indirect);
+            if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS) rebind_section(slide, &s[j], &names);
         }
     }
 }

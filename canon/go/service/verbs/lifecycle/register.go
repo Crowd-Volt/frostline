@@ -41,7 +41,13 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if s, ok := host.(interface{ ServeWarning() string }); ok { // a host that reads where this account's serve listens
 		serveWarning = s.ServeWarning
 	}
+	var age func(pid int32) time.Duration
+	if a, ok := host.(interface{ ProcessAge(pid int32) time.Duration }); ok { // a host that knows since when a command runs
+		age = a.ProcessAge
+	}
 	return &Reads{
+		ProcessAge:   age,
+		Born:         time.Now(),
 		Price:        price,
 		Load:         sample,
 		LoadNow:      now,
@@ -212,7 +218,7 @@ func (d *Deps) Family() service.Family {
 	}
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
-		fork.FirstUp = firstUp(verbs)
+		fork.FirstUp, fork.Copies = firstUp(verbs), store
 		relaunch.Owners = fork.Owners
 		verbs = append(verbs, fork.Native())
 		if host, ok := d.Fork.(Preparing); ok && d.Pause != nil && d.Sessions != nil {

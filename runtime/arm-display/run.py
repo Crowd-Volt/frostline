@@ -13,7 +13,7 @@ import subprocess
 import time
 
 HERE=Path(__file__).resolve().parent
-LAB=Path('~/work/ios-linux-lab').expanduser()   # the running account's lab work tree (<LAB_WORK>, as hello.py resolves it)
+LAB=Path(os.path.expanduser('~/work/ios-linux-lab'))   # the running account's lab work tree (<LAB_WORK>, as hello.py resolves it)
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def load(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A pull request preview: the head commit's app states against the base commit's, state by state.
 
-  diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--pr-url URL] [--run-url URL] [--title T]
+  diff.py --base DIR --head DIR --out OUT [--ignore REGEX]... [--pr-url URL] [--run-url URL] [--repo-url URL] [--title T]
+  diff.py --base IPHONE --head IPHONE --base IPAD --head IPAD --out OUT    the same app on several devices
 
-DIR is a review bundle (bundle.json) or a state map (map.json); states.py reads either. OUT gets:
+DIR is a review bundle (bundle.json) or a state map (map.json); states.py reads either. With several pairs the first --base goes
+with the first --head, and the page shows each state on every device beside each other, at one scale. OUT gets:
 
   diff.json     the result (format frostline.preview-diff/1, README.md)
   index.html    one static page: the states added, removed and changed, before and after pictures, the tree diff, and the
@@ -236,55 +238,82 @@ def sentence(result: dict) -> str:
     return ' '.join(parts)
 
 
-# --- markdown (untrusted text shown as typed: every ASCII punctuation escaped, as canon/ci/action/md.sh does) ---------
+# --- markdown (untrusted text shown as typed, by the rule of canon/ci/action/md.sh: every ASCII punctuation escaped, and a
+# zero-width space in what GitHub reads all the same: @name, #1, GH-1, $5 … $6) ----------------------------------------
 def md(t) -> str:
     t = re.sub(r'[\r\n\t]', ' ', str(t))
     t = re.sub(r'([!-/:-?\[-`{-~])', r'\\\1', t)
-    return t.replace('@', '@&#8203;')
+    t = re.sub(r'@|\\#|gh\\-(?=\d)', r'\g<0>&#8203;', t, flags=re.I | re.A)
+    return t.replace('\\$', '&#8203;\\$&#8203;')
 
 
 def clip(t: str, n: int = 80) -> str:
     return t if len(t) <= n else t[:n - 1] + '…'
 
 
+def commits(meta: dict) -> list[tuple[str, str | None]]:
+    """(short name, address) of the base and of the head commit; no address without --repo-url or when it is not a commit's hash"""
+    repo, out = str(meta.get('repo_url') or '').rstrip('/'), []
+    for k in ('base_rev', 'head_rev'):
+        rev = str(meta.get(k) or '?')
+        known = re.fullmatch(r'https://[^\s"<>()]+', repo) and re.fullmatch(r'[0-9a-f]{7,64}', rev)
+        out.append((rev[:12], '%s/commit/%s' % (repo, rev) if known else None))
+    return out
+
+
+def commits_md(meta: dict) -> str:
+    return 'Base %s, head %s.' % tuple('[`%s`](%s)' % (md(rev), url) if url else '`%s`' % md(rev) for rev, url in commits(meta))
+
+
+ICON = {'broken': '❌', 'changed': '🔶', 'clean': '✅'}
+
+
+def what_changed(e: dict) -> str:
+    """one entry's cell of the summary's table, as markdown"""
+    what = {'unchanged': 'nothing', 'added': 'new state', 'removed': 'gone from the flow',
+            'not-reached': 'the head run did not reach it', 'not-reached-base': 'the base run did not reach it'}.get(e['class'], '')
+    if e['class'] == 'changed':
+        t = e['text']
+        bits = []
+        if t['removed']:
+            bits.append('− ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['removed'][:3]))
+        if t['added']:
+            bits.append('+ ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['added'][:3]))
+        what = '; '.join(bits) if bits else 'layout (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
+    else:
+        what = md(what)
+    if e.get('under'):
+        what = ' '.join([what + '.', *map(md, under_lines(e))])
+    return what
+
+
+def broke_md(b: dict, device: str = '') -> str:
+    return '%s**%s** at step %s: %s %s — %s' % (
+        md(device) + ': ' if device else '', 'Broke' if b['side'] == 'head' else 'Fixed (the base broke)', md(b.get('step', '?')), md(b.get('cmd') or ''),
+        md(clip(str(b.get('target') or ''), 60)), md(clip(str(b.get('error') or ''), 200)))
+
+
 def summary_md(result: dict, meta: dict) -> str:
     v = verdict(result)
-    icon = {'broken': '❌', 'changed': '🔶', 'clean': '✅'}[v]
-    lines = ['### %s Frostline preview: %s' % (icon, md(sentence(result))), '']
+    lines = ['### %s Frostline preview: %s' % (ICON[v], md(sentence(result))), '']
     c = counts(result['entries'])
     lines.append('| State | Base | Head | What changed |')
     lines.append('| --- | --- | --- | --- |')
     for e in result['entries']:
         s = e['head'] or e['base']
-        what = {'unchanged': 'nothing', 'added': 'new state', 'removed': 'gone from the flow',
-                'not-reached': 'the head run did not reach it', 'not-reached-base': 'the base run did not reach it'}.get(e['class'], '')
-        if e['class'] == 'changed':
-            t = e['text']
-            bits = []
-            if t['removed']:
-                bits.append('− ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['removed'][:3]))
-            if t['added']:
-                bits.append('+ ' + ', '.join('“%s”' % md(clip(x, 40)) for x in t['added'][:3]))
-            what = '; '.join(bits) if bits else 'layout (%d tree lines)' % sum(1 for x in e['tree_diff'] if x[:1] in '+-')
-        else:
-            what = md(what)
-        if e.get('under'):
-            what = ' '.join([what + '.', *map(md, under_lines(e))])
+        what = what_changed(e)
         lines.append('| %s | %s | %s | %s |' % (md(s.label), '`' + e['base'].key + '`' if e['base'] else '—',
                                                 '`' + e['head'].key + '`' if e['head'] else '—', what))
     for b in result['broken']:
-        lines += ['', '**%s** at step %s: %s %s — %s' % ('Broke' if b['side'] == 'head' else 'Fixed (the base broke)',
-                                                       md(b.get('step', '?')), md(b.get('cmd') or ''), md(clip(str(b.get('target') or ''), 60)),
-                                                       md(clip(str(b.get('error') or ''), 200)))]
+        lines += ['', broke_md(b)]
     for n in meta.get('notes') or []:
         lines += ['', '_%s_' % md(n)]
     aside = sum(1 for e in result['entries'] if e.get('not_counted'))
     if aside:
         lines += ['', 'In %d %s, rows differ only in what changes by itself, such as an age or a time. They are not counted; the page names them.' % (
             aside, 'state' if aside == 1 else 'states')]
-    lines += ['', '%d changed · %d added · %d removed · %d unchanged. Base `%s`, head `%s`.' % (
-        c['changed'], c['added'], c['removed'], c['unchanged'], md(str(meta.get('base_rev') or '?')[:12]),
-        md(str(meta.get('head_rev') or '?')[:12]))]
+    lines += ['', '%d changed · %d added · %d removed · %d unchanged. %s' % (
+        c['changed'], c['added'], c['removed'], c['unchanged'], commits_md(meta))]
     return '\n'.join(lines) + '\n'
 
 
@@ -328,30 +357,60 @@ def _fig(src: str | None, cap: str) -> str:
         html.escape(src), html.escape(cap), html.escape(cap))
 
 
+def _top(meta: dict, said: list[str]) -> list[str]:
+    """the head of the page: its title, the result in a line for each of `said` (HTML), the commits, the links and the notes"""
+    e = html.escape
+    body = ['<h1>%s</h1>' % e(meta.get('title') or 'Preview'), *('<p class="sub">%s</p>' % line for line in said)]
+    links = []
+    for k, label in (('pr_url', 'Pull request'), ('run_url', 'Workflow run')):
+        if isinstance(meta.get(k), str) and re.match(r'^https://[^\s"<>]+$', meta[k]):
+            links.append('<a href="%s">%s</a>' % (e(meta[k]), label))
+    revs = ['<a class="key" href="%s">%s</a>' % (e(url), e(rev)) if url else '<span class="key">%s</span>' % e(rev) for rev, url in commits(meta)]
+    body.append('<p class="sub">Base %s · head %s%s</p>' % (*revs, (' · ' + ' · '.join(links)) if links else ''))
+    for n in meta.get('notes') or []:
+        body.append('<p class="sub">%s</p>' % e(n))
+    return body
+
+
+def _broke(b: dict, assets: Path, name: str, device: str = '') -> str:
+    e = html.escape
+    img = _copy(b.get('_image'), assets, name)
+    word = 'The flow broke' if b['side'] == 'head' else 'Fixed: the base broke'
+    return '<section class="state broke"><div class="head"><h2>%s at step %s</h2></div><p>%s %s</p><p>%s</p>%s</section>' % (
+        e('%s: %s' % (device, word[0].lower() + word[1:])) if device else word, e(str(b.get('step', '?'))), e(str(b.get('cmd') or '')),
+        e(str(b.get('target') or '')), e(str(b.get('error') or '')),
+        ('<div class="pics">%s</div>' % _fig(img, 'the screen it left')) if img else '')
+
+
+def _tree(lines: list[str]) -> str:
+    out = []
+    for ln in lines:
+        k = 'p' if ln.startswith('+') else 'm' if ln.startswith('-') else ''
+        out.append('<span class="%s">%s</span>' % (k, html.escape(ln)) if k else html.escape(ln))
+    return '<pre>%s</pre>' % '\n'.join(out)
+
+
+def _write(out: Path, body: list[str], css: str) -> None:
+    (out / 'index.html').write_text((
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'unsafe-inline\'">'
+        '<title>Preview diff</title><style>%s</style></head><body><main>%s</main></body></html>\n') % (css, '\n'.join(body)))
+
+
+TAGS = {'changed': 'changed', 'added': 'added', 'removed': 'removed'}
+WORDS = {'not-reached': 'not reached by the head', 'not-reached-base': 'not reached by the base'}
+
+
 def page(result: dict, meta: dict, out: Path) -> None:
     assets = out / 'assets'
     assets.mkdir(parents=True, exist_ok=True)
     e = html.escape
     c = counts(result['entries'])
-    body = ['<h1>%s</h1>' % e(meta.get('title') or 'Preview'),
-            '<p class="sub">%s</p>' % e(sentence(result))]
-    links = []
-    for k, label in (('pr_url', 'Pull request'), ('run_url', 'Workflow run')):
-        if isinstance(meta.get(k), str) and re.match(r'^https://[^\s"<>]+$', meta[k]):
-            links.append('<a href="%s">%s</a>' % (e(meta[k]), label))
-    body.append('<p class="sub">Base <span class="key">%s</span> · head <span class="key">%s</span>%s</p>' % (
-        e(str(meta.get('base_rev') or '?')[:12]), e(str(meta.get('head_rev') or '?')[:12]), (' · ' + ' · '.join(links)) if links else ''))
-    for n in meta.get('notes') or []:
-        body.append('<p class="sub">%s</p>' % e(n))
+    body = _top(meta, [e(sentence(result))])
     body.append('<div class="chips">%s</div>' % ''.join(
         '<span class="chip %s">%d %s</span>' % (cls, c[k], k.replace('-', ' ')) for k, cls in
         (('changed', 'changed'), ('added', 'added'), ('removed', 'removed'), ('unchanged', ''), ('not-reached', '')) if c[k] or k == 'changed'))
-    for i, b in enumerate(result['broken']):
-        img = _copy(b.get('_image'), assets, 'broke-%d' % i)
-        body.append('<section class="state broke"><div class="head"><h2>%s at step %s</h2></div><p>%s %s</p><p>%s</p>%s</section>' % (
-            'The flow broke' if b['side'] == 'head' else 'Fixed: the base broke', e(str(b.get('step', '?'))), e(str(b.get('cmd') or '')),
-            e(str(b.get('target') or '')), e(str(b.get('error') or '')),
-            ('<div class="pics">%s</div>' % _fig(img, 'the screen it left')) if img else ''))
+    body += [_broke(b, assets, 'broke-%d' % i) for i, b in enumerate(result['broken'])]
     unchanged, aside = [], []
     for n, en in enumerate(result['entries']):
         s = en['head'] or en['base']
@@ -360,8 +419,7 @@ def page(result: dict, meta: dict, out: Path) -> None:
             unchanged.append(_fig(_copy(en['head'].image, assets, 'same-' + fid), s.label))
             aside += ['<p class="into">%s: %s</p>' % (e(s.label), e(line)) for line in under_lines(en)]
             continue
-        cls = {'changed': 'changed', 'added': 'added', 'removed': 'removed'}.get(en['class'], '')
-        word = {'not-reached': 'not reached by the head', 'not-reached-base': 'not reached by the base'}.get(en['class'], en['class'])
+        cls, word = TAGS.get(en['class'], ''), WORDS.get(en['class'], en['class'])
         keys = ' → '.join(x.key for x in (en['base'], en['head']) if x)
         parts = ['<section class="state" id="%s"><div class="head"><h2>%s</h2><span class="tag %s">%s</span><span class="key">%s</span></div>' % (
             e(fid), e(s.label), cls, e(word), e(keys))]
@@ -373,11 +431,7 @@ def page(result: dict, meta: dict, out: Path) -> None:
         for line in under_lines(en):
             parts.append('<p class="into">%s</p>' % e(line))
         if en['class'] == 'changed':
-            lines = []
-            for ln in en['tree_diff']:
-                k = 'p' if ln.startswith('+') else 'm' if ln.startswith('-') else ''
-                lines.append('<span class="%s">%s</span>' % (k, e(ln)) if k else e(ln))
-            parts.append('<details open><summary>Accessibility tree diff (normalised)</summary><pre>%s</pre></details>' % '\n'.join(lines))
+            parts.append('<details open><summary>Accessibility tree diff (normalised)</summary>%s</details>' % _tree(en['tree_diff']))
         if line := not_counted_line(en):
             parts.append('<p class="into">%s</p>' % e(line))
         parts.append('</section>')
@@ -389,10 +443,154 @@ def page(result: dict, meta: dict, out: Path) -> None:
     if unchanged:
         body.append('<section class="state"><div class="head"><h2>Unchanged</h2><span class="key">the same tree hash in both runs</span></div>'
                     '<div class="unch">%s</div>%s</section>' % (''.join(unchanged), ''.join(aside)))
-    doc = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-           '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'unsafe-inline\'">'
-           '<title>Preview diff</title><style>%s</style></head><body><main>%s</main></body></html>\n') % (CSS, '\n'.join(body + quiet))
-    (out / 'index.html').write_text(doc)
+    _write(out, body + quiet, CSS)
+
+
+# --- several devices ---------------------------------------------------------------------------------------------------
+CSS_DEVICES = CSS + '''
+main{max-width:1480px}h3{font-size:14px;margin:0;font-weight:600}h3 .tag{font-weight:400;margin-left:8px;background:var(--code)}
+h3 .changed{background:var(--chg-bg)}h3 .added{background:var(--add-bg)}h3 .removed{background:var(--del-bg)}
+.sub:has(+.sub){margin-bottom:4px}.devices{display:grid;gap:10px 16px;align-items:start}.devices .none{aspect-ratio:auto;min-height:220px}
+figure img{box-shadow:0 1px 10px rgba(0,0,0,.16)}
+.devices+.devices{margin-top:20px}.devices h3{grid-row:1}.devices figure{grid-row:2}.unch{gap:12px 28px}.unch .pair{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+@media (max-width:760px){.devices{grid-template-columns:repeat(2,minmax(0,1fr))!important;max-width:none!important}
+.devices h3,.devices figure{grid-row:auto;grid-column:auto!important}.devices h3{grid-column:1/-1!important}.devices h3:not(:first-child){margin-top:12px}
+.devices .one{grid-column:1/-1!important}}
+'''
+PHONE_W, SCALE_MOST, SMALL = 402.0, 0.62, 0.28   # points; pixels a point, at most, in a state's row and among the unchanged
+ROW_POINTS = 2900   # points a row holds, or the pictures get below half a pixel a point: an iPhone and an iPad, before and after, are 2444
+Run = dict   # {'name': the device, 'result': diff()'s, 'base' and 'head': what to_json says of each side}
+
+
+def device_names(sides: list[tuple[S.StateSet, S.StateSet]]) -> list[str]:
+    """what the page calls each pair's device: the name its bundle has, and a number when two have the same"""
+    names: list[str] = []
+    for i, (base, head) in enumerate(sides):
+        said = next((x for x in (head.meta.get('device'), base.meta.get('device')) if isinstance(x, str) and x.strip()), 'Device %d' % (i + 1))
+        name = clip(' '.join(said.split()), 40)
+        one, k = name, 1
+        while one in names:   # (2) and not #2, which GitHub makes a link to issue 2 in the comment
+            k += 1
+            one = '%s (%d)' % (name, k)
+        names.append(one)
+    return names
+
+
+def verdict_of(runs: list[Run]) -> str:
+    said = {verdict(r['result']) for r in runs}
+    return next(v for v in ('broken', 'changed', 'clean') if v in said)
+
+
+def said_together(names: list[str]) -> str:
+    return ', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0]
+
+
+def sentence_of(runs: list[Run]) -> str:
+    """'iPhone 17: Changes 1 screen. iPad (A16): No change in 3 states.', and one sentence for all when it is the same"""
+    said: dict[str, list[str]] = {}
+    for r in runs:
+        said.setdefault(sentence(r['result']), []).append(r['name'])
+    return ' '.join('%s: %s' % (said_together(names), line) for line, names in said.items())
+
+
+def by_state(runs: list[Run]) -> list[tuple[str, dict[str, dict]]]:
+    """(label, {device: entry}) for each state, in the order of the first device that has it"""
+    rows: dict[str, tuple[str, dict[str, dict]]] = {}
+    for r in runs:
+        for en in r['result']['entries']:
+            s = en['head'] or en['base']
+            rows.setdefault(s.name or s.key, (s.label, {}))[1][r['name']] = en
+    return list(rows.values())
+
+
+def summary_md_devices(runs: list[Run], meta: dict) -> str:
+    lines = ['### %s Frostline preview on %d devices' % (ICON[verdict_of(runs)], len(runs)), '']
+    lines += ['- **%s:** %s %s' % (md(r['name']), ICON[verdict(r['result'])], md(sentence(r['result']))) for r in runs]
+    lines += ['', '| State | %s |' % ' | '.join(md(r['name']) for r in runs), '| --- |%s' % (' --- |' * len(runs))]
+    for label, on in by_state(runs):
+        lines.append('| %s | %s |' % (md(label), ' | '.join(what_changed(on[r['name']]) if r['name'] in on else '—' for r in runs)))
+    for r in runs:
+        lines += [x for b in r['result']['broken'] for x in ('', broke_md(b, r['name']))]
+    for n in meta.get('notes') or []:
+        lines += ['', '_%s_' % md(n)]
+    if any(en.get('not_counted') for r in runs for en in r['result']['entries']):
+        lines += ['', 'Rows that differ only in what changes by itself, such as an age or a time, are not counted; the page names them.']
+    lines += ['', commits_md(meta)]
+    return '\n'.join(lines) + '\n'
+
+
+def in_rows(devices: list[tuple[str, list[str], list[float]]]) -> str:
+    """(title, pictures, each one's width in points) of each device, beside each other as far as a row goes. A picture has a column of its
+    own, below its device's name; on a narrow screen one device comes after the other. All pictures of a row have one scale."""
+    rows: list[list[tuple[str, list[str], list[float]]]] = []
+    for one in devices:
+        if not rows or sum(w for d in [*rows[-1], one] for w in d[2]) > ROW_POINTS:
+            rows.append([])
+        rows[-1].append(one)
+    out = []
+    for row in rows:
+        cols, cells = [w for d in row for w in d[2]], []
+        at = 1
+        for title, figs, widths in row:
+            cells.append('<h3 style="grid-column:%d/span %d">%s</h3>' % (at, len(widths), title))
+            for i, fig in enumerate(figs):
+                cells.append(fig.replace('<figure>', '<figure%s style="grid-column:%d;max-width:%dpx">' % (
+                    ' class="one"' if len(figs) == 1 else '', at + i, round(widths[i] * SCALE_MOST)), 1))
+            at += len(widths)
+        out.append('<div class="devices" style="grid-template-columns:%s;max-width:%dpx">%s</div>' % (
+            ' '.join('minmax(0,%gfr)' % w for w in cols), round(sum(cols) * SCALE_MOST + 16 * (len(cols) - 1)), ''.join(cells)))
+    return ''.join(out)
+
+
+def page_devices(runs: list[Run], meta: dict, out: Path) -> None:
+    """Each state once, on every device beside each other: an iPad is as much larger as it is."""
+    assets = out / 'assets'
+    assets.mkdir(parents=True, exist_ok=True)
+    e = html.escape
+    body = _top(meta, ['<b>%s</b> %s' % (e(r['name']), e(sentence(r['result']))) for r in runs])
+    for d, r in enumerate(runs):
+        body += [_broke(b, assets, 'broke-%d-%d' % (d, i), r['name']) for i, b in enumerate(r['result']['broken'])]
+    same, quiet = [], []
+    for n, (label, on) in enumerate(by_state(runs)):
+        devices, below, trees = [], {}, []
+        for d, r in enumerate(runs):
+            en = on.get(r['name'])
+            shown = [] if en is None else [(en['head'], '')] if en['class'] == 'unchanged' else [(en['base'], 'before (base)'), (en['head'], 'after (head)')]
+            wide = max((s.width or PHONE_W for s, _ in shown if s), default=PHONE_W)
+            word = 'no such state' if en is None else WORDS.get(en['class'], en['class'])
+            figs = [_fig(_copy(s.image, assets, '%s-%d-%d' % (cap.split(' ')[0] or 'same', n, d)) if s else None, cap or 'before and after') for s, cap in shown]
+            devices.append(('%s<span class="tag %s">%s</span>' % (e(r['name']), TAGS.get(en['class'], '') if en else '', e(word)), figs, [wide] * max(1, len(figs))))
+            if en is None:
+                continue
+            lines = ([] if en['class'] == 'unchanged' or not (en['head'] or en['base']).into else [
+                'Reached by: %s' % ' → '.join((en['head'] or en['base']).into)]) + under_lines(en) + [x for x in [not_counted_line(en)] if x]
+            text = en.get('text') or {}
+            if words := [*('− “%s”' % clip(t) for t in text.get('removed', [])[:6]), *('+ “%s”' % clip(t) for t in text.get('added', [])[:6])]:
+                lines.insert(0, ' '.join(words))
+            for line in lines:   # what is said of two devices in the same words is said once
+                below.setdefault(line, []).append(r['name'])
+            if en['class'] == 'changed':
+                trees.append('<details><summary>%s: accessibility tree diff (normalised)</summary>%s</details>' % (e(r['name']), _tree(en['tree_diff'])))
+        below = ['<p class="into">%s: %s</p>' % (e(said_together(names)), e(line)) for line, names in below.items()] + trees
+        if len(on) == len(runs) and all(en['class'] == 'unchanged' for en in on.values()):
+            small = [figs[0].replace('<figure>', '<figure style="width:%dpx">' % round(widths[0] * SMALL)).replace('>before and after<', '>%s<' % e(r['name']))
+                     for (_, figs, widths), r in zip(devices, runs, strict=True)]
+            same.append('<div><h3>%s</h3><div class="pair">%s</div></div>' % (e(label), ''.join(small)))
+            quiet += [line.replace('<p class="into">', '<p class="into">%s, ' % e(label)) for line in below]
+            continue
+        body.append('<section class="state"><div class="head"><h2>%s</h2></div>%s%s</section>' % (e(label), in_rows(devices), ''.join(below)))
+    if same:
+        body.append('<section class="state"><div class="head"><h2>Unchanged on every device</h2></div><div class="unch">%s</div>%s</section>' % (''.join(same), ''.join(quiet)))
+    _write(out, body, CSS_DEVICES)
+
+
+def to_json_devices(runs: list[Run], meta: dict) -> dict:
+    """the same fields as for one device, each state and each break with its device, and `devices`: one result each"""
+    each = [(r['name'], to_json(r['result'], {**meta, 'base': r['base'], 'head': r['head']})) for r in runs]
+    total = {k: sum(j['summary'][k] for _, j in each) for k in each[0][1]['summary']}
+    return {**each[0][1], 'verdict': verdict_of(runs), 'sentence': sentence_of(runs), 'summary': total,
+            'devices': [{'name': n, **{k: j[k] for k in ('verdict', 'sentence', 'summary', 'base', 'head')}} for n, j in each],
+            'broken': [{'device': n, **b} for n, j in each for b in j['broken']], 'states': [{'device': n, **s} for n, j in each for s in j['states']]}
 
 
 def to_json(result: dict, meta: dict) -> dict:
@@ -413,39 +611,54 @@ def to_json(result: dict, meta: dict) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--base', type=Path, required=True, help='the base commit: a review bundle or a state map folder')
-    ap.add_argument('--head', type=Path, required=True, help='the head commit: a review bundle or a state map folder')
+    ap.add_argument('--base', type=Path, action='append', required=True, help='the base commit: a review bundle or a state map folder; once per device')
+    ap.add_argument('--head', type=Path, action='append', required=True, help='the head commit, for each --base in the same order')
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--ignore', action='append', default=[], help='a regular expression for text the app changes by itself')
     ap.add_argument('--note', action='append', default=[], help='a line the page and the summary show, such as a retried run')
     ap.add_argument('--title', default='')
     ap.add_argument('--pr-url', default='')
     ap.add_argument('--run-url', default='')
+    ap.add_argument('--repo-url', default='', help="the repository's page: the two commits are links to it")
     a = ap.parse_args(argv)
     try:
         ignore = [re.compile(p) for p in a.ignore]
     except re.error as err:
         print('diff.py: --ignore is not a regular expression: %s' % err, file=sys.stderr)
         return 2
+    if len(a.base) != len(a.head):
+        print('diff.py: %d --base and %d --head: each device needs one of both' % (len(a.base), len(a.head)), file=sys.stderr)
+        return 2
     try:
-        base, head = S.load(a.base, ignore), S.load(a.head, ignore)
+        sides = [(S.load(b, ignore), S.load(h, ignore)) for b, h in zip(a.base, a.head, strict=True)]
     except (OSError, ValueError) as err:
         print('diff.py: %s' % err, file=sys.stderr)
         return 2
-    result = diff(base, head)
-    for b in result['broken']:
-        b['_image'] = (head.broken if b['side'] == 'head' else base.broken or {}).get('image_path')
+    runs: list[Run] = []
+    for name, (base, head) in zip(device_names(sides), sides, strict=True):
+        result = diff(base, head)
+        for b in result['broken']:
+            b['_image'] = (head.broken if b['side'] == 'head' else base.broken or {}).get('image_path')
+        runs.append({'name': name, 'result': result, 'base': {'source': base.source, **base.meta, 'states': len(base.states)},
+                     'head': {'source': head.source, **head.meta, 'states': len(head.states)}})
+    base, head = sides[0]
+    bars = sorted({s.bar for side in sides for states in side for s in states.states}) or [S.STATUS_BAR_PT]
     meta = {'notes': a.note, 'title': a.title or 'Preview: %s' % (head.meta.get('app') or head.meta.get('title') or 'app'),
-            'base_rev': base.meta.get('revision'), 'head_rev': head.meta.get('revision'), 'pr_url': a.pr_url, 'run_url': a.run_url,
-            'base': {'source': base.source, **base.meta, 'states': len(base.states)},
-            'head': {'source': head.source, **head.meta, 'states': len(head.states)},
-            'normalise': {'status_bar_pt': S.STATUS_BAR_PT, 'grid_pt': S.GRID_PT, 'tokens': sorted({t for t, _ in S.NOISE}),
+            'base_rev': base.meta.get('revision'), 'head_rev': head.meta.get('revision'), 'pr_url': a.pr_url, 'run_url': a.run_url, 'repo_url': a.repo_url,
+            'base': runs[0]['base'], 'head': runs[0]['head'],
+            'normalise': {'status_bar_pt': bars if len(bars) > 1 else bars[0], 'grid_pt': S.GRID_PT, 'tokens': sorted({t for t, _ in S.NOISE}),
                           'ignore': a.ignore}}
     a.out.mkdir(parents=True, exist_ok=True)
-    page(result, meta, a.out)
-    (a.out / 'diff.json').write_text(json.dumps(to_json(result, meta), indent=1, ensure_ascii=False) + '\n')
-    (a.out / 'summary.md').write_text(summary_md(result, meta))
-    print(json.dumps({'verdict': verdict(result), 'sentence': sentence(result), 'summary': counts(result['entries'])}))
+    if len(runs) > 1:
+        page_devices(runs, meta, a.out)
+        said, summary = to_json_devices(runs, meta), summary_md_devices(runs, meta)
+    else:
+        result = runs[0]['result']
+        page(result, meta, a.out)
+        said, summary = to_json(result, meta), summary_md(result, meta)
+    (a.out / 'diff.json').write_text(json.dumps(said, indent=1, ensure_ascii=False) + '\n')
+    (a.out / 'summary.md').write_text(summary)
+    print(json.dumps({k: said[k] for k in ('verdict', 'sentence', 'summary')}))
     return 0
 
 

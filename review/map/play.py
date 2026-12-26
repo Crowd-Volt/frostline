@@ -32,9 +32,9 @@ GRID = states.GRID_PT
 SAME_PT = 6                # two rows are one when their centres are this close (the kit's same_row)
 
 
-def key_of(rows: list, ignore: list = ()) -> str:
+def key_of(tree: dict, ignore: list = ()) -> str:
     """the screen key: states.py's, the one a review bundle's checkpoint gets (diff.py --ignore takes the same patterns)"""
-    return states.tree_hash(states.norm_rows(rows, ignore))
+    return states.tree_hash(states.norm_rows(tree['rows'], ignore, states.status_bar(tree)))
 
 
 def patterns(m: dict) -> list:
@@ -57,14 +57,14 @@ def target_key(t: dict | None) -> str:
     return json.dumps(t or {}, sort_keys=True)
 
 
-def body_rows(rows: list) -> list[dict]:
-    """the rows a place is made of: under the status bar, not the system keyboard's keys"""
-    out = []
-    for r in rows or []:
+def body_rows(tree: dict) -> list[dict]:
+    """the rows a place is made of: under the status bar that a screen of this size has, not the system keyboard's keys"""
+    out, bar = [], states.status_bar(tree)
+    for r in tree.get('rows') or []:
         c = r.get('c') if isinstance(r, dict) else None
         if not (isinstance(c, list) and len(c) == 2 and isinstance(c[1], (int, float))):
             continue
-        if c[1] < states.STATUS_BAR_PT or r.get('keyboard'):
+        if c[1] < bar or r.get('keyboard'):
             continue
         out.append(r)
     return out
@@ -131,7 +131,7 @@ class MapPlay:
         self.content: dict[str, list[dict]] = {}
         for k, n in self.nodes.items():
             t = trees.get(k) or {}
-            self.rest[k] = body_rows(t.get('rows') or [])
+            self.rest[k] = body_rows(t)
             self.content[k] = [r for r in (n.get('scroll') or {}).get('content') or []]
 
     @classmethod
@@ -145,13 +145,13 @@ class MapPlay:
         return cls(m, trees)
 
     # where a screen is
-    def locate(self, rows: list) -> Place | None:
+    def locate(self, tree: dict) -> Place | None:
         """the node a screen shows, and how far its list is scrolled: the node whose key it has (at rest), else the scrollable
         node whose content holds the screen's rows at one offset"""
-        k = key_of(rows, self.ignore)
+        k = key_of(tree, self.ignore)
         if k in self.nodes:
             return Place(k, 0.0)
-        body = body_rows(rows)
+        body = body_rows(tree)
         if not body:
             return None
         best = None
@@ -200,11 +200,12 @@ class MapPlay:
         if not place.offset:
             return self.rest.get(place.node, [])
         sc = self.nodes[place.node].get('scroll') or {}
-        h = (self.trees.get(place.node) or {}).get('h') or 874
+        tree = self.trees.get(place.node) or {}
+        bar, h = states.status_bar(tree), tree.get('h') or 874
         out = [r for r in self.rest.get(place.node, []) if r.get('fixed')] + list(sc.get('fixed') or [])
         for r in self.content.get(place.node, []):
             y = r['c'][1] - place.offset
-            if states.STATUS_BAR_PT <= y <= h:
+            if bar <= y <= h:
                 out.append({**r, 'c': [r['c'][0], y]})
         return out
 
@@ -245,11 +246,11 @@ class MapPlay:
             return Answer('miss', why='unmapped-back')
         return Answer('edge', to=Place(e['to'], 0.0), edge=e)
 
-    def same(self, want: Place | None, rows: list) -> bool:
+    def same(self, want: Place | None, tree: dict) -> bool:
         """the screen is where the map said: the node, and the offset within a grid step or two"""
         if want is None:
             return False
-        got = self.locate(rows)
+        got = self.locate(tree)
         if got is None or got.node != want.node:
             return False
         return abs(got.offset - want.offset) <= 2 * GRID + SAME_PT
