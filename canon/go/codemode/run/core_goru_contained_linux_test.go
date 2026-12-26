@@ -27,8 +27,8 @@ import (
 )
 
 // test_goru_containment: native limits and the real contained worker. The worker cases need FROSTLINE_TEST_GORU (a built
-// frostline-goru beside its .sha256 pin), the escape suite FROSTLINE_TEST_GORU_PROBE (the goru-worker test binary); pr_check
-// sets both (ci/test_tools.py). The launcher canary needs a C compiler and a delegated systemd user scope.
+// frostline-goru beside its .sha256 pin), the escape suite FROSTLINE_TEST_GORU_PROBE (the goru-worker test binary); the jail
+// lane of tools/check.py builds and sets both. The launcher canary needs a C compiler and a delegated systemd user scope.
 
 // hdWorker is FROSTLINE_TEST_GORU's worker, or a skip.
 func hdWorker(t *testing.T) string {

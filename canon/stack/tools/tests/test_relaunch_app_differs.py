@@ -52,7 +52,7 @@ def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
         "Path": Path,
         "Fail": Fail,
         "contextlib": __import__("contextlib"),
-        "H": SimpleNamespace(read_app_plist=read_app_plist),
+        "H": SimpleNamespace(read_app_plist=read_app_plist, FILED_BUILD=""),
         "_device_host": lambda s: True,
         "_resolve_caller_app": lambda a, name: name,
         "unreadable_why": lambda path: None,
@@ -105,6 +105,17 @@ class RelaunchAppDiffers(unittest.TestCase):
             caught.exception.extra.get("next"), f"frostline down; frostline up {other}"
         )
         self.assertEqual(self.calls, [])  # nothing staged, nothing shown to the device
+
+    def test_a_build_filed_over_the_callers_is_not_taken_for_the_callers_app(
+        self,
+    ) -> None:
+        """two folders of one name (every Flutter app is a Runner.app): the core files again on `filed_now`, never on app-differs"""
+        self.ns["H"].FILED_BUILD = "1-1"  # what the core filed for this relaunch
+        with self.assertRaises(Fail) as caught:
+            self.relaunch(self.build("Second", "com.example.second"))
+        self.assertEqual(caught.exception.kind, "busy")
+        self.assertEqual(caught.exception.extra.get("filed_now"), "com.example.second")
+        self.assertEqual(self.calls, [])
 
     def test_the_next_step_quotes_a_path_with_a_space_and_a_semicolon(self) -> None:
         other = self.build("Second; touch pwned", "com.example.second")

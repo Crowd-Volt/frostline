@@ -114,9 +114,7 @@ def extras(host: Host) -> Result:
             k: rb.get(k)
             for k in ("runtime_build", "receipt_sha256", "complete", "entries")
         }
-        out["runtime_base_in_use"] = bool(rb) and "nortbase" not in (
-            s.get("variant") or ""
-        ).split("+")
+        out["runtime_base_in_use"] = bool(rb)
     except (OSError, ValueError):
         pass
     if s.get("app"):

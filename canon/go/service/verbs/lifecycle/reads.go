@@ -21,6 +21,10 @@ import (
 // Reads are the host facts the read verbs of the family (apps, devices, ps) answer from. The core wires them (adapters/
 // hostfacts and the state store); tests replace them.
 type Reads struct { //nolint:govet // fields grouped by what they read, not by pointer alignment
+	// ProcessAge is how long a process has run, 0 when nobody knows (nil: a host that does not say).
+	ProcessAge func(pid int32) time.Duration
+	// Born is when this service began (zero: nobody says).
+	Born     time.Time
 	BgFrozen func() *lifecycle.BgPause
 	Procs    func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
 	Profiles func() ([]status.Profile, error)
@@ -82,6 +86,27 @@ const (
 	bgDevice = "bgcache"
 	lsDevice = "bgls"
 )
+
+const (
+	// longestWait is how long a command may have run before it asked: one that is older did something else first.
+	longestWait = time.Hour
+	// startsWithin is how long this service may need until it answers: a command that began later had the answer at once.
+	startsWithin = 30 * time.Second
+)
+
+// typed is when the person began to wait for what c asks, which this service has had since started: when they typed the command. A
+// service that was not running yet (the machine was just switched on) got the call seconds later. A caller that serves others, and a host
+// that does not say, begin with the call. So does a command that began when this service was there: its age may be another's, since the
+// last command of `bash -c "build && frostline up"` runs in the shell's own process.
+func (r *Reads) typed(c *service.Request, started time.Time) time.Time {
+	if r.ProcessAge == nil || c.Origin.Restricted() {
+		return started
+	}
+	if typed := r.now().Add(-r.ProcessAge(c.Principal.PID)); typed.Before(started) && started.Sub(typed) < longestWait && typed.Before(r.Born.Add(startsWithin)) {
+		return typed
+	}
+	return started
+}
 
 func (r *Reads) now() time.Time {
 	if r.Now != nil {
@@ -211,6 +236,11 @@ func (r *Reads) DeviceUp(ctx context.Context) (bool, error) {
 		claimed, _ := fnum(standby, "claimed_at")
 		return len(standby) == 0 || claimed != 0
 	})
+}
+
+// Starting is whether a device other than the background one is before its first picture, a warm pool's standby included.
+func (r *Reads) Starting(ctx context.Context) (bool, error) {
+	return r.anyLive(ctx, func(s *stored) bool { return starting(str(s.doc, "state")) })
 }
 
 func (r *Reads) anyLive(ctx context.Context, counts func(*stored) bool) (bool, error) {

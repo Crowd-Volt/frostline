@@ -51,10 +51,19 @@ func TestAdmitWaitsForCPUPastTheKnee(t *testing.T) {
 // box raises it, so it may only delay a start. Own demand over the knee stays cpu whatever the pressure.
 func TestBoxPressureAloneIsPressureNotCPU(t *testing.T) {
 	s := box(1, 0.8)
-	s.Host.CPUSome = KneePSISome
+	s.Host.CPUSome, s.Host.WindowS, s.Host.Busy = KneePSISome, 1, 0.97
 	d := Admit(&s, want(0.8))
-	if d.Admit || d.Reason != ReasonPressure || !strings.Contains(d.Why, "psi cpu some") {
-		t.Fatalf("PSI at the knee, own demand low: want pressure naming psi, got %+v", d)
+	if d.Admit || d.Reason != ReasonPressure || !strings.Contains(d.Why, "psi cpu some avg10 83.00 (knee 83.00)") || !strings.Contains(d.Why, "97% of it in use") {
+		t.Fatalf("PSI at the knee, own demand low: want pressure naming psi and the busy share, got %+v", d)
+	}
+	s.Host.Busy, s.Host.DevicesCPUSome = 0.4, 1.5 // a CPU limit on something else: the CPUs are there
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("PSI at the knee beside idle CPUs: want admit, got %+v", d)
+	}
+	s.Host.CPUSome, s.Host.DevicesCPUSome = 95, 91 // a CPU limit on the devices: one more waits like the others
+	if d := Admit(&s, want(0.8)); d.Reason != ReasonPressure || !strings.Contains(d.Why, "your devices wait for CPU, though only 40% of the box's is in use") ||
+		!strings.Contains(d.Why, "91.00") {
+		t.Fatalf("the devices' own PSI over the knee: want pressure that says so, got %+v", d)
 	}
 	s = box(13, 0.8) // 13 x 0.8 + 0.8 asked = 11.2 cores, over the knee of 10.96
 	s.Host.CPUSome = KneePSISome
@@ -116,10 +125,55 @@ func TestAdmitPacesStarts(t *testing.T) {
 }
 
 func TestStartPace(t *testing.T) {
-	for vcpus, want := range map[int]int{1: 2, 4: 2, 7: 2, 8: 4, 12: 4, 16: 4, 19: 4, 20: 5, 64: 16} {
-		if got := StartPace(vcpus); got != want {
-			t.Errorf("StartPace(%d) = %d, want %d", vcpus, got, want)
+	for cpus, want := range map[float64]int{0.5: 2, 1: 2, 1.5: 2, 4: 2, 7.9: 2, 8: 4, 12: 4, 16: 4, 19: 4, 20: 5, 64: 16} {
+		if got := StartPace(cpus); got != want {
+			t.Errorf("StartPace(%v) = %d, want %d", cpus, got, want)
 		}
+	}
+}
+
+// A box of 8 CPUs whose devices may use fewer: the knee and the pace follow the fewer, the refusal says why, and a limit below what
+// one device asks still lets the first one start.
+func TestAdmitCountsTheCPUsTheDevicesMayUse(t *testing.T) {
+	const why = "a CPU limit: this container may use 2 of 8 CPUs"
+	limited := func(n int, cpus float64) Sample {
+		s := box(n, 0.8)
+		s.Host.CPUs, s.Host.CPUsWhy = cpus, why
+		return s
+	}
+	s := limited(2, 2) // the knee is 2.74 cores: two devices of 0.8 fit, three do not (2.4 fits, 3.2 does not)
+	if r := Assess(&s); r.KneeCores != 2.74 {
+		t.Fatalf("knee of 2 CPUs: %v", r.KneeCores)
+	}
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("a third device of 0.8 on 2 CPUs: want admit, got %+v", d)
+	}
+	s = limited(3, 2)
+	if d := Admit(&s, want(0.8)); d.Admit || d.Reason != ReasonCPU || !strings.Contains(d.Why, why) {
+		t.Fatalf("a fourth device of 0.8 on 2 CPUs: want cpu with the limit named, got %+v", d)
+	}
+	s = box(3, 0.8)
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("the same on all 8 CPUs: want admit, got %+v", d)
+	}
+	s = limited(0, 1.5)
+	w := want(0.8)
+	w.Starting = 2
+	if d := Admit(&s, w); d.Admit || d.Reason != ReasonStarting || !strings.Contains(d.Why, "2 at once on 1.5 CPUs; "+why+")") {
+		t.Fatalf("a third start on 1.5 CPUs: want starting with the limit named, got %+v", d)
+	}
+	s = limited(1, 2)
+	s.Host.CPUSome, s.Host.DevicesCPUSome, s.Host.WindowS, s.Host.Busy = 95, 95, 1, 1
+	if d := Admit(&s, want(0.1)); d.Admit || d.Reason != ReasonPressure || !strings.Contains(d.Why, why+": ") {
+		t.Fatalf("under pressure on 2 CPUs: want pressure with the limit named, got %+v", d)
+	}
+	s = limited(0, 0.5)
+	if d := Admit(&s, want(0.8)); !d.Admit {
+		t.Fatalf("the first device on half a CPU: want admit, got %+v", d)
+	}
+	s = limited(1, 0.5)
+	if d := Admit(&s, want(0.8)); d.Admit || d.Reason != ReasonCPU {
+		t.Fatalf("a second device on half a CPU: want cpu, got %+v", d)
 	}
 }
 

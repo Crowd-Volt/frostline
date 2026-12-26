@@ -21,7 +21,7 @@ Origin: written for this tree.
  1 file changed, 5 insertions(+)
 
 diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
-index f160b3e..a4bc934 100644
+index 33bb94f..9f3dfda 100644
 --- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 +++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 @@ -970,9 +970,14 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
@@ -36,6 +36,6 @@ index f160b3e..a4bc934 100644
 +     * later pipe of that user 8 KB: a phone's 130 to 190 workloops took up to 3000 of them for one byte each. A pipe that
 +     * keeps its size works the same, so the answer is not looked at. */
 +    __linux_syscall(__NR_fcntl,fds[1],LINUX_F_SETPIPE_SZ,4096,0,0,0);
-     guard_table_add(fds[0],guard_flag_prevent_close,NULL);
-     guard_table_add(fds[1],guard_flag_prevent_close,NULL);
+     guard_table_add(fds[0],guard_flag_prevent_close|guard_flag_close_on_fork,NULL);   /* D390: a fork child has no use for it */
+     guard_table_add(fds[1],guard_flag_prevent_close|guard_flag_close_on_fork,NULL);
      struct kevent64_s in={.ident=(uint64_t)fds[0],.filter=EVFILT_READ,.flags=EV_ADD|EV_ENABLE},out;struct timespec zero={0,0};

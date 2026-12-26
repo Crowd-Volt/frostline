@@ -149,9 +149,6 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FIXED = ("cache/runtimes", "derived")
 STORE_FILES = ("machine.json",)
 STORE_KEYED = ("protected/views", "protected/dyld")
-HIDE_DEVICE_DIRS = (
-    ("/run", ("frostline-nsd",)),
-)  # a device tree must not reach this service (the supervisor's namespace keeps it)
 MAX_WORKERS_PER_UID, MAX_WORKERS = 96, 2048
 SIGNALS = {
     signal.SIGTERM,
@@ -1001,6 +998,19 @@ def attach_clone(src: str, tfd: int, beneath: bool = False) -> None:
         os.close(tree)
 
 
+def own_folders(state: str, rel: str) -> None:
+    """STATE/REL and each folder on the way, made 0700 where missing. (os.makedirs gives its mode to the last one only: protected/views
+    became 0755, which the launcher refuses, so no device of the account started.)"""
+    at = state
+    for part in rel.split("/"):
+        at = os.path.join(at, part)
+        try:
+            os.mkdir(at, 0o700)
+        except FileExistsError:
+            if not os.path.isdir(at):
+                raise
+
+
 def prepare_as_account(
     uid: int, gid: int, name: str, state_arg: str, parts: list[tuple[str, str]]
 ) -> str:
@@ -1033,7 +1043,7 @@ def prepare_as_account(
                         raise Refused(f"{dst} is in the way of the store file")
                     open(dst, "a").close()
                 else:
-                    os.makedirs(dst, mode=0o700, exist_ok=True)
+                    own_folders(state, rel)
             os.write(w, b"R" + state.encode())
             status = 0
         except BaseException as e:  # noqa: BLE001
@@ -2255,7 +2265,7 @@ def tree_argv(worker: list[str]) -> list[str]:
 
 
 def tree_environment(raw: object) -> dict[str, str]:
-    """The environment the caller asks for its worker (over the service's default `PATH` and `LANG`; its own `FROSTLINE_NSGUARD*`
+    """The environment the caller asks for its worker (over the service's defaults, tree_env; its own `FROSTLINE_NSGUARD*`
     markers always win): names only, no loader variable and nothing that names a sudo caller, a bounded number and size."""
     if raw is None:
         return {}
@@ -2276,6 +2286,22 @@ def tree_environment(raw: object) -> dict[str, str]:
     if size > MAX_TREE_ENV_BYTES:
         raise Refused("tree_env is too large")
     return dict(raw)
+
+
+def tree_env(
+    name: str, home: str, asked: dict[str, str], extra: dict[str, str]
+) -> dict[str, str]:
+    """The worker's environment. It names the account: a tree cannot ask who it is where the answer comes over a socket in /run
+    (systemd-homed, LDAP, Active Directory)."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C",
+        "HOME": home,
+        "USER": name,
+        "LOGNAME": name,
+        **asked,
+        **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
+    }
 
 
 def mask(path: str, flags: int = MS_RDONLY) -> None:
@@ -2316,43 +2342,134 @@ def hide_state_and_home(home: str, real_state: str, tree: bool = False) -> None:
         set_ro_recursive(home)
 
 
-# The device keeps no supplementary group (setgroups([]) before the switch), so these cover what an unconfined root-run daemon of
-# the host could still offer to ANY process of the account: sockets the group database does not decide.
-GROUP_SOCKETS = (("/run", ("docker.sock",)),)
-GROUP_DIRS = (
-    ("/dev", ("input",)),
-    ("/run", ("containerd",)),
-    ("/run", ("libvirt",)),
-    ("/run", ("podman",)),
+# What a device tree sees of the machine's /run and /dev: the entries below and nothing else (show_only). A daemon's socket is for every
+# process of the machine that may open it, and a device is one: a list of what is hidden missed each one nobody had thought of, and
+# each one made after the device started. An entry is here only with the reason a device needs it.
+RESOLVER = "/etc/resolv.conf"  # the device's DNS daemon and its network state read the machine's DNS servers; often a link into /run
+TREE_DEV_NODES = {
+    "null": "every program",
+    "zero": "the runner links these four into the device's own /dev (run.py prefix_dev): an app opens them by name",
+    "random": "as zero",
+    "urandom": "as zero",
+}
+TREE_DEV_LINKS = {
+    "fd": "/proc/self/fd",  # a process's own descriptors by name (bash <(...), ffmpeg's input in a take)
+    "stdin": "/proc/self/fd/0",
+    "stdout": "/proc/self/fd/1",
+    "stderr": "/proc/self/fd/2",
+    "ptmx": "pts/ptmx",  # the tree's own terminals
+}
+TREE_DEV_DIRS = ("mqueue", "pts", "shm")  # empty: the tree mounts its own on them
+Shown = tuple[
+    str, str, str
+]  # (kind, name in the place, source): file | node | link (source: its target) | dir (empty)
+
+
+def run_entries(path: str, run: str = "/run") -> list[Shown]:
+    """What `path`, a file of /etc, needs of `run`: each link on its way there and the file at its end; nothing when it does not lead
+    there. A way that ends nowhere is said in the service's journal: the device starts without DNS servers."""
+    out: list[Shown] = []
+    here = path
+    for _ in range(8):
+        here = os.path.join(
+            os.path.realpath(os.path.dirname(here)), os.path.basename(here)
+        )
+        below = os.path.relpath(here, run) if here.startswith(run + "/") else None
+        if os.path.islink(here):
+            target = os.readlink(here)
+            if below:
+                out.append(("link", below, target))
+            here = os.path.join(os.path.dirname(here), target)
+        elif not os.path.isfile(here):
+            break
+        elif below:
+            return [*out, ("file", below, here)]
+        else:
+            return out
+    print(
+        f"frostline-nsd: {path} leads to {here}, which is no file: this device has no DNS servers",
+        file=sys.stderr,
+        flush=True,
+    )
+    return []
+
+
+def show_only(place: str, entries: list[Shown]) -> None:
+    """Cover the folder `place` with an empty read-only one that holds `entries` and nothing else. A name made in the folder below after
+    this, or a mount made there, is under the cover and never seen. Each source is opened before the cover is there and must be what
+    its kind says, no link followed: a socket is never put back."""
+    kinds = {"file": stat.S_ISREG, "node": stat.S_ISCHR}
+    held: dict[str, int] = {}
+    try:
+        for kind, name, source in entries:
+            if kind in kinds:
+                fd = os.open(source, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                held[name] = fd
+                if not kinds[kind](os.fstat(fd).st_mode):
+                    raise Refused(f"{source} is not a {kind}: no device sees it")
+        mount(
+            "frostline-shown",
+            place,
+            "tmpfs",
+            MS_NOSUID | MS_NODEV | MS_NOEXEC,
+            "size=64k,nr_inodes=64,mode=0755",
+        )
+        for kind, name, source in entries:
+            target = os.path.join(place, name)
+            os.makedirs(
+                target if kind == "dir" else os.path.dirname(target), exist_ok=True
+            )
+            if kind == "link":
+                os.symlink(source, target)
+            elif kind in kinds:
+                os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644))
+                mount(f"/proc/self/fd/{held[name]}", target, None, MS_BIND)
+        set_ro_recursive(place)
+    finally:
+        for fd in held.values():
+            os.close(fd)
+
+
+def show_tree_places(uid: int) -> list[str]:
+    """/run and /dev of a device tree -> the covered places. The empty /run/user/UID is how a kit tool in the tree tells that it is in one
+    (frostline_nsguard.inside)."""
+    show_only("/run", [("dir", f"user/{uid}", ""), *run_entries(RESOLVER)])
+    show_only(
+        "/dev",
+        [
+            *(("node", name, f"/dev/{name}") for name in TREE_DEV_NODES),
+            *(("link", name, target) for name, target in TREE_DEV_LINKS.items()),
+            *(("dir", d, "") for d in TREE_DEV_DIRS if os.path.isdir(f"/dev/{d}")),
+        ],
+    )
+    return ["/run", "/dev"]
+
+
+# Outside /run and /dev a daemon's folder is still hidden by its name: /var holds too much that a device needs to be shown by a list.
+HIDDEN_DIRS = (
     ("/var/snap/lxd/common", ("lxd",)),
     ("/var/lib", ("lxd",)),
     ("/var/lib", ("incus",)),
-) + HIDE_DEVICE_DIRS
-INACCESSIBLE_SOCK = "/run/systemd/inaccessible/sock"
+)
 
 
-def hide_group_access(ng: ModuleType) -> list[str]:
+def hide_dirs(ng: ModuleType) -> list[str]:
     covered = []
-    for kind, targets in (("sock", GROUP_SOCKETS), ("dir", GROUP_DIRS)):
-        for base, parts in targets:
-            fd = ng.open_target(base, parts, None, kind == "dir")
-            if fd is None:
-                continue
-            try:
-                target = f"/proc/self/fd/{fd}"
-                if kind == "dir":
-                    mount(
-                        "frostline-nsguard",
-                        target,
-                        "tmpfs",
-                        MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
-                        "size=4k,nr_inodes=2,mode=0555",
-                    )
-                else:
-                    mount(INACCESSIBLE_SOCK, target, None, MS_BIND)
-                covered.append(os.path.join(base, *parts))
-            finally:
-                os.close(fd)
+    for base, parts in HIDDEN_DIRS:
+        fd = ng.open_target(base, parts, None, True)
+        if fd is None:
+            continue
+        try:
+            mount(
+                "frostline-nsguard",
+                f"/proc/self/fd/{fd}",
+                "tmpfs",
+                MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                "size=4k,nr_inodes=2,mode=0555",
+            )
+            covered.append(os.path.join(base, *parts))
+        finally:
+            os.close(fd)
     return covered
 
 
@@ -2367,8 +2484,6 @@ def mount_private_ptys() -> None:
         MS_NOSUID | MS_NOEXEC,
         "newinstance,ptmxmode=0666,mode=0620",
     )
-    if os.path.exists("/dev/ptmx") and not os.path.islink("/dev/ptmx"):
-        mount("/dev/pts/ptmx", "/dev/ptmx", None, MS_BIND)
 
 
 def mount_tree_proc(proc: str) -> None:
@@ -2421,13 +2536,13 @@ def prepare_tree(
     # finds darlingserver, which runs outside the guard's domain, by a pidfd (D314), not by /proc. Not the host's mount: on a
     # team box that one carries the core's group (gid=frostline-proc), which nothing in a device holds. Before the hides below.
     mount_tree_proc("/proc")
-    hidden = ng.hide(
+    ng.hide(
         lc, uid, home, ""
-    )  # the state folder: confined below, nothing of it is hidden one by one
+    )  # a mount namespace of its own; the state folder is confined below, nothing of it is hidden one by one
     ng.confine_state(
         lc, STATE_TARGET, uid, tree_state_entries(grant), masks=("core-io",)
     )
-    hidden = hidden + [STATE_TARGET] + hide_group_access(ng)
+    hidden = [STATE_TARGET, *show_tree_places(uid), *hide_dirs(ng)]
     mount_private_ptys()
     for private in (
         "/tmp",
@@ -2442,12 +2557,8 @@ def prepare_tree(
                 MS_NOSUID | MS_NODEV,
                 "size=64m,mode=1777",
             )
-    homed = home == "/" or any(point == home for point, _, _, _ in mountinfo_rows())
-    required = {f"/run/user/{uid}", STATE_TARGET, proto.RUN_DIR}
-    if required - set(hidden) or not homed:
-        raise Refused(
-            f"the tree's hides are incomplete: {sorted(required - set(hidden))} home hidden: {homed}"
-        )
+    if home != "/" and not any(point == home for point, _, _, _ in mountinfo_rows()):
+        raise Refused(f"the tree's hides are incomplete: {home} is not covered")
     # no cgroup file is writable in a device tree: it could not move itself out of its unit's cgroup (where the core's admission
     # and the device-process checks look for it) or make cgroups of its own. This does not stop clone3 with CLONE_INTO_CGROUP, which
     # starts a child in another cgroup without writing a file: the system-call filter refuses clone3 (frostline_seccomp.py)
@@ -2666,12 +2777,7 @@ class Spawn:
         place_fds(self.fds, errfd)
         env = clean_env(self.env, extra)
         if self.kind == "tree":
-            env = {
-                "PATH": "/usr/bin:/bin",
-                "LANG": "C",
-                **self.tree_env,
-                **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
-            }
+            env = tree_env(name, home, self.tree_env, extra)
         for var in ("LISTEN_PID", "WATCHDOG_PID"):
             if var in env:
                 env[var] = str(
@@ -3016,6 +3122,16 @@ def op_spawn(
             "the core may not ask for a device tree: no tree is started in the core's cgroup",
             "permission",
         )
+    if kind == "tree":
+        import frostline_forward_lease as FL
+
+        if not FL.plain_cgroup(
+            peer.cgroup
+        ):  # no rule could name it, so none would hold
+            raise Refused(
+                "a device starts in a unit of your systemd, not in a cgroup with a name of its own",
+                "cgroup",
+            )
     if peer.device:  # a process of a device unit
         if kind == "tree":
             pass  # a supervisor's own child, or an app asking for a sandbox of its own: no more than it has
@@ -3082,6 +3198,8 @@ def op_spawn(
             (k, tuple(p), *(tuple(m) if isinstance(m, list) else m for m in more))
             for k, p, *more in parent.get("grant") or ()
         ]
+    if kind == "tree":
+        refuse_cloud(peer.cgroup)  # before any code of the device runs
     vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
@@ -3392,6 +3510,8 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
     """One connection, in its own worker process. ROOT_SOCKET: it came in on the root socket (0600): root's operations are asked here
     and nowhere else, and nothing but root may use it."""
     fds: list[int] = []
+    peer: Peer | None = None
+    asked = "a request"
     try:
         try:
             peer = peer_of(conn)
@@ -3410,6 +3530,7 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
             op = OPS.get(str(req.get("op")))
             if op is None:
                 raise Refused(f"unknown operation {req.get('op')!r}", "protocol")
+            asked = str(req["op"])
             if root_socket and peer.uid != 0:
                 raise Refused("the root socket is for root", "permission")
             if req["op"] in ARB.ROOT_OPS and not root_socket:
@@ -3447,15 +3568,20 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
                         {"ok": False, "err": str(e), "code": e.code}
                         | ({"kind": e.kind} if hasattr(e, "kind") else {}),
                     )
-        except (EOFError, proto.ProtocolError, OSError, BrokenPipeError):
-            pass
+        except (EOFError, proto.ProtocolError, TimeoutError):
+            pass  # the connection: it ended, or nothing came over it
         except Exception as e:  # noqa: BLE001  (a bug in a worker never reaches the service or another caller)
+            if isinstance(e, OSError) and peer and ARB.gone(peer, conn, 0):
+                return  # the caller left meanwhile, and what the operation read of it with it
+            # any other system error is the operation's own (a missing file, no room): taken for a lost connection, it ended a start
+            # without a word to the caller or here. What failed, and on which path, is said here alone: the path may be another member's
             print(
-                f"frostline-nsd: worker error: {type(e).__name__}: {e}",
+                f"frostline-nsd: worker error in {asked}: {type(e).__name__}: {e}",
                 file=sys.stderr,
                 flush=True,
             )
             try:
+                conn.settimeout(QUEUE_SEND_S)
                 proto.send_frame(
                     conn,
                     {
@@ -3545,6 +3671,40 @@ def guard_forwards() -> None:
         print(f"frostline-nsd: forward guard: {e}", file=sys.stderr, flush=True)
 
 
+CLOUD_WHY = os.path.join(
+    proto.RUN_DIR, "cloud-guard.why"
+)  # why the last call could not: each start and each tick is a process of its own
+
+
+def refuse_cloud(starting: str | None = None) -> None:
+    """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard): made sure of before a device's tree starts in the
+    cgroup `starting`, and on every tick. When it cannot be, the journal says so and why, and the device starts: a machine without
+    nftables, or outside a cloud, runs devices too. A start says it each time, a tick once for each reason."""
+    why = last = ""
+    if not forwards_guarded():
+        why = (
+            f"{FORWARD_NFT} is missing (sudo apt install nftables)" if starting else ""
+        )
+    else:
+        try:
+            import frostline_forward_lease as FL
+
+            FL.CloudGuard().hold(starting)
+        except Exception as e:  # noqa: BLE001  (whatever it is, it stops no device)
+            why = f"{type(e).__name__}: {e}"
+    with contextlib.suppress(OSError), open(CLOUD_WHY) as f:
+        last = f.read()
+    if why != last:
+        with contextlib.suppress(OSError), open(CLOUD_WHY, "w") as f:
+            f.write(why)
+    if why and (starting or why != last):
+        print(
+            f"frostline-nsd: devices are not refused the cloud's metadata addresses: {why}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def require_forward_guard() -> None:
     """a team box makes no namespace (no core, no device) while the device-range guard is not confirmed: one more try, then a
     refusal that says why, so a failed assertion at boot or on a tick, or no nft at all, leaves no member's device reachable by another
@@ -3586,6 +3746,7 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
     sampling (whose stamp would then never be touched, so every tick would fork)."""
     for name, step in (
         ("forward guard", guard_forwards),
+        ("metadata addresses", refuse_cloud),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
         ("team sync", lambda: ARB.team_sync_waiting(now())),
@@ -3648,6 +3809,17 @@ def tick(workers: dict[int, int], force: bool = False) -> None:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
 
 
+def leave(*_signal_args: object) -> NoReturn:
+    """The service is stopped or restarted, perhaps for another kit or none: one last look, so that a table no device needs any more does
+    not outlive the kit that knows it. With a device up it stays."""
+    signal.signal(
+        signal.SIGTERM, signal.SIG_IGN
+    )  # a second one would wait for the lock that this look holds
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # nft runs as a child of this process
+    refuse_cloud()
+    sys.exit(0)
+
+
 def serve(path: str | None = None, root_path: str | None = None) -> int:
     check_root_path(
         KIT
@@ -3673,7 +3845,7 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
 
     guard_forwards()  # before the first request and before reap(): nft runs as a child of this process here
     signal.signal(signal.SIGCHLD, reap)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, leave)
     print(f"frostline-nsd: serving kit {KIT}", flush=True)
     next_tick = time.monotonic()  # the first tick is at once
     next_short = next_tick + FAST_S

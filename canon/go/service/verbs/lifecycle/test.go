@@ -583,8 +583,10 @@ func pyStr(v any) string {
 // testSummary is the part of the summary.json the runner wrote that the answer reads (frostline_test.aggregate and
 // frostline_commands.lifecycle._cmd_test).
 type testSummary struct {
-	Target         string   `json:"target"`
-	Mode           string   `json:"mode"`
+	Target string `json:"target"`
+	Mode   string `json:"mode"`
+	// Note is what the runner has to say about the products: the line of the .xctestrun that it had to add, or that is missing.
+	Note           string   `json:"note"`
 	SkippedClasses []string `json:"skipped_classes"`
 	Stops          []string `json:"stops"`
 	Sessions       *struct {
@@ -679,6 +681,9 @@ func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time
 	out := map[string]any{"ok": ok, "target": sum.Target, "mode": sum.Mode, "run": sum.Run, "passed": sum.Passed, "failed": sum.Failed,
 		"skipped": sum.Skipped, "crashed": sum.Crashed, "expected_failure": sum.ExpectedFailure, "iterations": sum.Iterations, "finished": sum.Finished, "seconds": sum.Seconds,
 		"skipped_classes": strs(sum.SkippedClasses), "device": res["device"], "same_paths": strs(viewAll(st, anyStrings(res["same_paths"])))}
+	if sum.Note != "" {
+		out["note"] = sum.Note
+	}
 	if !ok {
 		for k, v := range failureResult(sum, filepath.Join(dest, "summary.json"), filepath.Join(dest, "test.log")) {
 			out[k] = v
@@ -706,7 +711,13 @@ func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time
 		out["evidence_error"] = "No test evidence was published to your account."
 	}
 	if ok {
-		return h.reply(c, "test", started, out, func(m status.Marks) []string { return okLine(m, out, "target", "mode", "run", "passed") })
+		return h.reply(c, "test", started, out, func(m status.Marks) []string {
+			lines := okLine(m, out, "target", "mode", "run", "passed")
+			if sum.Note != "" {
+				lines = append(lines, "  Note: "+sum.Note+".")
+			}
+			return lines
+		})
 	}
 	return h.failed(c, started, out)
 }
@@ -750,7 +761,11 @@ func (h *Test) failed(c *service.Request, started time.Time, out map[string]any)
 	}
 	f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
 	f.Human = func(m status.Marks) []string {
-		lines := service.FailureLines(m, message, "", "frostline doctor")
+		why := ""
+		if note, _ := out["note"].(string); note != "" {
+			why = "Note: " + note + "."
+		}
+		lines := service.FailureLines(m, message, why, "frostline doctor")
 		if ev, _ := out["evidence"].(string); ev != "" {
 			lines = append(lines, "  Evidence:  "+ev)
 		}

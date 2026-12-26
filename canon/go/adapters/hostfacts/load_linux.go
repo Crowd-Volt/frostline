@@ -2,12 +2,17 @@ package hostfacts
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"frostline/domain/load"
 	"frostline/internal/devicecg"
@@ -22,27 +27,31 @@ const LoadWindow = time.Second
 const loadFileLimit = 16 << 10
 
 // LoadReader samples the box and the account's own live launch units (DESIGN-density-6-admission PR 1: a readout, it decides
-// nothing). It reads /proc/stat, /proc/meminfo and /proc/pressure, and each unit's cpu.stat, memory.stat, memory.current
-// and cpu.pressure under the account's app.slice: host-owned counters only, no guest file.
+// nothing). It reads /proc/stat, /proc/meminfo and /proc/pressure, the cpu.pressure of the slice that holds the account's devices, the
+// CPU limits and the CPU set above it, and each unit's cpu.stat, memory.stat, memory.current and cpu.pressure under the account's app.slice: host-owned counters only,
+// no guest file.
 type LoadReader struct {
 	// Sleep waits out the window (nil: sampler.Pause, which a ctx that ends early makes an error).
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Now is the clock the window is measured by (nil: time.Now).
-	Now    func() time.Time
-	Roots  ProcRoots
-	Window time.Duration
-	UID    uint32
+	Now func() time.Time
+	// Affinity is how many CPUs this process may run on now (nil: the kernel's answer; runtime.NumCPU is the answer of the start).
+	Affinity func() int
+	Roots    ProcRoots
+	Window   time.Duration
+	UID      uint32
 }
 
 // Sample reads the box and units over the window. A unit whose name is not a launch unit's, or whose cgroup is gone, is left
 // out. An error is a box that could not be read at all, or a ctx that ended in the window.
 func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample, error) {
 	units = launchUnits(units)
-	cpu0, err := readBoxStat(l.Roots.Proc)
+	set := l.cpuSet()
+	cpu0, err := readBoxStat(l.Roots.Proc, set)
 	if err != nil {
 		return load.Sample{}, err
 	}
-	use0 := l.unitUsage(units)
+	use0, limits0 := l.unitUsage(units), l.cpuLimits()
 	now := l.Now
 	if now == nil {
 		now = time.Now
@@ -52,11 +61,18 @@ func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample
 		return load.Sample{}, werr
 	}
 	window := now().Sub(start).Seconds()
-	cpu1, err := readBoxStat(l.Roots.Proc)
+	cpu1, err := readBoxStat(l.Roots.Proc, set)
 	if err != nil {
 		return load.Sample{}, err
 	}
 	out := load.Sample{Host: l.host(cpu0, cpu1, window)}
+	for _, lim := range l.cpuLimits() {
+		for _, was := range limits0 { // a group that uses its whole limit is as full as a box whose CPUs are all taken
+			if was.group == lim.group && window > 0 && lim.usec >= was.usec {
+				out.Host.Busy = max(out.Host.Busy, min(1, round2((lim.usec-was.usec)/1e6/window/lim.cpus)))
+			}
+		}
+	}
 	for _, u := range units {
 		if s, ok := l.unitSample(u, use0, window); ok {
 			out.Units = append(out.Units, s)
@@ -67,7 +83,7 @@ func (l *LoadReader) Sample(ctx context.Context, units []load.Unit) (load.Sample
 
 // Instant reads the box and units at once: every counter a window is needed for reads 0 (Host.Busy, each unit's Cores).
 func (l *LoadReader) Instant(units []load.Unit) (load.Sample, error) {
-	cpu, err := readBoxStat(l.Roots.Proc)
+	cpu, err := readBoxStat(l.Roots.Proc, nil)
 	if err != nil {
 		return load.Sample{}, err
 	}
@@ -107,6 +123,7 @@ func launchUnits(units []load.Unit) []load.Unit {
 
 func (l *LoadReader) host(cpu0, cpu1 boxStat, window float64) load.Host {
 	h := load.Host{VCPUs: cpu1.cpus, WindowS: round2(window)}
+	h.CPUs, h.CPUsWhy = l.mayUse(cpu1.cpus)
 	if total := cpu1.total - cpu0.total; total > 0 {
 		h.Busy = round2(float64(total-(cpu1.idle-cpu0.idle)) / float64(total))
 	}
@@ -114,11 +131,128 @@ func (l *LoadReader) host(cpu0, cpu1 boxStat, window float64) load.Host {
 	mem, okMem := readPSI(filepath.Join(l.Roots.Proc, "pressure", "memory"))
 	h.CPUSome, h.CPUFull, h.MemSome, h.MemFull = cpu.some, cpu.full, mem.some, mem.full
 	h.PSIUnreadable = !okCPU || !okMem
+	slice := l.deviceGroups()[0]
+	devices, okDevices := readPSI(filepath.Join(slice, "cpu.pressure"))
+	h.DevicesCPUSome = devices.some
+	if _, err := os.Lstat(slice); !okDevices && !errors.Is(err, fs.ErrNotExist) { // no folder: no device has run yet, none waits
+		h.DevicesUnread = true
+	}
 	if b, err := readCapped(filepath.Join(l.Roots.Proc, "meminfo"), loadFileLimit); err == nil {
 		h.MemTotal = meminfoBytes(string(b), "MemTotal:")
 		h.MemAvailable = meminfoBytes(string(b), "MemAvailable:")
 	}
 	return h
+}
+
+// deviceGroups are the cgroup folders the devices run under: their own slice first, the top of the tree this process sees last. In a
+// container the top is the container's own group and has its limits; the top of a machine's own tree has none.
+func (l *LoadReader) deviceGroups() []string {
+	dir := filepath.Join(devicecg.ManagerDir(l.Roots.Cgroup, uint64(l.UID)), "app.slice", devicecg.Slice)
+	out := []string{dir}
+	for dir != l.Roots.Cgroup && len(out) < 16 {
+		dir = filepath.Dir(dir)
+		out = append(out, dir)
+	}
+	return out
+}
+
+// cpuSet is the set of CPUs the devices may run on: that of the nearest group above them that has one. Empty: it is not known.
+func (l *LoadReader) cpuSet() map[string]bool {
+	for _, dir := range l.deviceGroups() {
+		b, err := readCapped(filepath.Join(dir, "cpuset.cpus.effective"), loadFileLimit)
+		if text := strings.TrimSpace(string(b)); err == nil && text != "" {
+			return cpuNames(text)
+		}
+	}
+	return nil
+}
+
+// cpuNames are the names of /proc/stat's rows for a list of CPUs like "0-3,8"; none for a list that is not understood.
+func cpuNames(list string) map[string]bool {
+	out := map[string]bool{}
+	for part := range strings.SplitSeq(list, ",") {
+		from, to, isRange := strings.Cut(part, "-")
+		if !isRange {
+			to = from
+		}
+		a, errFrom := strconv.Atoi(from)
+		b, errTo := strconv.Atoi(to)
+		if errFrom != nil || errTo != nil || a < 0 || b < a || b > 1<<16 {
+			return nil
+		}
+		for i := a; i <= b; i++ {
+			out["cpu"+strconv.Itoa(i)] = true
+		}
+	}
+	return out
+}
+
+// cpuLimit is one group with a CPU limit that the devices run under, and the CPU time the group has used.
+type cpuLimit struct {
+	group      string
+	cpus, usec float64
+}
+
+// cpuLimits are the CPU limits above the devices (cpu.max "QUOTA PERIOD" in microseconds, "max PERIOD" for none).
+func (l *LoadReader) cpuLimits() []cpuLimit {
+	var out []cpuLimit
+	for _, dir := range l.deviceGroups() {
+		b, err := readCapped(filepath.Join(dir, "cpu.max"), loadFileLimit)
+		if err != nil {
+			continue
+		}
+		f := strings.Fields(string(b))
+		if len(f) != 2 {
+			continue
+		}
+		quota, ok := number(f[0])
+		period, okPeriod := number(f[1])
+		if !ok || !okPeriod || quota <= 0 || period <= 0 {
+			continue
+		}
+		lim := cpuLimit{group: dir, cpus: quota / period, usec: math.NaN()}
+		if stat, err := readCapped(filepath.Join(dir, "cpu.stat"), loadFileLimit); err == nil {
+			if use, ok := keyed(string(stat), "usage_usec"); ok {
+				lim.usec = use
+			}
+		}
+		out = append(out, lim)
+	}
+	return out
+}
+
+// mayUse is how many of the shown CPUs the devices may use, and why when these are fewer: the least of the CPUs shown, those that the
+// nearest group above the devices and this process may run on, and every limit above the devices.
+func (l *LoadReader) mayUse(shown int) (float64, string) {
+	cpus, why := float64(shown), ""
+	less := func(n float64, who string) {
+		if n > 0 && n < cpus {
+			cpus, why = n, fmt.Sprintf("%s %.4g of %d CPUs", who, n, shown)
+		}
+	}
+	affinity := l.Affinity
+	if affinity == nil {
+		affinity = runsOn
+	}
+	less(float64(affinity()), "the devices may run on")
+	less(float64(len(l.cpuSet())), "the devices may run on")
+	for _, lim := range l.cpuLimits() {
+		if lim.group == l.Roots.Cgroup {
+			less(lim.cpus, "a CPU limit: this container may use")
+		} else {
+			less(lim.cpus, "a CPU limit: "+filepath.Base(lim.group)+" may use")
+		}
+	}
+	return cpus, why
+}
+
+// runsOn is how many CPUs this process may run on, asked at each look: a running container can be given more or fewer. 0: not known.
+func runsOn() int {
+	var set unix.CPUSet
+	if unix.SchedGetaffinity(0, &set) != nil {
+		return 0
+	}
+	return set.Count()
 }
 
 func (l *LoadReader) unitDir(unit string) string {
@@ -173,28 +307,42 @@ type boxStat struct {
 	cpus        int
 }
 
-func readBoxStat(proc string) (boxStat, error) {
+// readBoxStat reads it; the jiffies are those of the CPUs in only, when /proc/stat has a row for each of them (one that was made for
+// a container may count its CPUs from 0 again: then it shows the container's own, and all rows count).
+func readBoxStat(proc string, only map[string]bool) (boxStat, error) {
 	b, err := readCapped(filepath.Join(proc, "stat"), 1<<20)
 	if err != nil {
 		return boxStat{}, err
 	}
-	var out boxStat
+	var out, set boxStat
 	for line := range strings.SplitSeq(string(b), "\n") {
 		f := strings.Fields(line)
 		switch {
 		case len(f) > 5 && f[0] == "cpu":
-			for i, v := range f[1:] {
-				n, _ := strconv.ParseInt(v, 10, 64)
-				out.total += n
-				if i == 3 || i == 4 { // idle, iowait
-					out.idle += n
-				}
-			}
+			out.add(f[1:])
 		case len(f) > 0 && strings.HasPrefix(f[0], "cpu"):
 			out.cpus++
+			if len(f) > 5 && only[f[0]] {
+				set.cpus++
+				set.add(f[1:])
+			}
 		}
 	}
+	if set.cpus > 0 && set.cpus == len(only) && set.cpus < out.cpus {
+		out.total, out.idle = set.total, set.idle
+	}
 	return out, nil
+}
+
+// add counts one row's jiffies.
+func (s *boxStat) add(row []string) {
+	for i, v := range row {
+		n, _ := strconv.ParseInt(v, 10, 64)
+		s.total += n
+		if i == 3 || i == 4 { // idle, iowait
+			s.idle += n
+		}
+	}
 }
 
 type psi struct{ some, full float64 }
