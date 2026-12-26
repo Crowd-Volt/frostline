@@ -172,7 +172,9 @@ class MetalStep(unittest.TestCase):
             rt.mkdir(parents=True)
             Path(store, "where").write_text(store + "\n")
             published = rt / "ios-26.5-23F77-arm64.setup.json"
-            run = f"pkg_steps_beside\nsleep 2\n[ -e {store}/apt-ran ] && echo EARLY\n: > {published}\npkg_steps_join\n"
+            # setup goes on until the steps have started: one that ends in the same moment has them in the foreground, as the next test
+            started = 'until [ -e "$WORK/pkgsteps.ran" ]; do sleep 0.05; done'
+            run = f"pkg_steps_beside\nsleep 2\n[ -e {store}/apt-ran ] && echo EARLY\n: > {published}\n{started}\npkg_steps_join\n"
             out, calls, _ = self.run_steps(
                 run=run, store=f"{store}/where", apt_mark=f"{store}/apt-ran"
             )

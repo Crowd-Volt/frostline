@@ -2,13 +2,13 @@
 
 One script that measures, on your own arm64 Linux box:
 
-1. **Time to first frame**, cold and warm: how long `frostline up` takes to put the app's first frame on screen.
+1. **Time to start**, cold and warm: how long a person waits from typing `frostline up` until the app is on screen and ready.
 2. **Density**: how many devices the box runs at once while each repeats a small UI flow, and what each costs in RAM and CPU.
 3. **Cost per working phone-hour** at a price **you** give. The bench has no prices built in.
 
 It prints a table and writes a JSON record. Every number carries a label and its drift:
 
-- **MEASURED**: read in this run from a `frostline` reply or from `/proc`, or a median or difference of such readings.
+- **MEASURED**: read in this run from the script's own clock, a `frostline` reply or `/proc`, or a median or difference of such readings.
 - **INFERRED**: computed from measured numbers plus your input or a stated assumption, for example cost (your price
   divided by working phones) or devices per vCPU (assumes the ratio holds on other box shapes).
 - **drift**: how far the number can move, such as the spread over repeated samples, the gap to the next ladder rung,
@@ -48,7 +48,7 @@ full run takes about 30 to 45 minutes on an 8-vCPU box with the default ladder.
 
 | Option | Default | What it changes |
 | --- | --- | --- |
-| `--warm-runs N` | 5 | warm first-frame samples |
+| `--warm-runs N` | 5 | warm starts to time |
 | `--ladder LIST` | 1,2,4,6,8,12,16 | device counts to try, ascending; the ladder stops at the first rung that fails |
 | `--baseline-seconds S` | 10 | how long the box is read before each rung starts its devices |
 | `--idle-seconds S` | 60 | how long each rung sits idle before the idle numbers are read |
@@ -57,7 +57,7 @@ full run takes about 30 to 45 minutes on an 8-vCPU box with the default ladder.
 | `--reserve-mib MIB` | 10% of RAM, at least 2048 | the bench never starts a rung it expects to leave less RAM than this |
 | `--settle-seconds S` | 20 | the wait after a background wait or a rung's downs before the next up or baseline, and after a rung's ups before the idle window |
 | `--background-wait S` | 900 | how long the bench waits for the kit's own background work to end before each step |
-| `--skip-cold`, `--skip-ladder` | | leave out the cold first frame, or the whole ladder |
+| `--skip-cold`, `--skip-ladder` | | leave out the cold start, or the whole ladder |
 | `--out DIR` | `./bench-UTCSTAMP` | where `bench.json`, `table.txt` and every raw reply go |
 
 ## What each step does
@@ -65,12 +65,11 @@ full run takes about 30 to 45 minutes on an 8-vCPU box with the default ladder.
 1. **Preflight.** Reads vCPUs (`nproc`), RAM and kernel from `/proc` and `uname`, and the kit release from
    `frostline version`. It refuses to start while `frostline device list` shows devices of yours up.
 2. **App.** `frostline app add APP` when `--app` is a folder, otherwise uses the name of an app already added.
-3. **Cold first frame.** The first `frostline up` of the run, on device `bench-1`, then `down`. It is really cold
+3. **Cold start.** The first `frostline up` of the run, on device `bench-1`, then `down`. It is really cold
    only on the first run after a reboot or after adding a new build. The record says which case it was
    (`condition`). One sample, so its drift is unknown: reboot, run again, and `--compare` the two records.
-4. **Warm first frame.** `up` and `down` N more times. The value is the median of `boot.first_frame` from
-   `frostline up --json`: seconds from the up call to the first app frame on screen. The drift is the spread
-   (max minus min, as a percent of the median).
+4. **Warm start.** `up` and `down` N more times. The value is the median, the drift is the spread (max minus min, as a
+   percent of the median).
 5. **Density ladder.** For each count N: `--baseline-seconds` of baseline readings, then N devices (`bench-1` to `bench-N`) started at
    once. Then `--idle-seconds` of idle readings plus one `frostline frame stats` per device, then `--flow-seconds` with
    every device repeating the flow (`frostline test flow`), then `down`. A rung **passes** when every device came up,
@@ -85,6 +84,14 @@ full run takes about 30 to 45 minutes on an 8-vCPU box with the default ladder.
    between the top passing rung and it were not tried), `up` (another refusal or failure: your account's slot cap, a
    memory refusal while devices start together, or a box partly held by other people's devices), `window` (no usable flow results: lengthen `--flow-seconds`), or `guard` (the next rung was not tried). A
    `flow` or `full` stop bounds the box from above. After `up`, `window` or `guard`, `working_phones` is a floor.
+
+**Two clocks for a start.** `start_*` is what a person waits: the script's own clock, from the `frostline up` command to
+its end, when the app is on screen and ready. Compare this one with another tool. `first_frame_*` is `boot.first_frame`
+from `frostline up --json`, the launch's own clock. It starts when the launch step's own program starts, so the command
+itself, the service's part and that program's start come before it, and it ends with the first app frame. On a slow disk
+just after a reboot that is several seconds after the command. It is there to compare one Frostline kit with another. A
+record from before the bench had `start_*` holds the second clock alone, and for the cold start also `wall_s`, which is
+the first.
 
 The memory and CPU readings are box-wide: `MemAvailable` from `/proc/meminfo` and busy time (all but idle and
 iowait) from `/proc/stat`, sampled every 2 s. A per-device number is the change against the rung's baseline divided
@@ -117,10 +124,11 @@ If you stop the bench (Ctrl-C), it stops the `frostline` calls it started and do
 
 | Number | Label | How |
 | --- | --- | --- |
-| `first_frame_cold_s` | MEASURED | the cold up above |
-| `first_frame_warm_s` | MEASURED | median of the warm ups |
+| `start_cold_s` | MEASURED | the cold up above, from the command to its end |
+| `start_warm_s` | MEASURED | median of the warm ups, from the command to its end |
+| `start_under_load_s` | MEASURED | median of the ups at the top passing rung, started at once, from the command to its end |
+| `first_frame_cold_s`, `first_frame_warm_s`, `first_frame_under_load_s` | MEASURED | the same starts on the launch's own clock, which starts later (two clocks, above) |
 | `working_phones` | MEASURED | the most devices at a passing rung; drift: the true count is below the failing rung |
-| `first_frame_under_load_s` | MEASURED | median first frame of the ups at the top passing rung, started at once |
 | `idle_mib_per_device`, `active_mib_per_device` | MEASURED | drop in `MemAvailable` per device, idle and while flows run |
 | `frame_stats_rss_mb_per_device` | MEASURED | median `total_rss_mb` of `frame stats` per device, idle |
 | `idle_cores_per_device`, `active_cores_per_device` | MEASURED | busy CPU per device, idle and while flows run, box-wide (host work included) |

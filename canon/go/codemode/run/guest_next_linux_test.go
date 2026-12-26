@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"frostline/codemode/artifacts"
 	"frostline/codemode/runjson"
@@ -16,7 +15,7 @@ import (
 )
 
 // A verb's `next` is text from outside the script's sandbox. Every reply a script can read passes one choke point (HandleValue
-// via cleanNext): control and BiDi characters are stripped, the length capped, and a hint that names a host path or, for a
+// via cleanNext): control and BiDi characters are stripped, and a hint that is too long, names a host path or, for a
 // member, an admin-only option is dropped (review of #1488; stack/tools/tests/test_codemode_next.py, ported). safe_next's own
 // cases are runverbs.TestSafeNextAsTestCodemodeNext.
 
@@ -36,9 +35,6 @@ func TestGuestNextDirectCallReplyIsCleaned(t *testing.T) {
 	if hint != replyHint || hint == "" {
 		t.Fatalf("e.next %q, e.reply.next %q", hint, replyHint)
 	}
-	if n := utf8.RuneCountInString(hint); n > 200 { // runverbs' nextMax
-		t.Fatalf("the hint is %d code points", n)
-	}
 	for _, text := range []string{hint, message} {
 		if strings.Contains(text, "\x1b") || strings.Contains(text, "\u202e") {
 			t.Fatalf("control text survived: %q", text)
@@ -47,6 +43,35 @@ func TestGuestNextDirectCallReplyIsCleaned(t *testing.T) {
 	if !strings.HasSuffix(message, hint) {
 		t.Fatalf("message %q does not end with the hint %q", message, hint)
 	}
+}
+
+// A long label makes a long command: the script gets all of it or none, never a part.
+func TestGuestNextIsWholeOrNotThere(t *testing.T) {
+	for _, tc := range []struct {
+		letters int
+		there   bool
+	}{{300, true}, {500, false}} {
+		call := "frostline wait '" + strings.Repeat("a b", tc.letters/3) + "' --contains"
+		run := runGuest(t, `try { d.tap("x") } catch (e) { return [e.next ?? "none", Object.hasOwn(e.reply, "next")] }`,
+			newDevice(map[string]guestReply{"tap-label": failuresMiss(runjson.Object{"next": call})}), nil)
+		want := []any{"none", false}
+		if tc.there {
+			want = []any{call, true}
+		}
+		failuresWant(t, run, want)
+	}
+}
+
+// The error's own text has room for 1500 characters: what stands before the command is cut, never the command.
+func TestGuestNextIsWholeInALongMessage(t *testing.T) {
+	call := "frostline wait '" + strings.Repeat("a b", 100) + "' --contains"
+	labels := make([]any, 8)
+	for i := range labels {
+		labels[i] = strings.Repeat("l", 150)
+	}
+	run := runGuest(t, `try { d.tap("x") } catch (e) { return [e.message.length, e.message.endsWith(". Next: " + e.next), e.next] }`,
+		newDevice(map[string]guestReply{"tap-label": failuresMiss(runjson.Object{"next": call, "screen": runjson.Object{"labels": labels}})}), nil)
+	failuresWant(t, run, []any{1500, true, call})
 }
 
 func TestGuestNextGenericCallReplyIsCleanedAndAHostPathHintDropped(t *testing.T) {

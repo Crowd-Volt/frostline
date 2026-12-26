@@ -159,7 +159,7 @@ class Fit(unittest.TestCase):
                                     self.assertIn('native take is estimated to exceed', refused.exception.message)
                                 else:
                                     hint = ('frostline gc --dry-run' if layout == 'small-output'
-                                            else 'raw frames of a killed native take')
+                                            else 'lists the raw frames of killed takes')
                                     self.assertIn(hint, refused.exception.extra['next'])
                                     if same_disk:
                                         self.assertIn('2 × --max-mb + 2 GB', refused.exception.message)

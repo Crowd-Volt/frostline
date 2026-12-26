@@ -53,8 +53,10 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 #endif
 /* quartzcore.swcontext.scanline-inverted-alpha-case: CA::OGL::SW::scanline +0x1328 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvcs_case_23F77 = 0x10725c };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvcs_case_24B8117 = 0x14569c };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvcs_case[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x10725c, 8, {0xd10193a8,0xb8500108,0x34005248,0xaa1703e8,0xd10203a9,0xf8500129,0xaa1a03ea,0xd101c3ab}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x14569c, 8, {0xd101b3a8,0xb8500108,0x34005348,0xaa1703e8,0xd10223a9,0xf8500129,0xaa1303ea,0xd101e3ab}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 DH_CACHE_TEXT("sw-cut-shadow.inverted-case", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvcs_case_23F77, 0x10725c, 32);
@@ -63,6 +65,8 @@ DH_CACHE_TEXT("sw-cut-shadow.inverted-case", "/System/Library/Frameworks/QuartzC
  * sw_vibrant.h's anchors pin the others: ScanState (unit-1 coordinate function +0x14), the unit word and unit 1's span */
 enum { CVCS_STATE = 0x148, CVCS_COLOURED = 0x164, CVCS_UNIT0 = 0x170, CVCS_UNITS = 0x174, CVCS_COLOUR = 0x180, CVCS_UNIT1 = 0x188 };
 enum { CVCS_FUNCTION = 0x0e, CVCS_COORD_NONE = 4 };
+/* how much further below x29 the running iOS keeps those slots (sw_vibrant.h sets it from its row): 0 on iOS 26.5, 8 on iOS 27 */
+static unsigned cvcs_slots;
 
 /* one span: colour holds a word for each pixel (step 1) or one for all of them (step 0) */
 static void cvcs_span(uint32_t *out, const uint32_t *shadow, const uint32_t *shape, const uint32_t *colour, unsigned step, uint64_t n) {
@@ -76,6 +80,7 @@ static void cvcs_span(uint32_t *out, const uint32_t *shadow, const uint32_t *sha
 static uintptr_t cvcs_tail;   /* the no-draw case: where every case continues (scanline's blend of the span) */
 /* the island's call: scanline's frame, its span buffer and span length; returns where scanline continues */
 static uintptr_t cvcs_case(const unsigned char *fp, uint32_t *out, uint64_t n) {
+    fp -= cvcs_slots;
     const unsigned char *state = *(const unsigned char *const *)(fp - CVCS_STATE);
     uint32_t units, coloured;
     memcpy(&units, fp - CVCS_UNITS, 4);

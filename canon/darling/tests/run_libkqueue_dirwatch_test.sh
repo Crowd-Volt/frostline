@@ -72,6 +72,9 @@ static inline int linux_fd_to_path(char *buf, size_t size, int fd)
     return 0;
 }
 static inline int __close_for_kqueue(int fd) { return close(fd); }
+static inline int _own_4libkqueue(int fd) { return fd; }
+static inline int _owned_4libkqueue(int fd) { (void)fd; return 1; }
+#define O_CLOEXEC_LINUX 02000000
 STUB
 cat > "$tmp/probe.c" <<'PROBE'
 #include "private.h"

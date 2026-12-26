@@ -113,6 +113,23 @@ class Client(unittest.TestCase):
                 svc.close()
             self.assertEqual("could not remount" in err.getvalue(), bool(code))
 
+    def test_the_accounts_an_installer_names_reach_the_service(self) -> None:
+        for named in (["ana", "DOM cy"], []):
+            svc = FakeService(
+                lambda s, c, r: proto.send_frame(c, {"ok": True, "restarted": []})
+            )
+            try:
+                with (
+                    mock.patch.object(proto, "ROOT_SOCKET", svc.path),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(L.main(["sync", *named]), 0)
+                ((req, _),) = svc.requests
+                self.assertEqual(req["op"], "team.sync")
+                self.assertEqual(req.get("accounts"), named or None)
+            finally:
+                svc.close()
+
     def test_up_asks_for_the_state_and_names_the_kit(self) -> None:
         svc = FakeService(
             lambda s, c, r: proto.send_frame(c, {"ok": True, "real_state": "/x"})

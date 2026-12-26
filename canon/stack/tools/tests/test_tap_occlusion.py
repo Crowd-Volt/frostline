@@ -30,17 +30,17 @@ class Occlusion(unittest.TestCase):
                 node(3, 'UIAccessibilityElementKBKey', [5, 590, 39, 54], 'q')]
 
     def test_keyboard_covers_lower_login(self):
-        n = self.tree(); occ = fl.occluders(n)
+        n = self.tree(); occ = fl.occluders(n, (402, 874))
         self.assertEqual(fl._covered(n, n[0], occ), 'keyboard')
         self.assertIsNone(fl._covered(n, n[1], occ))
 
     def test_keys_are_not_covered(self):
-        n = self.tree(); occ = fl.occluders(n)
+        n = self.tree(); occ = fl.occluders(n, (402, 874))
         self.assertIsNone(fl._covered(n, n[3], occ))
 
     def test_no_keyboard_no_occluders(self):
         n = self.tree()[:2]
-        self.assertEqual(fl.occluders(n), [])
+        self.assertEqual(fl.occluders(n, (402, 874)), [])
 
 
 class FlowUncovered(unittest.TestCase):

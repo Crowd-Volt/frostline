@@ -282,8 +282,11 @@ class Expectations(unittest.TestCase):
                 x.exception.extra["unmet"], [f"gone 'Loading' (not proven: {part})"]
             )
             self.assertNotIn("still on screen", x.exception.message)
-            self.assertIn('--gone "Loading" --timeout 40', x.exception.extra["next"])
+            self.assertIn("--gone Loading --timeout 40", x.exception.extra["next"])
             self.assertIn("--allow-unread", x.exception.extra["next"])
+            with self.assertRaises(fl.Fail) as x:
+                fl.Expect({"run": d.run}, gone=["Pay `id`"], timeout=1).arm().check()
+            self.assertIn("--gone 'Pay `id`' --timeout", x.exception.extra["next"])
             with self.assertRaises(fl.Fail) as x:
                 fl.Expect({"run": d.run}, visible=["Buy"], timeout=1).arm().check()
             self.assertIn(f"visible 'Buy' (not found, and {part})", x.exception.message)

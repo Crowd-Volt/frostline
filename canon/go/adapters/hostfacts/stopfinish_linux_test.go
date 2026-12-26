@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -268,6 +269,7 @@ func (r tdRecords) OfDevice(context.Context, string) ([]byte, bool, error) {
 }
 func (tdRecords) ForegroundLive(context.Context) (bool, error) { return false, nil }
 func (tdRecords) DeviceUp(context.Context) (bool, error)       { return false, nil }
+func (tdRecords) Starting(context.Context) (bool, error)       { return false, nil }
 
 // The teardown answers what Python's answered on the same host: its processes found and left, its mounts, its receipt check, its
 // verdict and what it ran (systemctl in the same order, the mount helper on the same target). Python's answers are recorded in
@@ -372,6 +374,36 @@ func TestAUnitThatCannotBeStoppedIsACleanupNotVerified(t *testing.T) {
 	}
 }
 
+// A launch that is killed unmounts nothing itself: neither its prefix nor what the host showed its tree under v/ (its app, its saved data,
+// the device's caches). What is left there makes every later stop say that mounts remain.
+func TestAKilledLaunchLeavesNoMount(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	mine, other, table := filepath.Join(state, "dn-0000000a"), filepath.Join(state, "dn-0000000b"), filepath.Join(state, "mountinfo")
+	shown := []string{mine + "/v/appdata/d1/.com.a.lock", mine + "/v/appdata/d1/com.a", mine + "/v/apps/com.a-1"}
+	for name, tc := range map[string]struct{ mounted, want []string }{
+		"a prefix takes what is below it along": {[]string{mine + "/p", mine + "/p/runtime-resources"}, []string{mine + "/p"}},
+		"a view alone":                          {[]string{mine + "/p/runtime-resources", shown[2]}, []string{mine + "/p/runtime-resources", shown[2]}},
+		"its app and its data, each once":       {[]string{shown[2], shown[1], mine + "/p", shown[0], shown[1]}, append([]string{mine + "/p"}, shown...)},
+		"what is shown alone":                   {[]string{shown[1]}, shown[1:2]},
+		"nothing of another device":             {[]string{other + "/p", other + "/v/apps/com.a-1", state + "/v/apps/x"}, nil},
+	} {
+		rows := "1 0 0:1 / / rw - ext4 /dev/root rw\n"
+		for i, target := range tc.mounted {
+			rows += fmt.Sprintf("%d 1 0:51 / %s rw - ext4 /dev/root rw\n", 50+i, target)
+		}
+		mustWrite(t, table, rows)
+		var got []string
+		releaseDeadMounts(state, table, map[string]any{"prefix": mine + "/p"}, func(target string) error {
+			got = append(got, target)
+			return errors.New("busy") // one that stays does not keep the others
+		})
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: unmounted %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 // The job that follows a stop (the order-record kick and the retention pass) is started only after a finish that ended clean
 // outside a developer overlay, and after the stop's answer (as a task of the core's drain), so its fields are never the answer's and
 // a job that does not start changes nothing.
@@ -408,6 +440,33 @@ func TestTheJobFollowsACleanStopAfterItsAnswer(t *testing.T) {
 		}
 		if (started == "d1:"+string(ports.JobAfterDown)) != c.want { // as the stopped device
 			t.Errorf("%s: started %q, want %v", c.name, started, c.want)
+		}
+	}
+}
+
+// A session that is long over cannot always be verified in full: after a restart of the machine, or once `gc` took its run's folder, no
+// receipt says which shared cache it used. Its stop still says that nothing is left, in the fields that the end of a private device reads
+// (lifecycleverbs.nothingLeft): without them its data could never be erased.
+func TestAStopOfAnOldSessionStillSaysThatNothingIsLeft(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(b *tdBox){
+		"from before the machine started again": func(b *tdBox) { b.record["boot_id"] = "another-boot" },
+		"its run's folder is gone":              func(b *tdBox) { mustT(t, os.RemoveAll(b.appRun())) },
+	} {
+		b := tdFixture(t)
+		b.record["state"] = "ended"
+		b.build(t)
+		change(b)
+		s, _, _ := b.stopper()
+		got, err := s.Reap(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{}, "s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := plainReport(t, got.Report)
+		resources, _ := out["shutdown_resources"].(map[string]any)
+		left, told := out["remaining_resources"].([]any)
+		if out["ok"] != false || out["teardown"] != "unverified" || !told || len(left) > 0 || resources["runtime_stopped"] != true || resources["private_mounts"] != "clean" {
+			t.Errorf("%s: %v", name, out)
 		}
 	}
 }

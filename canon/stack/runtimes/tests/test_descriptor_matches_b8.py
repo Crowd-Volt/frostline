@@ -83,8 +83,7 @@ class SetupRows(unittest.TestCase):
     def test_24b8117_row_is_the_1232_row(self):
         self.assertEqual(self.S.BUILDS['ios-27.2-24B8117-arm64'], dict(
             ROW_24B8117, download=True, inventory_sha256='6d70612dc5a6e77aeb3394998678a958ed957736899a09d6b78119a7630db7d9', runtime_tools_sha256=None,
-            own_cache={'directory': 'System/Library/Caches/com.apple.dyld', 'stem': 'dyld_sim_shared_cache_arm64',
-                       'uuid': 'c54ad6fa9ff23edb9c8a53a82682d342'}))
+            own_cache=self.S.RD.own_caches()['24B8117']))
         self.assertEqual(self.S.build_for('24B8117', 'arm64')[0], 'ios-27.2-24B8117-arm64')
 
     def test_only_complete_runtimes_are_offered(self):
@@ -100,7 +99,7 @@ class InputPins(unittest.TestCase):
         self.assertEqual(m.checks_text('23F77'),
                          'every entry is in the pinned 23F77 manifest with the same type; files match its size and sha256; '
                          'symlinks match its target text; parents present; tree made read-only before the stat digest')
-        self.assertRegex(m.PINS_DIGEST, r'^[0-9a-f]{64}$')
+        self.assertRegex(m.pins_digest('23F77'), r'^[0-9a-f]{64}$')
 
     def test_additions(self):
         m = load('additions_b8', INPUTS / 'additions.py')

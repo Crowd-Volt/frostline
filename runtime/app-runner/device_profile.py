@@ -14,6 +14,25 @@ SCHEMA = 1
 def num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
+
+def idiom(profile):
+    """'pad' for an iPad's profile, else 'phone' (a profile that does not say, and no profile)"""
+    return (profile or {}).get('idiom', 'phone')
+
+
+def asset_suffix(profile):
+    """SIMULATOR_LEGACY_ASSET_SUFFIX: whose pictures (name~ipad, name~iphone) the frameworks take"""
+    return {'pad': 'ipad', 'phone': 'iphone'}[idiom(profile)]
+
+
+def display_edge(profile):
+    """FROSTLINE_UIS_DISPLAY_EDGE: the screen's artwork subtype and, on a phone, the rectangle of its sensor housing; no iPad has one"""
+    if not profile:
+        return '2622,138.33,14,125.34,36.67'
+    rect = [] if idiom(profile) == 'pad' else profile['chrome']['island_exclusion_rect']
+    return ','.join(['%d' % profile['identity']['artwork_subtype'], *('%g' % v for v in rect)])
+
+
 def load(path):
     """the profile at PATH, checked; ValueError names the first problem"""
     d = json.loads(Path(path).read_text())
@@ -21,6 +40,9 @@ def load(path):
         raise ValueError('schema is not %d' % SCHEMA)
     if not isinstance(d.get('id'), str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,40}', d['id']):
         raise ValueError('id')
+    if idiom(d) not in ('phone', 'pad'):
+        raise ValueError('idiom')
+    pad = idiom(d) == 'pad'
     s, c, i = d.get('screen') or {}, d.get('chrome') or {}, d.get('identity') or {}
     pts = s.get('points')
     if not (isinstance(pts, list) and len(pts) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in pts)
@@ -32,7 +54,10 @@ def load(path):
     if not (num(sa.get('top')) and num(sa.get('bottom')) and 0 <= sa['top'] <= 200 and 0 <= sa['bottom'] <= 200):
         raise ValueError('chrome.safe_area_portrait')
     ir = c.get('island_exclusion_rect')
-    if not (isinstance(ir, list) and len(ir) == 4 and all(num(v) and v >= 0 for v in ir) and ir[2] > 0 and ir[3] > 0
+    if pad:   # no iPad has a sensor housing in its screen
+        if ir is not None:
+            raise ValueError('chrome.island_exclusion_rect')
+    elif not (isinstance(ir, list) and len(ir) == 4 and all(num(v) and v >= 0 for v in ir) and ir[2] > 0 and ir[3] > 0
             and ir[0] + ir[2] <= pts[0] and ir[1] + ir[3] <= 120):
         raise ValueError('chrome.island_exclusion_rect')
     for k in ('status_bar_height', 'display_corner_radius'):
@@ -42,7 +67,7 @@ def load(path):
               'graphics_feature_set_class', 'graphics_feature_set_fallbacks'):
         if not (isinstance(i.get(k), str) and 0 < len(i[k]) <= 200 and '\n' not in i[k]):
             raise ValueError('identity.' + k)
-    if not re.fullmatch(r'iPhone[0-9]{1,3},[0-9]{1,3}', i['model_identifier']):
+    if not re.fullmatch(('iPad' if pad else 'iPhone') + r'[0-9]{1,3},[0-9]{1,3}', i['model_identifier']):
         raise ValueError('identity.model_identifier')
     for k in ('artwork_subtype', 'memory_class', 'main_screen_class', 'home_button_type'):
         if not (isinstance(i.get(k), int) and not isinstance(i.get(k), bool) and i[k] >= 0):
@@ -55,6 +80,10 @@ def load(path):
     for k in ('dynamic_island', 'is_large_format_phone', 'has_thin_bezel'):
         if not isinstance(i.get(k), bool):
             raise ValueError('identity.' + k)
+    if pad:
+        k = d.get('capabilities') or {}
+        if i['dynamic_island'] or not isinstance(k.get('artwork'), dict) or not isinstance(k.get('answers'), dict) or k['answers'].get('idiom') != 'pad':
+            raise ValueError('capabilities')
     return d
 
 
@@ -77,8 +106,10 @@ def env(profile):
     """the device environment every process of the device inherits (screen_geometry.h, status_bar.m, initialization.m)"""
     w, h = profile['screen']['points']
     sa = profile['chrome']['safe_area_portrait']
-    return {'FROSTLINE_SCREEN_PT': '%d,%d' % (w, h), 'FROSTLINE_SCREEN_SAFE': '%g,%g' % (sa['top'], sa['bottom']),
-            'FROSTLINE_SCREEN_ISLAND': ','.join('%g' % v for v in profile['chrome']['island_exclusion_rect'])}
+    e = {'FROSTLINE_SCREEN_PT': '%d,%d' % (w, h), 'FROSTLINE_SCREEN_SAFE': '%g,%g' % (sa['top'], sa['bottom'])}
+    if idiom(profile) == 'pad':
+        return {**e, 'FROSTLINE_SCREEN_IDIOM': 'pad'}
+    return {**e, 'FROSTLINE_SCREEN_ISLAND': ','.join('%g' % v for v in profile['chrome']['island_exclusion_rect'])}
 
 
 def capabilities(base, profile):
@@ -106,4 +137,11 @@ def capabilities(base, profile):
               'graphicsFeatureSetClass': i['graphics_feature_set_class'],
               'graphicsFeatureSetFallbacks': i['graphics_feature_set_fallbacks']})
     c.pop('MainScreenClass', None)
+    if idiom(profile) == 'pad':   # the rest of the record is the iPhone's: an iPad answers its own, and nothing the iPhone's alone has
+        own = {'ScreenDimensionsCapability', 'ArtworkTraits', 'DeviceCornerRadius', 'DeviceSupportsDynamicIsland', 'HomeButtonType',
+               'HasThinBezel', 'ModelNumber', 'RegulatoryModelNumber', 'ThinningProductType', 'modelIdentifier', 'marketing-name',
+               'memoryClass', 'subtype', 'graphicsFeatureSetClass', 'graphicsFeatureSetFallbacks'}
+        dims['main-screen-pitch'] = round(i['main_screen_pitch_at_scale_3'] / 3)   # the record states the 1x screen
+        art.update(profile['capabilities']['artwork'])
+        caps['capabilities'] = {**{k: v for k, v in c.items() if k in own}, **profile['capabilities']['answers']}
     return caps

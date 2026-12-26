@@ -17,12 +17,14 @@ def extras(host: Host) -> Result:
     s = host.read_session()
     out: dict = {"config": host.cmd_status_config()}
     try:  # raw frames a killed native take left behind (advisory: it never fails a status)
+        import frostline_gc as GC
+
         o = host.native_raw_orphans()
         if o["count"]:
             out["orphaned_raw"] = {
                 "count": o["count"],
                 "gb": o["gb"],
-                "next": "frostline gc --yes",
+                "next": f"frostline gc   ({GC.LISTS_FIRST})",
             }
     except Exception:  # noqa: BLE001
         pass
@@ -114,9 +116,7 @@ def extras(host: Host) -> Result:
             k: rb.get(k)
             for k in ("runtime_build", "receipt_sha256", "complete", "entries")
         }
-        out["runtime_base_in_use"] = bool(rb) and "nortbase" not in (
-            s.get("variant") or ""
-        ).split("+")
+        out["runtime_base_in_use"] = bool(rb)
     except (OSError, ValueError):
         pass
     if s.get("app"):

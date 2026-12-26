@@ -101,6 +101,14 @@ func TestRemoveNamesTheSavedDataByBundleID(t *testing.T) {
 	}
 }
 
+func TestRemoveNamesAnAppWithASpaceAsOneWord(t *testing.T) {
+	reg := newRegistry()
+	reg.apps[0].Name = "My Probe"
+	if _, out, _ := runRemove(t, removeHandler(t, reg, nil), member, `{"target":"/state/apps/Probe.app"}`, wire.OutputJSON); !strings.Contains(out, "(frostline state clear 'My Probe')") {
+		t.Fatal(out)
+	}
+}
+
 func TestRemoveTakesTheNamedApp(t *testing.T) {
 	for name, c := range map[string]struct {
 		target string

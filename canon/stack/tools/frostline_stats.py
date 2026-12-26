@@ -21,6 +21,7 @@ import re
 import struct
 import time
 
+import frostline_errors as ERR
 import frostline_runs as FRU
 
 FRAMESTATS_RX = re.compile(rb'framestats mode=(\S+) frames=(\d+) interval_ms p50=([\d.]+) p90=([\d.]+) mean=([\d.]+) fps=([\d.]+)')
@@ -143,7 +144,7 @@ def app_fps(win, earlier, enabled, seconds, app_name='NAME'):
     if win.get('fps') is not None:
         return dict(base, fps=win['fps'], frames=win['frames'], interval_ms_p50=win.get('interval_ms_p50'),
                     interval_ms_p90_worst=win.get('interval_ms_p90'), statistics_lines=win['lines'])
-    how = 'frostline down; frostline up %s; frostline frame stats --seconds %g' % (app_name, seconds)
+    how = 'frostline down; frostline up %s; frostline frame stats --seconds %g' % (ERR.shell_word(app_name), seconds)
     metal = earlier.get('metal_seen') or win.get('metal_seen')
     if enabled and not metal and not earlier.get('lines'):
         return dict(base, fps=None, why='frame statistics are on, but this app has not drawn with Metal (no Metal layer line in its '

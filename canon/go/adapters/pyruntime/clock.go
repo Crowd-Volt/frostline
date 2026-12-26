@@ -49,7 +49,7 @@ func frameOffNext(code string) string {
 	case "path":
 		return "give Frostline a shorter output path"
 	case "core-lacks-d251":
-		return "frostline update"
+		return "frostline update (a person decides this)"
 	}
 	return frameRelaunch // time-scale, setup and anything else
 }
@@ -206,7 +206,7 @@ func (c *clockControl) Unavailable(ctx context.Context) *ports.ClockUnavailable 
 	case !c.dev.HasControl():
 		return &ports.ClockUnavailable{Why: "this launch has no host-owned control folder (start it again with this kit's up)", Next: frameRelaunch}
 	case c.dev.Exists("frostline-time-page.unsupported"):
-		return &ports.ClockUnavailable{Why: frameCoreUnsupported, Next: "frostline update", CoreLacks: true}
+		return &ports.ClockUnavailable{Why: frameCoreUnsupported, Next: "frostline update (a person decides this)", CoreLacks: true}
 	}
 	step, err := c.dev.DisplayStep(ctx)
 	if err != nil {
@@ -270,7 +270,7 @@ func refused(reply *ports.ClockDoc, what string) *ports.ClockFault {
 	f := fault(frameKind(code), what+": "+text, with("code", code))
 	switch code {
 	case "core-lacks-d251":
-		f.Fields = append(f.Fields, with("next", "frostline update (a kit with the 4.38 core), then frostline down; frostline up APP"))
+		f.Fields = append(f.Fields, with("next", "frostline update (a kit with the 4.38 core; a person decides this), then frostline down; frostline up APP"))
 	case "busy":
 		f.Fields = append(f.Fields, with("next", "frostline frame status; repeat when the other command or take has ended"))
 	}

@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../arm-display/screen_geometry.h"   /* fl_screen_is_pad */
 
 static _Atomic int fsb_logs;
 #define FSB_LOG(...) do { if (atomic_fetch_add(&fsb_logs, 1) < 96) { fprintf(stderr, "frostline-status-bar " __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -47,6 +48,7 @@ static UIWindow *fsb_window;
 static UIView *fsb_bar;
 static dispatch_source_t fsb_timer;
 static void fsb_sync_visibility(const char *why);   /* lab 3 v49 L3-0276 */
+static NSInteger fsb_cur_style = -1;   /* fsb_style's last answer */
 static int fsb_attempts;
 
 static BOOL fsb_responds(id o, const char *sel) { return o && [o respondsToSelector:sel_registerName(sel)]; }
@@ -57,8 +59,26 @@ static id fsb_string_entry(NSString *s) {
     return ((id (*)(id, SEL, id))objc_msgSend)(E, sel_registerName("entryWithStringValue:"), s);
 }
 
+/* An iPad's bar shows the date after the time; a phone's has no place for it, so it is only set on an iPad (screen_geometry.h). Without
+ * it the bar shows the sample text of staticDisplayData there (MEASURED: "8:55 AM 9:41 AM"). */
+static void fsb_set_date(id data) {
+    if (!fl_screen_is_pad() || !data) return;
+    if (!fsb_responds(data, "setDateEntry:")) {
+        static BOOL said;
+        if (!said) FSB_LOG("date: this runtime's bar takes none, Apple's sample date stays");
+        said = YES;
+        return;
+    }
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale currentLocale];
+    f.dateFormat = [[NSDateFormatter dateFormatFromTemplate:@"EEEMMMd" options:0 locale:f.locale] stringByReplacingOccurrencesOfString:@"," withString:@""];
+    id entry = fsb_string_entry([f stringFromDate:[NSDate date]]);
+    if (entry) ((void (*)(id, SEL, id))objc_msgSend)(data, sel_registerName("setDateEntry:"), entry);
+}
+
 /* The same formatting as +[_UIStatusBarData staticDisplayData]: long = short time style; short = AM/PM symbols empty. */
 static void fsb_set_time(id data) {
+    fsb_set_date(data);
     /* lab 2 glass phase K (P80): LINUX_UI_OBSERVER_STATUS_BAR_TIME=<text> (runner --status-bar-time) shows a fixed time,
      * as `simctl status_bar override --time 9:41` does on the Mac simulator (the comparison ground truth). */
     const char *fixed = getenv("LINUX_UI_OBSERVER_STATUS_BAR_TIME");
@@ -161,11 +181,147 @@ static UIWindowScene *fsb_scene(void) {
     return nil;
 }
 
-/* Light (white) glyphs on a dark app, as on the device; the app's own status-bar style wins when it is explicit. */
+/* The style the app wants, as UIKit resolves it for the scene host (-[UIStatusBarManager statusBarResolvedStyle]; the numbers and their
+ * names are +[_UIStatusBar stringForStatusBarStyle:]'s): light or dark content when the app says so. An app that says nothing gets one of the
+ * two automatic ones, where the page under the bar decides (below) and the page's light or dark mode only says which colour comes first. */
+enum { FSB_LIGHT = 1, FSB_DARK = 2, FSB_INHERITED = 4, FSB_AUTO_LIGHT_FIRST = 0x40, FSB_AUTO_DARK_FIRST = 0x80 };
+static BOOL fsb_automatic(NSInteger style) { return !(style & 0x3f); }
 static NSInteger fsb_style(UIWindowScene *ws) {
-    NSInteger st = ws.statusBarManager ? (NSInteger)ws.statusBarManager.statusBarStyle : 0;
-    if (st == UIStatusBarStyleLightContent || st == UIStatusBarStyleDarkContent) return st;
-    return ws.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight ? UIStatusBarStyleDarkContent : UIStatusBarStyleLightContent;
+    UIStatusBarManager *m = ws.statusBarManager;
+    NSInteger r = fsb_typed(m, "statusBarResolvedStyle", "q16@0:8") ? ((NSInteger (*)(id, SEL))objc_msgSend)(m, sel_registerName("statusBarResolvedStyle")) : 0;
+    if (r == FSB_LIGHT || r == FSB_DARK || r == FSB_AUTO_LIGHT_FIRST || r == FSB_AUTO_DARK_FIRST) return r;
+    if (m.statusBarStyle == UIStatusBarStyleLightContent) return FSB_LIGHT;
+    if (m.statusBarStyle == UIStatusBarStyleDarkContent) return FSB_DARK;
+    return ws.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight ? FSB_AUTO_DARK_FIRST : FSB_AUTO_LIGHT_FIRST;
+}
+
+/* What the bar shows: light or dark writing, and a region (by its identifier) with a colour of its own. */
+static NSInteger fsb_shown;
+static NSDictionary<NSString *, NSNumber *> *fsb_shown_regions;
+static id fsb_region(NSString *name) {
+    return fsb_responds(fsb_bar, "regionWithIdentifier:") ? ((id (*)(id, SEL, id))objc_msgSend)(fsb_bar, sel_registerName("regionWithIdentifier:"), name) : nil;
+}
+static void fsb_paint(NSInteger style, NSDictionary<NSString *, NSNumber *> *regions) {
+    if (fsb_typed(fsb_bar, "setStyle:", "v24@0:8q16")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(fsb_bar, sel_registerName("setStyle:"), style);
+    if ([regions isEqual:fsb_shown_regions]) return;
+    for (NSString *name in @[@"leading", @"bottomLeading", @"center", @"trailing", @"systemUpdates"]) {
+        id region = fsb_region(name);
+        if (fsb_typed(region, "setStyle:", "v24@0:8q16"))
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(region, sel_registerName("setStyle:"), regions[name] ? regions[name].integerValue : FSB_INHERITED);
+    }
+    SEL items = sel_registerName("_updateDisplayedItemsWithData:styleAttributes:extraAnimations:");
+    if ([fsb_bar respondsToSelector:items] && fsb_responds(fsb_bar, "styleAttributes"))
+        ((void (*)(id, SEL, id, id, id))objc_msgSend)(fsb_bar, items, nil, ((id (*)(id, SEL))objc_msgSend)(fsb_bar, sel_registerName("styleAttributes")), @[]);
+}
+/* The change itself takes as long as SpringBoard's: 0.6 of UIStatusBarAnimationParameters' own length. */
+static void fsb_show(NSInteger style, NSDictionary<NSString *, NSNumber *> *regions, const char *why) {
+    if (style == fsb_shown && [regions isEqual:fsb_shown_regions]) return;
+    static int said;
+    if (said++ < 16) FSB_LOG("writing %s -> %s%s why=%s", fsb_shown == FSB_LIGHT ? "light" : "dark", style == FSB_LIGHT ? "light" : "dark", regions.count ? " (one part on its own)" : "", why);
+    void (^paint)(void) = ^{ fsb_paint(style, regions); };
+    Class P = NSClassFromString(@"UIStatusBarAnimationParameters");
+    SEL animate = sel_registerName("animateWithParameters:fromCurrentState:animations:completion:");
+    id p = [P instancesRespondToSelector:sel_registerName("initWithDefaultParameters")] ? ((id (*)(id, SEL))objc_msgSend)([P alloc], sel_registerName("initWithDefaultParameters")) : nil;
+    if (UIView.areAnimationsEnabled && [P respondsToSelector:animate] && fsb_typed(p, "duration", "d16@0:8") && fsb_typed(p, "setDuration:", "v24@0:8d16")) {
+        double d = ((double (*)(id, SEL))objc_msgSend)(p, sel_registerName("duration"));
+        ((void (*)(id, SEL, double))objc_msgSend)(p, sel_registerName("setDuration:"), d * 0.6);
+        ((void (*)(id, SEL, id, BOOL, id, id))objc_msgSend)(P, animate, p, YES, paint, nil);
+    } else paint();
+    fsb_shown = style;
+    fsb_shown_regions = regions;
+}
+
+/* An app that asks for nothing gets the colour that can be read on its page. READ (23F77, SystemStatusUI, whose STUIStatusBar is the bar that
+ * SpringBoard draws; UIKit's own copy of that class, used here, lacks this part): behind each part of the bar lies a capture-only backdrop view,
+ * a small square (_STUIStatusBarAddLumaView +0x35a44), and a _UILumaTrackingGroup joins them. The mean brightness of the squares decides: at 0.7
+ * or over dark writing, at 0.4 or under light writing, between them the colour stays, so a page in the middle never makes it flicker. A part
+ * that lies on the other side of the boundaries and more than 0.5 from the rest gets a colour of its own. An iPhone with an island has two
+ * squares as high as the island in the middle of the leading and trailing part (-[STUIStatusBarVisualProvider_DynamicSplit
+ * setupInContainerView:] +0x39bd0), an iPad two of pillSize's height at the outer edges and, with the main menu, one in the middle (..._Pad +0x1b65c).
+ * MEASURED on 575 pictures of Apple's simulator (76 apps): dark writing on every page at 0.7 or over, light writing at 0.4 or under unless
+ * the app asks for dark. The squares and the group are UIKit's own classes; this only builds what the provider builds.
+ * FROSTLINE_STATUS_BAR_LUMA=0 (app child) = the light or dark mode alone decides, as before. */
+typedef struct { double dark, light; } fsb_boundaries;
+static const fsb_boundaries fsb_luma_boundaries = {0.4, 0.7};
+enum { FSB_PAGE_LIGHT = 1, FSB_PAGE_DARK = 2 };   /* the group's levels: how the page under the bar is */
+static NSInteger fsb_writing_on(NSUInteger level) { return level == FSB_PAGE_DARK ? FSB_LIGHT : FSB_DARK; }
+static NSMapTable<UIView *, NSArray<NSString *> *> *fsb_luma_views;   /* square -> the regions it stands for */
+static id fsb_luma_group;
+
+@interface FSBLumaDelegate : NSObject
+@end
+@implementation FSBLumaDelegate
+- (void)backgroundLumaGroup:(id)group didTransitionToLevel:(NSUInteger)level viewsWithDifferentLevels:(NSMapTable<UIView *, NSNumber *> *)views {
+    (void)group;
+    if (!fsb_automatic(fsb_cur_style)) return;
+    NSMutableDictionary *regions = [NSMutableDictionary dictionary];
+    for (UIView *v in views)
+        for (NSString *name in [fsb_luma_views objectForKey:v]) regions[name] = @(fsb_writing_on([views objectForKey:v].unsignedIntegerValue));
+    fsb_show(fsb_writing_on(level), regions, "page");
+}
+@end
+static FSBLumaDelegate *fsb_luma_delegate;
+
+/* The square's class under a name of the bar's own: what leaves the bar's parts out of an element tree does it by that beginning. */
+static Class fsb_luma_class(void) {
+    Class own = NSClassFromString(@"_UIStatusBarLumaView"), square = NSClassFromString(@"_UILumaTrackingBackdropView");
+    if (!own && square && (own = objc_allocateClassPair(square, "_UIStatusBarLumaView", 0))) objc_registerClassPair(own);
+    return own;
+}
+/* One square behind the region names[0], for all of names. */
+static BOOL fsb_luma_add(UIView *container, NSArray<NSString *> *names, double side, NSLayoutAttribute edge) {
+    id region = fsb_region(names[0]), item = fsb_responds(region, "layoutItem") ? ((id (*)(id, SEL))objc_msgSend)(region, sel_registerName("layoutItem")) : nil;
+    id raw = [fsb_luma_class() alloc];
+    if (!item || !fsb_typed(raw, "initWithTransitionBoundaries:delegate:frame:", "@72@0:8{?=dd}16@32{CGRect={CGPoint=dd}{CGSize=dd}}40")) return NO;
+    UIView *v = ((UIView *(*)(id, SEL, fsb_boundaries, id, CGRect))objc_msgSend)(raw, sel_registerName("initWithTransitionBoundaries:delegate:frame:"), fsb_luma_boundaries, nil, CGRectZero);
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+    /* measured at half the screen's pixels, but at least 32 of them a side */
+    double screen = fsb_window.screen.scale > 0 ? fsb_window.screen.scale : 1;
+    if ([[v.layer valueForKey:@"scale"] doubleValue] * screen * side < 32) { [v.layer setValue:@1 forKey:@"scale"]; side = MAX(side, 32 / screen); }
+    [container insertSubview:v atIndex:0];
+    NSLayoutConstraint *(^same)(NSLayoutAttribute) = ^(NSLayoutAttribute a) {
+        return [NSLayoutConstraint constraintWithItem:v attribute:a relatedBy:NSLayoutRelationEqual toItem:item attribute:a multiplier:1 constant:0]; };
+    NSLayoutConstraint *middle = same(NSLayoutAttributeCenterY);
+    middle.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[same(edge), middle, [v.topAnchor constraintGreaterThanOrEqualToAnchor:container.topAnchor],
+                                              [v.widthAnchor constraintEqualToConstant:side], [v.heightAnchor constraintEqualToConstant:side]]];
+    [fsb_luma_views setObject:names forKey:v];
+    return YES;
+}
+static void fsb_luma_install(double island) {
+    BOOL pad = fl_screen_is_pad();   /* island: how high it is, 0 for a screen without one */
+    if (island <= 0 && !pad) return;   /* the two layouts that were read */
+    const char *on = getenv("FROSTLINE_STATUS_BAR_LUMA");
+    if (on && !strcmp(on, "0")) { FSB_LOG("page brightness off (FROSTLINE_STATUS_BAR_LUMA=0)"); return; }
+    id raw = [NSClassFromString(@"_UILumaTrackingGroup") alloc];
+    UIView *container = fsb_responds(fsb_bar, "containerView") ? ((id (*)(id, SEL))objc_msgSend)(fsb_bar, sel_registerName("containerView")) : nil;
+    id provider = fsb_responds(fsb_bar, "visualProvider") ? ((id (*)(id, SEL))objc_msgSend)(fsb_bar, sel_registerName("visualProvider")) : nil;
+    double side = island;
+    if (pad && fsb_typed(provider, "pillSize", "{CGSize=dd}16@0:8")) side = ((CGSize (*)(id, SEL))objc_msgSend)(provider, sel_registerName("pillSize")).height;
+    BOOL made = side > 0 && container && fsb_typed(raw, "initWithTransitionBoundaries:minimumDifference:delegate:views:", "@56@0:8{?=dd}16d32@40@48") &&
+                fsb_typed(raw, "unpauseAfterSeedingWithLumaLevel:", "v24@0:8Q16") && fsb_typed(raw, "setPaused:", "v20@0:8B16");
+    fsb_luma_views = [NSMapTable strongToStrongObjectsMapTable];
+    if (made && !pad)
+        made = fsb_luma_add(container, @[@"leading", @"bottomLeading"], side, NSLayoutAttributeCenterX) && fsb_luma_add(container, @[@"trailing", @"systemUpdates"], side, NSLayoutAttributeCenterX);
+    else if (made) {
+        BOOL (*menu)(void) = (BOOL (*)(void))dlsym(RTLD_DEFAULT, "_UIEnhancedMainMenuEnabled");
+        made = fsb_luma_add(container, @[@"leading"], side, NSLayoutAttributeLeading) && fsb_luma_add(container, @[@"trailing"], side, NSLayoutAttributeTrailing) &&
+               (!menu || !menu() || fsb_luma_add(container, @[@"center"], side, NSLayoutAttributeCenterX));
+    }
+    if (!made) { FSB_LOG("page brightness refused: the bar's parts or their ABI differ"); return; }
+    fsb_luma_delegate = [FSBLumaDelegate new];
+    fsb_luma_group = ((id (*)(id, SEL, fsb_boundaries, double, id, id))objc_msgSend)(raw, sel_registerName("initWithTransitionBoundaries:minimumDifference:delegate:views:"),
+                                                                                    fsb_luma_boundaries, 0.5, fsb_luma_delegate, fsb_luma_views.keyEnumerator.allObjects);
+    FSB_LOG("page brightness on squares=%lu side=%.2f", (unsigned long)fsb_luma_views.count, side);
+}
+/* As the genuine bar does at each change of its style or visibility: measure only while the style is automatic and the bar can be seen, and begin
+ * with the colour that the page's mode suggests. */
+static void fsb_follow(const char *why) {
+    BOOL automatic = fsb_automatic(fsb_cur_style);
+    NSUInteger first = fsb_cur_style == FSB_AUTO_LIGHT_FIRST ? FSB_PAGE_DARK : FSB_PAGE_LIGHT;
+    if (fsb_luma_group) ((void (*)(id, SEL, BOOL))objc_msgSend)(fsb_luma_group, sel_registerName("setPaused:"), YES);
+    if (!automatic || !fsb_luma_group) fsb_show(automatic ? fsb_writing_on(first) : fsb_cur_style, @{}, why);
+    else if (!fsb_window.hidden) ((void (*)(id, SEL, NSUInteger))objc_msgSend)(fsb_luma_group, sel_registerName("unpauseAfterSeedingWithLumaLevel:"), first);
 }
 
 /* -[UIScreen _exclusionArea] (the sensor housing / Dynamic Island shape) comes from the app's display-info provider.
@@ -238,24 +394,13 @@ static BOOL fsb_app_hidden(UIWindowScene *ws) {
  * changes between light and dark (Settings > Display, `simctl ui appearance`); this chose the style once at install, so after
  * `frostline appearance dark` on a light app the bar kept black glyphs on the now black app (MEASURED t136: empty status bar
  * in dark). Re-evaluated on the window's userInterfaceStyle trait change, every status-bar appearance update and the minute tick. */
-static NSInteger fsb_cur_style = -1;
 static void fsb_sync_style(const char *why) {
     if (!fsb_bar || !fsb_window_scene) return;
-    NSInteger st = fsb_style(fsb_window_scene);
-    if (st == fsb_cur_style) return;
-    NSInteger was = fsb_cur_style;
+    NSInteger was = fsb_cur_style, st = fsb_style(fsb_window_scene);
+    if (st == was) return;
     fsb_cur_style = st;
-    if (was < 0) return;   /* install already styled the bar */
-    if (fsb_responds(fsb_bar, "setStyle:")) {
-        Method m = class_getInstanceMethod(object_getClass(fsb_bar), sel_registerName("setStyle:"));
-        if (m && !strcmp(method_getTypeEncoding(m), "v24@0:8q16"))
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(fsb_bar, sel_registerName("setStyle:"), st);
-    }
-    if (fsb_responds(fsb_bar, "setForegroundColor:"))
-        ((void (*)(id, SEL, id))objc_msgSend)(fsb_bar, sel_registerName("setForegroundColor:"),
-                                               st == UIStatusBarStyleLightContent ? UIColor.whiteColor : UIColor.blackColor);
-    [fsb_bar setNeedsLayout];
-    FSB_LOG("style %ld -> %ld why=%s", (long)was, (long)st, why);
+    FSB_LOG("style %#lx -> %#lx why=%s", (long)was, (long)st, why);
+    fsb_follow(why);
 }
 static void fsb_sync_visibility(const char *why) {
     if (!fsb_window || !fsb_window_scene) return;
@@ -264,6 +409,7 @@ static void fsb_sync_visibility(const char *why) {
     if (h == fsb_hidden_state) return;
     fsb_hidden_state = h;
     fsb_window.hidden = h;
+    fsb_follow(why);
     FSB_LOG("visibility app_hidden=%d window_hidden=%d why=%s", h, fsb_window.hidden, why);
 }
 /* w3-fixes r6: tap-to-scroll-top. On a device a tap in the status bar belongs to SpringBoard, not the app: it sends the app's scene
@@ -313,9 +459,10 @@ static void fsb_install_tap(UIWindow *w) {
 #define FSB_HOOKS 6
 static SEL fsb_hook_sel[FSB_HOOKS];
 static IMP fsb_hook_orig[FSB_HOOKS];
+static void fsb_fit(const char *why);
 static void fsb_after_update(void) {
     /* after UIKit's own update has run (it may finish it on a later turn of the run loop) */
-    dispatch_async(dispatch_get_main_queue(), ^{ fsb_sync_visibility("appearance-update"); });
+    dispatch_async(dispatch_get_main_queue(), ^{ fsb_sync_visibility("appearance-update"); fsb_fit("appearance-update"); });
 }
 /* Every hooked selector returns void and takes only object/integer arguments (x2-x4 on arm64), so one forwarding shape fits. */
 #define FSB_HOOK_FN(i) static void fsb_hook_##i(id self, SEL cmd, void *a, void *b, void *c) { \
@@ -351,6 +498,46 @@ static void fsb_hook_updates(void) {
     if (!n) FSB_LOG("visibility hook none (minute tick only)");
 }
 
+/* An iPad's bar is as high as the provider UIKit chooses for the iPad's screen says: +intrinsicContentSizeForOrientation:. 0 = not an iPad, or
+ * the class does not answer. */
+static double fsb_pad_height(UIView *bar, NSInteger orientation) {
+    if (!fl_screen_is_pad() || !fsb_responds(bar, "visualProvider")) return 0;
+    id provider = ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider"));
+    SEL size = sel_registerName("intrinsicContentSizeForOrientation:");
+    Method m = provider ? class_getClassMethod([provider class], size) : NULL;
+    if (!m || strcmp(method_getTypeEncoding(m), "{CGSize=dd}24@0:8q16")) {
+        FSB_LOG("iPad provider=%s: no height (%s)", provider ? class_getName([provider class]) : "(none)", m ? method_getTypeEncoding(m) : "no method");
+        return 0;
+    }
+    double h = ((CGSize (*)(id, SEL, NSInteger))objc_msgSend)([provider class], size, orientation).height;
+    FSB_LOG("iPad provider=%s orientation=%ld height=%.1f", class_getName([provider class]), (long)orientation, h);
+    return h > 0 && h < 120 ? h : 0;
+}
+
+/* An iPad shows its status bar on its side too, across the longer edge: the bar follows the scene's width. A phone hides it there. */
+static void fsb_fit(const char *why) {
+    if (!fl_screen_is_pad() || !fsb_window || !fsb_bar || !fsb_window_scene) return;
+    CGFloat width = fsb_window_scene.coordinateSpace.bounds.size.width;
+    if (!(width > 0) || width == fsb_window.bounds.size.width) return;
+    NSInteger orientation = fsb_window_scene.interfaceOrientation;
+    double h = fsb_pad_height(fsb_bar, orientation);
+    CGRect frame = CGRectMake(0, 0, width, h > 0 ? h : fsb_window.bounds.size.height);
+    if (fsb_responds(fsb_bar, "setOrientation:")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(fsb_bar, sel_registerName("setOrientation:"), orientation);
+    fsb_window.frame = frame;
+    fsb_bar.frame = frame;
+    [fsb_bar setNeedsLayout]; [fsb_bar layoutIfNeeded];
+    FSB_LOG("fit width=%.1f height=%.1f orientation=%ld why=%s", width, frame.size.height, (long)orientation, why);
+}
+@interface FSBGeometry : NSObject
+@end
+@implementation FSBGeometry
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    (void)path; (void)object; (void)change; (void)context;
+    dispatch_async(dispatch_get_main_queue(), ^{ fsb_fit("geometry"); });
+}
+@end
+static FSBGeometry *fsb_geometry;
+
 static BOOL fsb_install(void) {
     UIWindowScene *ws = fsb_scene();
     if (!ws) return NO;
@@ -361,8 +548,8 @@ static BOOL fsb_install(void) {
         FSB_LOG("refused: _UIStatusBar/_UIStatusBarData API differs");
         return YES;
     }
-    NSInteger style = fsb_style(ws);
-    UIView *bar = ((id (*)(id, SEL, NSInteger))objc_msgSend)([SB alloc], sel_registerName("initWithStyle:"), style);
+    NSInteger style = fsb_style(ws), first = !fsb_automatic(style) ? style : style == FSB_AUTO_LIGHT_FIRST ? FSB_LIGHT : FSB_DARK;
+    UIView *bar = ((id (*)(id, SEL, NSInteger))objc_msgSend)([SB alloc], sel_registerName("initWithStyle:"), first);
     if (!bar) { FSB_LOG("refused: initWithStyle: returned nil"); return YES; }
     /* _UIStatusBar prepares its visual provider lazily from its bounds: size it before anything touches the provider
      * (c4.3-1: the provider prepared at zero bounds laid every item out around y 0, x 201). */
@@ -405,12 +592,11 @@ static BOOL fsb_install(void) {
     }
     if (island_provider && fsb_responds(bar, "setAvoidanceFrame:"))
         ((void (*)(id, SEL, CGRect))objc_msgSend)(bar, sel_registerName("setAvoidanceFrame:"), islandRect);
-    if (style == UIStatusBarStyleLightContent && fsb_responds(bar, "setForegroundColor:"))
-        ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("setForegroundColor:"), UIColor.whiteColor);
     Class providerClass = providerName ? NSClassFromString(providerName) : Nil;
     double h = 0;
     if (providerClass && [providerClass respondsToSelector:sel_registerName("height")])
         h = ((double (*)(id, SEL))objc_msgSend)(providerClass, sel_registerName("height"));
+    if (!(h > 0 && h < 120)) h = fsb_pad_height(bar, UIInterfaceOrientationPortrait);
     if (!(h > 0 && h < 120)) h = top > 0 ? top : 54;
     bar.frame = CGRectMake(0, 0, width, h);
 
@@ -436,9 +622,17 @@ static BOOL fsb_install(void) {
     [bar setNeedsLayout]; [bar layoutIfNeeded];
     id provider = fsb_responds(bar, "visualProvider") ? ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider")) : nil;
     fsb_window = w; fsb_bar = bar;
+    if (fl_screen_is_pad()) {   /* UIWindowScene.effectiveGeometry is observable: it changes with every turn */
+        fsb_geometry = [FSBGeometry new];
+        [ws addObserver:fsb_geometry forKeyPath:@"effectiveGeometry" options:0 context:NULL];
+        fsb_fit("install");
+    }
     fsb_arm_clock();
     fsb_hook_updates();   /* lab 3 v49 L3-0276 */
     fsb_cur_style = style;   /* lab 2 t137 */
+    fsb_shown = first; fsb_shown_regions = @{};
+    fsb_luma_install(island_provider ? islandRect.size.height : 0);
+    fsb_follow("install");
     if ([w respondsToSelector:sel_registerName("registerForTraitChanges:withHandler:")])
         [w registerForTraitChanges:@[UITraitUserInterfaceStyle.class] withHandler:^(id<UITraitEnvironment> env, UITraitCollection *previous) {
             fsb_sync_style("trait");
@@ -451,7 +645,7 @@ static BOOL fsb_install(void) {
     });
     double corner = fsb_responds(ws.screen, "_displayCornerRadius") ? ((double (*)(id, SEL))objc_msgSend)(ws.screen, sel_registerName("_displayCornerRadius")) : -1;
     FSB_LOG("screen _displayCornerRadius=%.1f avoidance=%d", corner, island_provider);
-    FSB_LOG("installed provider=%s height=%.1f width=%.1f style=%ld scene_safe_top=%.1f window_level=%.0f key=%d entries=%s",
+    FSB_LOG("installed provider=%s height=%.1f width=%.1f style=%#lx scene_safe_top=%.1f window_level=%.0f key=%d entries=%s",
             provider ? class_getName([provider class]) : "(none)", h, width, (long)style, top, (double)w.windowLevel,
             w.isKeyWindow, [[[data description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] substringToIndex:MIN((NSUInteger)240, [[data description] length])].UTF8String);
     return YES;

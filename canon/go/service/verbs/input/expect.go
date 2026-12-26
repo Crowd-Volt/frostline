@@ -70,6 +70,9 @@ func (v *Verbs) conclude(ctx context.Context, request Request, reply *Reply) *se
 			}
 		}
 	}
+	if tap, ok := reply.Body.(*labelReply); ok {
+		done.TouchesOff = tap.TouchesOff
+	}
 	began := time.Now()
 	found := check.expecting.Check(ctx, done)
 	request.Call.Stages.Add("expect", time.Since(began))

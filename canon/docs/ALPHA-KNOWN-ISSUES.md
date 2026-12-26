@@ -76,6 +76,10 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
   RealityKit models (RealityView, ARView) may not draw: their material shaders need features that are missing.
+- **An app that makes an `MPSGraphDevice` ends** with `*** -[__NSArrayM insertObject:atIndex:]: object cannot be nil` in
+  `-[MPSGraphDeviceDescriptor initWithMPSGraphDevice:]`: the framework adds an architecture that the simulator's Metal does not name.
+  Apple's simulator on a Mac ends the app in the same place
+  ([1](https://github.com/pytorch/executorch/issues/11655), [2](https://github.com/pytorch/executorch/issues/14832)), so Frostline leaves it.
 - **The camera shows a still scene** (a picture, a QR code or a test pattern), not a video or a webcam. Turn it on
   before the app opens its camera screen: a screen that was already open (for example one Expo Go reopens at launch)
   sees the camera the next time the app opens it.
@@ -170,7 +174,11 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   `waiting`; short memory, or the admin's `FROSTLINE_MAX_DEVICES=N` (at most N devices), refuses
   `full` at once and lists the holders. The CPU pressure reads the whole box, so any heavy process on it, any account's, can
   raise it: pressure alone (your devices' demand under the knee) makes an `up` wait at most 60 s, then it starts with a
-  one-line warning naming the pressure; it never refuses. If the core does not answer, `up` waits and asks again, then
+  one-line warning naming the pressure; it never refuses. It counts only while at least 80 % of the CPUs are in use (in a
+  container with a CPU limit: of that limit), or while your devices themselves wait for CPU as much: a build held back by its own
+  CPU limit beside idle CPUs holds no device. The CPUs it counts with are those your devices may use: the machine's, the set they
+  may run on, or a CPU limit above them (a container's `--cpus`, a `CPUQuota`), whichever is the least; the `load` row of
+  `frostline doctor` names the number and the limit behind it. If the core does not answer, `up` waits and asks again, then
   falls back to the box's own memory check. Earlier kits count devices instead (1.5 per CPU; 4.38.35 and earlier, 1).
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).
@@ -275,20 +283,22 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   (`frostline wait --for cache-ready`). While that work runs it takes CPU beside your devices (often a core for some
   minutes): `frostline device list` and `frostline doctor` show it as Background. Time measurements after it ends.
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
+- The first time a release goes in, an update takes some minutes, most of it the first start of iOS on the new kit. From 0.2.0 it took
+  153 s on 16 CPUs and 172 s on 8 CPUs, without the download from GitHub. The same kit once more took 38 s on the 16 CPUs.
 - The first update to a release after alpha-4.38.17 builds a new runtime view. On an 8-CPU box `setup` then takes about
-  3.5 minutes (usually under half a minute), the shared cache is rebuilt in the background (about 2-3 minutes; launches are
-  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
+  3.5 minutes, the shared cache is rebuilt in the background (about 2-3 minutes; launches are slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app),
   once no device was used for 5 minutes. A device started during such a recording ends it, and that one start is slower: the
   recording had thrown the shared cache out of memory. `frostline wait --for background-idle` names a recording that is due.
 - Each runtime view is kept per account and holds about 1.7 GB of its own files, about 450 MB more than in alpha-4.38.17:
   framework executables that carry app extensions are copies. Setup, `update` and the daily cleanup remove old views
-  in the account's state, but not the ones already published to the shared store.
-  `frostline gc --dry-run` shows what else can go.
+  in the account's state. The ones already published to the shared store go at an update, or with `frostline gc --yes`,
+  once no installed kit can use them; releases up to 0.3.0 kept most of them. `frostline gc --dry-run` shows what can go.
 - A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
   4.38.12 never removed them.
-- If an update from 4.38.38 or older stops and leaves `/etc/frostline/core-switch.lock`, rerun the installer;
-  starting the socket alone won't bring the core back. Newer installers say so themselves.
+- If an installer of 0.2.0 or older is killed or loses the power, it leaves the plain file `/etc/frostline/core-switch.lock`, and no
+  device starts until the installer has run again; starting the socket alone won't bring the core back. A newer installer's lock is a
+  link that goes with it: the next command works again by itself.
 
 ## What runs in Go, and what is still Python
 

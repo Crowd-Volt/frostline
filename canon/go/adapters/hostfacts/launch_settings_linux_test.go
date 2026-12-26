@@ -12,13 +12,13 @@ import (
 // (test_dj_launch_recipe's Diagnostics, the Python read of the same record).
 func TestLaunchSettingsDropDiagnosticWords(t *testing.T) {
 	for stored, want := range map[string]string{
-		`{"recipe":{"variant":"lean+frameprobe+uisdark","minutes":60,"_owner":"bob"}}`: `{"recipe":{"minutes":60,"variant":"lean+uisdark"}}`,
-		`{"recipe":{"variant":"commitprobe+pbrec","timezone":"Asia/Kathmandu"}}`:       `{"recipe":{"timezone":"Asia/Kathmandu"}}`,
-		`{"recipe":{"variant":"logs.lsd+lean+debuglogs.tccd+ukmarkonly"}}`:             `{"recipe":{"variant":"lean"}}`,
-		`{"recipe":{"variant":"core-d56+lean"}}`:                                       `{"recipe":{"variant":"lean"}}`,
-		`{"recipe":{"variant":"noviewsvc+indiummetal+nolocation"}}`:                    `{"recipe":{"variant":"indiummetal"}}`,
-		`{"recipe":{"variant":"indiummetal","at":1}}`:                                  `{"recipe":{"at":1,"variant":"indiummetal"}}`,
-		`{"recipe":{"variant":"nocc+lean+job.com.apple.geod+monpng"}}`:                 `{"recipe":{"variant":"lean"}}`,
+		`{"recipe":{"variant":"lean+pacediag+uisdark","minutes":60,"_owner":"bob"}}`: `{"recipe":{"minutes":60,"variant":"lean+uisdark"}}`,
+		`{"recipe":{"variant":"commitprobe+pbrec","timezone":"Asia/Kathmandu"}}`:     `{"recipe":{"timezone":"Asia/Kathmandu"}}`,
+		`{"recipe":{"variant":"logs.lsd+lean+debuglogs.tccd+ukmarkonly"}}`:           `{"recipe":{"variant":"lean"}}`,
+		`{"recipe":{"variant":"core-d56+lean"}}`:                                     `{"recipe":{"variant":"lean"}}`,
+		`{"recipe":{"variant":"noviewsvc+indiummetal+nolocation"}}`:                  `{"recipe":{"variant":"indiummetal"}}`,
+		`{"recipe":{"variant":"indiummetal","at":1}}`:                                `{"recipe":{"at":1,"variant":"indiummetal"}}`,
+		`{"recipe":{"variant":"nocc+lean+job.com.apple.geod+monpng"}}`:               `{"recipe":{"variant":"lean"}}`,
 	} {
 		var got, exp any
 		if json.Unmarshal(launchSettings([]byte(stored)), &got) != nil || json.Unmarshal([]byte(want), &exp) != nil {

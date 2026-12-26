@@ -12,6 +12,8 @@ Apple frameworks) or checks the call sites structurally, and every subject has a
                  every self-initialization refusal wakes the clock)
   glass match    the real CVGlassWatchMatch: hint-file names break the rest, nothing else does
   call sites     the three recordFirstNativeFrame calls sit on the three skip paths; its guard is the pending-first-frame rule
+  refused        a method that the pacing reads is not at its place: the host's real question and its real period are those of a launch
+                 without pacing, nobody in the host asks the environment past them, and the display keeps its mode (it draws on demand)
 
 Run under pr_check (--suite canon/stack/runner --only test_pacing_wiring)."""
 import os
@@ -249,6 +251,31 @@ int main(void) {
 '''
 
 
+# ---- a pacing that is refused (genuine_ca_output.m) and the host's clock (host_scene.m) ----------------------------------------
+REFUSED_DRIVER = r'''
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef signed char BOOL;
+#define RTLD_MAIN_ONLY ((void *)-5)
+#define ARM_GENUINE_CA_OWNED_PORTRAIT 1
+/*REFUSED*/
+/*MODE*/
+static int linked;
+static void *dlsym(void *h, const char *n) { return h == RTLD_MAIN_ONLY && linked && !strcmp(n, "cv_gca_pacing_refused") ? (void *)cv_gca_pacing_refused : NULL; }
+/*HOST*/
+int main(int argc, char **argv) {   /* asked before?  refused?  the genuine CA output is in this image? */
+    (void)argc;
+    if (argv[1][0] == '1') (void)cvPacingMode();
+    if (argv[2][0] == '1') atomic_store(&cvPacingRefused, 1);
+    linked = argv[3][0] == '1';
+    printf("%d %d %.6f\n", cvPacingMode(), CVFramePacingOn(), CVLaterFramePeriodS());
+    return 0;
+}
+'''
+
+
 def compile_c(text, tmp, name):
     c = Path(tmp) / (name + '.c')
     c.write_text(text)
@@ -299,6 +326,50 @@ class PacingWiring(unittest.TestCase):
         a = text.index('static int CVGlassWatchMatch(')
         body = text[a:text.index('\n}\n', a) + 3]
         return run(compile_c(MATCH_DRIVER.replace('/*MATCH*/', body), self.tmp, name))
+
+    # -- a refused pacing --------------------------------------------------------------------------------------------------
+    def refused(self, name, gca, scene):
+        """(the display's mode, the host has the paced clock, its period) for each launch: asked before, refused, linked, FROSTLINE_FRAME_PACING"""
+        def piece(text, begin, end):
+            a = text.index(begin)
+            return text[a:text.index(end, a) + len(end)]
+        body = REFUSED_DRIVER.replace('/*REFUSED*/', piece(gca, 'static _Atomic int cvPacingRefused;', 'int cv_gca_pacing_refused(void) {return atomic_load(&cvPacingRefused);}\n'))
+        body = body.replace('/*MODE*/', piece(gca, 'static int cvPacingMode(void) {', '\n}\n'))
+        body = body.replace('/*HOST*/', piece(scene, 'static BOOL CVFramePacingOn(void) {', '\n}\n') + piece(scene, 'static double CVLaterFramePeriodS(void) {', '\n}\n'))
+        exe = compile_c(body, self.tmp, name)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')} | {'FROSTLINE_HOSTED_FRAME_PERIOD_MS': '50'}
+        said = {}
+        for before, no, linked, pacing in ((0, 0, 1, 'damage'), (0, 1, 1, 'damage'), (1, 1, 1, 'damage'), (0, 1, 1, 'diag'), (0, 0, 1, None), (0, 0, 0, 'damage')):
+            env = clean | ({'FROSTLINE_FRAME_PACING': pacing, 'FROSTLINE_HOSTED_FRAME_PERIOD_US': '16667'} if pacing else {})
+            out = subprocess.run([str(exe), str(before), str(no), str(linked)], capture_output=True, text=True, timeout=30, env=env, check=True).stdout.split()
+            said[before, no, linked, pacing] = (int(out[0]), int(out[1]), float(out[2]))
+        return said
+
+    def test_a_refused_pacing_has_the_clock_of_a_launch_without_it(self):
+        self.assertEqual(self.refused('refused', self.gca, self.scene), {
+            (0, 0, 1, 'damage'): (2, 1, 0.016667),   # as asked for: the paced clock
+            (0, 1, 1, 'damage'): (2, 0, 0.05), (1, 1, 1, 'damage'): (2, 0, 0.05),   # refused: the slower clock, and still drawn on demand
+            (0, 1, 1, 'diag'): (1, 0, 0.05),
+            (0, 0, 1, None): (0, 0, 0.05),
+            (0, 0, 0, 'damage'): (2, 1, 0.016667)})   # a host without the genuine CA output has nobody to refuse
+
+    def test_the_host_does_not_ask_the_environment_past_the_refusal(self):
+        self.assertEqual(self.scene.count('getenv("FROSTLINE_FRAME_PACING")'), 1)
+        at = self.scene.index('static BOOL CVFramePacingOn(void) {')
+        self.assertIn('getenv("FROSTLINE_FRAME_PACING")', self.scene[at:self.scene.index('\n}\n', at)])
+        self.assertEqual(self.scene.count('CVFramePacingOn()'), 2)   # the period, and who picks the delay
+
+    def test_a_refused_phone_still_draws_on_demand(self):
+        """MEASURED 12-24: with the mode off as well, a refused phone at rest drew twenty whole pictures a second for nobody"""
+        clock = self.gca[self.gca.index('static int cvclk_install('):]
+        self.assertNotIn('cvPacingRefused', clock[:clock.index('\n}\n')])
+        self.assertIn('if(cvclk.on)cvDemandInstall(_base);', self.gca)
+
+    def test_the_refusal_is_known_before_anybody_asks(self):
+        start = self.gca[self.gca.index('- (BOOL)initializeImage:'):]
+        refused = start.index('if(!_pcReady){atomic_store(&cvPacingRefused,1);')
+        self.assertLess(refused, start.index('_api.start()'))   # no picture, and so no question of the sample chain, before it
+        self.assertEqual(self.gca.count('&cvPacingRefused,'), 1)   # nobody takes it back
 
     # -- the render gate and the rest break ------------------------------------------------------------------------------
     def test_render_gate_cases(self):

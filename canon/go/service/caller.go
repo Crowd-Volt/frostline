@@ -25,6 +25,8 @@ type Caller struct {
 	joins string
 	// share is the account's call share now (Server.callShare), set by serveCall; nil in a call the server did not make.
 	share func() Limit
+	// private is what the call can do with private devices (custody.go SetKey), set by serveCall; nil in a core that keeps none.
+	private *keyring
 	// Origin is where the call came from (the CLI, serve, Code Mode, MCP); a restricted origin only narrows what the call may do.
 	Origin wire.Origin
 	// Session is the agent session the call acts for (wire.Call.Session), "" for a call made outside one. A fork records the

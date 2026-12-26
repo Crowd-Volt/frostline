@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"frostline/domain/observe"
 )
 
 const defaultTimeoutS = 300.0
@@ -55,7 +57,7 @@ func Run(ctx context.Context, tokens []string, jsonMode bool, stdout, stderr io.
 			endWatch()
 			out := map[string]any{"ok": false, "error": "timeout", "for": "file", "waited_s": round(waited, 2), "timeout_s": timeout, "seen": seen,
 				"message": "file " + arg + " did not happen within " + g(timeout) + " s (wall time); last seen: " + brief(seen),
-				"next":    "ls -la " + arg + "   (who writes it?)", "arg": arg, "cmd": "wait"}
+				"next":    "ls -la " + observe.ShellQuote(arg) + "   (who writes it?)", "arg": arg, "cmd": "wait"}
 			return finish(out, jsonMode, stdout, stderr, 5), true
 		}
 		ran := wait(ctx, time.Duration((timeout-waited)*float64(time.Second)))
@@ -138,7 +140,7 @@ func check(arg string) (done bool, seen map[string]any, stop map[string]any) {
 			dir = "."
 		}
 		return false, nil, map[string]any{"message": "cannot look at " + arg + " as " + me() + " (permission denied)", "why": "permission",
-			"next": "pick a path you can read, or fix its folder: chmod a+rX " + dir}
+			"next": "pick a path you can read, or fix its folder: chmod a+rX " + observe.ShellQuote(dir)}
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
