@@ -259,6 +259,56 @@ def seed_home_folders(anchor, prefix, bundle_id, ssrd_home, automation):
     guest_symlink(anchor, '../../Users/runner/Media', Path(prefix) / 'var/mobile/Media', parents=True)
 
 
+def forget_voice_load(anchor, home):
+    """Lets the next start fill the list of voices. axassetsd starts with an empty voice database and runs each loader once per boot:
+    com.apple.SpeakSelection's PreferencesLastLoadedOn says at which kern.boottime it ran. Here that is the machine's, the same for
+    every phone it starts, and the preference is in the saved HOME, so from the second start on there was not one voice. A phone's start
+    is its boot: the key goes, the user's own choices in the file stay. True = it was there. ANCHOR is the guest write root."""
+    path = Path(home) / 'Library/Preferences/com.apple.SpeakSelection.plist'
+    try:
+        prefs = plistlib.loads(guest_read(anchor, path, SEED_PLIST_MAX))
+        if prefs.pop('PreferencesLastLoadedOn', None) is None:
+            return False
+        guest_write(anchor, path, plistlib.dumps(prefs, fmt=plistlib.FMT_BINARY))
+    except Exception:   # noqa: BLE001 - no such file, or one that is no dictionary of preferences: nothing to forget
+        return False
+    return True
+
+
+# What iOS's own code opens in a simulator at /System/Library/..., not below its runtime root: on a Mac the Mac's own copy answers,
+# here nothing did. These paths are from x86sim's list (tools/launcher/core/src/boot/prep.rs, host_bundles, at 02a0b917, first in
+# its commits 416b26ee and 3faae5a6; GPL-3.0-or-later, Copyright (C) 2025-2026 the x86Sim authors; see NOTICE):
+MAC_SIDE_BUNDLES = (
+    # the SF Symbols catalogs. Without them CoreLocationUI's button measures 1 by 1 and ends the app when it is shown
+    'CoreServices/CoreGlyphs.bundle', 'CoreServices/CoreGlyphsPriority.bundle', 'CoreServices/CoreGlyphsPrivate.bundle',
+    # the built-in voices. Without them AVSpeechSynthesisVoice.speechVoices() is empty and nothing is ever said
+    'PrivateFrameworks/TextToSpeechMauiSupport.framework')
+
+
+def link_mac_side_bundles(prefix, names=MAC_SIDE_BUNDLES):
+    """Links in PREFIX to the runtime's own copies in its resource view, through the host path as --host-system-cf's link: the view's
+    links climb out of the prefix, so a path from the prefix's root would not resolve. A runtime without one gets no link. Returns
+    the names that were linked."""
+    linked, view = [], Path(prefix).resolve() / 'runtime-resources'
+    for name in names:
+        link = Path(prefix) / 'System/Library' / name
+        try:
+            there = _view_host_path(view, 'System/Library/' + name).is_dir()
+        except AssertionError:   # its word for "the view has no such name"
+            there = False
+        if there and not os.path.lexists(link):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink('/Volumes/SystemRoot%s/System/Library/%s' % (view, name), link)
+            linked.append(name)
+    return linked
+
+
+def framework_service_tag(program):
+    """The job tag of a framework's XPC service: its program's name. One with a reverse-DNS name (MapKit's) gets a tag of the shape every
+    --launchd-job has, so that --daemon-indium-metal (launch.py METAL_DAEMONS) and spawn_env.h can name it."""
+    return program if re.fullmatch(r'[A-Za-z0-9_-]+', program) else re.sub(r'[^a-z0-9_]', '_', program.lower())
+
+
 def seed_keychain_folder(anchor, home):
     """securityd's keychain folder in HOME (a device's data/Library/Keychains), by folder fd below ANCHOR"""
     guest_mkdir(anchor, Path(home) / 'Library/Keychains', parents=True, exist_ok=True)
@@ -3436,6 +3486,7 @@ def app_data_restore(users, store, seeded, prefix, *, staged=False, held=()):
                         if out['refused'] <= 20:
                             out.setdefault('refused_paths', []).append(str(rel))
                 out['restore'] = 'restored'
+                forget_voice_load(anchor, users)
             except OSError as error:
                 out.update(restore='skipped', why=repr(error)[:300])
             finally:
@@ -8704,6 +8755,7 @@ def _generations(S):
           record['launch']['generations'][-1]['device_data'] = carried
           if geo_dir is not None and (missing := [key for key, how in carried.items() if how != 'carried']):   # as a launch seeds it
               record['launch']['generations'][-1]['geo_cache'] = geo_caches(users, geo_dir, keys=missing, base=args.map_store)
+      forget_voice_load(groot, users)
       record['launch']['generations'][-1].update(leftover_killed=leftover, frames_archive='frames.g%d' % generation,
                                                   seeded=sorted(seeded), cleared_state=cleared,
                                                   reset_paths=reset, state_from=state_from)
@@ -9704,6 +9756,8 @@ def main(config=DEFAULT_CONFIG):
                 record['resource_view'] = resource_view.install(**install_args)
             # lab 2 t174: the per-entry lists wait in a file until resource_view.after() (below); --full-record keeps them in the record
             record['resource_view'] = spill_view_lists(record['resource_view'], run, args.full_record)
+            if fl_switch('FROSTLINE_MAC_SIDE_BUNDLES') != '0':
+                record['mac_side_bundles'] = link_mac_side_bundles(prefix)
             preparation_stage('resource-view-installed')
             if args.textinputui_input is not None:
                 record['textinputui_source_sha256'] = sha(SRC / 'ui-runtime-inputs/textinputui.py')
@@ -10122,7 +10176,11 @@ def main(config=DEFAULT_CONFIG):
             xrel = '/' + xrel.strip('/')
             assert xrel.endswith('.xpc') and '..' not in xrel.split('/'), xrel
             xview = Path(prefix) / 'runtime-resources'
-            xinfo = plistlib.loads(_view_host_path(xview, xrel + '/Info.plist').read_bytes())
+            try:
+                xinfo = plistlib.loads(_view_host_path(xview, xrel + '/Info.plist').read_bytes())
+            except AssertionError:   # its word for "the view has no such name": this runtime has no such service, and hosts none
+                record.setdefault('framework_xpc_services_absent', []).append(xrel)
+                continue
             xname, xexe = xinfo.get('CFBundleIdentifier'), xinfo.get('CFBundleExecutable') or Path(xrel).stem   # C98: SecureControlService has none
             assert xname and xexe and re.fullmatch(r'[A-Za-z0-9._-]+', xname) and re.fullmatch(r'[A-Za-z0-9._-]+', xexe), xrel
             # C98: a System service (one launchd instance, UIKit's SecureControlService) is one demand job as well
@@ -10130,7 +10188,7 @@ def main(config=DEFAULT_CONFIG):
             xprog = xrel + '/' + xexe
             xhost = _view_host_path(xview, xprog)
             assert xhost.is_file() and ':' not in str(xhost) and '|' not in str(xhost), xhost
-            xtag = xexe
+            xtag = framework_service_tag(xexe)
             daemons.append((xprog if xhost == xview / xprog.lstrip('/') else '/' + str(xhost)) + '|=%s|%s' % (xname, xtag))
             demand_tags.append(xtag); relaunch_tags.append(xtag)
             job_labels.append('%s=%s' % (xtag, xname))

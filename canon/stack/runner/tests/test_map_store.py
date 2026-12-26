@@ -8,6 +8,7 @@ import argparse
 import ast
 import json
 import os
+import plistlib
 import re
 import sys
 import tempfile
@@ -57,6 +58,7 @@ def runner() -> dict[str, Any]:
     ns = {
         **guest_helper_ns(),
         "json": json,
+        "plistlib": plistlib,
         "time": time,
         "threading": threading,
         "importlib": held.importlib,
@@ -372,6 +374,14 @@ class Start(Case):
         self.assertEqual(len(seeds), 3, seeds)
         for call in seeds:
             self.assertIn("base=", call)
+        # and a claimed phone's saved home leaves its old links out, as a start's does (test_a_saved_home_never_brings_its_links_back)
+        claimed = held.RUN_PY.read_text().split(
+            "app_data_restore(standby_seed, Path(store), "
+        )[1]
+        self.assertIn(
+            "held=[HELD_CACHES['GeoServices'][1]] if args.map_store else [])",
+            claimed.split("claim_mark(")[0],
+        )
 
 
 class Fill(Case):
@@ -468,6 +478,8 @@ class Flags(Case):
             runner()["LAUNCHD_JOB_FILES"][self.launch.MAP_FILL_JOB],
             "com.apple.Maps.pushdaemon",
         )
+        source = (ROOT / "canon/stack/runner/launch.py").read_text()
+        self.assertIn("        jobs = jobs + [MAP_FILL_JOB]\n", source)
 
 
 class Core(Case):

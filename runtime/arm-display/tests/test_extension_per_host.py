@@ -1,0 +1,80 @@
+"""An extension that draws nothing has a process of its own for each host, as on iOS (launcher.c, "extension per host"): the voice
+daemon and an app that speaks at the same moment must not meet in one engine. Compiled here from the launcher's own source."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1] / 'launcher.c'
+AROUND = r'''
+#define _GNU_SOURCE
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+struct daemon_spec { char tag[128]; int ext; char xpcname[256]; int ext_slot; long ext_host; };
+static struct daemon_spec daemon_specs[16]; static long daemon_pids[16]; static int daemon_count; static long gone[8];
+static int alive(int pid, int s) { (void)s; for (int i = 0; i < 8; i++) if (gone[i] == pid) return -1; return 0; }
+#define kill alive
+#define DAEMON_DEMAND_PLACEHOLDER 0x7f000000L
+'''
+PROGRAM = r'''
+#define E "com.example.Engine"
+/* what linux_display_job_spawn_extension does with the place it gets */
+static int start(long host, long pid) {
+    int slot = ext_slot_for("vs_x_engine", host), idx = -1; char tag[128];
+    if (slot > 1) snprintf(tag, sizeof tag, "vs_x_engine-%d", slot); else snprintf(tag, sizeof tag, "vs_x_engine");
+    for (int i = 0; i < daemon_count; i++) if (!strcmp(daemon_specs[i].tag, tag)) idx = i;
+    if (idx >= 0 && daemon_pids[idx] > 0 && !kill((int)daemon_pids[idx], 0)) { if (kill((int)daemon_specs[idx].ext_host, 0)) daemon_specs[idx].ext_host = host; return slot; }
+    if (idx < 0) idx = daemon_count++;
+    struct daemon_spec *sp = &daemon_specs[idx]; snprintf(sp->tag, sizeof sp->tag, "%s", tag); snprintf(sp->xpcname, sizeof sp->xpcname, "%s", E);
+    sp->ext = 1; sp->ext_slot = slot; sp->ext_host = host; daemon_pids[idx] = pid; return slot;
+}
+static void says(long asker, const char *n) { char b[129]; snprintf(b, sizeof b, "%s", n); linux_display_job_extension_name(asker, b, sizeof b); printf("%s\n", b); }
+int main(void) {
+    struct daemon_spec *other = &daemon_specs[daemon_count]; other->ext = 1; other->ext_slot = 2; other->ext_host = 77;   /* another extension: its tag only begins the same */
+    snprintf(other->tag, sizeof other->tag, "vs_x_enginetwo-2"); snprintf(other->xpcname, sizeof other->xpcname, "com.example.EngineTwo"); daemon_pids[daemon_count++] = 78;
+    printf("%d %d %d %d\n", start(100, 11), start(200, 12), start(100, 13), start(200, 14));
+    says(100, E); says(200, E); says(12, E ".viewservice"); says(11, E ".viewservice"); says(200, E "Two"); says(200, "com.example.other"); says(300, E);
+    gone[0] = 200; printf("%d host %ld\n", start(300, 15), daemon_specs[2].ext_host);            /* its host ended: it goes on for the next one */
+    gone[1] = 11; printf("%d pid %ld\n", start(100, 16), daemon_pids[1]);                          /* the process ended: the same host gets its place again */
+    printf("%d %d %d\n", start(400, 17), start(500, 18), start(600, 19));                          /* four at most, the fifth shares the first */
+    printf("%d %d\n", ext_slot_named(E), ext_slot_named(E ".viewservice#3"));
+    char full[24]; snprintf(full, sizeof full, "%s", E ".v"); linux_display_job_extension_name(300, full, 21); printf("%s\n", full);   /* no room: the name stays whole */
+    printf("%d %d\n", linux_display_job_extension_slot(12), linux_display_job_extension_slot(999));
+    /* a name asked for before its engine checked in waits for that engine, not for the first one */
+    printf("%ld %ld %ld\n", linux_display_job_extension_for_name(E ".viewservice"), linux_display_job_extension_for_name(E ".viewservice#2"), linux_display_job_extension_for_name(E ".viewservice#9"));
+    return 0;
+}
+'''
+
+
+class ExtensionPerHostTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
+    def test_each_host_has_its_own(self):
+        source = SOURCE.read_text()
+        code = source.split('/* extension per host (begin)', 1)[1].split('/* extension per host (end) */', 1)[0]
+        waits = 'long linux_display_job_extension_for_name(const char *name) {'
+        code += waits + source.split(waits, 1)[1].split('\n}\n', 1)[0] + '\n}\n'
+        with tempfile.TemporaryDirectory() as d:
+            src, exe = Path(d) / 't.c', Path(d) / 't'
+            src.write_text(AROUND + '/*' + code + PROGRAM)
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(exe)], check=True)
+            out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=True).stdout.split('\n')
+        engine = 'com.example.Engine'
+        self.assertEqual(out[0], '1 2 1 2')
+        self.assertEqual(out[1:8], [engine, engine + '#2', engine + '.viewservice#2', engine + '.viewservice', engine + 'Two', 'com.example.other', engine])
+        self.assertEqual(out[8:11], ['2 host 300', '1 pid 16', '3 4 1'])
+        self.assertEqual(out[11:15], ['1 3', engine + '.v', '2 0', '16 12 0'])
+
+    def test_the_registry_asks_which_one_is_meant_before_it_looks(self):
+        display = (SOURCE.parent / 'display.c').read_text()
+        asks = 'if(decoded&&linux_display_job_extension_name)linux_display_job_extension_name((long)sender.val[5],request.name,sizeof(request.name));'
+        self.assertEqual(display.count(asks), 1)
+        self.assertLess(display.index(asks), display.index('const char *name=decoded?request.name:"<unsupported-interface>";'))
+
+
+if __name__ == '__main__':
+    unittest.main()

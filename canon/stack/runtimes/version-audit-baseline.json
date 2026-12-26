@@ -465,8 +465,8 @@
     "digest": "0fc619c95518ab2223fbda302d4252fdedf8baf427b5ee8da61c95e0b7926878"
    },
    "version": {
-    "count": 1,
-    "digest": "b2f81343d4d2f5b87c69283d2e53fc25525b59ecba67c70d104e2346924156d5"
+    "count": 3,
+    "digest": "02c2da003295c9e09538794d876ad5112c6a532ec2d31187fe3a094fdfe5f200"
    }
   },
   "runtime/arm-display/linux_child.c": {
@@ -1511,6 +1511,12 @@
    "version": {
     "count": 3,
     "digest": "5fbff38fe1c91c234bdf4e42792b806815a6f532fbc8f04b6912168e26d55c50"
+   }
+  },
+  "runtime/phone-has/phone_has.py": {
+   "version": {
+    "count": 1,
+    "digest": "3c1964aa2f89442b156cd2245db7bad3ae5101f3f21bb520a837a9ebc641527c"
    }
   },
   "runtime/sim-framebuffer-stub/sfb_stub.c": {

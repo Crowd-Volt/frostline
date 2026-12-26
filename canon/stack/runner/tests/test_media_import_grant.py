@@ -58,6 +58,7 @@ struct daemon_spec { char prog[4096]; char tag[128]; int ext; int top_app; int l
 static struct daemon_spec daemon_specs[12];
 static long daemon_pids[12];
 static int daemon_count;
+static const char *daemon_prefix = "/var/lib/frostline/dn-1/p";
 %(rules)s
 %(hosted)s
 #define RT "//var/lib/frostline/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot/System/Library/Frameworks/"
@@ -119,6 +120,17 @@ int main(void) {
  printf("helper about contactsd %%d\n", cv_job_tcc_allows(41, 40, "kTCCServiceAddressBook"));
  printf("helper back photos %%d\n", cv_job_tcc_allows(41, 41, "kTCCServicePhotos"));
  printf("assetsd back for helper %%d\n", cv_job_tcc_allows(43, 41, "kTCCServicePhotos"));
+#define PICKER "/System/Library/ExtensionKit/Extensions/PhotosPicker.appex/PhotosPicker"
+ static const char *const from[]={"//var/lib/frostline/sr-9acbaf06/p/runtime-resources" PICKER, "//var/lib/frostline/dn-1/p/runtime-resources" PICKER,
+  "//var/lib/frostline/frostline-apps/a/Hello.app/PlugIns/PhotosPicker.appex/PhotosPicker", "//var/lib/frostline/dn-1/p/Users/runner/Documents/runtime-resources" PICKER,
+  "//var/lib/frostline/sr-9acbaf06/p/../q/runtime-resources" PICKER, "//var/lib/frostline/sr-1/x/runtime-resources" PICKER};
+ for(int i=0;i<6;i++){ job(10, "vs_x_photospicker", 50, 1, from[i]); daemon_specs[10].ext=1; daemon_count=11;
+  printf("picker %%d %%d%%d%%d%%d\n", i, cv_job_tcc_allows(43, 50, "kTCCServicePhotos"), cv_job_tcc_allows(50, 50, "kTCCServicePhotos"), cv_job_tcc_allows(40, 50, "kTCCServiceAddressBook"), cv_job_tcc_allows(50, 50, "kTCCServiceCamera")); }
+ daemon_specs[10].ext=0; job(10, "vs_x_photospicker", 50, 1, from[0]); printf("picker no extension %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
+ job(10, "vs_x_photosfileprovider", 50, 1, "//var/lib/frostline/dn-1/p/runtime-resources/System/Library/ExtensionKit/Extensions/PhotosFileProvider.appex/PhotosFileProvider"); daemon_specs[10].ext=1;
+ printf("provider %%d%%d\n", cv_job_tcc_allows(43, 50, "kTCCServicePhotos"), cv_job_tcc_allows(50, 50, "kTCCServiceAddressBook"));
+ job(10, "vs_x_photosfileprovider", 50, 1, from[0]); daemon_specs[10].ext=1; printf("provider of another program %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
+ job(10, "vs_x_other", 50, 1, from[0]); daemon_specs[10].ext=1; printf("other extension %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
  return 0;
 }
 '''
@@ -144,7 +156,10 @@ class MediaImportGrantTest(unittest.TestCase):
             'unknown pid': '0', 'no pid': '0', 'no service': '0', 'tccd hosted': '0', 'top-app assetsd for helper': '0',
             'assetsd gone': '0', 'helper gone': '0', 'contactsd for gone helper': '0', 'tccd armed': '1',
             'app RuntimeRoot assetsd for helper': '0', 'store non-runtime assetsd for helper': '0', 'app about assetsd': '0',
-            'helper about contactsd': '0', 'helper back photos': '1', 'assetsd back for helper': '1'})
+            'helper about contactsd': '0', 'helper back photos': '1', 'assetsd back for helper': '1',
+            # the system's photo picker, by its place in the resource view: never an app's extension of the same name
+            'picker 0': '1110', 'picker 1': '1110', 'picker 2': '0000', 'picker 3': '0000', 'picker 4': '0000', 'picker 5': '0000',
+            'provider': '10', 'provider of another program': '0', 'picker no extension': '0', 'other extension': '0'})
 
 
 if __name__ == '__main__':
