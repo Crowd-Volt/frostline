@@ -590,12 +590,13 @@ def after(module, module_path, record, cache_dir):
 
 
 
-def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info):
-    """Wraps resource_view._layer_plan(base, layer): same result, stored per (layer, view source, composed runtime)."""
+def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info, switched_off=()):
+    """Wraps resource_view._layer_plan(base, layer): same result, stored per (layer, view source, composed runtime, thrown kill switches)."""
     def plan(base, layer, branches=(), ls_bundles=False):   # lab 2 L2-LS-0019: ls_bundles keys its own plan
         t0 = time.monotonic()
         h = hashlib.sha256()
         h.update(('%s\n%s\n%s\n' % (verify_key, _sha(view_module_path), Path(base))).encode())
+        h.update(''.join('off %s\n' % name for name in switched_off).encode())   # none as a rule: the name is then what it was
         base_dirs, cut = {''}, len(os.path.join(base, ''))
         for parent, dirs, files in os.walk(base, followlinks=False):
             base_dirs.add(parent[cut:])

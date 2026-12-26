@@ -9018,7 +9018,7 @@ def main(config=DEFAULT_CONFIG):
             if not overlay_mode and base_layer is not None and args.runtime_base_layer_cache is not None:   # canon4.8 P80
                 resource_view._layer_plan = base_layer_cache.cached_plan(
                     resource_view._layer_plan, SRC / 'ui-runtime-inputs/resource_view.py', args.runtime_base_layer_cache,
-                    base_layer_cache_info['key'], base_layer_cache_info)
+                    base_layer_cache_info['key'], base_layer_cache_info, resource_view.switched_off())
             record['resource_view_source_sha256'] = sha(SRC / 'ui-runtime-inputs/resource_view.py')
             install_args = dict(directory=args.font_input, digest=args.font_receipt, prefix=prefix, runtime_root=runtime['runtime_root'],
                 glyph_directory=args.glyph_input, glyph_digest=args.glyph_receipt,
@@ -9039,12 +9039,7 @@ def main(config=DEFAULT_CONFIG):
             if view_cache is not None:
                 record['view_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/view_cache.py')
                 key_args = {k: v for k, v in install_args.items() if k not in ('prefix', 'runtime_additions', 'base_layer')}
-                if module_dirs_off:
-                    key_args['module_dirs'] = 'off'   # lab 2 C115: the switch changes the view, so it enters the key (default key unchanged)
-                if asset_data_off:
-                    key_args['asset_data'] = 'off'   # lab 2 C171
-                if inroot_links_off:
-                    key_args['inroot_links'] = 'off'   # lab 2 C181
+                key_args.update(dict.fromkeys(resource_view.switched_off(), 'off'))   # a switch changes the view, so it enters the key (default key unchanged)
                 # The verified manifest binds the tree without the receipt's provider revision or inode ctimes.
                 view_key, key_doc = view_cache.key(SRC / 'ui-runtime-inputs/resource_view.py', key_args, runtime['runtime_root'],
                     'manifest:' + runtime['manifest_sha256'],
