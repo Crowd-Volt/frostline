@@ -8,6 +8,7 @@
 - written-textures: which textures a kernel writes, asked of the pipeline (0104);
 - texture-levels: a kernel writes, reads and measures a level that it chooses (0110);
 - buffer-textures: a texture over the memory of a buffer, every byte of the buffer compared (0111);
+- kernel-variants: a large kernel keeps only the variant its constants choose, and the values stay (0112);
 - wait-until-executed: a wait for the GPU that a completed handler can make (0105); no shader of its own;
 - slow-function: a function that takes long to translate is named in the log (0106); no shader of its own.
 
@@ -53,7 +54,7 @@ class TranslatorPrograms(unittest.TestCase):
         return program
 
     def test_the_programs_of_the_translator(self) -> None:
-        names = ['linked-functions', 'vft-values', 'pointer-phi-loop', 'census-gaps', 'written-textures', 'texture-levels', 'buffer-textures', 'wait-until-executed', 'slow-function']
+        names = ['linked-functions', 'vft-values', 'pointer-phi-loop', 'census-gaps', 'written-textures', 'texture-levels', 'buffer-textures', 'kernel-variants', 'wait-until-executed', 'slow-function']
         done = subprocess.run(['sh', self.tree / 'test/run-air-tests.sh', *names], env=dict(os.environ, INDIUM_BUILD=str(self.tools)),
                               capture_output=True, text=True, timeout=300)
         text = done.stdout + done.stderr
