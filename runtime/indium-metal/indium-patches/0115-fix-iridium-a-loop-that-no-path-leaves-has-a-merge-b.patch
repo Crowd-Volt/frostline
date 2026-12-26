@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Thu, 24 Dec 2026 18:13:30 +0000
+Subject: [PATCH] fix(iridium): a loop that no path leaves has a merge block of
+ its own
+
+A Vulkan loop names the block after it. A loop that nothing leaves has none, and
+the translator took the nearest one that every path shares, which lies before
+the loop. The module was not valid, and a driver may do anything with it. Such a
+loop now has a merge block that is never reached, and the test in front of one
+inside another loop is a selection of its own.
+---
+ src/iridium/air.cpp                         | 23 +++++--
+ test/endless-loop/README.md                 | 14 +++++
+ test/endless-loop/endless-loop.cpp          | 68 +++++++++++++++++++++
+ test/endless-loop/shadersrc/endless-loop.ll | 65 ++++++++++++++++++++
+ 4 files changed, 164 insertions(+), 6 deletions(-)
+ create mode 100644 test/endless-loop/README.md
+ create mode 100644 test/endless-loop/endless-loop.cpp
+ create mode 100644 test/endless-loop/shadersrc/endless-loop.ll
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 157f460..e4ab102 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -7333,6 +7333,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	// A loop header whose branch is a selection within the loop cannot also declare it (it declares the
+ 	// loop), so it branches to a new block that does: header -> {that block, the selection's merge}.
+ 	std::unordered_map<LLVMBasicBlockRef, std::pair<SPIRV::ResultID, SPIRV::ResultID>> headerSelections;
++	std::vector<SPIRV::ResultID> unreachableMerges;   // merge blocks that no path reaches
+ 
+ 	for (auto latch: blocks) {
+ 		for (auto header: successorsOf(latch)) {
+@@ -7361,8 +7362,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				}
+ 			}
+ 
+-			auto merge = postDominators.nearest(header, [&](LLVMBasicBlockRef candidate) { return !loop.count(candidate); });
+-			if (!merge) {
++			// Indium 0115: a loop that no path leaves (what is left of a loop whose step is a function constant that nobody gave) has no block
++			// after it, and "nearest" would name one before it. Its merge block is a new one that is never reached.
++			const bool leaves = std::any_of(loop.begin(), loop.end(), [&](LLVMBasicBlockRef block) {
++				auto next = successorsOf(block);
++				return next.empty() || std::any_of(next.begin(), next.end(), [&](LLVMBasicBlockRef successor) { return !loop.count(successor); });
++			});
++			auto merge = leaves ? postDominators.nearest(header, [&](LLVMBasicBlockRef candidate) { return !loop.count(candidate); }) : nullptr;
++			if (leaves && !merge) {
+ 				throw ImpossibleResultID("loop has no merge block");
+ 			}
+ 
+@@ -7374,7 +7381,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 			auto continueID = builder.reserveResultID();
+ 			continueBlocks[latch] = continueID;
+-			cfgInfos[headerID] = CFGInfo { CFGType::Loop, blockID(merge), continueID };
++			if (!leaves) unreachableMerges.push_back(builder.reserveResultID());
++			cfgInfos[headerID] = CFGInfo { CFGType::Loop, leaves ? blockID(merge) : unreachableMerges.back(), continueID };
+ 
+ 			// Within the loop, paths that leave it or go back to the header end the enclosing construct,
+ 			// so they do not count when finding where a selection inside the loop merges. Post-dominators
+@@ -7396,8 +7404,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			};
+ 
+ 			auto headerTerminator = DynamicLLVM::LLVMGetLastInstruction(header);
+-			if (header != latch && isConditionalBranch(headerTerminator) &&
+-				loop.count(DynamicLLVM::LLVMGetSuccessor(headerTerminator, 0)) && loop.count(DynamicLLVM::LLVMGetSuccessor(headerTerminator, 1))) {
++			// Indium 0115: a way into an endless loop does not leave this one either (its blocks reach no end, so every block "post-dominates" them)
++			auto stays = [&](unsigned way) {
++				auto successor = DynamicLLVM::LLVMGetSuccessor(headerTerminator, way);
++				return loop.count(successor) || postDominators.isUniverse(successor);
++			};
++			if (header != latch && isConditionalBranch(headerTerminator) && stays(0) && stays(1)) {
+ 				auto merge = innerMerge(header);
+ 				if (!merge) {
+ 					throw ImpossibleResultID("selection in a loop header has no merge block");
+@@ -7425,7 +7437,6 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	// Two constructs cannot share a merge block. When a selection's merge is already taken (it leaves an
+ 	// enclosing construct), give it a new merge block that is never reached instead. Outer constructs,
+ 	// whose headers have fewer dominators, keep the real block.
+-	std::vector<SPIRV::ResultID> unreachableMerges;
+ 	{
+ 		std::set<SPIRV::ResultID> claimedMerges;
+ 		auto headers = blocks;
+diff --git a/test/endless-loop/README.md b/test/endless-loop/README.md
+new file mode 100644
+index 0000000..0c2419e
+--- /dev/null
++++ b/test/endless-loop/README.md
+@@ -0,0 +1,14 @@
++# endless-loop
++
++A loop that no path leaves. MetalPerformanceShaders' array kernels have some when they are read without their function constants: the
++loop's step is one of them. The translator named a block before the loop as the block after it, and spirv-val refused the module
++("does not structurally dominate the merge block"). Such a loop has a merge block of its own now that is never reached (Indium 0115).
++
++- `beside_a_loop`: the loop stands on a way that no thread takes;
++- `within_a_loop`: the same inside a loop that ends.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/endless-loop.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh endless-loop
+diff --git a/test/endless-loop/endless-loop.cpp b/test/endless-loop/endless-loop.cpp
+new file mode 100644
+index 0000000..68029c9
+--- /dev/null
++++ b/test/endless-loop/endless-loop.cpp
+@@ -0,0 +1,68 @@
++// Copyright (C) 2026 Frostline
++//
++// Kernels with a loop that no path leaves, on a way that no thread takes (Indium 0115). Every number is compared with the value
++// computed here; spirv-val reads the modules.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "endless-loop.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <functional>
++#include <string>
++#include <thread>
++#include <vector>
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	if (Indium::copyAllDevices().empty()) {
++		std::printf("SKIP no device\n");
++		Indium::finit();
++		return 0;
++	}
++	unsigned failures = 0;
++	{
++		constexpr uint32_t count = 8;
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> polling { true };
++		std::thread poll([&]() { while (polling) device->pollEvents(100000000); });
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(endless_loop_metallib, endless_loop_metallib_len);
++		auto check = [&](const char* kernel, const std::function<uint32_t(uint32_t)>& want) {
++			auto function = library ? library->newFunction(kernel) : nullptr;
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			bool ok = pipeline != nullptr;
++			if (ok) {
++				std::vector<uint32_t> before(count, 0xA5A5A5A5u);
++				uint32_t most = count;
++				auto out = device->newBuffer(before.data(), count * 4, Indium::ResourceOptions::StorageModeShared);
++				auto commandBuffer = queue->commandBuffer();
++				auto encoder = commandBuffer->computeCommandEncoder();
++				encoder->setComputePipelineState(pipeline);
++				encoder->setBuffer(out, 0, 0);
++				encoder->setBuffer(device->newBuffer(&most, 4, Indium::ResourceOptions::StorageModeShared), 0, 1);
++				encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { count, 1, 1 });
++				encoder->endEncoding();
++				commandBuffer->commit();
++				commandBuffer->waitUntilCompleted();
++				for (uint32_t k = 0; k < count; ++k) {
++					uint32_t got = static_cast<const uint32_t*>(out->contents())[k];
++					if (got != want(k)) { std::printf("  number %u: %u, expected %u\n", k, got, want(k)); ok = false; }
++				}
++			}
++			std::printf("%s %s\n", ok ? "PASS" : "FAIL", kernel);
++			failures += !ok;
++		};
++		check("beside_a_loop", [](uint32_t id) { return id + 1; });
++		check("within_a_loop", [](uint32_t id) { return id * (id + 1) / 2; });
++		polling = false;
++		device->wakeupEventLoop();
++		poll.join();
++	}
++	Indium::finit();
++	std::printf("%u failures\n", failures);
++	return failures ? 1 : 0;
++}
+diff --git a/test/endless-loop/shadersrc/endless-loop.ll b/test/endless-loop/shadersrc/endless-loop.ll
+new file mode 100644
+index 0000000..397e691
+--- /dev/null
++++ b/test/endless-loop/shadersrc/endless-loop.ll
+@@ -0,0 +1,65 @@
++; Hand-written AIR (no Metal compiler): loops that no path leaves, on a way that no thread takes (Indium 0115). endless-loop.cpp runs each
++; and compares every number with the value computed there.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios18.0.0-simulator"
++
++; if (limit[0] < id) for (;;); out[id] = id + 1
++define void @beside_a_loop(ptr addrspace(1) noalias nocapture readonly %limit, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %l = load i32, ptr addrspace(1) %limit, align 4
++  %past = icmp ult i32 %l, %id
++  br i1 %past, label %before, label %work
++before:
++  br label %turn
++turn:
++  br label %turn
++work:
++  %n = add i32 %id, 1
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %n, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; the same within a loop that ends: sum of 0..id, and an endless loop behind the test of each turn
++define void @within_a_loop(ptr addrspace(1) noalias nocapture readonly %limit, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %l = load i32, ptr addrspace(1) %limit, align 4
++  br label %step
++step:
++  %i = phi i32 [ 0, %entry ], [ %j, %next ]
++  %sum = phi i32 [ 0, %entry ], [ %more, %next ]
++  %past = icmp ult i32 %l, %i
++  br i1 %past, label %turn, label %next
++turn:
++  %seen = load volatile i32, ptr addrspace(1) %limit, align 4
++  br label %turn
++next:
++  %more = add i32 %sum, %i
++  %j = add i32 %i, 1
++  %done = icmp ugt i32 %j, %id
++  br i1 %done, label %end, label %step
++end:
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %more, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++attributes #0 = { nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!11, !12}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 5, i32 0}
++!2 = !{!"Metal", i32 3, i32 0, i32 0}
++!3 = !{}
++!11 = !{ptr @beside_a_loop, !3, !30}
++!12 = !{ptr @within_a_loop, !3, !30}
++!30 = !{!31, !32, !33}
++!31 = !{i32 0, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"limit"}
++!32 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
++!33 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
+-- 
+2.43.0
+

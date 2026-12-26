@@ -1,0 +1,481 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Thu, 24 Dec 2026 18:13:30 +0000
+Subject: [PATCH] feat(iridium): a parameter can be an array of buffers
+
+`array_ref<device T*> buffers [[buffer(0)]]` is one parameter for many bindings, as many as a number or an expression of function constants
+says. In AIR it is a pointer to an array of device pointers. The function was refused ("neither a Metal scalar nor a module type named
+"array_ref<void>""), and with it the kernels of MetalPerformanceShaders' arrays.
+
+The parameter becomes a local array that is filled at the start with the addresses bound at those places. The passes take it apart where an
+entry is asked for at a fixed place. The function's bindings name each of the buffers.
+
+Test: test/buffer-arrays.
+---
+ private-include/iridium/air.hpp               |   3 +
+ private-include/iridium/dynamic-llvm.hpp      |   3 +
+ src/iridium/air.cpp                           | 131 +++++++++++++++++-
+ test/buffer-arrays/README.md                  |  16 +++
+ test/buffer-arrays/buffer-arrays.cpp          | 116 ++++++++++++++++
+ test/buffer-arrays/shadersrc/buffer-arrays.ll |  84 +++++++++++
+ 6 files changed, 352 insertions(+), 1 deletion(-)
+ create mode 100644 test/buffer-arrays/README.md
+ create mode 100644 test/buffer-arrays/buffer-arrays.cpp
+ create mode 100644 test/buffer-arrays/shadersrc/buffer-arrays.ll
+
+diff --git a/private-include/iridium/air.hpp b/private-include/iridium/air.hpp
+index 9257e1b..75889d4 100644
+--- a/private-include/iridium/air.hpp
++++ b/private-include/iridium/air.hpp
+@@ -65,6 +65,9 @@ namespace Iridium {
+ 			bool _stageInGiven = false;
+ 			std::unordered_map<uint32_t, StageInAttribute> _stageInAttributes;
+ 			std::unordered_map<uint32_t, StageInLayout> _stageInLayouts;
++			// Indium 0113: a parameter that is an array of buffers: its first binding and how many (lowerBufferArrays)
++			struct BufferArray { uint32_t first = 0, count = 0; };
++			std::unordered_map<size_t, BufferArray> _bufferArrays;
+ 
+ 		public:
+ 			Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants = nullptr,
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 8bf0d7e..df68404 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -180,6 +180,9 @@ namespace Iridium {
+ 			_macro(LLVMLinkModules2) \
+ 			_macro(LLVMSetLinkage) \
+ 			_macro(LLVMGetLinkage) \
++			_macro(LLVMPointerTypeInContext) \
++			_macro(LLVMBuildAdd) \
++			_macro(LLVMBuildSExt) \
+ 			_macro(LLVMAddFunction) \
+ 			_macro(LLVMFunctionType) \
+ 			_macro(LLVMAppendBasicBlockInContext) \
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index af7e8a4..7e05d90 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2011,6 +2011,112 @@ static bool callsUnlinkedFunction(LLVMModuleRef module) {
+ 	return false;
+ }
+ 
++static std::optional<int64_t> foldStaticInteger(LLVMValueRef value, int depth);
++static void airStripFunctionConstant(std::vector<LLVMValueRef>& info);
++
++// Indium 0113: `array_ref<device T*> buffers [[buffer(0)]]` is one parameter, a pointer to an array of device pointers, for as many bindings as
++// the metadata says (often a function constant). The array becomes a local one that is filled at the function's start with
++// air.frostline_buffer_argument(BINDING), which the translation answers with the address bound there. Where the code asks for a fixed entry, the
++// passes leave only that address. FIRST and COUNT are read here, where the initialiser still stands by itself.
++static constexpr std::string_view kBufferArgument = "air.frostline_buffer_argument";
++static std::optional<uint64_t> indexBeforeInlining(LLVMValueRef value) {
++	if (DynamicLLVM::LLVMIsAConstantInt(value)) return DynamicLLVM::LLVMConstIntGetZExtValue(value);
++	if (DynamicLLVM::LLVMGetValueKind(value) != LLVMGlobalVariableValueKind) return std::nullopt;
++	std::optional<uint64_t> stored;
++	for (auto use = DynamicLLVM::LLVMGetFirstUse(value); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++		auto user = DynamicLLVM::LLVMGetUser(use);
++		if (!DynamicLLVM::LLVMIsAInstruction(user) || DynamicLLVM::LLVMGetInstructionOpcode(user) != LLVMStore || DynamicLLVM::LLVMGetOperand(user, 1) != value) continue;
++		auto n = foldStaticInteger(DynamicLLVM::LLVMGetOperand(user, 0), 0);
++		if (!n || stored) return std::nullopt;
++		stored = uint64_t(*n);
++	}
++	if (stored) return stored;
++	auto init = DynamicLLVM::LLVMGetInitializer(value);
++	return init && DynamicLLVM::LLVMIsAConstantInt(init) ? std::optional<uint64_t>(DynamicLLVM::LLVMConstIntGetZExtValue(init)) : std::nullopt;
++}
++
++template<typename Found> static void lowerBufferArrays(LLVMModuleRef module, LLVMValueRef entry, Found found) {
++	if (!entry || DynamicLLVM::LLVMIsDeclaration(entry)) return;
++	for (const char* stage: { "air.vertex", "air.fragment", "air.kernel" }) {
++		std::vector<LLVMValueRef> entries(DynamicLLVM::LLVMGetNamedMetadataNumOperands(module, stage));
++		DynamicLLVM::LLVMGetNamedMetadataOperands(module, stage, entries.data());
++		for (auto node: entries) {
++			std::vector<LLVMValueRef> info(DynamicLLVM::LLVMGetMDNodeNumOperands(node));
++			DynamicLLVM::LLVMGetMDNodeOperands(node, info.data());
++			if (info.size() < 3 || info[0] != entry || !info[2]) continue;
++			std::vector<LLVMValueRef> parameters(DynamicLLVM::LLVMGetMDNodeNumOperands(info[2]));
++			DynamicLLVM::LLVMGetMDNodeOperands(info[2], parameters.data());
++			for (size_t i = 0; i < parameters.size(); ++i) {
++				auto parameter = DynamicLLVM::LLVMGetParam(entry, unsigned(i));
++				auto type = DynamicLLVM::LLVMTypeOf(parameter);
++				if (DynamicLLVM::LLVMGetTypeKind(type) != LLVMPointerTypeKind || DynamicLLVM::LLVMGetPointerAddressSpace(type) != 0) continue;
++				std::vector<LLVMValueRef> words(DynamicLLVM::LLVMGetMDNodeNumOperands(parameters[i]));
++				DynamicLLVM::LLVMGetMDNodeOperands(parameters[i], words.data());
++				airStripFunctionConstant(words);
++				if (words.size() < 2 || !DynamicLLVM::LLVMIsAMDString(words[1]) || llvmMDStringToStringView(words[1]) != "air.buffer") continue;
++				size_t at = 2;
++				while (at < words.size() && !(DynamicLLVM::LLVMIsAMDString(words[at]) && llvmMDStringToStringView(words[at]) == "air.location_index")) ++at;
++				if (at + 2 >= words.size()) continue;
++				auto first = indexBeforeInlining(words[at + 1]), count = indexBeforeInlining(words[at + 2]);
++				if (!first || !count || *first + *count > 31) throw std::runtime_error("an array of buffers whose place or length is not known");
++				auto context = DynamicLLVM::LLVMGetModuleContext(module);
++				auto address = DynamicLLVM::LLVMPointerTypeInContext(context, 1), i32 = DynamicLLVM::LLVMInt32TypeInContext(context);
++				auto ask = DynamicLLVM::LLVMFunctionType(address, &i32, 1, false);
++				auto function = DynamicLLVM::LLVMGetNamedFunction(module, kBufferArgument.data());
++				if (!function) function = DynamicLLVM::LLVMAddFunction(module, kBufferArgument.data(), ask);
++				auto array = DynamicLLVM::LLVMArrayType2(address, std::max<uint64_t>(*count, 1));
++				auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++				DynamicLLVM::LLVMPositionBuilderBefore(builder, DynamicLLVM::LLVMGetFirstInstruction(DynamicLLVM::LLVMGetEntryBasicBlock(entry)));
++				auto local = DynamicLLVM::LLVMBuildAlloca(builder, array, "");
++				for (uint64_t k = 0; k < *count; ++k) {
++					LLVMValueRef binding = DynamicLLVM::LLVMConstInt(i32, *first + k, false);
++					LLVMValueRef path[] = { DynamicLLVM::LLVMConstInt(i32, 0, false), DynamicLLVM::LLVMConstInt(i32, k, false) };
++					auto bound = DynamicLLVM::LLVMBuildCall2(builder, ask, function, &binding, 1, "");
++					DynamicLLVM::LLVMBuildStore(builder, bound, DynamicLLVM::LLVMBuildGEP2(builder, array, local, path, 2, ""));
++				}
++				DynamicLLVM::LLVMDisposeBuilder(builder);
++				DynamicLLVM::LLVMReplaceAllUsesWith(parameter, local);
++				found(i, uint32_t(*first), uint32_t(*count));
++			}
++		}
++	}
++}
++
++// After inlining, an entry that is worked out is reached by `getelementptr ptr, array, i`. SPIR-V reaches it through the array's own type.
++static void rebaseBufferArraySteps(LLVMValueRef array, LLVMTypeRef type, LLVMValueRef from, LLVMValueRef offset) {
++	auto context = DynamicLLVM::LLVMGetTypeContext(type);
++	auto i64 = DynamicLLVM::LLVMInt64TypeInContext(context);
++	std::vector<LLVMValueRef> steps;
++	for (auto use = DynamicLLVM::LLVMGetFirstUse(from); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++		auto user = DynamicLLVM::LLVMGetUser(use);
++		if (DynamicLLVM::LLVMIsAGetElementPtrInst(user) && DynamicLLVM::LLVMGetNumOperands(user) == 2 && DynamicLLVM::LLVMGetOperand(user, 0) == from &&
++			DynamicLLVM::LLVMGetGEPSourceElementType(user) == DynamicLLVM::LLVMGetElementType(type)) steps.push_back(user);
++	}
++	for (auto step: steps) {
++		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++		DynamicLLVM::LLVMPositionBuilderBefore(builder, step);
++		auto index = DynamicLLVM::LLVMGetOperand(step, 1);
++		if (DynamicLLVM::LLVMTypeOf(index) != i64) index = DynamicLLVM::LLVMBuildSExt(builder, index, i64, "");
++		if (offset) index = DynamicLLVM::LLVMBuildAdd(builder, offset, index, "");
++		LLVMValueRef path[] = { DynamicLLVM::LLVMConstInt(i64, 0, false), index };
++		auto entry = DynamicLLVM::LLVMBuildGEP2(builder, type, array, path, 2, "");
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++		rebaseBufferArraySteps(array, type, step, index);
++		DynamicLLVM::LLVMReplaceAllUsesWith(step, entry);
++		DynamicLLVM::LLVMInstructionEraseFromParent(step);
++	}
++}
++
++static void rebaseBufferArrays(LLVMValueRef function) {
++	std::vector<LLVMValueRef> arrays;
++	for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(DynamicLLVM::LLVMGetEntryBasicBlock(function)); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++		if (DynamicLLVM::LLVMGetInstructionOpcode(inst) != LLVMAlloca) continue;
++		auto type = DynamicLLVM::LLVMGetAllocatedType(inst);
++		if (DynamicLLVM::LLVMGetTypeKind(type) == LLVMArrayTypeKind && DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMGetElementType(type)) == LLVMPointerTypeKind) arrays.push_back(inst);
++	}
++	for (auto array: arrays) rebaseBufferArraySteps(array, DynamicLLVM::LLVMGetAllocatedType(array), array, nullptr);
++}
++
+ Iridium::AIR::Function::Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants,
+ 	const std::vector<VisibleFunctionSource>* visible, const std::vector<LinkedFunction>* linked):
+ 	_name(name),
+@@ -2051,6 +2157,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, "spirv64-unknown-unknown");
+ 	auto passOptions = DynamicLLVM::LLVMCreatePassBuilderOptions();
+ 	specializeFunctionConstants(moduleRef, DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str()), constants);
++	lowerBufferArrays(moduleRef, DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str()), [&](size_t i, uint32_t first, uint32_t count) { _bufferArrays[i] = { first, count }; });
+ 	// lab 3 v119 (Iridium 0053): "a<location>,<format>,<offset>,<buffer>;" and "b<buffer>,<stride>,<stepFunction>,<stepRate>;"
+ 	if (constants) for (auto& c: *constants) {
+ 		if (c.index != SIZE_MAX || c.name != "__frostline_stage_in") continue;
+@@ -2147,6 +2254,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 		throw std::runtime_error("Function not found in LLVM module: " + _name);
+ 	}
+ 	if (dispatched) foldFunctionIDs(_function);   // Indium 0094
++	if (!_bufferArrays.empty()) rebaseBufferArrays(_function);   // Indium 0113
+ 	foldHandleIntegerRoundTrips(moduleRef, _function);   // lab 3 v82 (Iridium 0048)
+ 	lowerLocalZeroMemsets(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+ 	lowerPieceWrittenLocals(moduleRef, _function);   // Indium 0097
+@@ -6006,7 +6114,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		if (kind == "air.indirect_buffer") kind = "air.buffer";   // lab 3 v79 (indium 0036): an argument buffer binds as a buffer
+ 
+ 		if ((kind == "air.buffer" && !airIsThreadgroupBuffer(parameterOperand)) || kind == "air.visible_function_table") {
+-			++bufferCount;
++			auto array = _bufferArrays.find(i);
++			bufferCount += array == _bufferArrays.end() ? 1 : array->second.count;
+ 		} else if (kind == "air.stage_in" && stageInAttributeFor(parameterOperand)) {
+ 			++bufferCount;   // lab 3 v119 (Iridium 0053): the address of the buffer it is fetched from
+ 		}
+@@ -6036,6 +6145,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				auto addrPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, idType, 8));
+ 				bufferMembers.push_back(SPIRV::Type::Member { addrPtrType, 8 * bufferIndex, {} });
+ 				++bufferIndex;
++			} else if (auto array = _bufferArrays.find(i); array != _bufferArrays.end()) {
++				auto byte = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 8, true));
++				auto address = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, byte, 8));
++				for (uint32_t k = 0; k < array->second.count; ++k, ++bufferIndex) bufferMembers.push_back(SPIRV::Type::Member { address, 8 * bufferIndex, {} });
+ 			} else if (kind == "air.buffer" && !airIsThreadgroupBuffer(parameterOperand)) {
+ 				auto typeNameNode = findAIMDValue(parameterOperand, "air.arg_type_name");
+ 				if (!typeNameNode) {
+@@ -6081,6 +6194,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 	uint32_t paramLocation = 0;
+ 	uint32_t bufferIndex = 0;
++	std::unordered_map<uint64_t, SPIRV::ResultID> bufferArguments;   // Indium 0113: the addresses that arrays of buffers hold, by binding
+ 
+ 	// internal binding indices are the actual bindings we expect Indium to bind resources with.
+ 	//
+@@ -6165,6 +6279,16 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			builder.setResultType(first, elementPtrType);
+ 			elementViews[first] = IridiumElementView { var, zero, elementType, stride };
+ 			funcInfo.threadgroupArguments.push_back(ThreadgroupArgumentInfo { location, stride, align, kThreadgroupSpecBase + uint32_t(location) });
++		} else if (auto array = _bufferArrays.find(i); array != _bufferArrays.end()) {
++			for (uint32_t k = 0; k < array->second.count; ++k, ++bufferIndex) {
++				funcInfo.bindings.push_back(BindingInfo { BindingType::Buffer, array->second.first + k, 0 });
++				auto type = bufferMembers[bufferIndex].id;
++				auto slot = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Uniform, type, 8));
++				auto address = builder.encodeLoad(type, builder.encodeAccessChain(slot, uboPointersVar, { builder.declareConstantScalar<int32_t>(bufferIndex) }));
++				builder.setResultType(address, type);
++				bufferArguments[array->second.first + k] = address;
++			}
++			_parameterIDs.push_back(SPIRV::ResultIDInvalid);   // nothing uses the parameter itself
+ 		} else if (kind == "air.buffer" || kind == "air.visible_function_table") {
+ 			// find the location index info
+ 			size_t infoIdx = 0;
+@@ -8021,6 +8145,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						name = std::string_view(rawName, len);
+ 					}
+ 
++					if (name == kBufferArgument) {
++						auto address = bufferArguments.at(DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(inst, 0)));
++						builder.associateExistingResultID(address, reinterpret_cast<uintptr_t>(inst));
++						break;
++					}
+ 					SPIRV::ResultID resID = SPIRV::ResultIDInvalid;
+ 					// lab 3 v61: Xcode 27's AIR passes air.get_read_sampler() (a constant-space pointer) to air.read_texture_*;
+ 					// a read takes no sampler, so the call has no SPIR-V value (translateAirTexture skips that operand)
+diff --git a/test/buffer-arrays/README.md b/test/buffer-arrays/README.md
+new file mode 100644
+index 0000000..bc79b65
+--- /dev/null
++++ b/test/buffer-arrays/README.md
+@@ -0,0 +1,16 @@
++# buffer-arrays
++
++A Metal function can take many buffers as one parameter, `array_ref<device T*> buffers [[buffer(0)]]`; how many is a number or an
++expression of function constants. In AIR that is a pointer to an array of pointers, and the translator refused it ("neither a Metal scalar
++nor a module type named "array_ref<void>""). MetalPerformanceShaders' array kernels have such a parameter. It becomes a local array now that is
++filled with the addresses bound at those places, and the function says that it uses each of them (Indium 0113).
++
++- `fixed_parts`: three buffers, the first and the third read at fixed places;
++- `parts_by_thread`: one, two, five and eight buffers by a function constant; each thread reads the one it works out, through a helper, and one
++  thread writes into all of them in a loop.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/buffer-arrays.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh buffer-arrays
+diff --git a/test/buffer-arrays/buffer-arrays.cpp b/test/buffer-arrays/buffer-arrays.cpp
+new file mode 100644
+index 0000000..1d8ff87
+--- /dev/null
++++ b/test/buffer-arrays/buffer-arrays.cpp
+@@ -0,0 +1,116 @@
++// Copyright (C) 2026 Frostline
++//
++// Runs the kernels of buffer-arrays.metallib (shadersrc/buffer-arrays.ll, hand-written AIR), whose second parameter is an array of buffers:
++// a fixed number of them read at fixed places, and as many as a function constant says, read at a place that each thread works out.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "buffer-arrays.h"
++
++#include <indium/indium.hpp>
++#include <iridium/iridium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++constexpr size_t threads = 16;
++
++template<typename Constant> Constant parts(uint32_t count) {
++	Constant c;
++	c.index = 0;
++	c.bytes.resize(4);
++	std::memcpy(c.bytes.data(), &count, 4);
++	return c;
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	unsigned failures = 0;
++	{
++		if (Indium::copyAllDevices().empty()) {
++			std::printf("SKIP no device\n");
++			Indium::finit();
++			return 0;
++		}
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> keepPollingDevice { true };
++		std::thread devicePollingThread([&]() {
++			while (keepPollingDevice) {
++				device->pollEvents(100000000);
++			}
++		});
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(buffer_arrays_metallib, buffer_arrays_metallib_len);
++		// NAME with COUNT buffers from binding 1 on, buffer k holding 10 k + t for thread t and a last number of its own
++		auto run = [&](const char* name, uint32_t count, bool constant, uint64_t outAt) {
++			std::vector<Indium::FunctionConstantValue> values;
++			if (constant) values.push_back(parts<Indium::FunctionConstantValue>(count | 0x700));   // the count is its low byte
++			auto function = !library ? nullptr : constant ? library->newFunction(name, values) : library->newFunction(name);
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			const std::string what = std::string(name) + " of " + std::to_string(count);
++			if (!pipeline) {
++				std::printf("FAIL %s: no pipeline\n", what.c_str());
++				++failures;
++				return;
++			}
++			std::vector<std::shared_ptr<Indium::Buffer>> bound;
++			for (uint32_t k = 0; k < count; ++k) {
++				std::vector<float> numbers(threads + 1);
++				for (size_t t = 0; t < threads; ++t) numbers[t] = float(10 * k + t);
++				numbers[threads] = 0.5f + float(k);
++				bound.push_back(device->newBuffer(numbers.data(), numbers.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared));
++			}
++			std::vector<float> poison(threads, -12345.0f);
++			auto out = device->newBuffer(poison.data(), poison.size() * sizeof(float), Indium::ResourceOptions::StorageModeShared);
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			encoder->setBuffer(out, 0, outAt);
++			for (uint32_t k = 0; k < count; ++k) encoder->setBuffer(bound[k], 0, 1 + k);
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { threads, 1, 1 });
++			encoder->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			unsigned wrong = 0;
++			auto got = static_cast<const float*>(out->contents());
++			for (size_t t = 0; t < threads; ++t) {
++				const float want = constant ? float(10 * (t % count) + t) : float(t) + 100.0f * float(20 + t);
++				if (got[t] != want && !wrong++) std::printf("FAIL %s, thread %zu: got %g, expected %g\n", what.c_str(), t, got[t], want);
++			}
++			for (uint32_t k = 0; k < count; ++k) {
++				const float last = static_cast<const float*>(bound[k]->contents())[threads], want = 0.5f + float(k) + (constant ? 1.0f : 0.0f);
++				if (last != want && !wrong++) std::printf("FAIL %s, the last number of buffer %u: %g, expected %g\n", what.c_str(), k, last, want);
++			}
++			if (!wrong) std::printf("PASS %s\n", what.c_str());
++			failures += wrong != 0;
++		};
++		run("fixed_parts", 3, false, 0);
++		for (uint32_t count: { 1u, 2u, 5u, 8u }) run("parts_by_thread", count, true, 9);
++		{
++			size_t size = 0;
++			Iridium::OutputInfo info;
++			void* spirv = Iridium::translateFunction(buffer_arrays_metallib, buffer_arrays_metallib_len, "parts_by_thread", { parts<Iridium::FunctionConstant>(5) }, {}, size, info);
++			if (FILE* f = spirv ? std::fopen("parts_by_thread.five.spv", "wb") : nullptr) { std::fwrite(spirv, 1, size, f); std::fclose(f); }
++			std::string bindings;
++			for (auto& b: info.functionInfos["parts_by_thread"].bindings) bindings += std::to_string(b.index) + " ";
++			const bool ok = bindings == "9 1 2 3 4 5 ";
++			std::printf("%s the buffers it says it uses: %s\n", ok ? "PASS" : "FAIL", bindings.c_str());
++			failures += !ok;
++			std::free(spirv);
++		}
++		keepPollingDevice = false;
++		device->wakeupEventLoop();
++		devicePollingThread.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+diff --git a/test/buffer-arrays/shadersrc/buffer-arrays.ll b/test/buffer-arrays/shadersrc/buffer-arrays.ll
+new file mode 100644
+index 0000000..a43d4db
+--- /dev/null
++++ b/test/buffer-arrays/shadersrc/buffer-arrays.ll
+@@ -0,0 +1,84 @@
++; Hand-written AIR (no Metal compiler): kernels with one parameter that is an array of buffers, `array_ref<device float*> parts [[buffer(1)]]`.
++; The metadata says how many there are: a global that air.static_init computes from the function constant `parts` (index 0), or a number.
++; - fixed_parts: reads entry 0 and entry 2, with three buffers from binding 1 on
++; - parts_by_thread: each thread reads the buffer with its own number, (thread % parts), and thread 0 adds one to every buffer's last number
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++
++@parts_fc = internal unnamed_addr addrspace(2) externally_initialized constant i32 undef, section "air.fc_initializer", align 4
++@count_expr = internal addrspace(2) global i32 0, align 4
++
++define internal void @init() section "air.static_init" {
++  %p = load i32, ptr addrspace(2) @parts_fc, align 4
++  %n = and i32 %p, 255
++  store i32 %n, ptr addrspace(2) @count_expr, align 4
++  ret void
++}
++
++define void @fixed_parts(ptr addrspace(1) %out, ptr %parts, i32 %tid) {
++  %at = zext i32 %tid to i64
++  %a = load ptr addrspace(1), ptr %parts, align 8
++  %slot = getelementptr inbounds ptr addrspace(1), ptr %parts, i64 2
++  %b = load ptr addrspace(1), ptr %slot, align 8
++  %pa = getelementptr inbounds float, ptr addrspace(1) %a, i64 %at
++  %pb = getelementptr inbounds float, ptr addrspace(1) %b, i64 %at
++  %x = load float, ptr addrspace(1) %pa, align 4
++  %y = load float, ptr addrspace(1) %pb, align 4
++  %h = fmul float %y, 1.000000e+02
++  %s = fadd float %x, %h
++  %o = getelementptr inbounds float, ptr addrspace(1) %out, i64 %at
++  store float %s, ptr addrspace(1) %o, align 4
++  ret void
++}
++
++define internal float @read(ptr %parts, i64 %which, i64 %at) noinline {
++  %slot = getelementptr inbounds ptr addrspace(1), ptr %parts, i64 %which
++  %p = load ptr addrspace(1), ptr %slot, align 8
++  %q = getelementptr inbounds float, ptr addrspace(1) %p, i64 %at
++  %v = load float, ptr addrspace(1) %q, align 4
++  ret float %v
++}
++
++define void @parts_by_thread(ptr addrspace(1) %out, ptr %parts, i32 %tid) {
++  %n = load i32, ptr addrspace(2) @count_expr, align 4
++  %which = urem i32 %tid, %n
++  %w = zext i32 %which to i64
++  %at = zext i32 %tid to i64
++  %v = call float @read(ptr %parts, i64 %w, i64 %at)
++  %o = getelementptr inbounds float, ptr addrspace(1) %out, i64 %at
++  store float %v, ptr addrspace(1) %o, align 4
++  %first = icmp eq i32 %tid, 0
++  br i1 %first, label %loop, label %end
++loop:
++  %k = phi i64 [ 0, %0 ], [ %next, %loop ]
++  %slot = getelementptr inbounds ptr addrspace(1), ptr %parts, i64 %k
++  %p = load ptr addrspace(1), ptr %slot, align 8
++  %last = getelementptr inbounds float, ptr addrspace(1) %p, i64 16
++  %old = load float, ptr addrspace(1) %last, align 4
++  %new = fadd float %old, 1.000000e+00
++  store float %new, ptr addrspace(1) %last, align 4
++  %next = add i64 %k, 1
++  %n64 = zext i32 %n to i64
++  %more = icmp ult i64 %next, %n64
++  br i1 %more, label %loop, label %end
++end:
++  ret void
++}
++
++!air.kernel = !{!0, !1}
++!air.function_constants = !{!30}
++!air.version = !{!20}
++!air.language_version = !{!21}
++!0 = !{ptr @fixed_parts, !10, !11}
++!1 = !{ptr @parts_by_thread, !10, !15}
++!10 = !{}
++!11 = !{!12, !13, !14}
++!12 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!13 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 3, !"air.read", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<float>", !"air.arg_name", !"parts"}
++!14 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!15 = !{!16, !17, !14}
++!16 = !{i32 0, !"air.buffer", !"air.location_index", i32 9, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!17 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, ptr addrspace(2) @count_expr, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<float>", !"air.arg_name", !"parts"}
++!20 = !{i32 2, i32 6, i32 0}
++!21 = !{!"Metal", i32 3, i32 0, i32 0}
++!30 = !{ptr addrspace(2) @parts_fc, !"uint", !"parts", i32 0, i1 true}
+-- 
+2.43.0
+
