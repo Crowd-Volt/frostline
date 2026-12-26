@@ -196,6 +196,9 @@ and the accessibility servers, routes HID touches/keys/Home presses, and handles
 - Each session of a run ends at its `--minutes` (default 10, up to 1440). Split long suites with
   `--max-tests-per-session N` or `--max-tests-per-session auto`.
 - `--clear-state` erases app data and keychain items before the run (`--keep-keychain` keeps the keychain).
+- The app under test has the motion sensors that an app has after `frostline up`: a phone that lies still. While it runs,
+  `frostline device motion`, `device camera` and `device shake` go to it, not to the test's runner; between two launches of
+  the app they answer `gone`. What they set lasts as long as that launch of the app.
 - Variant tokens: `notestmanagerd` leaves the test daemons out; `noaxserver` leaves the accessibility servers out.
   `logs.testmanagerd` mirrors `testmanagerd` stderr to `frames/testmanagerd.stderr`; `logs.axsystemwide` does the same
   for the system-wide accessibility server.

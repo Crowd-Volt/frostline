@@ -73,18 +73,15 @@ func validDeviceTypeID(id string) bool {
 	return len(id) >= 2 && len(id) <= 41 && id[0] != '-' && strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
 }
 
-// Ask is the observer's: the URL device and the input verbs send their commands through the same mailbox.
+// Ask is the observer's: the URL device and the input verbs send their commands through the same mailbox. Under a UI test the
+// commands for what an app feels go to the app under test.
 func (o observer) Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error) {
 	mailbox, closeMailbox, err := o.session.openMailbox(ctx)
 	if err != nil {
 		return nil, ClassifyRead(err)
 	}
 	defer closeMailbox()
-	reply, err := mailbox.Exchange(ctx, verb, argument, wait, forget)
-	if err != nil {
-		return nil, stalled(err)
-	}
-	return reply, nil
+	return askApp(ctx, mailbox, o.session.session.UnderTest, verb, argument, wait, forget)
 }
 
 func (d *urlDevice) Presented(ctx context.Context) (ports.Presented, bool) {

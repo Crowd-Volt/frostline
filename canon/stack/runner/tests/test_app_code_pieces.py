@@ -36,7 +36,6 @@ NOT_UNDER_A_UI_TEST = {
     "glass_probe.m": TOOL,
     "js_console.m": TOOL,
     "frame_clock_probe.m": TOOL,
-    "motion_sim.m": OPEN + "`frostline device motion` does not reach it",
     "sk_metal_switch.m": OPEN + "SceneKit has no SpriteKit overlay without Metal",
     "vmc_qos_guard.m": OPEN + "a video that falls behind stops for good",
     "iosurface_oneway.m": OPEN + "a video has fewer pictures a second",

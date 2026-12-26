@@ -4051,10 +4051,9 @@ static void pasteboard_write(NSMutableDictionary *result, NSString *argument) {
  * own motion event: subtype shake, shake state 1 then 0, each sent with -sendEvent: (motionBegan, then motionEnded, down the
  * responder chain to the key window, where RN's dev menu and shake-to-report SDKs listen). MEASURED lab 7: with text typed in a
  * field it raised UIKit's own "Undo Typing" alert. */
-#if !FROSTLINE_HOSTED_TREE
-/* device motion (linux-ui-observer/motion_sim.m, linked into the same observer): the host's sensor sample, rest or status */
+#include "../linux-ui-observer/fl_app_name.h"
+/* device motion (linux-ui-observer/motion_sim.m, linked into the same library): the host's sensor sample, rest or status */
 void fl_motion_command(NSString *argument, NSMutableDictionary *result);
-#endif
 
 static void shake(NSMutableDictionary *result) {
     UIApplication *app = UIApplication.sharedApplication;
@@ -4262,7 +4261,6 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
             write_result(n, result);
             return;
         }
-#if !FROSTLINE_HOSTED_TREE
         if ([verb isEqualToString:@"sensor-motion"]) {   /* steal-shims: frostline device motion */
             fl_motion_command(argument, result);
             result[@"run_ms"] = @(ms_since(start));
@@ -4273,8 +4271,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
         if ([verb isEqualToString:@"sensor-camera"]) {   /* steal-shims: frostline device camera (runtime/linux-camera, dlopened at the first) */
             static void (*camera)(NSString *, NSMutableDictionary *);
             static BOOL tried;
-            const char *bundle = getenv("LINUX_UI_OBSERVER_BUNDLE");
-            if (!bundle || !*bundle || !strncmp(bundle, "com.apple.", 10)) {   /* Apple's apps keep their own: the library is not loaded */
+            if (!fl_app_is_theirs()) {   /* Apple's apps keep their own: the library is not loaded */
                 result[@"status"] = @"ok";
                 result[@"off"] = @"apple-app";
             } else if (!tried) {
@@ -4293,6 +4290,7 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
             write_result(n, result);
             return;
         }
+#if !FROSTLINE_HOSTED_TREE
         if ([verb isEqualToString:@"motion"]) {   /* lab 4 L4-0196: the per-frame layer export (motion_into) */
             motion_into(result, argument);
             result[@"run_ms"] = @(ms_since(start));
