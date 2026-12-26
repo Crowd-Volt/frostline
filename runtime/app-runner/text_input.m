@@ -4431,8 +4431,14 @@ static void run_command(int n, NSString *verb, NSString *argument, ti_claim_t cl
 
 enum { TI_POLL_MS = 50, TI_WATCH_RECHECK_MS = 1000 };
 
+/* Set by a piece of the observer that waits for a name in /frames of its own (rows_ahead.m): called on this thread, for every name. It costs no
+ * thread of its own. With the poll (FROSTLINE_TEXT_POLL=1) no name is ever seen. */
+void (*_Atomic fl_frames_named)(const char *name);
+
 static int ti_watch_match(const char *name, void *unused) {   /* <prefix>-cmd-<n>.txt of this process */
     (void)unused;
+    void (*named)(const char *) = fl_frames_named;
+    if (named) named(name);
     size_t want = strlen(ti_prefix), len = strlen(name);
     return len > want + 9 && !strncmp(name, ti_prefix, want) && !strncmp(name + want, "-cmd-", 5) && !strcmp(name + len - 4, ".txt");
 }

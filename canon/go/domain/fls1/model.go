@@ -329,6 +329,14 @@ const (
 	GBackdrop
 	GPortal
 	GSDF
+	// Form 2's groups: only a reader that says it knows form 2 gets them (Viewer.Form), beside a word of GUnsupported that
+	// begins with a plus and says what an older reader leaves out.
+	GWaits    // the picture the node waits for, or one that stands in for it: as GContents
+	GMesh     // a mesh that moves the lines of a grid
+	GFilters2 // the node's filters in full, when GFilters cannot carry one of them
+	// GContentsTransform moves the contents inside the node: a b c d tx ty (UIKit cuts a symbol's picture to its ink, and places
+	// it with this).
+	GContentsTransform
 	GroupCount
 )
 
@@ -338,6 +346,8 @@ type PropsOp struct {
 	SDF               SDF
 	BackgroundFilters []Filter
 	Tint              []Tint
+	Filters2          []Filter
+	Mesh              Mesh
 	Filters           []Filter
 	Unsupported       []string
 	Transform         Mat
@@ -348,6 +358,7 @@ type PropsOp struct {
 	Replicator        Replicator
 	Shape             Shape
 	Contents          Contents
+	Waits             Contents
 	Tile              TileRef
 	Timing            NodeTiming
 	Portal            Portal
@@ -366,6 +377,19 @@ type PropsOp struct {
 	BorderWidth       float32
 	Z                 float32
 	Opacity           float32
+	ContentsTransform [6]float32
+}
+
+// forForm is what a viewer of an older form gets of p: no group it does not have, and a backdrop that is off as one that is not
+// shipped.
+func (p *PropsOp) forForm(form int) {
+	if form >= 2 {
+		return
+	}
+	p.Groups &^= FormGroups
+	if p.Backdrop.Flags == BackdropOff {
+		p.Backdrop = Backdrop{}
+	}
 }
 
 // Has reports whether group bit g is set.
@@ -405,6 +429,10 @@ type Contents struct {
 	MagFilter uint8
 	Flags     uint8
 }
+
+// Mesh warps a node and what is under it: line i of X (across) or Y (down) goes from [0] to [1], both in the unit square of the
+// node's bounds, and what is between two lines is stretched with them. No lines: no mesh.
+type Mesh struct{ X, Y [][2]float32 }
 
 // Tint is one contentsTint entry: role 0 A8 tint, 1 multiply.
 type Tint struct {

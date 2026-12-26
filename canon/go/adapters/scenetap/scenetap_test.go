@@ -151,7 +151,7 @@ func TestLeaseHelloSnapshotAndRenumber(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 7)
 	w.put(t, seqFrame(tagCommit, 90, 3)) // before the reader: never seen
-	s, err := Open(context.Background(), d, nil, nil)
+	s, err := Open(context.Background(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestLeaseHelloSnapshotAndRenumber(t *testing.T) {
 func TestOverrunAsksForASnapshot(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 4096, 1)
-	s, err := Open(context.Background(), d, nil, nil)
+	s, err := Open(context.Background(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestOverrunAsksForASnapshot(t *testing.T) {
 func TestForgedRecordsAreRefused(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 3)
-	s, err := Open(context.Background(), d, nil, nil)
+	s, err := Open(context.Background(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestForgedRecordsAreRefused(t *testing.T) {
 
 func TestNoRingWaits(t *testing.T) {
 	_, d := openDir(t)
-	s, err := Open(context.Background(), d, nil, nil)
+	s, err := Open(context.Background(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestFixtureRoutesComeThroughTheRing(t *testing.T) {
 			}
 			dir, d := openDir(t)
 			w := newRing(t, dir, uint64(max(4096, 2*(largest+4))), 3) //nolint:gosec // a test file
-			s, err := Open(context.Background(), d, nil, nil)
+			s, err := Open(context.Background(), d, 1, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -356,7 +356,7 @@ func TestClockRestamp(t *testing.T) {
 // before, it waited for a SNAPSHOT nobody asked for and the first session on a device streamed nothing (lab 5, 12-17).
 func TestARingMadeAfterOpenIsReadFromAFreshSnapshot(t *testing.T) {
 	dir, d := openDir(t)
-	s, err := Open(context.Background(), d, nil, nil)
+	s, err := Open(context.Background(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestARingWithoutItsSizeIsLookedAtAgain(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, RingFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestARingWithoutItsSizeIsLookedAtAgain(t *testing.T) {
 func TestHalfAHeaderIsLookedAtAgain(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 1<<16, 5)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

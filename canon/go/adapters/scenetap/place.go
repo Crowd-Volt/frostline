@@ -8,11 +8,14 @@ import (
 )
 
 // The readers' places on the demand page (scene_tap.h): eight of 64 bytes from byte 64 on, each {reader, epoch, position, beat,
-// check} in little endian 64-bit words. The tap writes an image into the ring only while the readers have little left to read,
+// check, form} in little endian 64-bit words. The tap writes an image into the ring only while the readers have little left to read,
 // so an app whose images are more than the ring holds no longer makes them fall behind and ask for everything again. Messages
 // other than images never wait. A slow reader is waited for when it is alone, and not beside a quick one: then it may fall
 // behind (fellBehind), and while it waits to ask for everything again it says no place (moved). A kit from before the places does
 // not look at them. A reader that finds all eight taken has none: it may fall behind, as before.
+//
+// The last word says that the reader knows form 2 of the feed (wordsCheck of {reader, 2}). The tap speaks form 2 while every reader
+// on the page does; a kit from before it writes nothing there.
 //
 // The app can write this page as it can write the rest of it: its places then keep images of its own screen out of its own
 // device's stream, or are not looked at. This side compares the words of the others and never uses one.
@@ -51,12 +54,13 @@ type neighbours [places]struct {
 }
 
 // say writes into page p that reader id is at at: into the place that has its name, else into a free one, else into one whose
-// reader has gone (placeStale). With none, or without an id, the page stays as it is.
-func (n *neighbours) say(p []byte, id uint64, at place, now time.Time) {
+// reader has gone (placeStale). With none, or without an id, the page stays as it is. alone: no other reader is there, or all have gone.
+func (n *neighbours) say(p []byte, id uint64, at place, form int, now time.Time) (alone bool) {
 	if id == 0 || len(p) < placeAt+places*placeSize {
-		return
+		return false
 	}
 	mine, free, gone := -1, -1, -1
+	alone = true
 	for i := places - 1; i >= 0; i-- { // from the last, so that the first of each kind is found
 		w := p[placeAt+i*placeSize:]
 		reader, beat := binary.LittleEndian.Uint64(w), binary.LittleEndian.Uint64(w[24:])
@@ -67,8 +71,11 @@ func (n *neighbours) say(p []byte, id uint64, at place, now time.Time) {
 			free = i
 		case n[i].since.IsZero() || n[i].reader != reader || n[i].beat != beat:
 			n[i].reader, n[i].beat, n[i].since = reader, beat, now
+			alone = false
 		case now.Sub(n[i].since) >= placeStale:
 			gone = i
+		default:
+			alone = false
 		}
 	}
 	for _, i := range [3]int{mine, free, gone} {
@@ -77,11 +84,16 @@ func (n *neighbours) say(p []byte, id uint64, at place, now time.Time) {
 		}
 		w := p[placeAt+i*placeSize:]
 		beat := binary.LittleEndian.Uint64(w[24:]) + 1
-		for k, v := range [5]uint64{id, at.epoch, at.pos, beat, wordsCheck(id, at.epoch, at.pos, beat)} {
+		knows := uint64(0) // form 1: what a host from before form 2 leaves there never holds for another reader (scene_tap.h)
+		if form >= 2 {
+			knows = wordsCheck(id, 2)
+		}
+		for k, v := range [6]uint64{id, at.epoch, at.pos, beat, wordsCheck(id, at.epoch, at.pos, beat), knows} {
 			binary.LittleEndian.PutUint64(w[8*k:], v)
 		}
-		return
+		return alone
 	}
+	return alone
 }
 
 // slowness is how often a slow reader has fallen behind the ring lately.

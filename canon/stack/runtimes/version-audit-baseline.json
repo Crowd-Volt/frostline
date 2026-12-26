@@ -419,6 +419,16 @@
     "digest": "7c32140d613db03e133354832fe1ba8543b0a0b220066c9d5a8ee8fcfe7cdfe7"
    }
   },
+  "runtime/arm-display/glass/glass_said.h": {
+   "offset": {
+    "count": 5,
+    "digest": "f7f71e51830c13814c4798c311eb0b7ddb5d2a79ffee4401e3b8e7681a32dfb7"
+   },
+   "version": {
+    "count": 1,
+    "digest": "60d1b2003ca98256bcfce12377528431ee8c4edc884b3b668f2751292cad92c6"
+   }
+  },
   "runtime/arm-display/iosurface_ledger.h": {
    "offset": {
     "count": 8,
@@ -605,8 +615,8 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 88,
-    "digest": "e55ca0d2db2ff895e0e0f0dd6ab0b491d3e6e5344c9e99a01948a2f430de0c70"
+    "count": 89,
+    "digest": "a217b528087eafcc43f898015f9b0756c1f60a3e0389dade83df93c45ea88889"
    },
    "version": {
     "count": 9,
@@ -655,12 +665,12 @@
   },
   "runtime/arm-genuine-ca/scene_tap_qc.h": {
    "offset": {
-    "count": 21,
-    "digest": "65fadabb0ca4b3f3282cc4000c2724811fc23c6cd1ea6ff9fefb21f28c56baff"
+    "count": 31,
+    "digest": "33904c250c46ca298a54da93e0279a729aa6c916bf07a147e6a3101e6ab559bd"
    },
    "version": {
-    "count": 7,
-    "digest": "da2b8ff6903420dae668eeb3782c579f833e96a17a3d0e4d417828f01459ac21"
+    "count": 11,
+    "digest": "bc1918e30b734c45a9e2bcab25534b48f63c7cb787656cd754d5598eb1d14fea"
    }
   },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
@@ -1415,6 +1425,16 @@
    "version": {
     "count": 2,
     "digest": "a5653e7169321715e5895fa6dc3a20a48c8212606e5a2867138ccc6640f6e732"
+   }
+  },
+  "runtime/linux-ui-observer/rows_ahead.m": {
+   "offset": {
+    "count": 2,
+    "digest": "955ba24b58b2fd78396626d99fc266c28b936342725e8e8fef0fd7a3d8174a58"
+   },
+   "version": {
+    "count": 1,
+    "digest": "253c614441cfe51a3a0e80640747fe0d398a9af7a61282c2bf52735e7c4b636b"
    }
   },
   "runtime/linux-ui-observer/runloop_fairness.m": {

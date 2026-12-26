@@ -37,7 +37,7 @@ func TestTheRelaysGoldenIsWhatTheVerbWrites(t *testing.T) {
 		fade(2, 0.5), fade(3, 0.25), fls1.Commit{Seq: 4, Media: 4, Ops: []fls1.Op{fls1.DropOp{ID: 2}}}, fade(5, 1), forged,
 		hello(), scene0(10, shows(1, rgba)...), fade(11, 0.5), fade(12, 0.75)}
 	var out bytes.Buffer
-	s := newSceneSession(&out)
+	s := newSceneSession(&out, 1)
 	s.checkpointMin, s.checkpointCommits = 1, 2
 	one := 1
 	if err := s.write(&sceneRecord{Scene: &one, Device: "alpha", W: 402, H: 874}, nil); err != nil {

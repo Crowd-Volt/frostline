@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"testing"
+	"time"
 )
 
 // held is the scene as bytes, whatever message brought it: a group that holds its default is left out, as if never named.
@@ -117,6 +120,97 @@ func TestAReplacedChainCostsWhatChanged(t *testing.T) {
 		} else if ops := viewer.Commit(tap); len(ops) != 1 {
 			t.Fatalf("%d ops: %+v", len(ops), ops)
 		}
+	}
+}
+
+// A page comes in before another one, or a layer around it, and the tap replaces every node above the page's rows: the layers of
+// the page that was there keep their ids, and only what came is new. (By their places alone the new page got the old one's id.)
+func TestAPageBesideAnotherKeepsItsIDs(t *testing.T) {
+	box := func(id uint64, kids ...uint64) []Op {
+		ops := []Op{NodeOp{ID: id, Ctx: 1}, PropsOp{ID: id, Groups: 1 << GBounds, Bounds: Rect{0, 0, 402, 874}}}
+		if len(kids) > 0 {
+			ops = append(ops, KidsOp{ID: id, Kids: kids})
+		}
+		return ops
+	}
+	// 1 the root, 2 the pages, 3 the page, 4 its list, 5 to 7 the rows
+	first := slices.Concat(box(5), box(6), box(7), box(4, 5, 6, 7), box(3, 4), box(2, 3), box(1, 2), []Op{CtxOp{Ctx: 1, Root: 1}})
+	drops := []Op{DropOp{ID: 1}, DropOp{ID: 2}, DropOp{ID: 3}, DropOp{ID: 4}}
+	for name, c := range map[string]struct {
+		ops  []Op
+		made int
+	}{
+		// 11 to 14 are 1 to 4 again; 20 and 21 are the new page and its list, 30 a layer around the page
+		"a page before it":         {slices.Concat(box(21), box(20, 21), box(14, 5, 6, 7), box(13, 14), box(12, 20, 13), box(11, 12)), 2},
+		"a page after it":          {slices.Concat(box(21), box(20, 21), box(14, 5, 6, 7), box(13, 14), box(12, 13, 20), box(11, 12)), 2},
+		"a layer around it":        {slices.Concat(box(14, 5, 6, 7), box(13, 14), box(30, 13), box(12, 30), box(11, 12)), 1},
+		"a page, and a row leaves": {slices.Concat(box(21), box(20, 21), box(14, 6, 7), box(13, 14), box(12, 20, 13), box(11, 12), []Op{DropOp{ID: 5}}), 2},
+	} {
+		tap, viewer := NewMirror(), NewViewer()
+		if err := tap.Apply(t.Context(), snap(first...)); err != nil {
+			t.Fatal(err)
+		}
+		viewer.Snapshot(tap, 1)
+		page, list := viewer.id(3), viewer.id(4)
+		commit := Commit{Seq: 2, Ops: slices.Concat(c.ops, []Op{CtxOp{Ctx: 1, Root: 11}}, drops)}
+		if err := tap.Apply(t.Context(), commit); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		made := 0
+		for _, op := range viewer.Commit(tap) {
+			if _, ok := op.(NodeOp); ok {
+				made++
+			}
+		}
+		if viewer.id(13) != page || viewer.id(14) != list || made != c.made {
+			t.Errorf("%s: the page is %d and was %d, its list %d and was %d, %d nodes made, want %d", name, viewer.id(13), page, viewer.id(14), list, made, c.made)
+		}
+		follow(t, name, []Message{snap(first...), commit})
+	}
+}
+
+// A SNAPSHOT for all (another viewer came) brings the same scene under other ids of the tap: the viewer's stay with the layers, also
+// when a page has come in meanwhile. After a mirror that broke, or in the first scene, they start at 1.
+func TestNumbersStayOverASnapshot(t *testing.T) {
+	box := func(id uint64, h float32, kids ...uint64) []Op {
+		ops := []Op{NodeOp{ID: id, Ctx: 1}, PropsOp{ID: id, Groups: 1 << GBounds, Bounds: Rect{0, 0, 402, h}}}
+		if len(kids) > 0 {
+			ops = append(ops, KidsOp{ID: id, Kids: kids})
+		}
+		return ops
+	}
+	// the root, the pages, the page, its list, three rows
+	first := slices.Concat(box(1, 874, 2), box(2, 874, 3), box(3, 874, 4), box(4, 5000, 5, 6, 7), box(5, 40), box(6, 50), box(7, 40), []Op{CtxOp{Ctx: 1, Root: 1}})
+	again := slices.Concat(box(9, 874, 8), box(8, 874, 20, 7), box(20, 800, 21), box(21, 700), box(7, 874, 6), box(6, 5000, 3, 2, 1), box(3, 40), box(2, 50), box(1, 40),
+		[]Op{CtxOp{Ctx: 1, Root: 9}})
+	tap, viewer := NewMirror(), NewViewer()
+	apply := func(m Message) {
+		t.Helper()
+		if err := tap.Apply(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(snap(first...))
+	viewer.Snapshot(tap, 1)
+	was := map[string]uint64{"root": viewer.id(1), "pages": viewer.id(2), "page": viewer.id(3), "list": viewer.id(4), "row 1": viewer.id(5), "row 2": viewer.id(6), "row 3": viewer.id(7)}
+	apply(Commit{Seq: 2, Ops: []Op{PropsOp{ID: 5, Groups: 1 << GOpacity, Opacity: 0.5}}})
+	viewer.Commit(tap)
+	apply(snap(again...))
+	far := NewMirror()
+	if err := far.Apply(t.Context(), viewer.Snapshot(tap, 3)); err != nil {
+		t.Fatal(err)
+	}
+	now := map[string]uint64{"root": viewer.id(9), "pages": viewer.id(8), "page": viewer.id(7), "list": viewer.id(6), "row 1": viewer.id(3), "row 2": viewer.id(2), "row 3": viewer.id(1)}
+	if !maps.Equal(was, now) {
+		t.Errorf("the numbers were %v and are %v", was, now)
+	}
+	if a, b := viewer.id(20), viewer.id(21); a <= 7 || b <= 7 || a == b || far.Nodes() != 9 {
+		t.Errorf("the new page is %d with %d, of %d nodes", a, b, far.Nodes())
+	}
+	tap = NewMirror() // a refusal: the session starts a new one
+	apply(snap(first...))
+	if viewer.Snapshot(tap, 4); viewer.id(1) != 1 {
+		t.Errorf("without a scene before, the root is %d", viewer.id(1))
 	}
 }
 
@@ -365,5 +459,77 @@ func TestAViewerOfAwkwardCommits(t *testing.T) {
 		if ops := viewer.Commit(tap); len(ops) != c.ops {
 			t.Errorf("%s: %d ops, want %d: %+v", c.name, len(ops), c.ops, ops)
 		}
+	}
+}
+
+// masked is a layer that may have another as its mask.
+func masked(id, mask uint64) []Op {
+	p := PropsOp{ID: id, Groups: 1 << GBounds, Bounds: Rect{0, 0, 10, 10}}
+	if mask != 0 {
+		p.Groups, p.MaskNode = p.Groups|1<<GMask, mask
+	}
+	return []Op{NodeOp{ID: id, Ctx: 1}, p}
+}
+
+// numbers applies two SNAPSHOTs and returns the ids of the layers in the second one as a viewer gets it.
+func numbers(t *testing.T, scenes ...[]Op) []uint64 {
+	t.Helper()
+	m, v := NewMirror(), NewViewer()
+	var got Snapshot
+	for i, ops := range scenes {
+		if err := m.Apply(t.Context(), snap(ops...)); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan Snapshot, 1)
+		go func() { done <- v.Snapshot(m, uint32(i)+1) }() //nolint:gosec // two scenes
+		select {
+		case got = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the scene's layers are still being paired after 5 s")
+		}
+	}
+	var ids []uint64
+	for _, op := range got.Ops {
+		if n, ok := op.(NodeOp); ok {
+			ids = append(ids, n.ID)
+		}
+	}
+	return ids
+}
+
+// A layer that more than one other names is paired once.
+func TestALayerIsPairedOnce(t *testing.T) {
+	scene := slices.Concat(masked(1, 0), masked(2, 3), masked(3, 2), []Op{KidsOp{ID: 1, Kids: []uint64{2}}, CtxOp{Ctx: 1, Root: 1}})
+	if ids := numbers(t, scene, scene); len(ids) != 3 {
+		t.Fatalf("%d layers of 3", len(ids))
+	}
+}
+
+// A layer that is a mask and somebody's child now keeps the number of the first of the two that stood there.
+func TestALayerThatIsNamedTwiceKeepsItsFirstNumber(t *testing.T) {
+	scene := func(child uint64) *Mirror {
+		m := NewMirror()
+		ops := slices.Concat(masked(1, 0), masked(2, 4), masked(3, 0), masked(4, 0), masked(5, 0),
+			[]Op{KidsOp{ID: 1, Kids: []uint64{2, 3}}, KidsOp{ID: 3, Kids: []uint64{child}}, CtxOp{Ctx: 1, Root: 1}})
+		if err := m.Apply(t.Context(), snap(ops...)); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if same := sameScene(scene(5), scene(4)); same[4] != 4 {
+		t.Fatalf("the mask has the number of %d", same[4])
+	}
+}
+
+// A layer that was both a mask and somebody's child gives its number to one of the two that stand there now.
+func TestTwoLayersNeverShareANumber(t *testing.T) {
+	both := slices.Concat(masked(1, 0), masked(2, 4), masked(3, 0), masked(4, 0),
+		[]Op{KidsOp{ID: 1, Kids: []uint64{2, 3}}, KidsOp{ID: 3, Kids: []uint64{4}}, CtxOp{Ctx: 1, Root: 1}})
+	apart := slices.Concat(masked(1, 0), masked(2, 4), masked(3, 0), masked(4, 0), masked(5, 0),
+		[]Op{KidsOp{ID: 1, Kids: []uint64{2, 3}}, KidsOp{ID: 3, Kids: []uint64{5}}, CtxOp{Ctx: 1, Root: 1}})
+	ids := numbers(t, both, apart)
+	slices.Sort(ids)
+	if len(ids) != 5 || len(slices.Compact(ids)) != 5 {
+		t.Fatalf("the layers' numbers are %v", ids)
 	}
 }

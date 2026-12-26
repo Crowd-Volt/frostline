@@ -13,6 +13,9 @@ type SceneSource interface {
 	// Why says why the stream started over at the last HELLO that Next returned: what this reader had asked for, "" when it had
 	// not asked (another reader did, or the tap itself).
 	Why() string
+	// RowsAhead asks the app's lists to make their rows that many points above and below the screen, until it is called again or the
+	// reader is closed; 0 leaves them as they are.
+	RowsAhead(ctx context.Context, points int)
 	// Close ends the reader and its demand on the device: the tap stops within its lease.
 	Close() error
 }

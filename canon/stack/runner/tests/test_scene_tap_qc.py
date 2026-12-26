@@ -66,6 +66,7 @@ static uint8_t *timing(double begin, double dur, double rep, uint32_t bits) {
     uint8_t *o = obj(0x40); P(o, 0, vt(0x10f20)); U(o, 0xc, 0x3a | bits << 8); F(o, 0x10, 1); D(o, 0x18, rep); D(o, 0x20, dur); D(o, 0x28, begin); return o;
 }
 static uintptr_t kp2(uint32_t a, uint32_t b) { return ((uintptr_t)a << 1 | 1) | (uintptr_t)b << 32; }
+static uintptr_t kp3(uint32_t a, uint32_t b, uint32_t c) { uint8_t *o = obj(16); U(o, 0, 3); U(o, 4, a); U(o, 8, b); U(o, 12, c); return (uintptr_t)o; }
 static uint8_t *anim(int64_t d, unsigned type, uint32_t flags, uint8_t *tm, uintptr_t kp, uint64_t keyhash) {
     uint8_t *o = obj(0xc0); P(o, 0, vt(d)); U(o, 0xc, type | flags << 8); P(o, 0x28, (uintptr_t)tm); P(o, 0x40, keyhash); P(o, 0x60, kp); return o;
 }
@@ -83,9 +84,34 @@ _Static_assert(offsetof(ctx, bk) == 0x88 && offsetof(ctx, lg) == 0x98, "the tabl
 static ctx C[2];
 static void *by_id(uint32_t id) { for (int i = 0; i < 2; i++) if (C[i].id == id) return &C[i]; return NULL; }
 static void nop(void *c) { (void)c; }
+/* presentation modifiers (scene_tap_qc.h's layout notes): a Shmem with its bytes behind it, places of up to 16 numbers, and the app's and the
+ * renderer's side of it */
+#define SHM 16384
+static uint8_t *shm(unsigned places) {
+    uint8_t *o = obj(0x40 + SHM), *d = o + 0x40; P(o, 0, vt(-0x370)); P(o, 0x10, SHM); P(o, 0x18, (uintptr_t)d); U(d, 0xc, places);
+    return o;
+}
+static uint32_t shm_at[16];   /* a place's numbers */
+static void val(uint8_t *o, unsigned at, unsigned n, int on, const double *v) {   /* the app writes the half that is not read */
+    uint8_t *d = o + 0x40; uint32_t off = at * 800, w; memcpy(&w, d, 4); size_t each = 8 + 16 * n, to = 0x28 + off + (w & 1 ? 0 : each);
+    U(d, SHM - 8 * at - 8, n); U(d, SHM - 8 * at - 4, off); shm_at[at] = n; d[to] = (uint8_t)on; for (unsigned i = 0; i < n; i++) D(d, to + 8 + 8 * i, v[i]);
+}
+static void flip(uint8_t *o) {   /* the app's flush: the half just written is the one to read, and the other starts as its copy */
+    uint8_t *d = o + 0x40; uint32_t w; memcpy(&w, d, 4); U(d, 0, w ^ 1);
+    for (unsigned i = 0; i < 16; i++) if (shm_at[i]) { size_t each = 8 + 16 * shm_at[i], a = 0x28 + i * 800; memcpy(d + a + (w & 1 ? each : 0), d + a + (w & 1 ? 0 : each), each); }
+}
+static void render(uint8_t *o, uint32_t seq) {   /* prepare_layer0: the half to read becomes the copy that is drawn */
+    uint8_t *d = o + 0x40; uint32_t w; memcpy(&w, d, 4); U(d, 8, seq);
+    for (unsigned i = 0; i < 16; i++) if (shm_at[i]) { size_t each = 8 + 16 * shm_at[i], a = 0x28 + i * 800; memcpy(d + a + 2 * each, d + a + (w & 1) * each, each); }
+}
+static uintptr_t atom(uint32_t a) { return (uintptr_t)a << 1 | 1; }
+static uint8_t *modi(uint8_t *sm, uint64_t at, uintptr_t kp, int add) { uint8_t *o = obj(0x30); P(o, 0, vt(0x14020)); o[0xd] = (uint8_t)add; P(o, 0x10, (uintptr_t)sm); P(o, 0x18, at); P(o, 0x20, kp); return o; }
+static uintptr_t held_mods[8]; static unsigned nheld_mods;   /* arrays a scenario replaces */
+static void mods(uint8_t *l, unsigned n, uint8_t **m) { uintptr_t a = (uintptr_t)arr(0, n, m); held_mods[nheld_mods++ & 7] = a; P(ext(l), 0x88, a); }
 static void *root_of(void *c) { return ((ctx *)c)->root; }
 static uint32_t seed_of(void *c) { return ((ctx *)c)->seed; }
 static uint32_t cseed_of(void *c) { return ((ctx *)c)->cs; }
+static int refs;
 static st_tap T; static stq Q; static FILE *out; static size_t emit_cap = (size_t)-1; static int fail_snaps;
 static int emit(void *c, const uint8_t *m, size_t n) {
     (void)c;
@@ -103,13 +129,19 @@ static int ring_room(void *c, size_t n, size_t keep) { (void)c; asked = n; retur
 static void ring_tick(uint32_t *ids, double media, uint64_t reads) {
     reader = ring.head - reader > reads ? reader + reads : ring.head;
     uint64_t now = (uint64_t)(media * 1e9);
-    dem.place[0] = (st_place){7, ring.epoch, reader, 0}; st_demand_slowest(&dem, &ring, now);
+    dem.place[0] = (st_place){7, ring.epoch, reader, 0, 1}; st_demand_slowest(&dem, &ring, now);
     st_buf m = {0}; int r = stq_commit(&Q, &T, ids, 1, ids[0], media, &m);
     if (r > 0) ring_put(m.n);
     free(m.p);
 }
+static void drawn(uint32_t display, double media) {   /* after a render: what it drew of the modifiers */
+    st_buf m = {0}; int r = stq_mods_commit(&Q, &T, media, display, &m);
+    if (r > 0) fwrite(m.p, 1, m.n, out);
+    printf("drawn %d refs %d\n", r, refs); free(m.p);
+}
+static int firsts;   /* 1: surfaces may be read at first sight, as on a phone; the other scenarios ask for the rule without it */
 static void commit(uint32_t *ids, unsigned n, double media) {
-    st_buf m = {0};
+    st_buf m = {0}; if (!firsts) Q.first_most = 0;
     int r = stq_commit(&Q, &T, ids, n, ids[0], media, &m);
     if (r > 0) fwrite(m.p, 1, m.n, out);
     printf("commit %d skipped=%llu\n", r, (unsigned long long)Q.skipped_ctx);
@@ -125,26 +157,45 @@ static void after_walk(void *a) {
 }
 /* a fake IOSurface: the host's surf_* callbacks over it count locks and unlocks; a call on a ref that is not one counts in bad_ref */
 /* seen: the seed as DisplayHost's IOSurface client knows it, brought up to date by a lock only (MEASURED: lab 11, 23F77) */
-typedef struct { uint32_t seed, seen, fourcc, w, h, planes; size_t rb, alloc; uint8_t *px; int fail, locks, unlocks; } fsurf;
+typedef struct { uint32_t seed, seen, fourcc, w, h, planes; size_t rb, alloc; uint8_t *px; int fail, locks, unlocks; const uint8_t *uv; uint32_t ph, cw; } fsurf;   /* ph, cw: what a video says of its first plane's height and its second's width; 0: the truth */
 static int bad_ref;
 static fsurf *fs_of(uintptr_t r) { if (r < 0x100000000ull) { bad_ref++; return NULL; } return (fsurf *)r; }
 static int fs_stale;   /* 1: fs_seed answers DisplayHost's copy (seen), as on 23F77; 0: the surface's own seed */
 static uint32_t fs_seed(uintptr_t r) { fsurf *f = fs_of(r); return f ? (fs_stale ? f->seen : f->seed) : 0; }
-static int fs_lock(uintptr_t r, stq_surf_px *px) {
-    fsurf *f = fs_of(r); if (!f || f->fail) return -1;
-    f->locks++; f->seen = f->seed; *px = (stq_surf_px){f->px, f->rb, f->alloc, f->w, f->h, f->fourcc, f->planes}; return 0;
+static int fs_lock(uintptr_t r, stq_surf_px *px, int own) {   /* fail 2: no guest holds it, only `own` may */
+    fsurf *f = fs_of(r); if (!f || (f->fail && !(f->fail == 2 && own))) return -1;
+    f->locks++; f->seen = f->seed; *px = (stq_surf_px){f->px, f->rb, f->alloc, f->w, f->h, f->fourcc, f->planes, {{f->px, f->rb, f->w, f->ph ? f->ph : f->h}, {f->uv, f->rb, f->cw ? f->cw : f->w / 2, f->h / 2}}}; return 0;
 }
 static void fs_unlock(uintptr_t r) { fsurf *f = fs_of(r); if (f) f->unlocks++; }
 static fsurf *fsurface(uint32_t fourcc, uint32_t w, uint32_t h, uint8_t fill) {
-    fsurf *f = (fsurf *)obj(sizeof(fsurf)); f->seed = 1; f->fourcc = fourcc; f->w = w; f->h = h; f->rb = (size_t)w * 4;
+    fsurf *f = (fsurf *)obj(sizeof(fsurf)); f->seed = 1; f->fourcc = fourcc; f->w = w; f->h = h; f->rb = (size_t)w * (fourcc == 0x4c413038u ? 2 : 4);
     f->seen = 1; f->alloc = f->rb * h; f->px = obj(f->alloc); memset(f->px, fill, f->alloc); return f;
 }
 static uint8_t *surface(fsurf *f, uint32_t w, uint32_t h) {   /* a CA::Render::Surface: +0x10/+0x14 size, +0x80 its IOSurface */
     uint8_t *o = obj(0x90); P(o, 0, vt(0x10dd8)); U(o, 0x10, w); U(o, 0x14, h); P(o, 0x80, (uintptr_t)f); return o;
 }
-/* a surface box: contents that hold a Surface (or whatever is given) at +0x10 (stq_surf_of); its vtable delta d */
-static uint8_t *sbox(int64_t d, uintptr_t in) { uint8_t *o = obj(0x18); P(o, 0, vt(d)); P(o, 0x10, in); return o; }
-static int refs, bump_on_lock;   /* SEC-3376: refs taken by byId and not released; a commit landing as the walk takes the lock */
+/* contents that point at another texture at +0x10 (stq_texture): a Subtexture names a part x y w h of it, a DeferredImageSlot
+ * holds one that came later; its vtable delta d */
+static uint8_t *part(int64_t d, uintptr_t in, int x, int y, int w, int h) {
+    uint8_t *o = obj(0x30); P(o, 0, vt(d)); P(o, 0x10, in); U(o, 0x18, (uint32_t)x); U(o, 0x1c, (uint32_t)y); U(o, 0x20, (uint32_t)w); U(o, 0x24, (uint32_t)h); return o;
+}
+static uint8_t *sbox(int64_t d, uintptr_t in) { return part(d, in, 0, 0, 8, 8); }
+/* CAAtomGetString for the form scenarios */
+static size_t fake_atom(uint32_t a, char *out, size_t cap) {
+    static const char *const n[] = {"filters", "glassBackground", "inputBlurDistance0", "effect", "a name", "inputColorMatrix", "luminanceCurveMap", "inputValues", "inputSourceSublayerName"};
+    const char *s = a == 0x118 ? "gaussianBlur" : a == 0x190 ? "inputRadius" : a >= 0x700 && a < 0x700 + sizeof n / sizeof *n ? n[a - 0x700] : NULL;
+    if (!s || strlen(s) >= cap) return 0;
+    strcpy(out, s); return strlen(s);
+}
+/* a CA::Render::MeshTransform of 4 x 4 vertices whose lines, across and down, go from `from` to `to` */
+static uint8_t *mesh(const float *from, const float *to) {
+    uint8_t *o = obj(0x80); float *v = (float *)obj(16 * 32); uint32_t *f = (uint32_t *)obj(9 * 16);
+    for (int i = 0; i < 16; i++) { float *p = v + 8 * i; p[0] = from[i % 4]; p[1] = from[i / 4]; p[4] = to[i % 4]; p[5] = to[i / 4]; p[7] = 1; }
+    for (uint32_t i = 0; i < 9; i++) { uint32_t a = i / 3 * 4 + i % 3, *q4 = f + 4 * i; q4[0] = a; q4[1] = a + 1; q4[2] = a + 5; q4[3] = a + 4; }
+    P(o, 0, vt(0x10ca8)); P(o, 0x18, (uintptr_t)v); P(o, 0x20, (uintptr_t)(v + 128)); P(o, 0x30, (uintptr_t)f); P(o, 0x38, (uintptr_t)(f + 36)); return o;
+}
+static int roomy; static int no_room(void *c, size_t n, size_t keep) { (void)c; (void)n; (void)keep; return roomy; }
+static int bump_on_lock;   /* SEC-3376: refs taken by byId and not released; a commit landing as the walk takes the lock */
 static void *by_id_n(uint32_t id) { void *c = by_id(id); if (c) refs++; return c; }
 static void rel_n(void *c) { if (c) refs--; }
 static void lock_bump(void *c) { if (bump_on_lock) { bump_on_lock = 0; ((ctx *)c)->cs++; } }
@@ -272,7 +323,7 @@ int main(int argc, char **argv) {
             commit(ids, 1, 1.0); commit(ids, 1, 1.016); commit(ids, 1, 1.032);
             if (!strcmp(argv[2], "gbportal") || !strcmp(argv[2], "gbflip")) {   /* the portal's flags change and nothing else: its node is
                 described again. gbflip: to crossDisplay with the flags it had, so a resolved portal turns refused (SEC-3393 FU2) */
-                U(pp, 0xc, 0x2a | (!strcmp(argv[2], "gbflip") ? 1 | 2 | 8 | 1 << 5 : 1) << 8); C[0].seed++; commit(ids, 1, 1.048); }
+                U(pp, 0xc, 0x2a | (!strcmp(argv[2], "gbflip") ? 1 | 2 | 8 | 1 << 5 : 1 | 1 << 8) << 8); C[0].seed++; commit(ids, 1, 1.048); }
             if (!strcmp(argv[2], "gbgone")) {   /* C12: the table's nodes and Handle freed (as CA unlinks and frees them), then walked again */
                 memset((void *)C[0].bk, 0, 16 * 8); free(nd); free(h);
                 C[0].seed++; commit(ids, 1, 1.048); C[0].seed++; commit(ids, 1, 1.064);
@@ -705,7 +756,7 @@ int main(int argc, char **argv) {
                     over[i]++; pause = pause ? pause * 2 : 2000000000ull; ask = now + pause; waits = i; }
                 /* while it waits it drops what comes, which is quick */
                 at[i] = (ask && waits == i) || ring.head - at[i] <= kb[i] << 10 ? ring.head : at[i] + (kb[i] << 10);
-                if (dem.place[i].pos != at[i] || !dem.place[i].reader) dem.place[i] = (st_place){7u + (unsigned)i, 42, at[i], 0};
+                if (dem.place[i].pos != at[i] || !dem.place[i].reader) dem.place[i] = (st_place){7u + (unsigned)i, 42, at[i], 0, 1};
             }
             if (ask && now >= ask) { ask = 0; T.snapshot = 1; starts++; shipped = 0; upto = 0; }
             st_demand_slowest(&dem, &ring, now); reader = ring.head;   /* ring_put's own reader is not used here */
@@ -807,6 +858,56 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (!strcmp(argv[2], "first")) {   /* a surface that has just come is read at once, within a bound for one and for a second */
+        firsts = 1;
+        fsurf *a = fsurface(0x42475241u, 8, 8, 40), *b = fsurface(0x42475241u, 8, 8, 50), *c3 = fsurface(0x42475241u, 700, 600, 60);   /* 700 x 600: 1.6 MB, past the bound for one */
+        uint8_t *root = layer(201, 437, 402, 874), *ks[4];
+        fsurf *each[3] = {a, b, c3}; for (int i = 0; i < 3; i++) { ks[i] = layer(10.0 * i, 10, 4, 4); P(ks[i], 0x68, (uintptr_t)surface(each[i], each[i]->w, each[i]->h)); }
+        ks[3] = layer(40, 10, 4, 4);   /* a video that brings every frame as a new surface of 600 KB */
+        kids(root, ks, 4); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5}; T.snapshot = 1;
+        for (int c = 0; c < 24; c++) {
+            fsurf *v = fsurface(0x42475241u, 500, 300, 100 + c); P(ks[3], 0x68, (uintptr_t)surface(v, 500, 300));
+            if (c == 2) b->seed++;   /* drawn into again: waits as any that moves */
+            for (int i = 0; i < 3; i++) D(ks[i], 0x38, 10.0 * i + c);
+            C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.05);
+            printf("first %d locks %d %d %d video %d reads=%llu\n", c, a->locks, b->locks, c3->locks, v->locks, (unsigned long long)Q.surf_reads);
+        }
+        return 0;
+    }
+    if (!strcmp(argv[2], "firststale")) {   /* DisplayHost learns a surface's seed only by a lock: the first one is no change, a later one is */
+        firsts = 1; fs_stale = 1;
+        fsurf *a = fsurface(0x42475241u, 8, 8, 40); a->seed = 7;   /* DisplayHost thinks 1 */
+        uint8_t *root = layer(201, 437, 402, 874), *ks[1] = {layer(10, 10, 4, 4)}; P(ks[0], 0x68, (uintptr_t)surface(a, 8, 8));
+        kids(root, ks, 1); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5}; T.snapshot = 1;
+        for (int c = 0; c < 14; c++) {   /* 50 ms apart; drawn into in place, without a word, at commit 1 */
+            if (c == 1) { a->seed++; memset(a->px, 200, a->alloc); }
+            D(ks[0], 0x38, 10.0 + c); C[0].seed = (uint32_t)c + 2; commit(ids, 1, 1.0 + c * 0.05);
+            printf("stale %d locks %d new %llu wait %llu\n", c, a->locks, (unsigned long long)Q.img_new, (unsigned long long)Q.surf_wait);
+        }
+        return 0;
+    }
+    if (!strcmp(argv[2], "quiet")) {   /* a list of rows that moves: pictures that stay the same are not looked at in every frame */
+        Q.commit = cseed_of; uint8_t px[64 * 64]; memset(px, 7, sizeof px);
+        uint8_t *root = layer(201, 437, 402, 874), *ks[2], *im[2];
+        for (int i = 0; i < 2; i++) { ks[i] = layer(10.0 * i, 10, 64, 64); im[i] = image(1, 16, 64, 64, px); P(ks[i], 0x68, (uintptr_t)im[i]); }
+        kids(root, ks, 2); C[0] = (ctx){5, 1, root, 1}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; double m = 1.0; uint64_t was = 0;
+        for (int c = 0; c < 40; c++, m += 0.016) {
+            if (c == 30) ((uint8_t *)stq_ptr(im[1], 0x70))[5] = 9;   /* drawn into in place, every word of its object as before */
+            D(root, 0x38, 201.0 + c); C[0].seed++; C[0].cs++; commit(ids, 1, m);
+            printf("quiet %d looked %llu new %llu\n", c, (unsigned long long)(Q.dig_bytes - was) / 4096, (unsigned long long)Q.img_new); was = Q.dig_bytes;
+        }
+        for (int c = 0; c < 12; c++, m += 0.016) { uint64_t skip = Q.skipped_ctx; commit(ids, 1, m);   /* nothing moves any more: what was put off is looked at, then nothing */
+            printf("rest %d looked %llu walked %d\n", c, (unsigned long long)(Q.dig_bytes - was) / 4096, Q.skipped_ctx == skip); was = Q.dig_bytes; }
+        return 0;
+    }
     if (!strcmp(argv[2], "surf")) {   /* IOSurface contents: read once held still, never while moving, refusals not locked again */
         enum { N = 10, BIG = 1500 };   /* two 1500 x 1500 BGRA surfaces (9 MB each) do not fit one commit's 16 MiB of reads */
         fsurf *fs[N] = {fsurface(0x42475241u, 8, 8, 40),      /* 0 still BGRA: read once settled, hits after */
@@ -819,7 +920,7 @@ int main(int argc, char **argv) {
                         fsurface(0x42475241u, 8, 8, 110),     /* 7 its memory one byte short of its rows (SEC-3280 F1) */
                         fsurface(0x42475241u, 8, 8, 120),     /* 8 two planes (F1) */
                         fsurface(0x42475241u, 8, 8, 130)};    /* 9 named by a ref that fails the pointer check (F5) */
-        fs[4]->fail = 1; fs[7]->alloc--; fs[8]->planes = 2;
+        fs[4]->fail = 2; fs[7]->alloc--; fs[8]->planes = 2;
         uint8_t *root = layer(201, 437, 402, 874), *ks[N];
         for (int i = 0; i < N; i++) {
             uint32_t w = i == 3 ? 8 : fs[i]->w, h = fs[i]->h;
@@ -845,14 +946,14 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[2], "surfbox") || !strcmp(argv[2], "surfboxnopin")) {
-        /* contents that are a surface box (pins->surface_box_vt): its Surface read like any other, through the same checks;
-         * nothing in a box read unless its vtable is the box's, and nothing it holds used unless it is a Surface.
-         * surfboxnopin: a build without the pin reads no box at all */
-        static stq_pins np; if (argv[2][7]) { stq_free(&Q); np = stq_pins_23F77; np.surface_box_vt = 0; if (stq_init(&Q, &np, by_id, nop, nop, nop, root_of)) return 2; }
+        /* contents that are a Subtexture (pins->subtexture_vt): its Surface read like any other, through the same checks;
+         * nothing in it read unless its vtable is that class's, and nothing it holds used unless it is a Surface or an Image.
+         * surfboxnopin: a build without the pins reads none of them */
+        static stq_pins np; if (argv[2][7]) { stq_free(&Q); np = stq_pins_23F77; np.subtexture_vt = np.slot_vt = 0; if (stq_init(&Q, &np, by_id, nop, nop, nop, root_of)) return 2; }
         enum { N = 7 };
         fsurf *fs[N] = {fsurface(0x42475241u, 8, 8, 40),      /* 0 a box's still BGRA Surface: read once settled */
-                        fsurface(0x4c413038u, 8, 8, 50),      /* 1 a box's 'LA08' Surface: locked once, refused, tiled */
-                        fsurface(0x42475241u, 8, 8, 60),      /* 2 a box that holds an Image: not a Surface, never locked */
+                        fsurface(0x4c413038u, 8, 8, 50),      /* 1 a box's 'LA08' Surface: read as grey and alpha */
+                        fsurface(0x42475241u, 8, 8, 60),      /* 2 a box that names 8 x 8 of a 1 x 1 Image: not inside, not read */
                         fsurface(0x42475241u, 8, 8, 70),      /* 3 a box whose +0x10 fails the pointer check: not followed */
                         fsurface(0x42475241u, 8, 8, 80),      /* 4 another class holding a Surface at +0x10: not a box, not read */
                         fsurface(0x42475241u, 8, 8, 90),      /* 5 a box's Surface whose ref fails the pointer check (F5) */
@@ -882,6 +983,248 @@ int main(int argc, char **argv) {
         }
         for (int i = 0; i < N; i++) printf("locks %d %d %d\n", i, fs[i]->locks, fs[i]->unlocks);
         printf("bad_ref %d\n", bad_ref);
+        return 0;
+    }
+    if (!strcmp(argv[2], "queue1") || !strcmp(argv[2], "queue2")) {   /* moving pictures: ImageQueues, whose frame at +0x18 changes with no commit */
+        enum { N = 8 };
+        Q.form = argv[2][5] - '0'; Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N], *qu[N]; fsurf *f[4];
+        for (int i = 0; i < 4; i++) { f[i] = fsurface(0x42475241u, 6, 4, 10 * (i + 1)); held[100 + i] = (uintptr_t)surface(f[i], 6, 4); }
+        for (int i = 0; i < N; i++) { ks[i] = layer(10.0 * i, 10, 2, 2); qu[i] = obj(0x80); P(qu[i], 0, vt(-0xde0)); U(qu[i], 0xc, 0x19); P(ks[i], 0x68, (uintptr_t)qu[i]); }
+        /* 0 a map, still empty; 1 a video: 4 x 4 of grey 126 in the video's range, its last two columns red; 2 one whose second plane lies past
+         * its memory; 3 one that no guest holds; 4 one the layer shows larger than it is */
+        P(qu[1], 0x18, (uintptr_t)surface(f[2] = fsurface(0x34323076u, 4, 4, 126), 4, 4)); f[2]->rb = 4; f[2]->planes = 2; f[2]->alloc = 24; f[2]->uv = f[2]->px + 16;
+        memset(f[2]->px + 16, 128, 8); for (int y = 0; y < 2; y++) f[2]->px[16 + 4 * y + 3] = 240;
+        fsurf *bad = fsurface(0x34323076u, 4, 4, 126); bad->rb = 4; bad->planes = 2; bad->alloc = 23; bad->uv = bad->px + 16; P(qu[2], 0x18, (uintptr_t)surface(bad, 4, 4));
+        fsurf *own = fsurface(0x42475241u, 4, 4, 9); own->fail = 2; P(qu[3], 0x18, (uintptr_t)surface(own, 4, 4));
+        P(qu[4], 0x18, (uintptr_t)surface(fsurface(0x42475241u, 1, 1, 77), 1, 1));
+        /* 5 an empty one: nothing in its two places; 6 one whose memory is said to be too small for them; 7 one with a frame in it that nobody has taken yet */
+        uint32_t *mem[3]; for (int i = 0; i < 3; i++) { mem[i] = (uint32_t *)obj(0x318); uint8_t *sh = obj(0x20); P(sh, 0x10, i == 1 ? 0x317 : 0x318); P(sh, 0x18, (uintptr_t)mem[i]); P(qu[5 + i], 0x10, (uintptr_t)sh); U(qu[5 + i], 0x40, 2); }
+        mem[2][(0x21c + 0xa0) / 4] = 1;
+        kids(root, ks, N); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0); mem[0][0x21c / 4] = 1;   /* a frame goes into the empty one with no commit */
+        P(qu[0], 0x18, held[100]); commit(ids, 1, 1.05); commit(ids, 1, 1.11);   /* the first frame, seen when the empty queue is looked at again */
+        P(qu[0], 0x18, held[101]); commit(ids, 1, 1.3); commit(ids, 1, 1.62);    /* the second: half a second after the first */
+        P(qu[0], 0x18, held[103]); commit(ids, 1, 2.2); commit(ids, 1, 2.25);    /* the third: after as long again as it has been there */
+        P(qu[0], 0x18, held[101]); C[0].seed++; commit(ids, 1, 3.0);             /* the app does something: no reason to look sooner */
+        printf("locks %d %d %d %d\n", f[2]->locks, f[2]->unlocks, bad->locks, own->locks);
+        return 0;
+    }
+    if (!strcmp(argv[2], "liars")) {   /* form 2: surfaces that lie about their memory, in a slot, in a map's queue and in a video's: one lie each */
+        enum { SLOTS = 9, MAPS = 4, VIDEOS = 6, N = SLOTS + MAPS + VIDEOS + 1 };
+        Q.form = 2; Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N + 2]; fsurf *f[N - 1];
+        for (int i = 0; i < N; i++) ks[i] = layer(10.0 * i, 10, 8, 8);
+        for (int i = 0; i < N - 1; i++) {   /* the memory that is there is larger than any of them says: a bound that is gone reads it, and the picture goes out */
+            const int video = i >= SLOTS + MAPS; const uint32_t w = 8, h = video ? 8 : 8 + (uint32_t)i;   /* a size of its own: one of a size each half second */
+            f[i] = fsurface(0x42475241u, 32, 64, 40); f[i]->w = w; f[i]->h = h; f[i]->rb = video ? w : 4 * w; f[i]->alloc = f[i]->rb * h;
+            if (video) { f[i]->fourcc = 0x34323076u; f[i]->planes = 2; f[i]->uv = f[i]->px + 64; f[i]->alloc = 96; }
+            uint8_t *sf = surface(f[i], w, h);
+            if (i < SLOTS) P(ks[i], 0x68, (uintptr_t)part(0x1c88, (uintptr_t)sf, (int)w, (int)h, 1, 0));
+            else { uint8_t *qu = obj(0x80); P(qu, 0, vt(-0xde0)); U(qu, 0xc, 0x19); P(qu, 0x18, (uintptr_t)sf); P(ks[i], 0x68, (uintptr_t)qu); }
+        }
+        /* slots: 0 the truth; 1 rows shorter than the picture; 2 rows far longer; 3 a byte less than its rows need; 4 wider, 5 lower than the object says; 6 two planes; 7 two bytes a pixel; 8 a format nobody knows */
+        f[1]->rb = 28; f[1]->alloc = 28 * 8 + 32; f[2]->rb = 32 + 260; f[2]->alloc = (32 + 260) * 10; f[3]->alloc--; f[4]->w = 9; f[5]->h--; f[6]->planes = 2; f[7]->fourcc = 0x4c413038u; f[8]->fourcc = 0x31323334u;
+        /* maps: 9 the truth; 10 a byte less; 11 rows too short; 12 wider than the object says */
+        f[10]->alloc--; f[11]->rb = 28; f[12]->w = 9;
+        /* videos: 13 the truth; 14 the first plane goes a byte past its memory; 15 the second lies before it; 16 one plane; 17 a first plane lower than the video; 18 a second one narrower than its half */
+        f[14]->uv = f[14]->px; f[14]->alloc = 63; f[15]->px += 64; f[15]->uv = f[15]->px - 32; f[16]->planes = 1; f[17]->ph = 7; f[18]->cw = 3;
+        /* 19 a queue of 65 places, all empty: more than there can be, so what it shows is not known */
+        uint8_t *qu = obj(0x80), *sh = obj(0x20); P(qu, 0, vt(-0xde0)); U(qu, 0xc, 0x19); P(sh, 0x10, 0x1d8 + 0xa0 * 65); P(sh, 0x18, (uintptr_t)obj(0x1d8 + 0xa0 * 65)); P(qu, 0x10, (uintptr_t)sh); U(qu, 0x40, 65); P(ks[N - 1], 0x68, (uintptr_t)qu);
+        /* 20 and 21 two slots of one size: the second after half a second */
+        for (int i = N; i < N + 2; i++) P(ks[i] = layer(10.0 * i, 10, 8, 8), 0x68, (uintptr_t)part(0x1c88, (uintptr_t)surface(fsurface(0x42475241u, 9, 9, (uint8_t)(50 + i)), 9, 9), 9, 9, 1, 0));
+        kids(root, ks, N + 2); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1;
+        for (int c = 0; c < 6; c++) { C[0].seed++; commit(ids, 1, 1.0 + 0.1 * c); }
+        for (int i = 0; i < N - 1; i++) printf("locks %d %d %d\n", i, f[i]->locks, f[i]->unlocks);
+        return 0;
+    }
+    if (!strcmp(argv[2], "letgo")) {   /* form 2: a surface and a slot that were read; then no guest holds them any more */
+        Q.form = 2; Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        fsurf *f[2] = {fsurface(0x42475241u, 8, 8, 40), fsurface(0x42475241u, 9, 9, 50)};
+        uint8_t *root = layer(201, 437, 402, 874), *ks[2] = {layer(10, 10, 8, 8), layer(30, 10, 9, 9)};
+        P(ks[0], 0x68, (uintptr_t)surface(f[0], 8, 8)); P(ks[1], 0x68, (uintptr_t)part(0x1c88, (uintptr_t)surface(f[1], 9, 9), 9, 9, 1, 0));
+        kids(root, ks, 2); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1;
+        for (int c = 0; c < 10; c++) { C[0].seed++; commit(ids, 1, 1 + 0.1 * c); }
+        const int was[2] = {f[0]->locks, f[1]->locks}; f[0]->fail = f[1]->fail = 2;
+        for (int c = 0; c < 6; c++) { C[0].seed++; commit(ids, 1, 4 + 2 * c); }
+        printf("locked %d %d then %d %d\n", was[0] > 0, was[1] > 0, f[0]->locks - was[0], f[1]->locks - was[1]);
+        return 0;
+    }
+    if (!strcmp(argv[2], "slotcaps")) {   /* form 2: what a commit reads for slots at most: their locks, their room, and no picture that a message cannot hold */
+        enum { N = 300 };
+        Q.form = 2; Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock; Q.room = no_room;
+        fsurf **fs = (fsurf **)obj((N + 1) * sizeof *fs); uint8_t **ks = (uint8_t **)obj((N + 1) * sizeof *ks), *root = layer(201, 437, 402, 874);
+        for (int i = 0; i <= N; i++) {   /* a size of its own each; the last is 100 MB large and has the memory of one pixel */
+            const uint32_t w = i < N ? 1 + (uint32_t)i % 20 : 5000, h = i < N ? 1 + (uint32_t)i / 20 : 5000;
+            fs[i] = i < N ? fsurface(0x42475241u, w, h, (uint8_t)i) : fsurface(0x42475241u, 1, 1, 9); if (i == N) { fs[i]->w = w; fs[i]->h = h; fs[i]->rb = 4 * w; }
+            ks[i] = layer(i, 10, 1, 1); P(ks[i], 0x68, (uintptr_t)part(0x1c88, (uintptr_t)surface(fs[i], w, h), (int)w, (int)h, 1, 0));
+        }
+        kids(root, ks, N + 1); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1;
+        for (int c = 0; c < 4; c++) {
+            roomy = c > 0; C[0].seed++; commit(ids, 1, 1.0 + 0.02 * c);   /* before any is looked at again */
+            int n = 0; for (int i = 0; i < N; i++) n += fs[i]->locks;
+            printf("locked %d %d\n", n, fs[N]->locks);
+        }
+        held[159] = (uintptr_t)fs; held[158] = (uintptr_t)ks;
+        return 0;
+    }
+    if (!strcmp(argv[2], "shape1") || !strcmp(argv[2], "shape2")) {   /* an SDF element whose shape is a picture of distances (stq_shape_far) */
+        Q.form = argv[2][5] - '0';
+        uint8_t px[8 * 9 * 3]; memset(px, 0, sizeof px); static const uint16_t v[3] = {0x0000, 0x3800, 0x3c00};   /* 0, 0.5 and 1 in half floats */
+        for (int y = 0; y < 3; y++) for (int x = 0; x < 9; x++) { uint16_t h = x % 3 == 1 && y == 1 ? v[x / 3] : 0x7e00; memcpy(px + 72 * y + 8 * x, &h, 2); }   /* NaN but in the middle of each 3 x 3 */
+        uint8_t *root = layer(201, 437, 402, 874), *box = layer(50, 50, 20, 20), *ks[5], *sub = obj(0x90); static uint8_t wide[(ST_MAX_IMAGE_SIDE + 1) * 8]; P(sub, 0, vt(0xc920)); P(ext(box), 0, (uintptr_t)sub);
+        for (int i = 0; i < 5; i++) {   /* 0 the shape; 1 its mode says that the picture is not one; 2 whose distances are no numbers; 3 rows too short; 4 a side too long */
+            uint8_t *e = obj(0x28); P(e, 0, vt(0xca28)); e[0x10] = i != 1; F(e, 0x14, i == 2 ? NAN : 40); F(e, 0x18, -20); ks[i] = layer(10, 10 * i, 3, 1);
+            P(ext(ks[i]), 0, (uintptr_t)e); F((uint8_t *)stq_ptr(ks[i], 0x88), 0x130, 3); P(ks[i], 0x68, (uintptr_t)(i == 4 ? image(17, ST_MAX_IMAGE_SIDE + 1, 1, sizeof wide, wide) : image(17, 9, 3, i == 3 ? 64 : 72, px))); }
+        kids(box, ks, 5); kids(root, &box, 1); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0); C[0].seed++; commit(ids, 1, 1.1);
+        F((uint8_t *)stq_ptr((void *)stq_ptr(ks[0], 0x88), 0), 0x18, -40); C[0].seed++; commit(ids, 1, 1.2);   /* the same picture means other distances */
+        return 0;
+    }
+    if (!strcmp(argv[2], "shown1") || !strcmp(argv[2], "shown2")) {   /* a surface that is drawn into: what the layer had last stands in */
+        Q.form = argv[2][5] - '0'; Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        fsurf *a = fsurface(0x42475241u, 128, 128, 10), *b = fsurface(0x42475241u, 128, 128, 20), *c = fsurface(0x42475241u, 128, 130, 30);
+        uint8_t *sa = surface(a, 128, 128), *sb = surface(b, 128, 128), *sc = surface(c, 128, 130);
+        uint8_t *root = layer(201, 437, 402, 874), *ks[4] = {layer(10, 10, 4, 4)}, *in[2] = {layer(20, 20, 4, 4)};
+        fsurf *big = fsurface(0x42475241u, 1024, 512, 40), *none = fsurface(0x42475241u, 1024, 520, 50); none->fail = 2;   /* 2 MB: too large to be read at first sight; one that no guest holds, which only the server's own word would open, and of another size: one of a size each half second */
+        ks[1] = layer(50, 10, 512, 256); ks[2] = layer(50, 300, 512, 260); P(ks[1], 0x68, (uintptr_t)surface(big, 1024, 512)); P(ks[2], 0x68, (uintptr_t)surface(none, 1024, 520));
+        for (int i = 1; i < 3; i++) F(ext(ks[i]), 0x130, 2);   /* contentsScale */
+        P(ks[0], 0x68, (uintptr_t)sa); ks[3] = layer(200, 10, 50, 50); P(in[0], 0x68, (uintptr_t)surface(fsurface(0x42475241u, 128, 128, 60), 128, 128)); kids(ks[3], in, 1);
+        kids(root, ks, 4); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874)); firsts = 1; Q.first_most = 2 * 65536;   /* two pictures: the next is not read at first sight */
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
+        for (int i = 1; i <= 25; i++) { b->seed++; P(ks[0], 0x68, (uintptr_t)sb); C[0].seed++; Q.first_at = 1 + 0.1 * i; Q.first_out = 2 * 65536;
+            if (i == 3) {   /* the box and the layer in it come back as other objects, with one more beside it */
+                for (int j = 0; j < 2; j++) { in[j] = layer(20 + 10 * j, 20, 4, 4); P(in[j], 0x68, (uintptr_t)surface(fsurface(0x42475241u, 128, 128, 70), 128, 128)); } ks[3] = layer(200, 10, 50, 50); kids(ks[3], in, 2); kids(root, ks, 4); }
+            commit(ids, 1, 1 + 0.1 * i); }   /* drawn into for 2.5 s */
+        for (int i = 26; i <= 30; i++) { Q.first_at = 1 + 0.1 * i; commit(ids, 1, 1 + 0.1 * i); }   /* and still */
+        c->seed++; P(ks[0], 0x68, (uintptr_t)sc); C[0].seed++; commit(ids, 1, 4.1);   /* another size: nothing stands in */
+        return 0;
+    }
+    if (!strcmp(argv[2], "texpart")) {   /* a texture's part, and textures that come later (stq_texture, stq_part) */
+        enum { N = 8 };
+        fsurf *f = fsurface(0x4c413038u, 8, 4, 0); f->w = 6;   /* rows of 16 bytes for 6 x 2 */
+        for (int i = 0; i < 32; i++) { f->px[2 * i] = (uint8_t)i; f->px[2 * i + 1] = (uint8_t)(100 + i); }
+        uint8_t px[4 * 12]; for (int i = 0; i < 12; i++) { px[4 * i] = 3; px[4 * i + 1] = 2; px[4 * i + 2] = (uint8_t)i; px[4 * i + 3] = 255; }
+        uint8_t *im = image(1, 4, 3, 16, px), *sf = surface(f, 6, 4), *slot;
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N];
+        for (int i = 0; i < N; i++) ks[i] = layer(10.0 * i, 10, 4, 4);
+        P(ks[0], 0x68, (uintptr_t)part(0x14408, (uintptr_t)sf, 2, 1, 3, 2));                    /* 0 a part of a grey surface */
+        P(ks[1], 0x68, (uintptr_t)part(0x14408, (uintptr_t)im, 1, 1, 2, 2));                    /* 1 a part of an image */
+        P(ks[2], 0x68, (uintptr_t)(slot = part(0x1c88, 0, 4, 3, 1, 0)));                        /* 2 a slot: empty, filled at commit 2 */
+        P(ks[3], 0x68, (uintptr_t)part(0x1c88, (uintptr_t)part(0x14408, (uintptr_t)im, 0, 0, 4, 1), 4, 1, 1, 0));   /* 3 a slot's part */
+        P(ks[4], 0x68, (uintptr_t)part(0x14408, (uintptr_t)im, 3, 0, 2, 1));                    /* 4 a part that ends outside */
+        P(ks[5], 0x68, (uintptr_t)part(0x14408, (uintptr_t)im, -1, 0, 2, 1));                   /* 5 one that begins outside */
+        P(ks[6], 0x68, (uintptr_t)part(0x14408, (uintptr_t)part(0x14408, (uintptr_t)im, 0, 0, 1, 1), 0, 0, 1, 1));  /* 6 a part of a part: not followed */
+        P(ks[7], 0x68, (uintptr_t)part(0x14408, (uintptr_t)im, 0, 0x7fffffff, 1, 0x7fffffff));  /* 7 numbers that would run over */
+        kids(root, ks, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1;
+        for (int c = 0; c < 6; c++) {
+            if (c == 2) P(slot, 0x10, (uintptr_t)im);   /* the slot's words stay, and the context's seed: only what it points at */
+            commit(ids, 1, 1.0 + c * 0.1);
+        }
+        return 0;
+    }
+    if (!strcmp(argv[2], "form1") || !strcmp(argv[2], "form2")) {   /* what only a reader of form 2 is told (stq.form); in form 1 the old words */
+        enum { N = 14 };
+        Q.form = argv[2][4] - '0'; Q.atom = fake_atom;
+        uint8_t *root = layer(201, 437, 402, 874), *ks[N];
+        for (int i = 0; i < N; i++) ks[i] = layer(10.0 * i, 10, 4, 4);
+        #define AN(i, a_) do { uint8_t *l_[1] = {a_}; P(ks[i], 0x90, (uintptr_t)arr(0x14220, 1, l_)); } while (0)
+        /* 0 a glass's input, three atoms the table has not; 1 an effect's, by an atom that has no plain name; 2 an index for an atom */
+        uint8_t *k3 = obj(16), *a0, *a1, *a2, *a3, *a4, *a5; U(k3, 0, 3); U(k3, 4, 0x700); U(k3, 8, 0x701); U(k3, 12, 0x702);
+        a0 = anim(0x13e68, 5, 0x18, timing(1, 0.5, 0, 0), (uintptr_t)k3, 1); P(a0, 0x70, (uintptr_t)v1(-201)); AN(0, a0);
+        a1 = anim(0x13e68, 5, 0x18, timing(1, 0.5, 0, 0), kp2(0x703, 0x704), 1); P(a1, 0x70, (uintptr_t)v1(1)); AN(1, a1);
+        a2 = anim(0x13e68, 5, 0x18, timing(1, 0.5, 0, 0), kp2(0x703, 0x40000001u), 1); P(a2, 0x70, (uintptr_t)v1(1)); AN(2, a2);
+        /* 3 a colour matrix, 20 numbers; 4 one of 21 */
+        double m[21]; for (int i = 0; i < 21; i++) m[i] = i;
+        a3 = anim(0x13e68, 5, 0x18, timing(1, 0.5, 0, 0), kp2(0x700, 0x705), 1); P(a3, 0x70, (uintptr_t)vec(20, m)); AN(3, a3);
+        a4 = anim(0x13e68, 5, 0x18, timing(1, 0.5, 0, 0), kp2(0x700, 0x705), 1); P(a4, 0x70, (uintptr_t)vec(21, m)); AN(4, a4);
+        /* 5 a tab change: a mesh that eases out, over the layer's own; 6 to 9 meshes that are not a flat grid */
+        const float from[4] = {0, 0.0025f, 0.9975f, 1}, to[4] = {0, 0.003f, 0.997f, 1};
+        a5 = anim(0x13bc0, 0x35, 0x18, timing(1, 0.5, 0, 0), kp2(0x203, 0), 1); P(a5, 0x70, (uintptr_t)mesh(from, to)); D(a5, 0x98, 1); D(a5, 0xa0, 246.74); D(a5, 0xa8, 31.4); AN(5, a5);
+        P(ext(ks[5]), 0x70, (uintptr_t)mesh(from, from));
+        for (int i = 6; i < 10; i++) { uint8_t *me = mesh(from, to); float *v = (float *)stq_ptr(me, 0x18); uint32_t *fc = (uint32_t *)stq_ptr(me, 0x30);
+            if (i == 6) v[8 * 5 + 6] = 0.1f;               /* depth */
+            if (i == 7) v[8 * 5 + 4] = 0.5f;               /* one vertex off its line */
+            if (i == 8) { fc[1] = 5; fc[3] = 1; }          /* a face turned round */
+            if (i == 9) P(me, 0x20, stq_ptr(me, 0x18) + 16 * 32 - 8);   /* not whole vertices */
+            P(ext(ks[i]), 0x70, (uintptr_t)me); }
+        /* 10 a filter the table has not beside one it has, and an identity; 11 a filter whose parameter has no plain name */
+        uint8_t *name = obj(0x20); P(name, 0, vt(0xbe90)); name[0xc] = 0x36; U(name, 0x18, 3);
+        uint8_t *fs[3] = {filt(0x118, 1, 0, 1, kv(0x190, v1(2))), filt(0x706, 1, 8, 2, kv(0x707, vec(5, m)), kv(0x708, name)), filt(0x706, 1, 4, 0)};
+        P(ext(ks[10]), 0x60, (uintptr_t)arr(0x14220, 3, fs));
+        uint8_t *fo[1] = {filt(0x706, 1, 0, 1, kv(0x704, v1(1)))}; P(ext(ks[11]), 0x60, (uintptr_t)arr(0x14220, 1, fo));
+        /* 12 a backdrop that may filter in place */
+        uint8_t *bd = obj(0x90); P(bd, 0, vt(0x5608)); U(bd, 0xc, 0x303); F(bd, 0x20, 1); P(ext(ks[12]), 0, (uintptr_t)bd);
+        /* 13 a slot the display server filled with a picture of its own: 7 x 4 pixels at 3x */
+        fsurf *f = fsurface(0x42475241u, 7, 4, 0); f->fail = 2; for (int i = 0; i < 28; i++) { f->px[4 * i] = 9; f->px[4 * i + 1] = 6; f->px[4 * i + 2] = (uint8_t)(i % 7 * 10); f->px[4 * i + 3] = 255; }
+        P(ks[13], 0x68, (uintptr_t)part(0x1c88, (uintptr_t)surface(f, 7, 4), 7, 4, 1, 0)); F(ext(ks[13]), 0x130, 3);
+        kids(root, ks, N);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        Q.surf_seed = fs_seed; Q.surf_lock = fs_lock; Q.surf_unlock = fs_unlock;
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0); commit(ids, 1, 1.1);
+        printf("slot %d %d\n", f->locks, f->unlocks);
+        return 0;
+    }
+    if (!strcmp(argv[2], "clock1") || !strcmp(argv[2], "clock2")) {   /* an animation's begin moved in place; a backdrop that is off; contentsTransform */
+        Q.form = argv[2][5] == '2' ? 2 : 1;
+        uint8_t px[16]; memset(px, 77, sizeof px);
+        uint8_t *root = layer(201, 437, 402, 874), *ks[13];
+        for (int i = 0; i < 13; i++) ks[i] = layer(10 + 10 * i, 10, 4, 4);
+        {   /* 11: a layer that scales what it holds, 12: one whose numbers cannot be read */
+            double m[16] = {1.25, 0, 0, 0, 0, 1.25, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            P(ext(ks[11]), 0x18, (uintptr_t)vec(16, m)); P(ext(ks[12]), 0x18, (uintptr_t)vec(6, m)); }
+        for (int i = 9; i < 11; i++) {   /* portals (to nothing here) that lay a transform over their source's, 10: and something that is no number */
+            double m[16] = {1.5, 0, 0, 0, 0, 1.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; uint8_t *o[2] = {obj(0x20), obj(0x20)};
+            P(o[0], 0x10, kp2(0x2cc, 0) & 0xffffffffu); P(o[0], 0x18, (uintptr_t)vec(16, m)); P(o[1], 0x10, kp2(0x2cc, 0x2d0)); P(o[1], 0x18, i == 9 ? (uintptr_t)v1(0.5) : (uintptr_t)obj(0x20));
+            uint8_t *a = obj(0x28); U(a, 0x10, 2); P(a, 0x18, (uintptr_t)o[0]); P(a, 0x20, (uintptr_t)o[1]); P(portal(ks[i], 0x1230, 5, 0), 0x30, (uintptr_t)a); }
+        for (int i = 6; i < 9; i++) P(ext(ks[i]), 0x8, (uintptr_t)timing(0, i == 7 ? 3 : INFINITY, 0, 0));   /* 6 and 8: a layer's own clock; 7: one that ends */
+        D((uint8_t *)stq_ptr((void *)stq_ptr(ks[6], 0x88), 0x8), 0x30, -0.25);
+        for (int i = 4; i < 6; i++) { uint8_t *o = obj(Q.form == 2 ? 0xa8 : 0x10); P(o, 0, vt(0xc920)); if (Q.form == 2) o[0x88] = i == 4 ? 1 : 9; P(ext(ks[i]), 0, (uintptr_t)o); }
+        uint8_t *tm = timing(1, 0.5, 0, 6), *an = anim(0x13e68, 5, 0, tm, kp2(0x21b, 0), 77);
+        P(an, 0x70, (uintptr_t)v1(0)); P(an, 0x78, (uintptr_t)v1(1)); P(ks[0], 0x90, (uintptr_t)arr(0x14220, 1, &an));
+        uint8_t *bd = obj(0x90); P(bd, 0, vt(0x5608)); U(bd, 0xc, 0x40003); F(bd, 0x20, 1); P(ext(ks[1]), 0, (uintptr_t)bd);
+        const double same[6] = {1.000000001, 0, 0, 1, 0, 2.8e-14}, moved[6] = {0.5, 0, 0, 0.75, 1, 12};
+        P(ks[2], 0x68, (uintptr_t)image(1, 2, 2, 8, px)); P(ext(ks[2]), 0x20, (uintptr_t)vec(6, same));
+        P(ks[3], 0x68, (uintptr_t)image(1, 2, 2, 8, px)); P(ext(ks[3]), 0x20, (uintptr_t)vec(6, moved));
+        kids(root, ks, 13);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        T.snapshot = 1; commit(ids, 1, 1.0);
+        C[0].seed++; commit(ids, 1, 1.1);                       /* the context moved, nothing of these layers did */
+        D(tm, 0x28, 1.28); C[0].seed++; commit(ids, 1, 1.2);    /* the same object, begun later */
+        return 0;
+    }
+    if (!strcmp(argv[2], "waits")) {   /* form 2: a stream that starts over when the ring takes no picture says which it waits for */
+        Q.form = 2; Q.room = no_room;
+        uint8_t px[16]; memset(px, 77, sizeof px); uint8_t a8[4] = {255, 128, 64, 0};
+        uint8_t *root = layer(201, 437, 402, 874), *ks[3] = {layer(10, 10, 4, 4), layer(20, 10, 4, 4), layer(30, 10, 4, 4)};
+        P(ks[0], 0x68, (uintptr_t)image(1, 2, 2, 8, px));
+        uint8_t *g = image(9, 4, 1, 4, a8); F(g, 0x48, 1); F(g, 0x4c, 0); F(g, 0x50, 0); F(g, 0x54, 1); P(ks[1], 0x68, (uintptr_t)g);
+        kids(root, ks, 2);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5};
+        roomy = 1; T.snapshot = 1; commit(ids, 1, 1.0);
+        roomy = 0; px[0] = 1; P(ks[2], 0x68, (uintptr_t)image(1, 2, 2, 8, px)); kids(root, ks, 3);   /* 2 is new: nobody knows its name yet */
+        C[0].seed++; T.snapshot = 1; commit(ids, 1, 1.1);
+        roomy = 1; commit(ids, 1, 1.2);
         return 0;
     }
     if (!strcmp(argv[2], "surfinplace") || !strcmp(argv[2], "surfinplacebox")) {   /* SEC-3280 F3: pixels rewritten in place;
@@ -989,6 +1332,85 @@ int main(int argc, char **argv) {
         uint32_t ids[] = {5};
         T.snapshot = 1; commit(ids, 1, 1.0);
         par[0x2d] = 0; C[0].seed = 2; commit(ids, 1, 1.1);   /* shown again: its subtree comes back */
+        return 0;
+    }
+    if (!strcmp(argv[2], "soft")) {   /* edges drawn soft: allowed on all four sides; not allowed; allowed on two sides only; and a change */
+        uint8_t *ks[3]; for (int i = 0; i < 3; i++) { ks[i] = layer(10 + 50 * i, 10, 40, 20); ks[i][0x29] = i == 2 ? 3 : 0x4f; if (i != 1) ks[i][0x2f] |= 32; }
+        uint8_t *root = layer(201, 437, 402, 874); kids(root, ks, 3);
+        C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0);
+        ks[1][0x2f] |= 32; C[0].seed++; commit(ids, 1, 2.0);
+        return 0;
+    }
+    if (!strcmp(argv[2], "mods") || !strcmp(argv[2], "modsbad")) {   /* presentation modifiers: how UIKit moves a push's pages, with no commit */
+        Q.commit = cseed_of;
+        uint8_t *sm = shm(8), *ks[4], *root = layer(201, 437, 402, 874); for (int i = 0; i < 4; i++) ks[i] = layer(201, 437, 402, 700);
+        uint8_t *m0[] = {modi(sm, 0, atom(0x239), 0), modi(sm, 1, atom(0x21b), 0)}, *m1[] = {modi(sm, 2, kp2(0x239, 0x2f4), 1)}, *m2[] = {modi(sm, 3, atom(0x7777), 0)}, *m3[] = {modi(sm, 4, atom(0x2cc), 0)};
+        mods(ks[0], 2, m0); mods(ks[1], 1, m1); mods(ks[2], 1, m2); mods(ks[3], 1, m3); ks[0][0x24] = 0;   /* its own opacity is 0, its modifier's not */
+        double at[2] = {402 + 201, 437}, half[1] = {0.5}, dx[1] = {-30}, one[1] = {1}, mat[16] = {2,0,0,0, 0,2,0,0, 0,0,1,0, 7,9,0,1};
+        val(sm, 0, 2, 1, at); val(sm, 1, 1, 1, half); val(sm, 2, 1, 1, dx); val(sm, 3, 1, 0, one); val(sm, 4, 16, 1, mat); flip(sm);
+        kids(root, ks, 4); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1;
+        if (!strcmp(argv[2], "modsbad")) {   /* what an app may write there: nothing of it is followed, and the layer says so */
+            int k = atoi(argv[3]); uint8_t *d = (uint8_t *)sm + 0x40; double nan[2] = {NAN, 1};
+            if (k == 0) U(d, SHM - 8, 17); else if (k == 1) U(d, SHM - 4, SHM); else if (k == 2) U(d, SHM - 4, 4); else if (k == 3) { val(sm, 0, 2, 1, nan); flip(sm); }
+            else if (k == 4) P(m0[0], 0x18, SHM); else if (k == 5) P(m0[0], 0x10, (uintptr_t)root); else if (k == 6) P(sm, 0x18, 0x31); else if (k == 7) P(sm, 0x10, 16);
+            else if (k == 8) P(m0[0], 0, vt(0)); else if (k == 9) U(d, SHM - 8, 0); else if (k == 10) { uint8_t *a = obj(0x18 + 8 * 70), *it = m0[1]; U(a, 0x10, 70); for (int i = 0; i < 70; i++) P(a, 0x18 + 8 * i, (uintptr_t)it); P((uint8_t *)*(uintptr_t *)(void *)(ks[0] + 0x88), 0x88, (uintptr_t)a); }
+            commit(ids, 1, 1.0); render(sm, 1); drawn(5, 1.1); return 0;
+        }
+        commit(ids, 1, 1.0);                                             /* the walk: what the app wrote, which the render takes */
+        render(sm, 1); drawn(5, 1.0);                                    /* the render took just that: nothing to say */
+        at[0] = 500; val(sm, 0, 2, 1, at); flip(sm); render(sm, 2);
+        at[0] = 450; val(sm, 0, 2, 1, at); flip(sm); drawn(5, 1.1);      /* the app is ahead of the picture: what was drawn counts */
+        commit(ids, 1, 1.15);                                            /* the context did not move: nothing is walked */
+        render(sm, 3); C[0].cs++; P(ks[0], 0, 0x31); drawn(5, 1.2);      /* a commit came: a layer the walk met may be gone, none is read */
+        P(ks[0], 0, vt(0)); commit(ids, 1, 1.25); drawn(5, 1.25);        /* walked again, as DisplayHost does before it asks */
+        val(sm, 0, 2, 0, at); val(sm, 3, 1, 1, one); flip(sm); render(sm, 4); drawn(5, 1.3);   /* switched off: its own place again. The strange one is on */
+        commit(ids, 1, 1.35);                                            /* and now says so, though its context did not move */
+        P((uint8_t *)*(uintptr_t *)(void *)(ks[2] + 0x88), 0x88, 0); C[0].cs++; commit(ids, 1, 1.4); printf("left %u\n", Q.nmods);
+        return 0;
+    }
+    if (!strcmp(argv[2], "modslook")) {   /* the rest of what UIKit moves so: a size, a turn, a depth, a colour, a shadow, and the inputs of a filter */
+        Q.commit = cseed_of;
+        uint8_t *sm = shm(12), *ks[5], *root = layer(201, 437, 402, 874); for (int i = 0; i < 5; i++) ks[i] = layer(201, 437, 402, 700);
+        const double own[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,0,1}, more[16] = {0.5,0,0,0, 0,0.5,0,0, 0,0,1,0, 0,3,0,1};
+        uint8_t *m4[20] = {modi(sm, 10, atom(0x2cc), 1), modi(sm, 11, atom(0x1f6), 0)}; for (int i = 2; i < 20; i++) m4[i] = m4[1]; mods(ks[4], 20, m4); P((uint8_t *)stq_ptr(ks[4], 0x88), 0x10, (uintptr_t)vec(16, own));   /* a transform that adds comes after the layer's own */
+        val(sm, 10, 16, 1, more); val(sm, 11, 1, 1, own);
+        uint8_t *m0[] = {modi(sm, 0, kp3(0x2cc, 0x26d, 0x2f4), 0), modi(sm, 1, kp3(0x2cc, 0x26d, 0x2f8), 0), modi(sm, 2, atom(0x2fc), 0), modi(sm, 3, atom(0x3e), 0)};
+        uint8_t *m1[] = {modi(sm, 4, atom(0x284), 0), modi(sm, 5, atom(0x287), 0), modi(sm, 6, atom(0x283), 0)};
+        uint8_t *m2[] = {modi(sm, 7, kp3(0x100, 0x118, 0x190), 0)}, *m3[] = {modi(sm, 8, kp3(0x2cc, 0x268, 0x2fa), 0), modi(sm, 9, kp3(0x2cc, 0x26d, 0x2f4), 0)};
+        mods(ks[0], 4, m0); mods(ks[1], 3, m1); mods(ks[2], 1, m2); mods(ks[3], 2, m3);
+        double half[1] = {0.5}, two[1] = {2}, col[5] = {0.25, 0, 0, 0.5, 0}, r[1] = {8}, off[2] = {1, 2}, turn[1] = {M_PI / 2};
+        val(sm, 0, 1, 1, half); val(sm, 1, 1, 1, two); val(sm, 2, 1, 1, two); val(sm, 3, 5, 1, col); val(sm, 4, 1, 1, half); val(sm, 5, 1, 1, r); val(sm, 6, 2, 1, off);
+        val(sm, 7, 1, 1, r); val(sm, 8, 1, 1, turn); val(sm, 9, 1, 0, half); flip(sm);
+        kids(root, ks, 5); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0); render(sm, 1); drawn(5, 1.0);
+        r[0] = 4; col[3] = 1; two[0] = 3; val(sm, 5, 1, 1, r); val(sm, 3, 5, 1, col); val(sm, 1, 1, 1, two); flip(sm); render(sm, 2); drawn(5, 1.1);
+        r[0] = NAN; val(sm, 5, 1, 1, r); flip(sm); render(sm, 3); drawn(5, 1.2);
+        val(sm, 9, 1, 1, half); val(sm, 5, 1, 0, half); flip(sm); render(sm, 4); drawn(5, 1.3); commit(ids, 1, 1.35);   /* a size after a turn: not taken apart here */
+        return 0;
+    }
+    if (!strcmp(argv[2], "modsfilt1") || !strcmp(argv[2], "modsfilt2")) {   /* the inputs of filters that a modifier moves, as a page's blur in a zoom */
+        Q.commit = cseed_of; Q.form = argv[2][8] - '0'; Q.atom = fake_atom;
+        uint8_t *sm = shm(8), *ks[5], *root = layer(201, 437, 402, 874); for (int i = 0; i < 5; i++) ks[i] = layer(201, 437, 402, 700);
+        #define NAMED(f_, t_) do { uint8_t *s_ = obj(0x40); P(s_, 0, vt(0xbe90)); s_[0xc] = 0x36; U(s_, 0x18, sizeof t_ - 1); memcpy(s_ + 0x1c, t_, sizeof t_); P(f_, 0x20, (uintptr_t)s_); } while (0)
+        #define LIST(i_, f_) do { uint8_t *l_[1] = {f_}; P((uint8_t *)stq_ptr(ks[i_], 0x88), 0x60, (uintptr_t)arr(0x14220, 1, l_)); } while (0)
+        const double v3[5] = {1, 2, 3, 4, 5}, add[5] = {0.5, 0.5, 0.5, 0.5, 0.5}; double six[1] = {6}; const double off[1] = {0}, on[1] = {1};
+        uint8_t *blur = filt(0x118, 1, 4, 1, kv(0x190, v1(0))), *curve = filt(0x706, 1, 0, 1, kv(0x707, vec(5, v3))), *glass = filt(0x11b, 1, 0, 0), *off2 = filt(0x118, 1, 0, 1, kv(0x190, v1(3))), *gone = filt(0x118, 1, 0, 1, kv(0x190, v1(3)));
+        NAMED(blur, "gaussianBlur"); NAMED(curve, "luminanceCurveMap"); NAMED(glass, "glassBackground"); NAMED(off2, "gaussianBlur"); NAMED(gone, "another");
+        uint8_t *m0[] = {modi(sm, 0, kp3(0x100, 0x118, 0x190), 0)}, *m1[] = {modi(sm, 1, kp3(0x100, 0x706, 0x707), 1), modi(sm, 2, kp3(0x100, 0x706, 0x190), 0)},
+                *m2[] = {modi(sm, 3, kp3(0x100, 0x701, 0x190), 0)}, *m3[] = {modi(sm, 4, kp3(0x100, 0x118, 0xea), 0)}, *m4[] = {modi(sm, 5, kp3(0x100, 0x118, 0x190), 0)};
+        mods(ks[0], 1, m0); mods(ks[1], 2, m1); mods(ks[2], 1, m2); mods(ks[3], 1, m3); mods(ks[4], 1, m4);
+        LIST(0, blur); LIST(1, curve); LIST(2, glass); LIST(3, off2); LIST(4, gone);
+        val(sm, 0, 1, 1, six); val(sm, 1, 5, 1, add); val(sm, 2, 1, 1, six); val(sm, 3, 1, 1, six); val(sm, 4, 1, 1, off); val(sm, 5, 1, 1, six); flip(sm);
+        kids(root, ks, 5); C[0] = (ctx){5, 1, root}; C[1] = (ctx){0, 0, NULL};
+        printf("check %d\n", stq_check(&Q, 5, 402, 874));
+        uint32_t ids[] = {5}; T.snapshot = 1; commit(ids, 1, 1.0); render(sm, 1); drawn(5, 1.0);
+        six[0] = 4; val(sm, 0, 1, 1, six); val(sm, 4, 1, 1, on); flip(sm); render(sm, 2); drawn(5, 1.1);            /* less of the blur, and one that is on again */
+        val(sm, 0, 1, 0, six); flip(sm); render(sm, 3); drawn(5, 1.2); commit(ids, 1, 1.25);                          /* let go: the app's own list, which has no effect */
         return 0;
     }
     if (!strcmp(argv[2], "gradheavy")) {   /* 1000 64-stop gradients: more than one commit's gradient budget */
@@ -1121,7 +1543,7 @@ int main(int argc, char **argv) {
             if (i == 3 || i == 11) P(o, 0x18, (uintptr_t)gname);   /* one named group, two members */
             if (i == 12) P(o, 0x18, (uintptr_t)glong);              /* a name past 256 bytes */
             if (i == 13) P(o, 0x18, (uintptr_t)v1(1));              /* a name that is not a String */
-            if (i == 6) F(o, 0x24, 65);                     /* a margin past 64 pt */
+            if (i == 6) F(o, 0x24, 1025);                   /* a margin past 1024 pt */
             if (i == 7) F(o, 0x28, 1);                      /* a zoom */
             if (i == 8) D(o, 0x70, 10);                     /* a backdrop rect */
             P(ext(ks[16 + i]), 0, (uintptr_t)o);
@@ -1598,11 +2020,13 @@ int main(int argc, char **argv) {
                el[8] = {0, 0, 0, 0, 12, 6, 12, 12}, bad[8] = {0, 0, 0, 0, 12, 12, 1e6, 1e6}, nan_[8] = {0, 0, 0, 0, NAN, NAN, 1, 1},
                neg[8] = {-1, -1, 0, 0, 0, 0, 0, 0};   /* SEC-3491 F2: the lower bound */
         double *all[7] = {u, top, four, el, bad, nan_, neg};
-        uint8_t *root = layer(201, 437, 402, 874), *k[9];
+        uint8_t *root = layer(201, 437, 402, 874), *k[11];
         for (int i = 0; i < 7; i++) { k[i] = layer(20 + 40 * i, 40, 30, 30); P(ext(k[i]), 0x48, (uintptr_t)radii(all[i])); }
         k[7] = layer(20, 100, 30, 30); uint8_t *sh = radii(four); U(sh, 0x10, 4); P(ext(k[7]), 0x48, (uintptr_t)sh);   /* 4 values only */
         k[8] = layer(60, 100, 30, 30); uint8_t *nv = radii(four); P(nv, 0, vt(0x40)); P(ext(k[8]), 0x48, (uintptr_t)nv);   /* not a Vector */
-        kids(root, k, 9); C[0] = (ctx){5, 1, root};
+        k[9] = layer(100, 100, 37, 24); U(ext(k[9]), 0xe8, 0x7fe00000u);   /* kCALayerCornerRadiusAutomaticPill */
+        k[10] = layer(140, 100, 37, 24); U(ext(k[10]), 0xe8, 0x7fc00000u);   /* any other NaN */
+        kids(root, k, 11); C[0] = (ctx){5, 1, root};
         printf("check %d\n", stq_check(&Q, 5, 402, 874));
         uint32_t ids[] = {5};
         T.snapshot = 1; commit(ids, 1, 1.0);
@@ -1639,14 +2063,14 @@ int main(int argc, char **argv) {
     uint8_t *im2o = image(9, 3, 1, 3, a8); F(im2o, 0x48, 1); F(im2o, 0x4c, 0); F(im2o, 0x50, 0); F(im2o, 0x54, 1);
     uint8_t *im2 = layer(40, 40, 3, 1); P(im2, 0x68, (uintptr_t)im2o); P(im2, 0x68 + 0, (uintptr_t)im2o);
     uint8_t *hl = layer(201, 20, 402, 40); uint8_t *sub = obj(0x40); P(sub, 0, vt(0x2ce0)); U(sub, 0x1c, 9); P(ext(hl), 0, (uintptr_t)sub);
-    /* shapes: a filled rectangle path (premultiplied fill), one with a property this reader does not ship, one with no path */
+    /* shapes: a filled rectangle path (premultiplied fill), one with a rule, a start and dashes (and the reader's own cache of its stroke), one with no path and a round join, which no viewer draws */
     uint8_t *pth = obj(0x40); P(pth, 0, vt(0x9960)); U(pth, 0x14, 5); U(pth, 0x18, 4);
     double pp[8] = {0, 0, 10, 0, 10, 5, 0, 5}; uint8_t *ppm = obj(64); memcpy(ppm, pp, 64); P(pth, 0x20, (uintptr_t)ppm);
     uint8_t *pc = obj(8); pc[0] = 1; pc[1] = 2; pc[2] = 2; pc[3] = 2; pc[4] = 0; P(pth, 0x28, (uintptr_t)pc);
     uint8_t *s1 = layer(60, 700, 10, 5), *s1s = obj(0xc0); P(s1s, 0, vt(0x1940)); P(s1s, 0x10, (uintptr_t)pth);
     F(s1s, 0x18, 0.25f); F(s1s, 0x24, 0.5f); D(s1s, 0x60, 1); D(s1s, 0x68, 2); D(s1s, 0x70, 10); P(ext(s1), 0, (uintptr_t)s1s);
-    uint8_t *s2 = layer(80, 700, 10, 5), *s2s = obj(0xc0); memcpy(s2s, s1s, 0xc0); P(s2s, 0x98, (uintptr_t)pc); P(ext(s2), 0, (uintptr_t)s2s);
-    uint8_t *s3 = layer(100, 700, 10, 5), *s3s = obj(0xc0); memcpy(s3s, s1s, 0xc0); P(s3s, 0x10, 0); P(ext(s3), 0, (uintptr_t)s3s);
+    uint8_t *s2 = layer(80, 700, 10, 5), *s2s = obj(0xc0); memcpy(s2s, s1s, 0xc0); P(s2s, 0x90, (uintptr_t)s1s); P(s2s, 0x98, (uintptr_t)pth); D(s2s, 0xa0, 2); s2s[0x88] = 1; D(s2s, 0x58, 0.25); D(s2s, 0x78, 3); { const double d2[] = {4, 1.5}; P(s2s, 0x80, (uintptr_t)vec(2, d2)); } P(ext(s2), 0, (uintptr_t)s2s);
+    uint8_t *s3 = layer(100, 700, 10, 5), *s3s = obj(0xc0); memcpy(s3s, s1s, 0xc0); P(s3s, 0x10, 0); s3s[0x89] = 1; s3s[0x88] = 1; P(ext(s3), 0, (uintptr_t)s3s);
     /* the same RGBA image under contentsSwizzle AAAA: its alpha as A8 coverage */
     uint8_t *im3 = layer(30, 60, 2, 2); P(im3, 0x68, (uintptr_t)im1o); uint8_t *e3 = ext(im3); F(e3, 0x130, 2); e3[0x15c] = 1;
     uint8_t *ks[] = {box, ur, nr, mk, sh, im1, im2, hl, s1, s2, s3, im3}; kids(root, ks, 12);
@@ -1678,11 +2102,11 @@ class SceneTapReader(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_driver(self, scenario, pixels=True):
+    def run_driver(self, scenario, pixels=True, args=()):
         """(messages, the driver's output lines). pixels=False keeps a RAWIMAGE's byte count in place of its bytes: the churn and
         starve streams carry ~200 MB of images that those tests only count by name"""
         path = os.path.join(self.tmp, scenario + '.bin')
-        p = subprocess.run([self.exe, path, scenario], capture_output=True, text=True, check=True)
+        p = subprocess.run([self.exe, path, scenario, *args], capture_output=True, text=True, check=True)
         # churn12 writes ~200 MB: one output at a time stays inside pr_check's 1 GB scratch, and it is read one frame at a time
         # (the whole file, its frames and their images at once held 640 MB of the check's 3 GB, #3274)
         m = []
@@ -1850,7 +2274,7 @@ class SceneTapReader(unittest.TestCase):
         at = {op[0:2]: i for i, op in enumerate(ops) if op[0] in ('NODE', 'PROPS')}   # the last place of each
         self.assertLess(at['NODE', src], at['PROPS', portal])
         self.assertEqual(len(c), 2)   # the second and third walk: nothing moved, nothing sent
-        self.assertEqual(self.gb_words(c[1], portal), [{27: {'source': src, 'flags': 1}}])   # flags alone
+        self.assertEqual(self.gb_words(c[1], portal), [{27: {'source': src, 'flags': 1 | 32}}])   # flags alone: with hidesSourceLayer the ninth bit travels
         self.assertEqual((st['hit'], st['miss'], st['moved'], st['locks']), (2, 0, 1, 1))
 
     def test_glassb_a_portal_cut_for_another_reason_too_names_its_source_at_once(self):
@@ -2487,7 +2911,7 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(props[k[17]][15], (('gaussianBlur', {'inputRadius': 2.0}),))      # its own filters
         for i in (16, 17, 19, 27):
             self.assertNotIn(24, props[k[i]], i)
-        self.assertEqual(props[k[39]][26], {'group': '', 'scale': 1.0, 'flags': 0})        # a margin within 64 pt: not sent
+        self.assertEqual(props[k[39]][26], {'group': '', 'scale': 1.0, 'flags': 0})        # a margin within 1024 pt: not sent
         self.assertNotIn(24, props[k[39]])
         # disabled, scale 0 and NaN, a margin, a zoom, a rect, reducesCaptureBitDepth, not a backdrop's kind byte,
         # a name past 256 bytes, a name that is not a String
@@ -2552,6 +2976,41 @@ class SceneTapReader(unittest.TestCase):
     def test_moving_nodes_never_starve_the_gradient_budget(self):
         self.moving('gradmove', 19, 1362)
 
+    def test_a_surface_is_read_at_first_sight_within_bounds(self):
+        """a symbol or a photo that has just come leaves no hole for its first quarter of a second. One that is drawn into again
+        waits as before, one past 1.5 MB too, and a video of new surfaces gets 6 MB of a second"""
+        _m, out = self.run_driver('first', pixels=False)
+        rows = [line.replace('reads=', '').split() for line in out if line.startswith('first ')]
+        a, b, big, video = ([int(r[i]) for r in rows] for i in (3, 4, 5, 7))
+        self.assertEqual(a[:20], [1, 1] + [2] * 18)                # at once, looked at again after 0.1 s, then once a second
+        self.assertEqual((b[1], b[2], b[6], b[7]), (1, 2, 2, 3))   # drawn into at the third commit (0.1 s): read 0.25 s later
+        self.assertEqual((big[4], big[5]), (0, 1))
+        self.assertEqual(video[:12], [1] * 10 + [0] * 2)           # 10 frames of 600,000 bytes in a second
+        self.assertEqual(sum(video[12:20]), 0)
+        self.assertEqual(video[20:], [1] * 4)                      # the next second
+
+    def test_the_first_lock_of_a_surface_is_no_change_of_it(self):
+        """it only brings the seed. Read at commit 0 and shown until the second look, 0.1 s on, finds that it was drawn into; then
+        it waits as one that moves, and is read again when it has held still for 0.25 s"""
+        _m, out = self.run_driver('firststale', pixels=False)
+        rows = [line.split() for line in out if line.startswith('stale ')]
+        self.assertEqual([int(r[5]) for r in rows], [1] * 7 + [2] * 7)      # pictures sent: the second at 0.35 s
+        self.assertEqual([int(r[7]) for r in rows], [0, 0, 1, 2, 3, 4, 5] + [5] * 7)
+        self.assertEqual([int(r[3]) for r in rows][:8], [1, 1, 2, 2, 2, 2, 2, 3])
+
+    def test_a_quiet_picture_is_looked_at_less_often(self):
+        """two pictures in a scene that moves in every frame, 16 ms apart"""
+        _m, out = self.run_driver('quiet', pixels=False)
+        rows = [line.split() for line in out if line.startswith('quiet ')]
+        looked, new = [int(r[3]) for r in rows], [int(r[5]) for r in rows]
+        self.assertEqual(looked[:9], [2] * 9)                      # the first eight times it was the same
+        self.assertEqual(looked[9:18], [0, 0, 2] * 3)              # then every 0.04 s
+        at = new.index(3)
+        self.assertTrue(30 <= at <= 32, new)                       # drawn into in place at 30: sent within 0.04 s
+        rest = [line.split() for line in out if line.startswith('rest ')]
+        self.assertEqual([int(r[5]) for r in rest][-8:], [0] * 8, rest)   # and a still screen is not walked for ever
+        self.assertLessEqual(sum(int(r[3]) for r in rest), 2)
+
     def test_surfaces_read_once_still_and_never_while_moving(self):
         m, out = self.run_driver('surf')
         self.assertEqual(out[0], 'check 1')
@@ -2603,9 +3062,8 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual(int(stats[-1]['hits']) - int(stats[4]['hits']), 9)
 
     def test_a_surface_box_is_read_through_the_same_surface_checks(self):
-        # a surface box (pins->surface_box_vt: the contents Wikipedia's tap refused, MEASURED 12-18) is unwrapped to its Surface,
-        # which then passes stq_surface's checks unchanged: BGRA read once still; another format locked once and refused; a box
-        # holding no Surface, a box pointer that fails the check, another class, and a Surface whose ref fails the check never
+        # a Subtexture (the contents Wikipedia's tap refused, MEASURED 12-18) is followed to its Surface, which then passes
+        # stq_surface's checks unchanged: BGRA read once still, LA08 likewise as grey and alpha; a part that is not inside, a box pointer that fails the check, another class, and a Surface whose ref fails the check never
         # reach a lock (and the 0x1000s are never followed: the driver would fault)
         m, out = self.run_driver('surfbox')
         self.assertEqual(out[0], 'check 1')
@@ -2627,8 +3085,9 @@ class SceneTapReader(unittest.TestCase):
         self.assertFalse(props[k[0]].get(24))
         raws = [x for x in m if x[0] == 'RAWIMAGE']
         self.assertTrue(any(r[3:5] == (8, 8) and r[5][:4] == bytes([40] * 4) for r in raws))
-        self.assertFalse(any(r[3:5] == (8, 8) and r[5][:4] in (bytes([50] * 4), bytes([80] * 4)) for r in raws))
-        self.assertEqual(props[k[1]][24], ('contentsSurface',))
+        self.assertTrue(any(r[3:5] == (8, 8) and r[5] == bytes([50] * 4 * 64) for r in raws))   # LA08: grey three times, and alpha
+        self.assertFalse(any(r[3:5] == (8, 8) and r[5][:4] == bytes([80] * 4) for r in raws))
+        self.assertFalse(props[k[1]].get(24))
         self.assertEqual(props[k[5]][24], ('contentsSurface',))
         for i in (2, 3, 4, 6):
             self.assertEqual(props[k[i]][24], ('contents',))
@@ -2638,6 +3097,211 @@ class SceneTapReader(unittest.TestCase):
         locks = {int(line.split()[1]): tuple(map(int, line.split()[2:])) for line in out if line.startswith('locks ')}
         self.assertEqual(set(locks.values()), {(0, 0)})
         self.assertIn('bad_ref 0', out)
+
+    def test_the_part_of_a_texture_that_is_shown_is_sent_alone(self):
+        """CA::Render::Subtexture names a part of an image or a surface, and a DeferredImageSlot one that comes later (READ,
+        23F77): the feed sends the part Core Animation draws, never the texture around it."""
+        m, out = self.run_driver('texpart')
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        raws = {x[1]: x for x in m if x[0] == 'RAWIMAGE'}
+        ctx = {op[1]: op[2] for op in commits[0][4] if op[0] == 'CTX'}
+        k = {op[1]: op[2] for op in commits[0][4] if op[0] == 'KIDS'}[ctx[5]]
+        at = [{op[1]: op[2] for op in x[4] if op[0] == 'PROPS'} for x in commits]
+        last = {}
+        for x in at:
+            for n, p in x.items():
+                last.setdefault(n, {}).update(p)
+
+        def shown(n):
+            r = raws[last[n][13]['hash']]
+            return r[3], r[4], r[5]
+        # rows 1 and 2, columns 2 to 4 of rows of 8 pixels: grey i, alpha 100 + i
+        self.assertEqual(shown(k[0]), (3, 2, b''.join(bytes([i, i, i, 100 + i]) for i in (10, 11, 12, 18, 19, 20))))
+        self.assertEqual(shown(k[1]), (2, 2, b''.join(bytes([i, 2, 3, 255]) for i in (5, 6, 9, 10))))
+        self.assertEqual(shown(k[3]), (4, 1, b''.join(bytes([i, 2, 3, 255]) for i in range(4))))
+        self.assertEqual(at[0][k[2]][24], ('contents',))
+        self.assertEqual(shown(k[2])[:2], (4, 3))   # filled later: the whole image, and the word is gone
+        self.assertFalse(last[k[2]][24])
+        self.assertEqual([x for x in out if x][-1], 'commit 0 skipped=2')   # nothing waits any more: the context is quiet
+        for i in (4, 5, 6, 7):
+            self.assertEqual(last[k[i]][24], ('contents',), i)
+
+    def _form(self, scenario):
+        m, out = self.run_driver(scenario)
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        ctx = {op[1]: op[2] for op in commits[0][4] if op[0] == 'CTX'}
+        k = {op[1]: op[2] for op in commits[0][4] if op[0] == 'KIDS'}[ctx[5]]
+        props = {op[1]: op[2] for op in commits[0][4] if op[0] == 'PROPS'}
+        anims = {op[1]: op[3] for op in commits[0][4] if op[0] == 'ANIM'}
+        return m, out, commits, k, props, anims
+
+    def test_form_1_is_what_it_was(self):
+        """A reader that does not say it knows form 2 (an older host among them) gets the old words, no new group and none of
+        those animations."""
+        m, out, commits, k, props, anims = self._form('form1')
+        words = [props[k[i]].get(24) for i in range(14)]
+        K, M, F = ('anim-keypath',), ('meshTransform',), ('filters',)
+        self.assertEqual(words, [K, K, K, K, K, ('anim-value', 'meshTransform'), M, M, M, M, F, F, ('backdrop',), ('contentsSurface',)])
+        self.assertEqual(anims, {})
+        self.assertFalse([b for x in commits for op in x[4] if op[0] == 'PROPS' for b in op[2] if b > 28])
+        self.assertIn('slot 0 0', out)
+        self.assertFalse([x for x in m if x[0] == 'RAWIMAGE'])
+
+    def test_what_changes_or_is_off_without_a_word_of_its_own(self):
+        """An animation whose begin moves under the same object is told again; a backdrop that is switched off takes nothing
+        (form 2 says so, group 26 flag 2); a contentsTransform that moves the picture is named, and form 2 gives its numbers; form 2
+        says what an SDF layer makes of its shapes. A layer's own clock is said, one that ends is named; so is what a layer lays over all it holds."""
+        over = (('portalOverrides', {'transform': (1.5, 0, 0, 0, 0, 1.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1), 'transform_translation': 0.5}),)   # over the source's own
+        for form in ('1', '2'):
+            with self.subTest(form=form):
+                m, out, commits, k, props, anims = self._form('clock' + form)
+                self.assertEqual([props[k[i]].get(24) for i in range(4)],
+                                 [None, ('backdrop',) if form == '1' else ('+backdrop',), None, ('contentsTransform',) if form == '1' else ('+contentsTransform',)])
+                self.assertEqual([props[k[i]].get(32) for i in range(6)], [None] * 3 + [None if form == '1' else (0.5, 0.0, 0.0, 0.75, 1.0, 12.0)] + [None] * 2)
+                self.assertEqual([props[k[i]].get(28) for i in (4, 5)], [None] * 2 if form == '1' else [('output', {}), ('effect', {})])
+                self.assertEqual([(props[k[i]].get(20), props[k[i]].get(24)) for i in (6, 7, 8)], [((0.0, 1.0, -0.25), None), (None, ('timing',)), (None, None)])
+                self.assertEqual(props[k[1]][26], {'group': '', 'scale': float(form == '2'), 'flags': 2 * (form == '2')})
+                self.assertEqual([set(props[k[i]].get(24)) - {'portal'} for i in (9, 10)], [{'+overrides' if form == '2' else 'overrides'}, {'overrides'}])
+                self.assertEqual([props[k[i]].get(31) for i in (9, 10)], [None] * 2 if form == '1' else [over, None])
+                self.assertEqual([(props[k[i]].get(5), props[k[i]].get(24)) for i in (11, 12)],
+                                 [((1.25, 0.0, 0.0, 1.25, 0.0, 0.0), None), (None, ('sublayerTransform',))])
+                begins = [(op[1], op[3]['begin']) for x in commits for op in x[4] if op[0] == 'ANIM']
+                self.assertEqual(begins, [(k[0], 1.0), (k[0], 1.28)])
+
+    def test_form_2_says_what_moves_and_what_is_waited_for(self):
+        m, out, commits, k, props, anims = self._form('form2')
+        words = [props[k[i]].get(24) for i in range(14)]
+        K, M = ('anim-keypath',), ('meshTransform',)
+        self.assertEqual(words, [('+anim-keypath',), K, K, ('+anim-keypath',), ('anim-value',), ('+anim-value', '+meshTransform'), M, M, M, M,
+                                 ('+filters',), ('filters',), ('+backdrop',), ('+contentsSmall',)])
+        self.assertEqual({k.index(n) for n in anims}, {0, 3, 5})
+        self.assertEqual((anims[k[0]]['kp'], anims[k[0]]['vals']), ('filters.glassBackground.inputBlurDistance0', (-201.0,)))
+        self.assertEqual((anims[k[3]]['kp'], anims[k[3]]['vals']), ('filters.inputColorMatrix', (tuple(float(i) for i in range(20)),)))
+        lines = [0, 0, 0.0025, 0.003, 0.9975, 0.997, 1, 1]
+        self.assertEqual(anims[k[5]]['kp'], 'meshTransform')
+        self.assertEqual([round(x, 6) for x in anims[k[5]]['vals'][0]], [4, 4, *lines, *lines])
+        self.assertEqual([[round(x, 6) for line in axis for x in line] for axis in props[k[5]][30]], [[0, 0, 0.0025, 0.0025, 0.9975, 0.9975, 1, 1]] * 2)
+        # the whole list, the one the table has among them; the identity left out; a source sublayer's name stays on the device
+        self.assertEqual(props[k[10]][31], (('gaussianBlur', {'inputRadius': 2.0}),
+                                            ('luminanceCurveMap', {'inputValues': (0.0, 1.0, 2.0, 3.0, 4.0), 'inputSourceSublayerName': ''})))
+        self.assertFalse(props[k[11]].get(31))
+        self.assertEqual(props[k[12]][26], {'group': '', 'scale': 1.0, 'flags': 0})
+        # one pixel a point: columns 0 to 2, 3 to 5, 6 alone, rows 0 to 2, 3 alone; read once
+        raw = [x for x in m if x[0] == 'RAWIMAGE']
+        self.assertEqual([(x[3], x[4]) for x in raw], [(3, 2)])
+        self.assertEqual(raw[0][5], b''.join(bytes([r, 6, 9, 255]) for r in (10, 40, 60)) * 2)
+        w = props[k[13]][29]
+        self.assertEqual((w['hash'], w['w'], w['h'], w['scale']), (raw[0][1], 3, 2, 1.0))
+        self.assertFalse(props[k[13]].get(13))
+        self.assertIn('slot 1 1', out)
+
+    def test_a_moving_picture_has_one_that_stands_in(self):
+        """A video or a map: its frames come with no commit. Form 2 gets one a point, soon and then more and more seldom; form 1 the word."""
+        m, out, commits, k, props, _ = self._form('queue2')
+        self.assertEqual([props[k[i]].get(24) for i in range(8)], [('contents',), ('+contentsSmall',), ('contents',), ('contents',), ('+contentsSmall',), None, ('contents',), ('contents',)])
+        self.assertEqual([(c[2], op[2][24]) for c in commits for op in c[4] if op[0] == 'PROPS' and op[1] == k[5] and op[2].get(24)], [(1.11, ('contents',))])
+        pics = {x[1]: (x[3], x[4], x[5]) for x in m if x[0] == 'RAWIMAGE'}
+        grey, red = bytes([128, 128, 128, 255]), bytes([255, 37, 128, 255])   # BT.601: full red chroma at that grey
+        video = props[k[1]][29]
+        self.assertEqual((video['w'], video['h'], video['scale']), (2, 2, 0.5))
+        self.assertEqual(pics[video['hash']], (2, 2, (grey + red) * 2))
+        self.assertEqual(pics[props[k[4]][29]['hash']], (1, 1, bytes([77] * 4)))                 # no larger than it is
+        maps = [(c[2], op[2][29]['hash']) for c in commits for op in c[4] if op[0] == 'PROPS' and op[1] == k[0] and op[2].get(29)]
+        self.assertEqual([(t, pics[h]) for t, h in maps], [(1.11, (3, 2, bytes([10] * 24))), (1.62, (3, 2, bytes([20] * 24))), (2.25, (3, 2, bytes([40] * 24)))])   # 6 x 4 for 2 x 2 points: every 2 x 2
+        self.assertIn('locks 1 1 1 0', out)
+        m, out, commits, k, props, _ = self._form('queue1')
+        self.assertEqual([props[k[i]].get(24) for i in range(8)], [('contents',)] * 5 + [None] + [('contents',)] * 2)   # an empty one is nothing, and that is all
+        self.assertEqual(([c[2] for c in commits], [x for x in m if x[0] == 'RAWIMAGE']), ([1.0, 1.11], []))
+        self.assertIn('locks 0 0 0 0', out)
+
+    def test_a_surface_that_lies_about_its_memory_stands_in_for_nothing(self):
+        """The picture that stands in is read out of a surface whose size, rows and memory an app may have chosen (a map, a video, a large
+        surface at first sight) and out of the display server's own: each is locked, found out, let go of, and not sent."""
+        m, out, commits, k, props, _ = self._form('liars')
+        word = {}
+        for c in commits:
+            for op in c[4]:
+                if op[0] == 'PROPS' and 24 in op[2]:
+                    word[op[1]] = op[2][24]
+        small, slot, moves = ('+contentsSmall',), ('contentsSurface',), ('contents',)
+        self.assertEqual([word.get(k[i]) for i in range(20)], [small] + [slot] * 8 + [small] + [moves] * 3 + [small] + [moves] * 5 + [moves])
+        locks = [tuple(map(int, line.split()[2:])) for line in out if line.startswith('locks ')]
+        self.assertTrue(all(n and n == u for n, u in locks), locks)
+        self.assertEqual(sum(x[0] == 'RAWIMAGE' for x in m), 5)
+        when = [[round(c[2], 1) for c in commits for op in c[4] if op[0] == 'PROPS' and op[1] == k[i] and op[2].get(24) == small] for i in (20, 21)]
+        self.assertEqual(when, [[1.0], [1.5]])
+
+    def test_only_a_slot_is_looked_at_again_when_no_guest_holds_it(self):
+        """A surface that was read is locked once a second for its seed. One that its app has let go of is not: the server's own
+        word opens a slot's surface alone."""
+        _m, out = self.run_driver('letgo')
+        self.assertEqual([line for line in out if line.startswith('locked ')], ['locked 1 1 then 0 6'])
+
+    def test_what_a_commit_reads_for_slots_is_bounded(self):
+        """300 slots of a size each: none is locked while there is no room for its picture, then 256 a commit; one whose picture
+        no message holds is never locked."""
+        _m, out = self.run_driver('slotcaps')
+        self.assertEqual([line for line in out if line.startswith('locked ')], ['locked 0 0', 'locked 256 0', 'locked 300 0', 'locked 300 0'])
+
+    def test_a_shape_that_is_a_picture_of_distances(self):
+        """Form 2 gets them one a point, 0 for 32 points outside and 255 as far inside; form 1 the word it always had."""
+        for form in ('1', '2'):
+            with self.subTest(form=form):
+                m, out = self.run_driver('shape' + form)
+                commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+                kids = {op[1]: op[2] for op in commits[0][4] if op[0] == 'KIDS'}
+                k = kids[kids[{op[1]: op[2] for op in commits[0][4] if op[0] == 'CTX'}[5]][0]]
+                pics = {x[1]: x[2:6] for x in m if x[0] == 'RAWIMAGE'}
+                said = [[(op[2].get(24), op[2].get(28), pics.get((op[2].get(13) or {}).get('hash'))) for c in commits for op in c[4] if op[0] == 'PROPS' and op[1] == n] for n in k]
+                hole = [(('contents',), None, None)]
+                if form == '1':
+                    self.assertEqual((said, pics), ([hole] * 5, {}))
+                    continue
+                far = lambda *d: bytes(round((32 - x) * 255 / 64) for x in d)
+                self.assertEqual(said[1:], [hole] * 4)
+                self.assertEqual([x[0] for x in said[0]], [('+shape',), None])   # once, and again with other distances
+                self.assertEqual(said[0][0][1], ('contents', {'zero': 32.0, 'one': -32.0}))
+                self.assertEqual([x[2][-1] for x in said[0]], [far(32, 10, -20), far(32, 0, -32)])   # 40, 10, -20 and 40, 0, -40 points
+                self.assertEqual([x[2][1:3] for x in said[0]], [(3, 1)] * 2)
+
+    def test_a_surface_that_is_drawn_into_leaves_what_was_there(self):
+        """A map that is moved has a new surface each frame, and none is read until it holds still. Form 2 names the last picture
+        its layer had, for two seconds; then, and always in form 1 or when the size is another, the layer is a hole."""
+        for form in ('1', '2'):
+            with self.subTest(form=form):
+                m, out, commits, k, props, _ = self._form('shown' + form)
+                pics = {x[1]: x[5][:1] for x in m if x[0] == 'RAWIMAGE'}
+                said = [(c[2], op[2][24], pics.get((op[2].get(29) or {}).get('hash')), pics.get((op[2].get(13) or {}).get('hash')))
+                        for c in commits for op in c[4] if op[0] == 'PROPS' and op[1] == k[0] and 24 in op[2]]
+                hole = ('contentsSurface',)
+                self.assertEqual([(round(t, 2), *rest) for t, *rest in said],
+                                 ([(1.1, ('+contentsSmall',), bytes([10]), None), (3.2, hole, None, None)] if form == '2' else [(1.1, hole, None, None)]) +
+                                 [(3.8, (), None, bytes([20])), (4.1, hole, None, None)])
+                big = [(round(c[2], 2), op[2].get(24), [(g['w'], g['h'], g['scale'], pics[g['hash']]) for g in (op[2].get(29), op[2].get(13)) if g])
+                       for c in commits for op in c[4] if op[0] == 'PROPS' and op[1] == k[1]]
+                self.assertEqual(big, ([(1.0, ('+contentsSmall',), [(512, 256, 1.0, bytes([40]))])] if form == '2' else [(1.0, hole, [])]) + [(1.3, (), [(1024, 512, 2.0, bytes([40]))])])
+                self.assertEqual([op[2][24] for c in commits for op in c[4] if op[0] == 'PROPS' and op[1] == k[2] and 24 in op[2]], [hole])
+                again = [op[2] for c in commits if round(c[2], 2) == 1.3 for op in c[4] if op[0] == 'PROPS' and op[1] not in k and 24 in op[2]]   # the new objects in the box
+                self.assertEqual([(p.get(24), pics.get((p.get(29) or {}).get('hash'))) for p in again],
+                                 [(('+contentsSmall',), bytes([60])) if form == '2' else (hole, None), (hole, None)])
+
+    def test_a_stream_that_starts_over_names_the_pictures_it_waits_for(self):
+        m, _out = self.run_driver('waits')
+        commits = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        raws = [x for x in m if x[0] == 'RAWIMAGE']
+        ctx = {op[1]: op[2] for op in commits[1][4] if op[0] == 'CTX'}
+        k = {op[1]: op[2] for op in commits[1][4] if op[0] == 'KIDS'}[ctx[5]]
+        second = {op[1]: op[2] for op in commits[1][4] if op[0] == 'PROPS'}
+        third = {op[1]: op[2] for op in commits[2][4] if op[0] == 'PROPS'}
+        for i in (0, 1):   # sent before the start: known by hash, with the tint a mask is drawn in
+            self.assertEqual(second[k[i]][24], ('+contents',))
+            self.assertEqual(second[k[i]][29]['hash'], raws[i][1])
+            self.assertFalse(second[k[i]].get(13))
+            self.assertEqual(third[k[i]][13]['hash'], raws[i][1])   # and then it comes: the word and the group go
+            self.assertEqual((third[k[i]][24], third[k[i]][29]), ((), 0))
+        self.assertEqual(second[k[1]][14], ((0, (0, 1.0, 0.0, 0.0, 1.0)),))
+        self.assertEqual(second[k[2]][24], ('contents',))
+        self.assertNotIn(29, second[k[2]])
 
     def test_a_surface_changed_in_place_is_read_again(self):
         # SEC-3280 F3 (MEASURED in QuartzCore: contents set again to the same IOSurface moves neither the layer's words nor
@@ -2858,7 +3522,8 @@ class SceneTapReader(unittest.TestCase):
         ctx = {op[1]: op[2] for op in snap[4] if op[0] == 'CTX'}
         kids = {op[1]: op[2] for op in snap[4] if op[0] == 'KIDS'}
         props = {op[1]: op[2] for op in snap[4] if op[0] == 'PROPS'}
-        u, top, four, el, bad, nan, neg, short, notvec = kids[ctx[5]]
+        u, top, four, el, bad, nan, neg, short, notvec, pill, other = kids[ctx[5]]
+        self.assertEqual((props[pill][8], props[other].get(8)), ((0, 12.0, 15, 0), None))   # half the shorter side, and none
         self.assertEqual(props[u][8], (0, 9.0, 15, 0))
         # the Vector holds bottom-left, bottom-right, top-right, top-left; FLS1 wants top-left, top-right, bottom-right, bottom-left
         self.assertEqual(props[top][8], (1, [(12.0, 12.0), (12.0, 12.0), (0.0, 0.0), (0.0, 0.0)], 15, 0))
@@ -2877,6 +3542,93 @@ class SceneTapReader(unittest.TestCase):
         new = next(op[1] for op in second if op[0] == 'NODE')
         self.assertIn(('DROP', old), second)
         self.assertEqual([op[2][12] for op in second if op[0] == 'PROPS' and op[1] == box], [new])
+
+    def test_whether_an_edge_between_two_pixels_is_drawn_soft_ships(self):
+        """flag 32 (FLS1's edge antialiasing): the renderer draws the edges of such a layer by their share of the pixel, and any other's whole or not"""
+        m, out = self.run_driver('soft')
+        self.assertEqual(out[0], 'check 1')
+        a, b = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        root = next(op[2] for op in a[4] if op[0] == 'CTX')
+        kids = next(op[2] for op in a[4] if op[0] == 'KIDS' and op[1] == root)
+        flags = {op[1]: op[2].get(7, 20) for op in a[4] if op[0] == 'PROPS'}
+        self.assertEqual([flags[k] & 32 for k in kids], [32, 0, 0])   # two of the four sides only: not said
+        self.assertEqual([(op[1], op[2]) for op in b[4] if op[0] == 'PROPS'], [(kids[1], {7: flags[kids[1]] | 32})])
+
+    MODS_AT = (201, 437)
+
+    def test_what_a_modifier_moves_is_said_as_it_was_drawn(self):
+        """UIKit slides the pages of a push with presentation modifiers: the app writes the place into shared memory, no commit says it. The walk
+        says what the next render will take, and after the render the feed says what it took"""
+        m, out = self.run_driver('mods')
+        self.assertEqual(out[0], 'check 1')
+        self.assertEqual([x for x in out[1:] if not x.startswith('commit')], ['drawn 0 refs 0', 'drawn 1 refs 0', 'drawn 0 refs 0', 'drawn 1 refs 0', 'drawn 1 refs 0', 'left 3', ''])
+        said = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        root = next(op[2] for op in said[0][4] if op[0] == 'CTX')
+        page, back, odd, zoom = next(op[2] for op in said[0][4] if op[0] == 'KIDS' and op[1] == root)
+        props = [{op[1]: op[2] for op in c[4] if op[0] == 'PROPS'} for c in said]
+        first = props[0]
+        self.assertEqual((first[page][1], first[page][6]), ((603, 437), 0.5))                  # in the place of its own, and seen though its own opacity is 0
+        self.assertEqual(first[back][1], (171, 437))                                           # added to its own
+        self.assertEqual((first[odd][1], first[odd].get(24)), (self.MODS_AT, None))             # one that is off changes nothing and cuts nothing
+        self.assertEqual(first[zoom][4], (2, 0, 0, 2, 7, 9))
+        self.assertEqual((said[1][2], props[1]), (1.1, {page: {1: (500, 437)}}))               # what was drawn, not what the app wrote since
+        self.assertEqual((said[2][2], props[2]), (1.25, {page: {1: (450, 437)}}))              # after a commit: once it is walked again
+        self.assertEqual((said[3][2], props[3]), (1.3, {page: {1: self.MODS_AT}}))             # off: its own again
+        self.assertEqual((said[4][2], props[4]), (1.35, {odd: {24: ('modifier',)}}))            # a key path nobody reads, once it is on: the layer is cut
+        self.assertEqual((said[5][2], props[5]), (1.4, {odd: {24: ()}}))                        # and gone with its modifier
+
+    def test_a_modifier_also_sizes_turns_colours_and_shades(self):
+        m, out = self.run_driver('modslook')
+        self.assertEqual(out[0], 'check 1')
+        said = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+        root = next(op[2] for op in said[0][4] if op[0] == 'CTX')
+        page, shade, soft, turned, added = next(op[2] for op in said[0][4] if op[0] == 'KIDS' and op[1] == root)
+        props = [{op[1]: op[2] for op in c[4] if op[0] == 'PROPS'} for c in said]
+        near = lambda got, want: self.assertTrue(len(got) == len(want) and all(abs(a - b) < 1e-3 for a, b in zip(got, want)), (got, want))
+        near(props[0][page][4], (0.5, 0, 0, 2, 0, 0))
+        self.assertEqual(props[0][page][3], 2)
+        near(props[0][page][9][1:], (0.5, 0, 0, 0.5))                                           # as Core Animation holds it, and sent straight
+        shadow = lambda p: (p[11]['opacity'], p[11]['radius'], *p[11]['offset'])
+        near(shadow(props[0][shade]), (0.5, 8, 1, 2))                                          # though its own shadow is off
+        self.assertEqual(props[0][soft][24], ('filters',))                                      # what it blurs by is not what the feed says of it
+        near(props[0][turned][4], (0, 1, -1, 0, 0, 0))
+        near(props[0][added][4], (0.5, 0, 0, 0.5, 5, 13))                                       # CATransform3DConcat(its own, the modifier's), no sum
+        self.assertFalse(props[0][added].get(24))                                               # a capture's margin moves: nothing of it is drawn
+        self.assertEqual(set(props[1]), {page, shade})
+        near(props[1][page][4], (0.5, 0, 0, 3, 0, 0)); near(props[1][page][9][1:], (0.25, 0, 0, 1))
+        near(shadow(props[1][shade]), (0.5, 4, 1, 2))
+        self.assertEqual(set(props[-1]), {turned}, out)
+        self.assertEqual(props[-1][turned][24], ('modifier',))
+
+    def test_a_filters_input_that_a_modifier_moves_is_said_in_form_2(self):
+        """The pages of a zoom blur and fade by the inputs of their filters. Form 2 says the list with the numbers that were drawn; a glass says
+        itself another way, so its inputs stay a word; and form 1 has the word for all"""
+        m, out, commits, k, props, _ = self._form('modsfilt2')
+        self.assertEqual([props[k[i]].get(24) for i in range(5)], [('+filters',), ('+filters',), ('filters',), ('+filters',), ('+filters',)])
+        blur = lambda x: (('gaussianBlur', {'inputRadius': x}),)
+        self.assertEqual(props[k[0]][31], blur(6.0))                                            # its own number is 0, and the filter then no filter at all
+        self.assertEqual(props[k[1]][31], (('luminanceCurveMap', {'inputValues': (1.5, 2.5, 3.5, 4.5, 5.5), 'inputRadius': 6.0}),))   # added to its own; one it did not have
+        self.assertEqual([props[k[i]].get(31) for i in (2, 3)], [None, None])                    # switched off: a list with nothing in it, the default
+        self.assertEqual(props[k[4]][31], blur(3.0))                                            # the modifier names no filter of the list
+        self.assertFalse([p for p in props.values() if p.get(15) and p is not props[k[2]]])
+        later = [(c[2], {k.index(op[1]): op[2] for op in c[4] if op[0] == 'PROPS'}) for c in commits[1:]]
+        self.assertEqual(later, [(1.1, {0: {31: blur(4.0)}, 3: {31: blur(3.0)}}), (1.25, {0: {24: (), 31: ()}})], out)
+        m, out, commits, k, props, _ = self._form('modsfilt1')
+        self.assertEqual([set(props[k[i]].get(24)) for i in range(5)], [{'filters'}] * 5)
+        self.assertFalse([p for c in commits for op in c[4] if op[0] == 'PROPS' for p in op[2] if p > 28])
+
+    def test_modifiers_that_cannot_be_read_are_told(self):
+        """the values lie in memory the app writes: a count, a place, a number or an object that is not what it should be is never followed"""
+        for k in range(11):
+            with self.subTest(case=k):
+                m, out = self.run_driver('modsbad', args=(str(k),))
+                self.assertEqual(out[0], 'check 1')
+                said = [x for x in m if x[0] in ('SNAPSHOT', 'COMMIT')]
+                self.assertEqual(len(said), 1)
+                root = next(op[2] for op in said[0][4] if op[0] == 'CTX')
+                page = next(op[2] for op in said[0][4] if op[0] == 'KIDS' and op[1] == root)[0]
+                props = next(op[2] for op in said[0][4] if op[0] == 'PROPS' and op[1] == page)
+                self.assertEqual((props[1], props[24]), (self.MODS_AT, ('modifier',)))
 
     def test_hidden_parent_prunes_its_subtree(self):
         m, out = self.run_driver('prune')
@@ -3056,7 +3808,11 @@ class SceneTapReader(unittest.TestCase):
         self.assertEqual((sp['path'], sp['fill'], sp['stroke'][4], sp['lineWidth'], sp['strokeEnd'], sp['miterLimit']),
                          (ph, (0, 0.5, 0.0, 0.0, 0.5), 0.0, 2.0, 1.0, 10.0))   # fill stored premultiplied, sent straight
         self.assertNotIn(24, props[s1])
-        self.assertEqual(props[s2][24], ('shapeProps',))
+        s2p = props[s2][18]
+        self.assertEqual((s2p['rule_cap_join'][0], s2p['strokeStart'], s2p['dashes'], s2p['dashPhase']), (1, 0.25, (4.0, 1.5), 3.0))
+        self.assertEqual((sp['rule_cap_join'][0], sp['strokeStart'], sp['dashes'], sp['dashPhase']), (0, 0.0, (), 0.0))
+        self.assertNotIn(24, props[s2])
+        self.assertEqual((props[s3][24], props[s3][18]['rule_cap_join'][0]), (('shapeProps',), 1))
         self.assertEqual(props[s3][18]['path'], '0' * 32)                  # no path: nothing drawn
         # the next commit: one opacity, no image again
         self.assertEqual(m[4][4], [('PROPS', box, {6: 1.0})])

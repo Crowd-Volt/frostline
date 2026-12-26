@@ -205,7 +205,8 @@ int main(int argc, char **argv) {
             unsigned long long ns, epoch, head; if (sscanf(line, "tick %llu %llu %llu", &ns, &epoch, &head) != 3) continue;
             d.next_check = 0; int r = st_demand_poll(&d, argv[5], ns); st_ring ring = {.fd = -1, .tick = -1, .epoch = epoch, .head = head, .cap = 32u << 20};
             st_demand_slowest(&d, &ring, ns);
-            if (d.behind) printf("%d %llu\n", r, (unsigned long long)d.slowest); else printf("%d none\n", r);
+            if (argc > 6) printf("%d form %d\n", r, st_demand_form(&d, ns));
+            else if (d.behind) printf("%d %llu\n", r, (unsigned long long)d.slowest); else printf("%d none\n", r);
             fflush(stdout);
         }
     } else if (!strcmp(scenario, "room")) {   /* "<cap> <head> <unread> <n> <keep>": what a record costs, and whether a picture may go */
@@ -285,7 +286,7 @@ def group(r, bit):
         return r.color()
     if bit == 21:
         return r.str()
-    if bit == 13:
+    if bit in (13, 29):   # 29, form 2: the picture that is waited for, or one that stands in
         kind = r.u8()
         if kind == 0:
             return 0
@@ -305,8 +306,18 @@ def group(r, bit):
         return (r.f32(), r.color())
     if bit == 11:
         return {'color': r.color(), 'opacity': r.f32(), 'radius': r.f32(), 'offset': (r.f32(), r.f32()), 'path': r.take(16).hex()}
-    if bit in (15, 16, 17):
+    if bit in (15, 16, 17, 31):   # 31, form 2: every filter, in full
         return filters(r)
+    if bit == 30:   # form 2: a mesh that moves the lines of a grid: (from, to) of each across, then of each down
+        nx = r.u8()
+        ny = r.u8() if nx else 0
+        return tuple(tuple((r.f32(), r.f32()) for _ in range(n)) for n in (nx, ny)) if nx else 0
+    if bit == 20:   # a layer's own clock
+        return (r.f64(), r.f32(), r.f64())
+    if bit == 28:   # form 2: the effect of an SDF layer; or what the phone drew of a glass (scene_glass.h)
+        return (r.str(), {r.str(): fvalue(r) for _ in range(r.u8())})
+    if bit == 32:   # form 2: contentsTransform
+        return tuple(r.f32() for _ in range(6))
     if bit == 26:
         return {'group': r.str(), 'scale': r.f32(), 'flags': r.u8()}
     if bit == 27:
@@ -413,7 +424,7 @@ def ops(r, n):
             out.append(('KIDS', nid, tuple(r.vu() for _ in range(k))))
         elif op == 6:
             nid, mask = r.vu(), r.vu()
-            out.append(('PROPS', nid, {b: group(r, b) for b in range(29) if mask >> b & 1}))
+            out.append(('PROPS', nid, {b: group(r, b) for b in range(33) if mask >> b & 1}))
         elif op == 7:
             h = r.take(16).hex()
             verbs = bytes(r.take(r.vu()))
@@ -765,6 +776,59 @@ class SceneTap(unittest.TestCase):
         os.chmod(page, 0o644)
         _, _, out = self.run_scenario('places', stdin='tick 1000000000 42 9000000\ntick 1100000000 43 9000000\n', extra=(page,))
         self.assertEqual(out.split(), ['2', '7654321', '1', '1234567'])
+
+    def test_form_2_only_while_every_reader_knows_it(self):
+        """the Go reader's page: its first reader knows form 1, its second form 2. Each step writes the page and ticks at its second"""
+        host = bytes.fromhex((HERE.parents[2] / 'go/adapters/scenetap/testdata/places.hex').read_text()).ljust(4096, b'\0')
+        first, second = host[64:128], host[128:192]
+        def page(*places, beat=1):
+            b = bytearray(self.places_page(beat=beat))
+            for i, p in enumerate(places):
+                b[64 + 64 * i:128 + 64 * i] = p
+            return bytes(b)
+        older = bytearray(second)                                      # an older host takes the place and writes only its five words
+        older[:40] = first[:40]
+        names = os.path.join(self.tmp, 'form.demand')
+        cmd = [self.exe, os.path.join(self.tmp, 'f.fls1'), os.path.join(self.tmp, 'f.tick'), str(1 << 20), 'places', names, 'form']
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+            def ask(ms, body):
+                with open(names, 'r+b' if os.path.exists(names) else 'wb') as f:
+                    f.write(body)
+                os.chmod(names, 0o644)
+                p.stdin.write('tick %d 42 9000000\n' % (1_000_000_000 + ms * 1_000_000))
+                p.stdin.flush()
+                return p.stdout.readline().split()[-1]
+            got = [ask(0, page(b'', second)), ask(100, page(first, second)), ask(200, page()), ask(300, page(bytes(older))),
+                   ask(400, page(b'', second))]
+            p.stdin.close()
+        self.assertEqual(got, ['2', '1', '1', '1', '2'])
+
+    def test_a_reader_that_was_killed_does_not_hold_form_1(self):
+        """its place stays on the page with a beat that stands still"""
+        host = bytes.fromhex((HERE.parents[2] / 'go/adapters/scenetap/testdata/places.hex').read_text()).ljust(4096, b'\0')
+        mask = 2**64 - 1
+        def check(*words):
+            h = 0xcbf29ce484222325
+            for w in words:
+                h = ((h ^ w) * 0x9e3779b97f4a7c15) & mask
+                h ^= h >> 29
+            return h
+        names = os.path.join(self.tmp, 'killed.demand')
+        cmd = [self.exe, os.path.join(self.tmp, 'k.fls1'), os.path.join(self.tmp, 'k.tick'), str(1 << 20), 'places', names, 'form']
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+            got = []
+            for i in range(26):
+                b = bytearray(self.places_page(beat=i + 1))
+                b[64:192] = host[64:192]
+                me = struct.unpack_from('<QQQQQQ', host, 128)
+                struct.pack_into('<QQQQQQ', b, 128, *me[:3], 1 + i, check(*me[:3], 1 + i), me[5])
+                Path(names).write_bytes(bytes(b))
+                os.chmod(names, 0o644)
+                p.stdin.write('tick %d 42 9000000\n' % (1_000_000_000 + i * 100_000_000))
+                p.stdin.flush()
+                got.append(p.stdout.readline().split()[-1])
+            p.stdin.close()
+        self.assertEqual(got, ['1'] * 20 + ['2'] * 6)
 
     def test_room_for_a_picture(self):
         M = 1 << 20

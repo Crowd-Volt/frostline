@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANIM_KIND, CALC, FILL, FormatError, GRAVITY, IMG_FORMAT, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
-import { phase, prepare, progress, sample, spring } from '../anim.js';
+import { KEY, phase, prepare, progress, sample, spring } from '../anim.js';
 import { DEVICE_TAPS, Drawer, IMAGE_BYTES, Images, deviceTaps, imageSize, reduction, samples, whole as wholeImage } from '../draw.js';
 import { BACKLOG, Clock, INLINE_BYTES, Session } from '../scene.js';
 import { FIRST_DRAW_MS, PINGS_LOST, PING_MS, STARTS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
@@ -517,7 +517,7 @@ test('a tool replaying an old recording gets the reader\'s answer to a broken li
 test('the guest reader\'s rules on main (SEC re-check N4): backdrop flags and group, source-over, spring ratio, 64 keyframes', () => {
   assert.equal(props({ backdrop: { group: 'g0123456789abcdef', scale: 1, flags: 1 } }).backdrop.flags, 1);
   assert.equal(props({ backdrop: { group: '', scale: 1, flags: 1 } }).backdrop.group, '');
-  for (const [why, backdrop] of [['flags 2', { group: '', scale: 1, flags: 2 }], ['flags 255', { group: '', scale: 1, flags: 255 }],
+  for (const [why, backdrop] of [['flags 3', { group: '', scale: 1, flags: 3 }], ['off in a group', { group: 'g0123456789abcdef', scale: 1, flags: 2 }], ['flags 255', { group: '', scale: 1, flags: 255 }],
     ['a group the reader did not hash', { group: 'blurGroup', scale: 1, flags: 0 }],
     ['upper-case hex', { group: 'g0123456789ABCDEF', scale: 1, flags: 0 }],
     ['one digit short', { group: 'g0123456789abcde', scale: 1, flags: 0 }],
@@ -1240,4 +1240,48 @@ test('a padded backing store is cut to its bounds; a picture larger than its lay
   assert.deepEqual(padded(img(512, 54, IMG_FORMAT.A8), resize, all, 162, 18), [0, 0, 486 / 512, 1]);
   assert.equal(padded(img(128, 128), resize, all, 40, 40), all);
   assert.equal(padded(img(120, 80), resize, all, 20, 40 / 3), all);                   // fix-type's thumbnail, twice its size
+});
+
+// Form 2's groups (29 waits, 30 mesh, 31 filters2, 32 contentsTransform) read what canon/go/domain/fls1 form2_test.go reads, and refuse what it refuses.
+test('the groups of form 2', () => {
+  const read = change => {
+    const p = { opacity: 0.5, unsupported: ['+meshTransform'],
+      waits: { type: 'image', hash: '07'.repeat(16), w: 402, h: 874, format: 0, scale: 1 },
+      mesh: { x: [[0, 0], [0.25, 0.5], [1, 1]], y: [[0, 0], [1, 1]] },
+      filters2: [{ type: 'displacementMap', params: { inputAmount: 3, inputOffset: [1, 2], inputSourceSublayerName: '' } }],
+      contentsTransform: [0.5, 0, 0, 0.75, 1, 12] };
+    change?.(p);
+    return decodeMessage(encodeMessage({ tag: TAG.COMMIT, seq: 2, media: 1, ops: [{ op: OP.PROPS, id: 3, props: p }] }).subarray(4)).ops[0].props;
+  };
+  const p = read();
+  assert.equal(p.waits.w, 402);
+  assert.deepEqual(p.mesh, { x: [[0, 0], [0.25, 0.5], [1, 1]], y: [[0, 0], [1, 1]] });
+  assert.deepEqual({ ...p.filters2[0].params }, { inputAmount: 3, inputOffset: [1, 2], inputSourceSublayerName: '' });
+  assert.deepEqual([...p.contentsTransform], [0.5, 0, 0, 0.75, 1, 12]);
+  const none = read(p => { p.waits = p.mesh = null; p.filters2 = []; });
+  assert.deepEqual([none.waits, none.mesh, none.filters2], [null, null, []]);
+  const bad = {
+    'one line': p => { p.mesh.x = [[0, 0]]; },
+    'nine lines': p => { p.mesh.y = [...Array.from({ length: 8 }, () => [0, 0]), [1, 1]]; },
+    'a line goes back': p => { p.mesh.x = [[0, 0], [0.5, 0.5], [0.25, 0.75], [1, 1]]; },
+    'not from the edge': p => { p.mesh.x = [[0, 0.5], [1, 1]]; },
+    'a type': p => { p.filters2[0].type = 'a b'; },
+    'a name': p => { p.filters2[0].params = { '': 1 }; },
+    'a layer\'s name': p => { p.filters2[0].params.inputSourceSublayerName = 'secret'; },
+    'a number': p => { p.filters2[0].params.inputAmount = 2e6; },
+    'a far place': p => { p.contentsTransform[4] = 2e6; },
+    '21 numbers': p => { p.filters2[0].params.inputOffset = Array(21).fill(0); },
+  };
+  for (const [name, change] of Object.entries(bad)) assert.throws(() => read(change), FormatError, name);
+});
+
+test('a turned layer keeps its size on the way: a quarter, half a turn, and a flip, a move and a scale mix as before', () => {
+  const at = (from, to, f) => sample([{ kind: ANIM_KIND.BASIC, key: KEY.TRANSFORM, begin: 0, duration: 1, speed: 1, timeOffset: 0, repeat: 0,
+    repeatDuration: 0, flags: 0, fill: 3, from, to, by: null, tf: null }], null, f).map(x => +x.toFixed(4) + 0);
+  const flat = (a, b, c, d, x = 0, y = 0) => [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, x, y, 0, 1], one = flat(1, 0, 0, 1), e = 0.01, k = Math.cos(e);
+  assert.deepEqual(at(one, flat(0, 1, -1, 0), 0.5), flat(0.7071, 0.7071, -0.7071, 0.7071));
+  const mid = at(flat(-k, -Math.sin(e), Math.sin(e), -k), one, 0.5);
+  assert.ok(Math.abs(Math.hypot(mid[0], mid[1]) - 1) < 0.002 && Math.abs(mid[0]) < 0.01, `${mid}`);
+  assert.deepEqual(at(flat(-1, 0, 0, 1), one, 0.5), flat(0, 0, 0, 1));
+  assert.deepEqual(at(flat(2, 0, 0, 2, 10, 20), one, 0.5), flat(1.5, 0, 0, 1.5, 5, 10));
 });

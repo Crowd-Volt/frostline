@@ -46,6 +46,7 @@
 #include "hint_cache.h"   /* lab 3 v174: when the hint files are re-read */
 #include "sdf_grid_cache.h"    /* np1 2a: contents-mode SDF shapes */
 #include "native_space.h"   /* glass-artifact: a native render's output space */
+#include "glass_said.h"     /* what was drawn of each glass, for the scene feed */
 #include "../screen_geometry.h"
 #include "../../arm-genuine-ca/dh_image.h"   /* lab 2 t176: QuartzCore __DATA_CONST pins with a cached QuartzCore */
 #include <dlfcn.h>
@@ -379,6 +380,31 @@ __attribute__((visibility("default"))) void frostline_glass_render_begin(const i
     fg_rgen++;
     if (region) memcpy(fg_rregion, region, sizeof(fg_rregion)); else memset(fg_rregion, 0, sizeof(fg_rregion));
 }
+/* what the last render drew of each glass, layer by layer (glass_said.h). A pass notes itself on every return; one that says nothing left the
+ * glass as the plain backdrop */
+static fg_said_table fg_said_all; static int fg_said_on;
+static void fg_said_fin(fg_said *s) { if (fg_said_on) fg_said_note(&fg_said_all, s); }
+static void fg_said_fill(fg_said *s, const fg_shape *sh, const fg_shape *ts, const float *tint_m, float tint_op, float luma, float luma_to) {
+    s->drawn = 1; s->n = sh->n; s->flat = sh->flat; s->hh = sh->hh; s->smooth = sh->smooth; s->odd = (sh->sdfm ? 4 : 0) | (sh->highlight ? 8 : 0);
+    for (int q = 0; q < sh->n && q < FG_SAID_SHAPES; q++) {
+        const float v[9] = {sh->x[q], sh->y[q], sh->w[q], sh->h[q], sh->cr[q][0], sh->cr[q][1], sh->cr[q][2], sh->cr[q][3], sh->ccont[q]};
+        memcpy(s->shape[q], v, sizeof v); if (sh->grid[q]) s->odd |= 1;
+        for (int i = 0; ts && i < ts->n; i++) if (ts->x[i] == sh->x[q] && ts->y[i] == sh->y[q] && ts->w[i] == sh->w[q] && ts->h[i] == sh->h[q]) s->tinted |= 1u << q;
+    }
+    if ((s->has_cap = sh->cap)) { const float c[4] = {sh->capx, sh->capy, sh->capw, sh->caph}; memcpy(s->cap, c, sizeof c); }
+    const float f[FG_SAID_FACE] = {sh->pm_black, sh->pm_white, sh->pm_sat, sh->pm_fill[0], sh->pm_fill[1], sh->pm_fill[2], sh->pm_fill[3], sh->pm_blur,
+                                   sh->pm_refr, sh->pm_in_amt, sh->pm_in_h, sh->pm_shadow, sh->pm_shadow_r, sh->pm_tone};
+    memcpy(s->face, f, sizeof f); s->clamp = sh->pm_clamp;
+    if (!sh->pm) {   /* no material known (a sheet that goes): the regular glass of the scene's appearance, as fg_material and fg_render take it */
+        const int light = sh->style == 1; const float c = light ? 1 : 0;
+        const float d[FG_SAID_FACE] = {light ? 0.85f : 0.10f, light ? 1.03f : 0.45f, sh->saturation, c, c, c, sh->fill_alpha > 0 ? 0.25f : 0, 0.027f * sh->hh, 0.3f,
+                                       sh->pm_in_amt, sh->pm_in_h, sh->pm_shadow, sh->pm_shadow_r, 0};
+        memcpy(s->face, d, sizeof d); s->clamp = 0; }
+    if ((s->has_tint = ts != NULL)) { memcpy(s->tint, tint_m, 20 * sizeof(float)); s->tint[20] = tint_op; }
+    s->luma = luma; s->luma_to = luma_to;
+}
+/* the table, for a reader built with the same layout of it; NULL: this phone does not know whose glass it draws */
+__attribute__((visibility("default"))) const fg_said_table *frostline_glass_said(unsigned size) { return fg_said_on && size == sizeof(fg_said) ? &fg_said_all : NULL; }
 /* sample-area accumulator (device pixels); canon: a cleanup-scoped one (fg_area_scope) notes itself on every return */
 typedef struct { float x0, y0, x1, y1; int anim; uint64_t now; } fg_area;
 static void fg_area_add(fg_area *a, float x, float y, float w, float h) {
@@ -1041,11 +1067,13 @@ static void fg_diag(void *ctx, void *s0, float H, float scale, float cx0, float 
 
 static void fg_gb_render(const void *self, const void *filter, const void *layer, void *ctx, float f,
                          void **surfaces, float *offsets, const void *src_layer, const void *color_matrix) {
-    (void)self; (void)layer; (void)f; (void)src_layer; (void)color_matrix;
+    (void)self; (void)f; (void)src_layer; (void)color_matrix;
     if (!fg_tune_ready) { fg_default_tuning(&fg_tune); fg_tune_ready = 1; }
     if (!surfaces || !surfaces[0] || !filter || !ctx) return;
     void *s0 = surfaces[0];
     uint64_t now = fg_now();
+    __attribute__((cleanup(fg_said_fin))) fg_said said; memset(&said, 0, sizeof(said));
+    if (fg_said_on) { said.layer = fg_said_layer(layer); said.gen = fg_rgen; }
     fg_load_hints(now);
     const void *kva = RD(void *, filter, 0x28);
     float H = kva ? (float)fg_get_float(kva, A_INNER_REFRACTION_HEIGHT, 0) * 4.f : 0;
@@ -1444,9 +1472,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     }
     fg_xray_req = NULL;
     int x_tint = 0, x_lens = 0;
+    const float luma_is = nx_direct ? fg_nx_st.L_cur : st->L_cur, luma_to = nx_direct ? fg_nx_st.L_cur : st->L_target;
+    if (!(tint_m && fg_tune.tint_on >= 0.5f)) fg_said_fill(&said, &sh, NULL, NULL, 0, luma_is, luma_to);
     if (tint_m && fg_tune.tint_on >= 0.5f) {   /* lab 2 glass phase M: SwiftUI tint over the glass (glass_hint.m "T") */
         fg_shape ts = sh;
         if (tint_g && tint_g->ntr > 0) fg_tint_keep(&ts, tint_g);   /* lab 2 t140: only the tinted elements */
+        fg_said_fill(&said, &sh, &ts, tint_m, tint_op, luma_is, luma_to);
         if (k > 1) for (int q = 0; q < ts.n; q++) { ts.x[q] *= k; ts.y[q] *= k; ts.w[q] *= k; ts.h[q] *= k; }
         if (nx_direct) for (int q = 0; q < ts.n; q++) {   /* lab 2 t129 */
             ts.x[q] *= up; ts.y[q] *= up; ts.w[q] *= up; ts.h[q] *= up; for (int c = 0; c < 4; c++) if (ts.cr[q][c] > 0) ts.cr[q][c] *= up;
@@ -1518,6 +1549,8 @@ static void fg_vb_render(const void *self, const void *filter, const void *layer
         return;
     }
     void *s0 = surfaces[0];
+    __attribute__((cleanup(fg_said_fin))) fg_said said; memset(&said, 0, sizeof(said));
+    if (fg_said_on) { said.layer = fg_said_layer(layer); said.gen = fg_rgen; }
     const void *kva = RD(void *, filter, 0x28);
     float radius = kva ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
     float scale = (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n;
@@ -1538,6 +1571,7 @@ static void fg_vb_render(const void *self, const void *filter, const void *layer
     if (radius <= 0 || w <= 0 || h <= 0) return;
     fg_stats stats;
     fg_vblur(d.px, d.st, d.x0, d.y0, d.w, d.h, x * scale, y * scale, w * scale, h * scale, radius * scale, 0.f, &stats);
+    said.drawn = 2; said.soft[0] = x; said.soft[1] = y; said.soft[2] = w; said.soft[3] = h; said.soft[4] = radius;
     fg_area_add(&area, x, y, w, h);   /* L4-0086, L4-0089: fg_vblur reads its rect (noted on return) */
     fg_t.vcalls++; fg_t.vblur += stats.blur_ms;
     if (fg_t.vcalls <= 6)
@@ -1701,8 +1735,9 @@ static void fg_image_added(const struct mach_header *mh, intptr_t slide) {
     /* L4-0089: the vtables sit in [QC_VB_VTABLE & ~0xffff, +0x10000) with the two above (MEASURED 23F77) */
     int g = fg_patch_all(&qc, QC_VB_VTABLE & ~(uintptr_t)0xffff, (QC_VB_VTABLE & ~(uintptr_t)0xffff) + 0x10000, QC_GAUSS_RENDER,
                          (void *)&fg_gauss_render, (void **)&fg_gauss_orig);
+    fg_said_on = fg_said_known((const void *)(base + FG_SAID_AT_NODE), (const void *)(base + FG_SAID_AT_HANDLE));
     fg_installed = 1;
-    fprintf(stderr, "frostline-glass-ca installed base=%p glass_slot=%d vblur_slot=%d gauss_slots=%d cached=%d pid=%d\n", (void *)base, a, b, g, qc.cached, getpid());
+    fprintf(stderr, "frostline-glass-ca installed base=%p glass_slot=%d vblur_slot=%d gauss_slots=%d cached=%d said=%d pid=%d\n", (void *)base, a, b, g, qc.cached, fg_said_on, getpid());
 }
 
 __attribute__((constructor)) static void frostline_glass_ca_install(void) {

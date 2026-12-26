@@ -10,12 +10,12 @@ import (
 )
 
 // SceneStream opens a reader of the device's scene ring in its frames folder (the folder stays pinned while the reader is open).
-func (o observer) SceneStream(ctx context.Context) (ports.SceneSource, error) {
+func (o observer) SceneStream(ctx context.Context, form int) (ports.SceneSource, error) {
 	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
 	if err != nil {
 		return nil, ClassifyRead(err)
 	}
-	stream, err := scenetap.Open(ctx, dir, func(ctx context.Context, r *guest.Ranges) bool {
+	stream, err := scenetap.Open(ctx, dir, form, func(ctx context.Context, r *guest.Ranges) bool {
 		return r.Same(ctx, dir, scenetap.RingFile)
 	}, hostMonotonicNS)
 	if err != nil {

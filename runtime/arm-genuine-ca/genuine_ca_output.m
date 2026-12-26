@@ -2651,8 +2651,9 @@ static int cvPacingMode(void) {
  * /frames/scene.fls1 (images first, then the commit that names them; a CLOCK a second, and at once when the clock's rate changes). No lease, no page or a torn page:
  * nothing runs. A pin self-check that fails turns it off for the device. */
 #include "scene_tap_qc.h"
+#include "scene_glass.h"
 static struct { int init, active, refused_logged, wfail, armed, res_logged; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
-                 uint64_t settle[STQ_SETTLE_WALKS + 2]; uint64_t after[3]; double media_at, clockRate, clockMedia; } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
+                 uint64_t settle[STQ_SETTLE_WALKS + 2]; uint64_t after[3]; double media_at, clockRate, clockMedia; stg_state glass; const fg_said_table *(*said)(unsigned); } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
 /* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
  * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
 static int cvst_put(const uint8_t *m, size_t n) {
@@ -2670,20 +2671,26 @@ static void cvst_end(const char *why) {
 }
 /* IOSurface contents for the reader: IOSurface's own calls (dlsym: a runtime without IOSurface tiles surfaces), each ref checked
  * to be an IOSurface before any call on it and to be held by a guest process in this DisplayHost's surface server (iosurface_remote.c
- * cv_iosurface_guest_held: a surface only DisplayHost holds, looked up by id as the compositor, is never read: SEC-3280), locked
+ * cv_iosurface_guest_held: a surface only DisplayHost holds, looked up by id as the compositor, is never read: SEC-3280; own: the
+ * one it made for a snapshot's slot, which no guest can name: scene_tap_qc.h stq_stand_in), locked
  * read-only (kIOSurfaceLockReadOnly) as Surface::opacity_at locks it. The reader checks the geometry against the allocation. */
 static struct { int looked; unsigned long (*type)(void); unsigned long (*typeOf)(const void *); uint32_t (*seed)(void *);
     int (*lock)(void *, uint32_t, uint32_t *), (*unlock)(void *, uint32_t, uint32_t *); void *(*base)(void *);
     size_t (*bpr)(void *), (*w)(void *), (*h)(void *), (*alloc)(void *), (*planes)(void *); uint32_t (*fmt)(void *), (*id)(void *);
+    void *(*pbase)(void *, size_t); size_t (*pbpr)(void *, size_t), (*pw)(void *, size_t), (*ph)(void *, size_t);   /* of a plane; missing: such surfaces are tiled */
     int (*held)(uint32_t); } cvxs;
 static int cvxs_ok(uintptr_t ref) { return ref && cvxs.typeOf((const void *)ref) == cvxs.type(); }
 static uint32_t cvxs_seed(uintptr_t ref) { return cvxs_ok(ref) ? cvxs.seed((void *)ref) : 0; }
-static int cvxs_lock(uintptr_t ref, stq_surf_px *px) {
-    if (!cvxs_ok(ref) || cvxs.held(cvxs.id((void *)ref)) != 1 || cvxs.lock((void *)ref, 1, NULL)) return -1;
+static int cvxs_lock(uintptr_t ref, stq_surf_px *px, int own) {
+    if (!cvxs_ok(ref) || (!own && cvxs.held(cvxs.id((void *)ref)) != 1) || cvxs.lock((void *)ref, 1, NULL)) return -1;
     void *s = (void *)ref; size_t sw = cvxs.w(s), sh = cvxs.h(s), pl = cvxs.planes(s);
     px->base = (const uint8_t *)cvxs.base(s); px->rb = cvxs.bpr(s); px->alloc = cvxs.alloc(s);
     px->w = sw > 0xffffffffu ? 0 : (uint32_t)sw; px->h = sh > 0xffffffffu ? 0 : (uint32_t)sh; px->fourcc = cvxs.fmt(s);
     px->planes = pl > 0xffffffffu ? 0xffffffffu : (uint32_t)pl;
+    if (pl == 2 && cvxs.pbase && cvxs.pbpr && cvxs.pw && cvxs.ph) for (size_t i = 0; i < 2; i++) {
+        size_t w = cvxs.pw(s, i), h = cvxs.ph(s, i);
+        px->plane[i].px = (const uint8_t *)cvxs.pbase(s, i); px->plane[i].rb = cvxs.pbpr(s, i);
+        px->plane[i].w = w > 0xffffffffu ? 0 : (uint32_t)w; px->plane[i].h = h > 0xffffffffu ? 0 : (uint32_t)h; }
     return 0;
 }
 static void cvxs_unlock(uintptr_t ref) { cvxs.unlock((void *)ref, 1, NULL); }
@@ -2694,6 +2701,7 @@ static void cvxs_wire(stq *q) {
         XS(type, "IOSurfaceGetTypeID"); XS(typeOf, "CFGetTypeID"); XS(seed, "IOSurfaceGetSeed"); XS(lock, "IOSurfaceLock");
         XS(unlock, "IOSurfaceUnlock"); XS(base, "IOSurfaceGetBaseAddress"); XS(bpr, "IOSurfaceGetBytesPerRow");
         XS(w, "IOSurfaceGetWidth"); XS(h, "IOSurfaceGetHeight"); XS(fmt, "IOSurfaceGetPixelFormat"); XS(id, "IOSurfaceGetID");
+        XS(pbase, "IOSurfaceGetBaseAddressOfPlane"); XS(pbpr, "IOSurfaceGetBytesPerRowOfPlane"); XS(pw, "IOSurfaceGetWidthOfPlane"); XS(ph, "IOSurfaceGetHeightOfPlane");
         XS(alloc, "IOSurfaceGetAllocSize"); XS(planes, "IOSurfaceGetPlaneCount"); XS(held, "cv_iosurface_guest_held");
 #undef XS
         if (!(cvxs.type && cvxs.typeOf && cvxs.seed && cvxs.lock && cvxs.unlock && cvxs.base && cvxs.bpr && cvxs.w && cvxs.h && cvxs.fmt &&
@@ -2701,6 +2709,13 @@ static void cvxs_wire(stq *q) {
             cvxs.looked = -1; fprintf(stderr, "frostline-scene-tap surfaces tiled: IOSurface calls or the surface server missing\n"); }
     }
     if (cvxs.looked > 0) { q->surf_seed = cvxs_seed; q->surf_lock = cvxs_lock; q->surf_unlock = cvxs_unlock; }
+}
+/* the name of one of QuartzCore's atoms (stq.atom): CAAtomGetString gives the CFString it keeps for it */
+static size_t cvst_atom(uint32_t a, char *out, size_t cap) {
+    static CFStringRef (*name)(uint32_t); static int looked;
+    if (!looked) { looked = 1; *(void **)&name = dlsym(RTLD_DEFAULT, "CAAtomGetString"); }
+    CFStringRef s = name && a ? name(a) : NULL;
+    return s && CFGetTypeID(s) == CFStringGetTypeID() && CFStringGetCString(s, out, (CFIndex)cap, kCFStringEncodingASCII) ? strlen(out) : 0;
 }
 /* how fast media runs against the host's clock now (scene_tap.h st_clock_rate) */
 static double cvst_rate(void) {
@@ -2725,7 +2740,8 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         void *(*root)(void *) = dlsym(image, "CARenderContextGetRootLayer");
         if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
             cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
-        cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvst.q.room = cvst_room; cvxs_wire(&cvst.q); cvst.init = 1;
+        cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvst.q.room = cvst_room; cvst.q.atom = cvst_atom; cvxs_wire(&cvst.q); cvst.init = 1;
+        memset(&cvst.glass, 0, sizeof cvst.glass); *(void **)&cvst.said = dlsym(RTLD_DEFAULT, "frostline_glass_said");
         /* glass B's resolver (portal and match-animation sources); FROSTLINE_SCENE_RESOLVER=0 leaves it off (C21's baseline) */
         const char *re = getenv("FROSTLINE_SCENE_RESOLVER"); if (!re) re = getenv("FROSTLINE_CHILD_ENV_FROSTLINE_SCENE_RESOLVER");
         if (re && !strcmp(re, "0") && cvst.q.res == 1) cvst.q.res = 0;
@@ -2740,6 +2756,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         if (st_ring_open(&cvst.r, "/frames/scene.fls1", "/frames/scene.tick", 32ull << 20, now)) return;
         cvst.active = 1; dem = 2;
     }
+    int form = st_demand_form(&cvst.d, now); if (form != cvst.q.form) { cvst.q.form = form; dem = 2; }   /* what is said changes: from the start */
     st_demand_slowest(&cvst.d, &cvst.r, now);   /* pictures wait for this reader */
     double now_media = CACurrentMediaTime(), media = stq_commit_media(cvst.media_at, now_media, cvst.t.media);   /* the commit's */
     cvst.wfail = 0;
@@ -2834,13 +2851,23 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
 - (void)sceneTapRender {
     stq_render_begin(&cvst.q);[self sceneTapTick:nowNS()];[self sceneTapSettle];stq_render_end(&cvst.q);
 }
+/* what the render drew and no walk can know, stamped with the render's media as the walk after it is: where UIKit's presentation modifiers put
+ * their layers (stq_mods_commit), then each glass (scene_glass.h) */
+static void cvst_drawn(double render, uint32_t owned) {
+    if (cvst.t.snapshot || cvst.wfail || st_held(&cvst.t, nowNS())) return;
+    if (stq_mods_commit(&cvst.q, &cvst.t, stq_after_media(render, cvst.t.media), owned, &cvst.out) == 1) cvst_put(cvst.out.p, cvst.out.n);
+    const fg_said_table *g = cvst.said ? cvst.said(sizeof(fg_said)) : NULL;
+    if (!g || cvst.t.snapshot || cvst.wfail) return;
+    if (stg_commit(&cvst.glass, &cvst.t, g, stq_after_media(render, cvst.t.media), owned, &cvst.out) == 1) cvst_put(cvst.out.p, cvst.out.n);
+}
 /* the walk after the render (stq_after_render), stamped with the render's media: the page pairs it with that picture. With too
  * little time left before the frame's deadline it is not made; a render that then had a moved context counts in after[2]. */
 - (void)sceneTapAfterRender:(uint64_t)deadline {
     if(cvst.init!=1 || !cvst.active)return;
-    if(!stq_after_time(nowNS(),deadline,cvst.walkNS,cvst.walks)){cvst.after[stq_moved(&cvst.q)?2:0]++;return;}
+    if(!stq_after_time(nowNS(),deadline,cvst.walkNS,cvst.walks)){cvst.after[stq_moved(&cvst.q)?2:0]++;cvst_drawn(cvclk.on?cvclk.media:0,_context.contextId);return;}
     unsigned k=stq_after_render(&cvst.q,&cvst.media_at,cvclk.on?cvclk.media:0,cvst.t.media,cvst_settle_walk,(__bridge void *)self);
     cvst.after[k?1:0]++;
+    cvst_drawn(cvclk.on?cvclk.media:0,_context.contextId);
 }
 - (void)sceneTapSettle {
     if(cvst.init!=1 || !cvst.active)return;

@@ -425,6 +425,34 @@ func (w *writer) props(p *PropsOp) {
 		w.str(p.SDF.Shape)
 		w.params(p.SDF.Params)
 	}
+	if p.Has(GWaits) {
+		w.contents(&p.Waits)
+	}
+	if p.Has(GMesh) {
+		w.mesh(&p.Mesh)
+	}
+	if p.Has(GFilters2) {
+		w.filters(p.Filters2)
+	}
+	if p.Has(GContentsTransform) {
+		for _, x := range p.ContentsTransform {
+			w.f32(x)
+		}
+	}
+}
+
+func (w *writer) mesh(m *Mesh) {
+	w.n8(len(m.X), "a mesh's lines")
+	if len(m.X) == 0 {
+		return
+	}
+	w.n8(len(m.Y), "a mesh's lines")
+	for _, l := range m.X {
+		w.f32s(l[:])
+	}
+	for _, l := range m.Y {
+		w.f32s(l[:])
+	}
 }
 
 func (w *writer) ops(ops []Op) {

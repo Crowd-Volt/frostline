@@ -16,7 +16,7 @@ import (
 func TestNextReturnsWhileTheGuestOutrunsTheRing(t *testing.T) {
 	dir, d := openDir(t)
 	w := newRing(t, dir, 4096, 1)
-	s, err := Open(t.Context(), d, nil, nil)
+	s, err := Open(t.Context(), d, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
