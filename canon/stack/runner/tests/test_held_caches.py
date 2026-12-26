@@ -424,12 +424,12 @@ def probe_a_kept_folder_that_is_not_sound_is_emptied(w):
         assert secret.read_text() == 's'
         ends(w)
     r.ns['DEVICE_CACHE_MAX_FILES'], stat_at = 100, r.ns['_stat_at']
-    for spread in (False, True):   # in one folder, or a few in each of many
+    for spread in (False, True, None):   # in one folder, a few in each of many, or folders alone
         w.folders()
         for k in range(400):
             at = w.geo / 'trustd' / (str(k % 20) if spread else '.')
             at.mkdir(exist_ok=True)
-            (at / f'f{k}').write_text('')
+            (at / f'f{k}').mkdir() if spread is None else (at / f'f{k}').write_text('')
         r.ns['_stat_at'] = mock.Mock(side_effect=stat_at)
         got, dropped = start(w, r)
         assert got['trustd'] == 'held' and [d['why'] for d in dropped] == ['it holds more than 100 files and folders'], (spread, got, dropped)

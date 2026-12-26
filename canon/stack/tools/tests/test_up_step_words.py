@@ -91,6 +91,18 @@ class TypedWords(unittest.TestCase):
                 self.busy_step(), "type the same line again with --device auto"
             )
 
+    def test_a_process_the_core_did_not_start_reads_its_own_line(self) -> None:
+        for line, step in (
+            (["up", "Demo"], "frostline --device auto up Demo"),
+            (
+                ["up", "Demo", "--app-arg=a1"],
+                "type the same line again with --device auto",
+            ),
+            (["up", "--", "--app-arg"], "frostline --device auto up -- --app-arg"),
+        ):
+            with mock.patch.object(sys, "argv", ["frostline", *line]):
+                self.assertEqual(F._same_up_on_device(), step)
+
 
 if __name__ == "__main__":
     unittest.main()

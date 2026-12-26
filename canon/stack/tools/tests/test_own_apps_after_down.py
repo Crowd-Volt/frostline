@@ -298,6 +298,17 @@ class TheWorker(_Machine):
                 row = F._own_apps_make(["me"], {}) or {}
                 self.assertEqual((row["said"], self.launched), ("a phone started", []))
 
+    def test_when_the_down_was_is_read_with_care(self) -> None:
+        """a clock that went back since then does not hide a phone that starts now, and an older kit's note does not say it"""
+        for asked in (5000.0, None):
+            with self.subTest(asked=asked):
+                note = {k: v for k, v in self.note().items() if k != "asked"}
+                F._own_apps_write(note | ({"asked": asked} if asked else {}))
+                self.starts()
+                row = F._own_apps_make(["me"], {}) or {}
+                self.assertEqual((row["said"], self.launched), ("a phone started", []))
+                F._own_apps_write(dict(note, due=True))
+
     def test_only_a_start_of_a_person_calls_it_off(self) -> None:
         self.starts(F.LS_DEVICE)
         self.starts("d3", standby={"pool": {}})

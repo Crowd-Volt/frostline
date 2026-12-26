@@ -1085,6 +1085,12 @@ class PruneViews(unittest.TestCase):
                 json.dumps(ios)
             )
             self.assertEqual(gone(), {"prev-27", "gone-27", "font-27"})
+            # nor is the way of an older kit to make lists asked for the default iOS, which has its own, or for one that is not set up
+            for other in (ios | {"default": True}, ios | {"pins": {}}):
+                (self.kits / "prev/stack/runtimes/ios-27.9-fake.json").write_text(
+                    json.dumps(other | {"status": "complete"})
+                )
+                self.assertEqual(gone(), {"prev-27", "gone-27", "font-27"}, other)
             broken = self.kits / "new/stack/runtimes/ios-27.9-fake.json"
             for text in ("{", "[]", '{"pins": 3}'):
                 broken.write_text(text)
@@ -1094,7 +1100,7 @@ class PruneViews(unittest.TestCase):
         self.additions("new", {"additions": "a1"})
         view = self.same_source("view", "x")
         self.assertNotIn(view, self.prune(True)["removed"])  # "prev" has no list
-        self.additions("prev", {"additions": "b1"})
+        self.additions("prev", {"additions": "b1", "additions-car": "b2"})
         self.assertIn(view, self.prune(True)["removed"])
         for broken in ("{", "[]", "{}", '{"receipt_sha256": 3}', "[" * 200000):
             listed = self.kits / "prev/derive/additions/layout.json"
