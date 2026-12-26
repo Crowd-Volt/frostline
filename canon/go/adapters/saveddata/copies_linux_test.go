@@ -106,7 +106,7 @@ func TestAStartOpensNoMoreWhenAThousandDevicesAreKept(t *testing.T) {
 		if n, err := r.data.DropStages(t.Context()); err != nil || n != 1 {
 			t.Fatalf("DropStages = %d, %v", n, err)
 		}
-		return seen()
+		return slices.Compact(seen()) // the kernel makes one of like events in a row, unless they were read in between
 	}
 	none, many := opened(0), opened(1000)
 	if len(none) == 0 || !slices.Equal(none, many) {

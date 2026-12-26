@@ -474,7 +474,9 @@ class Core(Case):
     """`_prewarm --maps`: the phone, what it brought, and its end"""
 
     def fill(self, said: dict[str, Any] | None, up: dict[str, Any]) -> dict[str, Any]:
-        import frostline_core as core
+        env = {"FROSTLINE_HOME": str(TOOLS.parent), "FROSTLINE_STATE": str(self.d)}
+        with mock.patch.dict(os.environ, env):
+            import frostline_core as core
 
         run = self.d / "launch/r/r1"
         run.mkdir(parents=True)
