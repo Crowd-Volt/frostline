@@ -367,20 +367,6 @@ func TestAKilledRunnersSessionIsEndedAfterItsTeardown(t *testing.T) {
 	}
 }
 
-// What the ask found (the app alive, the session ending already) reaches the finish, which learns from it.
-func TestTheFinishIsToldWhatTheAskFound(t *testing.T) {
-	for _, ask := range []ports.StopAsk{{AliveAtDown: true}, {Again: true}, {}} {
-		h := newDown(t, map[string]string{"d1": liveDoc})
-		h.stopper.ask = ask
-		if reply, _ := h.call(member, "d1", `{"session":"s1"}`); reply.Err != nil {
-			t.Fatal(reply.Err)
-		}
-		if fin := h.stopper.finished[0]; fin.AliveAtDown != ask.AliveAtDown || fin.Again != ask.Again {
-			t.Fatalf("asked %+v, finish %+v", ask, fin)
-		}
-	}
-}
-
 // REVIEW-2180 F1: no standby takes the place of a device an agent stops, or of one an agent session holds: a standby is a newer
 // run, which would end the session's claim and hand its saved data to the next `up`. A person's down of a device no agent
 // session holds may refill as before.

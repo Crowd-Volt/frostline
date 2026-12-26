@@ -1252,8 +1252,10 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 #endif
 /* libxpc.copy-listener-port-4sim: xpc_endpoint_copy_listener_port_4sim in /usr/lib/system/libxpc.dylib */
 enum { fl_anchor_uis_listener_port_23F77 = 0x22e04 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_uis_listener_port_24B8117 = 0x26ad0 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_uis_listener_port[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0xff,0x60,0x3b,0x08,0x46,0x1e,0x35,0xc4,0x82,0xe6,0x3a,0xd8,0xe5,0xd1,0x28,0x48}, 0x22e04, 8, {0x17fffec1,0x17ff8d71,0xf9400c08,0xf9400c29,0xeb09011f,0x1a9f17e0,0xd65f03c0,0x91006000}, 0, {0}},
+    {"ios-27.2-24B8117", {0x45,0x1b,0xc6,0x23,0x29,0x79,0x35,0x3a,0x83,0x5b,0x43,0xe5,0x78,0x06,0xe2,0xab}, 0x26ad0, 8, {0xb9401800,0x17fffe72,0x17ff7e8c,0xf9400c08,0xf9400c29,0xeb09011f,0x1a9f17e0,0xd65f03c0}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {
@@ -3451,6 +3453,11 @@ int linux_display_start(const char *path) {
      int rb_rc=cv_runningboard_stub_start(uis_copy_listener_port,&rb);
      if(rb_rc)fprintf(stderr,"linux-display runningboard start-failed rc=%d\n",rb_rc);
      else bootstrap_admit_runningboard(rb);
+     { /* which apps this one may take data from, asked of profiled (runningboard_stub.m FrostlineOpenInAnswers) */
+      extern int cv_open_in_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+      mach_port_t oi=MACH_PORT_NULL; int oi_rc=cv_open_in_service_start?cv_open_in_service_start(uis_copy_listener_port,&oi):-1;
+      if(oi_rc||bootstrap_registry_add("com.apple.managedconfiguration.profiled.public",oi))fprintf(stderr,"linux-display open-in start-failed rc=%d\n",oi_rc);
+     }
      /* lab 2 C61: LaunchServices' device identifier service (identifierForVendor), run.py --device-identifiers */
      if(getenv("LINUX_DISPLAY_DEVICE_ID_SEED")){
       extern int cv_device_identifier_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
@@ -3458,6 +3465,11 @@ int linux_display_start(const char *path) {
       if(did_rc||bootstrap_registry_add("com.apple.lsd.advertisingidentifiers",did)||bootstrap_registry_add("com.apple.lsd.system.advertisingidentifiers",did))
        fprintf(stderr,"linux-display device-identifier start-failed rc=%d\n",did_rc);
       unsetenv("LINUX_DISPLAY_DEVICE_ID_SEED");
+     }
+     { /* a service whose absence crashes Safari now and then: there, and does nothing (runningboard_stub.m cv_quiet_service_start) */
+      extern int cv_quiet_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+      mach_port_t qs=MACH_PORT_NULL; int qs_rc=cv_quiet_service_start?cv_quiet_service_start(uis_copy_listener_port,&qs):-1;
+      if(qs_rc||bootstrap_registry_add("com.apple.SafariBookmarksSyncAgent",qs))fprintf(stderr,"linux-display quiet-service start-failed rc=%d\n",qs_rc);
      }
     }
     unsetenv("LINUX_DISPLAY_RUNNINGBOARD_STUB");

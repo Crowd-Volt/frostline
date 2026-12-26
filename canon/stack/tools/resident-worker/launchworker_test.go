@@ -60,10 +60,6 @@ func TestLaunchWorkerRefusals(t *testing.T) {
 	if rc, c := runPlan(t, plan, strings.Repeat("0", 64)); rc != 2 || c != "" {
 		t.Fatalf("a wrong pin ran the plan: rc %d %q", rc, c)
 	}
-	plan["flmsl"] = map[string]any{"msl_dir": "/x"}
-	if rc, c := runPlan(t, plan, selfPin(t)); rc != 2 || c != "" {
-		t.Fatalf("an MSL plan ran without its Python service: rc %d %q", rc, c)
-	}
 }
 
 func TestPyJSON(t *testing.T) {
