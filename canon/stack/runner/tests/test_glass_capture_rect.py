@@ -75,7 +75,8 @@ class CaptureRectTest(unittest.TestCase):
         # the reported 7 px ramp: the capsule's top rows took the band's black. glass-3: the inner lens samples inward, so neither
         # render reads the band there any more; the rows below the edge are the capsule's interior in both
         for y in range(BAND + 2, BAND + 7):
-            self.assertEqual(plain(x, y), plain(x, BAND + 12), (y, plain(x, y)))
+            # one level: without the rect the blur's own wide taps (glass_cpu.c fg_halve) do reach the band, as anything beside a glass does
+            self.assertLessEqual(abs(plain(x, y) - plain(x, BAND + 12)), 1, (y, plain(x, y)))
             self.assertEqual(capped(x, y), capped(x, BAND + 12), (y, capped(x, y)))
         # the band above the rect is the capture as it was in both
         for y in range(0, BAND - 6):

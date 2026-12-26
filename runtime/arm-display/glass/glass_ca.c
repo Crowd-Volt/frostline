@@ -163,7 +163,8 @@ static uint64_t fg_now(void) {
  * have = 1 when a P line followed the group's G line. */
 /* fg-empty-begin (compiled by canon/stack/runner/tests/test_glass_empty.py) */
 typedef struct { int have, swiftui, off;   /* off: every value of the P line is one without effect (fg_off_told) */
-                 float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
+                 float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r;
+                 float bo0, bo1, bd0, bd1, bscale; } fg_mat;   /* the blur's ramp, BlurOpacity0/1 at BlurDistance0/1, and the scale the app gave its backdrop */
 typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; uint64_t sgrid[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; int ntr; float tr[FG_MAX_SHAPES][4]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
 /* A glass with every effect off shows its backdrop as it is. Apple's zoom transition (UIKit preferredTransition .zoom, SwiftUI
  * .navigationTransition(.zoom)) keeps one the size of the growing page over the whole movement. We shaded it like any other: 11 to 13 ms a pass
@@ -621,21 +622,21 @@ static void fg_load_tuning(void) {
     while (fscanf(f, "%63s %f", k, &v) == 2) {
 #define K(name, field) if (!strcmp(k, name)) fg_tune.field = v;
         K("nativehighlight", native_highlight) K("nativeface", native_face) K("bgra", bgra) K("halfres", half_res) K("halfband", half_band_pt) K("inner", inner_scale) K("outer", outer_scale) K("rim", rim_intensity)
-        K("rimband", rim_band_pt) K("rimcolor", rim_color_mix) K("shadow", shadow_opacity) K("sharp", sharp_band_pt)
+        K("rimband", rim_band_pt) K("rimcolor", rim_color_mix) K("shadow", shadow_opacity)
         K("shmodel", shadow_model) K("shgain", shadow_gain) K("shsigk", shadow_sigk) K("shoff", shadow_off_pt) K("shpow", shadow_pow)
         K("gaussself", gauss_self) K("gaussk", gauss_k)
         K("tinton", tint_on) K("smoothon", smooth_on) K("smoothscale", smooth_scale) K("morphmatch", morph_match) K("devout", devout_on) K("smoothlattice", smooth_lattice)
-        K("sig0", pm_sig0) K("sigk", pm_sigk) K("sigkl", pm_sigk_l) K("chan", pm_chan) K("chanl", pm_chan_l) K("mk", pm_mk) K("mkl", pm_mk_l)
-        K("adlmax", ad_lmax) K("adlwmin", ad_lwmin) K("tonemode", tone_mode) K("adlbmin", ad_lbmin) K("adlmaxl", ad_lmax_l) K("chann", pm_chan_n) K("sigkn", pm_sigk_n) K("adrel", ad_rel) K("adrell", ad_rel_l) K("adw0", ad_w0) K("adw", ad_w) K("adspan", ad_span) K("adf0", ad_f0) K("adf", ad_f) K("adlb0", ad_lb0) K("adbl", ad_bl) K("adlf0", ad_lf0) K("adfl", ad_fl) K("chcap", ch_cap)
+        K("blurk", blur_k) K("chan", pm_chan) K("chanl", pm_chan_l) K("mk", pm_mk) K("mkl", pm_mk_l)
+        K("adlmax", ad_lmax) K("adlwmin", ad_lwmin) K("tonemode", tone_mode) K("adlbmin", ad_lbmin) K("adlmaxl", ad_lmax_l) K("chann", pm_chan_n) K("adrel", ad_rel) K("adrell", ad_rel_l) K("adw0", ad_w0) K("adw", ad_w) K("adspan", ad_span) K("adf0", ad_f0) K("adf", ad_f) K("adlb0", ad_lb0) K("adbl", ad_bl) K("adlf0", ad_lf0) K("adfl", ad_fl) K("chcap", ch_cap)
         if (!strcmp(k, "repeat")) fg_repeat_draw = v;
 #undef K
     }
     fclose(f);
-    fprintf(stderr, "frostline-glass-ca tuning inner=%.2f outer=%.2f rim=%.2f rimband=%.2f rimcolor=%.2f shadow=%.3f sharp=%.2f\n",
+    fprintf(stderr, "frostline-glass-ca tuning inner=%.2f outer=%.2f rim=%.2f rimband=%.2f rimcolor=%.2f shadow=%.3f\n",
             fg_tune.inner_scale, fg_tune.outer_scale, fg_tune.rim_intensity, fg_tune.rim_band_pt, fg_tune.rim_color_mix,
-            fg_tune.shadow_opacity, fg_tune.sharp_band_pt);
-    fprintf(stderr, "frostline-glass-ca tuning material sig0=%.2f sigk=%.2f/%.2f chan=%.2f/%.2f mk=%.2f/%.2f dark w0=%.3f w=%.3f span=%.3f f0=%.3f f=%.3f lmax=%.2f light b0=%.3f b=%.3f f0=%.3f f=%.3f lmax=%.2f\n",
-            fg_tune.pm_sig0, fg_tune.pm_sigk, fg_tune.pm_sigk_l, fg_tune.pm_chan, fg_tune.pm_chan_l, fg_tune.pm_mk, fg_tune.pm_mk_l, fg_tune.ad_w0, fg_tune.ad_w,
+            fg_tune.shadow_opacity);
+    fprintf(stderr, "frostline-glass-ca tuning material blurk=%.2f chan=%.2f/%.2f mk=%.2f/%.2f dark w0=%.3f w=%.3f span=%.3f f0=%.3f f=%.3f lmax=%.2f light b0=%.3f b=%.3f f0=%.3f f=%.3f lmax=%.2f\n",
+            fg_tune.blur_k, fg_tune.pm_chan, fg_tune.pm_chan_l, fg_tune.pm_mk, fg_tune.pm_mk_l, fg_tune.ad_w0, fg_tune.ad_w,
             fg_tune.ad_span, fg_tune.ad_f0, fg_tune.ad_f, fg_tune.ad_lmax, fg_tune.ad_lb0, fg_tune.ad_bl, fg_tune.ad_lf0, fg_tune.ad_fl, fg_tune.ad_lmax_l);
 }
 
@@ -750,11 +751,11 @@ static void fg_load_hints(uint64_t now) {
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == 'G' && n < gcap) {
             cur = &fg_hints[n++]; memset(cur, 0, sizeof(*cur));
-            float scale; int ns, tf = 0, off = 0;
+            float scale = 0; int ns, tf = 0, off = 0;
             sscanf(line + 1, "%f %f %f %f %f %d %d%n", &cur->x, &cur->y, &cur->w, &cur->h, &scale, &ns, &tf, &off);
             /* lab 2 glass phase K: flag 2 = the SDF layer's plain vibrantColorMatrix (UIKit's per-appearance material), its
              * 20 floats follow; flag 1 = the backdrop-aware tint (tintColor set) */
-            cur->tinted = tf == 1;
+            cur->tinted = tf == 1; cur->mat.bscale = scale > 0 && scale <= 1 ? scale : 0;
             if ((tf == 2 || tf == 1) && off > 0) {   /* lab 2 glass phase N: flag 1 carries the backdrop-aware tint matrix itself */
                 const char *q = line + 1 + off; int k = 0, used = 0; float *dm = tf == 2 ? cur->M : cur->Mk;
                 while (k < 20 && sscanf(q, "%f%n", &dm[k], &used) == 1) { q += used; k++; }
@@ -792,6 +793,7 @@ static void fg_load_hints(uint64_t now) {
                 PF("OuterRefractionHeight", out_h) PF("RefractionOpacity", refr_op) PF("BleedAmount", bleed) PF("ShadowOpacity", shadow_op)
                 PF("SDRShadowOpacity", sdr_shadow) PF("ShadowRadius", shadow_r)
                 PF("SDRHoldingToneWhite", tone) PF("Clamp", clampv)   /* lab 2 t137 */
+                PF("BlurOpacity0", bo0) PF("BlurOpacity1", bo1) PF("BlurDistance0", bd0) PF("BlurDistance1", bd1)
 #undef PF
                 if (!strcmp(tok, "FaceColorMatrixFillColor")) sscanf(v, "%f,%f,%f,%f", &m->fill[0], &m->fill[1], &m->fill[2], &m->fill[3]);
                 if (!strcmp(tok, "src")) m->swiftui = !strncmp(v, "swiftui", 7);
@@ -1391,6 +1393,8 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         sh.pm_shadow = g_mat->sdr_shadow > 0 && g_mat->sdr_shadow < 1 ? g_mat->sdr_shadow : 0;   /* lab 2 t128: the group's own shadow */
         sh.pm_shadow_r = g_mat->shadow_r > 0 && g_mat->shadow_r < 200 ? g_mat->shadow_r : 0;
         if (g_mat->in_h > 0 && g_mat->in_h < 200 && fabsf(g_mat->in_amt) < 400) { sh.pm_in_amt = g_mat->in_amt; sh.pm_in_h = g_mat->in_h; }   /* glass-3 */
+        sh.pm_bo0 = g_mat->bo0; sh.pm_bo1 = g_mat->bo1; sh.pm_bd0 = g_mat->bd0; sh.pm_bd1 = g_mat->bd1;
+        sh.pm_cell = g_mat->bscale * (fl_screen_is_pad() ? 2.f : 3.f);   /* the capture on the real screen, whatever we draw at */
     }
     fg_state *st = fg_slot_for(sh.x[0] + sh.w[0] / 2, sh.y[0] + sh.h[0] / 2, sh.w[0], sh.h[0], kpass, now);
     double t0 = (double)fg_now();

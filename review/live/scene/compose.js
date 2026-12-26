@@ -838,9 +838,9 @@ export const GLASS_PARAMS = Object.freeze({ blur: 'inputBlurRadius', black: 'inp
   inAmt: 'inputInnerRefractionAmount', inH: 'inputInnerRefractionHeight', shadow: 'inputSDRShadowOpacity',
   shadowR: 'inputShadowRadius', tone: 'inputSDRHoldingToneWhite', clamp: 'inputClamp' });
 const GLASS_DEPTH = 8;   // glass_hint gh_elements: elements at most this deep under the backdrop
-// at most this many glasses are drawn in one compose; the rest are cut ('glass cap'). Each makes up to 12 offscreen surfaces
-// (grids, the mean chain, the blur: glass.js GlassPainter) that the budget's 4 group passes do not price; a
-// cap bounds them (12 x GLASS_PER_FRAME) where charging each surface would need compose to repeat the painter's plan.
+// at most this many glasses are drawn in one compose; the rest are cut ('glass cap'). Each makes up to 18 offscreen surfaces
+// (the grid, the mean chain, the blur's levels: glass.js GlassPainter) that the budget's 4 group passes do not price; a
+// cap bounds them (18 x GLASS_PER_FRAME) where charging each surface would need compose to repeat the painter's plan.
 // Twice the most an app drew (MEASURED glasses per compose: Ice Cubes 5, Settings 3, Bluesky 1, Wikipedia 1)
 export const GLASS_PER_FRAME = 10;
 const GLASS_NODES = 64;   // the nodes one glass walks (its SDF layers and elements), and those its material layer's check walks

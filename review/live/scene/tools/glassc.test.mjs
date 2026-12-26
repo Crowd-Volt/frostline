@@ -272,7 +272,7 @@ test('GLASS_PARAMS are the names glass_hint.m reads (the P line)', () => {
 function recordingCK() {
   const log = [], live = new Set();
   const obj = (what, extra = {}) => { const o = { what, ...extra, delete() { live.delete(o); } }; live.add(o); return o; };
-  const surf = (w, h) => obj('surface', { w, h, getCanvas: () => ({ drawRect: () => log.push(['grid', w, h]), drawImage: () => log.push(['blur', w, h]) }),
+  const surf = (w, h) => obj('surface', { w, h, getCanvas: () => ({ drawRect: (r, p) => log.push(['grid', w, h, p.shader.what, p.shader.kids]) }),
     makeImageSnapshot: () => obj('image', { w, h, makeShaderOptions: () => obj('imageShader') }) });
   const CK = {
     log, live, surf,
@@ -280,7 +280,6 @@ function recordingCK() {
     ClipOp: { Intersect: 'Intersect' }, LTRBRect: (a, b, c, d) => [a, b, c, d], XYWHRect: (x, y, w, h) => [x, y, x + w, y + h],
     Paint: function () { const p = obj('paint'); p.setShader = sh => { p.shader = sh; }; p.setBlendMode = m => { p.blend = m; };
       p.setImageFilter = f => { p.filter = f; }; p.setAntiAlias = () => {}; return p; },
-    ImageFilter: { MakeBlur: (x, y) => obj('blurf', { x, y }) },
     RuntimeEffect: { Make: () => obj('effect', { makeShaderWithChildren: (u, kids) => obj('glassShader', { u, kids: kids.length }) }) },
   };
   const canvas = { save: () => log.push(['save']), restore: () => log.push(['restore']), concat() {}, clipRect() {}, clipPath() {},
@@ -305,11 +304,15 @@ test('the drawer: glass snapshots the box and region, builds its grids on offscr
   assert.deepEqual(asked, [g.box, g.plan.region]);
   const draws = CK.log.filter(e => e[0] === 'draw');
   assert.deepEqual(draws, [['draw', g.box, 'Src', 'glassShader']]);
-  assert.ok(CK.log.some(e => e[0] === 'blur'));
+  // the average, the blur's levels (one picture read each) and the picture read between them (the seven levels and the distances)
+  const levels = CK.log.filter(e => e[0] === 'grid' && e[4] === 1).map(e => e.slice(1, 3)), wide = CK.log.filter(e => e[0] === 'grid' && e[4] === 8);
+  const w = g.plan.region[2] - g.plan.region[0], h = g.plan.region[3] - g.plan.region[1], over = n => [Math.ceil(w / n), Math.ceil(h / n)];
+  assert.deepEqual(levels, Array.from({ length: g.plan.levels[1] }, (_, i) => over(4 << i)));
+  assert.deepEqual(wide.map(e => e.slice(1, 3)), [over(2 << g.plan.levels[0])]);
   assert.equal(d.cuts.length, 0);
   const effect = [...CK.live].filter(o => o.what === 'effect');
-  assert.equal(effect.length, 1, 'the compiled effect lives with the drawer');
-  assert.equal(CK.live.size, 1, 'everything else deleted');
+  assert.equal(effect.length, 3, 'the compiled programs live with the drawer');
+  assert.equal(CK.live.size, 3, 'everything else deleted');
 });
 
 test('the drawer: glass without snap, without offscreen, or with a shader CanvasKit refuses is cut from the frame', () => {

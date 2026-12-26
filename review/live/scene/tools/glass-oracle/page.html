@@ -28,7 +28,7 @@ window.runCase = async (c) => {
   const ms = performance.now() - t0;
   let s = ''; for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
   surf.delete(); img.delete();
-  return { ok, ms, grid: plan.grid, slots, sigma: plan.sigma, region: plan.region, shadowBox: plan.shadowBox, px: btoa(s) };
+  return { ok, ms, grid: plan.grid, slots, levels: plan.levels, region: plan.region, shadowBox: plan.shadowBox, px: btoa(s) };
 };
 window.ready = true;
 </script>

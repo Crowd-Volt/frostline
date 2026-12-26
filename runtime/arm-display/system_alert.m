@@ -211,13 +211,17 @@ static id sa_filter(NSString *type, NSDictionary *values) {
     for (NSString *k in values) [f setValue:values[k] forKey:k];
     return f;
 }
+/* The blur's width, points. Apple's platter is the alert material (BlurRadius 3.81), whose blur is no single Gaussian: by the rule in glass/glass_cpu.c
+ * (fg_blur_level) it is 8 pt wide in the middle of the platter and 4.4 near its edge, 6.0 over its height (test_glass_blur.py). The Mac's picture of
+ * a notification prompt over its own page says the same: of all Gaussians 6 fits best (1.16 of 255 left, 3.9 with the 18 used here until now). */
+#define SA_BLUR_PT 6.0
 static CALayer *sa_glass_backdrop(BOOL dark) {
     const char *on = getenv("LINUX_DISPLAY_ALERT_GLASS");
     Class bc = NSClassFromString(@"CABackdropLayer");
     if ((on && !strcmp(on, "0")) || !bc) return nil;
     CALayer *g = [CALayer layer];
     CALayer *b = [bc layer];
-    id blur = sa_filter(@"gaussianBlur", @{@"inputRadius": @18.0, @"inputNormalizeEdges": @YES}),
+    id blur = sa_filter(@"gaussianBlur", @{@"inputRadius": @(SA_BLUR_PT), @"inputNormalizeEdges": @YES}),
        sat = sa_filter(@"colorSaturate", @{@"inputAmount": @1.8});
     if (!blur || !sat) return nil;
     b.filters = @[blur, sat];
