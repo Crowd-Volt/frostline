@@ -77,9 +77,13 @@ NAMES = {
     "_room_why",
     "_free_standby",  # root 12-13: a solo up beside free standbys
     "busy_if_devices",
+    "_machine_busy",
+    "_same_up_in_line",
     "auto_slot",
 }
 CONSTS = {
+    "QUEUE_MAX_S",
+    "QUEUE_BARE_S",
     "STANDBY_BOOTING",
     "WARM_POOL_CLAIM_MINUTES",
     "STANDBY_COST_GB",
@@ -135,6 +139,7 @@ def _load(**fakes: object) -> Record:
         "CLI_FILE": str(HERE.parent / "frostline_core.py"),
         "subprocess": __import__("subprocess"),
         "math": __import__("math"),
+        "shlex": __import__("shlex"),
         "MULTI": False,
         "CALLER": None,
         "DEVICE_MAX": 16,

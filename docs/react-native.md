@@ -86,10 +86,19 @@ one) matches a plain space. When a label is not found, the answer lists the near
 `rn up` returns when the app is ready, and a background process keeps the forwards open until the device goes down. Between
 commands, drive the app as usual: `frostline tap`, `frostline look`, or an agent's script.
 
-When the `--wait-for` label does not show within 60 s, `rn up` answers `ok: false` with `"error": "not-ready"` and
-`"session_kept": true`: the app, the device and the forwards stay up, as `up` leaves a device whose launch check failed. Run
-`rn up` again with the same app and ports and a label from `app_ready.near_matches`: it uses the running session (`"already":
-true`) and only checks the label, with no relaunch. `rn up` with another app or other ports is refused until `frostline rn down`.
+When the `--wait-for` label is not there and the screen without it has stood still for 5 s, `rn up` answers `ok: false` with
+`"error": "not-ready"`, `"session_kept": true` and the labels that are there: the app, the device and the forwards stay up, as
+`up` leaves a device whose launch check failed. A screen that still moves or loads is waited for up to 60 s. For a label that
+comes late on a screen that stands still (the answer of a slow server), say how long: `--timeout 120`. Run `rn up` again with
+the same app and ports and a label that is there: it uses the running session (`"already": true`) and only checks the label,
+with no relaunch. `rn up` with another app or other ports is refused until `frostline rn down`.
+
+When the app stops with a JavaScript error, `rn up` and `rn reload` answer `"error": "js-error"` with the error's own words and
+the project's file and line (`at`, `code`, `stack`). The device stays up. Mend the file, then run
+`frostline rn reload --expect LABEL`: where the app shows Expo Go's error page, it taps "Try again" there and says so.
+
+When another phone has the whole machine, `rn up` is refused at once and says whose it is and until when. `--queue 600` waits in
+line for up to that many seconds instead, and starts by itself.
 
 ## Two ways to set it up
 
@@ -211,7 +220,9 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 |---|---|
 | `--port PORT` | `up`: Metro's port (default 8081) |
 | `--forward PORT` | `up`: a backend port; repeat it, or write `--forward 3000,4000` |
-| `--wait-for LABEL` | `up`: return once LABEL is on screen |
+| `--wait-for LABEL` | `up`: return once LABEL is on screen, or, with what is there instead, once the screen without it stands still |
+| `--timeout SECONDS` | `up`: wait this long for that LABEL, also on a screen that stands still |
+| `--queue SECONDS` | `up`: another phone has the machine: wait in line until it ends, and start then |
 | `--minutes N` | `up`: how long the device runs (default 60, at most 1440) |
 | `--app-arg=VALUE` | `up`: one more launch argument for the app |
 | `--attach` | `up`: stay in the foreground until the device goes down; Ctrl-C closes the forwards |

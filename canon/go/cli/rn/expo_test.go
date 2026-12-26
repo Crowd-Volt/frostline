@@ -198,6 +198,25 @@ func TestRnUpOpensAnExpoProjectInExpoGo(t *testing.T) {
 	}
 }
 
+// A printed `rn up` is the one that was typed: in the project's folder nobody named Expo Go.
+func TestTheNextRnUpOfAProjectNamesNoApp(t *testing.T) {
+	quick(t)
+	x := newFakeExpo(t)
+	writeFile(t, filepath.Join(x.dir, "wait-miss"), "")
+	t.Cleanup(func() { x.run(t, "down") })
+	want := fmt.Sprintf("frostline --device d1 rn up --port %d --wait-for 'Welcome to Expo'", x.port)
+	for _, app := range []string{"", "ExpoGo-58"} {
+		args := []string{"--wait-for", "Sign in"}
+		if app != "" {
+			args, want = append([]string{app}, args...), strings.Replace(want, "rn up", "rn up "+app, 1)
+		}
+		if result, code := x.up(t, args...); code != 1 || result["error"] != "not-ready" || text(result, "next") != want {
+			t.Errorf("rn up %q: next %q, want %q (%d)", app, text(result, "next"), want, code)
+		}
+		x.run(t, "down")
+	}
+}
+
 func TestRnUpNamesTheNativePackagesExpoGoDoesNotHave(t *testing.T) {
 	x := newFakeExpo(t)
 	t.Setenv("RN_FAKE_NATIVE", `,"react-native-mmkv":{"platforms":{"ios":{"podspecPath":"/p/NitroMmkv.podspec"}}}`)
@@ -228,7 +247,7 @@ func TestRnUpInExpoGoLeavesTheCallersOwnMetro(t *testing.T) {
 	other := httptest.NewServer(fakeProjectMetro(t.TempDir()))
 	t.Cleanup(other.Close)
 	x.port = portOf(t, other.Listener.Addr())
-	if result, code := x.up(t); code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "next"), "rn up ExpoGo-58 --port ") {
+	if result, code := x.up(t); code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "next"), "rn up --port ") {
 		t.Fatalf("another project's Metro: %v (%d)", result, code)
 	}
 }
@@ -324,7 +343,7 @@ func TestRnUpIsNotOkWhenNothingOfTheProjectShows(t *testing.T) {
 		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=" + killMetro, "no-metro", "has ended", "frostline --device d1 rn down", "why Metro ended is in ", nil},
 		{"Metro ends while rn up waits for the label", "RN_FAKE_WHILE_WAITING=" + killMetro, "no-metro", "has ended", "frostline --device d1 rn down", "why Metro ended is in ", label},
 		{"Expo Go never asks for it", "RN_FAKE_ASKS=/status", "not-ready", "has not asked Metro for this project's JavaScript", "frostline --device d1 look", "Metro's output is in ", nil},
-		{"Expo Go gets an error for it", "RN_FAKE_ASKS=/?broken", "not-ready", "got an error, so nothing of the project shows. Metro answered 500: JsonFileError: Error parsing app.json", "frostline --device d1 look", "Metro's output is in ", nil},
+		{"Expo Go gets an error for it", "RN_FAKE_ASKS=/?broken", "not-ready", "got an error, so nothing of the project shows. JsonFileError: Error parsing app.json (Metro answered 500)", "frostline --device d1 look", "Metro's output is in ", nil},
 	} {
 		x := withExpoGo(t)
 		x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_ASK_WAIT=300ms", c.setting)

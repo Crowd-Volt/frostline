@@ -40,11 +40,6 @@ func leftoverNext(pids []int) nextstep.Step {
 	return nextstep.Frostline("doctor").Hint("it names them; " + leftoverWords(pids))
 }
 
-// stopByName is the way on of a list of devices that are up. Which of them nobody needs is the reader's to say, so no command stops one.
-func stopByName() nextstep.Step {
-	return nextstep.Words("`down` with a device's name stops it once nobody needs it, and with --wait it checks that nothing is left")
-}
-
 // scope is the cgroups ps looks in: the core's own account's.
 func (h *Ps) scope() lifecycle.ProcScope {
 	return lifecycle.ProcScope{UIDs: []uint32{h.ServiceUID}, AllServed: true}
@@ -105,8 +100,6 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			pids = append(pids, p[:min(len(p), 6)]...)
 		}
 		res["next"] = leftoverNext(pids)
-	} else if len(devices) > 0 && res["next"] == nil {
-		res["next"] = stopByName()
 	}
 	return h.reply(c, "_ps", started, res, func(m status.Marks) []string {
 		return []string{fmt.Sprintf("%s ps · live %d, clean %s", m.OK, liveCount, pyBool(len(leftover) == 0))}

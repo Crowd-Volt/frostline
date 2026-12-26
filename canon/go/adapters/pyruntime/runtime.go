@@ -67,15 +67,16 @@ func field(obj map[string]json.RawMessage, key string, into any) error {
 }
 
 func bootRequest(spec *ports.BootSpec) (launchReq, error) {
-	w, err := launchWords(spec, "app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in")
-	return launchReq{Words: w, AppPath: spec.AppPath, AppBuild: spec.AppBuild, AppCopy: spec.AppCopy, AppReceipt: spec.AppReceipt, Secrets: spec.Secrets, Launch: spec.Launch, RecipeReadOnly: spec.RecipeReadOnly, StandsIn: spec.StandsIn}, err
+	w, err := launchWords(spec, "app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in", "started_by")
+	return launchReq{Words: w, AppPath: spec.AppPath, AppBuild: spec.AppBuild, AppCopy: spec.AppCopy, AppReceipt: spec.AppReceipt, Secrets: spec.Secrets, Launch: spec.Launch, RecipeReadOnly: spec.RecipeReadOnly, StandsIn: spec.StandsIn, StartedBy: spec.StartedBy}, err
 }
 
 // launchReq is a launch's request: the words of its `up`, the registry app an uploaded folder was installed as and which build (or
 // the copy of a device's own build), its secrets, the launch token of the claim it settles, whether it may replace the app's saved
-// launch options, and whether it stands in for a device; no word of the grammar carries the last four.
+// launch options, whether it stands in for a device, and who asked for it; no word of the grammar carries the last five.
 type launchReq struct {
 	Secrets        map[string]string `json:"secrets,omitempty"`
+	StartedBy      *ports.Starter    `json:"started_by,omitempty"`
 	AppPath        string            `json:"app_path,omitempty"`
 	AppBuild       string            `json:"app_build,omitempty"`
 	AppCopy        string            `json:"app_copy,omitempty"`

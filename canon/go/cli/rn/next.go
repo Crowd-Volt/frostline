@@ -24,6 +24,12 @@ func upWords(o *Options, port int) []string {
 	if o.WaitFor != "" {
 		words = append(words, "--wait-for", o.WaitFor)
 	}
+	if o.LabelWait > 0 {
+		words = append(words, "--timeout", fmt.Sprint(int(o.LabelWait.Seconds())))
+	}
+	if o.Queue > 0 {
+		words = append(words, "--queue", fmt.Sprint(o.Queue))
+	}
 	if o.Minutes != 0 && o.Minutes != 60 {
 		words = append(words, "--minutes", fmt.Sprint(o.Minutes))
 	}

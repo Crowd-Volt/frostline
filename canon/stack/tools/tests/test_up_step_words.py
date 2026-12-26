@@ -47,6 +47,20 @@ class TypedWords(unittest.TestCase):
             replayed["variant"], "noautoservices"
         )  # what she did not type is still replayed
 
+    def test_a_command_to_type_again_takes_one_more_option_at_its_end(self) -> None:
+        for argv, typed in (
+            (["--minutes=3", "--", "My App"], ["My App", "--minutes=3"]),
+            (["--", "--odd"], ["--", "--odd"]),
+            (["--minutes=3"], ["--minutes=3"]),
+        ):
+            self.assertEqual(lifecycle._as_typed(argv), typed)
+        launch_args("--minutes=3", "--", "helloswiftui")
+        again = F._same_up_on_device().said()["next"] + " --json"
+        self.assertEqual(
+            again, "frostline --device auto up helloswiftui --minutes=3 --json"
+        )
+        self.assertEqual(launch_args(*again.split()[4:-1]).target, "helloswiftui")
+
     def test_what_she_did_not_type_is_replayed(self) -> None:
         ua = launch_args("helloswiftui")
         given, replayed = F.H.up_recipe(ua, dict(RECIPE))
@@ -113,7 +127,10 @@ class TypedWords(unittest.TestCase):
         launch_args("my app", "--runtime", "27.2")
         self.assertEqual(
             self.busy_step(),
-            {"next": "frostline --device auto up 'my app' --runtime 27.2"},
+            {
+                "next": "frostline --device auto up 'my app' --runtime 27.2",
+                "or": ["frostline up 'my app' --runtime 27.2 --queue 600"],
+            },
         )
 
     def test_an_argument_for_the_app_is_not_repeated(self) -> None:
@@ -121,7 +138,9 @@ class TypedWords(unittest.TestCase):
             launch_args("Demo", *words)
             self.assertEqual(
                 self.busy_step(),
-                {"hint": "type the same line again with --device auto"},
+                {
+                    "hint": "type the same line again with --device auto, or with --queue at its end: then it waits in line and starts by itself"
+                },
             )
 
     def test_a_process_the_core_did_not_start_reads_its_own_line(self) -> None:

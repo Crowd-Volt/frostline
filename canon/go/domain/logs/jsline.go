@@ -337,9 +337,16 @@ func present(raw json.RawMessage, fallback string) string {
 	return pyStr(raw)
 }
 
-// fileName is the file of a frame, scrubbed, then cut at its last "?" and to its last 120 characters.
+// bundleOptions is where the options of a Metro bundle begin in a frame's file as Hermes writes it: ".../index.ts.bundle//&platform=ios&dev=true".
+// They are longer than what is kept of a name, so the name itself would be lost.
+const bundleOptions = ".bundle//&"
+
+// fileName is the file of a frame, scrubbed, then cut before a bundle's options or at its last "?", and to its last 120 characters.
 func fileName(raw json.RawMessage, secrets [][]byte) string {
 	s := consoleText(field(raw, "?"), secrets)
+	if i := strings.Index(s, bundleOptions); i >= 0 {
+		return tail(s[:i+len(".bundle")], fileTail)
+	}
 	if i := strings.LastIndex(s, "?"); i >= 0 {
 		s = s[:i]
 	}

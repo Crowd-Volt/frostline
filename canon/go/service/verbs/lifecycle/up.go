@@ -35,6 +35,8 @@ type Up struct {
 	Slots ports.SlotGate
 	// Boost is the share launch boost (nil: none): told of every launch that started.
 	Boost ports.LaunchBoost
+	// Line shows the ups that wait, in `device list`; nil shows none.
+	Line *Line
 	// ups are the launches in flight, which a down cancels and waits for (Family shares them with down).
 	ups *launches
 	// Saved is the account's snapshots (nil on a box that keeps none): an agent's up --from may not name another session's.
@@ -50,6 +52,8 @@ type Up struct {
 	// State serves --state RUN:STATE (nil: a core that keeps no flow runs refuses it).
 	State *UpState
 	Reads
+	// room is the line of the ups that wait for a phone that has the whole machine (machine.go).
+	room machineLine
 }
 
 // stoppedBeforeLaunch is the refusal of an up that a down cancelled before it asked the runtime for anything.
@@ -341,7 +345,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		began = time.Unix(0, int64(since*float64(time.Second)))
 	}
 	pending := h.ups.begin(string(c.Device), began)
-	defer h.ups.finish(pending, false)
+	defer func() { h.ups.finish(pending, false) }()
 	prog := h.progress(c, args, h.typed(c, started))
 	prepared := prog.busy(ctx, h.now)
 	defer prepared()
@@ -382,33 +386,52 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if h.ups.wasCancelled(pending) {
 		return refuse(stoppedBeforeLaunch()), nil
 	}
-	settled, f := h.holdStart(ctx, c, tgt.Device, args.Private != nil)
-	if f != nil {
-		return refuse(f), nil
+	asked := cmp.Or(spec.AppPath, deref(args.App), deref(args.Target))
+	var begun ports.Launch
+	made := ""       // the run this call's launch made: the only one its claim may settle with (REVIEW-2008b L7)
+	claimed := false // the device is held as the calling session's until the launch settles
+	settled := func() {}
+	letDevice := func() { // what a try holds of the device
+		if claimed {
+			claimed = false
+			h.launched(ctx, c, tgt.Device, made)
+		}
+		settled()
+		settled = func() {}
 	}
-	defer settled()
-	claimed, launch, f := h.claimStarted(ctx, c, tgt.Device)
-	if f != nil {
-		return refuse(f), nil
-	}
-	spec.Launch = launch // the claim's token, which only the core sets (no word of up's grammar carries it)
-
-	made := "" // the run this call's launch made: the only one its claim may settle with (REVIEW-2008b L7)
-	if claimed {
-		defer func() {
-			if claimed {
-				h.launched(ctx, c, tgt.Device, made)
-			}
-		}()
-	}
-	if h.Add != nil { // before the launch copies the app: an add that runs meanwhile no longer finds it unused (unused.go)
-		h.stampLaunch(ctx, h.Add.Store, "", deref(args.Target), spec.AppPath)
+	defer func() { letDevice() }()
+	try := func() (*service.Failure, error) { // one ask of the runtime to start the launch
+		done, f := h.holdStart(ctx, c, tgt.Device, args.Private != nil)
+		if f != nil {
+			return f, nil
+		}
+		settled = done
+		var launch string
+		if claimed, launch, f = h.claimStarted(ctx, c, tgt.Device); f != nil {
+			return f, nil
+		}
+		spec.Launch = launch // the claim's token, which only the core sets (no word of up's grammar carries it)
+		spec.StartedBy = starter(c, tgt.Device)
+		if h.Add != nil { // before the launch copies the app: an add that runs meanwhile no longer finds it unused (unused.go)
+			h.stampLaunch(ctx, h.Add.Store, "", deref(args.Target), spec.AppPath)
+		}
+		var refused error
+		begun, refused = h.Runtime.Boot(ctx, tgt, &spec)
+		return nil, refused
 	}
 	if prog != nil {
 		spec.Say = prog.say
 	}
-	asked := cmp.Or(spec.AppPath, deref(args.App), deref(args.Target))
-	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
+	var waited time.Duration // in line for the machine
+	var f *service.Failure
+	if queued {
+		waited, f, err = h.tryInLine(ctx, c, &spec, tgt.Device, prog, &pending, try, letDevice)
+	} else {
+		f, err = try()
+	}
+	if f != nil {
+		return refuse(f), nil
+	}
 	letGo(filed) // the launch has its copy, or starts nothing
 	prepared()
 	if err == nil { // before a down that waits for this launch step reads the record
@@ -423,6 +446,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
 		f := launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), "up")
+		h.sayMachineBusy(ctx, c, f, tgt.Device, waited)
 		if f.Class == service.ClassBusy {
 			both, older := h.sayBuild(ctx, c, tgt.Device, asked)
 			if both != nil {

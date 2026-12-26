@@ -1,7 +1,9 @@
 package local
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 
 	"frostline/cli/refusal"
 	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 	"frostline/internal/lastwords"
 	"frostline/internal/sampler"
 	"frostline/render"
@@ -98,7 +101,39 @@ func CoreEnded(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	return whyEnded(string(out), monotonic(), func(start string) string { return lastwords.Of(StateDir(), start) })
+	return whyEnded(string(out), monotonic(), func(start string) string {
+		if own := lastwords.Of(StateDir(), start); own != "" || start == "" {
+			return own
+		}
+		log, err := exec.CommandContext(ctx, "journalctl", "--user", "--unit="+CoreUnit, "--lines=80", "--no-pager", "--output=json").Output() //nolint:gosec // a fixed command
+		if err != nil {
+			return "" // no journal this account may read
+		}
+		return lastLine(log, start)
+	})
+}
+
+// lastLine is the last thing that a start's own programs printed, from the journal (journalctl's JSON, one entry a line). The step before the core
+// refuses there (another kit is installed than the one that its unit names), and a core that breaks before it can keep its words says it there.
+func lastLine(log []byte, start string) string {
+	last := ""
+	for line := range bytes.Lines(log) {
+		var entry struct {
+			Message   any    `json:"MESSAGE"` // a list of bytes where it is no text
+			Transport string `json:"_TRANSPORT"`
+			Start     string `json:"_SYSTEMD_INVOCATION_ID"`
+		}
+		if json.Unmarshal(line, &entry) != nil || entry.Transport != "stdout" || entry.Start != start {
+			continue
+		}
+		if said, isText := entry.Message.(string); isText && strings.TrimSpace(said) != "" && !strings.HasPrefix(said, "time=") { // the core's running log
+			last = strings.TrimSpace(observe.TerminalText(said))
+			if strings.HasPrefix(last, "panic: ") || strings.HasPrefix(last, "fatal error: ") {
+				return last // what follows is the stack
+			}
+		}
+	}
+	return last
 }
 
 func whyEnded(show string, now time.Duration, words func(start string) string) string {

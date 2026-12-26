@@ -109,6 +109,10 @@ function shaped(path, given) {
     if (path === "swipe" && given.length >= 4 && given.length <= 5) {
         return {x1: first, y1: second, x2: third, y2: fourth, ...(fifth === undefined ? {} : {ms: fifth})};
     }
+    if (path === "swipe" && given.length === 2 && plainObject(first) && plainObject(second)) {   // its options behind it, as of d.tap
+        for (const key of Object.keys(second)) if (Object.hasOwn(first, key)) throw usage(path, "received " + key + " twice");
+        return options(path, {...first, ...second});
+    }
     const leading = LEADING[path];
     const shortForm = leading && typeof first === "string";
     if (given.length > (shortForm ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -46,6 +47,9 @@ func TestProxyMetroErrorTextKeepsMetroSentence(t *testing.T) {
 		{"--boundary\r\n{\"type\":\"TransformError\",\"message\":\"\\u001b[31mSyntax\\u001b[0m   error\\n\\ncode frame\"}\r\n--boundary--", "TransformError: Syntax error"},
 		{`{"message":"Unable to resolve module ./x"}`, "Unable to resolve module ./x"},
 		{"  plain   text\nanswer  ", "plain text answer"},
+		// longer than 8 KB, with the stack behind the sentence (MEASURED 2026-12-24, Expo SDK 58: 8,534 bytes)
+		{`{"type":"UnableToResolveError","message":"Unable to resolve module ../ui/shape from /p/SignIn.tsx: \n\nNone of these files exist:","stack":"` +
+			strings.Repeat("at resolve (/p/node_modules/metro/src/x.js:1:1) ", 200) + `"}`, "Unable to resolve module ../ui/shape from /p/SignIn.tsx:"},
 		{`{"nomessage":1} after`, `{"nomessage":1} after`},
 	}
 	for _, c := range cases {

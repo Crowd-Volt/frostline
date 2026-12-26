@@ -78,6 +78,17 @@ func (p *launchProgress) say(line string) {
 	_, _ = fmt.Fprintln(p.w, line)
 }
 
+// turn says that a launch that waited in line begins now: its seconds count from here.
+func (p *launchProgress) turn(now time.Time, waited time.Duration) {
+	if p == nil {
+		return
+	}
+	p.say(fmt.Sprintf("frostline up: the machine is free after %d s in line; it starts", int(waited.Round(time.Second)/time.Second)))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.begun, p.last = now, time.Time{}
+}
+
 // phase is where the launch is, in plain words, from the record's state. An uncached launch says why it is slow: the first
 // launch on a fresh box spent 105 s at "Starting iOS" with nothing said (dogfood 12-14, 4 vCPU).
 func phase(state string, uncached bool) string {

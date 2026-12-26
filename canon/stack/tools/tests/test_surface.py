@@ -158,8 +158,11 @@ class ShippedDocs(unittest.TestCase):
         for d, name in ((DC.AGENT_DOCS, 'AGENTS.md'), (DC.CANON_DOCS, 'ALPHA-QUICKSTART.md')):
             text = (d / name).read_text()
             self.assertIn('first hour', text.lower(), name)
-            for verb in ('doctor', 'app add ', 'up ', 'look', 'wait ', 'record ', 'down --all --wait'):
+            for verb in ('doctor', 'app add ', 'up ', 'look', 'wait ', 'record '):
                 self.assertIn('frostline ' + verb, text, '%s: the first-hour path lacks %s' % (name, verb))
+            self.assertRegex(text, r'frostline down (--all )?--wait', f'{name}: the first-hour path does not end its device')
+        # what an agent copies ends its own device, not everybody's of the account
+        self.assertNotIn('down --all', (DC.AGENT_DOCS / 'AGENTS.md').read_text())
 
     def test_release_marks_match_the_cli(self):
         """The release table (`help releases`) names every verb the CLI marks with `since`, on the row of that release, and no release

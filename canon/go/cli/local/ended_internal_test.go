@@ -49,6 +49,25 @@ func TestWhyTheCoreEnded(t *testing.T) {
 	}
 }
 
+// A start that left no words of its own is told by the last line its programs printed: the launcher's refusal, never systemd's own lines, another
+// start's, or the running log of a core that went well. MEASURED 12-24: the command said "status 2" while the journal had the whole reason.
+func TestTheLastLineOfAStart(t *testing.T) {
+	entry := func(transport, start, message string) string {
+		return `{"_TRANSPORT":"` + transport + `","_SYSTEMD_INVOCATION_ID":"` + start + `","MESSAGE":` + message + "}\n"
+	}
+	log := entry("stdout", "old", `"an earlier start"`) +
+		entry("stdout", "now", `"frostline-launch: refused: this service runs the kit B, not A"`) +
+		entry("stdout", "now", `"time=2026-12-24T23:36:07.882Z level=INFO msg=lifecycle"`) +
+		entry("stdout", "now", `[102,111]`) + entry("stdout", "now", `""`) +
+		entry("stdout", "broken", `"panic: no store"`) + entry("stdout", "broken", `"main.main()"`) +
+		entry("journal", "now", `"Main process exited, code=exited, status=2/INVALIDARGUMENT"`) + "no JSON\n"
+	for start, want := range map[string]string{"now": "frostline-launch: refused: this service runs the kit B, not A", "old": "an earlier start", "broken": "panic: no store", "none": ""} {
+		if got := lastLine([]byte(log), start); got != want {
+			t.Errorf("%s: %q, want %q", start, got, want)
+		}
+	}
+}
+
 // Only a call that was cut asks why: one that fails for a reason of its own keeps it, and one that went well has none.
 func TestOnlyACutCallAsksWhy(t *testing.T) {
 	client := Client{Ended: func(context.Context) string { return "the disk is full" }}

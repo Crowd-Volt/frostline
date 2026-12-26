@@ -66,6 +66,16 @@ func (c *Caller) Holds(device string) (role, ends string, mine bool) {
 	return c.holding(device, c.Session)
 }
 
+// Owns says whether device is the call's own agent session's, its own or one that it started; known is false for a call that carries no
+// session: nobody can say whose a person's shell is.
+func (c *Caller) Owns(device string) (own, known bool) {
+	if c.Session == "" || c.holding == nil {
+		return false, false
+	}
+	role, _, _ := c.holding(device, c.Session)
+	return role != "", true
+}
+
 // AgentOwned says whether an agent session other than an a-ID's own owns device: one its run started, or one its record names.
 // False without a custody lookup (a handler's test) and for an a-ID, which is its session's by name.
 func (c *Caller) AgentOwned(device string) bool {

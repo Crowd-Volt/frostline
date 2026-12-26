@@ -162,7 +162,7 @@ as your own account:
 curl -fsSL https://frostline.sh | bash               # about 6 to 12 minutes, mostly the download from Apple; asks for sudo
 frostline up settings                                # a device with the built-in Settings app
 frostline tap "General" --expect-visible "About"     # tap, and check that it worked
-frostline down --all                                 # stop the device
+frostline down                                       # stop it
 ```
 
 Then try the sample app the installer unpacked: `cd ~/frostline/frostline-sample-paritylab && frostline up ./ParityLab.app`

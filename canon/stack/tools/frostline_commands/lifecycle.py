@@ -68,6 +68,14 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
     return out
 
 
+def _as_typed(argv: list[str]) -> list[str]:
+    """the words of an `up` as somebody types them: the app first. The core writes it last, behind `--`, where one more option at the end of
+    a command that an answer prints would be read as a second app (MEASURED 2026-12-24: `... -- settings --json`)"""
+    if argv[-2:-1] == ["--"] and not argv[-1].startswith("-"):
+        return [argv[-1], *argv[:-2]]
+    return argv
+
+
 def _launch_args(
     host: Host, verb: str, a: argparse.Namespace, *, registry: bool = True
 ) -> argparse.Namespace:
@@ -75,7 +83,7 @@ def _launch_args(
     folder the member uploaded is the registry app the verb installed (`--app-path`), else the name or registry path is the
     registry's to resolve"""
     ua = host.parser().parse_args([verb, *json.loads(a.argv)])
-    ua._typed_argv = json.loads(a.argv)
+    ua._typed_argv = _as_typed(json.loads(a.argv))
     host.TYPED_UP[:] = [verb, *ua._typed_argv]
     ua._member_app_snapshot = None
     if (
@@ -110,6 +118,7 @@ def up_step(a: argparse.Namespace, host: Host) -> Result:
         return up_effects.execute(ua, host)
     ua = _launch_args(host, "up", a)
     ua._stands_in = getattr(a, "stands_in", False)
+    ua._started_by = getattr(a, "started_by", None)
     if a.phase == "check":
         return {}
     if a.phase == "finish":
@@ -199,6 +208,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     copy: Any = spec.get("app_copy") or ""
     receipt: Any = spec.get("app_receipt") or ""
     stands_in: Any = spec.get("stands_in", False)
+    starter: Any = spec.get("started_by")
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
@@ -211,7 +221,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         not all(isinstance(v, str) for v in texts)
         or set(spec)
         - {"words", "app_path", "app_build", "app_copy", "app_receipt"}
-        - {"secrets", "launch", "recipe_read_only", "stands_in"}
+        - {"secrets", "launch", "recipe_read_only", "stands_in", "started_by"}
         or bool(copy) != bool(receipt)
         or copy
         and (build or not path or method == "boot.relaunch")
@@ -222,8 +232,9 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         )
         or not isinstance(read_only, bool)
         or not isinstance(stands_in, bool)
-        or (read_only or stands_in)
-        and not host.CORE_STEP  # only the core marks a script's up, or a device's
+        or not isinstance(starter, dict | None)
+        or (read_only or stands_in or starter)
+        and not host.CORE_STEP  # only the core marks a script's up, or a device's, or says who asked
     ):
         raise host.Fail("usage", f"{method} is not asked with those values")
     # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
@@ -236,7 +247,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     ns = argparse.Namespace(
         phase=_BOOT[method], argv=json.dumps(words), app_path=path or None
     )
-    ns.stands_in = stands_in
+    ns.stands_in, ns.started_by = stands_in, starter
     ns.carry, ns.running = (
         json.dumps(carried.get("token")),
         bool(carried.get("running")),

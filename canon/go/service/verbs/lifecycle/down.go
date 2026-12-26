@@ -519,7 +519,7 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 	stopped := make([]map[string]any, 0, len(mine))
 	for _, p := range cancelled {
 		if !p.started { // it left no record to list
-			stopped = append(stopped, map[string]any{"device": nilIfEmpty(p.device), "ok": true, "cancelled_launch": true,
+			stopped = append(stopped, map[string]any{"device": nilIfEmpty(strings.TrimPrefix(p.device, anySolo)), "ok": true, "cancelled_launch": true,
 				"session": nil, "app": nil, "leftover": []any{}, "reaped": []any{}, "down_s": nil})
 		}
 	}

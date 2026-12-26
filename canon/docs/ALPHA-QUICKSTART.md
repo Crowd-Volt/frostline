@@ -107,7 +107,7 @@ frostline look --raw                        # every label with its position
 frostline logs --native --tail 40        # the app's stderr
 frostline record /tmp/take --seconds 5 --video --min-frames 1     # frames, times and video.mp4 (also of a still screen)
 frostline device list                             # your devices
-frostline down --all --wait              # stop them all and check that nothing is left
+frostline down --wait                    # stop it and check that nothing is left
 ```
 
 A laptop's `frostline help` lists what runs there, and `frostline help VERB` shows its options. Commands such as

@@ -29,7 +29,7 @@ import frostline_exec as FX  # noqa: E402
 import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
-from frostline_commands.up_effects import OWN_FIRST_START_S, share_the_box  # noqa: E402
+from frostline_commands.up_effects import OWN_FIRST_START_S, share_the_box, whole_box  # noqa: E402
 
 
 def clock(t: float, now: float) -> str:
@@ -80,16 +80,35 @@ class SoloHoldsTheBox(_Box):
         self.assertTrue(any('A solo session of Settings (started %s, 12 min ago, ends by' % clock(self.t0, now) in f.message
                             for now in (a, b)), f.message)
         self.assertIn('is using the whole box; devices can start once it ends', f.message)
-        self.assertIn('run `frostline down`', f.message)
         self.assertNotIn('LAUNCH.lock', f.message)
-        self.assertEqual(f.extra['next'], 'frostline status')   # whose session it is, is not known here: nothing ends it
-        self.assertIn('end it if you started it', f.extra['hint'])
+        self.assertEqual(f.extra['next'], 'frostline up Settings --minutes 23 --queue 780')   # it ends within 12 minutes
         self.assertIsNone(f.extra['holders'][0]['device'])
+
+    def test_nobody_is_told_to_end_it(self) -> None:
+        """agent-dx 11: whoever read it ended the phone of another agent, or wrote a waiting loop of their own"""
+        self.session()
+        for device in (None, 'd4'):
+            with mock.patch.object(F, 'DEVICE', device):
+                f = self.refusal(F.busy_solo_holds_box)
+            self.assertNotIn(' down', json.dumps([f.message, f.extra]))
+            self.assertEqual(f.extra['waits_for'], 'machine')
+
+    def test_the_line_is_the_same_command_again(self) -> None:
+        def line(typed: list[str], device: str | None = None, ends: float = 0) -> str | None:
+            with mock.patch.object(F, 'TYPED_UP', typed), mock.patch.object(F, 'DEVICE', device):
+                return F._same_up_in_line([{'bound_end': time.time() + ends}]).said(device).get('next')
+        self.assertEqual(line(['up', './My App.app'], 'd4', 60), "frostline --device d4 up './My App.app' --queue 600")
+        self.assertEqual(line(['up', 'Maps'], ends=1500), 'frostline up Maps --queue 1560')   # until it ends, and a minute
+        self.assertEqual(line(['up', 'Maps'], ends=90000), 'frostline up Maps --queue 1800')
+        self.assertEqual(line(['up', '--queue', '30', 'Maps']), 'frostline up Maps --queue 600')
+        self.assertEqual(line(['up', '--queue', 'Maps']), 'frostline up Maps --queue 600')
+        self.assertEqual(line(['up', '--queue=30', 'Maps', '--', '-x']), 'frostline up Maps --queue 600 -- -x')
+        self.assertIsNone(line(['up', 'Maps', '--app-arg', 'secret']))
 
     def test_no_live_session_yet(self):
         f = self.refusal(F.busy_solo_holds_box)
         self.assertIn('A solo launch is starting or stopping', f.message)
-        self.assertEqual(f.extra['next'], 'frostline status')
+        self.assertEqual((f.extra['next'], f.extra['waits_for']), ('frostline up Settings --minutes 23 --queue 600', 'machine'))
 
 
 class SoloRefusedWhileOthersRun(_Box):
@@ -103,9 +122,9 @@ class SoloRefusedWhileOthersRun(_Box):
         self.assertIn('on d2 Maps', f.message)
         self.assertNotIn('bg', f.message)
         self.assertIn('A solo launch needs the whole box', f.message)
-        self.assertIn('run `frostline --device d1 down`', f.message)
-        self.assertIn('run `frostline --device d2 down`', f.message)
+        self.assertNotIn(' down', json.dumps([f.message, f.extra]))
         self.assertEqual(f.extra['next'], 'frostline --device auto up Settings --minutes 23')
+        self.assertEqual(f.extra['or'], ['frostline up Settings --minutes 23 --queue 780'])
         self.assertEqual([h['device'] for h in f.extra['holders']], ['d1', 'd2'])
         self.assertNotIn('pid', f.message)
 
@@ -183,7 +202,6 @@ class APrivateDevice(_Box):
         self.silent([f.message, f.extra])
         self.assertIn('2 device sessions are running on this box', f.message)
         self.assertIn('on a private device an app (started', f.message)
-        self.assertIn('run `frostline device list --private`', f.message)
         self.assertIn('on d2 Maps', f.message)
 
     def test_a_full_box_does_not_name_it(self) -> None:
@@ -295,8 +313,7 @@ class Rendering(_Box):
         ui = mock.Mock(mark=lambda k: 'x', c=lambda code, t: t)
         lines = H.failure(ui, 'up', f.kind, f.message, f.extra)
         self.assertTrue(lines[0].startswith('x A solo session'))
-        self.assertTrue(any(line.startswith('  Next:  frostline ') for line in lines[1:]), lines)
-        self.assertTrue(any(line.startswith('  Hint:  ') and 'end it if you started it' in line for line in lines[1:]), lines)
+        self.assertIn('  Next:  frostline up Settings --minutes 23 --queue 780', lines)
         self.assertNotIn('One app runs at a time', '\n'.join(lines))
 
     def test_old_wordings_gone(self):
@@ -349,7 +366,7 @@ class ADeviceBesideASoloSession(_Box):
         self.calls: list[float] = []
         real = F._launch_lock
 
-        def spy(fd: int, mode: int, timeout: float = 30) -> None:
+        def spy(fd: int, mode: int, timeout: float = 30, **_solo: bool) -> None:
             self.calls.append(timeout)
             real(fd, mode, timeout=min(timeout, 0.2))
 
@@ -417,16 +434,36 @@ class ADeviceBesideASoloSession(_Box):
                 f = self.refusal(share_the_box, Host(vars(F)), self.fd)
             self.assertIn('Frostline is updating', f.message)
             self.assertNotIn('down', f.message + str(f.extra))
-            self.assertEqual(f.extra['next'], 'frostline up Settings --minutes 23')   # the same line, which helps when that start is over
+            self.assertEqual(f.extra['next'], 'frostline up Settings --minutes 23 --queue 780')   # the same line, which waits until that start is over
             with mock.patch.object(F, 'TYPED_UP', ['up', 'My App']):   # an up from the core, whose argv is `_runtime up`
-                self.assertEqual(self.refusal(F.busy_solo_holds_box).extra['next'], "frostline up 'My App'")
+                self.assertEqual(self.refusal(F.busy_solo_holds_box).extra['next'], "frostline up 'My App' --queue 780")
 
     def test_a_persons_session_that_only_starts_like_it_is_refused_at_once(self) -> None:
         self.session(id='prewarm-mine')
         fcntl.flock(self.held, fcntl.LOCK_EX)
         f = self.refusal(share_the_box, Host(vars(F)), self.fd)
         self.assertEqual(self.calls, [0])
-        self.assertIn('run `frostline down`', f.message)
+        self.assertEqual(f.extra['waits_for'], 'machine')
+
+    def test_a_phone_without_a_name_is_refused_at_once_beside_one_that_runs(self) -> None:
+        """MEASURED 2026-12-24: `frostline up settings` beside a running phone said nothing for 30 s, then busy"""
+        for spare in ({}, {'standby': {}}):  # one that a person started ahead yields to nobody
+            self.calls.clear()
+            self.session('d1', **spare)
+            fcntl.flock(self.held, fcntl.LOCK_SH)
+            with self.assertRaises(BlockingIOError):
+                whole_box(Host(vars(F)), self.fd)
+            self.assertEqual(self.calls, [0])
+
+    def test_a_phone_that_ends_by_itself_soon_is_waited_for(self) -> None:
+        for what in ({'state': 'stopping'}, {'id': 'add-warm-1'}, {'standby': {'pool': True}}):
+            with self.subTest(what):
+                self.calls.clear()
+                self.session('d1', **what)
+                fcntl.flock(self.held, fcntl.LOCK_SH)
+                with self.assertRaises(BlockingIOError):
+                    whole_box(Host(vars(F)), self.fd)
+                self.assertEqual(self.calls, [0, 30])
 
     def test_a_box_devices_share_is_shared_at_the_first_try(self):
         self.session('d1')

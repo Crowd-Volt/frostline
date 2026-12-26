@@ -39,6 +39,7 @@ met step waited_app_ms timeout_s timeout_default slow parent paused_ms waited_ms
 types default release kit_content source_offer mode capabilities unsupported host_tools leftover clean unused background
 seconds display total_rss_mb total_cpu_pct time_note app_note kit times end calls limits_hit limits_note server_died note app_exit
 size_mb screenshots ips ui_tree
+free why_busy holders last mine started_by started ends_by waits_for
 `) {
 		fields[name] = true
 	}

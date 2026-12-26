@@ -70,6 +70,8 @@ func (a BootArg) MarshalJSON() ([]byte, error) {
 type BootSpec struct {
 	AppArg       []BootArg `json:"app_arg,omitempty"`
 	FixtureRoute []string  `json:"fixture_route,omitempty"`
+	// StartedBy is who asked for the launch, which its record keeps for the next one who finds the device there. The core sets it.
+	StartedBy *Starter `json:"started_by,omitempty"`
 	// AppPath is the registry app a member's uploaded folder was installed as (the verb filed it under the caller's name).
 	AppPath string `json:"app_path,omitempty"`
 	// AppBuild is the build that was filed there for this launch (AppAdded.Build): the runtime starts that one or refuses.
@@ -144,6 +146,13 @@ type BootSpec struct {
 	// StandsIn says the launch starts what stands in for a device (its fork, its restart, the Safari that takes its place): its words say
 	// whose localhost that device had, and they are nobody's word about the app. The core sets it, never a caller's words.
 	StandsIn bool `json:"stands_in,omitempty"`
+}
+
+// Starter is who started a device: an agent by its client's name and its project, or a shell by its folder ("" when nobody knows it).
+type Starter struct {
+	Agent   string `json:"agent,omitempty"`
+	Project string `json:"project,omitempty"`
+	Folder  string `json:"folder,omitempty"`
 }
 
 // RelaunchSpec is one `relaunch`.

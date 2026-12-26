@@ -670,3 +670,35 @@ func TestTheWordForAnAppsOwnLocalhostGoesWithIt(t *testing.T) {
 		}
 	}
 }
+
+// One call says whether the build at hand is the one that is added, by its identity or by its files, and adds nothing.
+func TestAddCheckSaysWhetherTheBuildIsTheOneThatIsAdded(t *testing.T) {
+	for _, tc := range []struct {
+		store *fakeStore
+		name  string
+		sig   string
+		want  string
+		next  string
+		same  bool
+	}{
+		{name: "its identity is known", sig: "tree:1", store: &fakeStore{kept: map[string]*lifecycle.AppInfo{"Probe|tree:1": {Name: "Probe"}}}, same: true, want: "Probe is added from this very build"},
+		{name: "its files are the same", sig: "tree:2", store: &fakeStore{same: map[string]*ports.AppAdded{"Probe": {Name: "Probe"}}}, same: true, want: "Probe is added from this very build"},
+		{name: "another build", sig: "tree:2", store: &fakeStore{existing: map[string]lifecycle.InstalledApp{"Probe": {Stem: "Probe"}}}, want: "another build is added as Probe", next: "frostline app add build/Probe.app"},
+		{name: "none", store: &fakeStore{}, want: "no app named Probe is added", next: "frostline app add build/Probe.app"},
+	} {
+		h := &addHarness{store: tc.store}
+		reply, out, _ := h.call(t, admin, `{"source":"build/Probe.app","check":true,"source_sig":"`+tc.sig+`"}`, wire.OutputJSON)
+		var got struct {
+			Same    *bool  `json:"same"`
+			Message string `json:"message"`
+			Next    string `json:"next"`
+			OK      bool   `json:"ok"`
+		}
+		if json.Unmarshal([]byte(out), &got) != nil || reply.Err != nil || !got.OK || got.Same == nil || *got.Same != tc.same || got.Message != tc.want || got.Next != tc.next {
+			t.Errorf("%s: %s, %+v", tc.name, out, reply.Err)
+		}
+		if tc.store.filed != "" || tc.store.plan != nil || len(tc.store.marked) != 0 {
+			t.Errorf("%s: it was added: %+v", tc.name, tc.store)
+		}
+	}
+}

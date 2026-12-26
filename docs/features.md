@@ -493,7 +493,8 @@ frostline gc --dry-run         # what could be deleted to free disk space
 frostline --device one up MyApp
 frostline --device two up MyApp
 frostline device list
-frostline down --all
+frostline --device one down
+frostline --device two down
 ```
 
 **Run one script on several devices.**

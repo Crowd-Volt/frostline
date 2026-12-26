@@ -111,6 +111,7 @@ func (l *launches) restarted(r *restart, lineage []string) bool {
 type launch struct {
 	began     time.Time
 	done      chan struct{}
+	off       chan struct{} // closed when a down cancels it
 	device    string
 	end       sync.Once
 	cancelled bool // under launches.mu
@@ -118,7 +119,7 @@ type launch struct {
 }
 
 func (l *launches) begin(device string, now time.Time) *launch {
-	p := &launch{device: device, began: now, done: make(chan struct{})}
+	p := &launch{device: device, began: now, done: make(chan struct{}), off: make(chan struct{})}
 	if l != nil {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -159,6 +160,9 @@ func (l *launches) cancel(covers func(*launch) bool) []*launch {
 	var out []*launch
 	for _, p := range l.pending {
 		if covers(p) {
+			if !p.cancelled {
+				close(p.off)
+			}
 			p.cancelled = true
 			out = append(out, p)
 		}

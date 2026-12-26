@@ -59,7 +59,7 @@ frostline up settings                               # a device with the built-in
 frostline look                                      # what is on screen: labels, roles and frames
 frostline tap "General" --expect-visible "About"    # tap, then check the next screen
 frostline look --out phone.png                      # a picture of the screen
-frostline down --all --wait                         # stop every device
+frostline down --wait                               # stop it, and check that nothing is left
 ```
 
 To see the picture on your own computer, copy it there: `scp you@BOX:phone.png .` To watch the phone live in a browser instead,
@@ -87,7 +87,7 @@ live or for a build with the JavaScript inside: [React Native and Expo](react-na
 On the box:
 
 ```sh
-frostline down --all               # one device at a time on your own box, unless you name them (--device NAME)
+frostline down                     # end the one from before: a device without a name (--device NAME) runs alone
 frostline up ./MyApp.app           # install the build, launch it, wait for its first screen
 frostline up MyApp                 # later launches, by name
 ```
@@ -105,7 +105,7 @@ cd ~/frostline/frostline-sample-paritylab
 frostline up ./ParityLab.app                        # starts on its home screen, "Pilot v1 Probes"
 frostline run check.ts                              # 4 taps, each checked: "ParityLab sample: 4 checks passed"
 frostline test flow parity.yaml --app ParityLab     # the same checks as a flow: 10 steps, each passed or failed
-frostline down --all
+frostline down
 ```
 
 `check.ts` starts from the home screen: run it right after `up` (or after `frostline relaunch`).

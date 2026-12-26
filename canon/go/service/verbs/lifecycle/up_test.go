@@ -237,6 +237,13 @@ func TestProgressDrawsOneLineOnATerminalAndSpeaksRarelyOffOne(t *testing.T) {
 	var none *launchProgress
 	none.look(t0, "booting", "") // a call with nowhere to say it
 	none.done()
+	plain.Reset()
+	q.turn(t0.Add(time.Minute), 48*time.Second) // it stood in line until now
+	q.look(t0.Add(61*time.Second), "launching", "")
+	q.look(t0.Add(75*time.Second), "launching", "")
+	if got := plain.String(); !strings.Contains(got, "after 48 s in line; it starts") || !strings.Contains(got, ", 15 s so far") || strings.Count(got, "\n") != 2 {
+		t.Errorf("after a wait in line: %q", got)
+	}
 	if newLaunchProgress(nil, true, "Demo", t0) != nil {
 		t.Fatal("no stderr, no progress")
 	}
@@ -261,10 +268,10 @@ func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
 		catalogSkip   []string
 		specSkip      []string
 	}{
-		// launch, recipe_read_only and stands_in: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
+		// launch, recipe_read_only, stands_in and started_by: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
 		// "-": Say, which no request carries; state and paused: up --state is the core's (upstate.go), never the runtime's launch;
 		// private: the word of a private device is the core's alone, and the runtime is never told of it (privatedevice.go)
-		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused", "private"}, []string{"app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in", "-"}},
+		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused", "private"}, []string{"app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in", "started_by", "-"}},
 		{schema.RelaunchArgs{}, ports.RelaunchSpec{}, nil, []string{"app_path", "app_build"}},
 	} {
 		want, got := tags(tc.catalog, tc.catalogSkip...), tags(tc.spec, tc.specSkip...)

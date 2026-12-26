@@ -266,16 +266,27 @@ func publishFlowModes(dir string) error {
 	})
 }
 
-// localFailurePicture is where a failed flow's picture goes when the caller named no folder: flow-failure-HHMMSS.png in the first of
-// the working folder, home and /tmp the caller can write.
-func localFailurePicture(cwd, home string, now time.Time) string {
-	name := "flow-failure-" + now.Format("150405") + ".png"
-	for _, dir := range []string{cwd, home, "/tmp"} {
-		if dir != "" && writableDir(dir) {
-			return filepath.Join(dir, name)
+// failurePictures is how many of them stay.
+const failurePictures = 50
+
+// localFailurePicture is where a failed flow's picture goes when the caller named no folder: flow-failure-DAY-TIME.png in the caller's own state
+// folder (state is XDG_STATE_HOME, "" for the usual one), which keeps the last ones, or in /tmp. Never in the working folder: that is mostly a
+// project, and an agent commits what it finds there.
+func localFailurePicture(state, home string, now time.Time) string {
+	name := "flow-failure-" + now.Format("20060102-150405") + ".png"
+	if state == "" && home != "" {
+		state = filepath.Join(home, ".local", "state")
+	}
+	dir := filepath.Join(state, "frostline", "flow-failures")
+	if state == "" || os.MkdirAll(dir, 0o700) != nil || !writableDir(dir) {
+		return "/tmp/" + name
+	}
+	if old, _ := filepath.Glob(filepath.Join(dir, "flow-failure-*.png")); len(old) >= failurePictures { // sorted by name, so by time
+		for _, file := range old[:len(old)-failurePictures+1] {
+			_ = os.Remove(file)
 		}
 	}
-	return "/tmp/" + name
+	return filepath.Join(dir, name)
 }
 
 func writableDir(dir string) bool {
@@ -332,6 +343,5 @@ func flowDefaults(args schema.RawArgs, home string) {
 	if raw := args["failure_as"]; len(raw) != 0 && string(raw) != "null" {
 		return
 	}
-	cwd, _ := os.Getwd()
-	args["failure_as"], _ = json.Marshal(localFailurePicture(cwd, home, time.Now()))
+	args["failure_as"], _ = json.Marshal(localFailurePicture(os.Getenv("XDG_STATE_HOME"), home, time.Now()))
 }

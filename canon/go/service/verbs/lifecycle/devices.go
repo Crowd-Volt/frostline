@@ -82,6 +82,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 			row[k] = v
 		}
 		live := !terminal(str(s.doc, "state")) && s.alive && s.device() != bgDevice && s.device() != lsDevice
+		if live {
+			h.starterField(c, s, row)
+		}
 		if live && h.Paused != nil && h.Paused(ctx, s.device()) {
 			row["paused"] = pausedMark(s.device())
 		} else if live && h.Locked != nil && h.Locked(ctx, s.device()) { // a paused device's frames are not read
@@ -198,13 +201,20 @@ func (h *Devices) statusFields(c *service.Request, all []*stored, res map[string
 	}
 	res["status"] = "empty"
 	if live > 0 {
-		res["status"] = "running"
-		if res["next"] == nil {
-			res["next"] = stopByName()
-		}
+		res["status"] = "running" // no next step: these may be another agent's phones, and nothing has to be done about them
 		return
 	}
 	(&Ps{Reads: h.Reads}).launchFailed(c, all, res)
+}
+
+// starterField adds who started a live device, and for an agent's call whether it is that agent's own.
+func (h *Devices) starterField(c *service.Request, s *stored, row map[string]any) {
+	if by := startedBy(c, s.device(), s.doc); by != nil {
+		row["started_by"] = by
+	}
+	if own, known := c.Owns(s.device()); known {
+		row["mine"] = own
+	}
 }
 
 // peopleFields adds who drives device to its row: held (a person has its controls: until when), needs (an agent's open ask: why
@@ -474,6 +484,10 @@ func deviceLines(res map[string]any) []string {
 		lines = append(append(lines, "No devices running."), nextstep.Frostline("app", "list").Hint("up starts one of these names").Said("").Lines()...)
 	}
 	rows := [][]string{{"DEVICE", "STATE", "APP", "SCREEN"}}
+	starts := slices.ContainsFunc(devs, func(d map[string]any) bool { return d["started_by"] != nil })
+	if starts {
+		rows[0] = append(rows[0], "STARTED")
+	}
 	for _, d := range devs {
 		name := "solo"
 		if s, ok := d["device"].(string); ok {
@@ -496,7 +510,12 @@ func deviceLines(res map[string]any) []string {
 		if d["private"] == true {
 			state += " (private)"
 		}
-		rows = append(rows, []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])})
+		row := []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])}
+		if starts {
+			by, _ := d["started_by"].(map[string]any)
+			row = append(row, sayStarter(by))
+		}
+		rows = append(rows, row)
 	}
 	if len(rows) > 1 {
 		lines = append(lines, columns(rows)...)

@@ -81,7 +81,9 @@ A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expecta
 - `frostline mcp --device NAME` sends every call that names no device to `NAME`, so you and the agent can look at the
   same screen.
 - On your own box, a device you start from your shell without `--device` holds the whole box. End it
-  (`frostline down --all`) before an agent starts its own, or start yours with `--device NAME`.
+  (`frostline down`) before an agent starts its own, or start yours with `--device NAME`. An `up` beside it is refused and
+  says whose phone has the machine and until when; `frostline up MyApp --queue 600` waits in line and starts by itself when
+  that phone ends. `frostline status` says `free: true` or `false`.
 
 ## The skill
 

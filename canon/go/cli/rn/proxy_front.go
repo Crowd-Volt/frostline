@@ -104,7 +104,9 @@ func (s *wsSink) close(code uint16) error {
 // frontApp is what the app's own requests came to.
 type frontApp struct {
 	manifest, bundle, prewarm *odict
-	changed                   chan struct{} // closed, and replaced, whenever the bundle record changes: what a reload waits on
+	changed                   chan struct{}     // closed, and replaced, whenever the bundle record changes: what a reload waits on
+	bundles                   map[string]string // the path asked for each bundle, by its name: what Metro knows its lines by (noteBundle)
+	lastBundle                string
 	bundleActive              int
 }
 

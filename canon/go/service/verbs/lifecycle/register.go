@@ -182,7 +182,8 @@ func (d *Deps) Family() service.Family {
 	down.Reads = reads
 	d.stats = &Stats{Reads: reads}
 	down.ups = &launches{}
-	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, Saved: d.Saved, Stopper: down.Stopper, After: d.AfterUp, Reads: reads}
+	line := &Line{}
+	up := &Up{Line: line, Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, Saved: d.Saved, Stopper: down.Stopper, After: d.AfterUp, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Reads: reads}
 	if cat, err := schema.Commands(); err == nil {
 		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")
@@ -191,7 +192,6 @@ func (d *Deps) Family() service.Family {
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
 	test := &Test{Flow: d.Flow, Store: store, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
-	line := &Line{}
 	devices := &Devices{Line: line, Reads: reads}
 	wait := &Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}
 	if jobs, ok := rt.(ports.RuntimeJobs); ok { // the runtime that boots also starts its jobs (pyruntime.Runtime)
@@ -200,7 +200,7 @@ func (d *Deps) Family() service.Family {
 	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), Spawn{test}.Native(), Keyboard{test}.Native(), Accessibility{test}.Native(), pushFile.Native(), {Name: "app add", Handle: add.Handle, Repeat: service.Converges},
 		{Name: "app remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
 		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Line: line, Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
-		(&Status{Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
+		(&Status{Slots: d.Slots, Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
 	state := &State{Reads: reads, Saved: d.Saved, Stop: down.Handle, DecodeDown: relaunch.DecodeDown}
 	if d.Sessions != nil && d.Sessions.Store != nil {
