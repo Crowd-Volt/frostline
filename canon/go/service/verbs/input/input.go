@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
@@ -61,14 +62,10 @@ type Device struct {
 // InputWaiting refuses an input to a frozen device that still holds the one before: a frozen device plays its input as
 // frames are stepped, and inputs sent without a step would only pile up and then replay on resume. Nothing was sent.
 func InputWaiting(device string) error {
-	command := "frostline"
-	if device != "" {
-		command += " --device " + device
-	}
 	f := service.Fail(service.ClassBusy, "the device is frozen and still holds the input before this one, which is played as frames are "+
 		"stepped: a frozen device takes one input at a time (nothing was sent)")
-	f.Next = command + " frame step 60   (plays the held input, then send this one), or " + command + " frame resume"
-	return f.WithText("why", "frozen")
+	return f.WithStep(nextstep.Frostline("frame", "step", "60").Hint("it plays the held input; then send this one").
+		Or(nextstep.Frostline("frame", "resume"))).For(wire.DeviceID(device)).WithText("why", "frozen")
 }
 
 // TapHeld is why the Go tap does not serve a tap on a held clock: the input before is unplayed (refused), or the app
@@ -84,18 +81,12 @@ func TapHeld(device string, unplayed bool) error {
 // Backgrounded refuses an input to an app that `device home` sent to the background or `device lock` locked away: the display
 // does not show it, so nothing on it is the app's to act on. Nothing was sent.
 func Backgrounded(device string, hold ports.SceneHold) error {
-	command := "frostline"
-	if device != "" {
-		command += " --device " + device
-	}
 	if hold == ports.SceneLocked {
 		f := service.Fail(service.ClassBusy, "the device is locked (device lock): nothing of the app is on the screen to act on (nothing was sent)")
-		f.Next = command + " device unlock"
-		return f.WithText("why", "locked")
+		return f.WithStep(nextstep.Frostline("device", "unlock")).For(wire.DeviceID(device)).WithText("why", "locked")
 	}
 	f := service.Fail(service.ClassBusy, "the app is in the background (device home): nothing of it is on the screen to act on (nothing was sent)")
-	f.Next = command + " device foreground"
-	return f.WithText("why", "background")
+	return f.WithStep(nextstep.Frostline("device", "foreground")).For(wire.DeviceID(device)).WithText("why", "background")
 }
 
 // sceneHold says what holds the device's app out of sight (`device home`, `device lock`). A device whose observer cannot be
@@ -125,14 +116,9 @@ func (v *Verbs) foregroundOnly(target TapTarget) TapTarget {
 // restartFirst refuses an input to a device whose supervisor predates "plan": nothing was sent. The app's relaunch keeps
 // the supervisor, so the device is stopped and started.
 func restartFirst(device string) error {
-	command := "frostline"
-	if device != "" {
-		command += " --device " + device
-	}
 	f := service.Fail(service.ClassUsage, "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again "+
 		"(nothing was sent)")
-	f.Next = command + " down   (then " + command + " up APP; relaunch keeps the old supervisor)"
-	return f
+	return f.WithStep(nextstep.StartAgain("(relaunch keeps the old supervisor)")).For(wire.DeviceID(device))
 }
 
 // Target opens a device for a call.
@@ -308,24 +294,18 @@ func render(call *service.Request, reply *Reply) service.Reply {
 }
 
 // refusal is a usage error, in the CLI's words.
-func refusal(next, format string, args ...any) error {
-	f := service.Fail(service.ClassUsage, fmt.Sprintf(format, args...))
-	f.Next = next
-	return f
+func refusal(next nextstep.Step, format string, args ...any) error {
+	return service.Fail(service.ClassUsage, fmt.Sprintf(format, args...)).WithStep(next)
 }
 
 // asRefusal turns a planner's refusal into the CLI's.
 func asRefusal(err error) error {
 	var usage *gesture.UsageError
 	if errors.As(err, &usage) {
-		f := service.Fail(service.ClassUsage, usage.Message)
-		f.Next = usage.Next
-		return f
+		return refusal(usage.Step, "%s", usage.Message)
 	}
 	return err
 }
-
-const timeHelp = "frostline help time   (durations are app time; wall:64s gives host time)"
 
 // text is a number-or-text argument as the caller spelled it.
 func text(value *schema.NumberOrText) string {
@@ -367,18 +347,19 @@ func (c common) deferred(call *service.Request) bool {
 	return !c.settle && !c.immediate && !c.strict && call.Track != nil
 }
 
-// refused is what only the old Python verb did, each with the command that does it after the input. There is no second
-// implementation.
-func refused(verb, flag string) string {
+// afterInput is what only the old Python verb did, each with the command that does it after the input; the verb's help for another option.
+// There is no second implementation.
+func afterInput(verb, flag string) nextstep.Step {
+	without := "after the " + verb + " without " + flag
 	switch flag {
 	case "--only":
-		return "frostline " + verb + " ..., then frostline look --only buttons"
+		return nextstep.Frostline("look", "--only", "buttons").Hint(without)
 	case "--verify-settle":
-		return "frostline " + verb + " ..., then frostline wait --still"
+		return nextstep.Frostline("wait", "--still").Hint(without)
 	case "--surprise-key", "--surprise-config", "--keep-target":
-		return "frostline " + verb + " ... without it, then frostline look   (the screen after the input)"
+		return nextstep.Frostline("look").Hint(without)
 	}
-	return ""
+	return nextstep.Help(verb)
 }
 
 // supported refuses an option this verb does not take. flags are the canonical argv's option tokens (defaults dropped).
@@ -389,11 +370,7 @@ func supported(verb string, flags []string, own ...string) error {
 			slices.Contains([]string{"--settle", "--strict", "--deadline", "--timeout"}, flag) {
 			continue
 		}
-		next := refused(verb, flag)
-		if next == "" {
-			next = "frostline " + verb + " --help"
-		}
-		return refusal(next, "%s %s is not available: run it as its own command after the %s (next); nothing was sent", verb, flag, verb)
+		return refusal(afterInput(verb, flag), "%s %s is not available: run it as its own command after the %s (next); nothing was sent", verb, flag, verb)
 	}
 	return nil
 }
@@ -485,7 +462,7 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	call := o.request.Call
 	device := &o.device.Call
 	if len(steps) == 0 || len(steps) > gesture.MaxSteps {
-		return out, refusal("", "the gesture needs %d injector steps, and a plan takes 1..%d; split it", len(steps), gesture.MaxSteps)
+		return out, refusal(nextstep.Step{}, "the gesture needs %d injector steps, and a plan takes 1..%d; split it", len(steps), gesture.MaxSteps)
 	}
 	body := gesture.Encode(steps)
 	if o.device.Waiting {

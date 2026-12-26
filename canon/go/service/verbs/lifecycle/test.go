@@ -17,6 +17,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -94,8 +95,8 @@ type stage struct {
 	written  int      // how many did
 }
 
-// hostNext is the next step of a refusal of the box's own setup (ports.HostRefusal), whose message names the fix.
-const hostNext = "ask the box's administrator to make the fix the message names, then retry"
+// hostHint is the way on from a refusal of the box's own setup (ports.HostRefusal), whose message names the fix.
+const hostHint = "ask the box's administrator to make the fix the message names, then retry"
 
 // stageFailure is the answer of a call whose folders could not be staged (newStage's err): the box's own refusal in its own words
 // when it is one (ports.HostRefusal: the cause and the administrator's fix), else what.
@@ -105,7 +106,7 @@ func stageFailure(err error, what string) *service.Failure {
 		return failure(wire.CodeDeviceFailure, what)
 	}
 	f := failure(wire.CodeDeviceFailure, host.Message)
-	f.Next = hostNext
+	f.Step = nextstep.Words(hostHint)
 	return f
 }
 
@@ -146,7 +147,14 @@ func (h *Test) seenFolder(tree model.GuestPath) (string, error) {
 // view names the stage's own folders in text by the caller's folders they are copies of: the caller never sees the service's.
 func (s *stage) view(text string) string {
 	for tree, original := range s.shown {
-		text = strings.ReplaceAll(text, tree, original)
+		if !strings.Contains(text, tree) {
+			continue
+		}
+		lines := strings.SplitAfter(text, "\n")
+		for i, line := range lines { // a command gets the name in its words, each quoted anew
+			lines[i] = string(nextstep.InAnswer([]byte(line), func(command string) string { return nextstep.Renamed(command, tree, original) }))
+		}
+		text = strings.ReplaceAll(strings.Join(lines, ""), tree, original)
 	}
 	return text
 }
@@ -162,14 +170,14 @@ func (s *stage) remove() {
 }
 
 func stageRefusal(why string) *service.Failure {
-	return cliFail("stage", why, map[string]any{"next": "retry through the frostline command"})
+	return cliFail("stage", why, map[string]any{"next": throughCommand()})
 }
 
 // stagingFailure is why an archive could not be staged: when the budget refused, what is using the room and how to free it.
 func stagingFailure(what string, err error) *service.Failure {
 	var full *ports.RoomError
 	if errors.As(err, &full) {
-		return cliFail("stage", what+": no room: "+full.What, map[string]any{"next": full.Next})
+		return cliFail("stage", what+": no room: "+full.What, map[string]any{"next": full.Step})
 	}
 	return stageRefusal(what + ": " + err.Error())
 }
@@ -467,7 +475,7 @@ func (h *Test) pickDevice(ctx context.Context) (string, *service.Failure) {
 		return name, nil
 	}
 	return "", cliFail("busy", fmt.Sprintf("All %d test devices are in use by other test runs. Wait for one to finish (`frostline device list`), then try again.", testDeviceMax),
-		map[string]any{"next": "frostline device list   (which test runs are live)"})
+		map[string]any{"next": nextstep.Frostline("device", "list").Hint("it shows which test runs are live")})
 }
 
 func (h *Test) refuse(c *service.Request, started time.Time, f *service.Failure) (service.Reply, error) {
@@ -675,7 +683,7 @@ func (s *stage) published() map[string]bool {
 func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time, args *schema.TestXctestArgs, st *stage, res map[string]any) (service.Reply, error) {
 	sum, err := st.readSummary()
 	if err != nil {
-		return h.refuse(c, started, cliFail("internal", "the test runner left no summary", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
+		return h.refuse(c, started, cliFail("internal", "the test runner left no summary", map[string]any{"next": reportIt()}))
 	}
 	have := st.published()
 	dest := deref(args.EvidenceDir)
@@ -768,7 +776,7 @@ func (h *Test) failed(c *service.Request, started time.Time, out map[string]any)
 		if note, _ := out["note"].(string); note != "" {
 			why = "Note: " + note + "."
 		}
-		lines := service.FailureLines(m, message, why, "frostline doctor")
+		lines := service.FailureLines(m, message, why, nextstep.Frostline("doctor").Said(string(c.Device)))
 		if ev, _ := out["evidence"].(string); ev != "" {
 			lines = append(lines, "  Evidence:  "+ev)
 		}
@@ -977,14 +985,14 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 	}
 	code, ok := answer["exit"].(float64)
 	if !ok {
-		return h.refuse(c, started, cliFail("internal", "the headless runner answered no exit status", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
+		return h.refuse(c, started, cliFail("internal", "the headless runner answered no exit status", map[string]any{"next": reportIt()}))
 	}
 	return service.Reply{Code: int(code), Started: true}, nil
 }
 
 func lostOutput(err error) *service.Failure {
 	return cliFail("internal", "the headless run's output could not be handed back: "+service.Cause("test", err, "it could not be read"),
-		map[string]any{"next": service.InCoreLog + "; frostline report --out /tmp   (a bundle to attach)"})
+		map[string]any{"next": reportIt().Hint(service.InCoreLog)})
 }
 
 // maxSaidBytes bounds one stream of a headless run: the runner already keeps only the end of each.

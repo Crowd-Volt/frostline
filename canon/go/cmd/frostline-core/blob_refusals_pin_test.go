@@ -144,7 +144,7 @@ func TestBlobHandlerRefusalsPinned(t *testing.T) {
 	shortOfDisk := func(free string) blobWant {
 		w := spaceOut
 		w.message += ": the box is short of disk: " + free + " is free, this call and the others in progress need 0.1 GB and 10.7 GB must stay " +
-			"free after them, so 1.3 GB more has to be free. Next: " + room.DiskNext(archiveDiskFloor+1)
+			"free after them, so 1.3 GB more has to be free. Next: " + room.Disk(archiveDiskFloor+1).Said("").Next + "   (" + room.Disk(archiveDiskFloor+1).Said("").Hint + ")"
 		return w
 	}
 	manifestFault := func(detail string) blobWant {

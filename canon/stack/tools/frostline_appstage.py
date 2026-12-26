@@ -14,6 +14,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol, TypedDict
 
+from frostline_errors import Step
+
 GENERIC_KIND = "frostline-generic-simulator-app-input"
 STAGE_APP_TREE = "stage-app/1 " + GENERIC_KIND
 
@@ -130,7 +132,9 @@ def filed_tree(path: str | Path, build: str, fail: Callable[..., Exception]) -> 
         "busy",
         f"another launch or add filed its own build as {app.stem} before this one had copied the app it was given "
         f"(there now: {other}); nothing was started",
-        next="the same command again",  # the core, which knows the caller's folder, says more (launchFailure)
+        next=Step(
+            hint="type the same command again"
+        ),  # the core, which knows the caller's folder, says more (launchFailure)
         filed_now=other,
     )
 
@@ -150,7 +154,11 @@ def own_copy(
         raise fail(
             "not-found",
             "the build that device was started with is not on this machine any more; nothing was started",
-            next="frostline app list   (frostline up NAME starts the build filed under the name now)",
+            next=Step(
+                "app",
+                "list",
+                hint="up with a name of it starts the build that is filed under that name now",
+            ),
         )
     return d, json.loads(body)
 
@@ -268,7 +276,7 @@ def stage_app(
             raise fail(
                 "busy",
                 "that device was given another build while its app was copied; nothing was started",
-                next="the same command again",
+                next=Step(hint="type the same command again"),
             )
         (tmp / "receipt.json").write_bytes(body)
         over = put_copy(tmp, d, digest)

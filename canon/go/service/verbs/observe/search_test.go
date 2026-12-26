@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestNewNeedsTheWholeScreenFromBeforeTheInput(t *testing.T) {
 	}
 	got := serve(t, &fakeObserver{screens: screens, lastAction: cut}, "wait-for", `{"label":"Save it","new":true,"timeout":3}`)
 	if got.code == 0 || got.str("error") != "expectation" || got.str("message") != "cannot say that 'Save it' is new: of the screen before the last action, "+unread ||
-		!strings.Contains(got.str("next"), `frostline wait 'Save it' --new --allow-unread takes it for new`) {
+		!slices.Contains(got.list("or"), `frostline wait 'Save it' --new --allow-unread`) {
 		t.Errorf("a part was not read: %d %s", got.code, got.stdout)
 	}
 	got = serve(t, &fakeObserver{screens: screens, lastAction: cut}, "wait-for", `{"label":"Save it","new":true,"allow_unread":true,"timeout":3}`)

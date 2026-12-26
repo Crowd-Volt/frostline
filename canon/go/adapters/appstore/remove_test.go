@@ -116,7 +116,7 @@ func TestABusyAppChangesNothing(t *testing.T) {
 		if !isApp(filepath.Join(s.State, "apps", "alice", "Demo.app")) || isApp(filepath.Join(s.State, "apps", "alice", "Other.app")) {
 			t.Error("the store does not tell the app from another")
 		}
-		return &ports.AppError{Class: "busy", What: "Demo is running on d1; stop it first", Next: "frostline down --device d1"}
+		return &ports.AppError{Class: "busy", What: "Demo is running on d1; stop it first"}
 	}
 	if _, err := s.Remove(plan); refusal(t, err).Class != "busy" {
 		t.Fatalf("got %v", err)

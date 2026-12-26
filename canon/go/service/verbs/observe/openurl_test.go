@@ -501,7 +501,7 @@ func TestNetProbeReachesATailnetMachineOnlyOnTheAdministratorsLine(t *testing.T)
 	device.observed[origin] = true
 	rig := newRig(device)
 	refused := rig.serve(t, "net", `{"action":"probe","url":"`+origin+`/health"}`)
-	if refused.flag("ok") || !strings.Contains(refused.str("next"), "add the line "+origin+" to /etc/frostline/probe-origins") || len(device.asked) != 0 {
+	if refused.flag("ok") || !strings.Contains(refused.str("hint"), "add the line "+origin+" to /etc/frostline/probe-origins") || len(device.asked) != 0 {
 		t.Fatalf("without the line: %s", refused.stdout)
 	}
 	rig.facts.admin = map[string]struct{}{origin: {}}
@@ -535,7 +535,7 @@ func TestNetProbeMapsTheDevicesAnswers(t *testing.T) {
 	device := probeDevice()
 	device.answers["net-probe-origin-v1"] = `{"status":"refused"}`
 	got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test"}`)
-	if !strings.Contains(got.str("next"), "add the line https://api.example.test to /etc/frostline/probe-origins") || !strings.Contains(got.str("next"), "100.100.100.0/24") {
+	if !strings.Contains(got.str("hint"), "add the line https://api.example.test to /etc/frostline/probe-origins") || !strings.Contains(got.str("hint"), "100.100.100.0/24") {
 		t.Fatalf("next: %s", got.stdout)
 	}
 }
@@ -696,9 +696,9 @@ func mustJSON(v any) json.RawMessage { out, _ := json.Marshal(v); return out }
 func TestOpenURLADeclinedOrUnacknowledgedURLIsNotADelivery(t *testing.T) {
 	t.Parallel()
 	for answer, c := range map[string]struct{ message, delivered, next string }{
-		`{"status":"ok","delivered":false}`: {"UIKit declined the URL.", "false", "frostline status"},
-		`{"status":"ok"}`:                   {"did not acknowledge", "null", "typed URL delivery"},
-		`{"status":"error"}`:                {"did not acknowledge", "null", "typed URL delivery"},
+		`{"status":"ok","delivered":false}`: {"UIKit declined the URL.", "false", "frostline --device d1 status"},
+		`{"status":"ok"}`:                   {"did not acknowledge", "null", "frostline version"},
+		`{"status":"error"}`:                {"did not acknowledge", "null", "frostline version"},
 	} {
 		device := appDevice()
 		device.answers["open-url"] = answer
@@ -722,7 +722,7 @@ func TestOpenURLAnAcceptedURLWithNoFrameIsASuccessUnlessTheAppDied(t *testing.T)
 	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
 	rig := newRig(device)
 	got := rig.serve(t, "device open-url", `{"url":"toy://x","wait":"0.5"}`)
-	if !got.flag("ok") || string(got.body["frame"]) != "null" || !strings.Contains(got.str("next"), "frostline expect --visible LABEL") {
+	if !got.flag("ok") || string(got.body["frame"]) != "null" || got.str("next") != "frostline --device d1 look --out frostline-screen.png" {
 		t.Fatalf("no new frame: %s", got.stdout)
 	}
 	if waited := rig.clock.now.Sub(time.Unix(1000, 0)); waited < 500*time.Millisecond {

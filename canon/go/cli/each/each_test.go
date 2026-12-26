@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"frostline/domain/nextstep"
 )
 
 func sample() Request {
@@ -100,7 +102,8 @@ func TestEachRunsOneChildPerDeviceAndAnswersOneRowEach(t *testing.T) {
 			"_images": []any{map[string]any{"type": "image", "data": "UE5H", "mimeType": "image/png"}}}),
 		"b": reply(map[string]any{"ok": false, "calls": 1, "error": "script-error", "message": "ReferenceError: total is not defined at <run>:2",
 			"stdout": "partial"}),
-		"c": reply(map[string]any{"ok": false, "calls": 2, "error": "timeout", "message": "script ran past its 10 s limit", "next": "raise timeout"}),
+		"c": reply(map[string]any{"ok": false, "calls": 2, "error": "timeout", "message": "script ran past its 10 s limit",
+			"next": "frostline --device c status", "hint": "or give it more time: {timeout: 60}", "or": []any{"frostline --device c look"}}),
 	}}
 	req := Request{Devices: []string{"a", "b", "c", "gone"}, Source: "(d) => 1", Args: "null", TimeoutS: 11, CallsEach: 7,
 		Lent: []string{"b"}, Nonce: "0123456789abcdef0123"}
@@ -121,7 +124,8 @@ func TestEachRunsOneChildPerDeviceAndAnswersOneRowEach(t *testing.T) {
 	if b := got.Devices[1]; b.Error != "script-error" || !strings.Contains(b.Message, "pass outer values in args") || b.Stdout != "partial" {
 		t.Errorf("b's row %+v", b)
 	}
-	if c := got.Devices[2]; c.Error != "timeout" || c.Next != "raise timeout" {
+	if c := got.Devices[2]; c.Error != "timeout" ||
+		!reflect.DeepEqual(c.Said, nextstep.Said{Next: "frostline --device c status", Hint: "or give it more time: {timeout: 60}", Or: []string{"frostline --device c look"}}) {
 		t.Errorf("c's row %+v", c)
 	}
 	if gone := got.Devices[3]; gone.Error != "each-failed" || !strings.Contains(gone.Message, "killed") {

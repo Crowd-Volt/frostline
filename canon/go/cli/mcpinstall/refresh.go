@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"frostline/cli/frontdocs"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -56,7 +57,7 @@ func RefreshSkills(getenv func(string) string) (updated, left []string) {
 		default:
 			if err := old.editable(); err != nil {
 				left = append(left, path+" "+err.Error())
-			} else if err := apply([]write{{to: to, old: old, data: text}}); err != nil {
+			} else if err := apply([]write{{to: to, old: old, data: text}}, nextstep.Step{}); err != nil {
 				left = append(left, path+": "+err.Error())
 			} else {
 				updated = append(updated, path)

@@ -3,7 +3,6 @@
 package appstore
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -47,7 +46,7 @@ func (s Store) SharedRefusal() *ports.AppError {
 	}
 	return &ports.AppError{Class: "usage",
 		What: "--shared is not available on a team box: every member has their own apps, so nobody else would see this one",
-		Next: "each member adds the app themselves: frostline app add PATH"}
+		Why:  "Each member adds the app themselves, without --shared."}
 }
 
 // teamBox is teambox.Is on the store's records (a test's), else the fixed ones.
@@ -210,7 +209,7 @@ func (s Store) unpack(ctx context.Context, in ports.AppStage, work string, space
 	}
 	if strings.HasSuffix(root, ".app") {
 		if plist, statErr := os.Stat(filepath.Join(tree, "Info.plist")); statErr != nil || !plist.Mode().IsRegular() {
-			return "", usage("No .app inside "+in.Shown+".", "It needs an iOS simulator build (a folder ending in .app).", "frostline app add path/to/MyApp.app")
+			return "", usage("No .app inside "+in.Shown+".", "It needs an iOS simulator build (a folder ending in .app).", "")
 		}
 		return tree, nil
 	}
@@ -247,19 +246,13 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		alias = *p.Alias
 	}
 	if problem := lifecycle.AppNameError(alias); problem != "" {
-		return nil, usage(problem, "", "frostline app add PATH --name ALIAS")
+		return nil, usage(problem, "", "Give the app another name with --name.")
 	}
 	info, err := checkBuild(st.app)
 	if err != nil {
 		return nil, err
 	}
-	start := cmp.Or(p.Start, "frostline up ")
-	if p.Source != "" {
-		start += lifecycle.ShellQuote(p.Source)
-	} else {
-		start += "PATH"
-	}
-	if targetErr := s.checkTarget(st.app, info, p.Runtime, start); targetErr != nil {
+	if targetErr := s.checkTarget(st.app, info, p.Runtime, p.Source, p.Start); targetErr != nil {
 		return nil, targetErr
 	}
 	if sigErr := checkSignatures(st.app); sigErr != nil {
@@ -297,7 +290,7 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		return nil, ports.ErrAddedApp // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
 	}
 	if p.ResourcesOnly && nativeChanged(dest, st.app) {
-		return nil, usage("native files changed → build and add", "", "frostline app add PATH")
+		return nil, usage("native files changed → build and add", "", "Add the whole build, without --resources-only.")
 	}
 	if exists {
 		replaced := buildOf(dest)

@@ -95,7 +95,9 @@ class FiledBuild(unittest.TestCase):
 
     def test_a_launch_reads_its_own_build_before_the_copy_too(self) -> None:
         mine = build_of(app := self.file("com.example.mine"))
-        host: Any = SimpleNamespace(H=F.H, Fail=F.Fail, unreadable_why=lambda _p: None)
+        host: Any = SimpleNamespace(
+            H=F.H, ERR=F.ERR, Fail=F.Fail, unreadable_why=lambda _p: None
+        )
         asked = argparse.Namespace(app=str(app))
         self.file("com.example.other", held=mine)
         for build, reads in ((mine, "com.example.mine"), ("", "com.example.other")):
@@ -145,7 +147,9 @@ class FiledBuild(unittest.TestCase):
             self.assertEqual(caught.exception.kind, "busy")
             self.assertEqual(caught.exception.extra["filed_now"], "com.example.other")
             self.assertIn("com.example.other", str(caught.exception))
-            self.assertEqual(caught.exception.extra["next"], "the same command again")
+            self.assertEqual(
+                caught.exception.extra["hint"], "type the same command again"
+            )
         self.assertEqual(sorted(self.staged.iterdir()), copies)  # nothing was copied
         self.assertEqual(build_of(slot), before)  # a running app's slot is not touched
         self.assertFalse(F.live_slot("com.example.other").exists())

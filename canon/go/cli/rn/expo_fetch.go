@@ -13,12 +13,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"syscall"
 	"time"
 
-	"frostline/domain/observe"
+	"frostline/domain/nextstep"
 	"frostline/internal/lockwait"
 )
 
@@ -59,20 +57,20 @@ func (e *Env) unpackExpoGo(ctx context.Context, got *expoGo, app string) error {
 		_, err = io.Copy(io.Discard, archive)
 	}
 	if count.n > expoGoMaxBytes { // else its checksum would be of a part
-		return &nextError{msg: fmt.Sprintf("Expo Go is larger than the %d MB this fetches", expoGoMaxBytes>>20), next: "report that: https://github.com/crowd-volt/frostline/issues"}
+		return &nextError{msg: fmt.Sprintf("Expo Go is larger than the %d MB this fetches", expoGoMaxBytes>>20), next: nextstep.Words("report that: https://github.com/crowd-volt/frostline/issues")}
 	}
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
-		return &nextError{msg: "stopped while Expo Go was coming", next: "frostline rn up"}
+		return &nextError{msg: "stopped while Expo Go was coming", next: anew()}
 	case errors.Is(err, errNoArchive):
 		return notExpos(got.URL, "Expo Go")
 	case errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT):
-		return &nextError{msg: "the disk is full: Expo Go needs about 1 GB free in " + filepath.Dir(filepath.Dir(app)), next: "free some space, then frostline rn up"}
+		return &nextError{msg: "the disk is full: Expo Go needs about 1 GB free in " + filepath.Dir(filepath.Dir(app)), next: anew().Hint("free some space first")}
 	case errors.Is(err, io.ErrUnexpectedEOF) || size > 0 && count.n < size:
-		return &nextError{msg: fmt.Sprintf("the download of Expo Go broke off after %d MB", count.n/1_000_000), next: "frostline rn up"}
+		return &nextError{msg: fmt.Sprintf("the download of Expo Go broke off after %d MB", count.n/1_000_000), next: anew()}
 	default:
-		return &nextError{msg: "Expo Go came, but could not be unpacked: " + err.Error(), next: "frostline rn up"}
+		return &nextError{msg: "Expo Go came, but could not be unpacked: " + err.Error(), next: anew()}
 	}
 	got.Bytes, got.SHA256 = count.n, hex.EncodeToString(sum.Sum(nil))
 	return nil
@@ -166,11 +164,11 @@ func rememberExpoGo(ctx context.Context, file string, got *expoGo) error {
 		err = json.Unmarshal([]byte(kept), &known)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return &nextError{msg: "the checksums of the Expo Go versions fetched before cannot be read: " + err.Error(), next: "look at " + file + ", then remove it and run frostline rn up"}
+		return &nextError{msg: "the checksums of the Expo Go versions fetched before cannot be read: " + err.Error(), next: anew().Hint("look at " + file + " and remove it first")}
 	}
 	if before, found := known[got.Version]; found && before.SHA256 != got.SHA256 {
 		return &nextError{msg: fmt.Sprintf("this Expo Go %s is not the file that was fetched before: sha256 %s, it was %s", got.Version, got.SHA256, before.SHA256),
-			next: "compare it with the digest on Expo's release page; if the new one is right, remove " + file}
+			next: nextstep.Words("compare it with the digest on Expo's release page; if the new one is right, remove " + file)}
 	}
 	known[got.Version] = *got
 	data, err := json.Marshal(known)
@@ -185,56 +183,4 @@ func rememberExpoGo(ctx context.Context, file string, got *expoGo) error {
 		return err
 	}
 	return os.Rename(fresh, file) //nolint:wrapcheck // names both files
-}
-
-// line is a frostline command as a person types it for this device.
-func (e *Env) line(words ...string) string {
-	if e.Device != "" {
-		words = append([]string{"--device", e.Device}, words...)
-	}
-	return strings.Join(append([]string{"frostline"}, words...), " ")
-}
-
-// upLine is this `rn up` as a person types it, on another port.
-func (e *Env) upLine(o *Options, port int) string {
-	words := []string{"rn", "up"}
-	if o.App != "" && !o.picked {
-		words = append(words, observe.ShellQuote(o.App))
-	}
-	if port != 8081 {
-		words = append(words, "--port", fmt.Sprint(port))
-	}
-	for _, forward := range o.Forward {
-		words = append(words, "--forward", fmt.Sprint(forward))
-	}
-	if o.WaitFor != "" {
-		words = append(words, "--wait-for", observe.ShellQuote(o.WaitFor))
-	}
-	if o.Minutes != 0 && o.Minutes != 60 {
-		words = append(words, "--minutes", fmt.Sprint(o.Minutes))
-	}
-	return e.line(words...)
-}
-
-// adviceRx is a frostline line in an advice that does not name its device; bareRx is what follows one that ends with its verb.
-var (
-	adviceRx = regexp.MustCompile(`\bfrostline (rn up|rn down|rn status|rn reload|down|look|wait)\b`)
-	bareRx   = regexp.MustCompile("^(?:$|[.,;:)`]| \\()")
-)
-
-// typed makes the frostline lines of an advice whole, so that one can be copied as it stands: each names this call's device, and a
-// bare `frostline rn up` is this call again, with its port and options (o is nil for a call that was no rn up).
-func (e *Env) typed(o *Options, advice string) string {
-	var out strings.Builder
-	at := 0
-	for _, m := range adviceRx.FindAllStringSubmatchIndex(advice, -1) {
-		verb := advice[m[2]:m[3]]
-		line := e.line(verb)
-		if verb == "rn up" && o != nil && bareRx.MatchString(advice[m[1]:]) {
-			line = e.upLine(o, o.Port)
-		}
-		out.WriteString(advice[at:m[0]] + line)
-		at = m[1]
-	}
-	return out.String() + advice[at:]
 }

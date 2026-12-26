@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 )
 
 // Aliveness is what can be told of a device's runner: it holds an exclusive lock on its time page for its whole life.
@@ -147,7 +148,7 @@ func (f *ClockFault) Error() string { return f.Kind + ": " + f.Message }
 // ClockUnavailable is why a device cannot be frozen and stepped, and what to do.
 type ClockUnavailable struct {
 	Why  string
-	Next string
+	Step nextstep.Step
 	// CoreLacks says the pinned core does not declare live-time-page (D251): the kit must be updated.
 	CoreLacks bool
 }

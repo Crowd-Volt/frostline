@@ -25,7 +25,7 @@ func TestOnlyADeviceARunStartedIsSaidToBeAPersonsToFree(t *testing.T) {
 	}
 	if d := soloRefused(s, "sessb", long); d == nil {
 		t.Fatal("another session's look of the long name was let through")
-	} else if n := utf8.RuneCountInString(d.Next); n > 400 { // runverbs' nextMax: a script gets nothing of a longer one
+	} else if n := utf8.RuneCountInString(d.Step.Said("").Hint); n > 400 { // runverbs' nextMax: a script gets nothing of a longer one
 		t.Errorf("the next step has %d characters", n)
 	}
 	const frees = "Only a person can free it"
@@ -39,8 +39,8 @@ func TestOnlyADeviceARunStartedIsSaidToBeAPersonsToFree(t *testing.T) {
 		if d == nil {
 			t.Fatalf("another session's look of %s was let through", device)
 		}
-		if strings.Contains(d.Next, frees) != want {
-			t.Errorf("%s: next %q, want the way to free it: %v", device, d.Next, want)
+		if said := d.Step.Said(""); said.Next != "" || strings.Contains(said.Hint, frees) != want {
+			t.Errorf("%s: %+v, want the way to free it: %v", device, said, want)
 		}
 	}
 	if s := (&Server{}); s.startedByAnother("phone") {

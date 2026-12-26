@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 )
 
 // SSH is how a context made by `frostline connect` reaches its box: the ssh destination as the person typed it (user@host or
@@ -407,7 +409,7 @@ func (l *Link) Master(ctx context.Context) error {
 			said = err.Error()
 		}
 		if !interactive && askedSomething(said) {
-			said += " (no terminal here to answer ssh: run frostline connect " + strings.Join(l.ssh.Words(), " ") + " in a terminal, or add the key to ssh-agent)"
+			said += " (no terminal here to answer ssh: run frostline connect " + observe.ShellWords(l.ssh.Words()) + " in a terminal, or add the key to ssh-agent)"
 		}
 		return fmt.Errorf("%w %s: %s", ErrSSH, l.ssh.Dest, said)
 	}
@@ -602,12 +604,15 @@ func boxSaid(stdout, stderr []byte) string {
 	for l := range strings.SplitSeq(string(stdout), "\n") {
 		var refusal struct {
 			Message string `json:"message"`
-			Next    string `json:"next"`
-			OK      bool   `json:"ok"`
+			nextstep.Said
+			OK bool `json:"ok"`
 		}
 		if json.Unmarshal([]byte(l), &refusal) == nil && refusal.Message != "" && !refusal.OK {
 			if refusal.Next != "" {
 				return refusal.Message + " (next, on the box: " + refusal.Next + ")"
+			}
+			if refusal.Hint != "" {
+				return refusal.Message + " (" + refusal.Hint + ")"
 			}
 			return refusal.Message
 		}

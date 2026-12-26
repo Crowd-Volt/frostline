@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"frostline/domain/nextstep"
 )
 
 // Front is what a suite needs from the frostline front that routes it.
@@ -19,7 +21,7 @@ type Front struct {
 	Stdout, Stderr io.Writer
 	Call           Caller
 	// Refuse writes a command error (kind, message, next) and is the exit code; Failure writes an unexpected error.
-	Refuse  func(kind, message, next string, code int) int
+	Refuse  func(kind, message string, next nextstep.Step, code int) int
 	Failure func(error) int
 	JSON    bool
 	Root    bool // the front runs as root
@@ -42,7 +44,7 @@ func Route(ctx context.Context, tokens []string, f Front) (int, bool) {
 	case problem != nil:
 		return f.Refuse(problem.Kind, problem.Message, problem.Next, problem.Code), true
 	case f.Root:
-		return f.Refuse("usage", "run the suite as your own account without sudo", "", 2), true
+		return f.Refuse("usage", "run the suite as your own account without sudo", nextstep.Step{}, 2), true
 	}
 	if options.Output == "" {
 		options.Output = fmt.Sprintf("%s/frostline-flows-%s", cwd, time.Now().UTC().Format("20060102-150405"))
@@ -52,7 +54,7 @@ func Route(ctx context.Context, tokens []string, f Front) (int, bool) {
 		err = fmt.Errorf("no flows in %s (Maestro's choice: the config's flows: globs and tags, else the folder's top-level .yaml files)", options.Dir)
 	}
 	if err != nil {
-		return f.Refuse("usage", err.Error(), "frostline help test flow", 2), true
+		return f.Refuse("usage", err.Error(), nextstep.Help("test flow"), 2), true
 	}
 	// Ctrl-C, a CI job's cancel (SIGTERM: docker stop, timeout(1)) and a closed terminal all stop the flows and take the devices down;
 	// a suite started under nohup keeps running when its terminal closes.

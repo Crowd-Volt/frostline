@@ -379,8 +379,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                     self.assertNotIn(word, out)
                 out = self.said('opt-in', already=already)[1]
                 self.assertIn('is set up. Nothing to do.' if already else 'iOS 27.2 is ready', out)
-                self.assertRegex(out, r'  Next: +frostline up \./MyApp\.app --runtime 27\.2 ')
-                self.assertIn('frostline up settings --runtime 27.2', out)
+                self.assertRegex(out, r'  Next: +frostline up settings --runtime 27\.2\n')
                 self.assertNotIn('cannot start', out)
         self.assertEqual(json.loads(self.said('partial', '--json')[1])['note'], self.S.DATA_ONLY)
         self.assertNotIn('note', json.loads(self.said('opt-in', '--json')[1]))

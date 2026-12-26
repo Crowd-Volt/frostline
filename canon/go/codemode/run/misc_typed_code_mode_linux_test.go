@@ -137,8 +137,8 @@ func TestAMemberDrivesNetProbeAutopsyAndStateListOnTheirOwnDevice(t *testing.T) 
 		before = x.calls()
 		denied := x.call(x.as("install"), c.path, c.options)
 		x.refused(denied, "scope", before)
-		if message, next := runjson.Text(denied["message"]), runjson.Text(denied["next"]); !strings.Contains(message, "requires drive permission. This token holds install.") ||
-			!strings.Contains(next, "--scope install,drive") || strings.Contains(next, "box admin") {
+		if message, hint := runjson.Text(denied["message"]), runjson.Text(denied["hint"]); !strings.Contains(message, "requires drive permission. This token holds install.") ||
+			denied["next"] != "frostline token create --help" || !strings.Contains(hint, "--scope install,drive") || strings.Contains(hint, "box admin") {
 			t.Errorf("%s as install: %s", c.path, runjson.Encode(denied))
 		}
 	}

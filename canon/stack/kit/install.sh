@@ -938,10 +938,10 @@ FAIL=0; WOULD=0; WARNS=()
 log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >&"$LOGFD"; }
 # onboarding 12-16: setup printed its Next hints mid-install (two minutes before the end), and the store build its raw JSON answer.
 # A step the installer runs keeps both in the log only: the closing Next block below is the one, printed once, at the end. The
-# Next lines are also held in $WORK/held-next: a step that FAILS prints them (held_next), as its own fix comes before the
+# Next, Or and Hint lines are also held in $WORK/held-next: a step that FAILS prints them (held_next), as its own fix comes before the
 # installer's generic one.
 hints_to_log() { local held=/dev/null; [ ! -d "$WORK" ] || { held=$WORK/held-next; : > "$held"; }; awk -v to="/dev/fd/$LOGFD" -v held="$held" '
-  /^  Next:/ { skip = 1; print >> to; print >> held; next } skip && /^      / { print >> to; print >> held; next }
+  /^  (Next|Or|Hint):/ { skip = 1; print >> to; print >> held; next } skip && /^      / { print >> to; print >> held; next }
   { skip = 0 } /^[{].*[}]$/ { print >> to; next } { print; fflush() }'; }
 held_next() { cat -- "$WORK/held-next" 2>/dev/null || true; }
 # The self-test is `frostline doctor`: its JSON goes to the log, the failed checks to the terminal as sentences ($WORK/selftest: doit prints it).
@@ -1752,7 +1752,7 @@ elif not rows:
 else:
     short = need - free - sum(r[0] for r in rows)
     print("Can go: " + ", ".join("%.1f GB %s" % r for r in rows) + "." + (" That is %.1f GB too little: the rest of the disk is yours to free." % short if short > 0 else ""))
-    print("frostline gc --free-to %d, then this update again   (gc lists what can go; its last line is the command that deletes it)" % want)
+    print("frostline gc --free-to %d   (it lists what can go; its last line is the command that deletes it. Then this update again)" % want)
 '
 # update_room KIT_TAR: the disk check of an update. Short of room, the kits no process uses go first, never the active one nor the one
 # before it. The shared cache of the kit before goes only when that is enough, and only once this update really goes on: PREV_CACHE
@@ -1799,7 +1799,7 @@ room_from_prev() {   # after every other refusal, before the core is held: the p
   local room; room=$(room_after "$KIT" 30) && [ -n "$room" ] || { no_reckoning; return 0; }
   room_ok "$room" && return 0
   bad "disk" "The disk filled up meanwhile: this update needs about $(json_word need <<< "$room") GB free and there are $(json_word free <<< "$room"). Your kit is as it was${GONE:+; only the shared cache of the kit before it went}."
-  printf '    %sNext:%s frostline gc --dry-run, then this update again\n' "$D" "$N"
+  printf '    %sNext:%s frostline gc --dry-run   (what can go; then this update again)\n' "$D" "$N"
   return 1
 }
 

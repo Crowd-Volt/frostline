@@ -44,7 +44,7 @@ func TestStartRefusesATargetThatIsNotOnTheLoopback(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
 	launched := false
 	_, fail := Start(t.Context(), store, "c", "d", Spec{ID: "8081", Port: 8081, To: "metro.example.test:8081"}, func(*os.File) (*Child, error) { launched = true; return nil, errLaunch }, time.Second)
-	if fail == nil || fail.Kind != "not-allowed" || fail.Code != 3 || !strings.Contains(fail.Next, "--to localhost:PORT") || launched {
+	if fail == nil || fail.Kind != "not-allowed" || fail.Code != 3 || fail.Said("d").Next != "frostline net forward --help" || launched {
 		t.Fatalf("%+v launched=%v", fail, launched)
 	}
 }
@@ -53,7 +53,7 @@ func TestStartRefusesAPortThatIsAlreadyForwarded(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
 	lockedState(t, store, "8081", os.Getpid())
 	_, fail := Start(t.Context(), store, "c", "d", Spec{ID: "8081", Port: 8081, To: "localhost:8081"}, func(*os.File) (*Child, error) { return nil, errLaunch }, time.Second)
-	if fail == nil || fail.Kind != "exists" || fail.Next != "frostline net forward 8081 --end" {
+	if fail == nil || fail.Kind != "exists" || fail.Said("d").Next != "frostline --device d --context c net forward 8081 --end" {
 		t.Fatalf("%+v", fail)
 	}
 }
@@ -84,10 +84,10 @@ func TestStartReportsWhatTheDaemonCouldNotDo(t *testing.T) {
 	spec := Spec{ID: "8081", Port: 8081, To: "localhost:8081"}
 	_, fail := Start(t.Context(), store, "c", "d", spec, launcher(func() {
 		_ = writePrivate(strings.TrimSuffix(store.StatePath("c", "d", "8081"), ".json")+".err",
-			[]byte(`{"error":"unauthorized","message":"this token has no forward permission","next":"ask the box's admin"}`))
+			[]byte(`{"error":"unauthorized","message":"this token has no forward permission","hint":"ask the box's admin"}`))
 		time.Sleep(time.Second)
 	}), 3*time.Second)
-	if fail == nil || fail.Kind != "unauthorized" || fail.Next != "ask the box's admin" || fail.Code != 1 {
+	if fail == nil || fail.Kind != "unauthorized" || fail.Said("d").Next != "" || fail.Said("d").Hint != "ask the box's admin" || fail.Code != 1 {
 		t.Fatalf("%+v", fail)
 	}
 }

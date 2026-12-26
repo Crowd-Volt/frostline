@@ -15,6 +15,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/schema"
 	"frostline/service"
@@ -296,15 +297,17 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	if h.Down == nil || h.Up == nil || h.Stop == nil || h.DecodeUp == nil || h.DecodeDown == nil {
 		return h.refuseLaunch(c, "relaunch", started, cliFail("internal", "relaunch cannot start the device here", nil)), nil
 	}
-	again := "frostline " + deviceWords(device) + "up " + lifecycle.ShellQuote(cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME"))
-	refuse := func(f *service.Failure, next string) service.Reply {
-		f.Set("next", mustRaw(next))
-		f.Next = next
+	again := nextstep.Words("start the app again")
+	if app := cmp.Or(str(plan.words, "target"), str(plan.words, "app")); app != "" {
+		again = nextstep.Frostline("up", app)
+	}
+	refuse := func(f *service.Failure, next nextstep.Step) service.Reply {
+		f.Step = next
 		return h.refuseLaunch(c, "relaunch", started, f)
 	}
 	calledOff := func(what string) service.Reply {
 		return refuse(cliFail("busy", "a `down` of this device arrived while relaunch was restarting it to turn WebGL "+state+": "+what, nil),
-			again+"   (the same device keeps its app data)")
+			again.Hint("the device keeps its app data"))
 	}
 	stop := func(ctx context.Context, why, session string) (map[string]any, *service.Failure) {
 		return step(context.WithValue(ctx, restartsOwn{}, true), "down",
@@ -324,20 +327,20 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	stopped, f := stop(ctx, "relaunch: WebGL "+state, plan.session)
 	if f != nil {
 		f.Message = "relaunch had to stop the device to turn WebGL " + state + " and could not (a stop it asked for goes on by itself): " + f.Message
-		return refuse(f, "frostline "+deviceWords(device)+"status   (once the device is down: "+again+")"), nil
+		return refuse(f, nextstep.Frostline("status").Hint("once the device is down, start the app again").Or(again)), nil
 	}
 	if h.Down.ups.calledOff(mark, plan.lineage) {
 		return calledOff("it is left down"), nil
 	}
 	if stopped["already"] == true || stopped["not_current"] == true { // another call ended or replaced the launch first
 		return h.refuseLaunch(c, "relaunch", started, cliFail("busy", "another call stopped or replaced the device's launch during "+
-			"this relaunch: nothing was started", map[string]any{"next": "frostline " + deviceWords(device) + "status"})), nil
+			"this relaunch: nothing was started", map[string]any{"next": nextstep.Frostline("status")})), nil
 	}
 	if h.Down.FinalSave != nil && plan.words["clear_state"] != true {
 		if saved, why := h.Down.FinalSave(ctx, plan.run); !saved {
 			return refuse(cliFail("cleanup-failed", "relaunch stopped the device to turn WebGL "+state+", and the stop could not save the "+
 				"app's data ("+why+"): nothing was started. "+unsaved(why), nil),
-				again+"   (starts from the app's last saved data)"), nil
+				again.Hint("it starts from the app's last saved data")), nil
 		}
 	}
 	start := service.Continuing(ctx, service.Continued{Since: plan.since, Sessions: plan.lineage})
@@ -349,14 +352,14 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 		if f == nil {
 			if _, left := stop(ctx, "relaunch: a down arrived during its restart", str(answer, "session")); left != nil {
 				left.Message = "a `down` of this device arrived while relaunch was restarting it, and the new launch could not be stopped: " + left.Message
-				return refuse(left, "frostline "+deviceWords(device)+"down --wait"), nil
+				return refuse(left, nextstep.Frostline("status").Hint("whoever asked for the down can repeat it, with --wait")), nil
 			}
 		}
 		return calledOff("it is left down"), nil
 	}
 	if f != nil {
 		f.Message = "relaunch stopped the device to turn WebGL " + state + " and the new launch failed; the device is down: " + f.Message
-		return refuse(f, again+"   (the same device keeps its app data)"), nil
+		return refuse(f, again.Hint("the device keeps its app data")), nil
 	}
 	took := h.now().Sub(started).Seconds()
 	answer["restarted"] = true

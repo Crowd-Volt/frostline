@@ -92,7 +92,9 @@ def _warm_pool_args(fl: ModuleType, a: argparse.Namespace) -> None:
             "the warm pool takes a plain launch only; drop {} (or use a normal up)".format(
                 ", ".join(used)
             ),
-            next="frostline up APP",
+            next=ERR.Step(
+                hint="repeat the call without them, or start the app with a plain up"
+            ),
         )
     if getattr(a, "no_warm", False):
         raise fl.Fail("usage", "--no-warm goes with a launch, not with up --standby")
@@ -187,7 +189,17 @@ def _standby_refusal(
     return None
 
 
-def _standby_lock(fl: ModuleType, dv: str, target: str | Path) -> int:
+def _start_it(target: str | Path) -> ERR.Step:
+    """the way on for an up that found no standby to take over"""
+    return ERR.Step(
+        "up",
+        target,
+        hint="a normal start; up --standby first makes a standby",
+        ways=[ERR.Step("up", "--standby")],
+    )
+
+
+def _standby_lock(fl: ModuleType, target: str | Path) -> int:
     """lab 3 v194 (F2): the device's claim lock; a device with no state folder has no standby (never a raw traceback)"""
     try:
         return os.open(fl.STATE / "standby-claim.lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -195,7 +207,7 @@ def _standby_lock(fl: ModuleType, dv: str, target: str | Path) -> int:
         raise fl.Fail(
             "no-session",
             f"this device has no standby (no device state at {fl.STATE})",
-            next=f"frostline {dv}up --standby   (or a normal: frostline {dv}up {ERR.shell_word(target)})",
+            next=_start_it(target),
         ) from None
 
 
@@ -208,7 +220,7 @@ def _standby_variant_refused(fl: ModuleType, a: argparse.Namespace) -> None:
         raise fl.Fail(
             "usage",
             "the standby variant is set by `up --standby`, not --variant",
-            next="frostline up --standby",
+            next=ERR.Step("up", "--standby"),
         )
     if (
         not getattr(a, "standby", False)
@@ -439,8 +451,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
     filed = launch_tree(app)  # None: its build is gone, which its copy says below
     if filed is not None and not (filed / "Info.plist").is_file():
         raise fl.Fail("usage", f"{app} is not a .app directory (with Info.plist)")
-    dv = f"--device {fl.DEVICE} " if fl.DEVICE else ""
-    lock_fd = fl._standby_lock(dv, getattr(a, "target", None) or app)
+    target = getattr(a, "target", None) or app
+    lock_fd = fl._standby_lock(target)
     try:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -456,9 +468,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "no-session",
                 "the standby on this device is being stopped (a down asked for it first): it cannot be claimed",
                 state="stopping",
-                next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
-                ),
+                next=_start_it(target),
             )
         expect = getattr(a, "_pool_expect", None)
         if (
@@ -485,9 +495,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "no-session",
                 "this device has no free standby (state {})".format(s.get("state")),
                 state=s.get("state"),
-                next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
-                ),
+                next=_start_it(target),
             )
         run = Path(s["run"])
         if (
@@ -497,9 +505,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "no-session",
                 "this device's standby launch has ended",
                 state=s.get("state"),
-                next="frostline {}up --standby   (or a normal: frostline {}up {})".format(
-                    dv, dv, ERR.shell_word(getattr(a, "target", None) or app)
-                ),
+                next=_start_it(target),
             )
         launch_t = fl.phases(run / "run").get("launch-start") or s["t_up"]
         left = launch_t + float(s["app_seconds"]) - time.time()
@@ -507,7 +513,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             raise fl.Fail(
                 "session",
                 f"the standby ends in {left:.0f} s, too soon to claim",
-                next=f"frostline {dv}down",
+                next=ERR.Step(
+                    "up",
+                    target,
+                    hint="the standby ends by itself: the same up then makes a normal start",
+                ),
             )
         own = fl.own_app_run(s)
         if own is None:
@@ -556,11 +566,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "this standby cannot run {}: {}".format(rc["app_name"], why),
                 standby=prof,
                 app_needs=want,
-                next="frostline {}up {}   (a normal launch), or a standby with this app's decisions: frostline {}up --standby {}".format(
-                    dv,
-                    ERR.shell_word(getattr(a, "target", None) or app),
-                    dv,
-                    ERR.shell_word(getattr(a, "target", None) or app),
+                next=ERR.Step(
+                    "up",
+                    target,
+                    hint="a normal start; or a standby with this app's decisions",
+                    ways=[ERR.Step("up", "--standby", target)],
                 ),
             )
         store, app_data = None, None

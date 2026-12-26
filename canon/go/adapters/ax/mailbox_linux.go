@@ -65,14 +65,12 @@ func (m *Mailbox) HostedWait() time.Duration {
 	return hostedTimeout
 }
 
-// StallError says an observer command went unanswered, and which side stopped: the words and fields the legacy
-// reader gave, so a caller can print the same advice.
+// StallError says an observer command went unanswered, and which side stopped. observe.StallStep is what to do about a State.
 type StallError struct {
 	QueuedMS *int64
 	Verb     string
 	State    string
 	Why      string
-	Next     string
 	N        int
 	WaitedMS int64
 	Taken    bool
@@ -302,7 +300,6 @@ func (m *Mailbox) await(ctx context.Context, watch *guest.Watch, name string) (j
 //
 // Nothing here measures the host's load.
 func (m *Mailbox) stall(ctx context.Context, n int, verb string, waited, timeout time.Duration) *StallError {
-	const relaunch = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
 	taken, _ := m.Dir.Exists(ctx, textName("cmd", n, ".taken"))
 	started, queued := m.marker(ctx, textName("cmd", n, ".started"))
 	out := &StallError{N: n, Verb: verb, Taken: taken, Started: started, WaitedMS: max(0, waited.Milliseconds())}
@@ -313,7 +310,6 @@ func (m *Mailbox) stall(ctx context.Context, n int, verb string, waited, timeout
 	case !taken && !started:
 		out.State = "no-pickup"
 		out.Why = "the in-app observer did not pick it up in " + strconv.FormatFloat(timeout.Seconds(), 'g', -1, 64) + "s (it is not running)"
-		out.Next = "frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
 	case started:
 		out.State = "walking"
 		lead := ""
@@ -321,15 +317,12 @@ func (m *Mailbox) stall(ctx context.Context, n int, verb string, waited, timeout
 			lead = fmt.Sprintf("started after %.1f s in the main-thread queue and ", float64(queued)/1000)
 		}
 		out.Why = fmt.Sprintf("read %shas not finished walking the tree after %.1f s (the app's main thread is busy or blocked)", lead, waited.Seconds())
-		out.Next = "retry with a longer timeout (frostline wait LABEL --timeout 20), or look to read less; " + relaunch
 	case n > 1 && m.stuckBefore(ctx, n):
 		out.State = "blocked"
 		out.Why = "the app's main thread has not started this read or the one before it (blocked)"
-		out.Next = "frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait LABEL --timeout 20) only helps if the app is busy rather than blocked"
 	default:
 		out.State = "queued"
 		out.Why = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited.Seconds())
-		out.Next = "retry with a longer timeout (frostline wait LABEL --timeout 20); frostline status shows how busy the host is; " + relaunch
 	}
 	return out
 }

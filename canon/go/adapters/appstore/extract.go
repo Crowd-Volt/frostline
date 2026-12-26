@@ -23,16 +23,18 @@ import (
 	"unicode"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 )
 
-func usage(what, why, next string) *ports.AppError {
-	return &ports.AppError{Class: "usage", What: what, Why: why, Next: next}
+// usage refuses an app the caller gave. advice says what to do to it, as no command does that ("": why says it all, and the verb names its help).
+func usage(what, why, advice string) *ports.AppError {
+	return &ports.AppError{Class: "usage", What: what, Why: why, Step: nextstep.Words(advice)}
 }
 
 // stageFailure is core_io's refusal of an archive that is not one the client makes.
 func stageFailure() *ports.AppError {
-	return &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"}
+	return &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Why: "The frostline command makes the archive: add the app with it."}
 }
 
 const (
@@ -279,12 +281,14 @@ func (r *room) take(bytes int64) error {
 	if err := r.grow(ask); err != nil {
 		if errors.Is(err, ports.ErrNoRoom) {
 			why := "An archive counts at its unpacked size against your share of the box's archive space and its free-disk floor, not at the size of the file."
-			next := "unpack it yourself and add the .app folder: frostline app add path/to/MyApp.app"
+			what := fmt.Sprintf("%s unpacks to more than this box has room for (%d bytes unpacked before it stopped)", r.shown, r.used-bytes)
 			var full *ports.RoomError
-			if errors.As(err, &full) {
-				why, next = why+" "+full.What+".", full.Next+"   (or "+next+")"
+			if !errors.As(err, &full) {
+				return usage(what, why, "unpack it yourself and add the .app folder")
 			}
-			return usage(fmt.Sprintf("%s unpacks to more than this box has room for (%d bytes unpacked before it stopped)", r.shown, r.used-bytes), why, next)
+			refused := usage(what, why+" "+full.What+".", "")
+			refused.Step = full.Step.Hint("or unpack it yourself and add the .app folder")
+			return refused
 		}
 		return fmt.Errorf("make room to unpack the archive: %w", err)
 	}
@@ -472,8 +476,7 @@ func untar(src io.Reader, work, shown string, space *room) error {
 }
 
 func unreadable(shown string) *ports.AppError {
-	return usage(shown+" isn't an app Frostline can read.", "Give it MyApp.app, or a .zip / .tar.gz with one .app inside (an iOS simulator build).",
-		"frostline app add path/to/MyApp.app")
+	return usage(shown+" isn't an app Frostline can read.", "Give it MyApp.app, or a .zip / .tar.gz with one .app inside (an iOS simulator build).", "")
 }
 
 // entryBook is what untar has seen so far: every path of the archive, the links still to make, and the regular files
@@ -667,7 +670,7 @@ func findApp(work, shown string) (string, error) {
 		return "", usage("Cannot unpack the app archive: "+err.Error(), "", "")
 	}
 	if len(found) == 0 {
-		return "", usage("No .app inside "+shown+".", "It needs an iOS simulator build (a folder ending in .app).", "frostline app add path/to/MyApp.app")
+		return "", usage("No .app inside "+shown+".", "It needs an iOS simulator build (a folder ending in .app).", "")
 	}
 	depth := func(p string) int { return strings.Count(strings.TrimPrefix(p, work), string(filepath.Separator)) }
 	least := depth(found[0])
@@ -688,7 +691,7 @@ func findApp(work, shown string) (string, error) {
 			}
 		}
 		return "", usage(fmt.Sprintf("%s holds %d apps: %s.", shown, len(top), strings.Join(rel, ", ")), "Frostline adds one app at a time.",
-			"unpack it and run: frostline app add path/to/the/one.app")
+			"Unpack it and add the one .app.")
 	}
 	return top[0], nil
 }
@@ -701,7 +704,7 @@ func innerApp(dir, shown string) (string, error) {
 			dir = filepath.Join(dir, part)
 			if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
 				return "", usage(shown+" holds no app in Products/Applications.", "An Xcode archive of an app keeps the app there.",
-					"archive the app target in Xcode (Product > Archive), or add the .app itself: frostline app add path/to/MyApp.app")
+					"Archive the app target in Xcode (Product > Archive), or add the .app itself.")
 			}
 		}
 	}
@@ -716,7 +719,7 @@ func innerApp(dir, shown string) (string, error) {
 		}
 	}
 	if len(inner) != 1 {
-		return "", usage(shown+" is not an .app folder.", "Point at the simulator build itself, for example MyApp.app.", "frostline app add path/to/MyApp.app")
+		return "", usage(shown+" is not an .app folder.", "Point at the simulator build itself, for example MyApp.app.", "")
 	}
 	return inner[0], nil
 }

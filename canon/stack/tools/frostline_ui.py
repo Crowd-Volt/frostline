@@ -19,6 +19,7 @@ import stat
 import sys
 import threading
 import time
+from typing import Any
 
 SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 
@@ -216,15 +217,15 @@ class UI:
                 self.out.write(line + '\n')
             self.out.flush()
 
-    def fail(self, what, why=None, next_cmd=None, log=True, obj=None):
-        """what went wrong, why, and the exact next command. Human: on stderr. JSON: in the result object."""
-        self.log('FAIL %s | %s | %s' % (what, why, next_cmd))
+    def fail(self, what: str, why: str | None = None, said: dict[str, Any] | None = None, log: bool = True, obj: dict[str, Any] | None = None) -> None:
+        """what went wrong, why, and what to do: SAID is a next step as an answer holds it (frostline_errors.Step.said). Human: on stderr. JSON: in the result object."""
+        said = said or {}
+        self.log('FAIL %s | %s | %s' % (what, why, said))
         if self.json:
             o = dict(obj or {}, ok=False, message=what)
             if why:
                 o['why'] = why
-            if next_cmd:
-                o['next'] = next_cmd
+            o.update(said)
             if self.log_path and log:
                 o['log'] = self.log_path
             self.out.write(json.dumps(o, ensure_ascii=False, separators=(',', ':'), default=str) + '\n')
@@ -233,8 +234,9 @@ class UI:
         lines = ['%s %s' % (self.mark('fail'), self.c('1', what))]
         if why:
             lines.append('  ' + why)
-        if next_cmd:
-            lines.append('  %s  %s' % (self.c('2', 'Next:'), self.c('1', next_cmd)))
+        for word, text in (('Next:', said.get('next')), *(('Or:  ', way) for way in said.get('or') or ()), ('Hint:', said.get('hint'))):
+            if text:
+                lines.append('  %s  %s' % (self.c('2', word), self.c('1', text) if word == 'Next:' else text))
         if self.log_path and log:
             lines.append('  %s  %s' % (self.c('2', 'Log: '), self.log_path))
         for l in lines:

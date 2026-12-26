@@ -119,7 +119,7 @@ func TestCompareRefusesWhatItShouldBeforeAnyCall(t *testing.T) {
 		{name: "root", uid: 0, args: argv, code: 2, want: "without sudo"},
 		{name: "bad option", uid: 1000, args: append(append([]string{}, argv...), "--bogus"), code: 2, want: "no option --bogus"},
 		{name: "missing flow", uid: 1000, args: []string{"compare", "--base-app", "Base.app", "--head-app", "Head.app"}, code: 2, want: "--flow"},
-		{name: "recipe is gone", uid: 1000, args: append(append([]string{}, argv...), "--recipe", "x"), code: 2, want: "frostline compare --flow FILE"},
+		{name: "recipe is gone", uid: 1000, args: append(append([]string{}, argv...), "--recipe", "x"), code: 2, want: "compare takes a flow file with --flow"},
 		{name: "ref mode is gone", uid: 1000, args: []string{"compare", "--base", "main", "--head", "feat", "--flow", "l.yaml"}, code: 2, want: "Build on your machine"},
 		{name: "solo", uid: 1000, args: append([]string{"--solo"}, argv...), code: 2, want: "--solo is not supported for compare"},
 	} {

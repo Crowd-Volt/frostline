@@ -17,6 +17,8 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+import frostline_errors as ERR
+
 if TYPE_CHECKING:  # socket is imported where a channel is made, not before every verb
     import socket
 
@@ -141,14 +143,12 @@ class Expired(BaseException):   # not Exception: a verb's broad `except Exceptio
         return ('%s did not finish within %s (wall time) and was stopped; the device and its session were left as they are'
                 % (self.cmd, _secs(self.limit)))
 
-    def next(self):
+    def next(self) -> ERR.Step:
         longer = int(max(self.limit * 4, self.limit + 60))
         if self.given and self.waits:   # DOGFOOD-2 N7: --deadline 3 next to --expect-visible was meant for the check
-            return ('--deadline is the whole command\'s wall limit and it was shorter than what the command waits for '
-                    '(%s): drop it, or give a longer one: frostline %s ... --deadline %d'
-                    % (', '.join(self.waits), self.cmd, longer))
-        return ('frostline status   (is the app still up?); then retry, or allow longer: frostline %s ... --deadline %d'
-                % (self.cmd, longer))
+            return ERR.Step(hint="--deadline is the whole command's wall limit and it was shorter than what the command waits for (%s): repeat the call "
+                            'without it, or with a longer one: --deadline %d' % (', '.join(self.waits), longer))
+        return ERR.Step('status', hint=f'is the app still up? Then repeat the call, or allow it longer: --deadline {longer}')
 
 
 def waits_of(a):

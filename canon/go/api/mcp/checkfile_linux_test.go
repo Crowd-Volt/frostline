@@ -75,8 +75,12 @@ func TestACheckFileIsReadOnlyInsideTheFolders(t *testing.T) {
 		if !strings.Contains(failure, `"error":"`+kind+`"`) || strings.Contains(failure, "secret'") {
 			t.Errorf("%s: %s, want %s", path, failure, kind)
 		}
-		if kind == "file-outside" && (strings.Contains(failure, outside+"/home") || !strings.Contains(failure, "--folder DIR")) {
-			t.Errorf("%s: the refusal names what is outside or not how to open a folder: %s", path, failure)
+		way := "send the check's text as `script`"
+		if strings.HasPrefix(path, ".git/") {
+			way = "name a file that lies in no such folder"
+		}
+		if kind == "file-outside" && (strings.Contains(failure, outside+"/home") || !strings.Contains(failure, `"hint":"`+way) || strings.Contains(failure, `"next"`)) {
+			t.Errorf("%s: the refusal names what is outside or not first what the agent can do: %s", path, failure)
 		}
 	}
 	// a server with no folders reads nothing

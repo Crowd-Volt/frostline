@@ -86,7 +86,7 @@ class FlutterMetalAutoOnTarget(unittest.TestCase):
             r = launch.flutter_metal_auto(None, {'additions': {'path': str(additions)}}, app=self.bundle(d, flutter=True))
             self.assertEqual((r['on'], r['need']), (False, True))
             self.assertIn('does not provision', r['detail'][0])
-            self.assertEqual(launch.metal_refusal(r)['next'], 'frostline doctor   (indium_metal)')
+            self.assertEqual(launch.metal_refusal(r)['next'], 'frostline doctor')
 
     def test_flutter_target_host_missing_is_off(self):
         with tempfile.TemporaryDirectory() as d:

@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -31,8 +32,6 @@ const (
 	keyWindowPoll = 50 * time.Millisecond
 	// cutOffReturn bounds bringing the app back after a cut-off `home --for`: the call's own context is over by then.
 	cutOffReturn = sceneWait + frameReturnWait + keyWindowWait + toolWait
-
-	foregroundNext = "frostline device foreground"
 )
 
 // home sends the app to the background; with --for SECONDS it brings it back after that long.
@@ -47,7 +46,7 @@ func (v *Verbs) home(ctx context.Context, c *service.Request) (service.Reply, er
 		seconds := *args.Seconds
 		if seconds <= 0 || seconds > homeForMax {
 			return r.failed(fail("usage", "--for takes more than 0 and at most "+strconv.Itoa(homeForMax)+" seconds").
-				With("next", encode("frostline device home --for 3"))), nil
+				WithStep(nextstep.Frostline("device", "home", "--for", "3"))), nil
 		}
 		hold = time.Duration(seconds * float64(time.Second))
 	}
@@ -64,7 +63,7 @@ func (v *Verbs) home(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	out := newObject().set("ok", true).set("background", true)
 	if hold == 0 {
-		return r.finish(out.set("next", foregroundNext)), nil
+		return r.finish(r.way(out, foregroundNext)), nil
 	}
 	timer := time.NewTimer(hold)
 	defer timer.Stop()
@@ -120,9 +119,9 @@ func (v *Verbs) sceneDevice(ctx context.Context, c *service.Request, r *run, nam
 func homeCutOff(ctx context.Context, clock Clock, device ports.URLDevice) *service.Failure {
 	if _, f := foregroundAndWait(ctx, clock, device); f != nil {
 		return fail("timeout", "device home --for was cut off, and bringing the app back failed: "+f.Message).
-			With("next", encode(foregroundNext))
+			WithStep(foregroundNext)
 	}
-	return fail("timeout", "device home --for was cut off; the app was brought back").With("next", encode(foregroundNext))
+	return fail("timeout", "device home --for was cut off; the app was brought back").WithStep(foregroundNext)
 }
 
 // foregroundAndWait brings the app back and says whether it presented a frame within frameReturnWait. It runs detached from
@@ -138,10 +137,10 @@ func foregroundAndWait(ctx context.Context, clock Clock, device ports.URLDevice)
 	}
 	waitErr := device.AwaitPresent(back, before.Count, frameReturnWait)
 	if f := retargetInput(back, clock, device); f != nil {
-		return false, f.With("next", encode(foregroundNext))
+		return false, f.WithStep(foregroundNext)
 	}
 	if waitErr != nil {
-		return false, readFailure(waitErr).With("next", encode(foregroundNext))
+		return false, readFailure(waitErr).WithStep(foregroundNext)
 	}
 	after, ok := device.Presented(back)
 	return ok && (!known || after.Count > before.Count), nil
@@ -185,22 +184,22 @@ func setScene(ctx context.Context, device ports.URLDevice, foreground bool) *ser
 				where = "the foreground"
 			}
 			return fail("timeout", "The scene request was cut off before the display host answered; the app may be in "+where+".").
-				With("next", encode(foregroundNext))
+				WithStep(foregroundNext)
 		}
 		var read *ports.ReadError
 		if errors.As(err, &read) && read.Kind == ports.ReadTimedOut { // a kit before the follower never answers
-			return fail("unsupported", "The device's display host did not answer the scene request.").With("next", encode(oldKitNext))
+			return fail("unsupported", "The device's display host did not answer the scene request.").WithStep(oldKitNext)
 		}
-		return readFailure(err).With("next", encode(foregroundNext)) // the request may be out
+		return readFailure(err).WithStep(foregroundNext) // the request may be out
 	}
 	switch state.Errno {
 	case 0:
 		return nil
 	case int(syscall.ENOSYS):
-		return fail("unsupported", "This device's display host has no Home path.").With("next", encode(oldKitNext))
+		return fail("unsupported", "This device's display host has no Home path.").WithStep(oldKitNext)
 	case int(syscall.EAGAIN):
-		return fail("device-failed", "The app's scene is not up yet.").With("next", encode("frostline wait --still   (then try again)"))
+		return fail("device-failed", "The app's scene is not up yet.").WithStep(tryStill)
 	}
 	return fail("device-failed", "The display host refused the scene update (errno "+strconv.Itoa(state.Errno)+").").
-		With("next", encode("frostline autopsy"))
+		WithStep(nextstep.Frostline("autopsy"))
 }

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"frostline/domain/nextstep"
 )
 
 // notAllowed is the kind of a Failure that a rule gave: the front calls it a permission.
@@ -20,11 +22,37 @@ const notAllowed = "not-allowed"
 type Failure struct {
 	Kind    string
 	Message string
-	Next    string
+	Next    nextstep.Step
+	said    nextstep.Said // the next step as the forward's own process wrote it
 	Code    int
 }
 
 func (f *Failure) Error() string { return f.Message }
+
+// Said is the next step in the answer to a call that named device.
+func (f *Failure) Said(device string) nextstep.Said {
+	if !f.said.IsZero() {
+		return f.said
+	}
+	return f.Next.Said(device)
+}
+
+// OnBox stands where a context's name does, in a forward's files and its daemon's spec, for a forward started on the box itself. No context
+// can have it: a name begins with a letter or a digit.
+const OnBox = "_box"
+
+// boxCall is a call of Frostline on the box of a context, or on this one.
+func boxCall(contextName string, words ...string) nextstep.Step {
+	if contextName == OnBox {
+		return nextstep.Frostline(words...)
+	}
+	return nextstep.Frostline(append([]string{"--context", contextName}, words...)...)
+}
+
+// ownServer is the next step for a target that a forward may not reach.
+func ownServer() nextstep.Step {
+	return nextstep.Help("net forward").Hint("--to localhost:PORT names a server that you run on this machine")
+}
 
 // Row is a forward as this machine records it: its state file and a health word.
 type Row struct {
@@ -81,16 +109,17 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 	if !Loopback(spec.To) {
 		return State{}, &Failure{Kind: notAllowed, Code: 3,
 			Message: spec.To + " is not on this machine's loopback: a forward carries the device to a backend you run here (localhost:PORT)",
-			Next:    "frostline net forward " + strconv.Itoa(spec.Port) + " --to localhost:PORT"}
+			Next:    ownServer()}
 	}
 	if err := CheckTarget(ctx, spec.To); err != nil {
 		return State{}, &Failure{Kind: notAllowed, Code: 3,
 			Message: spec.To + " is another account's or the system's: a forward carries the device only to servers you run yourself " +
 				"and the ports Docker publishes",
-			Next: "frostline net forward " + strconv.Itoa(spec.Port) + " --to localhost:PORT   (a server of your own)"}
+			Next: ownServer()}
 	}
 	if slices.ContainsFunc(store.List(contextName, device), func(s State) bool { return s.ID == spec.ID }) {
-		return State{}, &Failure{Kind: "exists", Code: 2, Message: fmt.Sprintf("port %d is already forwarded for this device from this machine", spec.Port), Next: fmt.Sprintf("frostline net forward %d --end", spec.Port)}
+		return State{}, &Failure{Kind: "exists", Code: 2, Message: fmt.Sprintf("port %d is already forwarded for this device from this machine", spec.Port),
+			Next: endForward(contextName, spec.Port)}
 	}
 	if err := ensurePrivateDir(store.Dir()); err != nil {
 		return State{}, &Failure{Kind: "forward", Code: 1, Message: err.Error()}
@@ -121,15 +150,14 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 		}
 		if data, rerr := readPrivate(errPath); rerr == nil && json.Valid(data) { // a file just made and not yet written is not an answer: its close wakes the next look
 			removeAll(errPath)
-			var info struct {
-				Error, Message, Next string
-			}
+			var info startError
 			_ = json.Unmarshal(data, &info)
 			code := 1
 			if info.Error == notAllowed {
 				code = 2 // as each other command that the device's box refuses
 			}
-			return State{}, &Failure{Kind: Clean(firstNonEmpty(info.Error, "forward")), Message: Clean(firstNonEmpty(info.Message, "the box refused the forward")), Next: Clean(info.Next), Code: code}
+			return State{}, &Failure{Kind: Clean(firstNonEmpty(info.Error, "forward")), Message: Clean(firstNonEmpty(info.Message, "the box refused the forward")),
+				said: nextstep.Said{Next: Clean(info.Next), Hint: Clean(info.Hint)}, Code: code}
 		}
 		select {
 		case <-changed:
@@ -143,6 +171,11 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 			return State{}, &Failure{Kind: "interrupted", Code: 130, Message: "interrupted before the forward started"}
 		}
 	}
+}
+
+// endForward ends the forward of a port. (A second one takes another port.)
+func endForward(contextName string, port int) nextstep.Step {
+	return boxCall(contextName, "net", "forward", strconv.Itoa(port), "--end").Hint("it ends that forward; then start this one again")
 }
 
 func startFailure(logPath, fallback string) *Failure {
@@ -181,7 +214,7 @@ func Remove(ctx context.Context, store Store, contextName, device, id string, al
 		if name == "" {
 			name = "(name one)"
 		}
-		return nil, nil, &Failure{Kind: "not-found", Code: 2, Message: "no forward " + name + " from this machine", Next: "frostline net status"}
+		return nil, nil, &Failure{Kind: "not-found", Code: 2, Message: "no forward " + name + " from this machine", Next: boxCall(contextName, "net", "status")}
 	}
 	for i := range pick {
 		if LockHeld(lockPath(store.StatePath(contextName, device, pick[i].ID))) && pick[i].PID > 1 {

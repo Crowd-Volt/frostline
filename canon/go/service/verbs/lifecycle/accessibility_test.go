@@ -2,7 +2,6 @@ package lifecycleverbs
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -213,7 +212,7 @@ func TestAccessibilityNeedsADevice(t *testing.T) {
 	t.Parallel()
 	reply, res := accessibilityCall(t, nil, `{"contrast":"on"}`)
 	if reply.Code != 3 || res["error"] != "no-session" || res["message"] != "no app is running: the settings are those of a phone that is up" ||
-		!strings.Contains(fmt.Sprint(res["next"]), "frostline up") {
+		res["next"] != "frostline app list" {
 		t.Fatalf("reply %+v %v", reply, res)
 	}
 }

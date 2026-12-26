@@ -20,6 +20,11 @@ class CLI:
             raise AttributeError(name) from error
 
 
+def _takes_the_cli(node: ast.FunctionDef) -> bool:
+    """a warm-pool function that reads the CLI's names takes it first, as `fl`"""
+    return bool(node.args.args) and node.args.args[0].arg == "fl"
+
+
 def load(
     source: Path, names: set[str], constants: set[str], namespace: dict[str, Any]
 ) -> dict[str, Any]:
@@ -69,6 +74,6 @@ def load(
         if path != source:
             cli = CLI(namespace)
             for node in keep:
-                if isinstance(node, ast.FunctionDef):
+                if isinstance(node, ast.FunctionDef) and _takes_the_cli(node):
                     namespace[node.name] = partial(namespace[node.name], cli)
     return namespace

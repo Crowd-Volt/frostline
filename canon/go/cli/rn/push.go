@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
@@ -131,7 +132,7 @@ func (e *Env) pushFailure(ctx context.Context, err error) int {
 	var changed *nativeChangedError
 	if errors.As(err, &changed) {
 		answer["error"], answer["changes"] = "native-changed", changed.changes
-		answer["next"] = "if you know the shell still fits, record that: frostline rn stamp " + observe.ShellQuote(changed.shell)
+		e.withNext(answer, nil, nextstep.Words("build a new shell; or, if you know that this one still fits, record that with rn stamp "+observe.ShellQuote(changed.shell)))
 	}
 	printJSON(e.IO.Stdout, answer)
 	return 1

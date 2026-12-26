@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"frostline/domain/device"
+	"frostline/domain/nextstep"
 )
 
 // Share is how a call shares its device (domain/device).
@@ -54,11 +55,13 @@ type Limit struct {
 	WaitedMS int `json:"waited_ms,omitempty"`
 }
 
+// whenOneEnds is the way on past a cap: the calls that hold it end by themselves, and no command makes room for one more.
+func whenOneEnds() nextstep.Step { return nextstep.Words("repeat the call when one of them ends") }
+
 // limitRefusal is busy for a call one of the core's caps refused: besides the reason it names the limit, the next step and, when
 // there is one, how the limit is raised (raise ""). The object carries reason too, so a JSON caller reads it beside the limit.
-func limitRefusal(reason, message string, limit Limit, next, raise string) *Failure {
-	f := busy(reason, message)
-	f.Next = next
+func limitRefusal(reason, message string, limit Limit, next nextstep.Step, raise string) *Failure {
+	f := busy(reason, message).WithStep(next)
 	f.SetText("reason", reason)
 	raw, _ := json.Marshal(limit)
 	f.Set("limit", raw)
@@ -78,14 +81,14 @@ func (b *box) take(uid uint32, store bool) (release func(), refused *Failure) {
 	if store {
 		if b.stores >= StoreBound || b.storeBy[uid] >= MaxStorePerUID {
 			return nil, limitRefusal("queue-full", fmt.Sprintf("the store already has its limit of calls queued (%d on the box, %d for an account); nothing was sent", StoreBound, MaxStorePerUID),
-				Limit{Name: "store-calls", Scope: "box", Value: StoreBound, Used: b.stores}, "retry when a call ends", "")
+				Limit{Name: "store-calls", Scope: "box", Value: StoreBound, Used: b.stores}, whenOneEnds(), "")
 		}
 		b.stores++
 		b.storeBy[uid]++
 	} else {
 		if b.total >= MaxAdmitted {
 			return nil, limitRefusal("box-full", fmt.Sprintf("the box already runs its limit of %d calls; nothing was sent", MaxAdmitted),
-				Limit{Name: "box-calls", Scope: "box", Value: MaxAdmitted, Used: b.total}, "retry when a call ends", "")
+				Limit{Name: "box-calls", Scope: "box", Value: MaxAdmitted, Used: b.total}, whenOneEnds(), "")
 		}
 		b.total++
 	}

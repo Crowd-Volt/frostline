@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
@@ -235,10 +236,28 @@ func appExitLines(ev object) []string {
 	return lines
 }
 
+// wayLines are the next step an object holds: the command, the other commands and the words for a person, each on its line.
+func wayLines(o object) []string {
+	var lines []string
+	if o.truthy("next") {
+		lines = append(lines, "  Next  "+o.str("next"))
+	}
+	var or []string
+	if json.Unmarshal(o["or"], &or) == nil {
+		for _, other := range or {
+			lines = append(lines, "  Or    "+other)
+		}
+	}
+	if o.truthy("hint") {
+		lines = append(lines, "  Hint  "+o.str("hint"))
+	}
+	return lines
+}
+
 func statusLines(m Marks, o object) []string {
 	st := o.str("state")
 	if !o.has("state") || st == "none" || !o.truthy("session") {
-		return []string{"No app is running.  Start one: frostline up NAME   (frostline app list lists them)"}
+		return []string{"No app is running.", "  Next  " + nextstep.Frostline("app", "list").Said("").Next, "  Hint  up starts one of these names"}
 	}
 	session := o.str("session")
 	if st == "ready" {
@@ -270,7 +289,7 @@ func statusLines(m Marks, o object) []string {
 		}
 		lines := []string{m.Warn + " The app is gone: " + what + "  (session " + session + ")"}
 		lines = append(lines, appExitLines(o.sub("app_exit"))...)
-		return append(lines, "  Next  "+o.str("next"))
+		return append(lines, wayLines(o)...)
 	}
 	if st == "ended" || st == "failed" {
 		reason := ""
@@ -278,10 +297,7 @@ func statusLines(m Marks, o object) []string {
 			reason = ": " + o.str("reason")
 		}
 		lines := []string{"No app is running.  Last session " + session + " " + st + reason + "."}
-		if o.truthy("next") {
-			lines = append(lines, "  Next  "+o.str("next"))
-		}
-		return lines
+		return append(lines, wayLines(o)...)
 	}
 	return []string{m.Dot + " " + capitalize(st) + "  (session " + session + ")"}
 }
@@ -302,7 +318,7 @@ func HumanLines(m Marks, answer []byte) []string {
 		lines = append(lines, "  Device  "+device+" ("+o.str("label")+")")
 	}
 	if paused := o.sub("paused"); paused.truthy("next") { // device pause stopped its processes (the background build's own pause has no next)
-		lines = append(lines, "  Paused  "+paused.str("why"), "  Next  "+paused.str("next"))
+		lines = append(append(lines, "  Paused  "+paused.str("why")), wayLines(paused)...)
 	}
 	budget := o.sub("frame_budget")
 	if budget.truthy("active") || budget.truthy("throttled_ms") {
@@ -314,7 +330,7 @@ func HumanLines(m Marks, answer []byte) []string {
 		}
 	}
 	if cache := o.sub("shared_cache"); (cache.str("background") == "failed" || cache.truthy("refused")) && !cache.truthy("ready") {
-		lines = append(lines, "  "+cache.str("note"), "  Next  "+cache.str("next"))
+		lines = append(append(lines, "  "+cache.str("note")), wayLines(cache)...)
 	}
 	var schemes []json.RawMessage
 	if o.truthy("url_schemes") && json.Unmarshal(o["url_schemes"], &schemes) == nil {

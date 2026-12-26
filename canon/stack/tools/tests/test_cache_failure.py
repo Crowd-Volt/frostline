@@ -812,10 +812,10 @@ class CacheFailure(unittest.TestCase):
         result = self.build(('{"ok":true}\n', '', 0, None))['shared_cache']['result']
         self.assertEqual(result['exit_status'], 0)
         self.assertIn(str(base) + '.tools', result['message'])
-        self.assertEqual(result['next'], F.CACHE_TOOLS_REPAIR)
+        self.assertEqual({k: result[k] for k in ('next', 'hint')}, F.CACHE_TOOLS_REPAIR.said())
         cache = STATUS_STEP.extras(F.CommandHost(vars(F)))['shared_cache']
         assert isinstance(cache, dict)
-        self.assertEqual(cache['next'], F.CACHE_TOOLS_REPAIR)
+        self.assertEqual(cache['next'].said(), F.CACHE_TOOLS_REPAIR.said())
 
     def on_two_file_systems(self) -> str:
         """machine.json's runtime on /proc, the account's views beside it: two file systems, as with a store on a tmpfs (issue #3)"""
@@ -853,7 +853,7 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual((doctor['ok'], doctor['status']), (True, 'warn'))   # the installer's self-test ends an install on a failure
         row = doctor['checks'][0]
         self.assertIn(why, row['saw'])
-        self.assertEqual(row['fix'], F._bb().ONE_FILE_SYSTEM)
+        self.assertEqual(row['fix'], F.ERR.in_a_line(F._bb().ONE_FILE_SYSTEM.said()))
         with contextlib.redirect_stderr(io.StringIO()):
             warning = F._cache_launch_warning('')
         self.assertIn(why, warning)
@@ -919,7 +919,7 @@ class CacheFailure(unittest.TestCase):
                 doctor = self.doctor()
                 self.assertTrue(doctor['ok'])
                 self.assertEqual(doctor['status'], 'warn')
-                self.assertIn(F.CACHE_TOOLS_REPAIR if missing else '_warm-wait', doctor['checks'][0]['fix'])
+                self.assertIn(F.ERR.in_a_line(F.CACHE_TOOLS_REPAIR.said()) if missing else '_warm-wait', doctor['checks'][0]['fix'])
         with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
             self.assertTrue(self.doctor()['ok'])
         with mock.patch.dict(F.os.environ, {'FROSTLINE_DYLD_CACHE': 'off'}):
@@ -975,9 +975,9 @@ class CacheFailure(unittest.TestCase):
         row = F._shared_cache_state()
         self.assertEqual(row['background'], 'failed')
         self.assertEqual(row['next'], F.CACHE_GC)
-        self.assertTrue(F.CACHE_GC.startswith('frostline gc   (lists'), F.CACHE_GC)
+        self.assertEqual(F.CACHE_GC.said()['next'], 'frostline gc')
         F._bg_write({'state': 'failed', 'pid': 42, 'result': {'dyld_cache': {'reason': 'x'}, 'next': 'recorded fix'}})
-        self.assertEqual(F._shared_cache_state()['next'], 'recorded fix')   # what the build recorded still wins
+        self.assertEqual(F._shared_cache_state()['next'].said(), {'hint': 'recorded fix'})   # what the build recorded still wins
 
     def test_a_build_refused_as_stale_published_heals_once_through_the_store_prune(self) -> None:
         # root 12-14: a user rolling back to an old kit is never told to run gc; the build asks the store prune itself, once
@@ -1116,7 +1116,7 @@ class CacheFailure(unittest.TestCase):
               mock.patch.object(F, 'native_raw_orphans', return_value={'count': 1, 'gb': 3.0})):
             for status, hint in (('warn', {}), ('fail', {'next': '   '})):
                 cache.return_value = {'check_status': status, 'note': 'shared cache receipt has no repair hint', **hint}
-                rows = json.loads(json.dumps(HR.doctor(argparse.Namespace(run=None, host=True), F.CommandHost(vars(F)))))['checks']
+                rows = json.loads(json.dumps(F.ERR.settled(HR.doctor(argparse.Namespace(run=None, host=True), F.CommandHost(vars(F))))))['checks']
                 by_name = {row['name']: row for row in rows}
                 self.assertTrue({'arch', 'kernel PROCMAP_QUERY', 'kernel PIDFD_GET_INFO', 'runtime', 'kit', 'host tools',
                                  'extension manifests', 'shared cache', 'native recording scratch',
@@ -1141,7 +1141,8 @@ class CacheFailure(unittest.TestCase):
                 warning = F._cache_launch_warning('', xct=xct, ui_test=ui_test)
             self.assertEqual(stderr.getvalue().splitlines(), [warning])
             self.assertIn('launching uncached (builder inputs missing)', warning)
-            self.assertIn('frostline wait --for cache-ready', warning)
+            self.assertIn('Fix: frostline setup   (', warning)
+            self.assertIn('wait until the cache is ready', warning)
             self.assertEqual('has not loaded accessibility' in warning, ui_test)
         F._bg_write({'state': 'done'})
         with contextlib.redirect_stderr(io.StringIO()) as stderr:

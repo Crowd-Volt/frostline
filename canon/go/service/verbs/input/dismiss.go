@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/service"
 )
@@ -18,7 +20,6 @@ import (
 const dismissWait = 8 * time.Second
 
 const (
-	dismissNext     = "frostline look   (the field may refocus itself: tap outside it, or use the screen's own Done control)"
 	keyboardHidden  = "hidden"
 	keyboardNone    = "none"
 	keyboardUnknown = "unknown"
@@ -51,7 +52,7 @@ func (v *Verbs) dismiss(ctx context.Context, request Request, options common) (R
 		return Reply{Early: early}, err
 	}
 	if o.device.Held != nil {
-		return Reply{}, refusal(`frame resume`, "key dismiss waits for the app to hide its keyboard, and frame step holds the device clock: resume the clock first")
+		return Reply{}, refusal(nextstep.Frostline("frame", "resume"), "key dismiss waits for the app to hide its keyboard, and frame step holds the device clock: resume the clock first")
 	}
 	if v.screens == nil {
 		return Reply{}, errors.New("this service cannot reach the app's observer for key dismiss")
@@ -66,11 +67,12 @@ func (v *Verbs) dismiss(ctx context.Context, request Request, options common) (R
 	}
 	var answer dismissAnswer
 	if json.Unmarshal(raw, &answer) != nil || answer.Status != "ok" {
-		return Reply{}, &backFailure{kind: "unsupported", class: service.ClassUnsupported, next: "frostline version",
+		return Reply{}, &backFailure{kind: "unsupported", class: service.ClassUnsupported, next: nextstep.Frostline("version"),
 			message: "the app's observer did not dismiss the keyboard (a kit without key dismiss)"}
 	}
 	if answer.Still || answer.After != nil && *answer.After {
-		return Reply{}, &backFailure{kind: "no-effect", class: service.ClassNoEffect, next: dismissNext,
+		return Reply{}, &backFailure{kind: "no-effect", class: service.ClassNoEffect,
+			next:    nextstep.Frostline("look").Hint("the field may take the focus back: tap outside it, or use the screen's own Done control"),
 			message: "the keyboard is still up: the app kept a field focused"}
 	}
 	keyboard := keyboardUnknown // first_responder still says whether a field gave up its focus
@@ -94,18 +96,22 @@ func unanswered(ctx context.Context, o *opened, err error) (Reply, error) {
 		return Reply{Early: gone}, nil
 	}
 	out := &backFailure{kind: "device-failed", class: service.ClassDeviceFailed, message: "the app's observer did not answer: " + err.Error(),
-		next: "frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"}
+		next: nextstep.OfKind("device-failed", "")}
 	var read *ports.ReadError
 	if errors.As(err, &read) {
 		switch read.Kind {
-		case ports.ReadNoSession, ports.ReadRelaunching:
+		case ports.ReadRelaunching:
+			out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchingText, observe.RelaunchingStep()
+		case ports.ReadRelaunchLeft:
+			out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchLeftText, observe.RelaunchLeftStep()
+		case ports.ReadNoSession:
 			out.kind, out.class, out.message = "no-session", service.ClassNoSession, "no current device session"
-			out.next = "frostline up NAME   (frostline app list lists the names; frostline status says what is running)"
+			out.next = nextstep.OfKind("no-session", "")
 		case ports.ReadStale:
 			out.kind, out.class, out.message = "stale-session", service.ClassStaleSession, "the device session changed during key dismiss"
-			out.next = "frostline status   (the session changed), then repeat"
+			out.next = nextstep.OfKind("session", "")
 		case ports.ReadStalled, ports.ReadTimedOut:
-			out.kind, out.class, out.next = "timeout", service.ClassTimeout, "frostline look, then repeat"
+			out.kind, out.class, out.next = "timeout", service.ClassTimeout, nextstep.Frostline("look").Hint("then repeat the call")
 			out.message = "the app's observer did not answer in time (its main thread is busy)"
 		case ports.ReadNoSocket, ports.ReadFailed, ports.ReadNoTarget: // no key goes to the app under a UI test
 		}

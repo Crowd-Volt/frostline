@@ -21,6 +21,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/typecheck"
+	"frostline/domain/nextstep"
 )
 
 // ErrCancelled is the cause a run's context ends with when a signal stops the `frostline run` it is (coderun's Shell): the run tears
@@ -174,8 +175,8 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	}
 	defer worker.Kill()
 	if err = worker.Contained(runCtx); err != nil {
-		return failure("sandbox-unavailable", err.Error(), map[string]any{"phase": "systemd-user-scope",
-			"next": "run from a login with an active systemd user manager and delegated cgroup controllers"})
+		return failure("sandbox-unavailable", err.Error(), way(map[string]any{"phase": "systemd-user-scope"},
+			nextstep.Words("run it from a login with an active systemd user manager and delegated cgroup controllers")))
 	}
 	wall := int(time.Until(deadline).Milliseconds())
 	if wall < 1 {
@@ -343,7 +344,7 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 		}
 		if first := outcome.FirstFailed; first != nil {
 			result["failed_call"] = first["call"]
-			copyKeys(result, first, "image_reason", "image_attached", "image_error", "argument", "accepted", "did_you_mean", "first_unmet", "screen", "next")
+			copyKeys(result, first, append(wayKeys(), "image_reason", "image_attached", "image_error", "argument", "accepted", "did_you_mean", "first_unmet", "screen")...)
 			if first["rows"] != nil {
 				result["rows"] = first["rows"]
 			}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 )
 
@@ -67,7 +68,7 @@ func (r *Reads) markUnused(ctx context.Context, apps []lifecycle.App, warn bool)
 			}
 		}
 		a.Unused = &lifecycle.UnusedApp{Days: int(now.Sub(since) / (24 * time.Hour)), Since: utcSecond(since),
-			ExpiresAt: utcSecond(warned.Add(noticeFor)), Next: "frostline up " + lifecycle.ShellQuote(a.Name) + "   (an up keeps it)"}
+			ExpiresAt: utcSecond(warned.Add(noticeFor)), Next: nextstep.Frostline("up", a.Name).Said("").Next}
 	}
 	if len(first) > 0 && r.AppSeen != nil {
 		_ = r.AppSeen.PutAppWarned(ctx, first, now) //nolint:errcheck // not recorded: shown again next time, see above

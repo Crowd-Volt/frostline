@@ -3,9 +3,11 @@ package logs
 import (
 	"encoding/json"
 	"fmt"
-	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 	"math"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +25,7 @@ type sessionFacts struct {
 	Ended      json.RawMessage            `json:"ended"`
 	Run        json.RawMessage            `json:"run"`
 	AppSeconds json.RawMessage            `json:"app_seconds"`
+	Abandoned  json.RawMessage            `json:"relaunch_abandoned"`
 }
 
 func rawText(raw json.RawMessage) string {
@@ -64,22 +67,18 @@ func clockUTC(raw json.RawMessage) string {
 	return time.Unix(int64(whole), int64(frac*1e9)).UTC().Format("15:04") + " UTC"
 }
 
-func upLine(name, device string, minutes int) string {
-	if name == "" {
-		name = "NAME"
+// upAgain starts the app of the last session, or lists the added apps when its record names none that a command can take.
+func upAgain(name string, minutes int) nextstep.Step {
+	switch {
+	case !nextstep.IsName(name):
+		return nextstep.Frostline("app", "list").Hint("the list has the names that `up` starts")
+	case minutes != 0:
+		return nextstep.Frostline("up", name, "--minutes", strconv.Itoa(minutes))
 	}
-	line := "frostline "
-	if device != "" {
-		line += "--device " + lifecycle.ShellQuote(device) + " "
-	}
-	line += "up " + lifecycle.ShellQuote(name) // a display name comes from the app's own Info.plist
-	if minutes != 0 {
-		line += fmt.Sprintf(" --minutes %d", minutes)
-	}
-	return line
+	return nextstep.Frostline("up", name)
 }
 
-// NoSession is the message and the fields (why, next, and the last session) of a refusal for lack of a running session. raw is the
+// NoSession is the message and the fields (why, the next step, and the last session) of a refusal for lack of a running session. raw is the
 // stored session record (nil when the device never had one), state its state as the CLI sees it (an orphaned record reads failed),
 // alive whether its supervisor lives.
 func NoSession(raw []byte, state string, alive bool, device string) (message string, fields []Field) {
@@ -87,17 +86,25 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 		encoded, _ := json.Marshal(value)
 		fields = append(fields, Field{Key: key, Value: encoded})
 	}
+	way := func(step nextstep.Step) {
+		said := step.Said(device)
+		if said.Next != "" {
+			add("next", said.Next)
+		}
+		if said.Hint != "" {
+			add("hint", said.Hint)
+		}
+		if len(said.Or) != 0 {
+			add("or", said.Or)
+		}
+	}
 	if raw == nil {
 		where := "this box"
 		if device != "" {
 			where = "device " + device
 		}
-		hint := "frostline up NAME   (frostline app list lists the names)"
-		if device != "" {
-			hint = "frostline --device " + device + " up NAME   (frostline app list lists the names)"
-		}
 		add("why", "never-started")
-		add("next", hint)
+		way(upAgain("", 0))
 		return "no app is running: nothing has been started on " + where, fields
 	}
 	var s sessionFacts
@@ -127,15 +134,15 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 	switch {
 	case state == "ended" && reason == "down":
 		add("why", "down")
-		add("next", upLine(app, device, 0))
-		return fmt.Sprintf("no app is running: %s was stopped by `frostline down`%s", named, when), fields
+		way(upAgain(app, 0))
+		return fmt.Sprintf("no app is running: %s was stopped (down)%s", named, when), fields
 	case state == "ended" && reason == "app bound reached":
 		count := ""
 		if minutes != 0 {
 			count = fmt.Sprintf(" (%d)", minutes)
 		}
 		add("why", "minutes")
-		add("next", upLine(app, device, max(60, minutes*2))+"   (a longer session)")
+		way(upAgain(app, max(60, minutes*2)).Hint("a longer session"))
 		return fmt.Sprintf("no app is running: the session of %s ended%s because its --minutes%s ran out", named, when, count), fields
 	case state == "failed":
 		detail := ""
@@ -143,7 +150,7 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			detail = ": " + reason
 		}
 		add("why", "launch-failed")
-		add("next", "frostline autopsy   (explains it from the run record), then "+upLine(app, device, 0))
+		way(nextstep.Frostline("autopsy").Hint("autopsy explains it from the run record").Or(upAgain(app, 0)))
 		return fmt.Sprintf("no app is running: the launch of %s failed%s", named, detail), fields
 	case state == "ended":
 		detail := ""
@@ -151,16 +158,28 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			detail = " (" + reason + ")"
 		}
 		add("why", "ended")
-		add("next", "frostline autopsy   (why it ended), then "+upLine(app, device, 0))
+		way(nextstep.Frostline("autopsy").Hint("autopsy says why it ended").Or(upAgain(app, 0)))
 		return fmt.Sprintf("no app is running: the session of %s ended%s%s", named, when, detail), fields
 	case !alive:
 		add("why", "supervisor-gone")
-		add("next", "frostline down   (cleans up what is left), then "+upLine(app, device, 0))
+		way(upAgain(app, 0).Hint("the new start cleans up what is left of this one"))
 		return fmt.Sprintf("no app is running: the session of %s (state %s) lost its supervisor, so the launch crashed or was killed; its run record is %s",
 			named, state, rawText(s.Run)), fields
+	case state == "relaunching" && strings.HasPrefix(strings.TrimSpace(string(s.Abandoned)), "{"):
+		add("why", "relaunch-abandoned")
+		way(observe.RelaunchLeftStep())
+		return observe.RelaunchLeftText, fields
+	case state == "relaunching":
+		add("why", "relaunching")
+		way(observe.RelaunchingStep())
+		return observe.RelaunchingText, fields
+	case state != "ready":
+		add("why", "starting")
+		way(observe.RelaunchingStep())
+		return fmt.Sprintf("the start of %s is not done yet (state %s)", named, state), fields
 	}
-	add("next", upLine(app, device, 0))
-	return "no app is running", fields
+	way(observe.RelaunchingStep()) // it became ready between the look that refused the call and this one: an up would be refused
+	return "the device was not ready a moment ago", fields
 }
 
 // orderedMap is a JSON object that keeps the order its keys were set in.

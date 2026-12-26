@@ -57,9 +57,9 @@ func TestLookWithAPathPointsToScreenshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, argv := range [][]string{{"look", "out.png"}, {"look", "--labels", "5", "out.png"}} {
-		_, perr := Parse(&catalog, argv, Options{})
+		_, perr := Parse(&catalog, argv, Options{Device: "d1"})
 		var usage *UsageError
-		if !errors.As(perr, &usage) || usage.Verb != "look" || usage.Next != "frostline look --out PATH" || !strings.Contains(usage.Message, "look no longer saves a file") {
+		if !errors.As(perr, &usage) || usage.Verb != "look" || usage.Said().Next != "frostline --device d1 look --out out.png" || !strings.Contains(usage.Message, "look no longer saves a file") {
 			t.Fatalf("%q: %+v (%v)", argv, usage, perr)
 		}
 	}
@@ -84,7 +84,7 @@ func TestAWordThatNamesADeviceIsAnsweredWithTheCommandForIt(t *testing.T) {
 		{"frostline --device phone1 down", []string{"down", "phone1"}},
 		{"frostline --device phone1 down", []string{"down", "--wait", "phone1"}},
 		{"frostline --device My-2 status", []string{"status", "My-2"}},
-		{"frostline down --all", []string{"down", "all"}}, // its own option, never a device called all: no device would end
+		{"frostline down --help", []string{"down", "all"}}, // its own option, never a device called all; the answer does not say `down --all`: it ends the devices of others too
 		{"frostline logs --native", []string{"logs", "native"}},
 		{"frostline report --help", []string{"report", "out"}}, // its option wants a value
 		{"frostline device --help", []string{"device", "list", "mine"}},
@@ -92,19 +92,68 @@ func TestAWordThatNamesADeviceIsAnsweredWithTheCommandForIt(t *testing.T) {
 		{"frostline down --help", []string{"down", "./My.app"}},          // no device is called that
 		{"frostline down --help", []string{"down", "a-name-of-17-char"}}, // nor that: too long
 		{"frostline gc --help", []string{"gc", "all"}},                   // gc works on no device
-		{"frostline look --out PATH", []string{"look", "phone1"}},        // look has its own answer
+		{"frostline look --out phone1", []string{"look", "phone1"}},      // look has its own answer
 	} {
 		_, perr := Parse(&catalog, c.argv, Options{})
 		var usage *UsageError
 		if !errors.As(perr, &usage) {
 			t.Fatalf("%q was taken: %v", c.argv, perr)
 		}
-		if usage.Next != c.next {
-			t.Errorf("%q: next is %q, want %q (%s)", c.argv, usage.Next, c.next, usage.Message)
+		if next := usage.Said().Next; next != c.next {
+			t.Errorf("%q: next is %q, want %q (%s)", c.argv, next, c.next, usage.Message)
 		}
 		if strings.Contains(c.next, "--device") != strings.Contains(usage.Message, "a device is named before the verb") {
 			t.Errorf("%q: the message does not go with it: %s", c.argv, usage.Message)
 		}
+	}
+}
+
+// A line that is no call is told one command that runs: the options of the verb that was meant, or of every verb.
+func TestAUsageErrorsNextStepRuns(t *testing.T) {
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const whole = "every verb; with --json for agents"
+	for word := range catalog.Root.VerbHints {
+		t.Run(word, func(t *testing.T) { step(t, &catalog, []string{word}, "", "") })
+	}
+	step(t, &catalog, []string{"click"}, "frostline tap --help", "tap LABEL   (or: tap X Y)")
+	step(t, &catalog, []string{"photos"}, "frostline device --help", "device media add FILE...   (help media)")
+	step(t, &catalog, []string{"location"}, "frostline help", "")
+	step(t, &catalog, []string{"info"}, "frostline --device d1 status", "")
+	step(t, &catalog, []string{"kill"}, "frostline down --help", "down")
+	step(t, &catalog, []string{"lokk"}, "frostline look --help", "")
+	step(t, &catalog, []string{"qqqqqqqq"}, "frostline help", whole)
+	step(t, &catalog, nil, "frostline help", whole)
+	step(t, &catalog, []string{"look", "--imagee"}, "frostline look --help", "did you mean --image?")
+	step(t, &catalog, []string{"look", "--zzzzzzzz"}, "frostline look --help", "")
+}
+
+// step is what the refusal of argv says to do: command and hint, "" for any. The command is one that the parser takes, or help.
+func step(t *testing.T, catalog *schema.Catalog, argv []string, command, hint string) {
+	t.Helper()
+	_, err := Parse(catalog, argv, Options{Device: "d1"})
+	var usage *UsageError
+	if !errors.As(err, &usage) {
+		t.Fatalf("%q: %v", argv, err)
+	}
+	said := usage.Said()
+	if command != "" && said.Next != command || hint != "" && said.Hint != hint {
+		t.Errorf("%q: %+v", argv, said)
+	}
+	words := strings.Fields(said.Next)
+	if len(words) < 2 || words[0] != "frostline" {
+		t.Fatalf("%q: %+v", argv, said)
+	}
+	if words[1] == "--device" {
+		words = words[2:]
+	}
+	if _, err := Parse(catalog, words[1:], Options{}); err != nil {
+		t.Errorf("%q: %s does not run: %v", argv, said.Next, err)
+	}
+	if human := usage.Human(false, false); !strings.Contains(human, "\n  Next:  "+said.Next+"\n") {
+		t.Errorf("%q: %s", argv, human)
 	}
 }
 

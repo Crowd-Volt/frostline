@@ -33,7 +33,7 @@ func TestLogsTellWhichPortsOfThisMachineTheAppWasRefused(t *testing.T) {
 	}
 	human := logsHuman(got)
 	for _, want := range []string{"localhost:3000 and was refused: this launch has a localhost of its own", "\n    frostline --device d1 net forward 3000 --localhost\n",
-		"port 8081 at this machine's own address", "net forward 8081 --localhost   (then the app asks for localhost:8081)", "localhost:5353 and was refused", "(udp, which no forward carries)", "frostline --device d1 up APP --machine-localhost"} {
+		"port 8081 at this machine's own address", "net forward 8081 --localhost\n    then the app asks for localhost:8081\n", "localhost:5353 and was refused", "(udp, which no forward carries)", "\n    frostline --device d1 status\n", "start the app again with --machine-localhost"} {
 		if !strings.Contains(human, want) {
 			t.Errorf("a person does not read %q in\n%s", want, human)
 		}
@@ -47,7 +47,7 @@ func TestLogsTellWhichPortsOfThisMachineTheAppWasRefused(t *testing.T) {
 	}
 	far := &logsCall{Verbs: verbs, device: "d1", c: &service.Request{Caller: service.Caller{Origin: wire.OriginServe}}}
 	human = logsHuman(far.withRefused(t.Context(), rec, newObject().set("ok", true).set("source", "js").set("lines", []string{})))
-	for _, want := range []string{"the server on that port is the box's", "\n    on the box: frostline --device d1 net forward 3000 --localhost\n", "port 8081 at the box's own address"} {
+	for _, want := range []string{"the server on that port is the box's", "\n    a forward opens it that is started on the box itself: net forward 3000 --localhost\n", "port 8081 at the box's own address"} {
 		if !strings.Contains(human, want) || strings.Contains(human, "this machine's") {
 			t.Errorf("a person at another machine does not read %q in\n%s", want, human)
 		}

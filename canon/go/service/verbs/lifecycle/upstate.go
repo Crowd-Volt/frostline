@@ -23,6 +23,7 @@ import (
 	"frostline/domain/flowplan"
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
@@ -136,13 +137,12 @@ type reached struct {
 }
 
 // stateUsage is a refusal of an up --state the caller words wrong.
-func stateUsage(message string, next string) *service.Failure {
-	fields := map[string]any{}
-	if next != "" {
-		fields["next"] = next
-	}
-	return cliFail("usage", message, fields)
+func stateUsage(message string, next nextstep.Step) *service.Failure {
+	return cliFail("usage", message, map[string]any{"next": next})
 }
+
+// newRun is the way on of a call that names no flow run this core keeps.
+func newRun(what string) nextstep.Step { return nextstep.Help("test flow").Hint(what) }
 
 // handleState answers an up --state call.
 func (h *Up) handleState(ctx context.Context, c *service.Request, args *schema.UpArgs, started time.Time) (service.Reply, error) {
@@ -156,16 +156,17 @@ func (h *Up) handleState(ctx context.Context, c *service.Request, args *schema.U
 	}
 	if app := cmp.Or(deref(args.Target), deref(args.App)); app != "" && run.App != "" && app != run.App {
 		return h.refuseUnstarted(c, "up", started, stateUsage("run "+string(run.ID)+" is a run of "+run.App+", not "+app,
-			"frostline up --state "+string(run.ID)+":"+state.ID+"   (no app: the run names it)")), nil
+			nextstep.Frostline("up", "--state", string(run.ID)+":"+state.ID).Hint("no app: the run names it"))), nil
 	}
 	device := string(c.Device)
 	if device == "" || device == soloKey || device == ports.SoloDevice {
-		return h.refuseUnstarted(c, "up", started, stateUsage("up --state starts a named device", "frostline --device NAME up --state "+deref(args.State))), nil
+		return h.refuseUnstarted(c, "up", started, stateUsage("up --state starts a named device",
+			nextstep.Frostline("device", "list").Hint("give the same call with --device and a name: one of the list, or a new one"))), nil
 	}
 	paused := args.Paused != nil && *args.Paused
 	if paused && launchShaped(args, c) != "" { // a copy is taken by a plain up --state, which never names what the copy was launched with
 		return h.refuseUnstarted(c, "up", started, stateUsage("--paused makes a copy for a plain up --state to take: it takes no launch options",
-			"frostline --device NAME up --state "+deref(args.State)+" --paused")), nil
+			nextstep.Frostline("up", "--state", deref(args.State), "--paused").Hint("the copy alone, without the launch options"))), nil
 	}
 	took := &reached{Run: run.ID, State: state.ID, Step: state.Step, Paused: paused}
 	switch {
@@ -215,7 +216,7 @@ func (u *UpState) resolve(ctx context.Context, c *service.Request, handle string
 	id, name, ok := strings.Cut(handle, ":")
 	if !ok || id == "" || name == "" {
 		return nil, nil, flowplan.State{}, stateUsage("--state takes RUN:STATE: a flow run (the flow_run a test flow answered) and one of its states or a step number",
-			"frostline test flow FILE   (its answer names the run and its states)")
+			newRun("the answer of a flow names its run and the states of it"))
 	}
 	doc, tree, found, err := u.Runs.FlowRun(ctx, ports.FlowRunID(id))
 	if err != nil {
@@ -224,7 +225,7 @@ func (u *UpState) resolve(ctx context.Context, c *service.Request, handle string
 	run := &flowRun{}
 	if !found || json.Unmarshal(doc, run) != nil {
 		return nil, nil, flowplan.State{}, cliFail("not-found", "no flow run "+id+" is kept here (a core keeps its newest 50)",
-			map[string]any{"next": "frostline test flow FILE   (its answer names a new run)"})
+			map[string]any{"next": newRun("run the flow again: its answer names the new run")})
 	}
 	if c.Foreign(run.By) {
 		return nil, nil, flowplan.State{}, service.CustodyFailure(&c.Caller, "flow run "+id)
@@ -232,7 +233,7 @@ func (u *UpState) resolve(ctx context.Context, c *service.Request, handle string
 	if c.Pinned && (run.Device == "" || run.Device != string(c.Device)) { // as a snapshot: only what ran on the pinned device
 		f := service.Fail(service.ClassPermission, "flow run "+id+" did not run on device "+string(c.Device)+
 			", the device this token is pinned to: a pinned token replays only that device's flow runs")
-		f.Next = "frostline test flow FILE   (a run on this device)"
+		f.Step = newRun("run the flow on this device: its answer names the run")
 		return nil, nil, flowplan.State{}, f.WithText("refused_by", "pin")
 	}
 	held := &flowTree{tar: tree, file: strings.TrimPrefix(strings.TrimPrefix(run.File, strings.TrimSuffix(run.Root, "/")), "/")}
@@ -246,7 +247,7 @@ func (u *UpState) resolve(ctx context.Context, c *service.Request, handle string
 	}
 	state, why := untilStep(plan, name)
 	if why != "" {
-		return nil, nil, flowplan.State{}, stateUsage(strings.Replace(why, "--until "+name, "--state "+handle, 1), "")
+		return nil, nil, flowplan.State{}, stateUsage(strings.Replace(why, "--until "+name, "--state "+handle, 1), nextstep.Step{})
 	}
 	run.tree = held
 	return run, plan, state, nil
@@ -643,12 +644,12 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	}
 	if why := u.replay(ctx, c, run, plan, state.Step, fresh); why != "" {
 		return h.refuseLaunch(c, "up", started, cliFail("launch-failed", "the replay of flow run "+string(run.ID)+" to "+state.ID+" failed: "+why+but,
-			map[string]any{"device": device, "reached": took, "next": "frostline --device " + device + " look   (the screen it stopped on)"})), nil
+			map[string]any{"device": device, "reached": took, "next": nextstep.Frostline("--device", device, "look").Hint("the screen it stopped on")})), nil
 	}
 	took.ReplayMS = sinceMS(upped, u.now())
 	if _, why := u.check(ctx, device, &note, false); why != "" {
 		return h.refuseLaunch(c, "up", started, cliFail("launch-failed", "the replay reached another screen than "+state.ID+": "+why+but,
-			map[string]any{"device": device, "reached": took, "next": "frostline --device " + device + " look"})), nil
+			map[string]any{"device": device, "reached": took, "next": nextstep.Frostline("--device", device, "look")})), nil
 	}
 	took.Via = "replay"
 	if took.Paused {
@@ -686,11 +687,13 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 		source := str(app, "source")
 		if runs := str(app, "bundle_id"); run.Build.Bundle != "" && runs != "" && runs != run.Build.Bundle {
 			return nil, false, cliFail("busy", "device "+device+" runs "+runs+", and flow run "+string(run.ID)+" ran "+run.Build.Bundle,
-				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
+				map[string]any{"next": nextstep.Frostline("--device", device, "status").
+					Hint("give this up a device of its own, with another name after --device, or stop this one once nobody needs it")})
 		}
 		if run.Build.Bundle == "" && run.App != "" && !strings.HasSuffix(strings.TrimSuffix(source, "/"), "/"+run.App+".app") {
 			return nil, false, cliFail("busy", "device "+device+" runs another app than "+run.App+", the run's",
-				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
+				map[string]any{"next": nextstep.Frostline("--device", device, "status").
+					Hint("give this up a device of its own, with another name after --device, or stop this one once nobody needs it")})
 		}
 		own := lifecycle.OwnLocalhost(str(r.doc, "variant"))
 		if isSet(args.OwnLocalhost) && !own || isSet(args.MachineLocalhost) && own { // as a plain up says it
@@ -699,13 +702,14 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 				without = "this machine's localhost"
 			}
 			return nil, false, cliFail("busy", "device "+device+" is up without "+without+": whose localhost it has is decided when it starts",
-				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
+				map[string]any{"next": nextstep.Frostline("--device", device, "status").
+					Hint("give this up a device of its own, with another name after --device, or stop this one once nobody needs it")})
 		}
 		return map[string]any{"ok": true, "already": true, "device": device, "session": str(r.doc, "id"), "app": r.doc["app"]}, true, nil
 	}
 	if run.App == "" {
 		return nil, false, stateUsage("flow run "+string(run.ID)+" ran on the app that was up, and device "+device+" runs none",
-			"frostline --device "+device+" up APP, then this up again")
+			nextstep.Frostline("app", "list").Hint("start the run's app on "+device+" first, then give this up again"))
 	}
 	sub := *args
 	sub.State, sub.Paused, sub.Target, sub.App = nil, nil, &run.App, nil
@@ -835,7 +839,8 @@ func (u *UpState) freeze(ctx context.Context, device, id string, note *atState) 
 	sum := dhash(frame)
 	note.DHash = hex.EncodeToString(sum[:])
 	if _, err = u.Pauser.Pause(ctx, model.DeviceID(device)); err != nil {
-		return cliFail("session", "device "+device+" could not be paused: "+err.Error(), map[string]any{"next": "frostline --device " + device + " down"})
+		return cliFail("session", "device "+device+" could not be paused: "+err.Error(), map[string]any{"next": nextstep.Frostline("--device", device, "status").
+			Hint("it may still run: when it does, `down` with its name stops the copy that this up began")})
 	}
 	u.forget(device)
 	note.FrozenAt = unixSeconds(u.now())

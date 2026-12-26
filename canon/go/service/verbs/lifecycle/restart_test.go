@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -460,7 +461,7 @@ func TestARestartWhoseDownDoesNotFinishSaysHowToRecover(t *testing.T) {
 	out, answer := relaunchedOn(t, box.relaunch, "phone2")
 	next, _ := answer["next"].(string)
 	if strings.Join(box.steps, " ") != "down" || !strings.Contains(out, "goes on by itself") ||
-		!strings.Contains(next, "frostline --device phone2 status") || !strings.Contains(next, "frostline --device phone2 up Demo") {
+		next != "frostline --device phone2 status" || fmt.Sprint(answer["or"]) != "[frostline --device phone2 up Demo]" {
 		t.Fatalf("steps %v: %s", box.steps, out)
 	}
 }
@@ -622,7 +623,7 @@ func TestARelaunchSaysWhatItReplaced(t *testing.T) {
 			" Relaunched the app and the device's services  (2 s)\n  Info.plist or a translation of it changed"},
 		{map[string]any{"relaunch_s": 9.0, "replaced": "device", "restarted": true, "why": "WebGL"}, " Restarted the device  (9 s)"},
 		{map[string]any{"relaunch_s": 5.0, "replaced": "app", "app_ended": "the app (pid 7) exited at its start (SIGTRAP); it runs again"},
-			" Relaunched the app  (5 s)\n  the app (pid 7) exited at its start (SIGTRAP); it runs again\n  frostline logs --native   (what the first one said)"},
+			" Relaunched the app  (5 s)\n  the app (pid 7) exited at its start (SIGTRAP); it runs again\n  Next:  frostline logs --native\n  Hint:  what the first one said"},
 	} {
 		if got := strings.Join(relaunchLines(status.Marks{}, c.answer), "\n"); got != c.want {
 			t.Errorf("got %q, want %q", got, c.want)

@@ -3,7 +3,10 @@ package observe
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+
+	"frostline/domain/nextstep"
 )
 
 // The observer's own limits for one tree read (runtime/app-runner/text_input.m, TREE_MAX_NODES and TREE_MAX_VISITS). Its
@@ -182,13 +185,13 @@ func (c *TreeCut) But() string {
 	return ", but " + c.Unread()
 }
 
-// SearchNext is the next step of a search for a label in a screen that was not read whole. quoted is the label as a shell word.
-func (c *TreeCut) SearchNext(quoted string) string {
+// SearchStep is the next step of a search for a label in a screen that was not read whole.
+func (c *TreeCut) SearchStep(label string) nextstep.Step {
 	if c.Limits {
-		_, next := c.Words()
-		return next
+		_, step := c.Words()
+		return step
 	}
-	return fmt.Sprintf("frostline wait %s --timeout %d   (%s), or frostline look --out PATH to see the screen", quoted, c.timeout(), c.again())
+	return Asking("wait", label, "--timeout", strconv.Itoa(c.timeout())).Or(SeeScreen()).Hint(c.again())
 }
 
 // notProven stands in the unmet entry of a label that was not seen in a screen that was not read whole.
@@ -202,23 +205,24 @@ func (c *TreeCut) NotProven(label string) string {
 // AllowUnread is the option that takes "not seen" for "gone" although a part of the app was not read.
 const AllowUnread = "--allow-unread"
 
-// GoneNext is the next step after NotProven. check is the command that asks again whether the label is gone.
-func (c *TreeCut) GoneNext(check string) string {
+// GoneStep is the next step after NotProven. check is the command that asks again whether the label is gone, with the options it takes.
+func (c *TreeCut) GoneStep(check func(options ...string) nextstep.Step) nextstep.Step {
 	if c.Limits {
-		_, next := c.Words()
-		return next + "; or " + check + " " + AllowUnread + " to accept that part unread"
+		_, step := c.Words()
+		return step.Or(check(AllowUnread)).Hint(AllowUnread + " accepts that part unread")
 	}
 	// a check that a label is gone needs the whole screen in one look
 	why := c.slowAgain()
 	if !c.Slow && c.Unfinished {
 		why = "a look may have time for all of it when the machine is less busy"
 	}
-	return fmt.Sprintf("%s --timeout %d   (%s); if this part is always missing, %s accepts it unread", check, c.timeout(), why, AllowUnread)
+	return check("--timeout", strconv.Itoa(c.timeout())).Or(check(AllowUnread)).
+		Hint(why).Hint("if this part is always missing, " + AllowUnread + " accepts it unread")
 }
 
-// Words returns the plain sentence for a cut tree and the next step. For a cut at the limits the text is the Python reader's
+// Words returns the plain sentence for a cut tree and the next step. For a cut at the limits the sentence is the Python reader's
 // (frostline_human.tree_cut), word for word: a cross-language test holds them equal.
-func (c TreeCut) Words() (note, next string) {
+func (c TreeCut) Words() (note string, step nextstep.Step) {
 	var missing string
 	switch {
 	case c.Unfinished && c.Slow:
@@ -231,9 +235,9 @@ func (c TreeCut) Words() (note, next string) {
 	switch {
 	case c.Limits:
 	case c.Unfinished:
-		return missing, "look --out PATH to see the screen, or wait LABEL to search all of it (" + c.again() + ")"
+		return missing, SeeScreen().Hint("a wait for a label searches all of it: " + c.again())
 	default:
-		return missing, fmt.Sprintf("look again later (%s), or look --out PATH to see the screen", c.slowAgain())
+		return missing, nextstep.Frostline("look").Hint("look again later: " + c.slowAgain()).Or(SeeScreen())
 	}
 	nodes, visited := c.CapNodes, c.CapVisited
 	if nodes <= 0 {
@@ -255,9 +259,8 @@ func (c TreeCut) Words() (note, next string) {
 	if missing != "" {
 		note = missing + " " + note
 	}
-	next = strings.Join([]string{"take a look --out PATH to see the screen, or narrow it: look lists only what is on screen (look --raw lists ",
-		"off-screen views too and is cut sooner); a very long list is the usual cause, so scroll it or close it first"}, "")
-	return note, next
+	return note, SeeScreen().Hint("or narrow it: look lists only what is on screen (with --raw it lists off-screen views too and is cut sooner); a very " +
+		"long list is the usual cause, so scroll it or close it first")
 }
 
 // RawTreeKeys are the observer's own counts and limits, which the raw tree repeats when they are there.

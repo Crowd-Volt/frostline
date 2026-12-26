@@ -11,6 +11,7 @@ import (
 
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -62,29 +63,29 @@ func parseKey(call *service.Request) (keyCall, error) {
 	}
 	out.allowOccluded = set(args.AllowOccluded)
 	if out.allowOccluded && (out.timeline != "" || !strings.EqualFold(out.name, "back")) {
-		return out, refusal("", "--allow-occluded goes with key back")
+		return out, refusal(nextstep.Step{}, "--allow-occluded goes with key back")
 	}
 	if out.timeline != "" {
 		if out.name != "" || out.down || out.up {
-			return out, refusal("", "--timeline replaces NAME, --down and --up")
+			return out, refusal(nextstep.Step{}, "--timeline replaces NAME, --down and --up")
 		}
 		return out, nil
 	}
 	if out.name == "" {
-		return out, refusal("", "key needs NAME (or --timeline)")
+		return out, refusal(nextstep.Step{}, "key needs NAME (or --timeline)")
 	}
 	if word := strings.ToLower(out.name); word == "back" || word == "dismiss" {
 		if out.down || out.up || out.count != 1 || args.HoldMs != nil {
-			return out, refusal("", "key %s takes no --count, --hold-ms, --down or --up", word)
+			return out, refusal(nextstep.Step{}, "key %s takes no --count, --hold-ms, --down or --up", word)
 		}
 		out.back, out.dismiss = word == "back", word == "dismiss"
 		return out, nil
 	}
 	switch {
 	case out.down && out.up:
-		return out, refusal("", "--down and --up together: use --hold-ms")
+		return out, refusal(nextstep.Step{}, "--down and --up together: use --hold-ms")
 	case (out.down || out.up) && (out.count != 1 || args.HoldMs != nil):
-		return out, refusal("", "--down/--up take no --count or --hold-ms")
+		return out, refusal(nextstep.Step{}, "--down/--up take no --count or --hold-ms")
 	case out.up && strings.EqualFold(out.name, "all"):
 		out.upAll = true
 		return out, nil
@@ -95,7 +96,7 @@ func parseKey(call *service.Request) (keyCall, error) {
 	}
 	out.chord = chord
 	if out.count < 1 || out.count > int64(gesture.MaxSteps/(2*len(chord))) {
-		return out, refusal("", "--count takes 1..%d for %s", gesture.MaxSteps/(2*len(chord)), out.name)
+		return out, refusal(nextstep.Step{}, "--count takes 1..%d for %s", gesture.MaxSteps/(2*len(chord)), out.name)
 	}
 	return out, nil
 }
@@ -238,7 +239,7 @@ func plan(o *opened, parsed *keyCall, held []gesture.Key) (keyPlan, error) {
 	}
 	// The whole schedule must fit a plan's delays.
 	if holdMS > gesture.PathMaxMS || gapMS > gesture.PathMaxMS || parsed.count*(holdMS+gapMS) > gesture.PathMaxMS {
-		return keyPlan{}, refusal(timeHelp, "a key plan takes at most %d s of app time; split it", gesture.PathMaxMS/1000)
+		return keyPlan{}, refusal(gesture.TimeHelp(), "a key plan takes at most %d s of app time; split it", gesture.PathMaxMS/1000)
 	}
 	steps, _ := gesture.PlanEdges(gesture.ChordEdges(usages(chord), parsed.count, holdMS, gapMS))
 	var stillDown []string
@@ -299,7 +300,7 @@ func timelinePlan(o *opened, parsed *keyCall) (keyPlan, error) {
 	}
 	steps, total := gesture.PlanEdges(edges)
 	if total > gesture.PathMaxMS {
-		return keyPlan{}, refusal(timeHelp, "a key plan takes at most %d s of app time; split it", gesture.PathMaxMS/1000)
+		return keyPlan{}, refusal(gesture.TimeHelp(), "a key plan takes at most %d s of app time; split it", gesture.PathMaxMS/1000)
 	}
 	return keyPlan{steps: steps, text: "✓ key --timeline", body: func(s sent) Body {
 		body := &timelineReply{OK: true, Timeline: names, Total: total, Plan: s.plan, Injector: s.injector(), Watched: s.watched}

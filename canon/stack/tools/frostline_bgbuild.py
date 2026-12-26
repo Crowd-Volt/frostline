@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import frostline_nsproto as proto
+from frostline_errors import Step
 
 WAIT_S = (
     2400  # a build waits this long for its turn on the box and for the memory it needs
@@ -174,9 +175,11 @@ def oom_text(kill: dict[str, Any]) -> str:
     )
 
 
-ONE_FILE_SYSTEM = (
-    "put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system),"
-    " then frostline wait --for cache-ready"
+ONE_FILE_SYSTEM = Step(
+    "wait",
+    "--for",
+    "cache-ready",
+    hint="first put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system)",
 )
 
 
@@ -208,12 +211,14 @@ def no_room(protected: Path, floor_gb: float) -> str | None:
     )
 
 
-def make_room(floor_gb: float) -> str:
+def make_room(floor_gb: float) -> Step:
     """What a person does about no_room: the command that frees what is Frostline's, then the wait for the cache."""
-    to = int(floor_gb + CACHE_BUILD_BYTES / 1e9 + 1)
-    return (
-        f"frostline gc --free-to {to}   (lists the oldest run records that can go, and how to delete them), "
-        "then frostline wait --for cache-ready"
+    return Step(
+        "gc",
+        "--free-to",
+        int(floor_gb + CACHE_BUILD_BYTES / 1e9 + 1),
+        hint="it lists the oldest run records that can go, and how to delete them; then wait until the cache is ready",
+        ways=[Step("wait", "--for", "cache-ready")],
     )
 
 

@@ -59,7 +59,7 @@ func TestOldNamesRewriteTheCallersCommand(t *testing.T) {
 		{[]string{"flow", "a.yaml", "--app", "X"}, "frostline test flow a.yaml --app X", ""},
 		{[]string{"test", "Proj.xcodeproj", "--list"}, "frostline test xctest Proj.xcodeproj --list", ""},
 		{[]string{"add", "./My.app", "--name", "My"}, "frostline app add ./My.app --name My", ""},
-		{[]string{"type", "pw", "--replace", "--secret"}, "frostline type … --clear --secret", ""},
+		{[]string{"type", "pw", "--replace", "--secret"}, "frostline type --help", ""},
 		{[]string{"tap", "10", "20", "--nth", "1", "--hold", "500"}, "frostline tap 10 20 --index 1 --hold-ms 500", "--hold, --nth of tap changed"},
 		{[]string{"stats", "--seconds", "5"}, "frostline frame stats --seconds 5", ""},
 		{[]string{"selftest"}, "frostline doctor", ""},
@@ -69,8 +69,8 @@ func TestOldNamesRewriteTheCallersCommand(t *testing.T) {
 			t.Errorf("%q was not answered", c.argv)
 			continue
 		}
-		if got.Next != c.next || (c.msg != "" && got.Message != c.msg) {
-			t.Errorf("%q: next %q message %q", c.argv, got.Next, got.Message)
+		if said := got.Next.Said(""); said.Next != c.next || (c.msg != "" && got.Message != c.msg) || strings.Contains(said.Hint, "pw") {
+			t.Errorf("%q: next %+v message %q", c.argv, said, got.Message)
 		}
 	}
 }
@@ -88,7 +88,7 @@ func TestForwardAllowHasNoSuccessor(t *testing.T) {
 // A flag with no successor makes next the new path's help and lists it; a name with no successor says so.
 func TestDroppedFlagsAndRemovedNames(t *testing.T) {
 	got := Rename([]string{"tap-label", "X", "--drawn"}, nil)
-	if got == nil || got.Next != "frostline tap --help" || !slices.Contains(got.Dropped, "--drawn was removed") {
+	if got == nil || got.Next.Said("").Next != "frostline tap --help" || !slices.Contains(got.Dropped, "--drawn was removed") {
 		t.Fatalf("%+v", got)
 	}
 	for _, c := range []struct { //nolint:govet // a test table, one row per line
@@ -105,15 +105,15 @@ func TestDroppedFlagsAndRemovedNames(t *testing.T) {
 		}
 	}
 	got = Rename([]string{"tap-label", "X", "--strict", "--step", "s"}, nil) // tap keeps both
-	if got == nil || got.Next != "frostline tap X --strict --step s" || len(got.Dropped) != 0 {
+	if got == nil || got.Next.Said("").Next != "frostline tap X --strict --step s" || len(got.Dropped) != 0 {
 		t.Fatalf("%+v", got)
 	}
 	got = Rename([]string{"ocr", "--text", "x"}, nil)
-	if got == nil || got.Use != "" || !strings.Contains(got.Message, "tap --text") || got.Next != "frostline help" {
+	if got == nil || got.Use != "" || !strings.Contains(got.Message, "tap --text") || got.Next.Said("").Next != "frostline help" {
 		t.Fatalf("%+v", got)
 	}
 	got = Rename([]string{"take", "out"}, nil)
-	if got == nil || got.Use != "record" || got.Next != "frostline record --help" {
+	if got == nil || got.Use != "record" || got.Next.Said("").Next != "frostline record --help" {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -136,11 +136,11 @@ func TestTheCaptureVerbsAnswerWithRecord(t *testing.T) {
 		{"frostline record /tmp/t --video", []string{"record", "/tmp/t", "--video-format=mkv"}},
 	} {
 		got := Rename(c.argv, nil)
-		if got == nil || got.Use != "record" || got.Next != c.next || len(got.Dropped) != 0 {
+		if got == nil || got.Use != "record" || got.Next.Said("").Next != c.next || len(got.Dropped) != 0 {
 			t.Errorf("%q: %+v", c.argv, got)
 		}
 	}
-	if got := Rename([]string{"motion"}, nil); got == nil || got.Next != "frostline record --help" ||
+	if got := Rename([]string{"motion"}, nil); got == nil || got.Next.Said("").Next != "frostline record --help" ||
 		!strings.Contains(got.Message, "record DIR --layers") {
 		t.Errorf("motion: %+v", got)
 	}

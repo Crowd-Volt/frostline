@@ -33,14 +33,15 @@ func TestARefusedSlotAnswersAtOnceAndBootsNothing(t *testing.T) {
 		refusal   *ports.SlotRefusal
 		wantError string
 		wantNext  string
+		wantHint  string
 	}{
 		"the member's cap": {&ports.SlotRefusal{Scope: "member", Message: "alice already runs 2 devices, the limit for this account", Held: 2, Slots: 2, BoxHeld: 5, BoxSlots: 24, Devices: []string{"d1", "d2"}},
-			"busy", "frostline down --device d1"},
+			"busy", "frostline device list", "your devices are d1, d2: "},
 		"the box's cap": {&ports.SlotRefusal{Scope: "box", Message: "this box already runs 24 devices, its limit", Held: 1, Slots: 6, BoxHeld: 24, BoxSlots: 24, Devices: []string{"d1"}},
-			"full", "frostline team ls --devices"},
+			"full", "frostline team ls --devices", "who holds the box's slots"},
 		"the memory share": {&ports.SlotRefusal{Scope: "memory", Message: "alice's memory share (5.1 GiB) holds 3 devices and 3 are up", Held: 3, Slots: 6, BoxHeld: 3, BoxSlots: 24, Devices: []string{"d1"}},
-			"full", "frostline down --device d1"},
-		"not a member": {&ports.SlotRefusal{Scope: "not-member", Message: "carol is not on this box's team"}, "permission", "sudo frostline team add"},
+			"full", "frostline limits", "your devices are d1: "},
+		"not a member": {&ports.SlotRefusal{Scope: "not-member", Message: "carol is not on this box's team"}, "permission", "", "ask an administrator"},
 	} {
 		boot := &recLauncher{Runtime: &fake.Runtime{}}
 		gate := &gateStub{refusal: tc.refusal}
@@ -58,8 +59,8 @@ func TestARefusedSlotAnswersAtOnceAndBootsNothing(t *testing.T) {
 		if want := service.ExitFor(service.Class(tc.wantError)); reply.Code != want {
 			t.Errorf("%s: exit %d, want %d", name, reply.Code, want)
 		}
-		if next, _ := obj["next"].(string); !strings.Contains(next, tc.wantNext) {
-			t.Errorf("%s: next %q does not say %q", name, next, tc.wantNext)
+		if said := saidNext(obj); said.Next != tc.wantNext || !strings.Contains(said.Hint, tc.wantHint) {
+			t.Errorf("%s: %+v, want %q, %q", name, said, tc.wantNext, tc.wantHint)
 		}
 		if msg, _ := obj["message"].(string); msg != tc.refusal.Message {
 			t.Errorf("%s: message %q is not the arbiter's %q", name, msg, tc.refusal.Message)

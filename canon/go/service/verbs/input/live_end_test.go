@@ -81,6 +81,7 @@ func TestTheReasonOfALiveSessionThatEndedComesFromTheHost(t *testing.T) {
 	}{
 		"the read knows":              {read: kind(ports.ReadRelaunching), want: "the device is relaunching"},
 		"a relaunch":                  {read: closed, says: []error{kind(ports.ReadRelaunching)}, want: "the device is relaunching", asked: 1},
+		"a relaunch nobody finishes":  {read: closed, says: []error{kind(ports.ReadRelaunchLeft)}, want: "the device relaunch was abandoned", asked: 1},
 		"a down":                      {read: closed, says: []error{kind(ports.ReadNoSession)}, want: "the device has ended", asked: 1},
 		"a down, its record behind":   {read: closed, says: []error{closed, closed, kind(ports.ReadNoSession)}, want: "the device has ended", asked: 3},
 		"the device answers":          {read: closed, says: []error{nil}, want: "read the screen: resident", asked: 1},

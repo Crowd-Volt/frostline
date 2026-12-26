@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -142,9 +143,7 @@ func TestALaunchOfAFolderStartsThatFolderOrNothing(t *testing.T) {
 			t.Errorf("%s: exit %d, %v, given %v", verb, code, o, given)
 		}
 		code, o, given := folderLaunch(t, verb, true, own)
-		start := map[string]string{"up": "up", "relaunch": "relaunch --app"}[verb]
-		if want := "the same command again; or give this build a name of its own: frostline app add /x/Probe.app --name Probe-2, then frostline " +
-			start + " Probe-2"; o["next"] != want {
+		if want := "frostline app add /x/Probe.app --name Probe-2"; o["next"] != want {
 			t.Errorf("%s: next is %q, want %q", verb, o["next"], want)
 		}
 		if code != service.ExitFor("busy") || o["ok"] != false || o["error"] != "busy" || o[replacedField] != "dev.test.other" || len(given) != 1 {
@@ -161,7 +160,7 @@ func TestALaunchSaysWhatWentForItsRoom(t *testing.T) {
 			reserve, asked := add.Budget.Reserve, false
 			add.Budget.Reserve = func(ctx context.Context, account string, uid uint32, size int64, entries int) (uint64, error) {
 				if !asked {
-					return 0, &ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}
+					return 0, &ports.RoomError{What: "short", Step: nextstep.Frostline("gc"), Free: 8, Want: 11}
 				}
 				return reserve(ctx, account, uid, size, entries)
 			}
@@ -184,7 +183,7 @@ func TestAnotherAppOnTheDeviceIsAnError(t *testing.T) {
 	code, o, _ := folderLaunch(t, "up", false, "dev.test.other")
 	said, _ := o["message"].(string)
 	if code == 0 || o["ok"] != false || !strings.Contains(said, "dev.test.other") || !strings.Contains(said, "dev.test.probe") ||
-		o["next"] != "frostline --device d1 down, then the same up again" {
+		o["next"] != "frostline --device d1 down" || o["hint"] != "then run the same up again" {
 		t.Fatalf("exit %d, %v", code, o)
 	}
 	const gave = "dev.test.probe"

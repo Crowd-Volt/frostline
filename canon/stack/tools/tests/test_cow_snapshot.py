@@ -624,7 +624,8 @@ class SnapshotCommand(unittest.TestCase):
               mock.patch.object(F, 'stored_sessions', lambda *_: {})):
             dry = run_gc(F.parser().parse_args(['gc', '--dry-run']))
             self.assertEqual([r['name'] for r in dry['snapshots']['stale']], ['old-login'])
-            self.assertIn('--snapshots', dry['snapshots']['next'])
+            self.assertNotIn('next', dry['snapshots'])   # members' logins: no command that removes them is offered to be typed
+            self.assertIn('--snapshots', dry['snapshots']['hint'])
             run_gc(F.parser().parse_args(['gc', '--yes']))
             self.assertTrue((member / 'old-login').exists())   # a member's saved login needs the explicit flag
             run_gc(F.parser().parse_args(['gc', '--yes', '--snapshots']))

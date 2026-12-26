@@ -160,7 +160,7 @@ func TestTheBoxIsToldOnlyOfARecordingThatIsWritten(t *testing.T) {
 		code    int
 	}{"not written": {blocked, false, 125}, "the core went away": {folder(), true, 1}} {
 		code, said, calls = recordAt(t, tc.dir, []wire.Event{namedTake}, tc.dropped, wire.Exit{})
-		if code != tc.code || len(calls) != 1 || !strings.Contains(said, "frostline record --stop '"+tc.dir+"'   (returns what the box has of the recording") {
+		if code != tc.code || len(calls) != 1 || !strings.Contains(said, "  Next:  frostline record --stop '"+tc.dir+"'\n  Hint:  it returns what the box has of the recording") {
 			t.Errorf("%s: exit %d %s, calls %+v", name, code, said, calls)
 		}
 	}
@@ -325,7 +325,7 @@ func TestARemoteRecordingIsConfirmedToItsBox(t *testing.T) {
 			said := r.stdout.String() + r.stderr.String()
 			want := tc.said
 			if want != "" {
-				want = "frostline --context one record --stop " + dir + " --device d1   ("
+				want = "  Next:  frostline --context one --device d1 record --stop " + dir + "\n"
 			}
 			if code != tc.code || len(box.calls) != tc.calls || !strings.Contains(said, want) || !strings.Contains(said, tc.also) {
 				t.Fatalf("exit %d %s, calls %+v", code, said, box.calls)

@@ -18,6 +18,7 @@ import (
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/remote"
+	"frostline/domain/nextstep"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -124,19 +125,19 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode, 
 		return say(page.Render(opts.Columns, opts.Color))
 	}
 	if !catalog.Owns(words[0]) {
-		return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage,
+		return app.refuse("help", jsonMode, render.ClientUsage,
 			"help "+words[0]+" is box-only: topic pages are text in the box's kit, and serve gives them to administrator tokens only",
-			"ssh YOU@"+host+" frostline help "+words[0], 2)
+			rc.OverSSH("help", words[0]), 2)
 	}
 	if words[0] != "version" && words[0] != "update" {
 		if r := remoteRefusal(words[0], words[0]); r != "" {
-			return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage, r, "ssh YOU@"+host+" frostline help "+words[0], 2)
+			return app.refuse("help", jsonMode, render.ClientUsage, r, rc.OverSSH("help", words[0]), 2)
 		}
 	}
 	parsed, err := argparse.Parse(&catalog, append(slices.Clone(words), "--help"), opts)
 	if err != nil || parsed.Help == "" {
-		return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage,
-			"no help here for "+strings.Join(words, " "), "frostline help", 2)
+		return app.refuse("help", jsonMode, render.ClientUsage,
+			"no help here for "+strings.Join(words, " "), nextstep.Frostline("help"), 2)
 	}
 	return say(parsed.Help)
 }

@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
-	"frostline/domain/observe"
+	"frostline/domain/nextstep"
 	"frostline/internal/lockwait"
 )
 
@@ -103,7 +103,8 @@ func findExpoProject(dir string) (*expoProject, error) {
 	}
 	p := &expoProject{dir: dir, expo: installedPackage(dir, "expo")}
 	if p.expo == "" {
-		return nil, &nextError{msg: "this Expo project's packages are not installed", next: "cd " + observe.ShellQuote(dir) + " && " + installLine(dir) + " && frostline rn up"}
+		return nil, &nextError{msg: "this Expo project's packages are not installed",
+			next: nextstep.Program(installer(dir), "install").Hint("in the project, " + dir + "; then run this again")}
 	}
 	pkg, err := readPackage(p.expo)
 	if err != nil {
@@ -114,17 +115,17 @@ func findExpoProject(dir string) (*expoProject, error) {
 	return p, nil
 }
 
-// installLine is how this project's packages are installed: by the tool whose lock file lies in it, or above it in a workspace.
-func installLine(dir string) string {
+// installer is what installs this project's packages: the tool whose lock file lies in it, or above it in a workspace.
+func installer(dir string) string {
 	for {
-		for _, tool := range [][2]string{{"pnpm-lock.yaml", "pnpm install"}, {"yarn.lock", "yarn install"}, {"bun.lock", "bun install"},
-			{"bun.lockb", "bun install"}, {"package-lock.json", "npm install"}} {
+		for _, tool := range [][2]string{{"pnpm-lock.yaml", "pnpm"}, {"yarn.lock", "yarn"}, {"bun.lock", "bun"},
+			{"bun.lockb", "bun"}, {"package-lock.json", "npm"}} {
 			if _, err := os.Stat(filepath.Join(dir, tool[0])); err == nil {
 				return tool[1]
 			}
 		}
 		if dir == filepath.Dir(dir) {
-			return "npm install"
+			return "npm"
 		}
 		dir = filepath.Dir(dir)
 	}
@@ -141,7 +142,7 @@ func (e *Env) expoFor(app string) (*expoProject, error) {
 		return nil, err
 	}
 	if len(named) == 2 && named[1] != p.sdk {
-		return nil, &nextError{msg: fmt.Sprintf("%s opens projects of Expo SDK %s, and this one is SDK %s", app, named[1], p.sdk), next: e.line("rn", "up", expoGoPrefix+p.sdk)}
+		return nil, &nextError{msg: fmt.Sprintf("%s opens projects of Expo SDK %s, and this one is SDK %s", app, named[1], p.sdk), next: nextstep.Frostline("rn", "up", expoGoPrefix+p.sdk)}
 	}
 	return p, nil
 }
@@ -171,7 +172,7 @@ func (p *expoProject) tool(ctx context.Context, name string, args ...string) ([]
 	return io.ReadAll(io.NewSectionReader(out, 0, expoAnswerBytes)) //nolint:wrapcheck // the same
 }
 
-var errNoNode = &nextError{msg: "node is not installed here (or not on PATH), and an Expo project needs it", next: "install Node.js, then frostline rn up"}
+var errNoNode = &nextError{msg: "node is not installed here (or not on PATH), and an Expo project needs it", next: anew().Hint("install Node.js first")}
 
 // nodeRx is one version in the range a package gives for Node ("^22.13.0 || >=24"); group 1 marks an upper end.
 var nodeRx = regexp.MustCompile(`(<=?\s*)?v?(\d+(?:\.\d+){0,2})`)
@@ -196,7 +197,7 @@ func (p *expoProject) nodeFits(ctx context.Context) error {
 		return nil
 	}
 	return &nextError{msg: fmt.Sprintf("Expo SDK %s needs Node.js %s or newer, and node is %s here", p.sdk, needs, have),
-		next: "install a newer Node.js (https://nodejs.org/en/download), then frostline rn up"}
+		next: anew().Hint("install a newer Node.js first: https://nodejs.org/en/download")}
 }
 
 // version is the installed version of one of the project's packages, "" when it cannot be read.
@@ -377,23 +378,25 @@ func (s *expoStatus) Error() string { return s.url + " answered " + s.status }
 
 // unreached is a failed question to Expo with the next step its cause asks for.
 func unreached(what string, err error) error {
-	next := "check the network of this machine, then frostline rn up"
+	next := anew().Hint("check the network of this machine first")
 	var status *expoStatus
 	var certificate *tls.CertificateVerificationError
 	switch {
 	case errors.As(err, &status) && status.code >= http.StatusInternalServerError:
-		next = "wait a little (the server has a problem), then frostline rn up"
+		next = anew().Hint("wait a little: the server has a problem")
 	case errors.As(err, &status):
-		next = signIn
+		next = signIn()
 	case errors.As(err, &certificate):
-		next = "this network answers in place of Expo, with a certificate this machine does not trust: use another network, or add " +
-			"that certificate to the trusted ones of this machine (update-ca-certificates on Debian and Ubuntu), then frostline rn up"
+		next = anew().Hint("this network answers in place of Expo, with a certificate this machine does not trust: use another network, or add " +
+			"that certificate to the trusted ones of this machine first (update-ca-certificates on Debian and Ubuntu)")
 	}
 	return &nextError{msg: what + ": " + err.Error(), next: next}
 }
 
 // signIn is the next step when something answered that is not Expo.
-const signIn = "open that address in a browser on this network, then frostline rn up"
+func signIn() nextstep.Step {
+	return anew().Hint("open that address in a browser on this network first")
+}
 
 // httpsOnly follows a redirect only to another https address: what comes is run on this machine.
 func httpsOnly(next *http.Request, via []*http.Request) error {
@@ -437,8 +440,8 @@ func (e *Env) fits(ctx context.Context, p *expoProject) (warning string, err err
 	return "", &nextError{kind: "unsupported",
 		msg: "Expo Go does not contain the native code of " + strings.Join(missing, ", ") + ", and the app stops where it uses it. This " +
 			"project needs a development build, which a Mac or a macOS CI runner makes once; edits then work the same way",
-		next: "make that build (" + devBuildDocs + "), then frostline rn up MyApp. If the app also runs without that code, open it in " +
-			"Expo Go anyway: frostline rn up " + expoGoPrefix + p.sdk}
+		next: nextstep.Frostline("rn", "up", expoGoPrefix+p.sdk).Hint("it opens the project in Expo Go anyway, for an app that also runs without that " +
+			"code; for any other make that build: " + devBuildDocs)}
 }
 
 // expoGo is what is known of a fetched Expo Go. It stays beside the RN state, so the same version cannot come back as other bytes.
@@ -468,14 +471,14 @@ func askExpoGo(ctx context.Context, sdk string) (*expoGo, error) {
 	}
 	found := versions.Data.SDKs[sdk+".0.0"]
 	if !strings.HasPrefix(found.URL, "https://") {
-		return nil, &nextError{kind: "unsupported", msg: "Expo publishes no Expo Go for simulators for SDK " + sdk, next: "make a development build: " + devBuildDocs}
+		return nil, &nextError{kind: "unsupported", msg: "Expo publishes no Expo Go for simulators for SDK " + sdk, next: nextstep.Words("make a development build: " + devBuildDocs)}
 	}
 	return &expoGo{Version: found.Version, URL: found.URL}, nil
 }
 
 func notExpos(url, what string) error {
 	return &nextError{msg: url + " did not answer with " + what + ": a proxy or the sign-in page of this network may have answered instead",
-		next: signIn}
+		next: signIn()}
 }
 
 // hasApp says whether an app of this name is among this account's apps.
@@ -533,7 +536,7 @@ func (e *Env) ensureExpoGo(ctx context.Context, p *expoProject, dir string) (*ex
 		return nil, err
 	}
 	if !ok(added) {
-		return nil, &nextError{kind: text(added, "error"), msg: "Expo Go could not be added: " + text(added, "message"), next: text(added, "next")}
+		return nil, &nextError{kind: text(added, "error"), msg: "Expo Go could not be added: " + text(added, "message"), said: nextIn(added)}
 	}
 	return got, nil
 }

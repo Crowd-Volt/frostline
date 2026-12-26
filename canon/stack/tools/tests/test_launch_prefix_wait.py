@@ -83,7 +83,14 @@ class LatePrefix(unittest.TestCase):
             def wait(*args: object) -> bool:
                 pairs = core.live_sessions()
                 self.assertEqual(pairs[0][1]["state"], "launch-pending")
-                self.assertIn("frostline down", pairs[0][1]["failure_next"])
+                self.assertEqual(
+                    pairs[0][1]["failure_next"], "frostline report --run trial --out ."
+                )
+                self.assertNotIn("failure_or", pairs[0][1])  # nothing ends the device
+                self.assertIn(
+                    "take the device down if you started it",
+                    pairs[0][1]["failure_hint"],
+                )
                 self.assertEqual(
                     core.up_poll_verdict(pairs[0][1], "trial", True), "stop"
                 )

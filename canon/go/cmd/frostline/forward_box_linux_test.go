@@ -27,7 +27,7 @@ func TestNetForwardOnTheBoxItself(t *testing.T) {
 	r := onBoxRig(t)
 	payload := filepath.Join(t.TempDir(), "payload")
 	state := filepath.Join(r.conf, "forward", "_box.d1.3000.json")
-	doc, _ := json.Marshal(lforward.State{ID: "3000", Context: onBox, Device: "d1", Address: "127.100.0.2", Reach: "localhost:3000", To: "localhost:3000", Port: 3000, LocalhostMapped: true})
+	doc, _ := json.Marshal(lforward.State{ID: "3000", Context: lforward.OnBox, Device: "d1", Address: "127.100.0.2", Reach: "localhost:3000", To: "localhost:3000", Port: 3000, LocalhostMapped: true})
 	t.Setenv("FROSTLINE_SESSION", "s-1")
 	t.Setenv("FROSTLINE_DEVICE_KEY", "my.key")
 	r.app.executable = fakeFront(t, "umask 077\nprintf '%s' \"$2\" > "+payload+"\nprintf '%s' \"$FROSTLINE_SESSION\" > "+payload+".session\nprintf '%s' \"$FROSTLINE_DEVICE_KEY\" > "+payload+".key\nprintf '%s' '"+string(doc)+"' > "+state+"\nsleep 2\n")
@@ -39,7 +39,7 @@ func TestNetForwardOnTheBoxItself(t *testing.T) {
 	}
 	var spec forwardDaemonSpec
 	raw, _ := os.ReadFile(payload) //nolint:gosec // the test's own file
-	if err := json.Unmarshal(raw, &spec); err != nil || spec.Context != onBox || spec.Device != "d1" || !spec.Spec.Localhost || spec.Spec.To != "localhost:3000" {
+	if err := json.Unmarshal(raw, &spec); err != nil || spec.Context != lforward.OnBox || spec.Device != "d1" || !spec.Spec.Localhost || spec.Spec.To != "localhost:3000" {
 		t.Fatalf("the daemon was given %s (%v)", raw, err)
 	}
 	if session, _ := os.ReadFile(payload + ".session"); string(session) != "s-1" { //nolint:gosec // the test's own file
@@ -61,16 +61,16 @@ func TestForwardDaemonOnTheBoxCallsTheFrontWithoutAContext(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	t.Setenv("FROSTLINE_DEVICE_KEY", "/the/key")
 	r.app.boxFront = fakeFront(t, "echo \"$@ device=$FROSTLINE_DEVICE config=$FROSTLINE_CONFIG key=$FROSTLINE_DEVICE_KEY\" >> "+log+"\ncat "+hello+"\ncat > /dev/null\n")
-	payload, _ := json.Marshal(forwardDaemonSpec{Context: onBox, Device: "d1", Config: r.conf, Spec: lforward.Spec{ID: "3000", Port: 3000, To: "localhost:3000", Localhost: true}})
+	payload, _ := json.Marshal(forwardDaemonSpec{Context: lforward.OnBox, Device: "d1", Config: r.conf, Spec: lforward.Spec{ID: "3000", Port: 3000, To: "localhost:3000", Localhost: true}})
 	store := lforward.Store{Root: r.conf}
 	done := make(chan int, 1)
 	go func() { done <- r.app.forwardDaemon(t.Context(), string(payload)) }()
-	for deadline := time.Now().Add(5 * time.Second); len(store.List(onBox, "d1")) == 0 || store.List(onBox, "d1")[0].Address == ""; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); len(store.List(lforward.OnBox, "d1")) == 0 || store.List(lforward.OnBox, "d1")[0].Address == ""; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the daemon never listened")
 		}
 	}
-	if removed, running, failure := lforward.Remove(t.Context(), store, onBox, "d1", "3000", false, 5*time.Second); failure != nil || len(removed) != 1 || len(running) != 0 {
+	if removed, running, failure := lforward.Remove(t.Context(), store, lforward.OnBox, "d1", "3000", false, 5*time.Second); failure != nil || len(removed) != 1 || len(running) != 0 {
 		t.Fatalf("end: %v %v %v", removed, running, failure)
 	}
 	if code := <-done; code != 0 {

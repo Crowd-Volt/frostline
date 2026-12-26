@@ -237,7 +237,7 @@ func TestDoctorNamesTheLeftoverProcesses(t *testing.T) {
 	checks, _ := obj["checks"].([]any)
 	for _, check := range checks {
 		row, _ := check.(map[string]any)
-		found = found || row["name"] == "leftover processes" && row["status"] == "warn" && strings.Contains(fmt.Sprint(row["fix"]), "kill")
+		found = found || row["name"] == "leftover processes" && row["status"] == "warn" && strings.HasSuffix(fmt.Sprint(row["fix"]), "by its exact PID (3, 7, 8)")
 	}
 	if !found {
 		t.Fatalf("no leftover row in %v", obj["checks"])

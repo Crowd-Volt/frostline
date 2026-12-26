@@ -100,11 +100,12 @@ class SameKit(Fixture):
     def test_new_kit_mentions_rollback_only_when_prev_exists(self):
         tar = make_tar(self.tmp / 'new.tar', 'c' * 64, NEW_INSTALLER, release='canon 4.35')
         r = FU.installed_update(args(src=str(tar)), self.home)
-        self.assertNotIn('--rollback', r['next'])            # the fake installer made no .prev
+        self.assertEqual(r['next'], 'frostline app list')
+        self.assertNotIn('--rollback', r['hint'])            # the fake installer made no .prev
         self.assertNotIn('unchanged', r)
         make_home(self.prev, 'd' * 64, release='canon 4.33')
         r = FU.installed_update(args(src=str(tar)), self.home)
-        self.assertIn('--rollback', r['next'])
+        self.assertIn('--rollback', r['hint'])
         self.assertIn('d' * 12, r['rollback_to'])   # the label format is #388's (_kit_label)
 
 
@@ -135,7 +136,7 @@ class OlderKit(Fixture):
         out = json.loads(buf.getvalue().strip().splitlines()[-1])
         self.assertEqual(rc, 1)
         self.assertEqual(out['error'], 'update-refused')
-        self.assertEqual(out['next'], FU.OLD_KIT_NEXT)
+        self.assertEqual((out['next'], out['hint']), ('frostline update --list', FU.OLD_KIT_HINT))
 
     def test_failed_installer_claims_prev_only_when_it_exists(self):
         tar = make_tar(self.tmp / 'new.tar', 'c' * 64, NEW_INSTALLER, release='canon 4.35')
@@ -160,7 +161,7 @@ class OlderKit(Fixture):
             FU.installed_update(args(src=str(tar)), self.home)
         self.assertIn('nothing was switched', str(e.exception))
         self.assertNotIn('previous kit', str(e.exception))
-        self.assertNotIn('--rollback', e.exception.next)
+        self.assertNotIn('--rollback', json.dumps(e.exception.step()))
 
     def test_an_update_from_a_clones_kit_that_breaks_off_names_the_way_back(self) -> None:
         # the previous kit was the release before, and stays it (install.sh, no_release): only the active one is another

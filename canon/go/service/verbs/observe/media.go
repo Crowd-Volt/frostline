@@ -62,11 +62,8 @@ func (m *mediaCall) live(ctx context.Context) (*record, *service.Failure) {
 	if f != nil {
 		return nil, f
 	}
-	if rec == nil || rec.State == "ended" || rec.State == "failed" || !alive {
+	if rec == nil || rec.State != "ready" || !alive {
 		return nil, m.logs.noSession(rec, alive)
-	}
-	if rec.State != "ready" {
-		return nil, fail("no-session", "session is "+rec.State+", not ready").With("state", encode(rec.State))
 	}
 	return rec, nil
 }

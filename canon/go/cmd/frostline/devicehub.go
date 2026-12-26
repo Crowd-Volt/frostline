@@ -6,6 +6,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/agentdevice"
 	"frostline/cli/devicehub"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -26,7 +27,7 @@ func (app *frontend) routeDeviceHub(ctx context.Context, tokens []string, jsonMo
 		problem = "set HOME or XDG_CONFIG_HOME: the hub keeps its token there"
 	}
 	if problem != "" {
-		return writeCommandError(app.stdout, app.stderr, "device-hub", jsonMode, render.ClientUsage, problem, "", 2), true
+		return app.refuse("device-hub", jsonMode, render.ClientUsage, problem, nextstep.Step{}, 2), true
 	}
 	send, _, err := app.frontSend(contextName)
 	if err != nil {

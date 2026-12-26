@@ -42,7 +42,7 @@ func TestArgvIsTheCommandAPersonWouldType(t *testing.T) {
 		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "end": true}, []string{"net", "forward", "8081", "--end", "--json"}, ""},
 		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "end": false}, []string{"net", "forward", "8081", "--json"}, ""},
 	} {
-		got, device, refusal := argvOf(c.name, c.args)
+		got, device, refusal := argvOf("box", c.name, c.args)
 		if refusal != nil || !slices.Equal(got, c.want) || device != c.dev {
 			t.Errorf("%s %v: %v device %q refusal %v, want %v %q", c.name, c.args, got, device, refusal, c.want, c.dev)
 		}
@@ -78,7 +78,7 @@ func TestArgvRefusesWhatOnlyThePersonMayDo(t *testing.T) {
 		{codemode.ToolRN, map[string]any{"action": "up", "device": "../x"}, "device"},
 		{"no-such-tool", map[string]any{"action": "up"}, "not a machine tool"},
 	} {
-		argv, _, refusal := argvOf(c.name, c.args)
+		argv, _, refusal := argvOf("box", c.name, c.args)
 		if refusal == nil || !strings.Contains(refusal.Message, c.reason) || argv != nil {
 			t.Errorf("%s %v: %v %v, want a refusal naming %q", c.name, c.args, argv, refusal, c.reason)
 		}
@@ -110,7 +110,7 @@ func TestCallRunsThisFrontWithTheContextAndANormalisedEnvironment(t *testing.T) 
 		t.Fatalf("%s", failed.JSON(codemode.JSONStyle{Compact: true}))
 	}
 	refused := run.Call(context.Background(), codemode.ToolNet, raw(map[string]any{"action": "forward", "port": number("8081"), "to": "10.1.1.1:22"}))
-	if refused.IsTrue("ok") || refused.Text("error") != "usage" || !strings.Contains(refused.Text("next"), "in your terminal") {
+	if refused.IsTrue("ok") || refused.Text("error") != "usage" || refused.Has("next") || !strings.Contains(refused.Text("hint"), "in your terminal") {
 		t.Fatalf("%s", refused.JSON(codemode.JSONStyle{Compact: true}))
 	}
 }
@@ -452,7 +452,7 @@ func TestARefusedClaimIsTheAnswerAndArmsNothing(t *testing.T) {
 	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "", nil)
 	session.Learn("s1", "a-s1")
 	got := session.Call(t.Context(), codemode.ToolRN, upCall())
-	if got.IsTrue("ok") || got.Text("error") != "permission" || !strings.Contains(got.Text("message"), "another account") || got.Text("next") == "" {
+	if got.IsTrue("ok") || got.Text("error") != "permission" || !strings.Contains(got.Text("message"), "another account") || got.Text("next") != "frostline --context box device list" {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
 	if err := os.Remove(refuse); err != nil {
@@ -467,7 +467,7 @@ func TestARefusedClaimIsTheAnswerAndArmsNothing(t *testing.T) {
 	}
 }
 
-// A call that took too long is named so that a person can run it: each of its words is one word there.
+// A call that took too long is named so that a person can run it: on the same box and device, and each of its words is one word there.
 func TestACallThatDidNotFinishIsNamedWhole(t *testing.T) {
 	front := filepath.Join(t.TempDir(), "front")
 	if err := os.WriteFile(front, []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil { //nolint:gosec // a test script
@@ -476,7 +476,8 @@ func TestACallThatDidNotFinishIsNamedWhole(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	run := &Runner{Executable: front, Context: "evalbox", ConfigDir: "/conf", Environ: []string{"PATH=/usr/bin:/bin"}}
-	if got := run.run(ctx, "d1", []string{"app", "add", "/a folder/My App.app"}).Text("next"); got != "frostline app add '/a folder/My App.app'   (run it yourself to watch it)" {
-		t.Fatalf("next %q", got)
+	got := run.run(ctx, "d1", []string{"app", "add", "/a folder/My App.app"})
+	if got.Text("next") != "frostline --context evalbox --device d1 app add '/a folder/My App.app'" || got.Text("hint") != "run it yourself to watch it" {
+		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
 }

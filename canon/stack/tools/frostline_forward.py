@@ -32,6 +32,8 @@ import threading
 import time
 from pathlib import Path
 
+from frostline_errors import Step
+
 CLIENT_INSTALL = 'on the laptop, run `ssh YOU@BOX frostline connect YOU@BOX | sh` (a team box: run the install line `sudo frostline team add NAME` prints)'   # dj-field B1
 
 
@@ -535,11 +537,11 @@ class Agent:
         port = int(self.spec['port'])
         mine = any(f.get('port') == port and f.get('address') == device_address(account_net(), os.getuid(), self.device) for f in listing(self.fdir))
         if mine:
-            return ('exists', 'this device already forwards port %d' % port, 'frostline net status   (end it first: frostline net forward PORT --end)')
+            return ('exists', 'this device already forwards port %d' % port, Step('net', 'status', hint='end that forward first: net forward --end'))
         try:   # the namespace service (root) computes the address, binds the marked listener and keeps the rules; see frostline_fwlease
             self.listener, control = lease(self.spec, self.device)
         except LeaseRefused as exc:
-            return (exc.kind, str(exc), 'frostline net status')
+            return (exc.kind, str(exc), Step('net', 'status'))
         self.address, target = self.listener.getsockname()
         self.redirected = port != target
         self.control = control
@@ -549,7 +551,7 @@ class Agent:
             with control.makefile('r') as reply:
                 answer = json.loads(reply.readline(2048))
             if answer:
-                return (answer['kind'], answer['message'], 'frostline net status')
+                return (answer['kind'], answer['message'], Step('net', 'status'))
             control.settimeout(None)
             if self.spec.get('localhost'):
                 self.local_control = control
@@ -828,11 +830,11 @@ class Agent:
         self.refresh_session()
         if self.why == 'owner':
             self.mux.send(BYE, 0, {'ok': False, 'error': 'permission', 'message': 'device %s is up for another member: a forward goes '
-                                   'only to your own device' % self.device, 'next': 'frostline device list   (who owns what)'})
+                                   'only to your own device' % self.device, **Step('device', 'list', hint='who owns what').said(self.device)})
             return 1
         bad = self.bind()
         if bad:
-            self.mux.send(BYE, 0, {'ok': False, 'error': bad[0], 'message': bad[1], 'next': bad[2]})
+            self.mux.send(BYE, 0, {'ok': False, 'error': bad[0], 'message': bad[1], **bad[2].said(self.device)})
             return 1
         self.localhost_tick()
         self.write_state()       # the name map is read from the state files, so ours exists before the hook goes in

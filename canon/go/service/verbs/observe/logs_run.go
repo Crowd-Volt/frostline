@@ -15,6 +15,7 @@ import (
 
 	"frostline/domain/logs"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/redact"
 	"frostline/ports"
 )
@@ -39,11 +40,11 @@ var serviceName = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,120}$`)
 type lookup struct {
 	extra   *object
 	message string
-	next    string
+	step    nextstep.Step
 }
 
 func (l *lookup) failure() *service.Failure {
-	f := fail("not-found", l.message).With("next", encode(l.next))
+	f := fail("not-found", l.message).WithStep(l.step)
 	for _, key := range l.extra.keys {
 		f.Set(key, encode(l.extra.values[key]))
 	}
@@ -196,19 +197,19 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 			// device's last run can be older than the attempt)
 			mine := fmt.Sprintf("device %s has no run record of its own to read as its last run", l.cmdDevice())
 			if l.c.RunOwnerOnly { // an agent session is never told another session's run, nor its device and start (REVIEW-2008 J5)
-				return "", nil, fail("not-found", mine).With("next", encode("frostline run list"))
+				return "", nil, fail("not-found", mine).WithStep(nextstep.Frostline("run", "list"))
 			}
 			whose := "the newest run on this box is " + newest + ", which may belong to another session"
-			return "", nil, fail("not-found", mine+"; "+whose).With("newest_run", encode(newest)).With("next", encode("frostline logs --run "+newest+"   (to read that run), or frostline run list"))
+			return "", nil, fail("not-found", mine+"; "+whose).With("newest_run", encode(newest)).WithStep(nextstep.Frostline("logs", "--run", newest).Hint("it reads that run").Or(nextstep.Frostline("run", "list")))
 		case l.c.RunOwnerOnly:
 			// with no named device (solo before its first session) the newest run may be another agent session's
-			return "", nil, fail("not-found", "this session has no run record of its own to read as its last run").With("next", encode("frostline run list"))
+			return "", nil, fail("not-found", "this session has no run record of its own to read as its last run").WithStep(nextstep.Frostline("run", "list"))
 		default:
 			run, how = newest, "the newest run record"
 		}
 	}
 	if run == "" {
-		return "", nil, fail("not-found", how).With("next", encode("frostline run list"))
+		return "", nil, fail("not-found", how).WithStep(nextstep.Frostline("run", "list"))
 	}
 	saved, _, runFailure := l.runSource(ctx, run, current)
 	if runFailure != nil {
@@ -289,7 +290,7 @@ func (l *logsCall) ofRun(ctx context.Context) (*object, *service.Failure) {
 		source = "app-stdout"
 	}
 	if flag(a.Js) {
-		return nil, fail("usage", "the JS console lives on the running device: frostline logs --js (without --run)").With("next", encode("frostline logs --run "+run+" --native   (the app process stderr of that run)"))
+		return nil, fail("usage", "the JS console lives on the running device: frostline logs --js (without --run)").WithStep(nextstep.Frostline("logs", "--run", run, "--native").Hint("the app process stderr of that run"))
 	}
 	out, miss, f := l.runLogs(ctx, run, s, source)
 	if f != nil {
@@ -359,12 +360,12 @@ func (l *logsCall) runLogs(ctx context.Context, run string, s *record, source st
 		if s == nil && source != "launcher" {
 			why = fmt.Sprintf("run %s has no session record, so its app log cannot be located", run)
 		}
-		next := fmt.Sprintf("frostline run show %s   (what this run kept)", run)
+		step := runShow(run)
 		if slices.Contains(have, "launcher") {
-			next = fmt.Sprintf("frostline logs --run %s --launcher   (what the launcher wrote)", run)
+			step = nextstep.Frostline("logs", "--run", run, "--launcher").Hint("what the launcher wrote")
 		}
 		extra := newObject().set("have", nonNil(have)).set("services", nonNil(sortedNames(sv())))
-		return nil, &lookup{message: why, next: next, extra: extra}, nil
+		return nil, &lookup{message: why, step: step, extra: extra}, nil
 	}
 	if source == "native" {
 		read.drop = drop
@@ -374,10 +375,15 @@ func (l *logsCall) runLogs(ctx context.Context, run string, s *record, source st
 		return nil, nil, f
 	}
 	if out == nil { // it was there a moment ago
-		return nil, &lookup{message: fmt.Sprintf("run %s has no %s log", run, source), next: fmt.Sprintf("frostline run show %s   (what this run kept)", run),
+		return nil, &lookup{message: fmt.Sprintf("run %s has no %s log", run, source), step: runShow(run),
 			extra: newObject().set("have", nonNil(have)).set("services", nonNil(sortedNames(sv())))}, nil
 	}
 	return out.set("ok", true).set("run", run).set("source", source), nil, nil
+}
+
+// runShow says what a run kept.
+func runShow(run string) nextstep.Step {
+	return nextstep.Frostline("run", "show", run).Hint("what this run kept")
 }
 
 func nonNil(s []string) []string {
@@ -403,13 +409,13 @@ func (l *logsCall) serviceLog(ctx context.Context, run, service string, sv map[s
 		}
 		return out, nil, nil
 	}
-	list := fmt.Sprintf("frostline logs --run %s --service list", run)
+	list := nextstep.Frostline("logs", "--run", run, "--service", "list").Hint("the services it has")
 	if !serviceName.MatchString(service) {
-		return nil, &lookup{message: "service names are plain names like notifyd or tccd", next: list, extra: newObject()}, nil
+		return nil, &lookup{message: "service names are plain names like notifyd or tccd", step: list, extra: newObject()}, nil
 	}
 	svc, ok := sv[service]
 	if !ok {
-		return nil, &lookup{message: fmt.Sprintf("run %s has no log of service %s", run, service), next: list + "   (the services it has)",
+		return nil, &lookup{message: fmt.Sprintf("run %s has no log of service %s", run, service), step: list,
 			extra: newObject().set("services", nonNil(sortedNames(sv)))}, nil
 	}
 	out, lines, f := l.readOne(ctx, svc, read)
@@ -417,7 +423,7 @@ func (l *logsCall) serviceLog(ctx context.Context, run, service string, sv map[s
 		return nil, nil, f
 	}
 	if out == nil {
-		return nil, &lookup{message: fmt.Sprintf("run %s has no log of service %s", run, service), next: list + "   (the services it has)",
+		return nil, &lookup{message: fmt.Sprintf("run %s has no log of service %s", run, service), step: list,
 			extra: newObject().set("services", nonNil(sortedNames(sv)))}, nil
 	}
 	// the supervisor's copy keeps head and tail of a file that outgrew its cap
@@ -484,7 +490,7 @@ func (l *logsCall) readOne(ctx context.Context, at svcLog, o *readOpts) (*object
 		}
 		out.set("matches", got.Matches).set("not_shown", notShown).set("order", order).set("pattern", logs.Dialect)
 		if notShown != 0 {
-			out.set("next", fmt.Sprintf("--%s %d shows them all; --%s N shows the %s ones", flagName, got.Matches, otherName, cut))
+			out.set("hint", fmt.Sprintf("--%s %d shows them all; --%s N shows the %s ones", flagName, got.Matches, otherName, cut))
 		}
 		if shown == 0 && strings.Contains(o.grep, `\|`) {
 			out.set("note", literalBarNote)

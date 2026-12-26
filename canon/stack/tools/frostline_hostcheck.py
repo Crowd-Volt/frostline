@@ -349,7 +349,7 @@ def device_walls_check(cfg: 'Config', run: str = '/run/frostline-nsd') -> dict[s
     import frostline_config as FC
     if not os.access(NFT, os.X_OK):
         return _check('device walls', 'warn', f'nftables is not installed: a device can reach {WALLS["cloud-guard.why"]}, and up --own-localhost starts nothing',
-                      'sudo apt install nftables, then start the devices again')
+                      'sudo apt install nftables   (then start the devices again)')
     broken = {}
     for name in WALLS:
         try:
@@ -694,7 +694,7 @@ def run(cfg, read_session=None):
     try:
         GC.pins(state)
     except GC.PinsUnreadable as e:   # said here before the disk is full, as no clean-up removes anything meanwhile
-        out.append(_check('kept runs', 'warn', str(e), e.next))
+        out.append(_check('kept runs', 'warn', str(e), e.words))
     # tooling lane (audit row 12): free space against the floor launches refuse below (the check above is setup's need)
     try:
         floor = FC.min_free_gb(cfg) if cfg.installed else 50.0

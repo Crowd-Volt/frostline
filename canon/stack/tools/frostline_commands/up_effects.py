@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -188,7 +189,11 @@ class Launched:
 def _check_label(label: str, host: Host) -> None:
     labels = LBL.live_labels(host.stored_sessions(), host.supervisor_alive, host.DEVICE)
     if error := LBL.label_error(label, host.AGENT_ROOT / "devices", labels):
-        raise host.Fail("usage", error, next="frostline up ... --label NAME")
+        raise host.Fail(
+            "usage",
+            error,
+            next=host.ERR.Step(hint="repeat the same up with another --label"),
+        )
 
 
 @contextlib.contextmanager
@@ -295,14 +300,27 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     on = [w[8:] for w in words if w[:8] == "runtime."]
     if on != ([a.runtime] if getattr(a, "runtime", None) else []):  # not this runtime
         why = f"{running} is up on {on[0] if on else 'the default runtime'}, not the one asked for"
-        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
+        again = f"with --runtime {a.runtime}" if getattr(a, "runtime", None) else ""
+        raise host.Fail(
+            "busy", why + ".", running_app=running, next=host.ERR.start_again(again)
+        )
     if only := _needs_a_launch(a, session):
         why = f"{running} is up without {only.without}"
-        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
+        raise host.Fail(
+            "busy",
+            why + ".",
+            running_app=running,
+            next=host.ERR.start_again(f"with {only.flag}"),
+        )
     navigation = plan.navigation(session.get("variant"))
     if getattr(a, "instant_navigation", False) and not navigation:
         why = f"{running} is up with sliding pushes, not --instant-navigation"
-        raise host.Fail("busy", why + ": frostline down first.", running_app=running)
+        raise host.Fail(
+            "busy",
+            why + ".",
+            running_app=running,
+            next=host.ERR.start_again("with --instant-navigation"),
+        )
     if session.get("state") != "ready":
         raise host.Fail("busy", f"{running} is still starting on this device.")
     return {
@@ -461,13 +479,15 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
             a.minutes, host.CU.session_limit(host.CANON)
         )
         if cannot:
-            target = getattr(a, "target", None) or getattr(a, "app", None) or "NAME"
+            target = getattr(a, "target", None) or getattr(a, "app", None)
             raise host.Fail(
                 "usage",
                 cannot[0],
                 why="session-limit",
                 minutes_max=host.CU.session_limit(host.CANON)["max"],
-                next=f"frostline up {ERR.shell_word(target)} --minutes {cannot[1]:d}",
+                next=ERR.Step("up", target, "--minutes", cannot[1])
+                if target
+                else ERR.Step(hint=f"the same with --minutes {cannot[1]:d}"),
             )
     if not getattr(a, "standby", False) and host.DEVICE not in (
         host.BG_DEVICE,
@@ -607,27 +627,27 @@ def reserve_launch(
             host.DEVICE, s
         )  # L4-0247: say where, since when, and what to do
         cmd = host._down_cmd(h)
-        nxt = host._next_down(h)
-        if not host.DEVICE:
-            nxt = host.busy_next()
+        if not host.DEVICE and host.own_first_start():
+            host.busy_solo_holds_box()  # nobody here started it, and nobody is told to end it
         filed = _filed(a)
         app = host.H.app_info(filed) if filed else None
         up_now = (s.get("app") or {}).get("bundle_id")
+        same_app = bool(app and app["bundle_id"] == up_now)
         only = _needs_a_launch(a, s)
-        if only and app and app["bundle_id"] == up_now:
+        if only and same_app:
             where = f" on device {host.DEVICE}" if host.DEVICE else ""
             raise host.Fail(
                 "busy",
-                f"{h['app']} is up{where} without {only.without}, and only a launch {only.turns}. End it and start it with {only.flag}.",
+                f"{h['app']} is up{where} without {only.without}, and only a launch {only.turns}.",
                 session=s.get("id"),
                 device=host.DEVICE,
                 holders=[h],
-                next=f"{cmd} && {host._same_up_on_device(getattr(a, '_typed_argv', None), host.DEVICE)}",
+                next=host.ERR.start_again(f"with {only.flag}"),
                 why=f"{only.flag} {only.why}",
             )
         raise host.Fail(
             "busy",
-            "{} is already {} {}({}). End it first ({}), or start another on {}.".format(
+            "{} is already {} {}({}). Start another on {}, or end this one first if you started it ({}).".format(
                 h["app"],
                 "running" if s.get("state") == "ready" else s.get("state"),
                 f"on device {host.DEVICE} " if host.DEVICE else "",
@@ -640,13 +660,13 @@ def reserve_launch(
                     if x
                 )
                 or "live",
-                host._run_text(cmd),
                 host._another_device_text(),
+                host._run_text(cmd),
             ),
             session=s.get("id"),
             device=host.DEVICE,
             holders=[h],
-            next=nxt,
+            next=host.busy_next(s, same_app),
             why="One app runs per device (or in the solo session) at a time.",
         )
     if lock_fd is None:
@@ -664,7 +684,11 @@ def reserve_launch(
                     "busy",
                     f"Device {host.DEVICE} is busy: another `up` or `down` on it is in progress. Pick {host._another_device_text()}, or wait a moment "
                     "and try again.",
-                    next=host._same_up_on_device(getattr(a, "_typed_argv", None)),
+                    next=host._same_up_on_device(
+                        getattr(a, "_typed_argv", None),
+                        host.DEVICE,
+                        hint="the same line again in a moment, when the other call is done; status shows it",
+                    ),
                 ) from None
             host.busy_if_devices()  # devices hold the host lock shared
             raise host.Fail(
@@ -672,7 +696,12 @@ def reserve_launch(
                 "Another `frostline up` is starting on this box right now. Wait for it (`frostline status`), "
                 "then try again.",
                 why="A solo launch runs alone on the box.",
-                next="frostline status",
+                next=host._same_up_on_device(
+                    getattr(a, "_typed_argv", None),
+                    None,
+                    hint="the same line again in a minute: a start on the whole machine lets no other start beside it, also one that Frostline makes "
+                    "itself after an update; status shows it",
+                ),
             ) from None
         a._locks.append(lock_fd)
     if host._DEV_ARG != "auto":  # under the lock; auto cleaned its slot as it took it
@@ -812,7 +841,7 @@ def localhost_word(a: argparse.Namespace, host: Host) -> list[str]:
         raise host.Fail(
             "unsupported",
             "A localhost of its own needs nftables, which this machine does not have. The app was not started.",
-            next="sudo apt install nftables",
+            next=host.ERR.Step("apt", "install", "nftables", program="sudo"),
         )
     keep_localhost(a, host, its)
     return ["ownlocalhost"] if its.own else its.said
@@ -892,7 +921,11 @@ def _refuse_no_app(a: argparse.Namespace, host: Host) -> None:
     raise host.Fail(
         "usage",
         f"no app at {a.app}",
-        next="frostline app list   (or: frostline app add PATH.app)",
+        next=host.ERR.Step(
+            "app",
+            "list",
+            hint="the added apps; app add takes the path of a built .app",
+        ),
     )
 
 
@@ -1392,6 +1425,20 @@ def start_supervisor(
     return proc, cache_warning
 
 
+def _on(host: Host) -> str:
+    """The device a kept session stays on, for a sentence: an agent has more than one, and the one it must end has to have a name."""
+    return f" on device {host.DEVICE}" if host.DEVICE else ""
+
+
+def _down_line(host: Host) -> str:
+    """The command that ends this device and no other: without the name it would end the phone that was started without one."""
+    return (
+        f"frostline --device {shlex.quote(host.DEVICE)} down"
+        if host.DEVICE
+        else "frostline down"
+    )
+
+
 def finish_launch(
     a: argparse.Namespace,
     host: Host,
@@ -1441,7 +1488,6 @@ def finish_launch(
         a, "standby", False
     ):  # lab 3 v193 (Wave 2C): the device is up and waits for its app
         if s.get("state") == "standby":
-            dv = f"--device {host.DEVICE} " if host.DEVICE else ""
             return {
                 "ok": True,
                 "session": sid,
@@ -1451,7 +1497,11 @@ def finish_launch(
                 "standby_s": round(time.time() - c["t_start"], 1),
                 "standby": s.get("standby"),
                 "disk_free_gb": round(free_gb, 1),
-                "next": f"frostline {dv}up APP   (claims this standby)",
+                "next": host.ERR.Step(
+                    "app",
+                    "list",
+                    hint="up with one of these names on this device takes over the standby",
+                ),
             }
         raise host.Fail(
             "launch-failed",
@@ -1564,10 +1614,9 @@ def finish_launch(
                 and not (ended.get("abort_reason") or ended.get("killed_by"))
                 and "launch: services=False " in launch_said
             ):
-                again = host.ERR._up_line(s, host.DEVICE)
-                out["next"] += (
-                    f"; if this happens only here: {again} --variant services"
-                )
+                out[
+                    "next"
+                ].hint += "; if this happens only here, start it on a new device with --variant services"
             if s.get("last_picture"):
                 out["last_picture"] = s["last_picture"]
         # DJ trace audit (row 5): ok:false came with state:"ready". The result says what happened; the session file keeps
@@ -1581,20 +1630,27 @@ def finish_launch(
         res = ar and FRU.read_guest_json(f"{ar}/result.json")
         msg, extra = host.ERR.launch_ended_early(res)
         if extra["step"] in host.ERR.PREP_STEP_WORDS:
-            msg += "; the session is kept: end it with frostline down"
+            msg += f"; the session is kept{_on(host)}: end it with {_down_line(host)}"
             raise host.Fail("launch-failed", msg, **dict(out, **extra))
         if s.get(
             "runner_error"
         ):  # a helper of the launch failed: its own log, by name, through the product
             out.setdefault(
                 "next",
-                "frostline autopsy   (why), frostline logs --service list   (the launch helpers' own logs); then frostline down",
+                host.ERR.Step(
+                    "autopsy",
+                    hint="it says why, logs --service has the launch helpers' own logs; then down ends the session",
+                    ways=[
+                        host.ERR.Step("logs", "--service", "list"),
+                        host.ERR.Step("down"),
+                    ],
+                ),
             )
         # the runner waits 60 s for a relaunch once a running app has ended, then ends the device itself
         kept = (
             "the device stays up for a minute more, for frostline relaunch"
             if s.get("app_exit")
-            else "the session is kept (screenshot, logs, snapshot, doctor); end it with frostline down"
+            else f"the session is kept{_on(host)} (screenshot, logs, snapshot, doctor); end it with {_down_line(host)}"
         )
         raise host.Fail(
             "launch-failed", f"{s.get('reason_ui', 'no first UI')}; {kept}", **out
@@ -1657,12 +1713,12 @@ def finish_launch(
             out["stopped_by"] = host.stop_by_brief(s["stop_by"])
         # lab 7 12-07: a team box's cap refused the unit's spawn: `up`'s own slot answer
         if s.get("failure_class") in ("busy", "full"):
-            out.update(reason=s.get("failure_reason"), next=s.get("failure_next"))
+            out.update(reason=s.get("failure_reason"), next=host.ERR.failure_step(s))
             raise host.Fail(s["failure_class"], s.get("reason") or "no slot", **out)
         if s.get("failure_kind"):
             out.update(
                 why=s["failure_kind"],
-                next=s.get("failure_next") or "frostline autopsy",
+                next=host.ERR.failure_step(s) or host.ERR.Step("autopsy"),
             )
         raise host.Fail(
             "launch-failed", host.launch_failed_reason(s, None, run), **out

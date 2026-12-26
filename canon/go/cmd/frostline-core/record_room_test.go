@@ -335,8 +335,8 @@ func TestTheStopARefusalNamesFreesRoom(t *testing.T) {
 			t.Errorf("the refusal does not say %q: %s", want, refused.What)
 		}
 	}
-	if !strings.HasPrefix(refused.Next, "frostline record --stop '/caller/still running' --device dev   (") || refused.Removes {
-		t.Fatalf("next: %s", refused.Next)
+	if refused.Step.Said("").Next != "frostline --device dev record --stop '/caller/still running'" || refused.Removes {
+		t.Fatalf("next: %s", refused.Step.Said("").Next)
 	}
 	must(t, held.Close()) // the stop ends the recorder, then hands the take over
 	must(t, r.stop(t, "/caller/still running"))
@@ -355,9 +355,9 @@ func TestTheDeviceStartARefusalNamesFreesRoom(t *testing.T) {
 	must(t, r.stop(t, "/caller/ended")) // the stop keeps the take and its archive beside it
 	r.smallShare(holding(takeSize(next), 4096).bytes + 100<<20)
 	refused := r.refusal(t, next)
-	if !strings.HasPrefix(refused.Next, "frostline down --device dev, then frostline up APP --device dev   (frees 0.2 GiB: ") || !refused.Removes ||
-		strings.Contains(refused.Next, "--stop /caller/ended") {
-		t.Fatalf("next: %s", refused.Next)
+	if hint := refused.Step.Said("").Hint; refused.Step.Said("").Next != "frostline device list" || !refused.Removes || // the device may be another agent's work: no command ends it
+		!strings.Contains(hint, "the next start of device dev removes the recordings of its last session and frees 0.2 GiB") || strings.Contains(hint, "/caller/ended") {
+		t.Fatalf("next: %s, %s", refused.Step.Said("").Next, hint)
 	}
 	boot, err := recordBootID()
 	must(t, err)

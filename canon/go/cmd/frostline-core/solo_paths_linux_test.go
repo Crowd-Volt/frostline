@@ -78,6 +78,21 @@ func TestSoloReachesTheUnnamedSessionOnEveryControlPath(t *testing.T) {
 		if err := tap("nobody"); !errors.As(err, &none) {
 			t.Fatalf("tap on a device with no session: %v", err)
 		}
+		// why there is none is in the device's record: a tap after a `down` does not say that nothing was ever started there
+		live := fmt.Sprintf(`"boot_id":%q,"supervisor_pid":%d,"supervisor_ino":%d`, service.HostBootID(), os.Getpid(), selfIno(t))
+		for device, want := range map[string][2]string{
+			"nobody": {"null", "no app is running: nothing has been started on device nobody"},
+			"downed": {`{"id":"s2","state":"ended","reason":"down","app":{"display":"Hello"}}`, "no app is running: Hello was stopped (down)"},
+			"left":   {`{"id":"s3","state":"relaunching","relaunch_abandoned":{"t0":5.0},` + live + `}`, "the device relaunch was abandoned; nothing is finishing it"},
+			"moving": {`{"id":"s4","state":"relaunching",` + live + `}`, "the device is relaunching"},
+		} {
+			if want[0] != "null" {
+				seedSession(t, store, device, []byte(want[0]))
+			}
+			if err := tap(device); !errors.As(err, &none) || none.Error() != want[1] || len(none.Fields) == 0 != (device == "nobody") {
+				t.Errorf("tap on %s: %v", device, err)
+			}
+		}
 	})
 	t.Run("type", func(t *testing.T) {
 		open := hostfacts.OpenTypist(state, uid, store)

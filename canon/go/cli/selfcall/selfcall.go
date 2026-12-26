@@ -32,6 +32,15 @@ type Call struct {
 	Timeout    time.Duration
 }
 
+// Stream is w for a child process: the file beneath, where w only puts words into what this process says itself. A child that has the file needs
+// no pipe, so one that it leaves behind holds nobody up, and it still sees a terminal.
+func Stream(w io.Writer) io.Writer {
+	if over, ok := w.(interface{ Beneath() io.Writer }); ok {
+		return over.Beneath()
+	}
+	return w
+}
+
 // Run runs the call with --json and is its exit code and the last line it printed (its JSON answer). A call over its timeout is
 // exit 5 with a timeout answer; one that could not start is exit 1.
 func Run(ctx context.Context, c *Call) (int, []byte) {
@@ -47,7 +56,7 @@ func Run(ctx context.Context, c *Call) (int, []byte) {
 	defer cancel()
 	var stdout bounded
 	cmd := exec.CommandContext(callCtx, c.Executable, argv...) // #nosec G204 -- this front, with verbs the workflow itself names
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, &stdout, c.Progress
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, &stdout, Stream(c.Progress)
 	cmd.Env = append(os.Environ(), "FROSTLINE_OUTPUT=json")
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) } // Ctrl-C lets the call finish its cleanup, then WaitDelay kills it
 	cmd.WaitDelay = 5 * time.Second

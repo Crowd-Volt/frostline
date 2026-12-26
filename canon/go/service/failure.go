@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -174,7 +176,10 @@ type Failure struct {
 	// Name is the public error name when it is not the class's own (a caller I/O failure is named stage or publication).
 	Name    string
 	Message string
-	// Next is the way on.
+	// Step is the way on: a command, other commands, words for a person. It names no phone: For puts in the one of the call, and Reply and the
+	// pipeline call it. A failure that is printed another way calls it first.
+	Step nextstep.Step
+	// Next is the way on in the old form, one string, for the callers that build no Step yet. A Step wins over it.
 	Next string
 	// Why is what the human lines add under the sentence when the message does not say it.
 	Why string
@@ -193,6 +198,90 @@ type Failure struct {
 	Started bool
 	// AsObject is a refusal the CLI prints as its object in every output mode (a call that names no device when it must).
 	AsObject bool
+	// OnStdout puts the words for a person on stdout, where the input verbs of the releases so far answered: a caller that reads one stream has them.
+	OnStdout bool
+	// written says that say wrote the way on: a Step's own commands, or those of an answer that was checked before.
+	written bool
+}
+
+// For writes the failure's step for the device of the call it answers ("" when the call named none).
+func (f *Failure) For(device wire.DeviceID) *Failure {
+	switch {
+	case !f.Step.IsZero():
+		f.say(f.Step.Said(string(device)))
+		f.Step = nextstep.Step{}
+	case !f.written:
+		f.say(f.Said().On(string(device)))
+	}
+	return f
+}
+
+// say sets the way on as the answer carries it.
+func (f *Failure) say(said nextstep.Said) {
+	f.Next, f.written = said.Next, true
+	for _, key := range []string{"next", "hint", "or"} {
+		delete(f.Fields, key)
+	}
+	if said.Hint != "" {
+		f.SetText("hint", said.Hint)
+	}
+	if len(said.Or) != 0 {
+		_ = f.WithStrings("or", said.Or)
+	}
+}
+
+// Said is the way on as the answer carries it, whichever way it was given. What the old form holds is somebody's text: only a command stays one.
+func (f *Failure) Said() nextstep.Said {
+	if !f.Step.IsZero() {
+		return f.Step.Said("")
+	}
+	said := nextstep.Said{Next: cmp.Or(f.Text("next"), f.Next), Hint: f.Text("hint")}
+	if raw, ok := f.Fields["or"]; ok {
+		_ = json.Unmarshal(raw, &said.Or)
+	}
+	if !f.written {
+		return said.Checked()
+	}
+	return said
+}
+
+// named is the typed error of an outcome with the phone of its call in the commands of its data. A reply that is built from an error alone (a
+// caller's file that could not be written, a command that did not start) does not know the phone; the call does. A command that names a phone, and
+// one about none, stay as they are.
+func named(e *wire.Error, device wire.DeviceID) *wire.Error {
+	var data map[string]json.RawMessage
+	if e == nil || device == "" || json.Unmarshal(e.Data, &data) != nil || data == nil {
+		return e
+	}
+	var said nextstep.Said
+	_ = json.Unmarshal(data["next"], &said.Next) // absent, or a word of a protocol of its own
+	_ = json.Unmarshal(data["or"], &said.Or)
+	on := said.On(string(device))
+	if on.Next == said.Next && slices.Equal(on.Or, said.Or) {
+		return e
+	}
+	if on.Next != "" {
+		data["next"] = rawOf(on.Next)
+	}
+	if len(on.Or) != 0 {
+		data["or"] = rawOf(on.Or)
+	}
+	out := *e
+	out.Data, _ = json.Marshal(data) //nolint:errchkjson // it was read as JSON
+	return &out
+}
+
+// WithStep gives the failure its way on, for a chain.
+func (f *Failure) WithStep(step nextstep.Step) *Failure {
+	f.Step = step
+	return f
+}
+
+// Default gives a failure that names no way on the step of its kind.
+func (f *Failure) Default(step nextstep.Step) {
+	if f.Said().IsZero() {
+		f.Step = step
+	}
 }
 
 // Fail is a failure of a class, with the wire code the class answers with.
@@ -223,11 +312,9 @@ func StepFailure(name, message string) *Failure {
 	return f
 }
 
-// DenialFailure is an authz refusal as a failure: permission.
+// DenialFailure is an authz refusal as a failure: permission. Its way on is the caller's to give (Denied.Step).
 func DenialFailure(d *authz.Denial) *Failure {
-	f := Fail(ClassPermission, d.Message)
-	f.Next = d.Next
-	return f
+	return Fail(ClassPermission, d.Message)
 }
 
 // Error is the message the caller reads, as the CLI says it (the class is named by the object, not the text).
@@ -315,14 +402,21 @@ func (f *Failure) Object(cmd string) map[string]json.RawMessage {
 		set("error", f.name())
 	}
 	set("message", f.Message)
-	if f.Next != "" {
-		set("next", f.Next)
-	}
 	if f.MS != nil {
 		set("ms", *f.MS)
 	}
 	for k, v := range f.Fields {
 		obj[k] = v
+	}
+	said := f.Said()
+	if said.Next != "" {
+		set("next", said.Next)
+	}
+	if said.Hint != "" {
+		set("hint", said.Hint)
+	}
+	if len(said.Or) != 0 {
+		set("or", said.Or)
 	}
 	return obj
 }
@@ -332,11 +426,11 @@ func (f *Failure) Lines(m status.Marks) []string {
 	if f.Human != nil {
 		return f.Human(m)
 	}
-	return FailureLines(m, f.Message, f.Why, f.Next)
+	return FailureLines(m, f.Message, f.Why, f.Said())
 }
 
 // FailureLines is frostline_human.failure: the sentence, why when the message does not say it, and the next step.
-func FailureLines(m status.Marks, message, why, next string) []string {
+func FailureLines(m status.Marks, message, why string, next nextstep.Said) []string {
 	text := strings.TrimSpace(message)
 	if text == "" {
 		text = "Something went wrong"
@@ -349,7 +443,7 @@ func FailureLines(m status.Marks, message, why, next string) []string {
 	if why != "" && !strings.Contains(message, strings.TrimSuffix(why, ".")) {
 		lines = append(lines, "  "+why)
 	}
-	return append(lines, "  Next:  "+next)
+	return append(lines, next.Lines()...)
 }
 
 // Printed is the object the CLI prints for the failure: its own body, else the standard object of the verb cmd. A body that
@@ -406,11 +500,14 @@ func (f *Failure) Reply(c *Request, marks status.Marks) Reply {
 	if cmd == "" {
 		cmd = string(c.Verb)
 	}
-	body := f.Printed(cmd)
+	body := f.For(c.Device).Printed(cmd)
 	if c.Reply != wire.ReplyTyped {
 		out, text := c.Stdout, string(body)+"\n"
 		if c.Output != wire.OutputJSON && !f.AsObject {
-			out, text = c.Stderr, strings.Join(f.Lines(marks), "\n")+"\n"
+			text = strings.Join(f.Lines(marks), "\n") + "\n"
+			if !f.OnStdout {
+				out = c.Stderr
+			}
 		}
 		if out != nil {
 			_, _ = fmt.Fprint(out, text)
@@ -427,7 +524,7 @@ func (f *Failure) Reply(c *Request, marks status.Marks) Reply {
 // next step where the code alone would not.
 func (f *Failure) Wire() *wire.Error {
 	data := f.Data
-	if data == nil && (f.name() != string(ClassOf(f.Code)) || f.Next != "" || len(f.Fields) != 0) {
+	if data == nil && (f.name() != string(ClassOf(f.Code)) || !f.Said().IsZero() || len(f.Fields) != 0) {
 		data, _ = json.Marshal(f.detail())
 	}
 	return f.wire(data)
@@ -460,7 +557,7 @@ func (f *Failure) Outcome() Reply {
 // CoreLog is where an account reads the full detail of a failure its answer only names: its own core's log, in its journal.
 const CoreLog = "journalctl --user -u frostline-core -n 50"
 
-// InCoreLog is the next-step clause that says where the detail of such a failure is.
+// InCoreLog are the words of a hint that say where the detail of such a failure is.
 const InCoreLog = "the detail is in your core's log: " + CoreLog
 
 // Cause is what failed in verb's call, in words that name no private folder: a *ports.PrivateError's What, else fallback. The full
@@ -480,17 +577,16 @@ func Cause(verb string, err error, fallback string) string {
 func NotStarted(err error) Reply {
 	f := Fail(ClassInternal, "could not start the command: "+Cause("command", err, err.Error()))
 	f.Effect = wire.EffectNone
-	f.Next = "nothing ran: try again (frostline status shows what is running); frostline doctor if it repeats; " + InCoreLog
+	f.Step = nextstep.Frostline("status").Or(nextstep.Frostline("doctor")).
+		Hint("nothing ran: try again. status shows what is running, and doctor checks the machine if it repeats; " + InCoreLog)
 	return f.Outcome()
 }
 
 // detail is what the typed error's data says of the failure when the handler printed nothing: the public name, the next step and the
 // few members a read's failure adds (the pipeline's answer prints them).
 func (f *Failure) detail() FailureDetail {
-	d := FailureDetail{Error: f.name(), Next: f.Next, ReadState: f.Text("read_state"), Why: f.Text("why")}
-	if t := f.Text("next"); t != "" {
-		d.Next = t
-	}
+	said := f.Said()
+	d := FailureDetail{Error: f.name(), Next: said.Next, Hint: said.Hint, Or: said.Or, ReadState: f.Text("read_state"), Why: f.Text("why")}
 	for key, into := range map[string]**int64{"queued_ms": &d.QueuedMS, "waited_ms": &d.WaitedMS} {
 		var n int64
 		if raw, ok := f.Fields[key]; ok && json.Unmarshal(raw, &n) == nil {
@@ -502,9 +598,10 @@ func (f *Failure) detail() FailureDetail {
 
 // FailureOf is the failure a typed error carries, read back from its data: the inverse of Wire, for an outcome whose caller prints it.
 func FailureOf(verb wire.VerbName, e *wire.Error) *Failure {
-	_, detail := failureReply(verb, e, "")
+	_, detail := failureReply(verb, e, nextstep.Said{})
 	name := string(ClassOf(e.Code))
-	f := &Failure{Class: ClassOf(e.Code), Code: e.Code, Message: e.Message, Effect: e.Effect, Phase: e.Phase, Next: detail.Next}
+	f := &Failure{Class: ClassOf(e.Code), Code: e.Code, Message: e.Message, Effect: e.Effect, Phase: e.Phase}
+	f.say(nextstep.Said{Next: detail.Next, Hint: detail.Hint, Or: detail.Or})
 	if detail.Error != "" && detail.Error != name {
 		f.Name = detail.Error
 	}

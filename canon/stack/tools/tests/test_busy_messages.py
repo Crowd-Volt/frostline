@@ -82,7 +82,8 @@ class SoloHoldsTheBox(_Box):
         self.assertIn('is using the whole box; devices can start once it ends', f.message)
         self.assertIn('run `frostline down`', f.message)
         self.assertNotIn('LAUNCH.lock', f.message)
-        self.assertEqual(f.extra['next'], 'frostline down')
+        self.assertEqual(f.extra['next'], 'frostline status')   # whose session it is, is not known here: nothing ends it
+        self.assertIn('end it if you started it', f.extra['hint'])
         self.assertIsNone(f.extra['holders'][0]['device'])
 
     def test_no_live_session_yet(self):
@@ -294,7 +295,8 @@ class Rendering(_Box):
         ui = mock.Mock(mark=lambda k: 'x', c=lambda code, t: t)
         lines = H.failure(ui, 'up', f.kind, f.message, f.extra)
         self.assertTrue(lines[0].startswith('x A solo session'))
-        self.assertTrue(any('frostline down' in l for l in lines[1:]))
+        self.assertTrue(any(line.startswith('  Next:  frostline ') for line in lines[1:]), lines)
+        self.assertTrue(any(line.startswith('  Hint:  ') and 'end it if you started it' in line for line in lines[1:]), lines)
         self.assertNotIn('One app runs at a time', '\n'.join(lines))
 
     def test_old_wordings_gone(self):
@@ -415,6 +417,9 @@ class ADeviceBesideASoloSession(_Box):
                 f = self.refusal(share_the_box, Host(vars(F)), self.fd)
             self.assertIn('Frostline is updating', f.message)
             self.assertNotIn('down', f.message + str(f.extra))
+            self.assertEqual(f.extra['next'], 'frostline up Settings --minutes 23')   # the same line, which helps when that start is over
+            with mock.patch.object(F, 'TYPED_UP', ['up', 'My App']):   # an up from the core, whose argv is `_runtime up`
+                self.assertEqual(self.refusal(F.busy_solo_holds_box).extra['next'], "frostline up 'My App'")
 
     def test_a_persons_session_that_only_starts_like_it_is_refused_at_once(self) -> None:
         self.session(id='prewarm-mine')

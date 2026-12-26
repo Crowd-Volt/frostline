@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"math"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/gesture"
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/internal/sampler"
@@ -103,11 +105,18 @@ func (v *Verbs) Family() service.Family {
 // of an app that `device home` sent to the background too: the display does not show it. ok is false when the read should go
 // on, whatever else may be wrong with it.
 func (v *Verbs) AppGone(ctx context.Context, c *service.Request, verb string) (reply service.Reply, ok bool) {
-	r := v.begin(c, verb)
-	obs, _, opened := v.opened(ctx, c, r, verb)
-	if !opened {
+	if c.Commit() != nil {
 		return service.Reply{}, false
 	}
+	obs, err := v.Open(ctx, model.DeviceID(c.Device))
+	r := v.begin(c, verb)
+	if err != nil || obs == nil {
+		if f := v.noneOpen(ctx, c, err); f != nil {
+			return r.failed(f), true
+		}
+		return service.Reply{}, false // the read itself says it: an answer written here would be the first of two
+	}
+	r.scale = obs.TimeScale()
 	if exited, reason := obs.AppExited(ctx); exited {
 		return r.failed(appGone("the app exited while the session stayed up", reason)), true
 	}
@@ -230,7 +239,7 @@ func (r *run) duration(value *schema.NumberOrText, fallback float64, what string
 	match := durationText.FindStringSubmatch(text)
 	if match == nil {
 		return 0, fail("usage", fmt.Sprintf("%s %s: use a number of %s, 800ms, 1.5s, app:4s or wall:64s", what, observe.PyRepr(text),
-			map[bool]string{true: "seconds", false: "ms"}[seconds])).With("next", encode("frostline help time   (durations are app time; wall: gives host time)"))
+			map[bool]string{true: "seconds", false: "ms"}[seconds])).WithStep(gesture.TimeHelp())
 	}
 	number, _ := strconv.ParseFloat(match[2], 64)
 	unit := match[3]
@@ -310,34 +319,13 @@ func (r *run) answer(reply *object, body json.RawMessage) service.Reply {
 	return service.Reply{Started: true}
 }
 
-// defaultNext is the next step an error that names none gets (frostline_core.NEXT_BY_KIND).
-func defaultNext(kind, verb string) string {
-	switch kind {
-	case "expectation":
-		return "open the screenshot named in this error; the step before it did not do what the drive assumed"
-	case "timeout":
-		return "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
-	case "not-found":
-		return "frostline look   (the visible labels), or wait LABEL --timeout 10"
-	case "usage":
-		return "frostline " + verb + " --help"
-	case "gone":
-		return "frostline autopsy   (why the app exited), then frostline up NAME"
-	case "ambiguous":
-		return "add --index N or a longer label"
-	case "device-failed":
-		return "frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"
-	case "permission":
-		return "write under /tmp, e.g. frostline " + verb + " /tmp/out"
-	}
-	return ""
-}
-
 // failed answers a failure: ok false, the command, the error and its message, then the fields, with what every answer carries (ms,
 // the app's time on a scaled device, the durations given).
 func (r *run) failed(f *service.Failure) service.Reply {
-	if f.Next == "" && f.Text("next") == "" {
-		f.Next = defaultNext(string(f.Class), r.verb)
+	switch f.Class { //nolint:exhaustive // the kinds of the table whose words fit a read (those of `permission` are about a file that a call writes)
+	case service.ClassExpectation, service.ClassTimeout, service.ClassNotFound, service.ClassUsage, service.ClassGone, service.ClassAmbiguous,
+		service.ClassDeviceFailed:
+		f.Default(nextstep.OfKind(string(f.Class), r.verb))
 	}
 	ms := float64(r.clock.Now().Sub(r.started).Microseconds()) / 1000
 	f.Cmd = r.verb
@@ -356,14 +344,7 @@ func (r *run) failed(f *service.Failure) service.Reply {
 func terseLines(f *service.Failure) func(status.Marks) []string {
 	return func(m status.Marks) []string {
 		lines := append([]string{m.Fail + " " + f.Message}, f.After...)
-		next := f.Next
-		if t := f.Text("next"); t != "" {
-			next = t
-		}
-		if next != "" {
-			lines = append(lines, "  Next:  "+next)
-		}
-		return lines
+		return append(lines, f.Said().Lines()...)
 	}
 }
 
@@ -431,10 +412,26 @@ func (v *Verbs) opened(ctx context.Context, c *service.Request, r *run, verb str
 	}
 	opened, err := v.Open(ctx, model.DeviceID(c.Device))
 	if err != nil || opened == nil {
+		if f := v.noneOpen(ctx, c, err); f != nil {
+			return nil, r.failed(f), false
+		}
 		return nil, r.failed(readFailure(err)), false
 	}
 	r.scale = opened.TimeScale()
 	return opened, service.Reply{}, true
+}
+
+// noneOpen is why a device has no session for a call to open, from its record; nil when the record does not say it or err is something else.
+func (v *Verbs) noneOpen(ctx context.Context, c *service.Request, err error) *service.Failure {
+	var read *ports.ReadError
+	if !errors.As(err, &read) || read == nil || read.Kind != ports.ReadNoSession {
+		return nil
+	}
+	message, fields := v.NoSession(ctx, c)
+	if message == "" {
+		return nil
+	}
+	return withFields(message, fields)
 }
 
 // readFailure is the answer to a read of the screen that did not come.
@@ -449,40 +446,39 @@ func readFailure(err error) *service.Failure {
 	}
 	switch read.Kind {
 	case ports.ReadNoSocket:
-		return fail("evidence-unavailable", "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)").With("why", encode("evidence-unavailable")).With("next", encode("frostline relaunch   (restarts the app and keeps its data)"))
+		return fail("evidence-unavailable", "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)").With("why", encode("evidence-unavailable")).WithStep(relaunch)
 	case ports.ReadRelaunching:
-		return fail("no-session", "the device is relaunching").With("next", encode("frostline wait --still   (then try again)"))
+		return fail("no-session", observe.RelaunchingText).WithStep(observe.RelaunchingStep())
+	case ports.ReadRelaunchLeft:
+		return fail("no-session", observe.RelaunchLeftText).With("why", encode("relaunch-abandoned")).WithStep(observe.RelaunchLeftStep())
 	case ports.ReadNoSession:
-		return fail("no-session", "no current device session").With("next", encode("frostline up NAME   (frostline app list lists the names; frostline status says what is running)"))
+		return fail("no-session", "no current device session").WithStep(nextstep.OfKind("no-session", ""))
 	case ports.ReadStale:
-		return fail("stale-session", "the device session changed while observing").With("next", encode("frostline status   (the session changed), then repeat"))
+		return fail("stale-session", "the device session changed while observing").WithStep(nextstep.OfKind("session", ""))
 	case ports.ReadStalled:
 		return stallFailure(read)
 	case ports.ReadTimedOut:
-		return fail("timeout", "the observation timed out").With("next", encode("frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"))
+		return fail("timeout", "the observation timed out").WithStep(observe.SeeScreen().Or(nextstep.Frostline("wait", "--still", "--timeout", "20")).Hint("a longer wait gives a busy app more time"))
 	case ports.ReadNoTarget:
-		return fail("gone", "the app under test is not running: the UI test starts it and ends it").With("next", encode("frostline wait LABEL   (a text of the app: it runs then), then repeat"))
+		return fail("gone", "the app under test is not running: the UI test starts it and ends it").
+			WithStep(nextstep.Words("wait for a label of the app: the test has it running then; repeat the call after it"))
 	case ports.ReadFailed:
 	}
-	return fail("device-failed", "the resident could not observe the device").With("next", encode("frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"))
+	return fail("device-failed", "the resident could not observe the device").WithStep(nextstep.OfKind("device-failed", ""))
 }
-
-const relaunchAdvice = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
 
 // stallFailure says why a read timed out: not picked up, not started by the app's main thread, blocked, or started and not finished.
 func stallFailure(read *ports.ReadError) *service.Failure {
 	waited := read.WaitedMS / 1000
-	f := fail("timeout", "").With("read_state", encode(read.State)).With("waited_ms", encode(int64(math.Round(read.WaitedMS))))
+	f := fail("timeout", "").With("read_state", encode(read.State)).With("waited_ms", encode(int64(math.Round(read.WaitedMS)))).
+		WithStep(observe.StallStep(read.State))
 	switch read.State {
 	case "no-pickup":
 		f.Message = fmt.Sprintf("the in-app observer did not pick the read up in %.1f s (it is not running)", waited)
-		f.Set("next", encode("frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)"))
 	case "blocked":
 		f.Message = "the app's main thread has not started this read or the one before it (blocked)"
-		f.Set("next", encode("frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked"))
 	case "queued":
 		f.Message = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited)
-		f.Set("next", encode("retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; "+relaunchAdvice))
 	default:
 		f.Message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
 		if read.HasQueued {
@@ -490,7 +486,6 @@ func stallFailure(read *ports.ReadError) *service.Failure {
 			f.Set("queued_ms", encode(queued))
 			f.Message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queued)/1000, waited)
 		}
-		f.Set("next", encode("retry in a moment, or frostline look to read less; "+relaunchAdvice))
 	}
 	return f
 }

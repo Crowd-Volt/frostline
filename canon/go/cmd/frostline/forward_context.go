@@ -16,6 +16,7 @@ import (
 	"frostline/cli/callerio"
 	"frostline/cli/lforward"
 	"frostline/cli/remote"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -29,10 +30,6 @@ const forwardUsage = `frostline net forward [NAME:]PORT [--to localhost:PORT] [-
 frostline net forward PORT --end                 end the forward of PORT (--all: every forward from this machine)
 frostline net status                             the forwards the device carries and the address it reaches them at (runs on the box)
 A forward you start is the consent: the box never starts one, and targets stay on this machine's loopback.`
-
-// onBox stands where a context's name does, in a forward's files and its daemon's spec, for a forward started on the box itself. No context
-// can have it: a name begins with a letter or a digit.
-const onBox = "_box"
 
 type forwardDaemonSpec struct {
 	Context string        `json:"context"`
@@ -53,7 +50,7 @@ func (app *frontend) forwardThroughContext(ctx context.Context, words []string, 
 		return 0, true
 	}
 	if !lforward.NameRE.MatchString(rc.Name) {
-		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientUsage, badForwardName, "frostline context ls", 2), true
+		return app.refuse("net forward", jsonMode, render.ClientUsage, badForwardName, nextstep.Frostline("context", "ls"), 2), true
 	}
 	return app.forwardFrom(ctx, args, rc.Name, device, jsonMode)
 }
@@ -72,14 +69,14 @@ func (app *frontend) forwardOnBox(ctx context.Context, words []string, device wi
 	}
 	cli, _ := app.rnBoxCLI(device, jsonMode)
 	if len(cli.Argv) == 0 && app.uid() == 0 {
-		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientPermission,
-			"frostline net forward runs as your Unix account, not as root", "run it as your own account", 2)
+		return app.refuse("net forward", jsonMode, render.ClientPermission,
+			"frostline net forward runs as your Unix account, not as root", nextstep.Words("run it as your own account"), 2)
 	}
 	if len(cli.Argv) == 0 || !exists(cli.Argv[0]) { // a laptop
-		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientUsage,
-			"no box is installed here: from the machine that holds the backend, net forward needs a login to the box", "frostline help team", 2)
+		return app.refuse("net forward", jsonMode, render.ClientUsage,
+			"no box is installed here: from the machine that holds the backend, net forward needs a login to the box", nextstep.Frostline("help", "team"), 2)
 	}
-	code, _ := app.forwardFrom(ctx, words[2:], onBox, device, jsonMode)
+	code, _ := app.forwardFrom(ctx, words[2:], lforward.OnBox, device, jsonMode)
 	return code
 }
 
@@ -88,13 +85,13 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// forwardFrom starts or ends a forward from this machine: contextName is a login's name, or onBox.
+// forwardFrom starts or ends a forward from this machine: contextName is a login's name, or lforward.OnBox.
 func (app *frontend) forwardFrom(ctx context.Context, args []string, contextName string, device wire.DeviceID, jsonMode bool) (int, bool) {
-	fail := func(kind render.ClientErrorKind, message, next string, code int) (int, bool) {
-		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, kind, message, next, code), true
+	fail := func(kind render.ClientErrorKind, message string, next nextstep.Step, code int) (int, bool) {
+		return app.refuse("net forward", jsonMode, kind, message, next, code), true
 	}
 	if device != "" && !lforward.NameRE.MatchString(string(device)) {
-		return fail(render.ClientUsage, badForwardName, "frostline device list", 2)
+		return fail(render.ClientUsage, badForwardName, nextstep.Frostline("device", "list"), 2)
 	}
 	confDir, err := app.configDir()
 	if err != nil {
@@ -105,11 +102,11 @@ func (app *frontend) forwardFrom(ctx context.Context, args []string, contextName
 		return app.forwardRemove(ctx, &store, contextName, string(device), slices.Delete(slices.Clone(args), end, end+1), jsonMode), true
 	}
 	if restrictedOrigin(app.lookupEnv) {
-		return fail(render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline net status", 2)
+		return fail(render.ClientPermission, "forward changes require a direct shell as your Unix account", nextstep.Frostline("net", "status"), 2)
 	}
 	spec, perr := lforward.ParseSpec(args)
 	if perr != nil {
-		return fail(render.ClientUsage, strings.TrimPrefix(perr.Error(), "lforward: usage: "), "frostline net forward --help", 2)
+		return fail(render.ClientUsage, strings.TrimPrefix(perr.Error(), "lforward: usage: "), nextstep.Help("net forward"), 2)
 	}
 	executable := app.executable
 	if executable == "" {
@@ -120,10 +117,10 @@ func (app *frontend) forwardFrom(ctx context.Context, args []string, contextName
 		return writeFailure(app.stderr, err), true
 	}
 	environ := lforward.Environ(confDir)
-	if session := os.Getenv("FROSTLINE_SESSION"); session != "" && contextName == onBox { // the device may be the session's own
+	if session := os.Getenv("FROSTLINE_SESSION"); session != "" && contextName == lforward.OnBox { // the device may be the session's own
 		environ = append(environ, "FROSTLINE_SESSION="+session)
 	}
-	if contextName == onBox { // its box end asks for the key of a private device
+	if contextName == lforward.OnBox { // its box end asks for the key of a private device
 		environ = append(environ, callerio.KeyEnviron(os.Getenv)...)
 	}
 	daemon := lforward.Detached(executable, []string{forwardDaemonCommand, string(payload)}, environ)
@@ -133,7 +130,7 @@ func (app *frontend) forwardFrom(ctx context.Context, args []string, contextName
 		if failure.Kind == "not-allowed" || failure.Kind == "unauthorized" {
 			kind = render.ClientPermission
 		}
-		return fail(kind, failure.Message, failure.Next, failure.Code)
+		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, kind, failure.Message, failure.Said(string(device)), failure.Code), true
 	}
 	reach := lforward.Clean(state.Reach)
 	if state.LocalhostMapped { // reach is localhost:PORT
@@ -158,7 +155,7 @@ func (app *frontend) forwardRemove(ctx context.Context, store *lforward.Store, c
 	id, all := lforward.RemoveTarget(args)
 	removed, running, failure := lforward.Remove(ctx, *store, contextName, device, id, all, 5*time.Second)
 	if failure != nil {
-		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientUsage, failure.Message, failure.Next, failure.Code)
+		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientUsage, failure.Message, failure.Said(device), failure.Code)
 	}
 	if removed == nil {
 		removed = []string{}
@@ -185,7 +182,7 @@ func (app *frontend) forwardDaemon(ctx context.Context, payload string) int {
 		_, _ = fmt.Fprintln(app.stderr, "frostline: the forward daemon was not given a forward")
 		return 2
 	}
-	if in.Context != onBox && !lforward.NameRE.MatchString(in.Context) || (in.Device != "" && !lforward.NameRE.MatchString(in.Device)) {
+	if in.Context != lforward.OnBox && !lforward.NameRE.MatchString(in.Context) || (in.Device != "" && !lforward.NameRE.MatchString(in.Device)) {
 		_, _ = fmt.Fprintln(app.stderr, "frostline: the forward daemon was given a bad context or device name")
 		return 2
 	}
@@ -200,7 +197,7 @@ func (app *frontend) forwardDaemon(ctx context.Context, payload string) int {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	dial := lforward.BoxEnd(executable, []string{"--context", in.Context}, lforward.Environ(in.Config), in.Device)
-	if in.Context == onBox {
+	if in.Context == lforward.OnBox {
 		cli, refusal := app.rnBoxCLI(wire.DeviceID(in.Device), false)
 		if refusal != "" {
 			_, _ = fmt.Fprintln(app.stderr, "frostline: the forward daemon runs as your Unix account, not as root")

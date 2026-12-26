@@ -283,7 +283,10 @@ class Expectations(unittest.TestCase):
             )
             self.assertNotIn("still on screen", x.exception.message)
             self.assertIn("--gone Loading --timeout 40", x.exception.extra["next"])
-            self.assertIn("--allow-unread", x.exception.extra["next"])
+            self.assertEqual(
+                x.exception.extra["or"],
+                ["frostline expect --gone Loading --allow-unread"],
+            )
             with self.assertRaises(fl.Fail) as x:
                 fl.Expect({"run": d.run}, gone=["Pay `id`"], timeout=1).arm().check()
             self.assertIn("--gone 'Pay `id`' --timeout", x.exception.extra["next"])

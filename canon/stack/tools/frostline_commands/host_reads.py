@@ -2,11 +2,13 @@
 
 import argparse
 import os
+import shlex
 import sys
 from dataclasses import fields
 from typing import Any
 
 import frostline_config as FC
+import frostline_errors as ERR
 import frostline_resident as FR
 
 from .host import Host
@@ -97,7 +99,7 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
         pids.append(pid)
     if not pids:
         none = "no process of this device is running"
-        raise H.Fail("gone", none, next="frostline status")
+        raise H.Fail("gone", none, next=ERR.Step("status"))
     log = os.path.join(s["app_run"], "stderr.log") if s.get("app_run") else None
     on = bool(s.get("framestats"))
     return ST.measure(s, pids, pid, float(seconds), H.frames(s), log, enabled=on)
@@ -108,7 +110,7 @@ def _threads(H: Host, seconds: float) -> Result:
     raise H.Fail(
         "unsupported",
         "thread snapshots need root and are not available: Frostline runs as your account",
-        next="frostline autopsy",
+        next=ERR.Step("autopsy"),
     )
 
 
@@ -148,7 +150,7 @@ def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
     return doctor(argparse.Namespace(), H)
 
 
-def _typed(a: GcArgs | argparse.Namespace) -> str:
+def _typed(a: GcArgs | argparse.Namespace) -> list[str]:
     """the options of this `gc` that change what it lists, as they are typed: the command a list ends with deletes, so it has to be about
     the same list. Read from the declaration, so an option added later is in it too"""
     words = []
@@ -159,7 +161,7 @@ def _typed(a: GcArgs | argparse.Namespace) -> str:
         words.append(option.metadata["flag"].names[0])
         if value is not True:
             words.append(str(value).removesuffix(".0"))
-    return "".join(word + " " for word in words)
+    return words
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
@@ -198,7 +200,9 @@ def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         names = GC.pins(host.R)
     except GC.PinsUnreadable as e:
         # the installer reads `unreadable`
-        raise host.Fail("error", str(e), next=e.next, unreadable="gc-pins.json") from e
+        raise host.Fail(
+            "error", str(e), next=ERR.Step(hint=e.words), unreadable="gc-pins.json"
+        ) from e
     st = os.statvfs(host.R if host.R.exists() else "/")
     free = st.f_bavail * st.f_frsize / 1e9
     floor = 50.0 if not host.INSTALLED else FC.min_free_gb(host.CFG)
@@ -241,7 +245,6 @@ def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         snaps, orphans, stale = rest(True)
         apps = host.unused_app_copies({x["path"] for x in apps["copies"]})
     typed = _typed(a)
-    yes = f"frostline gc {typed}--yes"
     out = {
         "ok": True,
         "dry_run": not a.yes,
@@ -278,8 +281,9 @@ def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     ):  # members' saved app-data snapshots: stale ones listed, never removed without --snapshots
         out["snapshots"] = snaps
         if snaps["stale_count"] and not a.snapshots:
-            snaps["next"] = (
-                f"{yes} --snapshots   (removes this list and these stale snapshots: members' saved logins), or the owner: frostline state rm NAME"
+            both = shlex.join(["gc", *typed, "--yes", "--snapshots"])
+            snaps["hint"] = (
+                f"they are members' saved logins: the owner of one removes it with `state rm`, and `{both}` removes this list and all of them"
             )
     if orphans[
         "count"
@@ -320,29 +324,42 @@ def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             )
     else:
         held = sum(r["gb"] for r in pl["roots"])
-        this_list = f"{yes}   (removes exactly this list)"
+        this_list = ERR.Step("gc", *typed, "--yes", hint="it removes exactly this list")
+        until = int(floor + 10)
         if pl["remove"] and (free_to or free >= floor + 5 or held - total / 1e9 < 1):
             out["next"] = this_list
         elif pl[
             "remove"
         ]:  # the age rule frees something, but the box stays near the floor and younger records hold more
-            out["next"] = (
-                this_list
-                + f", or frostline gc --dry-run {typed}--free-to {int(floor + 10):d}   (the records hold {held:.1f} GB; this takes the oldest until {int(floor + 10):d} GB are free)"
+            oldest = f"the records hold {held:.1f} GB; with --free-to {until:d} the list takes the oldest until {until:d} GB are free"
+            out["next"] = ERR.Step(
+                "gc",
+                *typed,
+                "--yes",
+                hint=f"it removes exactly this list; {oldest}",
+                ways=[ERR.Step("gc", "--dry-run", *typed, "--free-to", until)],
             )
         elif held >= 1:
-            out["next"] = (
-                "nothing is older than {:g} h, but the records hold {:.1f} GB{!s}: frostline gc --dry-run --free-to {:d}   (the oldest first until {:d} GB are free), or --older-than 24 --keep 5".format(
-                    max(a.older_than, GC.MIN_AGE_H),
-                    held,
-                    "" if all(r["bytes_complete"] for r in pl["roots"]) else " or more",
-                    int(max(floor + 10, int(free) + 5)),
-                    int(max(floor + 10, int(free) + 5)),
-                )
+            until = int(max(floor + 10, int(free) + 5))
+            more = "" if all(r["bytes_complete"] for r in pl["roots"]) else " or more"
+            out["next"] = ERR.Step(
+                "gc",
+                "--dry-run",
+                "--free-to",
+                until,
+                hint=f"nothing is older than {max(a.older_than, GC.MIN_AGE_H):g} h, but the records hold {held:.1f} GB{more}: "
+                f"this lists the oldest first until {until:d} GB are free",
+                ways=[ERR.Step("gc", "--dry-run", "--older-than", 24, "--keep", 5)],
             )
         else:
-            out["next"] = (
-                "nothing old enough: frostline gc --dry-run --older-than 24 --keep 5 looks further"
+            out["next"] = ERR.Step(
+                "gc",
+                "--dry-run",
+                "--older-than",
+                24,
+                "--keep",
+                5,
+                hint="nothing is old enough: this looks further",
             )
         old_saves = a.snapshots and snaps["stale_count"]
         others = (
@@ -359,12 +376,16 @@ def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             float(str(out[total_key])) + float(str(caches.get("gb", 0))), 2
         )
         if not a.yes and caches.get("count"):
-            out["next"] = "{}   (removes this list and {}, {} GB)".format(
-                yes,
+            unused = (
                 "the shared cache of the kit before this one"
                 if before
-                else GC.unused_words(caches),
-                caches["gb"],
+                else GC.unused_words(caches)
+            )
+            out["next"] = ERR.Step(
+                "gc",
+                *typed,
+                "--yes",
+                hint=f"it removes this list and {unused}, {caches['gb']} GB",
             )
     return out
 
@@ -396,8 +417,8 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     sc = host._doctor_shared_cache()
     if sc:
         r["shared_cache"] = sc
-        hint = sc.get("next")
-        if not isinstance(hint, str) or not hint.strip():
+        hint = ERR.in_a_line(ERR.settled(dict(sc)))
+        if not hint.strip():
             hint = "ask the box admin to inspect the shared-cache build with frostline status"
         r["checks"].append(
             {
@@ -418,7 +439,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
                 {
                     "name": "native recording scratch",
                     "status": "warn",
-                    "fix": f"frostline gc   ({GC.LISTS_FIRST})",
+                    "fix": ERR.in_a_line(ERR.Step("gc", hint=GC.LISTS_FIRST).said()),
                     "saw": "{:d} folder(s), {:.1f} GB of raw frames in {!s}: their recorder was killed and nothing reads them".format(
                         int(o["count"]), o["gb"], host.R / "tmp"
                     ),
@@ -479,5 +500,6 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         "message"
     ):  # what failed, in words: the answer's own, never "failed without saying why"
         r["message"] = "; ".join(f"{c['name']}: {c['saw']}" for c in failed)[:600]
-        r["next"] = failed[0].get("fix") or "frostline doctor"
+        fix = ERR.step_of({"next": failed[0].get("fix")})
+        r["next"] = fix or ERR.Step("doctor")
     return dict(r, cmd="doctor", mode="host")

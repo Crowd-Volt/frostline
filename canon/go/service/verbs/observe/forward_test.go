@@ -72,8 +72,11 @@ func TestNetStatusListsTheForwardsTheAddressAndHowToAddOne(t *testing.T) {
 		t.Errorf("forwards %s ended %s", got.body["forwards"], got.body["ended"])
 	}
 	var hint string
-	_ = json.Unmarshal(got.body["next"], &hint)
-	for _, want := range []string{"frostline connect YOU@BOX", "frostline --device u1-d net forward 8081", "Linux"} {
+	_ = json.Unmarshal(got.body["hint"], &hint)
+	if string(got.body["next"]) != `"frostline net forward --help"` {
+		t.Errorf("next %s", got.body["next"])
+	}
+	for _, want := range []string{"connect", "--device u1-d", "`net forward PORT`", "Linux"} {
 		if !strings.Contains(hint, want) {
 			t.Errorf("the next step lacks %q: %s", want, hint)
 		}
@@ -90,8 +93,8 @@ func TestNetStatusOfTheSoloSessionNamesNoDeviceAndAnEmptyListIsAnArray(t *testin
 		t.Errorf("answer %s", got.text)
 	}
 	var hint string
-	_ = json.Unmarshal(got.body["next"], &hint)
-	if !strings.Contains(hint, "frostline --device NAME net forward 8081") {
+	_ = json.Unmarshal(got.body["hint"], &hint)
+	if hint == "" || strings.Contains(hint, "--device") || strings.Contains(hint, "NAME") {
 		t.Errorf("hint %s", hint)
 	}
 }

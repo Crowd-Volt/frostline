@@ -24,6 +24,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-runs-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import frostline_errors as ERR  # noqa: E402
 import frostline_runs as FRU  # noqa: E402
 import frostline_scrub as FR  # noqa: E402
 from _names import STATE_RUN_DIR
@@ -257,7 +258,7 @@ class ScrubOnABox(Box):
         s = dict(self.session, state='failed', reason='run.sh exited before the launch prefix: run-sh.log: export API_KEY=%s | exit 3' % SECRET)
         o = FRU.show(self.new, s, 'named', {}, 'installed', '/x/frostline', scrub=lambda b: FR.scrub_bytes(b, (), redact_ip_email=False))
         self.assertIn('run.sh exited before the launch prefix', o['end']['cause'])
-        self.assertNotIn(SECRET, json.dumps(o))
+        self.assertNotIn(SECRET, json.dumps(ERR.settled(o)))
 
 
 class AuditOf695(Box):
@@ -285,10 +286,10 @@ class Show(Box):
         self.assertIn('llvmpipe', o['runtime']['renderer'])
         self.assertEqual((o['calls']['count'], o['calls']['failed']), (3, 1))
         self.assertEqual(o['calls']['last'][-1], {'t': o['calls']['last'][-1]['t'], 'verb': 'tap-label', 'ok': False, 'error': 'not-found'})
-        self.assertNotIn('my password text', json.dumps(o))   # call arguments' text is never echoed
+        self.assertNotIn('my password text', json.dumps(ERR.settled(o)))   # call arguments' text is never echoed
         self.assertEqual(o['logs']['services'], ['notifyd', 'tccd'])
         self.assertIn('native', o['logs'])
-        json.dumps(o)
+        json.dumps(ERR.settled(o))
 
     def test_show_without_a_session_says_so(self):
         o = FRU.show(self.runs / 'agent-old', None, 'named', {}, 'installed', '/x')

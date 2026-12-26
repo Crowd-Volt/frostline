@@ -17,6 +17,7 @@ type verdictInput struct {
 	timelineEnd *Row
 	lastCall    *callTimeout
 	timelineRel string
+	phone       string // the device a command names
 	reaps       []StageReap
 	// cuts are where the scan for a death stopped reading (Budget.Cut), as they stood when the logs were all read
 	cuts []Cut

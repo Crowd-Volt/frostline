@@ -85,6 +85,8 @@ type Session struct {
 	Why         json.RawMessage            `json:"why"`
 	FailureKind json.RawMessage            `json:"failure_kind"`
 	FailureNext json.RawMessage            `json:"failure_next"`
+	FailureHint json.RawMessage            `json:"failure_hint"`
+	FailureOr   json.RawMessage            `json:"failure_or"`
 	ReadyBy     json.RawMessage            `json:"ready_by"`
 	ReadyHold   json.RawMessage            `json:"ready_hold"`
 	ControlWhy  json.RawMessage            `json:"control_why"`
@@ -635,6 +637,8 @@ type Result struct {
 	Reason       json.RawMessage            `json:"reason,omitempty"`
 	FailureKind  json.RawMessage            `json:"failure_kind,omitempty"`
 	Next         json.RawMessage            `json:"next,omitempty"`
+	Hint         json.RawMessage            `json:"hint,omitempty"`
+	Or           json.RawMessage            `json:"or,omitempty"`
 	ReadyWaitMS  json.RawMessage            `json:"ready_wait_ms,omitempty"`
 	Boot         json.RawMessage            `json:"boot,omitempty"`
 	Context      json.RawMessage            `json:"context,omitempty"`
@@ -727,8 +731,10 @@ func Build(in *Inputs) Result {
 	}
 	if s.State == "failed" && truthy(s.FailureKind) { // what the launch's failure was and what to do (the lab 9 run of #2297: refused)
 		out.FailureKind = s.FailureKind
-		if truthy(s.FailureNext) {
-			out.Next = s.FailureNext
+		for from, to := range map[*json.RawMessage]*json.RawMessage{&s.FailureNext: &out.Next, &s.FailureHint: &out.Hint, &s.FailureOr: &out.Or} {
+			if truthy(*from) {
+				*to = *from
+			}
 		}
 	}
 	if truthy(s.ReadyHold) {

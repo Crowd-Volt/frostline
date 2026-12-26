@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/service"
 )
@@ -22,7 +23,7 @@ type builds struct {
 type twoBuilds struct {
 	now *ports.AppAdded // the filed one, held: let go of it
 	// later is why the filed one cannot run on the iOS of the device, else nil; start is how it is started
-	later  func(start string) *ports.AppError
+	later  func(start ports.Starting) *ports.AppError
 	own    ownBuild // what the device runs, with the filed one's name to start it by
 	device string
 	name   string // the filed one's, in the registry
@@ -72,7 +73,7 @@ func (h *Up) compare(ctx context.Context, device, asked string) *twoBuilds {
 	b.runs = who + " runs build " + shortSignature(b.own.Signature) + " of " + own + ", and " + b.filed + " is filed " + as + "now"
 	tokens := strings.Split(str(r.doc, "variant"), "+")
 	b.dev = slices.Contains(tokens, "device") || slices.Contains(tokens, "services")
-	b.later = func(start string) *ports.AppError {
+	b.later = func(start ports.Starting) *ports.AppError {
 		return h.Add.Store.CheckRuns(b.name, deref(runtimeOf(str(r.doc, "variant"))), start)
 	}
 	return b
@@ -100,24 +101,28 @@ func (h *Up) meant(asked string, own *ownBuild, display string) string {
 	return ""
 }
 
-// again is the end of the sentence: how the filed build is started on that device, in the words of a script or of a shell.
+// again is the end of the sentence: how the filed build is started on that device, in the words of a script or of a shell. It is no command to
+// run: a device that was up before this call may be somebody else's work.
 func (b *twoBuilds) again(c *service.Request) string {
-	if b.dev && !c.RunOwnerOnly && b.later("") == nil {
-		return "; to start that one: frostline " + deviceWords(b.device) + "relaunch --app " + lifecycle.ShellQuote(b.name)
+	if b.dev && !c.RunOwnerOnly && b.later(startsUp) == nil {
+		return "; to start that one, if this device is yours: relaunch --app " + nextstep.ShellQuote(b.name)
 	}
 	return b.afterDown(c)
 }
 
 func (b *twoBuilds) afterDown(c *service.Request) string {
-	down := "frostline " + deviceWords(b.device) + "down"
-	if c.RunOwnerOnly { // a script or an agent
-		down = "d.down()"
+	on := "" // the iOS it needs, when that is another one
+	refusal := b.later(func(_ string, flag ...string) nextstep.Step {
+		on = strings.Join(append([]string{" with"}, flag...), " ")
+		return nextstep.Step{}
+	})
+	if refusal != nil && on == "" { // no iOS of this machine runs it
+		return "; to start that one: " + refusal.Step.Said("").Hint
 	}
-	start := down + ", then this up again"
-	if refusal := b.later(start); refusal != nil { // on the iOS it needs
-		start = refusal.Next
+	if c.RunOwnerOnly { // a script or an agent: the device is its own
+		return "; to start that one: d.down(), then this up again" + on
 	}
-	return "; to start that one: " + start
+	return "; to start that one, take the device down if you started it, then give this up again" + on
 }
 
 // sayBuild is what an up that started nothing, as its device is up already, says of the build on it: which one that is and which one is

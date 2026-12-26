@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
@@ -84,7 +85,7 @@ func (r *labelRun) underBar(node *observe.Node, y, band float64) (float64, strin
 	}
 	top, bottom := f[1], f[1]+f[3]
 	if bottom-band < pointsBelow && (node.Hit == nil || !*node.Hit) {
-		failed := notTyped("occluded", service.ClassFailed, "frostline swipe X1 Y1 X2 Y2   (from below the status bar, drag the content down until it clears the bar), then repeat",
+		failed := notTyped("occluded", service.ClassFailed, r.dragDown(band),
 			"%s lies under the status bar, where a tap goes to the system", observe.PyRepr(r.label))
 		failed.extra = []member{{"blocked_by", "system-overlay"}, {"frames", [][]float64{f}}}
 		return 0, "", failed
@@ -94,6 +95,15 @@ func (r *labelRun) underBar(node *observe.Node, y, band float64) (float64, strin
 		return (depth + bottom) / 2, fmt.Sprintf("y %s is under the status bar (band %s pt): tapped below it", pyG(y), pyG(band)), nil
 	}
 	return (y + bottom) / 2, "", nil // UIKit already confirmed the receiver: the bottom half of the node
+}
+
+// dragDown is the swipe that moves what is under the status bar's band out of it: down the middle of the screen, by the band and a row more.
+func (r *labelRun) dragDown(band float64) nextstep.Step {
+	const more = 60
+	width, height := r.o.device.Call.Geometry.Bounds(model.SpaceInterface)
+	point := func(v float64) string { return strconv.FormatFloat(math.Round(v), 'f', -1, 64) }
+	x, y := point(float64(width)/2), float64(height)/2
+	return nextstep.Frostline("swipe", x, point(y), x, point(y+band+more)).Hint("it drags the content down, clear of the status bar; then repeat the call")
 }
 
 func pyG(v float64) string { return strconv.FormatFloat(v, 'g', 6, 64) }

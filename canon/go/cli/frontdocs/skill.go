@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"frostline/domain/observe"
+	"frostline/domain/nextstep"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -19,11 +19,25 @@ const SkillUsage = "frostline mcp skill --install [--dir DIR]   |   frostline mc
 
 // Refusal is a command the front refuses: what the caller reads, and what to run instead.
 type Refusal struct {
-	Kind          render.ClientErrorKind
-	Message, Next string
+	Kind    render.ClientErrorKind
+	Message string
+	Next    nextstep.Step
 }
 
 func (r *Refusal) Error() string { return r.Message }
+
+func skillHelp() nextstep.Step { return nextstep.Help("mcp skill") }
+
+// skillStep is a call of `mcp skill`, whose words only skillArguments reads (the catalog's parser knows none of them).
+func skillStep(options ...string) nextstep.Step {
+	return nextstep.Frostline(append([]string{"mcp", "skill"}, options...)...)
+}
+
+// getSkill is how to get the skill: into the folder where the agent reads it, or as text.
+func getSkill() nextstep.Step {
+	return skillStep("--install").Or(skillStep("--print")).
+		Hint("--install writes it into ~/.claude/skills on this machine, --print shows it")
+}
 
 // Machine is where `frostline mcp skill` runs: the caller's own, which reaches a box through the context it names, if any.
 type Machine struct {
@@ -44,26 +58,26 @@ func (m *Machine) Skill(args []string) error {
 	case err != nil:
 		return err
 	case show && (install || dir != "" || refresh):
-		return &Refusal{Kind: render.ClientUsage, Message: "--print goes alone", Next: SkillUsage}
+		return &Refusal{Kind: render.ClientUsage, Message: "--print goes alone", Next: skillHelp()}
 	case refresh && (install || dir != ""):
-		return &Refusal{Kind: render.ClientUsage, Message: "--refresh goes alone", Next: SkillUsage}
+		return &Refusal{Kind: render.ClientUsage, Message: "--refresh goes alone", Next: skillHelp()}
 	case show:
 		return m.say(schema.AgentSkillText())
 	case refresh && m.euid() == 0:
 		return &Refusal{Kind: render.ClientUsage, Message: "run frostline mcp skill --refresh as yourself, not with sudo: it refreshes your own agents' copies. Nothing was written",
-			Next: "frostline mcp skill --refresh"}
+			Next: skillStep("--refresh").Hint("as yourself, not with sudo")}
 	case refresh:
 		updated, kept := m.Refresh()
 		return m.reportRefresh(SkillReport{Copies: updated, Kept: kept})
 	case dir != "" && !install:
-		return &Refusal{Kind: render.ClientUsage, Message: "--dir goes with --install", Next: "frostline mcp skill --install --dir " + observe.ShellQuote(dir)}
+		return &Refusal{Kind: render.ClientUsage, Message: "--dir goes with --install", Next: skillStep("--install", "--dir", dir)}
 	case !install:
 		return m.report("")
 	}
 	path, err := installSkill([]byte(schema.AgentSkillText()), dir, m.Home)
 	if err != nil {
 		return &Refusal{Kind: render.ClientPublication, Message: "could not install the skill on this machine: " + err.Error(),
-			Next: "frostline mcp skill --install --dir A_WRITABLE_DIR"}
+			Next: skillStep("--print").Hint("--install with --dir and a folder you can write puts it there; --print shows the text, to save it yourself")}
 	}
 	return m.report(path)
 }
@@ -73,7 +87,7 @@ func skillArguments(args []string) (install, show, refresh bool, dir string, err
 		flag, value, inline := strings.Cut(args[i], "=")
 		switch {
 		case args[i] == "-h" || args[i] == "--help":
-			return false, false, false, "", &Refusal{Kind: render.ClientUsage, Message: "usage: " + SkillUsage, Next: "frostline mcp skill --install"}
+			return false, false, false, "", &Refusal{Kind: render.ClientUsage, Message: "usage: " + SkillUsage, Next: getSkill()}
 		case args[i] == "--install":
 			install = true
 		case args[i] == "--print":
@@ -86,12 +100,12 @@ func skillArguments(args []string) (install, show, refresh bool, dir string, err
 				value = args[i]
 			}
 			if value == "" {
-				return false, false, false, "", &Refusal{Kind: render.ClientUsage, Message: "--dir needs a folder", Next: SkillUsage}
+				return false, false, false, "", &Refusal{Kind: render.ClientUsage, Message: "--dir needs a folder", Next: skillHelp()}
 			}
 			dir = value
 		default:
 			return false, false, false, "", &Refusal{Kind: render.ClientUsage,
-				Message: "mcp skill takes --install [--dir DIR], --refresh or --print, not " + args[i], Next: SkillUsage}
+				Message: "mcp skill takes --install [--dir DIR], --refresh or --print, not " + args[i], Next: skillHelp()}
 		}
 	}
 	return install, show, refresh, dir, nil
@@ -136,17 +150,17 @@ func installSkill(text []byte, dir, home string) (string, error) {
 
 // report names where the skill was installed on this machine or, for bare `skill`, how to get it.
 func (m *Machine) report(installed string) error {
-	next := ""
+	var next nextstep.Said
 	if installed == "" {
-		next = "frostline mcp skill --install   (into ~/.claude/skills/frostline on this machine) or frostline mcp skill --print"
+		next = getSkill().Said("")
 	}
 	if m.JSON {
 		err := json.NewEncoder(m.Out).Encode(struct {
 			Command   string `json:"cmd"`
 			Context   string `json:"context,omitempty"`
 			Installed string `json:"installed,omitempty"`
-			Next      string `json:"next,omitempty"`
-			OK        bool   `json:"ok"`
+			nextstep.Said
+			OK bool `json:"ok"`
 		}{"mcp skill", m.Context, installed, next, true})
 		if err != nil {
 			return fmt.Errorf("print the result: %w", err)
@@ -156,10 +170,11 @@ func (m *Machine) report(installed string) error {
 	if installed != "" {
 		return m.say("Installed " + installed + " on this machine\n")
 	}
+	lines := strings.Join(next.Lines(), "\n") + "\n"
 	if m.Context == "" {
-		return m.say("This front carries the agent skill.\n  Next:  " + next + "\n")
+		return m.say("This front carries the agent skill.\n" + lines)
 	}
-	return m.say("This front carries the agent skill for the box in context " + m.Context + ".\n  Next:  " + next + "\n")
+	return m.say("This front carries the agent skill for the box in context " + m.Context + ".\n" + lines)
 }
 
 func (m *Machine) say(text string) error {

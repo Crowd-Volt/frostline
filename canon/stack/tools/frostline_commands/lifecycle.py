@@ -18,6 +18,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Never, TextIO, cast
 
+import frostline_errors as ERR
 import frostline_runs as FRU
 
 from . import app_only, up_effects
@@ -87,7 +88,7 @@ def _launch_args(
             raise host.Fail(
                 "usage",
                 "the app is not one of the registry's",
-                next="frostline app list",
+                next=host.ERR.Step("app", "list"),
             )
         ua.app = ua._member_app_snapshot = a.app_path
         if verb == "up":
@@ -163,7 +164,7 @@ def device_setting(method: str, spec: dict[str, Any], host: Host) -> Result:
 
 def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     """`_runtime up|relaunch|state|device`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
-    refusal = host.Fail("usage", "unknown command _runtime", next="frostline help")
+    refusal = host.Fail("usage", "unknown command _runtime", next=host.ERR.Step("help"))
     if not (host.CORE_STEP or host.GATED):  # before anything is read
         raise refusal
     try:
@@ -381,16 +382,13 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
             "unsupported", "an overlay requires a fresh local up for every launch"
         )
     if s.get("state") not in ("ready", "relaunching") or not s.get("app_run"):
-        raise host.Fail(
-            "no-session",
-            "session is {}, not ready".format(s.get("state")),
-            state=s.get("state"),
-        )
+        said, why = host.ERR.no_session(s, True)
+        raise host.Fail("no-session", said, **why)
     if "norelaunch" in (s.get("variant") or "").split("+"):
         raise host.Fail(
             "unsupported",
             "this session runs variant norelaunch (no P70 generations)",
-            next="frostline down; frostline up APP",
+            next=host.ERR.start_again(),
         )
     if (
         s.get("bound_end")
@@ -400,7 +398,7 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
             "session",
             "the launch ends in %.0f s, too soon to relaunch"
             % (s["bound_end"] - host.time.time()),
-            next="frostline down; frostline up APP --minutes 30",
+            next=host.ERR.start_again("with --minutes for a longer session"),
         )
     host.expire_rows(s)
     app_run, fr = Path(s["app_run"]), host.frames(s)
@@ -412,7 +410,7 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail(
             "busy",
             "Another relaunch of this app is in progress. Wait for it to finish (a few seconds), then try again.",
-            next="frostline wait --still",
+            next=host.ERR.Step("wait", "--still"),
         ) from None  # L4-0247
     run = _RelaunchRun(s=s, fr=fr)
     try:
@@ -604,7 +602,7 @@ def _past(host: Host, end: float | None) -> bool:
 
 
 BUDGET_MSG = "the relaunch did not finish within the caller's time limit"
-ABANDONED_NEXT = "frostline relaunch   (or frostline down)"
+ABANDONED_NEXT = ERR.Step("relaunch", hint="or take the device down if you started it")
 EXIT_RECEIPT_S = (
     1.0  # the launcher writes how the app ended right after its process is gone
 )
@@ -638,7 +636,7 @@ def _record_relaunch(host: Host, cur: dict, fields: tuple[str, ...], t0: float) 
     if not host.write_session(
         cur, fields=fields, expect={"state": "relaunching", "relaunch_t0": t0}
     ):
-        raise host.Fail("session", SESSION_CHANGED_MSG, next="frostline status")
+        raise host.Fail("session", SESSION_CHANGED_MSG, next=host.ERR.Step("status"))
 
 
 def _restarted(host: Host, fr: Path, gen: int, within: float) -> bool:
@@ -1224,8 +1222,12 @@ def _cmd_test(
                 "usage",
                 "frostline test needs your Xcode's XCTest files on this machine (Xcode 26.6 or later, e.g. 27.2)",
                 why="They come from your Mac (Apple files are never in the kit).",
-                next="sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /path/to/Xcode.app   (copied from a Mac; its "
-                "iPhoneSimulator.platform or that platform's Developer folder also work)",
+                next=host.ERR.Step(
+                    "setup",
+                    "--help",
+                    hint="copy Xcode.app from a Mac (its iPhoneSimulator.platform or that platform's Developer folder also work) and give its path to "
+                    "the installer's option --xctest-platform, as root",
+                ),
             )
     # the core staged the products and names the .xctestrun inside them
     xr = Path(str(a.xctestrun)).absolute()
@@ -1278,8 +1280,10 @@ def _cmd_test(
             "usage",
             str(e),
             why="frostline runs as its service user; a --same-path directory must be readable by it.",
-            next="chmod o+x every parent and chmod -R a+rX the folder, or copy it under /var/tmp and pass "
-            "--same-path COPY=ORIGINAL_PATH",
+            next=host.ERR.Step(
+                hint="let everybody read that folder and pass through every folder above it, or copy it under /var/tmp and give --same-path the copy and "
+                "the original path with = between them"
+            ),
         ) from e
     try:
         host._app_for_test(a, d, receipt)
@@ -1519,8 +1523,13 @@ def _cmd_test(
                 failed_step="test launch",
                 failure_text=blocked[:900],
                 evidence=str(out / "test.log"),
-                next="frostline logs --run {} --launcher   (correct the launch error, then rerun the test{})".format(
-                    iname, " with --replace" if a.name else ""
+                next=host.ERR.Step(
+                    "logs",
+                    "--run",
+                    iname,
+                    "--launcher",
+                    hint="correct the launch error, then run the test again"
+                    + (" with --replace" if a.name else ""),
                 ),
             )
         st = ft.started(app_run) if app_run else []

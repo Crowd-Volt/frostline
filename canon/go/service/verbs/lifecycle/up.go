@@ -15,6 +15,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/appdata"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
 	"frostline/internal/sampler"
@@ -53,7 +54,7 @@ type Up struct {
 
 // stoppedBeforeLaunch is the refusal of an up that a down cancelled before it asked the runtime for anything.
 func stoppedBeforeLaunch() *service.Failure {
-	return cliFail("launch-failed", "down stopped the launch before it started", map[string]any{"next": "frostline up NAME"})
+	return cliFail("launch-failed", "down stopped the launch before it started", map[string]any{"next": nextstep.Words("run the same up again")})
 }
 
 // Native is `up`, ready to register: a launch is a state change that the device check decides late (a device nobody has
@@ -84,29 +85,6 @@ func (h *Relaunch) Native() service.Native {
 	return service.Native{Name: "relaunch", Handle: h.Handle, Repeat: service.Converges, Concurrent: true}
 }
 
-// launchNext is frostline_core.NEXT_BY_KIND for the classes a launch answers with: the next step of an error that names none.
-var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"no-session":     "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
-	"busy":           "frostline down   (or use another device: --device d2)",
-	"timeout":        "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
-	"not-found":      "frostline look   (the visible labels), or wait LABEL --timeout 10",
-	"launch-failed":  "frostline autopsy",
-	"verify":         "frostline doctor",
-	"error":          "frostline autopsy",
-	"internal":       "frostline report --out /tmp   (a bundle to attach)",
-	"unsupported":    "frostline update   (a newer kit may have it; a person decides this)",
-	"disk":           "free disk space (frostline doctor lists what Frostline keeps), then retry",
-	"session":        "frostline status   (the session changed), then start the recording again",
-	"cleanup-failed": "ask the administrator to check cleanup helper permissions and retry down",
-	// the classes a take answers with beyond a launch's (frostline_core.NEXT_BY_KIND)
-	"capture-start":  "frostline record --status DIR",
-	"session-ended":  "frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)",
-	"no-first-frame": "frostline status, then frostline look --out PATH to check the device display",
-	"still":          "frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)",
-	"ownership":      "record into a new output directory (the existing take is kept as it is)",
-	"publication":    "keep the recording named in the message and ask the administrator to check the outputs directory",
-}
-
 // refuseLaunch is frostline_core's Fail for a launch's verbs (up, relaunch, test, record, wait, stats and the steps' own refusals): the JSON
 // object on stdout (the human lines on stderr), the exit of its class.
 func (r *Reads) refuseLaunch(c *service.Request, cmd string, started time.Time, f *service.Failure) service.Reply {
@@ -118,18 +96,18 @@ func (r *Reads) refuseLaunch(c *service.Request, cmd string, started time.Time, 
 // the pipeline's settle answers a started launch "it may have taken effect", and this one plainly.
 func (r *Reads) refuseUnstarted(c *service.Request, cmd string, started time.Time, f *service.Failure) service.Reply {
 	f.Cmd = cmd
-	if next := f.Text("next"); next != "" {
-		f.Next = next
-	}
-	if f.Next == "" {
-		f.Next = launchNext[f.Public()]
-		if f.Class == service.ClassUsage {
-			f.Next = "frostline " + cmd + " --help"
-		}
-	}
+	f.Default(nextOfKind(f, cmd))
 	f.SetMS(float64(r.now().Sub(started).Microseconds()) / 1000)
-	f.Human = func(m status.Marks) []string { return launchFailureLines(m, f, f.Next) }
+	f.Human = func(m status.Marks) []string { return launchFailureLines(m, f) }
 	return f.Reply(c, r.marks(c))
+}
+
+// nextOfKind is the next step of a launch's error that names none.
+func nextOfKind(f *service.Failure, cmd string) nextstep.Step {
+	if f.Class == service.ClassPermission { // the table's words are about a file that a call writes
+		return nextstep.Step{}
+	}
+	return nextstep.OfKind(f.Public(), cmd)
 }
 
 // marks are the marks the caller's locale prints with.
@@ -160,21 +138,22 @@ func rawText(fields map[string]json.RawMessage, key string) string {
 
 // launchFailureLines is frostline_human.failure for `up` and `relaunch`: the sentence, why (the error's own, else its
 // class's), the next step, the other ways out and the log.
-func launchFailureLines(m status.Marks, f *service.Failure, next string) []string {
+func launchFailureLines(m status.Marks, f *service.Failure) []string {
 	why := rawText(f.Fields, "why")
 	if why == "" {
 		why = launchWhy[f.Public()]
 	}
-	lines := service.FailureLines(m, f.Message, why, next)
+	said := f.Said()
 	var options []string
 	if raw, ok := f.Fields["next_options"]; ok {
 		_ = json.Unmarshal(raw, &options)
 	}
 	for _, alt := range options {
-		if alt != next {
-			lines = append(lines, "  Or:    "+alt)
+		if alt != said.Next && !slices.Contains(said.Or, alt) {
+			said.Or = append(said.Or, alt)
 		}
 	}
+	lines := service.FailureLines(m, f.Message, why, said)
 	if log := rawText(f.Fields, "log"); log != "" {
 		lines = append(lines, "  Log:   "+log)
 	}
@@ -320,7 +299,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
 	if args.Private != nil && args.State != nil {
-		return h.refuseUnstarted(c, "up", started, stateUsage("--private starts a device from its own data: --state starts from a flow's copies, which are open", "")), nil
+		return h.refuseUnstarted(c, "up", started, stateUsage("--private starts a device from its own data: --state starts from a flow's copies, which are open", nextstep.Step{})), nil
 	}
 	if args.Private != nil && isSet(args.ExecHost) {
 		return h.refuseUnstarted(c, "up", started, cliFail("usage", "a private device is no tool device: "+service.ExecHostIsOpen, nil)), nil
@@ -329,14 +308,14 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return h.handleState(ctx, c, args, started)
 	}
 	if args.Paused != nil && *args.Paused {
-		return h.refuseUnstarted(c, "up", started, stateUsage("--paused leaves a device paused at a state: it goes with --state RUN:STATE", "")), nil
+		return h.refuseUnstarted(c, "up", started, stateUsage("--paused leaves a device paused at a state: it goes with --state RUN:STATE", nextstep.Step{})), nil
 	}
 	if strings.HasPrefix(deref(args.Name), addWarmUp) { // SEC-3436 FU-3: the warm-up's name is what marks it (see addWarmUp)
 		return h.refuseUnstarted(c, "up", started, cliFail("usage", "a name starting "+addWarmUp+
 			" is kept for app add's own first launch: pass another --name", nil)), nil
 	}
 	if args.Requires != nil { // before anything starts: a launch that lacks what its test needs never boots
-		if f := h.requiresRefusal(args); f != nil {
+		if f := h.requiresRefusal(args, c.Device); f != nil {
 			return h.refuseUnstarted(c, "up", started, f), nil
 		}
 	}
@@ -371,7 +350,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return h.refuseLaunch(c, "up", started, f)
 	}
 	queued := args.Queue != nil && *args.Queue > 0 // `--queue 0` waits in no line, as the launch reads it
-	if f := h.slotRoom(ctx, tgt, queued); f != nil {
+	if f := h.slotRoom(ctx, tgt, queued, upInLine(c, args)); f != nil {
 		return refuse(f), nil
 	}
 	secrets, err := launchSecrets(c.LaunchSecrets)
@@ -385,9 +364,8 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	gave := ownInto(ctx, &spec) // the bundle id of the app this up was given, "" for a name
 	var filed *ports.AppAdded   // the build the caller's folder was filed as
 	uploaded := ""
-	start := "frostline " + deviceWords(tgt.Device) + "up " // this up again, on its own device: for the iOS that the app needs
 	if c.InputFile != nil {
-		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target), start)
+		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target), startsUp)
 		if failed != nil {
 			return refuse(failed), nil
 		}
@@ -396,7 +374,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		defer letGo(filed)
 	}
 	if spec.AppCopy == "" { // the build a device ran starts from its copy, whatever has its name now
-		if f := h.Add.runsThere(deref(args.Target), deref(spec.Runtime), start); f != nil {
+		if f := h.Add.runsThere(deref(args.Target), deref(spec.Runtime), startsUp); f != nil {
 			return refuse(f), nil
 		}
 	}
@@ -444,7 +422,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
-		f := launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), deviceWords(tgt.Device)+"up ")
+		f := launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), "up")
 		if f.Class == service.ClassBusy {
 			both, older := h.sayBuild(ctx, c, tgt.Device, asked)
 			if both != nil {
@@ -555,9 +533,8 @@ func buildReplaced(err error) bool {
 func launchFailure(err error, folder, verb string) *service.Failure {
 	f := failureOf(err)
 	if buildReplaced(err) {
-		own := lifecycle.ShellQuote(strings.TrimSuffix(filepath.Base(folder), ".app") + "-2")
-		f.Set("next", mustRaw("the same command again; or give this build a name of its own: frostline app add "+
-			lifecycle.ShellQuote(folder)+" --name "+own+", then frostline "+verb+own))
+		f.Step = nextstep.Frostline("app", "add", folder, "--name", strings.TrimSuffix(filepath.Base(folder), ".app")+"-2").
+			Hint("it gives this build a name of its own, for " + verb + " to take; or run the same " + verb + " again")
 	}
 	return f
 }
@@ -581,8 +558,12 @@ func wrongApp(answer map[string]any, gave string) *service.Failure {
 	if runs == "" || runs == gave {
 		return nil
 	}
+	next := nextstep.Frostline("down").Hint("then run the same up again")
+	if answer["already"] == true { // this up did not start it: somebody may be at work on it
+		next = nextstep.Frostline("status").Hint("the device was up before this call: give the up a device of another name, or end this one first if you started it")
+	}
 	return cliFail("launch-failed", "the device runs "+runs+", but the app this up was given is "+gave,
-		map[string]any{"session": str(answer, "session"), "next": "frostline " + deviceWords(str(answer, "device")) + "down, then the same up again"})
+		map[string]any{"session": str(answer, "session"), "next": next}).For(wire.DeviceID(str(answer, "device")))
 }
 
 // leaveLine ends an `up --queue` launch whose caller went away before the launch was granted its slot, while it staged or waited in
@@ -831,10 +812,8 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	if own, ok := ctx.Value(ownBuildKey{}).(ownBuild); ok { // an `up --state`: the build that is filed now
 		spec.AppPath, spec.AppBuild = own.Path, own.Filed
 	}
-	on := "frostline " + deviceWords(tgt.Device)
-	start := on + "down, then " + on + "up " // the device has to start again on the iOS that the app needs
-	if c.InputFile == nil {                  // a folder is measured as it is filed
-		if f := h.Add.runsThere(deref(args.App), deref(h.runningOn(ctx, tgt.Device)), start); f != nil {
+	if c.InputFile == nil { // a folder is measured as it is filed
+		if f := h.Add.runsThere(deref(args.App), deref(h.runningOn(ctx, tgt.Device)), startsAgain); f != nil {
 			return h.refuseUnstarted(c, "relaunch", started, f), nil // before the app that runs is touched
 		}
 	}
@@ -847,7 +826,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	cleared := "" // the old records that went to make room for the folder
 	if c.InputFile != nil {
 		upload := ports.BootSpec{App: args.App, Runtime: h.runningOn(ctx, tgt.Device)}
-		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "", start)
+		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "", startsAgain)
 		if failed != nil {
 			return h.refuseLaunch(c, "relaunch", started, failed), nil
 		}
@@ -863,7 +842,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	unlock, err := h.restarts.lock(ctx, cmp.Or(tgt.Device, soloKey), "the relaunch of "+cmp.Or(tgt.Device, "the solo device"), holderOf(c))
 	if err != nil { // another relaunch of this device is still running
 		f := service.Fail(service.ClassTimeout, err.Error()+"; nothing was stopped or started")
-		f.Next = "frostline status   (is the other relaunch done?), then repeat"
+		f.Step = nextstep.Frostline("status").Hint("is the other relaunch done? Then give this one again")
 		return h.refuseUnstarted(c, "relaunch", started, f), nil
 	}
 	defer unlock() // a relaunch that waited here reads the launch the other one made
@@ -873,7 +852,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	}
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
 	if err != nil {
-		return h.refuseLaunch(c, "relaunch", started, launchFailure(err, deref(args.App), deviceWords(tgt.Device)+"relaunch --app ")), nil
+		return h.refuseLaunch(c, "relaunch", started, launchFailure(err, deref(args.App), "relaunch")), nil
 	}
 	if h.Add != nil {
 		h.stampLaunch(ctx, h.Add.Store, cmp.Or(tgt.Device, soloKey), "", spec.AppPath)
@@ -901,7 +880,7 @@ func relaunchLines(m status.Marks, o map[string]any) []string {
 		lines = append(lines, "  "+why)
 	}
 	if ended := str(o, "app_ended"); ended != "" { // it ended at its start and runs now
-		lines = append(lines, "  "+ended, "  frostline logs --native   (what the first one said)")
+		lines = append(append(lines, "  "+ended), nextstep.Frostline("logs", "--native").Hint("what the first one said").Said(str(o, "device")).Lines()...)
 	}
 	if line := webglLine(o); line != "" {
 		lines = append(lines, line)
@@ -916,15 +895,14 @@ var errUploadName = errors.New("the directory source must be an absolute .app pa
 // upload of the same name, never an app someone added. The device check goes first (the step's own, as the caller), then the
 // folder is staged, checked and filed, and the LaunchServices prep of the app is queued. It answers the filed build,
 // which the launch is given beside the path: another may be filed under the same name (every Flutter app is a Runner.app) before
-// the launch has copied this one. start is the command that starts the app on the device of the call, without the app: a refusal
-// for a later iOS advises it.
+// the launch has copied this one. start is what a refusal for a later iOS advises.
 func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.RunAs, runtime ports.Booter, spec *ports.BootSpec,
-	app, named, start string) (filed *ports.AppAdded, failed *service.Failure) {
+	app, named string, start ports.Starting) (filed *ports.AppAdded, failed *service.Failure) {
 	if err := runtime.Admit(ctx, tgt, spec); err != nil {
 		return nil, failureOf(err)
 	}
 	stage := func(why string) *service.Failure {
-		return cliFail("stage", why, map[string]any{"next": "retry through the frostline command"})
+		return cliFail("stage", why, map[string]any{"next": throughCommand()})
 	}
 	selected := app
 	if selected == "" {
@@ -936,12 +914,12 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	stem := strings.TrimSuffix(filepath.Base(selected), ".app")
 	if problem := lifecycle.AppNameError(stem); problem != "" {
-		return nil, cliFail("usage", "could not install the selected app: "+problem, map[string]any{"next": addNext})
+		return nil, cliFail("usage", "could not install the selected app: "+problem, map[string]any{"next": nextstep.Help("app add")})
 	}
 	rel := lifecycle.NamespacedApp(stem, "", false)
 	noRoom := func(err error) *service.Failure {
 		refused := stageRoomRefusal(err)
-		said := map[string]any{"next": refused.Next}
+		said := map[string]any{"next": refused.Step}
 		if refused.Why != "" {
 			said["why"] = refused.Why
 		}
@@ -967,7 +945,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		}
 	}()
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
-		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime), start+lifecycle.ShellQuote(rel)); refusal != nil { // for a later iOS than this launch's
+		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime), start); refusal != nil { // for a later iOS than this launch's
 			letGo(same)
 			return nil, uploadFailure(refusal)
 		}
@@ -976,7 +954,8 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime), Source: selected, Start: start})
 	if errors.Is(err, ports.ErrAddedApp) {
 		return nil, cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
-			map[string]any{"next": "frostline app add " + lifecycle.ShellQuote(selected) + "   (replace it with this build), then the same up again; or rename the .app bundle"})
+			map[string]any{"next": nextstep.Frostline("app", "add", selected).
+				Hint("it puts this build in the added one's place: then give the same call again. To keep both, rename the .app bundle")})
 	}
 	if err != nil {
 		return nil, uploadFailure(err)
@@ -989,10 +968,10 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 }
 
 // runsThere refuses the registry app the call names exactly when the chosen runtime (a setup key, "" the default one), or the one its
-// device runs, cannot load it: an `up --runtime` of a later iOS filed it. start is the command that starts it, without its name. A name
+// device runs, cannot load it: an `up --runtime` of a later iOS filed it. start is what the refusal advises. A name
 // `up` resolves loosely is left to the launch, and one of iOS's own apps (settings, safari) starts from the chosen runtime, whatever is
 // filed under it.
-func (h *Add) runsThere(target, runtime, start string) *service.Failure {
+func (h *Add) runsThere(target, runtime string, start ports.Starting) *service.Failure {
 	name := strings.TrimSuffix(target, ".app")
 	if _, its := lifecycle.SystemBundle(target); its {
 		return nil
@@ -1003,11 +982,25 @@ func (h *Add) runsThere(target, runtime, start string) *service.Failure {
 	if _, found := h.Store.Existing(name); !found {
 		return nil
 	}
-	refusal := h.Store.CheckRuns(name, runtime, start+lifecycle.ShellQuote(name))
+	refusal := h.Store.CheckRuns(name, runtime, start)
 	if refusal == nil {
 		return nil
 	}
-	return cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+	return cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Step})
+}
+
+// startsUp is how an up or an add starts its app on the iOS it needs: an up of it, on the device of the call.
+func startsUp(app string, flag ...string) nextstep.Step {
+	return nextstep.Frostline(append([]string{"up", app}, flag...)...)
+}
+
+// startsAgain is startsUp for a relaunch: the device has to start again for another iOS, and nobody here knows who works on it.
+func startsAgain(_ string, flag ...string) nextstep.Step {
+	how := "without --runtime"
+	if len(flag) != 0 {
+		how = "with " + strings.Join(flag, " ")
+	}
+	return nextstep.StartAgain(how)
 }
 
 // runningOn is the setup key of the runtime the device's session runs, nil for the default one or no session: a relaunch brings its
@@ -1042,13 +1035,13 @@ func uploadFailure(err error) *service.Failure {
 	var refusal *ports.AppError
 	if errors.As(err, &refusal) {
 		fields := map[string]any{}
-		if refusal.Next != "" {
-			fields["next"] = refusal.Next
+		if !refusal.Step.IsZero() {
+			fields["next"] = refusal.Step
 		}
 		if refusal.Why != "" {
 			fields["why"] = refusal.Why
 		}
 		return cliFail(refusal.Class, "could not install the selected app: "+refusal.What, fields)
 	}
-	return cliFail("stage", "could not install the selected app", map[string]any{"next": addNext})
+	return cliFail("stage", "could not install the selected app", map[string]any{"next": nextstep.Help("app add")})
 }

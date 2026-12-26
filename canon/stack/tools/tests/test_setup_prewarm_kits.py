@@ -118,12 +118,13 @@ class PrewarmKits(unittest.TestCase):
         for quiet in (None, {'state': 'building'}, {'state': 'queued'}, {'state': 'admitted'}, {'skipped': 'shared cache off'}):
             self.assertEqual(FS.cache_lines(quiet), [])
         for asked, why, change in (
-                ({'state': 'unavailable', 'note': 'no room', 'next': bgbuild.make_room(10)}, 'no room',
-                 ['  To change it (lists the oldest run records that can go, and how to delete them):', '    frostline gc --free-to 16', '    frostline wait --for cache-ready']),
-                ({'state': 'unavailable', 'note': 'two', 'next': bgbuild.ONE_FILE_SYSTEM}, 'two',
-                 ['  To change it, put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system), then:',
+                ({'state': 'unavailable', 'note': 'no room', **bgbuild.make_room(10).said()}, 'no room',
+                 ['  To change it: it lists the oldest run records that can go, and how to delete them; then wait until the cache is ready',
+                  '    frostline gc --free-to 16', '    frostline wait --for cache-ready']),
+                ({'state': 'unavailable', 'note': 'two', **bgbuild.ONE_FILE_SYSTEM.said()}, 'two',
+                 ['  To change it: first put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system)',
                   '    frostline wait --for cache-ready']),
-                ({'state': 'unavailable', 'note': 'x', 'next': 'ask the owner'}, 'x', ['  To change it, ask the owner']),
+                ({'state': 'unavailable', 'note': 'x', 'hint': 'ask the owner'}, 'x', ['  To change it: ask the owner']),
                 ({'state': 'unknown', 'note': 'no answer in 60 s'}, 'no answer in 60 s', ['  To change it:', '    frostline wait --for cache-ready']),
                 ({'error': 'the core is gone'}, 'the core is gone', ['  To change it:', '    frostline wait --for cache-ready'])):
             means, because, *rest = FS.cache_lines(asked)

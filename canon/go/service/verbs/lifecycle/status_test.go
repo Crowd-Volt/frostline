@@ -368,7 +368,7 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	var out statusOut
 	c.Stdout = &out
 	if o, _ := h.Handle(t.Context(), through(&h.Reads, true, c)); o.Err != nil ||
-		out.String() != "No app is running.  Start one: frostline up NAME   (frostline app list lists them)\n" {
+		out.String() != "No app is running.\n  Next  frostline app list\n  Hint  up starts one of these names\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
 	out.Reset()

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/private"
 	"frostline/schema"
@@ -66,7 +67,7 @@ const custodyRule = "custody"
 // the tenancy model's job.
 //
 // Before that, and for every caller: a private device (frostline up --private) is reached with its key alone (privateRefusal).
-func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Denial {
+func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *Denied {
 	if d := privateRefusal(c, w, verb); d != nil {
 		return d
 	}
@@ -85,7 +86,7 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 	if len(verb.Reaches) > 0 {
 		var args map[string]json.RawMessage
 		if err := json.Unmarshal(w.Args, &args); err != nil {
-			return &authz.Denial{Rule: custodyRule, Message: "an agent's call could not be read for its device check", Next: "frostline help " + string(w.Verb)}
+			return deniedByCustody("an agent's call could not be read for its device check", nextstep.Help(string(w.Verb)))
 		}
 		for _, reach := range verb.Reaches {
 			flag := string(w.Verb) + " " + reach.Flag
@@ -95,17 +96,15 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 			}
 			var value string
 			if reach.Reach != schema.ReachEvery && json.Unmarshal(raw, &value) != nil { // fail closed: a name is a string (REVIEW-2006b H3)
-				return &authz.Denial{Rule: custodyRule, Message: "an agent's call gives " + flag + " a value that is not a name", Next: "frostline help " + string(w.Verb)}
+				return deniedByCustody("an agent's call gives "+flag+" a value that is not a name", nextstep.Help(string(w.Verb)))
 			}
 			switch reach.Reach {
 			case schema.ReachEvery:
-				return &authz.Denial{Rule: custodyRule,
-					Message: "an agent session's call cannot use " + flag + ": it reaches every device, other agent sessions' too",
-					Next:    "stop your own device with d.down(), or run frostline " + flag + " from a shell"}
+				return deniedByCustody("an agent session's call cannot use "+flag+": it reaches every device, other agent sessions' too",
+					nextstep.Words("stop your own device with d.down(): the others are not yours to stop"))
 			case schema.ReachRun:
-				return &authz.Denial{Rule: custodyRule,
-					Message: "an agent session's call cannot use " + flag + ": it names a run, which may be another agent session's",
-					Next:    "run frostline " + flag + " from a shell"}
+				return deniedByCustody("an agent session's call cannot use "+flag+": it names a run, which may be another agent session's",
+					nextstep.Words("run it by its name from a shell"))
 			case schema.ReachSession:
 				devices = append(devices, session.DeviceOf(session.ID(value)))
 			case schema.ReachDevice: // a fork's new device too (fork NAME)
@@ -133,16 +132,13 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 			if w.Session != "" {
 				mine = "this call is agent session " + w.Session + "'s"
 			}
-			next := "use d for your own device, or d.on(\"NAME\") with a device no other agent session owns"
+			next := nextstep.Words("use d for your own device, or d.on(\"NAME\") with a device no other agent session owns")
 			if s.startedByAnother(device) { // a person frees what a run started, never an a-ID or a device a record names (REVIEW-2180 F2)
-				next += "; one that another session started stays that session's until it ends (with --keep: about 7 days after it left). " +
-					"Only a person can free it sooner: ask the person to run, in a shell, " +
-					"frostline --device " + device + " up APP (its saved data becomes theirs) or frostline --device " + device +
-					" state clear APP"
+				next = next.Hint("one that another session started stays that session's until it ends (with --keep: about 7 days after it left). " +
+					"Only a person can free it sooner: ask the person to start an app on device " + device +
+					" in a shell, which makes its saved data theirs, or to clear that data there with state clear")
 			}
-			return &authz.Denial{Rule: custodyRule,
-				Message: fmt.Sprintf("device %s belongs to another agent session and %s: an agent acts only on its own session's devices", device, mine),
-				Next:    next}
+			return deniedByCustody(fmt.Sprintf("device %s belongs to another agent session and %s: an agent acts only on its own session's devices", device, mine), next)
 		}
 	}
 	return nil
@@ -195,7 +191,7 @@ const privateRule = "private"
 // few that need none). One more call goes without it: a shell's `state clear --all --private`, which ends the word with the data it
 // guards, so a lost key never leaves a name and its room taken for good; a page or an agent's script needs the key for that too. A word
 // that cannot be read refuses, as a wrong key does.
-func privateRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Denial {
+func privateRefusal(c *Caller, w *wire.Call, verb *Verb) *Denied {
 	if c.private == nil || KeyFree(verb.Name) {
 		return nil
 	}
@@ -238,19 +234,23 @@ func privateRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Denial {
 
 // leavesPrivate is why a call may not run on a private device, with its key too: it would leave what the device saved, or the device
 // itself, where no key is asked for (nil for every other call).
-func leavesPrivate(verb string, args map[string]json.RawMessage, device string) *authz.Denial {
-	why, next := "", "frostline --device "+device+" fork   (a copy of the running device, private under the same key)"
+func leavesPrivate(verb string, args map[string]json.RawMessage, device string) *Denied {
+	why, next := "", nextstep.Frostline("--device", device, "fork").Hint("a copy of the running device, private under the same key")
 	switch {
 	case verb == "state save":
 		why = "a snapshot is open to every call of the account"
 	case verb == "up" && args["state"] != nil && string(args["state"]) != "null":
 		why = "--state starts from a flow's copies, which are open to every call of the account"
 	case verb == "up" && string(args["exec_host"]) == "true":
-		why, next = ExecHostIsOpen, "frostline --device auto up APP --exec-host   (another device)"
+		why, next = ExecHostIsOpen, nextstep.Words("start the tools' device under another name")
 	default:
 		return nil
 	}
-	return &authz.Denial{Rule: privateRule, Message: "device " + device + " is private, and " + why, Next: next}
+	return deniedPrivate("device "+device+" is private, and "+why, next)
+}
+
+func deniedPrivate(message string, step nextstep.Step) *Denied {
+	return &Denied{Denial: authz.Denial{Rule: privateRule, Message: message}, Step: step}
 }
 
 // ExecHostIsOpen is why no private device is a tool device.
@@ -266,38 +266,35 @@ var (
 // shutDevice is the refusal of a call that does not reach device, for the reason reach gave; subject is the device as the call named it.
 // Only a device that is private is told how its data can be thrown away: of one whose word could not be read nothing is known, and an
 // ordinary device's data must not go for it.
-func shutDevice(why error, device, subject string) *authz.Denial {
-	erase := "frostline --device " + device + " state clear --all --private"
+func shutDevice(why error, device, subject string) *Denied {
+	erase := "only its saved data can be thrown away, with `state clear --all --private` on device " + device // no command to run: it erases for good
 	switch {
 	case errors.Is(why, errKeyless):
-		return &authz.Denial{Rule: privateRule, Message: subject + " is private: only a call with its key reaches it",
-			Next: withKey + "; without the key only its saved data can be thrown away: " + erase}
+		return deniedPrivate(subject+" is private: only a call with its key reaches it", nextstep.Words(withKey+"; without the key "+erase))
 	case errors.Is(why, private.ErrDamaged):
-		return &authz.Denial{Rule: privateRule, Message: subject + " is private, and the file that says which key opens it is damaged, so none does",
-			Next: "only its saved data can be thrown away: " + erase}
+		return deniedPrivate(subject+" is private, and the file that says which key opens it is damaged, so none does", nextstep.Words(erase))
 	}
 	return unreadPrivate(subject + " is private")
 }
 
 // shutRun is shutDevice for a run.
-func shutRun(why error, subject string) *authz.Denial {
+func shutRun(why error, subject string) *Denied {
 	switch {
 	case errors.Is(why, errKeyless):
-		return &authz.Denial{Rule: privateRule, Message: subject + " is a private device's: only a call with its key reaches it", Next: withKey}
+		return deniedPrivate(subject+" is a private device's: only a call with its key reaches it", nextstep.Words(withKey))
 	case errors.Is(why, errOver), errors.Is(why, private.ErrDamaged):
-		return &authz.Denial{Rule: privateRule, Message: subject + " is a private device's whose word has ended or is damaged: no key opens its records",
-			Next: "frostline run list"}
+		return deniedPrivate(subject+" is a private device's whose word has ended or is damaged: no key opens its records", nextstep.Frostline("run", "list"))
 	}
 	return unreadPrivate(subject + " is a private device's")
 }
 
 // unreadPrivate is the refusal of what may be private: the check fails closed, and says that it does not know (as unreadableDenial).
-func unreadPrivate(what string) *authz.Denial {
-	return &authz.Denial{Rule: privateRule, Message: "whether " + what + " could not be read, so every call on it is refused until it can be",
-		Next: "try the call again; if it repeats, the account cannot read its Frostline state's private folder (its open file limit, or the folder's permissions)"}
+func unreadPrivate(what string) *Denied {
+	return deniedPrivate("whether "+what+" could not be read, so every call on it is refused until it can be",
+		nextstep.Words("try the call again; if it repeats, the account cannot read its Frostline state's private folder (its open file limit, or the folder's permissions)"))
 }
 
-const withKey = private.KeyEnv + "=FILE before the command, FILE being the key's file it was started with"
+const withKey = "put " + private.KeyEnv + "=FILE before the command, FILE being the key's file it was started with"
 
 // ShutRun is privateRefusal's answer from a handler that found the run itself, nil for a run the call reaches; subject is the run as the
 // call named it.
@@ -315,10 +312,8 @@ func (c *Caller) shutDevice(device string) *Failure {
 	return nil
 }
 
-func refusedPrivate(d *authz.Denial) *Failure {
-	f := Fail(ClassPermission, d.Message)
-	f.Next = d.Next
-	return f.WithText("refused_by", privateRule)
+func refusedPrivate(d *Denied) *Failure {
+	return Fail(ClassPermission, d.Message).WithStep(d.Step).WithText("refused_by", privateRule)
 }
 
 // keyring is what a call can do with private devices: the account's book of them, and whether the call's key opens a word. The key
@@ -454,9 +449,8 @@ func (c *Caller) MakesPrivate(device string, now time.Time) (done func(), f *Fai
 	case c.private.key() == "":
 		return nil, Fail(ClassUsage, "--private needs the file of a key, which came with no key: update the frostline this was typed at")
 	case !ownName(device):
-		f := Fail(ClassUsage, "a private device has "+ownNameIs)
-		f.Next = "frostline --device NAME up APP --private FILE"
-		return nil, f
+		return nil, Fail(ClassUsage, "a private device has "+ownNameIs).WithStep(
+			nextstep.Help("up").Hint("name the device before the verb: --device NAME"))
 	}
 	done, err := c.private.book.StartingUnder(device, c.private.key(), now)
 	return c.held(device, done, err)
@@ -484,9 +478,8 @@ func (c *Caller) held(device string, done func(), err error) (func(), *Failure) 
 	case errors.Is(err, private.ErrEnding):
 		return nil, Fail(ClassBusy, "the saved data of device "+device+" is being erased: try again in a moment")
 	case errors.Is(err, private.ErrStarting):
-		f := Fail(ClassBusy, "device "+device+" is starting already, and not as a private device")
-		f.Next = "frostline --device " + device + " down, then the same command again"
-		return nil, f
+		return nil, Fail(ClassBusy, "device "+device+" is starting already, and not as a private device").WithStep(
+			nextstep.Frostline("device", "list").Hint("give this start a name that no device has"))
 	case err != nil:
 		return nil, Fail(ClassDeviceFailed, "device "+device+" could not be made private, so it was not started: "+err.Error())
 	}
@@ -521,9 +514,8 @@ func (c *Caller) EndsPrivate(device string) (done func(), f *Failure) {
 	done, err := c.private.book.Ending(device)
 	switch {
 	case errors.Is(err, private.ErrStarting):
-		f := Fail(ClassBusy, "device "+device+" is starting: end it first")
-		f.Next = "frostline --device " + device + " down"
-		return nil, f
+		return nil, Fail(ClassBusy, "device "+device+" is starting: end it first").WithStep(
+			nextstep.Frostline("--device", device, "status").Hint("take it down once nobody works on it, then give the same command again"))
 	case err != nil:
 		return nil, Fail(ClassBusy, "the saved data of device "+device+" is being erased by another call")
 	}
@@ -593,7 +585,7 @@ const soloStoreKey = "@solo"
 // session's call reaches it only while that session names it (frostline mcp --device solo: role "session" in the book; an agent
 // never starts it, so it never holds it as started). A call of no agent session is the person's own script run from a shell (every
 // MCP and serve path carries a session), which reaches it while no agent session names it, as on a device no session owns.
-func (s *Server) soloRefusal(w *wire.Call) *authz.Denial {
+func (s *Server) soloRefusal(w *wire.Call) *Denied {
 	if w.Session == "" && s.ownerless(ports.SoloDevice) {
 		return nil
 	}
@@ -609,9 +601,8 @@ func (s *Server) soloRefusal(w *wire.Call) *authz.Denial {
 	if w.Session != "" {
 		mine = "this call is agent session " + w.Session + "'s, which does not name it"
 	}
-	return &authz.Denial{Rule: custodyRule,
-		Message: "the device started without --device (solo) is the person's, and " + mine + ": an agent acts only on its own session's devices",
-		Next:    "use d for your own device, or d.on(\"NAME\") with a named device no other agent session owns; to give an agent that device, the person starts its server with frostline mcp --device solo"}
+	return deniedByCustody("the device started without --device (solo) is the person's, and "+mine+": an agent acts only on its own session's devices",
+		nextstep.Words("use d for your own device, or d.on(\"NAME\") with a named device no other agent session owns").Hint(soloToAgent))
 }
 
 // bookName is device's name in the agent session book: the session started without --device is kept under its reserved name,
@@ -649,11 +640,23 @@ func (s *Server) unreadable(device string) bool {
 }
 
 // unreadableDenial is the custody refusal of a device whose owners could not be read: the check fails closed.
-func unreadableDenial(device string) *authz.Denial {
-	return &authz.Denial{Rule: custodyRule,
-		Message: "the agent session records could not be read, so who owns device " + device + " is not known: an agent's call on it is refused until they can be",
-		Next:    "try the call again; if it repeats, the account cannot read its Frostline state's sessions folder (its open file limit, or the folder's permissions)"}
+func unreadableDenial(device string) *Denied {
+	return deniedByCustody("the agent session records could not be read, so who owns device "+device+" is not known: an agent's call on it is refused until they can be",
+		nextstep.Words("try the call again; if it repeats, the account cannot read its Frostline state's sessions folder (its open file limit, or the folder's permissions)"))
 }
+
+// Denied is an authz refusal and its way on.
+type Denied struct {
+	authz.Denial
+	Step nextstep.Step
+}
+
+func deniedByCustody(message string, step nextstep.Step) *Denied {
+	return &Denied{Denial: authz.Denial{Rule: custodyRule, Message: message}, Step: step}
+}
+
+// soloToAgent says who can give an agent the session started without --device.
+const soloToAgent = "to give an agent that device, the person starts its server with mcp --device solo"
 
 // ownerless says whether no agent session owns device.
 func (s *Server) ownerless(device string) bool { return ownerlessIn(s.ownerBook(), device) }

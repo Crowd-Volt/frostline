@@ -48,13 +48,13 @@ class TextTimeoutNext(unittest.TestCase):
         self.assertIn("main thread has not started the read", e.message)
         self.assertEqual(e.extra['read_state'], 'queued')
         self.assertTrue(e.extra['taken'])
-        self.assertIn('frostline relaunch', e.extra['next'])
+        self.assertIn('frostline relaunch', e.extra['or'])
 
     def test_not_taken_says_observer_and_relaunch(self):
         e = self.run_cmd(False)
         self.assertIn('not running', e.message)
         self.assertFalse(e.extra['taken'])
-        self.assertIn('frostline relaunch', e.extra['next'])
+        self.assertEqual(e.extra['next'], 'frostline relaunch')
 
 
     def test_an_app_that_dies_ends_the_wait(self) -> None:

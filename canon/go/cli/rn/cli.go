@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"time"
+
+	"frostline/cli/selfcall"
 )
 
 // CLI is how this package calls the Frostline front for the device it works on: the front's own argv prefix (its path,
@@ -48,7 +50,7 @@ func (c CLI) stream(ctx context.Context, args []string, progress io.Writer, time
 	cmd := exec.CommandContext(ctx, c.Argv[0], append(append([]string{}, c.Argv[1:]...), append(append([]string{}, args...), "--json")...)...) // #nosec G204 -- this front, with fixed verbs
 	cmd.Env = c.Env
 	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, progress
+	cmd.Stdout, cmd.Stderr = &out, selfcall.Stream(progress)
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {

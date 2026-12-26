@@ -6,7 +6,6 @@ import (
 
 	"frostline/api/wire"
 	"frostline/ports"
-	"frostline/service/authz"
 	"frostline/session"
 )
 
@@ -35,7 +34,7 @@ func soloServer(t *testing.T, named bool) (*Server, *session.Store) {
 }
 
 // soloRefused is custody's answer to an agent's (RunOwnerOnly) look of session on device.
-func soloRefused(s *Server, id, device string) *authz.Denial {
+func soloRefused(s *Server, id, device string) *Denied {
 	look := &Verb{Name: "look", Guard: Guard{DeviceGate: "owner"}}
 	return s.custodyRefusal(&Caller{RunOwnerOnly: true, Session: id},
 		&wire.Call{Verb: "look", Device: wire.DeviceID(device), Session: id, RunOwnerOnly: true}, look)

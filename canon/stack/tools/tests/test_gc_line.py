@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import frostline_errors as ERR
 import frostline_gc as GC
 import frostline_human
 from _run_gc import F, run_gc
@@ -135,19 +136,20 @@ class TheLineRemovesTheList(unittest.TestCase):
         ):
             with self.state(kind):
                 o, _ = self.gc(typed)
-                said = "\n".join(frostline_human.r_gc(F.UIO, o, None))
-            commands = [
+                said = "\n".join(frostline_human.r_gc(F.UIO, ERR.settled(o), None))
+            commands = [  # the next step, and the one of the words about the snapshots
                 words.split()
-                for words in re.findall(r"frostline gc((?: [^ (,]+)+)", said)
+                for words in re.findall(
+                    r"(?:Next:  frostline |`)gc((?: [^ `\n]+)+)", said
+                )
                 if "--yes" in words
             ]
             alone = "--snapshots" in typed or (kind == "saves" and not caches)
             self.assertEqual(len(commands), 1 if alone else 2, said)
-            meant = re.findall(r"--yes(?: --snapshots)?   \((.*?)(?:\)|:)", said)
-            for words in meant:  # it takes everything above it, not one of the things
-                self.assertRegex(words, "^removes (exactly this list$|this list and )")
+            # it takes everything above it, not one of the things
+            meant = re.findall("removes (?:exactly this list|this list and )", said)
             self.assertEqual(len(meant), len(commands), said)
-            fate = "can go" if "--snapshots" in typed else "stay, frostline gc "
+            fate = "can go" if "--snapshots" in typed else "stay: they are members"
             self.assertRegex(said, f"old snapshots of saved data: [0-9]+ {fate}")
             for command in commands:
                 self.assertLessEqual(set(typed), set(command), "as it was typed")

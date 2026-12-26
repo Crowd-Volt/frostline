@@ -84,7 +84,7 @@ func TestRnUpInAnotherProjectIsNotTheRunningSession(t *testing.T) {
 	x.env = x.beside(t, "other")
 	result, code := x.up(t)
 	if code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "message"), "shows "+first.Cwd+", not "+x.env.Cwd) ||
-		!strings.Contains(text(result, "next"), "frostline --device d1 rn down, then frostline --device d1 rn up --port ") {
+		text(result, "next") != "frostline --device d1 rn status" || !strings.HasPrefix(nextIn(result).Or[0], "frostline --device second rn up --port ") {
 		t.Errorf("the second project: %v (%d)", result, code)
 	}
 	x.env = first
@@ -198,7 +198,8 @@ func TestRnUpSaysThatTheSessionsMetroHasEnded(t *testing.T) {
 		t.Errorf("another project on the port of a session whose Metro has ended: %v", err)
 	}
 	result, code := x.up(t)
-	if code != 1 || result["error"] != "no-metro" || !strings.HasPrefix(text(result, "next"), "frostline --device d1 rn down, then frostline --device d1 rn up --port ") {
+	if code != 1 || result["error"] != "no-metro" || text(result, "next") != "frostline --device d1 rn status" ||
+		!strings.Contains(text(result, "hint"), "when that session is yours, end it with rn down and run this again") {
 		t.Errorf("answer %v (%d)", result, code)
 	}
 	x.run(t, "down")
@@ -382,7 +383,8 @@ func TestRunningMetroStartsNoProgramOfTheProject(t *testing.T) {
 	refused := func(what string, args ...string) {
 		t.Helper()
 		result, code := x.up(t, append(args, RunningMetroFlag)...)
-		if code != 1 || result["error"] != "unsupported" || !strings.Contains(text(result, "next"), "run `frostline --device d1 rn up") || x.fetched != 0 {
+		if code != 1 || result["error"] != "unsupported" || !strings.HasPrefix(text(result, "next"), "frostline --device d1 rn up") ||
+			!strings.Contains(text(result, "hint"), "in a shell in the project") || x.fetched != 0 {
 			t.Errorf("%s: %v (%d), %d downloads", what, result, code, x.fetched)
 		}
 	}

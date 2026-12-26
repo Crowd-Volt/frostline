@@ -13,6 +13,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/appdata"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/service"
 )
@@ -80,7 +81,7 @@ func (f *fakeSaved) Restore(ctx context.Context, r *ports.SnapshotRestore) (port
 	f.calls = append(f.calls, r.Device)
 	if busy, err := r.InUse(ctx); err != nil || busy {
 		f.inUseSeen = true
-		return ports.CloneReport{}, &ports.SavedError{Kind: "busy", Message: "the target app data is in use", Next: "frostline down"}
+		return ports.CloneReport{}, &ports.SavedError{Kind: "busy", Message: "the target app data is in use", Step: nextstep.Frostline("status")}
 	}
 	return ports.CloneReport{CloneMode: "copy", Method: "copy", Files: 2}, f.err
 }
@@ -144,7 +145,8 @@ func TestStateClearRefusesAnAppThatIsRunningAndAnUnnamedStore(t *testing.T) {
 	if err != nil || reply.Code == 0 || len(f.cleared) != 0 {
 		t.Fatalf("%+v %v %v %s", reply, err, f.cleared, out.String())
 	}
-	if obj := jsonOut(t, &out); obj["error"] != "busy" || obj["message"] != "com.demo.App is running on device alice; end it first (frostline down)" {
+	if obj := jsonOut(t, &out); obj["error"] != "busy" || obj["message"] != "com.demo.App is running on device alice: its data can be erased once it is down" ||
+		obj["next"] != "frostline --device alice status" {
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
@@ -186,7 +188,7 @@ func TestStateClearRefusesAWordThatNamesNothing(t *testing.T) {
 		if err != nil || reply.Code == 0 || len(f.cleared) != 0 {
 			t.Fatalf("%s: %+v %v %v %s", name, reply, err, f.cleared, out.String())
 		}
-		if obj := jsonOut(t, &out); obj["error"] != "not-found" || obj["next"] != "frostline state list" {
+		if obj := jsonOut(t, &out); obj["error"] != "not-found" || obj["next"] != "frostline --device alice state list" {
 			t.Fatalf("%s: %v", name, obj)
 		}
 	}
@@ -260,7 +262,7 @@ func TestStateListIsOneReplyOfTheDataAndTheSnapshotsAndTheQuota(t *testing.T) {
 	data, _ := obj["data"].([]any)
 	snaps, _ := obj["snapshots"].([]any)
 	if obj["cmd"] != "state list" || obj["count"] != 1.0 || q["max_count"] != 16.0 || q["max_mib"] != 8192.0 || len(data) != 1 || len(snaps) != 1 ||
-		obj["next"] != "frostline state rm NAME   (frees one)" {
+		obj["next"] != nil || !strings.HasPrefix(fmt.Sprint(obj["hint"]), "`state rm`") {
 		t.Fatalf("%v", obj)
 	}
 }
@@ -355,14 +357,14 @@ func TestStateSaveAndRestoreAskTheSavedDataForTheCallersOwnStore(t *testing.T) {
 func TestASavedRefusalIsAnsweredAsTheCLIAnsweredIt(t *testing.T) {
 	t.Parallel()
 	f := &fakeSaved{err: &ports.SavedError{Kind: "usage", Message: "the saved data exceeds the limit of 1048576 bytes", Bytes: 3145728, Limit: 1048576,
-		Next: "retry with a smaller app (the data is at least 3145728 bytes)"}}
+		Step: nextstep.Words("retry with a smaller app (the data is at least 3145728 bytes)")}}
 	h := &State{Reads: savedReads(), Saved: f}
 	var out statusOut
 	c := team(t, "state save", `{"action":"save","name":"x","app":"Demo"}`, &out)
 	c.Device = "alice"
 	reply, err := h.save(t.Context(), c)
 	obj := jsonOut(t, &out)
-	if err != nil || reply.Code != 2 || obj["error"] != "usage" || obj["bytes"] != 3145728.0 || obj["limit"] != 1048576.0 || !strings.HasPrefix(obj["next"].(string), "retry with a smaller app") { //nolint:forcetypeassert // a test reads the JSON it asked for
+	if err != nil || reply.Code != 2 || obj["error"] != "usage" || obj["bytes"] != 3145728.0 || obj["limit"] != 1048576.0 || obj["next"] != nil || !strings.HasPrefix(obj["hint"].(string), "retry with a smaller app") { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %v %v", reply, err, obj)
 	}
 	var saved *ports.SavedError

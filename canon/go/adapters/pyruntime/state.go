@@ -112,12 +112,12 @@ func (r Runtime) WayOut(ctx context.Context, as ports.RunAs, free, want uint64) 
 		return ports.WayOut{}, err
 	}
 	var out ports.WayOut
-	for name, to := range map[string]*string{"cleared": &out.Cleared, "why": &out.Why} {
+	for name, to := range map[string]*string{"cleared": &out.Cleared, "why": &out.Why, "next": &out.Next} {
 		if err := field(obj, name, to); err != nil {
 			return ports.WayOut{}, err
 		}
 	}
-	return out, field(obj, "next", &out.Next)
+	return out, field(obj, "hint", &out.Hint)
 }
 
 // teamRecords are the namespace record and the host's membership record that tell a team box (a test points them elsewhere).

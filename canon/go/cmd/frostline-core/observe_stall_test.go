@@ -36,7 +36,7 @@ func TestATimedOutLookSaysWhereTheTimeWent(t *testing.T) {
 		{"started with no queue time", `{"read_state":"walking","waited_ms":5400}`, "walking", []string{"the app's main thread has not finished the read after 5.4 s"}},
 		{"not picked up", `{"read_state":"no-pickup","waited_ms":10000}`, "no-pickup", []string{"did not pick the read up in 10.0 s", "not running"}},
 	} {
-		out := captureFailure(stallError(tc.data))
+		out := captureFailure("d1", stallError(tc.data))
 		if out.Err == nil || out.Err.Code != wire.CodeDeadline || out.Code != 5 {
 			t.Fatalf("%s: outcome %+v", tc.name, out)
 		}
@@ -64,12 +64,12 @@ func TestATimedOutLookSaysWhereTheTimeWent(t *testing.T) {
 		next, _ := reply["next"].(string)
 		switch tc.state {
 		case "blocked":
-			if !strings.HasPrefix(next, "frostline relaunch") {
+			if next != "frostline --device d1 relaunch" {
 				t.Errorf("%s: a blocked app gets a relaunch first: %q", tc.name, next)
 			}
 		case "queued", "walking":
-			if !strings.Contains(next, "frostline relaunch") {
-				t.Errorf("%s: the next step keeps the relaunch hint: %q", tc.name, next)
+			if or, _ := reply["or"].([]any); next != "frostline --device d1 wait --still --timeout 20" || len(or) != 1 || or[0] != "frostline --device d1 relaunch" {
+				t.Errorf("%s: a wait, or else a relaunch: %v", tc.name, reply)
 			}
 		}
 		if strings.Contains(out.Err.Message, "CPU") {
@@ -91,12 +91,12 @@ func TestATimeoutWithoutAUsableReportKeepsThePlainAnswer(t *testing.T) {
 		"a huge wait": `{"read_state":"queued","waited_ms":1e300}`, "a negative queue": `{"read_state":"walking","waited_ms":5,"queued_ms":-4}`,
 		"a queue past a day": `{"read_state":"walking","waited_ms":5,"queued_ms":86400001}`, "a wait as text": `{"read_state":"queued","waited_ms":"5000"}`,
 	} {
-		out := captureFailure(stallError(data))
+		out := captureFailure("d1", stallError(data))
 		if out.Err == nil || out.Err.Code != wire.CodeDeadline || out.Err.Message != "the observation timed out" || len(out.Err.Data) != 0 {
 			t.Errorf("%s: %+v", name, out.Err)
 		}
 	}
-	plain := captureFailure(fmt.Errorf("read: %w", &ctrl.RemoteError{Code: "device-failed", Message: "x", Data: json.RawMessage(`{"read_state":"queued","waited_ms":5}`)}))
+	plain := captureFailure("d1", fmt.Errorf("read: %w", &ctrl.RemoteError{Code: "device-failed", Message: "x", Data: json.RawMessage(`{"read_state":"queued","waited_ms":5}`)}))
 	if plain.Err == nil || plain.Err.Code != wire.CodeDeviceFailure {
 		t.Errorf("only a timeout carries the report: %+v", plain.Err)
 	}

@@ -202,7 +202,7 @@ func TestKeepTakesANumberOrAll(t *testing.T) {
 	reply, out, _ := h.call(t, member, `{"source":"/b/Probe.app","keep":"some"}`, wire.OutputJSON)
 	o := decode(t, out)
 	message, _ := o["message"].(string)
-	if reply.Code == 0 || !strings.Contains(message, "--keep takes a number") || o["next"] != "frostline app add PATH --keep 2   (or --keep all)" {
+	if reply.Code == 0 || !strings.Contains(message, "--keep takes a number") || o["next"] != "frostline app add --help" || o["hint"] != "for example --keep 2, or --keep all" {
 		t.Fatalf("exit %d: %v", reply.Code, o)
 	}
 }

@@ -806,10 +806,12 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             r"^there is a release, kit 4\.38\.50 \(this box has 4\.38\.49, \d+ MB to download\)\. It changes the kit of the whole machine, "
             r"for every account on it, and every device has to be down\. Nothing was changed: a person decides this$",
         )
-        # an agent runs a `next` that begins with a command
+        # an agent runs the `next` it is given: this answer has none
         self.assertEqual(
-            out.next,
-            "ask the person whose machine this is; after their yes: frostline update --yes",
+            out.step(),
+            {
+                "hint": "ask the person whose machine this is; after their yes, give the same command with --yes"
+            },
         )
         self.assertEqual((said, self.handed, log.exists()), ("", [], False))
         self.release("4.38.49", "4.38.49")  # nothing to decide
@@ -1036,8 +1038,11 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         self.assertIn("as each of me, m2 run frostline down --all", str(e.exception))
         self.assertIn("then frostline update --rollback again", str(e.exception))
         self.assertEqual(
-            e.exception.next,
-            "frostline down --all, as each account named; then frostline update --rollback",
+            e.exception.step(),
+            {
+                "next": "frostline device list",
+                "hint": "each account ends its own phones; then the same update again",
+            },
         )
 
     def test_the_active_kit_checks_first_then_hands_off(self) -> None:
@@ -1200,7 +1205,7 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.assertEqual(len(self.handed), 1, kw)
             self.assertTrue(e.exception.said)
 
-    def step_after(self, rc: int, said: list[str], per_user: bool) -> str:
+    def step_after(self, rc: int, said: list[str], per_user: bool) -> dict[str, object]:
         """the next step an update names whose installer switched the kit, said SAID and ended with RC; PER_USER: the kit before has
         per-user cores"""
         prev = Path(self.home.parent, "switched")
@@ -1229,18 +1234,18 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             self.assertRaises(FU.UpdateError) as e,
         ):
             self.update(src=self.guardless_target())
-        return str(e.exception.next)
+        return e.exception.step()
 
     def test_the_way_back_is_named_only_when_it_helps_and_can_be_gone(self) -> None:
         """a disk that is too full is no fault of the new kit; and a kit from before per-user cores is no way back"""
         self.answer(0)
         room = [
             "  \u2717 The kit is in, but no phone starts: 9 GB free",
-            "    Next:    frostline gc --yes --free-to 12",
+            "    Next:    frostline gc --dry-run --free-to 12   (what can go)",
         ]
         bad = [
             "  \u2717 The kit is in, but its self-test failed: x",
-            "    Next:    look",
+            "    Next:    frostline look",
             "    Go back: frostline update --rollback",
         ]
         slow = [
@@ -1248,19 +1253,24 @@ class InstalledRouteDevicesUp(unittest.TestCase):
             "    Next:    frostline up settings   (it says what stops it)",
             "    Go back: frostline update --rollback",
         ]
-        half = ["  \u2717 step", "    Next: look"]
-        back = "frostline update --rollback"
+        half = ["  \u2717 step", "    Next: frostline look"]
+        back = {"next": "frostline update --rollback"}
         self.assertEqual(
-            self.step_after(4, room, True), "frostline gc --yes --free-to 12"
+            self.step_after(4, room, True),
+            {"next": "frostline gc --dry-run --free-to 12", "hint": "what can go"},
         )
         self.assertEqual(self.step_after(4, bad, True), back)
         self.assertEqual(
             self.step_after(4, slow, True),
-            "frostline up settings   (or go back: frostline update --rollback)",
+            {
+                "next": "frostline up settings",
+                "hint": "it says what stops it",
+                "or": ["frostline update --rollback"],
+            },
         )
         self.assertEqual(
             self.step_after(4, slow[:2], False),
-            "frostline up settings   (it says what stops it)",
+            {"next": "frostline up settings", "hint": "it says what stops it"},
         )
         with unittest.mock.patch.object(FU, "_as_account") as doctor:
             # --json with the installer on a terminal: nothing is heard, so the doctor is asked, and the way back is never the guess
@@ -1270,15 +1280,16 @@ class InstalledRouteDevicesUp(unittest.TestCase):
                     {"status": "fail", "name": "disk", "saw": "9 GB", "fix": "gc"},
                 ]
             }
-            self.assertEqual(self.step_after(4, [], True), "gc")
+            self.assertEqual(self.step_after(4, [], True), {"hint": "gc"})
             doctor.return_value = {"ok": True, "checks": []}
             self.assertEqual(
-                self.step_after(4, [], True), "the installer named it (see above)"
+                self.step_after(4, [], True),
+                {"hint": "the installer named it (see above)"},
             )
             self.assertEqual(doctor.call_count, 2)
             self.assertEqual(self.step_after(1, [], True), back)
         self.assertEqual(self.step_after(1, half, True), back)
-        self.assertEqual(self.step_after(1, half, False), "look")
+        self.assertEqual(self.step_after(1, half, False), {"next": "frostline look"})
 
     def test_the_way_back_is_named_when_only_the_active_kit_changed(self) -> None:
         """an update from a clone's kit: the kit before stays the same, the active one is another. And nothing switched: no way back"""
@@ -1287,8 +1298,11 @@ class InstalledRouteDevicesUp(unittest.TestCase):
         nsd.parent.mkdir(parents=True)
         nsd.touch()
         (prev / "stack/KIT-FILES.json").write_text("{}")
-        half = ["  \u2717 step", "    Next: look"]
-        for active, step in (("new", "frostline update --rollback"), ("old", "look")):
+        half = ["  \u2717 step", "    Next: frostline look"]
+        for active, step in (
+            ("new", "frostline update --rollback"),
+            ("old", "frostline look"),
+        ):
             with (
                 self.subTest(active),
                 unittest.mock.patch.object(FU, "first_setup_again", lambda *_: None),

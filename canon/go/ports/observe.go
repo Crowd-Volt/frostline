@@ -63,6 +63,8 @@ const (
 	ReadNoSocket
 	// ReadRelaunching: the device is relaunching.
 	ReadRelaunching
+	// ReadRelaunchLeft: a relaunch of the device ended before it was done, and nothing will finish it.
+	ReadRelaunchLeft
 	// ReadStalled: the observer did not answer; State says where the read stopped.
 	ReadStalled
 	// ReadTimedOut: the read took longer than it was given, with no word from the observer.

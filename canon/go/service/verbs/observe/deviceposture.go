@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -24,7 +25,6 @@ const (
 	// regionsWait is how long the display host may take to answer a scene-region request.
 	regionsWait = 3 * time.Second
 	dualPanel   = "dual-panel"
-	postureNext = "frostline device posture half"
 )
 
 // postureSpec is the scene-region spec state grants on a screen of points: half is one division region on the vertical centre
@@ -43,14 +43,14 @@ func postureSpec(state string, points []int) string {
 // open and half, the outer (posture closed) only closed.
 func posturePlan(profile *lifecycle.DeviceType, id, state string) (string, *service.Failure) {
 	if state != "open" && state != "half" && state != "closed" {
-		return "", fail("usage", "posture is open, half or closed").With("next", encode(postureNext))
+		return "", fail("usage", "posture is open, half or closed").WithStep(postureNext)
 	}
 	if profile == nil || jsonWord(profile.Family) != dualPanel || len(profile.Points) != 2 {
 		if id == "" {
 			id = "this device"
 		}
 		return "", fail("unsupported", id+" has one panel: a posture needs a dual-panel device (iOS 27.1+)").
-			With("next", encode("frostline up APP --device-type iphone-duo"))
+			WithStep(nextstep.Words("start the app on another device, with --device-type iphone-duo"))
 	}
 	switch launched := jsonWord(profile.Posture); {
 	case launched == "open" && state != "closed":
@@ -59,10 +59,10 @@ func posturePlan(profile *lifecycle.DeviceType, id, state string) (string, *serv
 		return "", nil
 	case launched == "open":
 		return "", fail("unsupported", "closing moves the app to the outer panel, which takes a new launch until the live panel "+
-			"switch lands").With("next", encode("frostline up APP --device-type iphone-duo-closed"))
+			"switch lands").WithStep(nextstep.Words("start the app with --device-type iphone-duo-closed"))
 	default:
 		return "", fail("unsupported", state+" uses the inner panel; this device was launched closed, on the outer panel").
-			With("next", encode("frostline up APP --device-type iphone-duo --posture "+state))
+			WithStep(nextstep.StartAgain("with --device-type iphone-duo --posture " + state))
 	}
 }
 
@@ -81,7 +81,7 @@ func (v *Verbs) posture(ctx context.Context, c *service.Request) (service.Reply,
 	r := v.begin(c, "device posture")
 	args, ok := service.TypedArguments(c.Args).(*schema.DevicePostureArgs)
 	if !ok || args.State == nil {
-		return r.failed(fail("usage", "invalid device posture arguments").With("next", encode(postureNext))), nil
+		return r.failed(fail("usage", "invalid device posture arguments").WithStep(postureNext)), nil
 	}
 	state := strings.ToLower(*args.State)
 	if _, refusal := posturePlan(nil, "", state); refusal.Class == service.ClassUsage {
@@ -107,7 +107,7 @@ func (v *Verbs) posture(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	if answer.Sent == 0 {
 		return r.failed(fail("no-effect", "the device's display host sent the posture to none of its "+strconv.Itoa(answer.Scenes)+
-			" app scenes").With("next", encode("frostline logs --grep scene-regions"))), nil
+			" app scenes").WithStep(nextstep.Frostline("logs", "--grep", "scene-regions"))), nil
 	}
 	return r.finish(newObject().set("ok", true).set("posture", state).set("regions", spec).set("scenes", answer.Sent)), nil
 }
@@ -134,15 +134,15 @@ func (v *Verbs) profile(id string) (profile *lifecycle.DeviceType, found bool, e
 func regionsFailure(ctx context.Context, err error) *service.Failure {
 	if ctx.Err() != nil {
 		return fail("timeout", "The request was cut off before the display host answered; the posture may already be set.").
-			With("next", encode("frostline device posture ...   (setting it again is safe)"))
+			WithStep(nextstep.Help("device posture").Hint("it is safe to set it again"))
 	}
 	var read *ports.ReadError
 	if errors.As(err, &read) && read.Kind == ports.ReadTimedOut {
-		return fail("unsupported", "The device's display host did not answer the posture request.").With("next", encode(oldKitNext))
+		return fail("unsupported", "The device's display host did not answer the posture request.").WithStep(oldKitNext)
 	}
 	if read != nil && read.Kind == ports.ReadFailed && read.Cause != nil {
 		return fail("device-failed", "The posture could not be written in the device's frames folder: "+read.Cause.Error()+".").
-			With("next", encode("frostline status   (then frostline up APP --device-type iphone-duo if the device is gone)"))
+			WithStep(nextstep.Frostline("status").Hint("is the device still up? If it is gone, start the app again with --device-type iphone-duo"))
 	}
 	return readFailure(err)
 }

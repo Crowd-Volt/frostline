@@ -10,6 +10,7 @@ import (
 	"frostline/cli/callerio"
 	"frostline/codemode"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 )
 
 // The app tool adds a simulator build from the machine the agent runs on: app({action: "add", path, name?}) runs this front's
@@ -29,11 +30,11 @@ const (
 // name, then the path.
 func addArgv(folders *codemode.Folders, args map[string]any) ([]string, *Refusal) {
 	if action, _ := args["action"].(string); action != "add" {
-		return nil, refuse("search", `app action is add`)
+		return nil, refuse(arguments(), `app action is add`)
 	}
 	for key := range args {
 		if key != "action" && key != "path" && key != "name" {
-			return nil, refuse("search", "app add takes only path and name, not %q", clip(key, 64))
+			return nil, refuse(arguments(), "app add takes only path and name, not %q", clip(key, 64))
 		}
 	}
 	given, present, r := text(args, "path")
@@ -41,7 +42,7 @@ func addArgv(folders *codemode.Folders, args map[string]any) ([]string, *Refusal
 		return nil, r
 	}
 	if !present || given == "" || strings.ContainsRune(given, 0) || len(given) > 4096 {
-		return nil, refuse("search", "path is the build to add: a .app folder, a .zip or a .tar.gz, relative to the agent's working folder or absolute")
+		return nil, refuse(arguments(), "path is the build to add: a .app folder, a .zip or a .tar.gz, relative to the agent's working folder or absolute")
 	}
 	name, named, r := text(args, "name")
 	if r != nil {
@@ -49,12 +50,12 @@ func addArgv(folders *codemode.Folders, args map[string]any) ([]string, *Refusal
 	}
 	if named {
 		if problem := lifecycle.AppNameError(name); problem != "" {
-			return nil, refuse("frostline app add --help", "name: %s", problem)
+			return nil, refuse(nextstep.Help("app add"), "name: %s", problem)
 		}
 	}
 	resolved, _, _, refusal := callerio.AgentBuild(folders, given)
 	if refusal != nil {
-		return nil, &Refusal{Message: "app add refused: " + refusal.Message, Next: refusal.Next}
+		return nil, &Refusal{Message: "app add refused: " + refusal.Message, Next: refusal.Step}
 	}
 	argv := []string{"app", "add", resolved}
 	if named {
@@ -68,7 +69,7 @@ func addArgv(folders *codemode.Folders, args map[string]any) ([]string, *Refusal
 func (r *Runner) callApp(ctx context.Context, args map[string]any) *codemode.Record {
 	capped := func() *codemode.Record {
 		return failure("usage", fmt.Sprintf("this session has added %d builds, the most one agent session may; add more from your terminal", maxAdds),
-			"frostline app add PATH   (in your terminal)")
+			nextstep.Words("app add in your terminal takes as many builds as you give it"))
 	}
 	r.mu.Lock()
 	full := r.adds >= maxAdds
@@ -83,7 +84,7 @@ func (r *Runner) callApp(ctx context.Context, args map[string]any) *codemode.Rec
 	r.mu.Lock()
 	if r.ending {
 		r.mu.Unlock()
-		return failure("cli", "this session has ended; app ran nothing", "")
+		return failure("cli", "this session has ended; app ran nothing", nextstep.Step{})
 	}
 	if r.adds >= maxAdds {
 		r.mu.Unlock()
@@ -104,13 +105,14 @@ func (r *Runner) callApp(ctx context.Context, args map[string]any) *codemode.Rec
 // was kept as it is (unchanged) or older copies replaced. The registry path and everything else stay out.
 var addReplyFields = []string{"ok", "name", "display", "bundle_id", "version", "unchanged", "older_copies"}
 
-// addReply is the agent's view of what the front answered: a small whitelist on success with the launch as next, and on failure
+// addReply is the agent's view of what the front answered: a small whitelist on success with the launch in words (it is a call of a script,
+// and the command for it would start the app on the person's own device), and on failure
 // the box's or the upload's own refusal.
 func addReply(answer *codemode.Record) *codemode.Record {
 	out := codemode.NewObject()
 	if !answer.IsTrue("ok") {
 		out.SetBool("ok", false)
-		for _, key := range []string{"error", "message", "next"} {
+		for _, key := range []string{"error", "message", "next", "hint", "or"} {
 			if answer.Has(key) {
 				out.SetRecord(key, answer.Get(key))
 			}
@@ -125,7 +127,7 @@ func addReply(answer *codemode.Record) *codemode.Record {
 	if name := answer.Text("name"); name != "" {
 		quoted, _ := json.Marshal(name)
 		up := "d.up(" + string(quoted) + ")"
-		out.SetString("next", up+"  // on a device that is up, which keeps the build it runs: d.down(); "+up)
+		sayNext(out, nextstep.Words(up+" in a script starts it; a device that is up keeps the build it runs until d.down(); "+up))
 	}
 	return out
 }

@@ -180,7 +180,8 @@ class ASupervisedStart(unittest.TestCase):
         self.assertTrue(answer.message.startswith(said), answer.message)
         self.assertEqual(answer.extra["why"], "kit")
         self.assertNotIn("loader", answer.extra)
-        self.assertEqual(answer.extra["next"], self.session["loader_next"])
+        self.assertEqual(answer.extra["next"], "frostline down")
+        self.assertEqual(answer.extra["hint"], self.session["loader_next"])
 
     def test_a_picture_ends_the_recording_with_its_record(self) -> None:
         ready = mock.Mock(return_value=0)

@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -24,9 +25,6 @@ type Remove struct {
 	Store ports.AppRemover
 	Reads
 }
-
-// removeNext is where a caller who named no app goes.
-const removeNext = "frostline app list"
 
 // Handle answers one remove call.
 func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
@@ -72,8 +70,8 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		for i := range listed {
 			names = append(names, listed[i].Name)
 		}
-		return h.refuseApp(c, "app remove", started, &ports.AppError{Class: "not-found", What: "no added app called " + observe.PyRepr(target),
-			Next: removeNext}, map[string]any{"apps": names})
+		return h.refuseApp(c, "app remove", started, refusedApp("not-found", "no added app called "+observe.PyRepr(target),
+			nextstep.Frostline("app", "list")), map[string]any{"apps": names})
 	case errors.As(err, &refusal):
 		return h.refuseApp(c, "app remove", started, refusal, nil)
 	case err != nil:
@@ -134,15 +132,16 @@ func (h *Remove) running(ctx context.Context, reaches func(device string) bool, 
 		if !isApp(source) {
 			continue
 		}
-		device := str(s.doc, "device")
-		where, next := "the solo session", "frostline down"
-		if device != "" {
-			where, next = device, "frostline down --device "+device
+		where, look := "the solo session", nextstep.Frostline("status")
+		if device := str(s.doc, "device"); device != "" {
+			where, look = device, nextstep.Frostline("--device", device, "status")
 		}
-		if !reaches(device) {
-			where, next = aPrivateDevice, "frostline device list --private"
+		if !reaches(str(s.doc, "device")) {
+			where, look = aPrivateDevice, nextstep.Frostline("device", "list", "--private")
 		}
-		return &ports.AppError{Class: "busy", What: fmt.Sprintf("%s is running on %s; stop it first", stem, where), Next: next}, nil
+		// somebody may be at work on it: the step looks, and stopping it is the reader's own choice
+		return &ports.AppError{Class: "busy", What: fmt.Sprintf("%s is running on %s; stop it first, once nobody works on it", stem, where),
+			Step: look}, nil
 	}
 	return
 }

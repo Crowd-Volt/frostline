@@ -18,12 +18,12 @@ import (
 // which build is on the screen and how to get the other one: a person in the refusal, a script in the answer `already`.
 func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 	const (
-		runs  = "mia-1 runs build aaaaaaaaaaaa of Runner, and bbbbbbbbbbbb is filed now; to start that one: "
-		again = runs + "frostline --device mia-1 down, then this up again"
+		runs  = "mia-1 runs build aaaaaaaaaaaa of Runner, and bbbbbbbbbbbb is filed now; to start that one"
+		again = runs + ", take the device down if you started it, then give this up again"
 		busy  = "Runner is already running on device mia-1."
 
 		sigThird = "cccccccccccccccc"
-		other    = "mia-1 runs build aaaaaaaaaaaa of Runner, and cccccccccccc is filed as Other now; to start that one: "
+		other    = "mia-1 runs build aaaaaaaaaaaa of Runner, and cccccccccccc is filed as Other now; to start that one"
 
 		same = `{"runs":"` + sigThen + `","filed":"` + sigThen + `","same":true}`
 	)
@@ -51,20 +51,20 @@ func TestUpOnARunningDeviceSaysThatItsBuildIsOlder(t *testing.T) {
 		"by its display name":        {words: `{"target":"my-runner"}`, want: again},
 		"by its bundle id, shouted":  {words: `{"target":"DEV.TEST.MINE"}`, want: again},
 		"by a part of its name":      {words: `{"target":"runn"}`, want: again},
-		"by its name, spaced":        {words: `{"target":"Run ner"}`, script: true, want: runs + "d.down(), then this up again"},
-		"by a name two apps have":    {words: `{"target":"my runner"}`, listed: "Runner=My Runner,Other=My Runner", script: true, want: runs + "d.down(), then this up again"},
+		"by its name, spaced":        {words: `{"target":"Run ner"}`, script: true, want: runs + ": d.down(), then this up again"},
+		"by a name two apps have":    {words: `{"target":"my runner"}`, listed: "Runner=My Runner,Other=My Runner", script: true, want: runs + ": d.down(), then this up again"},
 		"by a name that is gone":     {words: `{"target":"runner"}`, listed: "Shop=Shop", want: again},
-		"its other checkout":         {words: `{"target":"Other"}`, listed: "Runner=My Runner,Other=My Runner", script: true, want: other + "d.down(), then this up again", differs: sigThird},
-		"its other checkout, --dev":  {words: `{"target":"Other"}`, listed: "Runner=My Runner,Other=My Runner", variant: "device", want: other + "frostline --device mia-1 relaunch --app Other", differs: sigThird},
-		"its other checkout, a path": {words: `{"target":"/home/mia/two/Other.app"}`, byFolder: true, folder: "Other", script: true, want: other + "d.down(), then this up again", differs: sigThird},
+		"its other checkout":         {words: `{"target":"Other"}`, listed: "Runner=My Runner,Other=My Runner", script: true, want: other + ": d.down(), then this up again", differs: sigThird},
+		"its other checkout, --dev":  {words: `{"target":"Other"}`, listed: "Runner=My Runner,Other=My Runner", variant: "device", want: other + ", if this device is yours: relaunch --app Other", differs: sigThird},
+		"its other checkout, a path": {words: `{"target":"/home/mia/two/Other.app"}`, byFolder: true, folder: "Other", script: true, want: other + ": d.down(), then this up again", differs: sigThird},
 		"replaced while it is read":  {replaced: 2, want: again},
 		"replaced again and again":   {replaced: 3},
-		"with --dev":                 {variant: "instantnav+device", want: runs + "frostline --device mia-1 relaunch --app Runner"},
-		"--dev, for a later iOS":     {variant: "device", needs: later, want: again + " --runtime " + later},
-		"--dev, for its own iOS":     {variant: "device+runtime." + later, needs: later, want: runs + "frostline --device mia-1 relaunch --app Runner"},
-		"without --device":           {device: soloKey, want: strings.NewReplacer("mia-1 runs", "the device runs", "--device mia-1 ", "").Replace(again)},
-		"a script":                   {script: true, want: runs + "d.down(), then this up again"},
-		"a script on a --dev device": {script: true, variant: "device", want: runs + "d.down(), then this up again"},
+		"with --dev":                 {variant: "instantnav+device", want: runs + ", if this device is yours: relaunch --app Runner"},
+		"--dev, for a later iOS":     {variant: "device", needs: later, want: again + " with --runtime " + later},
+		"--dev, for its own iOS":     {variant: "device+runtime." + later, needs: later, want: runs + ", if this device is yours: relaunch --app Runner"},
+		"without --device":           {device: soloKey, want: strings.Replace(again, "mia-1 runs", "the device runs", 1)},
+		"a script":                   {script: true, want: runs + ": d.down(), then this up again"},
+		"a script on a --dev device": {script: true, variant: "device", want: runs + ": d.down(), then this up again"},
 		"the same build":             {sig: sigThen, build: same},
 		"a script, the same build":   {script: true, sig: sigThen, build: same},
 		"another app has the name":   {filed: "dev.test.other"},

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -126,9 +127,9 @@ func motionOff(code string) *service.Failure {
 		return fail("unsupported", "The app has not loaded Core Motion, so it has no motion sensors to read.")
 	case "layout":
 		return fail("unsupported", "This iOS runtime's Core Motion is not the one the device's motion sensors were built for, so the app reads none.").
-			With("next", encode(oldKitNext))
+			WithStep(oldKitNext)
 	}
-	return fail("unsupported", "The app's observer has no motion sensors.").With("next", encode(oldKitNext))
+	return fail("unsupported", "The app's observer has no motion sensors.").WithStep(oldKitNext)
 }
 
 // motion sets the sample the app's motion sensors read, lays the device at rest, or says what the app read.
@@ -139,7 +140,7 @@ func (v *Verbs) motion(ctx context.Context, c *service.Request) (service.Reply, 
 		return r.failed(fail("usage", "invalid device motion arguments")), nil
 	}
 	usage := func(message string) service.Reply {
-		return r.failed(fail("usage", message).With("next", encode("frostline help device motion")))
+		return r.failed(fail("usage", message).WithStep(nextstep.Help("device motion")))
 	}
 	change := ""
 	if args.Change != nil {

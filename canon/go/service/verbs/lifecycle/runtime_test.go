@@ -94,20 +94,21 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 		class      service.Class
 		message    string
 		next       string
+		hint       string
 	}{
-		{"unknown", `{"target":"Demo","runtime":"27.3"}`, service.ClassUsage, `no iOS runtime "27.3"`, "frostline setup --list"},
-		{"partial", `{"target":"Demo","runtime":"27.2"}`, service.ClassUnsupported, "iOS 27.2 (24B8117) is data only", "frostline setup --list"},
+		{"unknown", `{"target":"Demo","runtime":"27.3"}`, service.ClassUsage, `no iOS runtime "27.3"`, "frostline setup --list", ""},
+		{"partial", `{"target":"Demo","runtime":"27.2"}`, service.ClassUnsupported, "iOS 27.2 (24B8117) is data only", "frostline setup --list", ""},
 		{"not derived", `{"target":"Demo","runtime":"98.0"}`, service.ClassUnsupported, "iOS 98.0 (98Z98) is not set up",
-			"frostline setup --key 98.0"},
+			"frostline setup --key 98.0", ""},
 		{"device floor", `{"target":"Demo","runtime":"26.5","device_type":"fold"}`, service.ClassUnsupported,
-			"The fold device type needs iOS 99.0 or later; --runtime 26.5 is iOS 26.5.", "a --runtime of iOS 99.0 or later"},
+			"The fold device type needs iOS 99.0 or later; --runtime 26.5 is iOS 26.5.", "frostline device types", "a --runtime of iOS 99.0 or later"},
 		{"token", `{"target":"Demo","variant":"lean+runtime.ios-99.0-99Z99-arm64"}`, service.ClassUsage, "--variant takes no runtime. token",
-			"--runtime VERSION"},
+			"frostline setup --list", "with --runtime"},
 		{"standby", `{"target":"Demo","runtime":"iOS 26.5","standby":true}`, service.ClassUsage, "drop --runtime from up --standby",
-			"--runtime 'iOS 26.5' (a normal up)"},
+			"", "leave out --standby"},
 		{"types unreadable", `{"target":"Demo","runtime":"99.0"}`, service.ClassUnsupported, "The device types could not be read",
-			"frostline doctor"},
-		{"no reader", `{"target":"Demo","runtime":"99.0"}`, service.ClassUnsupported, "reads no iOS runtimes", ""},
+			"frostline doctor", ""},
+		{"no reader", `{"target":"Demo","runtime":"99.0"}`, service.ClassUnsupported, "reads no iOS runtimes", "", ""},
 	} {
 		r := reads
 		if tc.name == "no reader" {
@@ -118,7 +119,8 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 		}
 		reply, obj, boot := runtimeUp(t, &r, tc.args)
 		if boot.spec != nil || reply.Code != service.ExitFor(tc.class) || obj["error"] != string(tc.class) ||
-			!strings.Contains(fmt.Sprint(obj["message"]), tc.message) || !strings.Contains(fmt.Sprint(obj["next"]), tc.next) {
+			!strings.Contains(fmt.Sprint(obj["message"]), tc.message) || !strings.HasPrefix(fmt.Sprint(obj["next"]), tc.next) ||
+			tc.next == "" && obj["next"] != nil && tc.hint != "" || !strings.Contains(fmt.Sprint(obj["hint"]), tc.hint) {
 			t.Fatalf("%s: %+v %v", tc.name, reply, obj)
 		}
 	}
@@ -216,11 +218,11 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 			}
 			h := &addHarness{store: store}
 			c, _ := folderCall(t, 1<<20)
-			filed, failed := h.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &tc.spec, "/x/Probe.app", "", "frostline --device mia-1 up ")
+			filed, failed := h.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &tc.spec, "/x/Probe.app", "", startsUp)
 			if (failed != nil) != tc.refused || (filed == nil) != tc.refused {
 				t.Fatalf("%+v %+v", filed, failed)
 			}
-			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "frostline --device mia-1 up Probe --runtime "+later) {
+			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.For("mia-1").Next != "frostline --device mia-1 up Probe --runtime "+later) {
 				t.Fatalf("%+v", failed)
 			}
 			if let != (tc.filed && tc.refused) {
@@ -229,7 +231,7 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 			if tc.filed {
 				return
 			}
-			if store.plan == nil || store.plan.Runtime != deref(tc.spec.Runtime) || store.plan.Source != "/x/Probe.app" || store.plan.Start != "frostline --device mia-1 up " {
+			if store.plan == nil || store.plan.Runtime != deref(tc.spec.Runtime) || store.plan.Source != "/x/Probe.app" || store.plan.Start("/x/Probe.app", "--runtime", "9").Said("").Next != "frostline up /x/Probe.app --runtime 9" {
 				t.Fatalf("installed with %+v", store.plan)
 			}
 			// the LaunchServices prep starts the app on the default runtime: only for one that was brought there
@@ -279,8 +281,8 @@ func TestARelaunchRefusesABuildForALaterIOS(t *testing.T) {
 	for name, tc := range map[string]struct {
 		args, device, variant, next string
 	}{
-		"on the default iOS":    {args: `{"app":"Runner"}`, device: "mia-1", next: "frostline --device mia-1 down, then frostline --device mia-1 up Runner --runtime " + later},
-		"as a bundle's name":    {args: `{"app":"Runner.app"}`, variant: "+device", next: "frostline down, then frostline up Runner --runtime " + later},
+		"on the default iOS":    {args: `{"app":"Runner"}`, device: "mia-1", next: "frostline --device mia-1 status"},
+		"as a bundle's name":    {args: `{"app":"Runner.app"}`, variant: "+device", next: "frostline status"},
 		"on the iOS it needs":   {args: `{"app":"Runner"}`, variant: "+device+runtime." + later},
 		"the app that runs":     {args: `{}`},
 		"another app":           {args: `{"app":"Probe"}`},
@@ -313,12 +315,12 @@ func TestARelaunchRefusesABuildForALaterIOS(t *testing.T) {
 			if reply.Err == nil || given != 0 {
 				t.Fatalf("%+v, given %d times", reply.Err, given)
 			}
-			if f := service.FailureOf("relaunch", reply.Err); f.Message != other || f.Next != tc.next || f.Class != service.ClassUsage {
+			if f := service.FailureOf("relaunch", reply.Err); f.Message != other || f.Next != tc.next || !strings.HasSuffix(f.Said().Hint, "then start the app again with --runtime "+later) || f.Class != service.ClassUsage {
 				t.Fatalf("%+v", f)
 			}
 		})
 	}
-	if f := (*Add)(nil).runsThere("Runner", "", "frostline up "); f != nil {
+	if f := (*Add)(nil).runsThere("Runner", "", startsUp); f != nil {
 		t.Fatalf("without a registry: %+v", f)
 	}
 }
@@ -331,7 +333,7 @@ func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
 	launches := 0
 	runtime := &fake.Runtime{RelaunchFn: func(_ ports.RunAs, spec *ports.RelaunchSpec) (ports.Report, error) {
 		launches++
-		if store.plan == nil || store.plan.Runtime != later || store.plan.Start != "frostline --device mia-1 down, then frostline --device mia-1 up " {
+		if store.plan == nil || store.plan.Runtime != later || !strings.HasSuffix(store.plan.Start("/x/Probe.app", "--runtime", "9").Said("").Hint, "then start the app again with --runtime 9") {
 			t.Errorf("filed with %+v", store.plan)
 		}
 		if refused := store.copies(spec.AppBuild); refused != nil {

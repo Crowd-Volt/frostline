@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/domain/appdata"
+	"frostline/domain/nextstep"
 	"frostline/internal/statelayout"
 	"frostline/ports"
 )
@@ -153,10 +154,20 @@ func (d Data) keyStores(root int, key string, out []appdata.Store) ([]appdata.St
 	return out, nil
 }
 
+// refused is a refusal with its next step.
+func refused(kind, message string, step nextstep.Step) *ports.SavedError {
+	return &ports.SavedError{Kind: kind, Message: message, Step: step}
+}
+
+// inUse is for a device that runs: it may be somebody else's work, so the step looks at it and ends nothing.
+func inUse() nextstep.Step {
+	return nextstep.Frostline("status").Hint("saved data goes into a device that is down")
+}
+
 func (d Data) storePath(ref ports.StoreRef) (string, error) {
 	path := appdata.StorePath(d.State, ref.Key, ref.Bundle)
 	if path == "" {
-		return "", &ports.SavedError{Kind: "usage", Message: "give an added app name or a valid bundle ID", Next: "frostline app list"}
+		return "", refused("usage", "give an added app name or a valid bundle ID", nextstep.Frostline("app", "list"))
 	}
 	return path, nil
 }
@@ -540,9 +551,9 @@ func (d Data) Save(ctx context.Context, req *ports.SnapshotSave) (ports.CloneRep
 	}
 	defer release()
 	q := d.Quota()
-	dec := appdata.Save(snapshotRows(member), req.Name, req.App, req.Replace, q)
+	dec := appdata.Save(snapshotRows(member), req.Name, req.Replace, q)
 	if dec.Refusal != nil {
-		return ports.CloneReport{}, &ports.SavedError{Kind: dec.Refusal.Class, Message: dec.Refusal.Message, Next: dec.Refusal.Next}
+		return ports.CloneReport{}, refused(dec.Refusal.Class, dec.Refusal.Message, dec.Refusal.Step)
 	}
 	limit := req.LimitMiB << 20
 	if limit <= 0 {
@@ -556,8 +567,9 @@ func (d Data) Save(ctx context.Context, req *ports.SnapshotSave) (ports.CloneRep
 	if err != nil {
 		var f *forkError
 		if errors.As(err, &f) && f.kind == kindTooBig && quotaHit {
-			return ports.CloneReport{}, &ports.SavedError{Kind: "full", Message: fmt.Sprintf("this snapshot would go over your snapshot quota (%d MiB of saved data in total)", q.MiB),
-				Next: "frostline state list   (what you hold), then frostline state rm NAME", Bytes: f.bytes, Limit: f.limit}
+			full := refused("full", fmt.Sprintf("this snapshot would go over your snapshot quota (%d MiB of saved data in total)", q.MiB), appdata.Held())
+			full.Bytes, full.Limit = f.bytes, f.limit
+			return ports.CloneReport{}, full
 		}
 		return ports.CloneReport{}, savedErr(err)
 	}
@@ -573,7 +585,7 @@ func (d Data) Restore(ctx context.Context, req *ports.SnapshotRestore) (ports.Cl
 	}
 	memberPath, member, err := d.memberDir(req.Member, false)
 	if err != nil {
-		return ports.CloneReport{}, &ports.SavedError{Kind: "not-found", Message: "no snapshot called " + req.Name, Next: "frostline state list"}
+		return ports.CloneReport{}, refused("not-found", "no snapshot called "+req.Name, nextstep.Frostline("state", "list"))
 	}
 	closeFD(member)
 	lockDir := statelayout.DeviceRoot(d.State, req.Device)
@@ -590,7 +602,7 @@ func (d Data) Restore(ctx context.Context, req *ports.SnapshotRestore) (ports.Cl
 	release, err := waitFlock(ctx, lock, unix.LOCK_EX, launchLockWait) // a boot replay's lock probe may finish first
 	if err != nil {
 		if errors.Is(err, errBusy) {
-			return ports.CloneReport{}, &ports.SavedError{Kind: "busy", Message: "the target device is in use", Next: "frostline down"}
+			return ports.CloneReport{}, refused("busy", "the target device is in use", inUse())
 		}
 		return ports.CloneReport{}, err
 	}
@@ -598,7 +610,7 @@ func (d Data) Restore(ctx context.Context, req *ports.SnapshotRestore) (ports.Cl
 	if busy, ierr := req.InUse(ctx); ierr != nil {
 		return ports.CloneReport{}, fmt.Errorf("check the saved data is not in use: %w", ierr)
 	} else if busy {
-		return ports.CloneReport{}, &ports.SavedError{Kind: "busy", Message: "the target app data is in use", Next: "frostline down"}
+		return ports.CloneReport{}, refused("busy", "the target app data is in use", inUse())
 	}
 	limit := req.LimitMiB << 20
 	if limit <= 0 {
@@ -630,8 +642,8 @@ func (d Data) CloneLive(ctx context.Context, req *ports.LiveClone) (ports.CloneR
 	var st unix.Stat_t
 	for _, name := range []string{"home", "home.old"} {
 		if unix.Lstat(filepath.Join(dst, name), &st) == nil {
-			return ports.CloneReport{}, &ports.SavedError{Kind: "usage", Message: "the fork's device already keeps data for this app",
-				Next: "name another fork device, or clear that device's data: frostline --device NAME state clear APP"}
+			return ports.CloneReport{}, refused("usage", "the fork's device already keeps data for this app",
+				nextstep.Words("name another device for the fork, or erase what this one keeps with `state clear`"))
 		}
 	}
 	if unix.Lstat(dst, &st) == nil && st.Mode&unix.S_IFMT != unix.S_IFDIR {
@@ -720,15 +732,13 @@ func savedErr(err error) error {
 	case kindExists:
 		return &ports.SavedError{Kind: "usage", Message: f.msg}
 	case kindOccupied:
-		return &ports.SavedError{Kind: "usage", Message: f.msg,
-			Next: "frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP " +
-				"first keeps a copy), then again"}
+		return refused("usage", f.msg, nextstep.Words("it is never replaced: `state clear` erases it on that device for good, and `state save` keeps a copy first"))
 	case kindNotFound:
-		return &ports.SavedError{Kind: "not-found", Message: f.msg,
-			Next: "the app has saved nothing on that device yet: frostline up APP, use it, frostline down, then save again"}
+		return refused("not-found", f.msg, nextstep.Words("the app has saved nothing on that device yet: start it, use it, stop it, then save again"))
 	case kindTooBig:
-		return &ports.SavedError{Kind: "usage", Message: f.msg, Bytes: f.bytes, Limit: f.limit,
-			Next: fmt.Sprintf("retry with --limit-mib N (the data is at least %d bytes)", f.bytes)}
+		big := refused("usage", f.msg, nextstep.Words(fmt.Sprintf("try again with a larger --limit-mib: the data is at least %d bytes", f.bytes)))
+		big.Bytes, big.Limit = f.bytes, f.limit
+		return big
 	}
 	return &ports.SavedError{Kind: "internal", Message: f.msg}
 }

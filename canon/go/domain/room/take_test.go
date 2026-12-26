@@ -94,7 +94,7 @@ func TestARefusalNamesTheCallersOtherCalls(t *testing.T) {
 		use := &Use{Free: Usage{Bytes: 1 << 50, Inodes: 1 << 40}, Held: Usage{Bytes: 15 << 30, Inodes: 300}, Calls: calls, Incoming: Usage{Bytes: 6 << 30, Inodes: 50}}
 		refused := Judge(use, limits, nil, ErrNoRoom)
 		if refused == nil || !strings.Contains(refused.What, want) || !strings.Contains(refused.What, "this call 6.0 GiB") ||
-			refused.Next != "wait for your calls in progress to end, then repeat" {
+			refused.Step.Said("").Hint != "wait for your calls in progress to end, then repeat" {
 			t.Errorf("%d calls: %+v", calls, refused)
 		}
 	}
@@ -111,7 +111,7 @@ func TestARefusalByRecordingsSaysSo(t *testing.T) {
 	use := &Use{Free: Usage{Bytes: 1 << 50, Inodes: 1 << 40}, Takes: Usage{Bytes: 18 << 30, Inodes: 100}, Incoming: Usage{Bytes: 3 << 30, Inodes: 50}}
 	refused := Judge(use, limits, nil, ErrNoRoom)
 	if refused == nil || !strings.Contains(refused.What, "20.0 GiB share") || !strings.Contains(refused.What, "recordings 18.0 GiB") ||
-		!strings.Contains(refused.What, "this call 3.0 GiB") || refused.Next != "wait for your recordings in progress to end, then repeat" { // none of them can be stopped by a name here
+		!strings.Contains(refused.What, "this call 3.0 GiB") || refused.Step.Said("").Hint != "wait for your recordings in progress to end, then repeat" { // none of them can be stopped by a name here
 		t.Fatalf("%+v", refused)
 	}
 }
@@ -130,26 +130,30 @@ func TestTheWayOutOfAShareFullOfRecordings(t *testing.T) {
 	}
 	const wait = "wait for your recordings in progress to end, then repeat"
 	for name, tc := range map[string]struct {
-		next, named string
-		held        []HeldTake
-		removes     bool
+		next, hint, named string
+		held              []HeldTake
+		removes           bool
 	}{
-		"a running take, its name quoted": {"frostline record --stop '/t/it'\"'\"'s mine' --device d1   (it ends the recording, hands it to you and frees about 5.0 GiB)",
+		"a running take, its name quoted": {"frostline --device d1 record --stop '/t/it'\"'\"'s mine'", "it ends the recording, hands it to you and frees about 5.0 GiB",
 			"Recordings that hold room: 2; the biggest: a recording on device d2 9.0 GiB (still recording), '/t/it'\"'\"'s mine' on device d1 7.0 GiB (still recording)",
 			[]HeldTake{take("/t/it's mine", "d1", 1, 6), take("", "d2", 0, 9)}, false},
-		"the takes of one device together": {"frostline down --device d3, then frostline up APP --device d3   (frees 8.0 GiB: ", "/t/a on device d3 4.0 GiB, /t/b on device d3 4.0 GiB",
+		"the takes of one device together": {"frostline device list", "device d3 removes the recordings of its last session and frees 8.0 GiB", "/t/a on device d3 4.0 GiB, /t/b on device d3 4.0 GiB",
 			[]HeldTake{take("/t/running", "d1", 1, 6), take("/t/a", "d3", 4, 0), take("/t/b", "d3", 4, 0), take("/t/c", "d4", 3, 0)}, true},
-		"the default device":             {"frostline down, then frostline up APP   (frees 16.0 GiB: ", "/t/a 16.0 GiB", []HeldTake{take("/t/a", "", 16, 0)}, true},
-		"a stop that would free nothing": {wait, "/t/half 16.0 GiB (still recording)", []HeldTake{take("/t/half", "", 9, 7)}, false},
-		"a take no stop reaches":         {wait, "a recording 16.0 GiB (still recording)", []HeldTake{take("", "", 1, 15)}, false},
+		"the default device":             {"frostline device list", "your default device removes the recordings of its last session and frees 16.0 GiB", "/t/a 16.0 GiB", []HeldTake{take("/t/a", "", 16, 0)}, true},
+		"a stop that would free nothing": {"", wait, "/t/half 16.0 GiB (still recording)", []HeldTake{take("/t/half", "", 9, 7)}, false},
+		"a take no stop reaches":         {"", wait, "a recording 16.0 GiB (still recording)", []HeldTake{take("", "", 1, 15)}, false},
 	} {
 		use := &Use{Free: Usage{Bytes: 1 << 40, Inodes: 1 << 40}, Recordings: tc.held, Incoming: Usage{Bytes: 10 * gb, Inodes: 9}}
 		for _, h := range tc.held {
 			use.Takes = use.Takes.Plus(h.Use)
 		}
 		refused := Judge(use, limits, nil, ErrNoRoom)
-		if refused == nil || !strings.HasPrefix(refused.Next, tc.next) || !strings.Contains(refused.What, tc.named) || refused.Removes != tc.removes {
+		if refused == nil || !strings.Contains(refused.What, tc.named) || refused.Removes != tc.removes {
 			t.Errorf("%s: %+v", name, refused)
+			continue
+		}
+		if said := refused.Step.Said("d9"); said.Next != tc.next || !strings.Contains(said.Hint, tc.hint) {
+			t.Errorf("%s: %+v", name, said)
 		}
 	}
 }
@@ -163,20 +167,21 @@ func TestAFullDiskSaysHowMuchIsMissingAndWhoMakesTheRoom(t *testing.T) {
 	// 11.5 GiB are 12.35 GB, so to 14 GB, and 5.4 GB more than the 8.6 that are free
 	const said = "the box is short of disk: 8.6 GB is free, this call and the others in progress need 1.6 GB and 10.7 GB must stay free after them, " +
 		"so 5.4 GB more has to be free"
-	const next = "frostline gc --free-to 14   (on the box itself: lists what can go and how much it frees; its last line is the command that deletes it)"
-	if refused == nil || refused.What != said || refused.Next != next || refused.Free != 8*gb || refused.Want != 11*gb+gb/2 || refused.Admin {
+	if refused == nil || refused.What != said || refused.Step.Said("d9").Next != "frostline gc --free-to 14" || refused.Free != 8*gb || refused.Want != 11*gb+gb/2 || refused.Admin {
 		t.Fatalf("alone on the box: %+v", refused)
 	}
 	limits.Team = true
-	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.What != said || refused.Next != AdminDiskNext || refused.Want != 11*gb+gb/2 || !refused.Admin {
+	admin := AdminDisk().Said("").Hint
+	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.What != said || refused.Step.Said("").Next != "" || refused.Step.Said("").Hint != admin ||
+		refused.Want != 11*gb+gb/2 || !refused.Admin {
 		t.Fatalf("on a team box: %+v", refused)
 	}
 	use.Free = Usage{Bytes: 100 * gb, Inodes: 55}
-	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.Next != AdminDiskNext {
+	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.Step.Said("").Hint != admin {
 		t.Fatalf("no inodes on a team box: %+v", refused)
 	}
 	limits.Team = false
-	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || strings.Contains(refused.Next, "admin") || refused.Want != 0 {
+	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.Step.Said("").Next != "frostline gc" || strings.Contains(refused.Step.Said("").Hint, "admin") || refused.Want != 0 {
 		t.Fatalf("no inodes, alone: %+v", refused)
 	}
 }

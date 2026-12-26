@@ -12,6 +12,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -19,15 +20,15 @@ import (
 // the machine this runs on, and the device is driven through this same front, as ordinary tokened calls.
 // rc is nil on the box. words start with "rn" or a hidden step.
 func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.Resolved, device wire.DeviceID, jsonMode bool) int {
-	fail := func(kind render.ClientErrorKind, message, next string) int {
-		return writeCommandError(app.stdout, app.stderr, "rn", jsonMode, kind, message, next, 2)
+	fail := func(kind render.ClientErrorKind, message string, next nextstep.Step) int {
+		return app.refuse("rn", jsonMode, kind, message, next, 2)
 	}
 	if restrictedOrigin(app.lookupEnv) {
-		return fail(render.ClientPermission, "frostline rn runs from a direct shell as your Unix account", "frostline help")
+		return fail(render.ClientPermission, "frostline rn runs from a direct shell as your Unix account", nextstep.Words("run it in a shell of your own"))
 	}
 	args, step := rn.Args(words)
 	if len(args) == 0 && !step {
-		return fail(render.ClientUsage, "frostline rn needs a subcommand: "+rn.Subcommands, "frostline help rn")
+		return fail(render.ClientUsage, "frostline rn needs a subcommand: "+rn.Subcommands, nextstep.Help("rn"))
 	}
 	home, err := app.rnHome()
 	if err != nil {
@@ -51,7 +52,7 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 		}
 		if rn.Adapter(words) || (!step && rn.First(args) == "up") {
 			if message := rn.ForwardRefusal(ctx, executable, confDir, rc.Name, string(device)); message != "" {
-				return fail(render.ClientPermission, message, "ask the box's admin for a token with the forward permission")
+				return fail(render.ClientPermission, message, nextstep.Words("ask the box's admin for a token with the forward permission"))
 			}
 		}
 		env.Context = rc.Name
@@ -61,7 +62,7 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	default:
 		boxCLI, refusal := app.rnBoxCLI(device, jsonMode)
 		if refusal != "" {
-			return fail(render.ClientPermission, refusal, "run it as your own account")
+			return fail(render.ClientPermission, refusal, nextstep.Words("run it as your own account"))
 		}
 		env.CLI = boxCLI
 	}
@@ -74,7 +75,7 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	code, err := rn.Run(ctx, &env, args)
 	switch {
 	case errors.Is(err, rn.ErrUsage):
-		return fail(render.ClientUsage, strings.TrimPrefix(err.Error(), "usage: "), "frostline help rn")
+		return fail(render.ClientUsage, strings.TrimPrefix(err.Error(), "usage: "), nextstep.Help("rn"))
 	case err != nil:
 		return writeFailure(app.stderr, err)
 	case ctx.Err() != nil && code == 0:

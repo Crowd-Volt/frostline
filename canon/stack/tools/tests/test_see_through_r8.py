@@ -89,11 +89,11 @@ class KitRow(unittest.TestCase):
     def test_up_says_it_in_its_own_words_and_the_loader_as_before(self) -> None:
         up = {'ui_timeout': 300, 'loader_line': 'L', 'loader_next': 'N'}
         self.assertEqual([ERR.no_first_ui(up, 'L'), ERR.no_first_ui(up, None)], ['no first UI: L', 'no first UI within 300 s'])
-        self.assertEqual(ERR.loader_says(up), {'why': 'kit', 'next': 'N'})
+        self.assertEqual(ERR.settled(ERR.loader_says(up)), {'why': 'kit', 'next': 'frostline down', 'hint': 'N'})
         up['app_exited_before_ui'] = 1
         self.assertEqual([ERR.no_first_ui(up, 'L'), ERR.no_first_ui(up, None)], ['app exited before first UI: L', 'app exited before first UI'])
         self.assertEqual(ERR.no_first_ui(up | {'runner_error': 'R'}, 'L'), 'app exited before first UI: runner: R: L')
-        self.assertEqual(ERR.loader_says(up), {'why': 'loader', 'loader': 'L', 'next': 'N; then frostline down'})
+        self.assertEqual(ERR.settled(ERR.loader_says(up)), {'why': 'loader', 'loader': 'L', 'next': 'frostline down', 'hint': 'N; then start the app again'})
 
     def test_the_display_host_the_monitor_and_up_know_one_line(self) -> None:
         root = Path(__file__).resolve().parents[4]
@@ -125,7 +125,7 @@ class KitRow(unittest.TestCase):
                 with self.assertRaises(F.Fail) as said:
                     up_effects.finish_launch(argparse.Namespace(no_wait=False), host, carry, running=True, transient={})
                 self.assertEqual((said.exception.extra['why'], words in said.exception.message), (why, True))
-                self.assertTrue(said.exception.extra['next'].startswith(s['loader_next']))
+                self.assertTrue(said.exception.extra['hint'].startswith(s['loader_next']))
             Path(d, 'stderr.log').write_text('')
             self.assertEqual(F.no_picture_why({'app_run': d, 'ui_timeout': 300}), {'reason_ui': 'no first UI within 300 s'})
 
@@ -298,15 +298,15 @@ class GcBox(unittest.TestCase):
             o = run_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual(o['count'], 0)
             self.assertEqual([(r['kind'], r['records']) for r in o['records']], [('run', 0), ('launch', 4)])
-            self.assertIn('older-than 24', o['next'])   # 4 MB: not worth a --free-to
+            self.assertIn('older-than 24', o['next'].said()['next'])   # 4 MB: not worth a --free-to
             with mock.patch.object(GC, 'tree_bytes', lambda path, cap=0: (13 * 10 ** 9, True)):   # lab 3: 52 GB, none 72 h old
                 o = run_gc(p.parse_args(['gc', '--keep', '0']))
                 self.assertEqual(o['count'], 0)
-                self.assertIn('the records hold 52.0 GB', o['next'])
-                self.assertIn('frostline gc --dry-run --free-to', o['next'])
+                self.assertIn('the records hold 52.0 GB', o['next'].said()['hint'])
+                self.assertIn('frostline gc --dry-run --free-to', o['next'].said()['next'])
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 20)]))
                 self.assertEqual([x['name'] for x in o['candidates']], ['r3', 'r2'])   # 26 GB covers the 20 asked: the two oldest
-                self.assertIn('frostline gc --keep 0 --free-to', o['next'])
+                self.assertIn('frostline gc --keep 0 --free-to', o['next'].said()['next'])
                 self.assertNotIn('warning', o)
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 500)]))
                 self.assertEqual(o['count'], 4)
@@ -388,8 +388,8 @@ class SessionLimit(unittest.TestCase):
         self.assertEqual((ERR._longer(23), ERR._longer(60), ERR._longer(10, lim)), (60, 120, 60))
         self.assertEqual((ERR._longer(40, lim), ERR._longer(60, lim), ERR._longer(720, lim)), (60, 1440, 1440))
         s = {'state': 'ended', 'reason': 'app bound reached', 'app_seconds': 3600, 'app': {'app_name': 'MyApp.app'}}
-        self.assertIn('--minutes 1440', ERR.no_session(s, False, None, lim)[1]['next'])
-        self.assertIn('--minutes 120', ERR.no_session(s, False)[1]['next'])
+        self.assertEqual(ERR.no_session(s, False, None, lim)[1]['next'].said()['next'], 'frostline up MyApp --minutes 1440')
+        self.assertEqual(ERR.no_session(s, False)[1]['next'].said()['next'], 'frostline up MyApp --minutes 120')
 
 
 if __name__ == '__main__':

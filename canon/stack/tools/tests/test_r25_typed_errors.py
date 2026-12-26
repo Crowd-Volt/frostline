@@ -55,7 +55,7 @@ class OcrText(unittest.TestCase):
         self.assertIn("'General'", f.message)
         self.assertEqual(f.extra['visible'], ['Settings'])
         self.assertEqual(f.extra['matches'], [])
-        self.assertIn('look --raw', f.extra['next'])
+        self.assertEqual((f.extra['next'], f.extra['or']), ('frostline look', ['frostline look --raw']))
 
     def test_a_match_is_still_ok(self):
         found = [{'text': 'General', 'c': [1, 2]}]

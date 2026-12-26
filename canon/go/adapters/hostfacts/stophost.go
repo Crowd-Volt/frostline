@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/internal/lockwait"
 	"frostline/internal/statelayout"
 	"frostline/ports"
@@ -288,9 +289,9 @@ func (s *Stopper) lock(ctx context.Context, path, device string) (func(), error)
 	}
 	if why == unusablePoolLock {
 		// Not busy: no retry clears it. The next step names the path, so whoever reads it can see what is there.
-		next, _ := json.Marshal("look at " + path + " (a link, a folder or a pipe there is no lock): remove it, then run frostline down again")
+		hint, _ := json.Marshal("look at " + path + " (a link, a folder or a pipe there is no lock): remove it, then stop the device again")
 		return nil, &ports.StopFailure{Class: "error", Message: "device " + device + ": " + why + "; nothing was stopped",
-			Fields: map[string]json.RawMessage{"next": next}}
+			Fields: map[string]json.RawMessage{"hint": hint}}
 	}
 	if why != "" {
 		return nil, busy(device)
@@ -328,10 +329,12 @@ func (s *Stopper) take(ctx context.Context, path string) (func(), string, error)
 
 // busy is the refusal of a stop that never got the pool lock (lab 3 v198, REVIEW-1266 P1-4): it stopped nothing.
 func busy(device string) error {
-	next, _ := json.Marshal("frostline --device " + device + " down   (again)")
+	fields := map[string]json.RawMessage{}
+	for key, value := range wayOn(nextstep.Frostline("down").Hint("again, when the other call has decided"), device) {
+		fields[key] = jsonOf(value)
+	}
 	return &ports.StopFailure{Class: "busy", Message: fmt.Sprintf(
-		"this device's pool lock stayed held for %s s (a refill, up or down is deciding); nothing was stopped", pyFloat(PoolLockWait.Seconds())),
-		Fields: map[string]json.RawMessage{"next": next}}
+		"this device's pool lock stayed held for %s s (a refill, up or down is deciding); nothing was stopped", pyFloat(PoolLockWait.Seconds())), Fields: fields}
 }
 
 // bumpEpoch is frostline_warm_pool._pool_epoch(bump=True): STATE/pool-epoch, one more, replaced whole.

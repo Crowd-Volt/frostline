@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
 	"frostline/ports"
@@ -193,19 +194,19 @@ func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	m := status.UnicodeMarks
 	busy := cliFail("busy", "Demo is already running on device a1.", map[string]any{
 		"why": "One app runs per device (or in the solo session) at a time.", "next_options": []string{"frostline down", "frostline --device d2 up Demo"},
-		"log": "/var/lib/frostline/runs/r1/launch.log"})
+		"log": "/var/lib/frostline/runs/r1/launch.log", "next": nextstep.Frostline("down").Hint("one of them has to end")})
 	want := []string{m.Fail + " Demo is already running on device a1.", "  One app runs per device (or in the solo session) at a time.", "  Next:  frostline down",
-		"  Or:    frostline --device d2 up Demo", "  Log:   /var/lib/frostline/runs/r1/launch.log"}
-	if got := launchFailureLines(m, busy, "frostline down"); !slices.Equal(got, want) {
+		"  Or:    frostline --device d2 up Demo", "  Hint:  one of them has to end", "  Log:   /var/lib/frostline/runs/r1/launch.log"}
+	if got := launchFailureLines(m, busy); !slices.Equal(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
-	if got := launchFailureLines(m, cliFail("busy", "Another launch.", nil), "frostline devices"); len(got) != 3 || got[1] != "  Another launch is using this box or device." {
+	if got := launchFailureLines(m, cliFail("busy", "Another launch.", nil)); len(got) != 2 || got[1] != "  Another launch is using this box or device." {
 		t.Fatalf("a class's own why: %q", got)
 	}
-	if got := launchFailureLines(m, cliFail("launch-failed", "app exited", nil), "frostline autopsy"); len(got) != 2 {
+	if got := launchFailureLines(m, cliFail("launch-failed", "app exited", nil)); len(got) != 1 {
 		t.Fatalf("a class with no why says none: %q", got)
 	}
-	if got := launchFailureLines(m, cliFail("busy", "Another launch is using this box or device", nil), "x"); len(got) != 2 {
+	if got := launchFailureLines(m, cliFail("busy", "Another launch is using this box or device", nil)); len(got) != 1 {
 		t.Fatalf("a why the message already says is not said twice: %q", got)
 	}
 }

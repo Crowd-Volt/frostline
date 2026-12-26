@@ -90,7 +90,7 @@ class UpOnTheRunnerEndedRoute(unittest.TestCase):
         self.assertEqual(f.kind, "launch-failed")
         self.assertIn(WORDS, f.message)
         self.assertNotIn("RuntimeError", f.message)
-        self.assertIn("frostline down", f.message)
+        self.assertIn("frostline --device d1 down", f.message)
         self.assertEqual(f.extra["step"], "runtime-before")
         self.assertTrue(f.extra["next"].startswith("frostline doctor"), f.extra)
 
@@ -115,7 +115,9 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         app.mkdir()
         (app / "Info.plist").write_bytes(b"")
         ups = [
-            subprocess.CompletedProcess([], 1, json.dumps(answer) + "\n", "")
+            subprocess.CompletedProcess(
+                [], 1, json.dumps(ERR.settled(answer)) + "\n", ""
+            )
             for answer in answers
         ]
         ended = down or subprocess.CompletedProcess([], 0, "", "")
@@ -239,7 +241,8 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         }
         row = self.row(answer)
         self.assertFalse(row["ok"])
-        self.assertEqual((row["refused"], row["next"]), (WORDS, NEXT))
+        self.assertEqual(row["refused"], WORDS)
+        self.assertEqual({k: row[k] for k in ("next", "hint")}, NEXT.said())
 
     def test_a_row_names_the_kind_and_a_launch_without_an_answer_is_out_of_time(
         self,
@@ -330,7 +333,7 @@ class SetupsFirstLaunchStage(unittest.TestCase):
     def said(self, row: dict[str, Any]) -> tuple[str, str]:
         ui = UI()
         reply = subprocess.CompletedProcess(
-            [], 1, json.dumps({"ok": False, "apps": [row]}) + "\n", ""
+            [], 1, json.dumps(ERR.settled({"ok": False, "apps": [row]})) + "\n", ""
         )
         with (
             self.box() as layer,

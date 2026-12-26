@@ -46,6 +46,7 @@ if __name__ == '__main__':
 import frostline_cow  # noqa: E402
 import frostline_mount  # noqa: E402
 import frostline_openat  # noqa: E402
+from frostline_errors import Step  # noqa: E402
 
 
 def _meta(fd: int, dst: str, st: os.stat_result) -> None:
@@ -254,6 +255,9 @@ def prepare_shown(root: str | os.PathLike, name: str) -> None:
         check(path / entry, stat.S_IFREG)
 
 
+TAKEN = Step('state', 'clear', '--help', hint="state clear erases the app's saved data on that device, and state save first keeps a copy; then repeat the call")
+
+
 class ForkError(Exception):
     def __init__(self, kind, message, **extra):
         super().__init__(message)
@@ -370,13 +374,13 @@ def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
             locks.enter_context(store_lock(store, shared=(store == src)))
         home = next((src / name for name in ('home', 'home.old') if (src / name).is_dir()), None)
         if home is None:
-            raise ForkError('not-found', 'no saved data to copy', next='the app has saved nothing on that device yet: frostline up APP, use it, frostline down, then save again')   # as saveddata_linux.go
+            raise ForkError('not-found', 'no saved data to copy', next=Step(hint='the app has saved nothing on that device yet: start it there, use it, end the device, then save again'))   # as saveddata_linux.go
         if dst.is_symlink() or (dst.exists() and not dst.is_dir()):
-            raise ForkError('exists', 'the target already has saved data', next="frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP first keeps a copy), then again")
+            raise ForkError('exists', 'the target already has saved data', next=TAKEN)
         # Only a saved home counts as saved data: a stray file in an otherwise empty store (a leftover meta.json) does not.
         occupied = dst.is_dir() and any((dst / name).exists() or (dst / name).is_symlink() for name in ('home', 'home.old'))
         if occupied and not replace:
-            raise ForkError('exists', 'the target already has saved data', next="frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP first keeps a copy), then again")
+            raise ForkError('exists', 'the target already has saved data', next=TAKEN)
         stage = dst.with_name('.%s.fork-new' % dst.name)
         previous = dst.with_name('.%s.fork-old' % dst.name)
         try:

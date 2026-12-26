@@ -33,7 +33,10 @@ import sys
 import time
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from frostline_errors import Step
 
 ALWAYS_PINNED = ('20261031T113315Z-9c74',)   # launch/r/20261031T113315Z-9c74: no lab may delete it
 PIN_FILES = ('PINNED', 'KEEP', '.pin')
@@ -59,7 +62,7 @@ class PinsUnreadable(Exception):
 
     def __init__(self, path: Path, why: str) -> None:
         super().__init__(f'{path} names the runs to keep and cannot be read ({why}), so nothing is removed')
-        self.next = f'write {path} as a list of run names, ["RUN", "RUN"], or delete it when no run is to be kept, then retry'
+        self.words = f'write {path} as a list of run names, ["RUN", "RUN"], or delete it when no run is to be kept, then retry'   # the way on
 
 
 def _run_name(said: str) -> str:
@@ -173,7 +176,7 @@ def _force_remove(path):
 
 # what every advice to clean up says beside the command. No line of ours names `gc --yes` to somebody who has not seen the list: that deletes
 # at once, and the listing ends with the `--yes` command for exactly what it listed
-LISTS_FIRST = 'lists what can go; its last line is the command that deletes it'
+LISTS_FIRST = 'it lists what can go; its last line is the command that deletes it'
 
 
 def snapshots(root, older_than_days=SNAPSHOT_STALE_DAYS, now=None, remove_stages=False, remove_stale=False, cap=20):
@@ -1196,10 +1199,13 @@ def unused_caches(installed: bool, free_gb: float, free_to: float | None, remove
 
 
 def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.PathLike, launch_r: str | os.PathLike | list,
-            protected: list, pin_names: set) -> tuple[str, str]:
-    """(what of Frostline's can go, by name and size, largest first; the command that does it) for a machine under its launch floor.
+            protected: list, pin_names: set) -> 'tuple[str, Step]':
+    """(what of Frostline's can go, by name and size, largest first; the command that lists it) for a machine under its launch floor.
     Only what is made again or belongs to ended sessions: shared caches, run and launch records. The command must work there, so it
     asks for no launch and no room."""
+    # read here: the daily cleanup unit runs this file alone
+    from frostline_errors import Step
+
     to = int(floor_gb) + 2   # one launch's records and app data do not bring it back under the floor
     try:
         caches, before = unused_caches(installed, free_gb, to, remove=False)
@@ -1213,12 +1219,12 @@ def way_out(installed: bool, free_gb: float, floor_gb: float, runs: str | os.Pat
             (records, f"{len(pl['remove'])} run and launch records of ended sessions")]
     can = [f'{size:.1f} GB {name}' for size, name in sorted(what, reverse=True) if size >= 0.05]
     if not can:
-        return 'Nothing of Frostline\'s can go without a loss: the rest of the disk is yours.', f'free {to - free_gb:.1f} GB, then retry'
+        return 'Nothing of Frostline\'s can go without a loss: the rest of the disk is yours.', Step(hint=f'free {to - free_gb:.1f} GB, then type the same line again')
     short = to - free_gb - cache_gb - records
     said = f"Can go: {', '.join(can)}."
     if short > 0:
         said += f' That is {short:.1f} GB less than a launch wants: the rest of the disk is yours to free.'
-    return said, f'frostline gc --free-to {to}   ({LISTS_FIRST}), then retry'
+    return said, Step('gc', '--free-to', to, hint=LISTS_FIRST + '. Then type the same line again')
 
 
 def floor_check(free_gb, floor_gb, margin_gb=5.0):
@@ -1227,11 +1233,12 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
     free = f'{int(free_gb * 10) / 10}' if near else f'{free_gb:.0f}'
     saw = f'{free} GB free; launches refuse below {floor_gb:.0f} GB'
     if free_gb < floor_gb:
-        to = f'--free-to {int(floor_gb) + 2}'
-        return 'fail', saw, f'frostline gc {to}   ({LISTS_FIRST})'
+        from frostline_errors import Step, in_a_line  # read here, as in way_out
+
+        return 'fail', saw, in_a_line(Step('gc', '--free-to', int(floor_gb) + 2, hint=LISTS_FIRST).said())
     if free_gb < floor_gb + margin_gb:
         return 'warn', saw + ' (%.1f GB of room: one recording or install can cross it)' % (free_gb - floor_gb), \
-            'frostline gc --dry-run   (what can go and how much it frees)'
+            f'frostline gc   ({LISTS_FIRST})'
     return 'ok', saw, None
 
 
@@ -1239,6 +1246,6 @@ if __name__ == '__main__':   # the daily cleanup unit (make_kit412.py): frostlin
     try:
         result = expire(sys.argv[1], float(sys.argv[2]))
     except PinsUnreadable as unread:
-        sys.exit(f'{unread}: {unread.next}')
+        sys.exit(f'{unread}: {unread.words}')
     print(json.dumps(result))
     sys.exit(bool(result['refused']))

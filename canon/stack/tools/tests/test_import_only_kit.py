@@ -199,7 +199,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
             S._fetch(row("a" * 64))
         what, _why, nxt = S.explain(S.IMPORT_ONLY, "/c")
         self.assertIn("your own copy", what)
-        self.assertIn("--import-from", nxt)
+        self.assertIn("--import-from", nxt["hint"])
 
     def test_an_installed_runtime_is_kept_without_a_route(self) -> None:
         """the fresh-VM proof: the installer's own `frostline setup` (no --import-from) on a box whose runtime is set up"""
@@ -247,14 +247,16 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                 kick.return_value = {
                     "state": "unavailable",
                     "note": "two file systems",
-                    "next": "put both on one",
+                    "next": "frostline wait --for cache-ready",
+                    "hint": "first put both on one",
                 }
                 self.assertEqual(S.main(["--cache-dir", t, "--json", "--quiet"]), 0)
             said = "\n".join(map(str, ui.result.call_args.args[1]))
             self.assertNotIn("Nothing to do", said)
             self.assertIn("about four times the memory", said)
             self.assertIn(
-                "Why: two file systems\n  To change it, put both on one", said
+                "Why: two file systems\n  To change it: first put both on one\n    frostline wait --for cache-ready",
+                said,
             )
 
     def test_the_state_and_image_routes_say_they_need_the_download_kit(self) -> None:

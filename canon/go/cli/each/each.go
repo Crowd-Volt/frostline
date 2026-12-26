@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"frostline/domain/nextstep"
 )
 
 // Command is the hidden front command the Code Mode broker runs for fl.each: the request on stdin, the Result on stdout.
@@ -81,10 +83,10 @@ type Image struct {
 
 // Row is one device's answer: fn's value where its run succeeded, the run's failure where it did not.
 type Row struct {
-	Device     string          `json:"device"`
-	Error      string          `json:"error,omitempty"`
-	Message    string          `json:"message,omitempty"`
-	Next       string          `json:"next,omitempty"`
+	Device  string `json:"device"`
+	Error   string `json:"error,omitempty"`
+	Message string `json:"message,omitempty"`
+	nextstep.Said
 	Stdout     string          `json:"stdout,omitempty"`
 	Value      json.RawMessage `json:"value,omitempty"`
 	FailedCall json.RawMessage `json:"failed_call,omitempty"`
@@ -112,9 +114,9 @@ type runReply struct {
 	Screen     json.RawMessage `json:"screen"`
 	Error      string          `json:"error"`
 	Message    string          `json:"message"`
-	Next       string          `json:"next"`
-	Stdout     string          `json:"stdout"`
-	Images     []struct {
+	nextstep.Said
+	Stdout string `json:"stdout"`
+	Images []struct {
 		Data string `json:"data"`
 	} `json:"_images"`
 	WallMS  float64 `json:"wall_ms"`
@@ -268,7 +270,7 @@ func read(device string, out []byte, err error, finish func(*runReply, *Row)) (R
 	}
 	row := Row{OK: reply.OK, Calls: reply.Calls, MS: reply.WallMS}
 	if !reply.OK {
-		row.Error, row.Message, row.Next, row.Stopped = reply.Error, reply.Message, reply.Next, reply.Stopped
+		row.Error, row.Message, row.Said, row.Stopped = reply.Error, reply.Message, reply.Said, reply.Stopped
 		row.FailedCall, row.Screen, row.Stdout = reply.FailedCall, reply.Screen, clip(strings.TrimSpace(reply.Stdout))
 		if strings.Contains(row.Message, "ReferenceError") {
 			row.Message += ": fl.each runs fn in its own worker, where only d, args and the globals exist; pass outer values in args"

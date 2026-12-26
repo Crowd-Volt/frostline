@@ -23,6 +23,9 @@ import time
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+import frostline_errors as ERR
 
 INTERNAL = ('prewarm-', 'bgcache-', 'prewarm-order-', 'lsprep-', 'kbd-', 'cache-')   # the kit's own launches, not the caller's
 LINE_MAX = 2000
@@ -601,8 +604,8 @@ def take_end_for_dead_app(cur: dict) -> dict | None:
             **({'killed_by': gone['killed_by']} if gone.get('killed_by') else {})}
 
 
-WATCHDOG_NEXT = ('frostline device list   (fewer devices, takes or builds at once on this host), then frostline relaunch; '
-                 'frostline autopsy shows the evidence')
+WATCHDOG_NEXT = ERR.Step('device', 'list', hint='run fewer devices, takes or builds at once on this machine, then relaunch; autopsy shows the evidence',
+                         ways=[ERR.Step('relaunch'), ERR.Step('autopsy')])   # Go's inputverbs.tapWatchdogNext
 
 
 def launch_unit(s):
@@ -809,7 +812,7 @@ def app_gone(s, alive=None, scrub=None):
     death = server_death(s.get('app_run'))
     if death:
         return {'why': 'server-died', 'what': server_death_line(death),
-                'next': 'frostline run show   (what died and its last lines); frostline down   (then up again)'}
+                'next': ERR.Step('run', 'show', hint='what died and its last lines. Then take the device down if you started it, and start the app again')}
     if s.get('state') == 'ended' and s.get('reason') == 'app exited' and s.get('app_exit'):
         exit_ = s['app_exit']
         pid = exit_['pid']
@@ -837,8 +840,7 @@ def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') 
                 'next': WATCHDOG_NEXT}
     return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited %s%s%s' % (pid, when, detail, aborted),
             'app_exit': exit_,
-            'next': 'frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), '
-                    'then frostline relaunch'}
+            'next': ERR.app_exited_next()}
 
 
 def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=None, scrub=None):
@@ -857,6 +859,7 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
     if state not in (None, 'ended', 'failed') and alive is False:
         state = 'orphaned'
     limits = run_limits(run_dir, app_run, s.get('frames'), s=s)
+    out: dict[str, Any]
     out = {'ok': True,
            # tooling lane (CENSUS-fixed-limits, "make them loud"): a bound of ours that this run hit comes before everything else
            **({'limits_hit': limits, 'limits_note': '; '.join(limit_text(e) for e in limits if e['hit'])[:1200] or None} if limits else {}),
@@ -907,9 +910,9 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
                        'device\'s record): state, times and end cause are not known; boot and calls come from the run\'s own files')
     # dogfood 12-14: `doctor RUN` is gone (autopsy), and a launch refused before iOS started has no native log to show
     native = bool(app_run) and (Path(app_run) / 'stderr.log').is_file()
-    out['next'] = ('%sfrostline autopsy --run %s   (what went wrong)' % (
-        'frostline logs --run %s --native --tail 40   (the app\'s last lines); ' % run_dir.name if native
-        else 'frostline logs --run %s --launcher   (the launch\'s own lines); ' % run_dir.name, run_dir.name))
+    lines = ERR.Step('logs', '--run', run_dir.name, *(('--native', '--tail', 40) if native else ('--launcher',)),
+                     hint="logs has the app's last lines" if native else "logs has the launch's own lines")
+    out['next'] = ERR.Step(ways=[lines, ERR.Step('autopsy', '--run', run_dir.name, hint='autopsy says what went wrong')])
     if s.get('app_exit'):
         out['app_exit'] = s['app_exit']
     gone = app_gone(s, alive, scrub) if state == 'ready' else None
@@ -921,10 +924,10 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
             out['times']['remaining_s'] = None
             out['next'] = gone['next']
     if any(e['hit'] for e in limits):
-        out['next'] = 'frostline logs --run %s --native --grep frostline-limit-hit   (the lines); %s; then %s' % (run_dir.name, LIMIT_NEXT, out['next'])
+        out['next'] = ERR.Step('logs', '--run', run_dir.name, '--native', '--grep', 'frostline-limit-hit', hint=LIMIT_HINT, ways=[out['next']])
     if death:
-        out['next'] = ('frostline logs --run %s --native --grep frostline-server-died   (when the server died); %s'
-                       % (run_dir.name, out['next']))
+        out['next'] = ERR.Step('logs', '--run', run_dir.name, '--native', '--grep', 'frostline-server-died', hint='the line says when the server died',
+                               ways=[out['next']])
     return out
 
 
@@ -968,8 +971,8 @@ LIMITS = {
                                 'program, value the Linux error)', 'that process was not started: the app stops the launch; a hosted '
                                 'job\'s services answer "no such service" for the rest of the launch, so its callers get an error at once'),
 }
-LIMIT_NEXT = ('this is a bound of Frostline, not a bug in the app: say which limit and which app to the owner '
-              '(frostline report makes the bundle), and read the app\'s behaviour after t_us with that in mind')
+LIMIT_HINT = ("this is a bound of Frostline, not a bug in the app: say which limit and which app to the owner (report makes the bundle), and read the "
+              "app's behaviour after t_us with that in mind")
 
 
 def parse_limit_line(raw):

@@ -24,6 +24,7 @@ from typing import Any
 from unittest import mock
 
 import frostline_appstage
+import frostline_errors as ERR
 import frostline_gc as GC
 import frostline_human
 from _run_gc import F, run_gc
@@ -174,6 +175,7 @@ class WhatGoes(Copies):
         with mock.patch.object(F, "_take_copy", lambda *_: None):  # needed by now
             left = self.gc("--yes")
         for out in (self.gc(), left, self.gc("--yes")):
+            out = ERR.settled(out)
             said = json.dumps(out) + "\n".join(frostline_human.r_gc(F.UIO, out, None))
             self.assertNotIn("hush", said)
             self.assertNotIn("hisper", said)
@@ -269,7 +271,7 @@ class WhatGoes(Copies):
                 )
                 self.assertRegex(out["app_copies"]["error"], "this core did not say")
                 self.assertIn("kept", out)
-                said = "\n".join(frostline_human.r_gc(F.UIO, out, None))
+                said = "\n".join(frostline_human.r_gc(F.UIO, ERR.settled(out), None))
                 self.assertRegex(
                     said, "(?m)^copies of apps: left out, as this core did not"
                 )
@@ -541,7 +543,8 @@ class ALaunchThatBeginsAfterTheList(Copies):
 
 class WhatIsSaid(Copies):
     def said(self, *words: str) -> str:
-        return "\n".join(frostline_human.r_gc(F.UIO, self.gc(*words), None))
+        out = ERR.settled(self.gc(*words))
+        return "\n".join(frostline_human.r_gc(F.UIO, out, None))
 
     def test_app_and_age_and_the_command_for_the_list(self) -> None:
         shop = self.app("com.example.shop")
@@ -562,7 +565,10 @@ class WhatIsSaid(Copies):
         ):
             self.assertRegex(said, row)
         self.assertTrue(
-            said.endswith("frostline gc --yes   (removes exactly this list)"), said
+            said.endswith(
+                "Next:  frostline gc --yes\nHint:  it removes exactly this list"
+            ),
+            said,
         )
         out = self.gc()
         rooms = [x["bytes"] for x in out["app_copies"]["copies"]]
@@ -605,7 +611,7 @@ class WhatIsSaid(Copies):
     def test_the_answer_is_json(self) -> None:
         self.started(self.app("com.example.edited"), "d1")
         for words in ((), ("--yes",)):
-            json.dumps(self.gc(*words))
+            json.dumps(ERR.settled(self.gc(*words)))
 
 
 if __name__ == "__main__":

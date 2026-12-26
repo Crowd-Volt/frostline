@@ -33,12 +33,15 @@ func TestLabelHintsNameTheLabelAsOneWord(t *testing.T) {
 	seen := true
 	near := func(onScreen, asked string) string {
 		_, next := observe.LabelHints([]observe.Node{{Label: onScreen, Visible: &seen, Center: []float64{60, 30}}}, asked, false)
-		return next
+		return next.Said("").Next
 	}
 	if got, want := near("Continue to pay `id`", "Continue to pai `id`"), "frostline wait 'Continue to pay `id`'"; got != want {
 		t.Errorf("near label: %s, want %s", got, want)
 	}
 	if got, want := near("Größe ändern", "Größe"), "frostline wait 'Größe' --contains"; got != want {
 		t.Errorf("longer label: %s, want %s", got, want)
+	}
+	if got, want := near("--:--", "-- : --"), "frostline wait -- --:--"; got != want {
+		t.Errorf("a label like an option: %s, want %s", got, want)
 	}
 }

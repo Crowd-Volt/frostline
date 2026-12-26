@@ -13,6 +13,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -26,7 +27,6 @@ import (
 // at a time to step or resume, the statuses and replies it writes back) and never reads what the device wrote.
 
 const (
-	frameRelaunch   = "frostline down; frostline up APP"
 	frameStepList   = 60 // frames listed in one step's result (the rest: the steps log)
 	frameFreezeNote = "every device clock stands still at b0_ns; nothing renders until `frostline frame step [N]`. Each step moves device time by one frame (1/hz) and asks for one render. Input sent now (tap, swipe, key) goes out at the next step. The device resumes by itself after %ds without a command."
 )
@@ -152,7 +152,7 @@ func (v *Verbs) serveFrame(ctx context.Context, c *service.Request) (service.Rep
 		if rec != nil && rec.State != "" {
 			state = rec.State
 		}
-		return m.r.failed(fail("no-session", "frame needs a running device ("+state+")").With("next", encode("frostline up APP"))), nil
+		return m.r.failed(fail("no-session", "frame needs a running device ("+state+")").WithStep(nextstep.OfKind("no-session", ""))), nil
 	}
 	fc, f := v.frameOpen(ctx, m)
 	if f != nil || fc == nil {
@@ -218,7 +218,7 @@ func (fc *frameCall) status(ctx context.Context) (*object, *service.Failure) {
 		if off.CoreLacks {
 			out.set("code", "core-lacks-d251")
 		}
-		out.set("next", off.Next)
+		fc.m.r.way(out, off.Step)
 	}
 	if isUnknown {
 		out.set("clock", "unknown").set("clock_why", unknown)
@@ -252,22 +252,22 @@ func frameUsage(a service.Args) *service.Failure {
 func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, *service.Failure) {
 	if off := fc.dev.Unavailable(ctx); off != nil {
 		if off.CoreLacks {
-			return nil, fail("unsupported", off.Why).With("code", encode("core-lacks-d251")).With("next", encode("frostline update (a person decides this)"))
+			return nil, fail("unsupported", off.Why).With("code", encode("core-lacks-d251")).WithStep(nextstep.Update(""))
 		}
-		return nil, fail("unsupported", "frame stepping is not available here: "+off.Why).With("next", encode(off.Next))
+		return nil, fail("unsupported", "frame stepping is not available here: "+off.Why).WithStep(off.Step)
 	}
 	if fc.dev.Alive() == ports.AliveNo {
 		return nil, failed(fc.dev.RunnerGone("frame freeze"))
 	}
 	if held, isHeld := fc.dev.Hold(); isHeld {
 		if truthy(held.Get("interactive")) && held.Str("state") == "frozen" {
-			return newObject().set("ok", true).set("frozen", true).set("already", true).set("id", held.Get("id")).
-				set("index", held.Get("step")).set("b0_ns", held.Get("b0_ns")).set("next", "frostline frame step"), nil
+			return fc.m.r.way(newObject().set("ok", true).set("frozen", true).set("already", true).set("id", held.Get("id")).
+				set("index", held.Get("step")).set("b0_ns", held.Get("b0_ns")), nextstep.Frostline("frame", "step")), nil
 		}
-		return nil, fail("busy", "a frame-step take or command holds this device clock").With("code", encode("busy")).With("next", encode("wait for it to end"))
+		return nil, fail("busy", "a frame-step take or command holds this device clock").With("code", encode("busy")).WithStep(nextstep.Words("wait for it to end"))
 	}
 	if why, unknown := fc.dev.Unknown(); unknown {
-		return nil, fail("device-failed", "the device clock state is unknown: "+pyText(why)).With("code", encode("clock-unknown")).With("next", encode(frameRelaunch))
+		return nil, fail("device-failed", "the device clock state is unknown: "+pyText(why)).With("code", encode("clock-unknown")).WithStep(startAgain)
 	}
 	if f := frameFreezeUsage(a); f != nil {
 		return nil, f
@@ -277,8 +277,8 @@ func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, 
 	if fault != nil {
 		return nil, failed(fault)
 	}
-	return newObject().set("ok", true).set("frozen", true).set("id", rid).set("hz", hz).set("index", -1).set("b0_ns", status.Get("b0_ns")).
-		set("idle_timeout_s", idle).set("note", fmt.Sprintf(frameFreezeNote, idle)).set("next", "frostline frame step"), nil
+	return fc.m.r.way(newObject().set("ok", true).set("frozen", true).set("id", rid).set("hz", hz).set("index", -1).set("b0_ns", status.Get("b0_ns")).
+		set("idle_timeout_s", idle).set("note", fmt.Sprintf(frameFreezeNote, idle)), nextstep.Frostline("frame", "step")), nil
 }
 
 func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *service.Failure, *service.Reply) {
@@ -294,7 +294,7 @@ func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *s
 			return nil, f, nil
 		}
 		if held = fc.frozen(); held == nil {
-			return nil, fail("device-failed", "the device froze but its freeze is no longer there").With("next", encode("frostline frame status")), nil
+			return nil, fail("device-failed", "the device froze but its freeze is no longer there").WithStep(nextstep.Frostline("frame", "status")), nil
 		}
 	}
 	got, final, fault := fc.dev.Step(ctx, held, n, true)
@@ -312,7 +312,7 @@ func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *s
 			why = "unknown"
 		}
 		return nil, fail("device-failed", fmt.Sprintf("the freeze ended before this step ran (%s); nothing was stepped", why)).With("code", encode("ended")).
-			With("take", encode(final.Raw)).With("next", encode("frostline frame step (it freezes again first)")), nil
+			With("take", encode(final.Raw)).WithStep(nextstep.Frostline("frame", "step").Hint("it freezes again first")), nil
 	}
 	if !truthy(got.Get("ok")) {
 		text := got.Str("error")
@@ -320,12 +320,12 @@ func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *s
 			if text == "" {
 				text = "the freeze ended"
 			}
-			return nil, fail("device-failed", text).With("code", encode("ended")).With("next", encode("frostline frame step (it freezes again first)")), nil
+			return nil, fail("device-failed", text).With("code", encode("ended")).WithStep(nextstep.Frostline("frame", "step").Hint("it freezes again first")), nil
 		}
 		if text == "" {
 			text = "refused"
 		}
-		return nil, fail("usage", text).With("next", encode("frostline frame step 1")), nil
+		return nil, fail("usage", text).WithStep(nextstep.Frostline("frame", "step", "1")), nil
 	}
 	return fc.stepAnswer(held, got, froze, n, deref(a.Out))
 }
@@ -464,10 +464,10 @@ func (fc *frameCall) resume(ctx context.Context) (*object, *service.Failure) {
 	held := fc.frozen()
 	if held == nil { // declarative: already live; a fixed take's hold is not this verb's to end
 		if _, taken := fc.dev.Hold(); taken {
-			return nil, fail("busy", "a frame-step take holds this device clock; it gives it back when it ends").With("code", encode("busy")).With("next", encode("wait for the take to end"))
+			return nil, fail("busy", "a frame-step take holds this device clock; it gives it back when it ends").With("code", encode("busy")).WithStep(nextstep.Words("wait for the take to end"))
 		}
 		if why, unknown := fc.dev.Unknown(); unknown {
-			return nil, fail("device-failed", "the device clock state is unknown: "+pyText(why)).With("code", encode("clock-unknown")).With("next", encode(frameRelaunch))
+			return nil, fail("device-failed", "the device clock state is unknown: "+pyText(why)).With("code", encode("clock-unknown")).WithStep(startAgain)
 		}
 		return newObject().set("ok", true).set("frozen", false).set("already", true), nil
 	}

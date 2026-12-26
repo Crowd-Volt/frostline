@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"frostline/domain/observe"
+	"frostline/domain/nextstep"
 )
 
 // Answer is the JSON a command printed last, field by field as it came (an absent field is empty). A command that printed none is the zero Answer.
@@ -35,6 +35,7 @@ type Env struct {
 	Cwd     string
 	Home    string
 	TempDir string
+	Device  string // the one the call named: a next step names it
 }
 
 // Build is one side of the comparison.
@@ -76,16 +77,16 @@ type Result struct {
 	Mode         string        `json:"mode"`
 	Pixels       string        `json:"pixels"`
 	Flow         string        `json:"flow"`
-	Next         string        `json:"next,omitempty"`
-	Verdict      string        `json:"verdict"`
-	Head         Build         `json:"head"`
-	Base         Build         `json:"base"`
-	Passes       []Timing      `json:"passes,omitempty"`
-	Report       []string      `json:"report,omitempty"`
-	Artifacts    Artifacts     `json:"artifacts"`
-	TookS        float64       `json:"took_s"`
-	OK           bool          `json:"ok"`
-	ReportOnly   bool          `json:"report_only,omitempty"`
+	nextstep.Said
+	Verdict    string    `json:"verdict"`
+	Head       Build     `json:"head"`
+	Base       Build     `json:"base"`
+	Passes     []Timing  `json:"passes,omitempty"`
+	Report     []string  `json:"report,omitempty"`
+	Artifacts  Artifacts `json:"artifacts"`
+	TookS      float64   `json:"took_s"`
+	OK         bool      `json:"ok"`
+	ReportOnly bool      `json:"report_only,omitempty"`
 }
 
 const (
@@ -96,7 +97,7 @@ const (
 
 // Run compares the two builds. A flow that failed or an infrastructure failure is a Result with its exit code; a problem with the
 // command itself (usage, the deadline) is an *Error. Whatever the passes wrote stays in the output directory.
-func Run(ctx context.Context, o *Options, env Env) (int, *Result, *Error) {
+func Run(ctx context.Context, o *Options, env *Env) (int, *Result, *Error) {
 	began := time.Now()
 	base, problem := ValidateBundle(o.BaseApp, "--base-app", env.Cwd)
 	if problem != nil {
@@ -153,7 +154,7 @@ func Run(ctx context.Context, o *Options, env Env) (int, *Result, *Error) {
 		switch failure.Kind {
 		case "recipe-failed":
 			result.Verdict, result.Error = RecipeFailed, failure.Message
-			result.Next = "frostline test flow " + observe.ShellQuote(flowTarget) + ", then compare again"
+			result.Said = nextstep.Frostline("test", "flow", flowTarget).Hint("once the flow passes by itself, compare again").Said(env.Device)
 		case "infra":
 			result.Verdict, result.Error = InfraFailed, failure.Message
 		default:
@@ -197,7 +198,7 @@ func Run(ctx context.Context, o *Options, env Env) (int, *Result, *Error) {
 }
 
 type passRunner struct {
-	env  Env
+	env  *Env
 	out  string
 	flow string
 	o    Options
@@ -315,7 +316,7 @@ func (p *passRunner) run(ctx context.Context, baseApp, headApp string) (map[stri
 		}
 		if !stop.IsZero() && time.Now().After(stop) {
 			return nil, nil, &Error{Kind: "timeout", Message: fmt.Sprintf("the %.0f s limit passed before the %s pass; the passes done so far are in %s",
-				p.o.Deadline, step.label, p.out), Code: 5, Next: "frostline help compare"}
+				p.o.Deadline, step.label, p.out), Code: 5, Next: nextstep.Help("compare")}
 		}
 		dir := filepath.Join(p.out, "runs", step.label)
 		err := os.MkdirAll(at(p.env.Cwd, dir), 0o777) // #nosec G301 -- the caller's own output directory

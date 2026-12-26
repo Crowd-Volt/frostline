@@ -40,7 +40,8 @@ class FlowHeader(unittest.TestCase):
             with self.assertRaises(F.FlowHeaderMissing) as e:
                 F.flow_load(p)
             self.assertEqual(e.exception.fix, "appId: dev.example.board\n---\n")
-            self.assertIn("signin.yaml", e.exception.extra["next"])
+            said = F.ERR.settled(dict(e.exception.extra))
+            self.assertIn("signin.yaml", said["hint"])
         with self.assertRaises(
             F.FlowHeaderMissing
         ) as e:  # --app names the bundle the header must carry

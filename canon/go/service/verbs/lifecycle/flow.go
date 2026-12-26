@@ -18,6 +18,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/flowplan"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -249,14 +250,14 @@ func flowNotStarted(err error) service.Reply {
 	}
 	slog.Warn("flow: the host's part failed", "err", err)
 	f := service.Fail(service.ClassInternal, "could not start the command: "+host.Message)
-	f.Effect, f.Next = wire.EffectNone, hostNext
+	f.Effect, f.Step = wire.EffectNone, nextstep.Words(hostHint)
 	return f.Outcome()
 }
 
 // handedOver is the reply of a flow whose output did not all arrive: the engine ran, so what it did is unknown.
 func handedOver(message string) service.Reply {
 	f := service.Fail(service.ClassInternal, message)
-	f.Effect, f.Started, f.Next = wire.EffectUnknown, true, service.InCoreLog
+	f.Effect, f.Started, f.Step = wire.EffectUnknown, true, nextstep.Words(service.InCoreLog)
 	return f.Outcome()
 }
 

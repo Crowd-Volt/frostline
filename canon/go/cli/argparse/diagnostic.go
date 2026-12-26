@@ -2,6 +2,7 @@ package argparse
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -53,10 +55,52 @@ func flags(g *schema.Grammar, advanced, includeHidden bool) []string {
 	return names
 }
 
-const discover = "frostline help   (every verb; frostline help --json for agents)"
+func discover() nextstep.Step {
+	return nextstep.Frostline("help").Hint("every verb; with --json for agents")
+}
+
+var (
+	ourName  = regexp.MustCompile(`\bfrostline (-|[a-z])`)
+	plainRE  = regexp.MustCompile(`^[a-z]+$`)
+	endsWork = map[string]bool{"down": true} // the next step of a guess never ends a phone: a call that names none can end one another agent works on
+)
+
+// withoutOurName is a line of the catalog as words for a person: a command in a hint would be one that nobody puts a phone in.
+func withoutOurName(text string) string { return ourName.ReplaceAllString(text, "$1") }
+
+// guessed is the catalog's line for a guessed verb as a next step: the command when it is whole, else the help of its verb, with the line as the
+// hint (frostline_cliux._guessed is the same for the Python front).
+func (p *parser) guessed(verbs []string, line string) nextstep.Step {
+	command, remark, _ := strings.Cut(line, "   (")
+	var words, path []string
+	if strings.HasPrefix(command, "frostline ") {
+		words = strings.Fields(command)[1:]
+	}
+	for _, word := range words {
+		if !slices.Contains(verbs, strings.Join(append(slices.Clone(path), word), " ")) && (len(path) == 0 || !plainRE.MatchString(word)) {
+			break
+		}
+		path = append(path, word)
+	}
+	switch {
+	case len(path) == 0:
+		return nextstep.Frostline("help").Hint(withoutOurName(line))
+	case len(path) < len(words) || endsWork[path[0]] || p.wantsMore(path[0]):
+		return nextstep.Help(path[0]).Hint(withoutOurName(line))
+	case remark != "":
+		return nextstep.Frostline(path...).Hint(withoutOurName(strings.TrimSuffix(remark, ")")))
+	}
+	return nextstep.Frostline(path...)
+}
+
+// wantsMore says that a verb does not run without an argument.
+func (p *parser) wantsMore(verb string) bool {
+	g := p.catalog.Parser(verb)
+	return g != nil && slices.ContainsFunc(g.Arguments, func(a *schema.Argument) bool { return a.Required })
+}
 
 func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
-	result := &UsageError{Message: failure.message, Usage: rootUsage}
+	result := &UsageError{Message: failure.message, Usage: rootUsage, device: p.options.Device}
 	verbs := p.publicVerbs()
 	first := ""
 	for _, arg := range args {
@@ -79,26 +123,27 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 	case strings.HasPrefix(failure.message, "argument cmd: invalid choice:"):
 		name := first
 		result.Message = "no verb " + repr(name)
-		result.Next = p.catalog.Root.VerbHints[name]
-		if result.Next == "" {
+		if line := p.catalog.Root.VerbHints[name]; line != "" {
+			result.Next = p.guessed(verbs, line)
+		} else {
 			choices := make([]string, 0, len(verbs)+len(p.catalog.Root.ExtraVerbs))
 			choices = append(choices, verbs...)
 			choices = append(choices, p.catalog.Root.ExtraVerbs...)
 			if nearby := closest(name, choices, 3); len(nearby) > 0 {
 				result.Message += "; did you mean " + strings.Join(nearby, " or ") + "?"
-				result.Next = "frostline " + nearby[0] + " --help"
+				result.Next = nextstep.Help(nearby[0])
 			} else {
-				result.Next = discover
+				result.Next = discover()
 			}
 		}
 	case failure.message == "the following arguments are required: cmd":
 		result.Message = "no verb given"
-		result.Next = discover
+		result.Next = discover()
 	case strings.HasPrefix(failure.message, "unrecognized arguments:"):
 		if word := strings.TrimSpace(strings.TrimPrefix(failure.message, "unrecognized arguments:")); verb == "look" && !strings.HasPrefix(word, "-") && slices.Contains(args, word) {
 			// look saved a file once; the Python front said where that went and this front must too
 			result.Message = "look no longer saves a file; use `frostline look --out PATH` (or `look --image` for inline JSON)"
-			result.Next = "frostline look --out PATH"
+			result.Next = nextstep.Frostline("look", "--out", word)
 			break
 		}
 		if name := strings.TrimSpace(strings.TrimPrefix(failure.message, "unrecognized arguments:")); slices.Contains(onOneDevice, verb) && slices.Equal(words(args), []string{verb, name}) && deviceName(name) {
@@ -106,18 +151,20 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 			break
 		}
 		result.Suggestions = p.flagSuggestions(verbs, first, strings.TrimPrefix(failure.message, "unrecognized arguments:"))
-		switch {
-		case len(result.Suggestions) > 0:
+		result.Next = nextstep.Frostline("help")
+		if result.Verb != "" {
+			result.Next = nextstep.Help(result.Verb)
+		}
+		if len(result.Suggestions) > 0 {
 			hints := make([]string, len(result.Suggestions))
 			for i, suggestion := range result.Suggestions {
 				hints[i] = suggestion.Hint
 			}
-			result.Next = hints[0]
 			result.Message += ": " + strings.Join(hints, "; ")
-		case result.Verb != "":
-			result.Next = "frostline " + result.Verb + " --help"
-		default:
-			result.Next = "frostline help"
+			if result.Verb == "" {
+				result.Next = nextstep.Frostline("--help")
+			}
+			result.Next = result.Next.Hint(withoutOurName(hints[0]))
 		}
 	}
 	return result
@@ -128,7 +175,7 @@ var onOneDevice = []string{"autopsy", "down", "logs", "relaunch", "report", "sta
 
 // nameAfterVerb is the command that somebody meant who typed `frostline down phone1`, and why this one was refused: the words before
 // told nobody how to name a device. `frostline down all` is the verb's own option and no device called all: no device would end.
-func (p *parser) nameAfterVerb(verb, name string) (next, message string) {
+func (p *parser) nameAfterVerb(verb, name string) (next nextstep.Step, message string) {
 	var options []*schema.Argument
 	if spec := p.catalog.Parser(verb); spec != nil {
 		options = spec.Arguments
@@ -137,13 +184,13 @@ func (p *parser) nameAfterVerb(verb, name string) (next, message string) {
 		if !slices.Contains(a.Flags, "--"+name) || hidden(a, p.options.Advanced) {
 			continue
 		}
-		next = "frostline " + verb + " --" + name
-		if a.Action == "store" { // it wants a value
-			next = "frostline " + verb + " --help"
+		next = nextstep.Frostline(verb, "--"+name)
+		if a.Action == "store" || endsWork[verb] { // it wants a value, or it ends devices that others may work on (down --all)
+			next = nextstep.Help(verb)
 		}
 		return next, verb + " takes no name (" + name + "): did you mean --" + name + "?"
 	}
-	return "frostline --device " + name + " " + verb, verb + " takes no name (" + name + "): a device is named before the verb. " +
+	return nextstep.Frostline("--device", name, verb), verb + " takes no name (" + name + "): a device is named before the verb. " +
 		"`frostline " + verb + "` alone means the one you started without a name"
 }
 
@@ -314,8 +361,14 @@ func (e *UsageError) JSON() string {
 		}
 		fields = append(fields, `"did_you_mean": [`+strings.Join(options, ", ")+"]")
 	}
-	if e.Next != "" {
-		fields = append(fields, `"next": `+pyJSON(e.Next))
+	if !e.Next.IsZero() {
+		said := e.Said()
+		if said.Next != "" {
+			fields = append(fields, `"next": `+pyJSON(said.Next))
+		}
+		if said.Hint != "" {
+			fields = append(fields, `"hint": `+pyJSON(said.Hint))
+		}
 	}
 	fields = append(fields, `"ok": false`, `"error": "usage"`, `"message": `+pyJSON(e.Message), `"usage": `+pyJSON(e.Usage))
 	if e.Verb != "" {
@@ -340,15 +393,17 @@ func (e *UsageError) Human(color, unicodeOutput bool) string {
 	if message == "" || !strings.ContainsRune(".?!)", rune(message[len(message)-1])) {
 		message += "."
 	}
-	next := e.Next
-	if next == "" {
-		next = strings.TrimSpace("frostline " + e.Verb)
-		next += " --help"
-	}
+	said := e.Said()
 	mark := "x"
 	if unicodeOutput {
 		mark = "✗"
 	}
-	return style("31", mark) + " " + style("1", message) + "\n  " +
-		style("2", "Next:") + "  " + style("1", next) + "\n" + e.Usage + "\n"
+	text := style("31", mark) + " " + style("1", message) + "\n"
+	if said.Next != "" {
+		text += "  " + style("2", "Next:") + "  " + style("1", said.Next) + "\n"
+	}
+	if said.Hint != "" {
+		text += "  " + style("2", "Hint:") + "  " + said.Hint + "\n"
+	}
+	return text + e.Usage + "\n"
 }
