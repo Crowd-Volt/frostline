@@ -1940,13 +1940,13 @@ def lsd_guest_store(anchor, lsdb):
         os.close(d)
 
 
-def lsd_store_save(anchor, lsdb, names, cdir, meta, rename=None):
+def lsd_store_save(anchor, lsdb, names, cdir, meta, rename=None, late=lambda: False):
     """copy lsd's store files NAMES from the guest folder LSDB (below ANCHOR) into the new cache folder CDIR (each as RENAME(name)
     when given), all of them or none:
     each read through guest_open by the folder fd, no further than its size at open, refused over LSD_STORE_CAP, past LSD_STORE_COUNT
     names or LSD_STORE_TOTAL_CAP bytes in all; a temp folder beside CDIR is renamed in once complete.json (META, the files' sha256) is
-    written"""
-    tmp = cdir.parent / ('.%s.%d' % (cdir.name, os.getpid()))
+    written, and not at all when LATE() says then that the copy came too late"""
+    tmp = cdir.parent / ('.%s.%s' % (cdir.name, os.urandom(6).hex()))   # no process number: two phones that number their own have the same
     try:
         if len(names) > LSD_STORE_COUNT:
             raise OSError(errno.EFBIG, 'more than %d store files' % LSD_STORE_COUNT, ' '.join(names))
@@ -1971,9 +1971,39 @@ def lsd_store_save(anchor, lsdb, names, cdir, meta, rename=None):
         finally:
             os.close(d)
         (tmp / 'complete.json').write_text(json.dumps({**meta, 'files': files, 'saved_wall': time.time()}, indent=1))
+        if late():
+            raise OSError(errno.ETIMEDOUT, 'the copy came too late', str(cdir))
         os.rename(tmp, cdir)
     except OSError:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+LSD_STORES_LOCK_S = 2.0   # a copy takes well under a second
+
+
+def flock_within(fd, wait_s):
+    """take the lock of the open file or folder FD; BlockingIOError when another holds it for longer than WAIT_S (a runner that was stopped
+    there): no launch waits for a cache"""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            return fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                raise
+        time.sleep(0.02)
+
+
+@contextmanager
+def lsd_stores_lock(root):
+    """one phone at a time looks whether ROOT, the folder of the kept stores, lacks one, throws away what is left of it and saves its own"""
+    root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flock_within(fd, LSD_STORES_LOCK_S)
+        yield
+    finally:
+        os.close(fd)
 
 
 # The seeded system store is shared by every later launch of every app on this runtime, so it holds nothing an app controls: on
@@ -2029,7 +2059,7 @@ def lsd_system_store_start(record, prefix, env, user=False):
 
 def lsd_store_drop(cdir):
     """remove a cache folder: renamed aside first, so a kill during the removal never leaves CDIR without complete.json"""
-    aside = cdir.parent / ('.%s.drop.%d' % (cdir.name, os.getpid()))
+    aside = cdir.parent / ('.%s.drop.%s' % (cdir.name, os.urandom(6).hex()))
     with contextlib.suppress(OSError):
         os.rename(cdir, aside)
     shutil.rmtree(aside, ignore_errors=True)
@@ -2060,18 +2090,25 @@ def lsd_system_store_keep(prefix, lsdb, record, t0, bound_s, stop, user=False):
             stable = stable + 1 if cur == last else 0
             last = cur
             if stable >= 3:
-                if (cdir / 'complete.json').is_file():
-                    why = 'not kept: saved by another launch'
-                    break
-                lsd_store_drop(cdir)   # a folder left without complete.json would block every later save
-                lsd_store_save(groot, lsdb, [n for n, _, _ in cur if seeded(n)], cdir, {'key': rec['key']},   # D355: System names
-                               rename=lsd_system_name if user else None)
-                if time.monotonic() - t0 > bound_s or registered() or stop.is_set():   # the app or a registration may have run meanwhile
-                    lsd_store_drop(cdir)
-                    why = 'not kept: a registration or the app could have run during the copy'
-                elif (cdir / 'complete.json').is_file():
-                    why, out['saved_before_registration_ms'] = 'kept', round((time.monotonic() - t0) * 1000)
-                else:
+                def late():   # the app or a registration may have run meanwhile
+                    return time.monotonic() - t0 > bound_s or registered() or stop.is_set()
+                try:
+                    with lsd_stores_lock(cdir.parent):   # two phones that start at once have both found none
+                        if (cdir / 'complete.json').is_file():
+                            why = 'not kept: saved by another launch'
+                            break
+                        lsd_store_drop(cdir)   # a folder left without complete.json would block every later save
+                        lsd_store_save(groot, lsdb, [n for n, _, _ in cur if seeded(n)], cdir, {'key': rec['key']},   # D355: System names
+                                       rename=lsd_system_name if user else None, late=late)
+                        if (cdir / 'complete.json').is_file():   # and it stays: a phone that starts now may be reading it
+                            why, out['saved_before_registration_ms'] = 'kept', round((time.monotonic() - t0) * 1000)
+                        elif late():
+                            why = 'not kept: a registration or the app could have run during the copy'
+                        else:
+                            why = 'not kept: the store could not be copied'
+                except BlockingIOError:
+                    why = 'not kept: another launch had the kept stores in hand'
+                except OSError:
                     why = 'not kept: the store could not be copied'
                 break
     finally:
@@ -3142,18 +3179,9 @@ def icon_set(args, record, receipt):
 
 @contextmanager
 def icon_sets_lock(root, wait_s=0.0):
-    """one phone at a time: a set is read or written in some milliseconds. BlockingIOError when another holds it for longer than WAIT_S (a
-    runner that was stopped there): no launch waits for a cache"""
-    end = time.monotonic() + wait_s
+    """one phone at a time: a set is read or written in some milliseconds"""
     with open(Path(root) / '.lock', 'a') as f:
-        while True:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= end:
-                    raise
-            time.sleep(0.02)
+        flock_within(f, wait_s)
         yield
 
 
