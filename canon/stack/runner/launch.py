@@ -993,6 +993,9 @@ def main():
             why = '%s, %s' % (whose, why) if subject else why
         else:
             screen_scale, why = 1, 'default; frostline up --scale 3 gives the app the 3x screen'
+        native = json.loads(device_profile.read_text())['screen']['scale']
+        if native < screen_scale:   # an iPad's screen is 2x
+            screen_scale, why = native, "the device's own"
         print('lab 3 v126 launch: screen scale %d (%s; frostline up --scale 1|2|3 overrides)' % (screen_scale, why), flush=True)
     flags += ['--screen-scale', str(screen_scale)]
     flags += ['--device-profile', str(device_profile)]   # device-sizes step 1

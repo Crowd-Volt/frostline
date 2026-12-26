@@ -80,6 +80,7 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             "prune_staged": lambda *a, **k: [],
             "show_to_tree": lambda *a: None,
             "_remove_replaced": lambda slot: None,
+            "_app_for_device": lambda *a, **k: None,
         }
         (self.d / "core.json").write_text("{}")
         exec(

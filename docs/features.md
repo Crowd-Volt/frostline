@@ -53,11 +53,12 @@ frostline relaunch --app ./MyApp.app
 `up` never swaps the app on a device that is up. When that device runs an older build than the one you just made, the answer says so and
 names the command that starts the new one.
 
-**Choose the device.** iPhone 17 is the default. There is no iPad.
+**Choose the device.** iPhone 17 is the default. `ipad-a16` is an iPad: [what it does and does not do](compatibility.md#ipad).
 
 ```sh
 frostline device types
 frostline up MyApp --device-type iphone-17-pro-max
+frostline up MyApp --device-type ipad-a16
 ```
 
 In release 0.2.0 only the default type could save a picture (`look --out`), and the larger ones refused a tap right of x 402 or
@@ -283,7 +284,8 @@ app, whatever was added under its name since.
 frostline fork two
 ```
 
-It copies data, not memory: the app starts again on its first screen.
+It copies data, not memory: the app starts again on its first screen. The new device has the type of the first one, so the fork of an
+iPad is an iPad.
 
 **Go back to a state of a flow run.** Each `takeScreenshot` step names a state. After a run, you can open the app at one of
 them: Frostline replays the steps up to it. `test flow` prints the run's id.
@@ -497,5 +499,5 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
+No two apps side by side on the iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
 of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)

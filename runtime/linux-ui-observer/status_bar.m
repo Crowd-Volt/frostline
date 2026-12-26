@@ -61,7 +61,13 @@ static id fsb_string_entry(NSString *s) {
 /* An iPad's bar shows the date after the time; a phone's has no place for it, so it is only set on an iPad (screen_geometry.h). Without
  * it the bar shows the sample text of staticDisplayData there (MEASURED: "8:55 AM 9:41 AM"). */
 static void fsb_set_date(id data) {
-    if (!fl_screen_is_pad() || !fsb_responds(data, "setDateEntry:")) return;
+    if (!fl_screen_is_pad() || !data) return;
+    if (!fsb_responds(data, "setDateEntry:")) {
+        static BOOL said;
+        if (!said) FSB_LOG("date: this runtime's bar takes none, Apple's sample date stays");
+        said = YES;
+        return;
+    }
     NSDateFormatter *f = [NSDateFormatter new];
     f.locale = [NSLocale currentLocale];
     f.dateFormat = [[NSDateFormatter dateFormatFromTemplate:@"EEEMMMd" options:0 locale:f.locale] stringByReplacingOccurrencesOfString:@"," withString:@""];

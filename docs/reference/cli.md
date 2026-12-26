@@ -1606,8 +1606,8 @@ Flags
   --app APP               added app name or authorized .app path; a YAML flow needs it unless that
                           app is already running (appId asserts identity)
   --live                  .json: run on the app that is up now (no up, no down)
-  --status-bar-time H:MM  show the time as typed, for example 9:41 or 09:41. App clocks, signal
-                          and battery are independent.
+  --status-bar-time H:MM  show the time as typed, for example 9:41 or 09:41. App clocks, signal,
+                          battery and the date in an iPad's bar are independent.
   --secrets SECRETS       .json: JSON {"FIXTURE.KEY": value} for the flow's secret steps ("-" =
                           stdin); never printed
   --no-fixtures           .json: do not start the flow's fixtures (your own servers)
@@ -1674,7 +1674,7 @@ Flags
   --time-scale N              device clocks at 1/N (frostline up --time-scale); --test-hang and
                               the stall bound are app seconds
   --status-bar-time H:MM      show the time as typed, for example 9:41 or 09:41. App clocks,
-                              signal and battery are independent.
+                              signal, battery and the date in an iPad's bar are independent.
   --stall SECONDS             stop when the test process printed no suite line after this many
                               seconds
   --junit FILE                JUnit XML output path (default RUN.test/junit.xml)

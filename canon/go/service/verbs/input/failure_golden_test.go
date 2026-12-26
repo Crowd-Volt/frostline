@@ -1,6 +1,7 @@
 package inputverbs
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -79,3 +80,23 @@ func TestEveryInputRefusalAnswersAsItAlwaysDid(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestPixelsOfAnIPadsPictureAreDividedByItsOwnTwo(t *testing.T) {
+	for _, side := range []bool{false, true} {
+		screen, from, to, want := model.Geometry{Width: 820, Height: 1180}, [2]float64{1400, 2000}, [2]float64{1400, 400}, "700 1000 700 200"
+		if side {
+			screen.Orientation, from, to, want = model.LandscapeLeft, [2]float64{2000, 1400}, [2]float64{400, 1400}, "1000 700 200 700"
+		}
+		err := onScreen(screen, from, to)
+		if err == nil || !strings.Contains(err.Error(), "pixels of a 2x picture; in points they are "+want) {
+			t.Errorf("swipe, on its side %t: %v", side, err)
+		}
+		width, height := screen.Bounds(model.SpaceInterface)
+		var reply tapLegacyError
+		setOutsideScreenReply(&reply, &domaintap.OutsideScreen{Point: model.Point{X: from[0], Y: from[1]}, Width: int64(width), Height: int64(height)})
+		first := strings.Join(strings.Fields(want)[:2], " ")
+		if reply.Next != "frostline tap "+first+"   (pixels / 2; look gives points)" {
+			t.Errorf("tap, on its side %t: %s", side, reply.Next)
+		}
+	}
+}

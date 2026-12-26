@@ -209,6 +209,18 @@ def rows(argv):
     return out
 
 
+class AnIPad(unittest.TestCase):
+    def test_only_its_scale_and_its_profile_differ_from_an_iphones(self):
+        with tempfile.TemporaryDirectory() as t:
+            new = FakeKit(Path(t).resolve()).plan('devicetype.ipad-a16')
+        old = json.loads(GOLDEN.read_text())['plain']
+        a, b = rows(old['argv']), rows(new['argv'])
+        change = [(x, y) for x, y in zip(a, b, strict=True) if x != y]
+        self.assertEqual([y for _, y in change], [('--screen-scale', '2'), ('--device-profile', 'STACK/devices/ipad-a16.json')])
+        self.assertEqual(change[0][0], ('--screen-scale', '3'))
+        self.assertEqual((new['env'], new['child_env']), (old['env'], old['child_env']))
+
+
 class ARuntimeThatBringsItsOwnCache(unittest.TestCase):
     """Its libraries lie in one cache inside the sealed layer. The runner gets that layer, the trees setup made for it, no composed
     runtime and no way to build or find another cache."""

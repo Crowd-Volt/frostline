@@ -4792,19 +4792,61 @@ def _device_type_variant(a):
         except ValueError as e:
             raise Fail('usage', str(e), next='frostline device types') from None
         a.variant = '+'.join(x for x in (a.variant, 'devicetype.' + prof['id']) if x)
-        return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+        return _device_summary(prof, getattr(a, 'scale', None))
     m = re.search(r'(?:^|\+)devicetype\.([a-z0-9][a-z0-9-]{1,40})(?:$|\+)', a.variant or '')
     if m:
         try:
             prof = DEV.resolve_type(m.group(1), _devices_dir())
-            return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+            return _device_summary(prof, getattr(a, 'scale', None))
         except ValueError as e:
             raise Fail('usage', str(e), next='frostline device types') from None
     try:
         prof = DEV.resolve_type(DEV.DEFAULT_ID, _devices_dir())
-        return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
+        return _device_summary(prof, getattr(a, 'scale', None))
     except ValueError:
         return None
+
+
+def _app_for_device(app: str | Path, device_type_id: str | None, typed: list[str] | None = None, running: bool = False,
+                    test: bool = False, tree: Path | None = None) -> None:
+    """An app for iPhone only is refused on an iPad. A real iPad shows it in a window of an iPhone's size, which is not drawn here: across
+    the whole screen it would be a picture that no iPad shows. Only an app that says iPhone and nothing else is refused: every other answer
+    (none, a list in a form of its own) goes through. What to type instead is what was `typed` after `up`, with the device changed; without
+    it, the app by its path. An iPad that is `running` has to go first. `test`: the app of a test run. TREE: the folder of the build that
+    starts, where another one can lie under APP by now (frostline_appstage.launch_tree)."""
+    if not device_type_id or DEV.resolve_type(device_type_id, _devices_dir()).get('idiom') != 'pad':
+        return
+    families = (H.read_app_plist(tree or Path(app)) or {}).get('UIDeviceFamily')
+    families = families if isinstance(families, list) else [families]
+    if families and all(str(f) == '1' for f in families):
+        words = [str(app), '--device-type', DEV.DEFAULT_ID]
+        given = typed or []
+        for i, word in enumerate(given):
+            if word == '--device-type' or word.startswith('--device-type='):
+                words = [*given[:i], '--device-type', DEV.DEFAULT_ID, *given[i + (1 if '=' in word else 2):]]
+        raise Fail('unsupported', '%s is made for iPhone only (UIDeviceFamily). An iPad shows such an app in a window of an iPhone\'s size, and '
+                   'Frostline does not draw that window yet.' % Path(app).name,
+                   next=f'the same command with --device-type {DEV.DEFAULT_ID}' if test else
+                   (f"frostline {f'--device {DEVICE} ' if DEVICE else ''}down; " if running else '') + _same_up_on_device(words, DEVICE))
+
+
+def _app_for_test(a: argparse.Namespace, folder: str | Path, receipt: dict[str, Any]) -> None:
+    """The question of `up`, for a test run: the app under test of a UI test, else the app the tests run in. A test bundle without an app has
+    none. FOLDER, RECEIPT: what frostline_test.prepare made of the products."""
+    target = receipt.get('ui_target')
+    if target or receipt.get('hosted'):
+        app = Path(target['path']) if target else Path(folder) / 'expanded' / receipt['app_name']
+        kind = _device_type_variant(argparse.Namespace(device_type=getattr(a, 'device_type', None), variant=getattr(a, 'variant', None)))
+        _app_for_device(app, (kind or {}).get('id'), test=True)
+
+
+def _device_summary(prof: dict[str, Any], scale: int | str | None) -> dict[str, Any]:
+    """session.json's device_type of a profile. A scale above the device's own is refused: no such device has that screen."""
+    own = int(prof['screen']['scale'])
+    if scale and int(scale) > own:
+        raise Fail('usage', f"{prof.get('name') or prof['id']} has a {own}x screen; --scale {int(scale)} is more than it has",
+                   next=f'the same command with --scale {own}, or without --scale')
+    return DEV.profile_summary(prof, scale=scale)
 
 
 _TZ_RE = r'[A-Za-z0-9_-]{1,32}(/[A-Za-z0-9_-]{1,32}){0,2}'
@@ -7568,15 +7610,16 @@ def slowmo_summary(scale, kept, composed_fps, new_fps, missed, strip=None):
 
 def point_check(iw, ih, *points, verb='tap'):
     """DOGFOOD-3 F6 / F26: a point outside the screen is a usage error that says so, for every verb that takes points, and
-    says the likely reason: numbers read off a 3x picture (1206x2622 pixels) where points (402x874) are wanted."""
+    says the likely reason: numbers read off a full picture (3x on an iPhone, 2x on an iPad) where points are wanted."""
     for x, y in points:
         if 0 <= x < iw and 0 <= y < ih:
             continue
         msg = 'point %g,%g is outside the %dx%d screen (points, not pixels)' % (x, y, iw, ih)
-        if all(0 <= px / 3.0 < iw and 0 <= py / 3.0 < ih for px, py in points):
-            fixed = ' '.join('%d %d' % (round(px / 3.0), round(py / 3.0)) for px, py in points)
-            raise Fail('usage', msg + ': these look like pixels of a 3x picture; in points they are ' + fixed,
-                       next='frostline %s %s   (pixels / 3; look gives points)' % (verb, fixed), screen=[iw, ih])
+        k = DEV.scale_for_size(iw, ih, _devices_dir())
+        if all(0 <= px / k < iw and 0 <= py / k < ih for px, py in points):
+            fixed = ' '.join('%d %d' % (round(px / k), round(py / k)) for px, py in points)
+            raise Fail('usage', f'{msg}: these look like pixels of a {k}x picture; in points they are {fixed}',
+                       next=f'frostline {verb} {fixed}   (pixels / {k}; look gives points)', screen=[iw, ih])
         raise Fail('usage', msg, next='frostline look   (the frames of what is on screen, in points)', screen=[iw, ih])
 
 
@@ -10760,7 +10803,7 @@ BACK_GLYPHS = ('chevron.backward', 'chevron.left', 'arrow.backward', 'arrow.left
 BAR_BUTTON_CLS = ('_UIButtonBarButton', 'UINavigationBarBackButton', '_UINavigationBarBackIndicatorView')
 NAV_ZONE = (0, 0, 130, 150)    # points: x, y, w, h of the leading end of the status bar + navigation bar
 STATUS_CLOCK = re.compile(r'\d{1,2}:\d{2}(?:\s?[AP]M)?', re.I)
-NAV_TITLE_ZONE = (0, 40, 402, 80)   # lab 4 t95: the navigation bar's band, full width (its inline title)
+NAV_TITLE_ZONE = (0, 40, float('inf'), 80)   # lab 4 t95: the navigation bar's band, across the whole screen (its inline title)
 # lab 4 L4-0131: with the AccessibilityBundles loaded (axrt/axlazy) UIKit names an image-only bar button after its image asset
 # (MEASURED Kickstarter: the project page's leading _UIButtonBarButton is "icon  cross", from icon--cross), so it is no longer
 # "unnamed" and `back` fell through to an edge swipe the page ignores. A leading bar button whose name has one of these words
@@ -11105,6 +11148,7 @@ def _relaunch_stage_locked(s, a):
             raise Fail('usage', why)
         raise Fail('usage', '--app must be a .app directory (with Info.plist)')
     _relaunch_same_app(s, (H.read_app_plist(tree) or {}).get('CFBundleIdentifier'), app)
+    _app_for_device(app, (s.get('device_type') or {}).get('id'), running=True, tree=tree)
     # step 8: what launch.py decided once per `up` from the bundle. A need the running build did not have (a File Provider
     # extension: the services; a WebKit or view-service link: the bridge) means a full `down` + `up`; a need that went away does not.
     cur = s.get('app') or {}

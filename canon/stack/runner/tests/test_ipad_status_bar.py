@@ -35,6 +35,26 @@ class IPadStatusBar(unittest.TestCase):
         self.assertEqual(SOURCE.count("addObserver:fsb_geometry"), 1)
         self.assertEqual(SOURCE.count("fl_screen_is_pad()"), 4)
 
+    def test_an_ipads_height_is_asked_with_its_type_and_follows_a_turn(self) -> None:
+        self.assertIn(
+            'if (!m || strcmp(method_getTypeEncoding(m), "{CGSize=dd}24@0:8q16")) {',
+            body("fsb_pad_height"),
+        )
+        self.assertEqual(
+            SOURCE.count(
+                'dispatch_async(dispatch_get_main_queue(), ^{ fsb_fit("geometry"); });'
+            ),
+            1,
+        )
+
+    def test_a_bar_that_takes_no_date_is_said_once(self) -> None:
+        text = body("fsb_set_date")
+        missing = text[text.index('"setDateEntry:")) {') :]
+        self.assertRegex(
+            missing[: missing.index("}")],
+            r"static BOOL said;\s+if \(!said\) FSB_LOG\(.*\);\s+said = YES;\s+return;",
+        )
+
     def test_a_phones_height_is_asked_first(self) -> None:
         """the iPad's provider is asked only when the old question had no answer, as on an iPad"""
         install = body("fsb_install")

@@ -221,7 +221,7 @@ class Matrix(unittest.TestCase):
                 self.assertFalse(out.exists())
 
     def test_explicit_sizes_launch_all_supported_profiles(self):
-        sizes = ('iPhone-16', 'iPhone-17', 'iPhone-Air', 'iPhone-16-Plus', 'iPhone-17-Pro-Max')
+        sizes = ('iPhone-16', 'iPhone-17', 'iPhone-Air', 'iPhone-16-Plus', 'iPhone-17-Pro-Max', 'iPad-A16')
         result, receipt, fake_root, _ = self.run_matrix(
             '--sizes', ','.join(sizes), '--appearances', 'light', mode='device-type')
         self.assertEqual(result.returncode, 0)
@@ -230,7 +230,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual([cell['config']['size'] for cell in receipt['cells']], list(sizes))
         self.assertEqual([args[args.index('--device-type') + 1] if '--device-type' in args else None
                           for args in launches],
-                         ['iphone-16', None, 'iphone-air', 'iphone-16-plus', 'iphone-17-pro-max'])
+                         ['iphone-16', None, 'iphone-air', 'iphone-16-plus', 'iphone-17-pro-max', 'ipad-a16'])
 
     def test_default_launch_args_work_with_real_up_parser(self):
         result, _, fake_root, _ = self.run_matrix('--preset', 'compact')

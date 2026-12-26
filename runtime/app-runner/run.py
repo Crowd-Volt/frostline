@@ -10839,7 +10839,7 @@ def main(config=DEFAULT_CONFIG):
                 caps_guest, provisioning = '/Volumes/SystemRoot' + str(generated), 'generated from the device profile'
                 caps = generated
             env.update(SIMULATOR_DEVICE_NAME=dev_name, SIMULATOR_MODEL_IDENTIFIER=dev_model,
-                       SIMULATOR_CAPABILITIES=caps_guest, SIMULATOR_LEGACY_ASSET_SUFFIX='iphone')
+                       SIMULATOR_CAPABILITIES=caps_guest, SIMULATOR_LEGACY_ASSET_SUFFIX=profiles.asset_suffix(device_profile))
             record['device_identity'] = {'name': dev_name, 'model': dev_model, 'capabilities': env['SIMULATOR_CAPABILITIES'],
                                          'capabilities_sha256': sha(caps), 'provisioning': provisioning}
             # lab 2 C46: CoreSimulator also exports the device type's screen pitch; the sim libMobileGestalt answers main-screen-pitch
@@ -10905,9 +10905,7 @@ def main(config=DEFAULT_CONFIG):
             env['FROSTLINE_KEYBOARD_HOSTING'] = '0'
             record['keyboard_hosting'] = False
         # device-sizes step 1: the subtype and island rect are the device profile's (default 2622 and 138.33,14 125.34x36.67)
-        env['FROSTLINE_UIS_DISPLAY_EDGE'] = ('%d,' % device_profile['identity']['artwork_subtype'] +
-                                             ','.join('%g' % v for v in device_profile['chrome']['island_exclusion_rect'])
-                                             if device_profile else '2622,138.33,14,125.34,36.67')
+        env['FROSTLINE_UIS_DISPLAY_EDGE'] = profiles.display_edge(device_profile)
         record['uis_display_edge'] = {'env': 'FROSTLINE_UIS_DISPLAY_EDGE=' + env['FROSTLINE_UIS_DISPLAY_EDGE'],
             'setters': 'UISMutableDisplayContext setDisplayEdgeInfo: (+[UISApplicationSupportDisplayEdgeInfo defaultDisplayEdgeInfoForceInsets:YES]), '
                        'setExclusionArea: (UISDisplaySingleRectShape), setArtworkSubtype:',

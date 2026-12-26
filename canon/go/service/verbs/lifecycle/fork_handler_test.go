@@ -38,17 +38,19 @@ type forkWorld struct {
 	claims   map[string]*claim
 	// localhost: whose localhost the last fork's up asked for ("own", "machine", "" for neither)
 	localhost string
-	log       []string
-	slept     []time.Duration
-	stores    []appdata.Store
-	releases  int
-	ups       int
-	elapsed   atomic.Int64 // how far the handler's clock (Reads.Now) has moved past nowFn, in ns; only the test moves it (onFlush)
-	mu        sync.Mutex
-	held      bool // the parent's clock is held (a freeze or a frame-step take)
-	torn      bool // the hold ended by itself before Release
-	panics    bool
-	standsIn  bool
+	// kind: the device type the last fork's up named, "" for none
+	kind     string
+	log      []string
+	slept    []time.Duration
+	stores   []appdata.Store
+	releases int
+	ups      int
+	elapsed  atomic.Int64 // how far the handler's clock (Reads.Now) has moved past nowFn, in ns; only the test moves it (onFlush)
+	mu       sync.Mutex
+	held     bool // the parent's clock is held (a freeze or a frame-step take)
+	torn     bool // the hold ended by itself before Release
+	panics   bool
+	standsIn bool
 }
 
 func (w *forkWorld) say(line string) {
@@ -303,6 +305,9 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 	}
 	args, ok := typedArgs[schema.UpArgs](c.Args)
 	w.localhost, w.standsIn = localhostOf(args), c.StandsIn
+	if w.kind = ""; ok {
+		w.kind = deref(args.DeviceType)
+	}
 	if ok && (args.InstantNavigation != nil || args.Variant != nil) {
 		w.log = append(w.log, "launch options")
 	}
@@ -398,6 +403,19 @@ func TestAForkHasTheLocalhostOfItsParent(t *testing.T) {
 		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
 		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.localhost != want || !w.standsIn {
 			t.Errorf("%s: whose localhost the fork asked for: %q, as a fork %v (%+v %v)", variant, w.localhost, w.standsIn, reply, obj)
+		}
+	}
+}
+
+// The copied data belongs to a screen: the copy of an iPad is an iPad. A device that named no type has a fork that names none, which
+// may take a phone that is ready.
+func TestAForkIsADeviceOfItsParentsType(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+devicetype.ipad-a16": "ipad-a16", "devicetype.iphone-17-pro-max+lean+ownlocalhost": "iphone-17-pro-max", "lean": ""} {
+		w := newForkWorld()
+		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.kind != want {
+			t.Errorf("%s: the fork is a %q (%+v %v)", variant, w.kind, reply, obj)
 		}
 	}
 }
